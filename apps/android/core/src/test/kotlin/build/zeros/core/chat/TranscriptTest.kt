@@ -9,6 +9,29 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TranscriptTest {
+    @Test
+    fun `a part of it knows what began its first turn`() {
+        fun row(
+            index: Int,
+            payload: String,
+        ) = Message(index, "$index", "text", payload, 0)
+        val person = """{"role":"user"}"""
+        val joining = """{"role":"user","steeredTurnId":"3"}"""
+        val agent = """{"role":"agent"}"""
+        val opening = TurnOpening("2", "text", person, 0)
+        val rows = listOf(agent, person, agent, joining, agent, person, agent)
+        val whole = Transcript(1, 10, rows.mapIndexed { place, it -> row(place + 3, it) }, opening, null)
+
+        assertEquals(whole, whole.from(3))
+        assertEquals("4", whole.from(5).opening?.id)
+        assertEquals("4", whole.from(7).opening?.id)
+        assertEquals(null, whole.from(8).opening)
+        assertEquals(listOf(8, 9), whole.from(8).messages.map { it.index })
+        assertEquals(8, whole.placeOf(size = agent.length + person.length.toLong()))
+        // There is always one, however long it is.
+        assertEquals(9, whole.placeOf(size = 1))
+    }
+
     private fun page(
         indices: IntRange,
         count: Int,

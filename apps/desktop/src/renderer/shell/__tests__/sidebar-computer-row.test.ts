@@ -116,7 +116,7 @@ it("keeps all of it for a workspace of this computer", async () => {
   expect(button().getAttribute("aria-label")).toContain("Open workspace boston, 3 lines added");
   expect(row().querySelector('[aria-label="Archive workspace boston"]')).toBeTruthy();
   expect(document.querySelector("[data-card]")).toBeTruthy();
-  expect((await menu()).map(item => item.textContent)).toEqual(["Open in new tab", "Rename…", "Set status", "Continue on new branch", "Archive"]);
+  expect((await menu()).map(item => item.textContent)).toEqual(["Open in new tab", "Rename…", "Set status", "Continue on new branch", "Pin", "Move to section", "Archive"]);
 });
 
 it("offers Share… to the one who may, once its computer can answer", async () => {

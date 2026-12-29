@@ -7,7 +7,7 @@ import { RemoteHistoryEventSchema } from "@zeros/protocol/remote-history";
 import { RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { RemoteRewoundEventSchema, RemoteRewoundSchema } from "@zeros/protocol/remote-rewinds";
 import {
-  RemoteAgentUpdateSchema, RemotePermissionOptionsSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
+  RemoteDeferredEventSchema, RemoteAgentUpdateSchema, RemotePermissionOptionsSchema, RemoteStopReasonSchema, remoteUpdateText, type RemoteAgentUpdate, type RemoteStopReason,
 } from "@zeros/protocol/remote-agents";
 
 /**
@@ -51,6 +51,7 @@ const PromptSchema = z.discriminatedUnion("kind", [
   z.object({ ...prompt, kind: z.literal("question"), prompt: z.string(), questions: RemoteQuestionsSchema.optional() }).strict(),
 ]);
 const HostEventSchema = z.discriminatedUnion("kind", [
+  RemoteDeferredEventSchema,
   RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema, RemoteRewoundEventSchema,
   z.object({ ...eventBase, kind: z.literal("text"), text: z.string() }).strict(),
   ...PromptSchema.options,
@@ -198,6 +199,9 @@ export function applyRemoteStream(
   if (turn.workspaceId !== event.workspaceId || turn.chatId !== event.chatId)
     return { content, outcome: { kind: "resync", reason: "invalid" } };
   switch (event.kind) {
+    case "deferred":
+      next.live = { ...content.live, [event.turnId]: turn };
+      break;
     case "update": {
       const updates = [...(turn.updates ?? []), event.update];
       const text = turn.text + (remoteUpdateText(event.update) ?? "");

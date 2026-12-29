@@ -1,5 +1,6 @@
+import { rowStub, rowPart, type RowStub } from "@zeros/protocol/transcript-parts";
 import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
-import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, interactionSettled, type SavedInteraction } from "./interaction-history";
+import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, interactionRecord, interactionSettled, type InteractionRecord, type SavedInteraction } from "./interaction-history";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, mkdir, open, readdir, rename, rm } from "node:fs/promises";
@@ -12,10 +13,10 @@ import type { AgentPromptBubble, BridgeAgentFailure, SteerOutcome } from "@zeros
 import { CloudV2MessageRowSchema, type CloudV2MessageRow, type CloudV2HistoryState } from "@zeros/protocol/cloud-v2-relay";
 import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 import { providerBindingForResume } from "@zeros/protocol/identities";
-import { coerceChat, messageWindow, messageWindowRange, upsertRows, type ChatRow, type MessageWindow } from "./chat-history";
+import { canCutFromWindow, coerceChat, messageWindow, messageWindowRange, upsertRows, type ChatRow, type MessageWindow } from "./chat-history";
 import { WorkspaceError } from "../workspace/scope";
 import { CloudV2PromptCounterSchema, CloudV2PromptStateSchema, type CloudV2ChatEdit, type CloudV2Prompt, type CloudV2PromptDelivery, type CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
-import type { TurnInfo } from "@zeros/protocol/turns";
+import type { SkippedFile, TurnInfo, TurnResetResult } from "@zeros/protocol/turns";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { messageSearchInput, MessageSearchIndex, MessageSearchError, boundMessageSearchHits, type MessageSearchDatabase, type MessageSearchHit } from "@zeros/protocol/agent-messages";
 
@@ -42,6 +43,8 @@ export interface PromptInput {
   bubble?: AgentPromptBubble;
   startedAt: number;
   promptId?: string;
+  // Keep speed beside outbox. The previous runtime rejects unknown keys inside outbox on restart.
+  speed?: CloudV2Prompt["speed"];
   planReview?: CloudV2Prompt["planReview"];
   reviewerUserId?: string;
   senderUserId?: string;
@@ -55,6 +58,8 @@ export interface InboxEntry extends PromptInput {
   response?: PromptResponse;
   error?: string;
   failure?: BridgeAgentFailure;
+  // N-1 workers reject new keys inside outbox. This stays private to the receipt.
+  modelOverloaded?: true;
   cancelRequested?: boolean;
   /** The control plane stopped accepting this machine while the turn ran: it ends interrupted, not as a Stop. */
   accessEnded?: true;
@@ -71,19 +76,26 @@ export interface SteerReceipt extends Omit<PromptInput, "startedAt"> {
 /** Worker-only reset authority. Legacy rows use their authored file list. */
 // Older workers read files and postSnapshot directly when resetting a turn.
 export type StoredTurn = TurnInfo & {
+  beforeUntracked?: string[];
+  skippedFiles?: SkippedFile[];
   observation?: Pick<TurnInfo, "postSnapshot" | "files">;
   /** Start of the snapshot used as the next background attribution baseline. */
   snapshotStartedAt?: number;
 };
 
 export interface ResetUndo {
+  replacementId?: string;
   resetId: string;
   snapshot: string | null;
   postSnapshot: string | null;
   paths: string[];
   rows: CloudV2MessageRow[];
+  interactionResults?: Record<string, InteractionRecord>;
   turns: StoredTurn[];
   cutRevision?: number;
+  expectedHistory?: ExpectedHistory;
+  outcomes?: Pick<TurnResetResult, "applied" | "conflicts" | "skipped">;
+  transcriptOnly?: true;
   continuation?: number;
 }
 export interface SessionData {
@@ -107,9 +119,14 @@ export interface SessionData {
   /** Worker-owned Git authority; imported transcript rows cannot replace it. */
   turns?: StoredTurn[];
   pendingInteractions?: SavedInteraction[];
+  /** Owned by the resolver. Never copied from provider output or exposed through legacy worker reads. */
+  interactionResults?: Record<string, InteractionRecord>;
   parkedPlan?: Extract<SavedInteraction, { kind: "permission" }>;
+  /** Length of the retained transcript. Legacy workers stored a flag. */
+  replayPending?: boolean | number;
   resets?: ResetUndo[];
   historyRevision?: number;
+  userRevision?: number;
   historyBeforeEpoch?: string;
   continuation?: number;
   /** chat-edit-v1: the newest control-plane edit applied to this chat. */
@@ -196,7 +213,17 @@ async function readSavedSession(path: string): Promise<SessionData | null> {
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       if (!(await file.stat()).isFile()) return null;
-      return JSON.parse(await file.readFile("utf8")) as SessionData | null;
+      const saved = JSON.parse(await file.readFile("utf8")) as (SessionData & { awaitingRedelivery?: InboxEntry[] }) | null;
+      if (saved?.awaitingRedelivery) {
+        // A fallback boot may have handled later deliveries while ignoring this field.
+        for (const entry of saved.awaitingRedelivery) {
+          if (!entry.outbox || !entry.speed || entry.state !== "queued" || entry.outbox.dispatchId) return null;
+          if (!saved.inbox.some(item => item.outbox && BigInt(item.outbox.sequence) >= BigInt(entry.outbox!.sequence)))
+            saved.inbox.push(entry);
+        }
+        delete saved.awaitingRedelivery;
+      }
+      return saved;
     } finally {
       await file.close();
     }
@@ -254,7 +281,7 @@ function lastVisibleMessageAt(session: SessionData): number {
 
 function foldTranscript(previous: AgentMessage[], notification: SessionNotification) {
   const folded = applyUpdate(previous, notification);
-  if (folded === previous) return { messages: previous, rows: [] };
+  if (folded === previous) return { messages: previous, rows: [], userChanged: false };
   const unchanged = new Set<AgentMessage>();
   const damagedIds = new Set<string>();
   for (const message of previous) {
@@ -262,20 +289,45 @@ function foldTranscript(previous: AgentMessage[], notification: SessionNotificat
     if (message.kind === "unknown") damagedIds.add(message.id);
   }
   const rows: CloudV2MessageRow[] = [];
+  let userChanged = false;
   const messages = folded.filter(message => {
     if (unchanged.has(message)) return true;
     // A replay can append a new row using a damaged row's existing id.
     if (message.kind === "unknown" || damagedIds.has(message.id)) return false;
+    if (message.kind === "text" && message.role === "user" && changedUserText(previous.find(old => old.id === message.id), message))
+      userChanged = true;
     rows.push(persisted(message));
     return true;
   });
-  return { messages, rows };
+  return { messages, rows, userChanged };
+}
+
+// Compare only the person's words. Replayed turn summaries and provider status
+// can rewrite the same payload without changing anything the person wrote.
+function changedUserText(previous: AgentMessage | undefined, next: AgentMessage): boolean {
+  return !!previous && next.kind === "text" && next.role === "user" &&
+    (previous.kind !== "text" || previous.role !== "user" || previous.text !== next.text);
 }
 
 function recordNotification(draft: SessionData, notification: SessionNotification): void {
-  const { messages, rows } = foldTranscript(draft.messages, notification);
+  const { messages, rows, userChanged } = foldTranscript(draft.messages, notification);
+  if (userChanged) draft.userRevision = (draft.userRevision ?? 0) + 1;
   draft.messages = messages;
   upsertRows(draft.rows, rows);
+}
+
+function recordInteraction(draft: SessionData, notification: SessionNotification, result?: InteractionRecord): void {
+  recordNotification(draft, notification);
+  const update = notification.update;
+  if (update.sessionUpdate !== "tool_call_update" && update.sessionUpdate !== "tool_call") return;
+  for (let i = draft.messages.length - 1; i >= 0; --i) {
+    const item = draft.messages[i]!;
+    if (item.kind !== "tool" || item.toolCallId !== update.toolCallId) continue;
+    const key = "msg:" + item.id;
+    if (result) (draft.interactionResults ??= {})[key] = result;
+    else if (draft.interactionResults) delete draft.interactionResults[key];
+    return;
+  }
 }
 
 function isResumablePlan(value: SavedInteraction): value is Extract<SavedInteraction, { kind: "permission" }> {
@@ -298,7 +350,7 @@ function parkPlan(draft: SessionData, value: SavedInteraction): SessionNotificat
   // Older workers dismiss native resolvers on startup. Keep parked reviews
   // outside that list so a rollback can preserve them without executing them.
   draft.parkedPlan = value;
-  recordNotification(draft, notification);
+  recordInteraction(draft, notification, { result: { reason: "parked" } });
   return notification;
 }
 
@@ -306,7 +358,7 @@ function dismissParkedPlan(draft: SessionData, reason = INPUT_CANCELLED): Sessio
   const waiting = draft.parkedPlan;
   if (!waiting) return;
   const notification = interactionSettled(waiting, cancelledInteraction(waiting), reason);
-  recordNotification(draft, notification);
+  recordInteraction(draft, notification, { result: { reason: reason === INPUT_STOPPED ? "stopped" : "turn-ended" } });
   delete draft.parkedPlan;
   return notification;
 }
@@ -314,6 +366,12 @@ function dismissParkedPlan(draft: SessionData, reason = INPUT_CANCELLED): Sessio
 function advanceDeliveryEpoch(draft: SessionData, epoch: string): void {
   if (BigInt(epoch) <= BigInt(draft.deliveryEpoch ?? "0")) return;
   draft.deliveryEpoch = epoch;
+  // A new delivery can prove a Stop before its notice arrives (or after a restart lost the ack).
+  // Retire stale queue heads now. Agents.stopOutbox still interrupts any older running turn.
+  for (const entry of draft.inbox) if (entry.state === "queued" && entry.outbox && BigInt(entry.outbox.epoch) < BigInt(epoch)) {
+    entry.state = "cancelled";
+    entry.cancelRequested = true;
+  }
   dismissParkedPlan(draft);
 }
 
@@ -372,7 +430,7 @@ function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unr
     if (interactions.length) value.pendingInteractions = [];
     for (const interaction of interactions) {
       if (value.chat.agentId === "claude" && isResumablePlan(interaction)) parkPlan(value, interaction);
-      else recordNotification(value, interactionSettled(interaction, cancelledInteraction(interaction), INPUT_STOPPED));
+      else recordInteraction(value, interactionSettled(interaction, cancelledInteraction(interaction, true), INPUT_STOPPED), { result: { reason: "stopped" } });
     }
 
     if (interrupted) {
@@ -402,14 +460,12 @@ function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unr
  * identity; changed canonical rows are also mirrored to the control plane. */
 /** Where a bounded window read continues: `rows.slice(start, end)` as of message change `after` in run `epoch`. */
 export interface WindowCursor { start: number; end: number; epoch: string; after: number }
-/** A row sent without its payload because it is too large for one part; `rowPart` reads it. */
-export type RowStub = Omit<CloudV2MessageRow, "payload"> & { payload: ""; payloadLength: number };
+export type { RowStub } from "@zeros/protocol/transcript-parts";
 /** `at`: the read's position, for `rowPart`, whenever a stub is sent. */
 export interface BoundedWindow { messages: (CloudV2MessageRow | RowStub)[]; turnOpening?: CloudV2MessageRow | RowStub; continuation?: WindowCursor;
   at?: { epoch: string; after: number } }
 
 const encodedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
-const rowStub = (row: CloudV2MessageRow): RowStub => ({ msgId: row.msgId, kind: row.kind, createdAt: row.createdAt, payload: "", payloadLength: row.payload.length });
 
 /** The newest rows of `rows.slice(start, end)` (and `opening`) whose encoding fits `budget`, each encoded once and
  * only the returned ones copied. A row larger than a part goes as a stub, so every part makes progress. */
@@ -445,10 +501,40 @@ const STUB_MAX_CHARS = 32 * 1024 * 1024;
 const STUB_KEEP_MS = 120_000;
 const stubKey = (chatId: string, position: { epoch: string; after: number }, msgId: string) => `${chatId}\0${position.epoch}\0${position.after}\0${msgId}`;
 
+export const ExpectedHistorySchema = z.object({
+  revision: z.number().int().nonnegative(),
+  lastMsgId: CloudV2MessageRowSchema.shape.msgId,
+  userRevision: z.number().int().nonnegative().default(0),
+  sequence: CloudV2PromptCounterSchema.default("0"),
+}).strict();
+export type ExpectedHistory = z.infer<typeof ExpectedHistorySchema>;
+export type CutGuard = { fromMsgId: string; expected: ExpectedHistory; editResetId?: string; preserveQueue?: boolean };
+
+function pendingReplacement(chat: SessionData, reset: ResetUndo): boolean {
+  if (!reset.replacementId || reset.cutRevision !== chat.historyRevision) return false;
+  const entry = chat.inbox.find(item => item.userMessageId === reset.replacementId);
+  // Undo can win before delivery, between enqueue and claim, or before the
+  // first provider row. A different send or any output closes the window.
+  if ((chat.continuation ?? 0) !== (reset.continuation ?? 0) + (entry ? 1 : 0)) return false;
+  const index = chat.rows.findIndex(row => row.msgId === reset.replacementId);
+  return index < 0 || chat.messages.slice(index + 1).every(message =>
+    message.kind === "error_notice" && message.turnFailure?.turnId === reset.replacementId);
+}
+
+function cutIndex(chat: SessionData, fromMsgId: string, expected?: ExpectedHistory): number {
+  const index = chat.rows.findIndex(row => row.msgId === fromMsgId);
+  // An absent target is already gone, including a retry after a lost reply.
+  if (index >= 0 && expected && ((chat.historyRevision ?? 0) !== expected.revision ||
+      (chat.userRevision ?? 0) !== expected.userRevision || !canCutFromWindow(chat.rows, expected.lastMsgId)))
+    throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
+  return index;
+}
+
 export class SessionStore {
   private readonly stubs = new Map<string, { payload: string; at: number }>();
   private stubChars = 0;
   private readonly sessions = new Map<string, SessionData>();
+  private readonly cutting = new Set<string>();
   /** Chats whose number the control plane gave this process. */
   private readonly numberedChats = new Set<string>();
   private readonly unreadableFiles = new Set<string>();
@@ -496,13 +582,15 @@ export class SessionStore {
             typeof row.payload !== "string" || !Number.isSafeInteger(row.createdAt) || row.createdAt < 0) ||
           (value.executionId !== undefined && typeof value.executionId !== "string") ||
           (value.deliveryEpoch !== undefined && !CloudV2PromptCounterSchema.safeParse(value.deliveryEpoch).success) ||
+          (value.userRevision !== undefined && (!Number.isSafeInteger(value.userRevision) || value.userRevision < 0)) ||
           (value.historyRevision !== undefined && (!Number.isSafeInteger(value.historyRevision) || value.historyRevision < 0)) ||
           (value.historyBeforeEpoch !== undefined && !CloudV2PromptCounterSchema.safeParse(value.historyBeforeEpoch).success) ||
           (value.continuation !== undefined && (!Number.isSafeInteger(value.continuation) || value.continuation < 0)) ||
           (value.appliedChatEdit !== undefined && !CloudV2PromptCounterSchema.safeParse(value.appliedChatEdit).success) ||
           (value.resets !== undefined && (!Array.isArray(value.resets) || value.resets.length > 5 || value.resets.some(reset =>
             !reset || typeof reset.resetId !== "string" || !Array.isArray(reset.paths) || !Array.isArray(reset.rows) || !Array.isArray(reset.turns)))) ||
-          value.inbox.some(entry => !entry || entry.outbox !== undefined && !outboxInputSchema.safeParse(entry.outbox).success) ||
+          value.inbox.some(entry => !entry || entry.outbox !== undefined && !outboxInputSchema.safeParse(entry.outbox).success ||
+            entry.speed !== undefined && (!entry.outbox || entry.speed !== "off" && entry.speed !== "fast")) ||
           value.steers.some(entry => !entry) ||
           (value.chat !== null && (!coerceChat(value.chat) || value.chat.id !== value.chatId)) ||
           (value.pendingInteractions !== undefined && (!Array.isArray(value.pendingInteractions) || value.pendingInteractions.some(item =>
@@ -540,9 +628,13 @@ export class SessionStore {
     return undefined;
   }
 
+  interactionResult(chatId: string, msgId: string): InteractionRecord | undefined {
+    return this.sessions.get(chatId)?.interactionResults?.["msg:" + msgId];
+  }
   history(chatId: string): readonly CloudV2MessageRow[] { return this.sessions.get(chatId)?.rows ?? []; }
   /** Whether a turn is running in this chat (R3: the history mirror keeps holding its streaming row only then). */
   running(chatId: string): boolean { return !!this.sessions.get(chatId)?.inbox.some(entry => entry.state === "running"); }
+  userRevision(chatId: string): number { return this.sessions.get(chatId)?.userRevision ?? 0; }
   historyRevision(chatId: string): number { return this.sessions.get(chatId)?.historyRevision ?? 0; }
   historyState(chatId: string): CloudV2HistoryState {
     const value = this.sessions.get(chatId);
@@ -570,7 +662,7 @@ export class SessionStore {
     }
   }
 
-  turnRecords(chatId?: string, options?: { resettableOnly: boolean }): TurnInfo[] {
+  turnRecords(chatId?: string, options?: { resettableOnly: boolean }): StoredTurn[] {
     return structuredClone([...this.sessions.values()].filter(session => session.chat && (!chatId || session.chatId === chatId))
       .flatMap(session => (session.turns ?? []).map(turn => this.turnInfo(turn, options?.resettableOnly))));
   }
@@ -586,7 +678,8 @@ export class SessionStore {
     return turn ? structuredClone(turn) : undefined;
   }
 
-  private turnInfo({ observation, snapshotStartedAt: _snapshotStartedAt, ...turn }: StoredTurn, resettableOnly = false): TurnInfo {
+  private turnInfo({ observation, beforeUntracked: _beforeUntracked, skippedFiles, snapshotStartedAt: _snapshotStartedAt, ...turn }: StoredTurn, resettableOnly = false): StoredTurn {
+    if (resettableOnly && skippedFiles !== undefined) return { ...turn, skippedFiles };
     return !resettableOnly && observation
       ? { ...turn, files: observation.files, postSnapshot: observation.postSnapshot }
       : turn;
@@ -600,20 +693,86 @@ export class SessionStore {
     return undefined;
   }
 
-  async saveReset(chatId: string, reset: ResetUndo, fromMsgId?: string): Promise<number> {
-    return this.change(chatId, draft => {
-      const removed = fromMsgId === undefined ? 0 : this.cut(draft, fromMsgId, reset);
-      draft.resets = [...(draft.resets ?? []), reset].slice(-5);
+  previousReset(chatId: string, fromMsgId: string, expected: ExpectedHistory, transcriptOnly: boolean): ResetUndo | undefined {
+    return this.sessions.get(chatId)?.resets?.find(reset => reset.rows[0]?.msgId === fromMsgId &&
+      !!reset.transcriptOnly === transcriptOnly && JSON.stringify(reset.expectedHistory) === JSON.stringify(expected));
+  }
+
+  editResult(chatId: string, id: string) {
+    const chat = this.sessions.get(chatId);
+    if (!chat?.inbox.some(entry => entry.userMessageId === id)) return;
+    const reset = chat.resets?.find(item => item.replacementId === id);
+    return { resetId: reset?.resetId ?? "", replacementId: id, applied: [], conflicts: [], skipped: [], ...reset?.outcomes };
+  }
+
+  replay(chatId: string, turnId: string) {
+    const chat = this.sessions.get(chatId);
+    if (typeof chat?.replayPending === "number") return chat.messages.slice(0, chat.replayPending);
+    return chat?.replayPending ? chat.messages.filter(message => message.id !== turnId) : undefined;
+  }
+
+  async saveReset(chatId: string, reset: ResetUndo, fromMsgId?: string, applyFiles?: () => Promise<void>, delivery?: CloudV2PromptDelivery): Promise<number> {
+    const cut = async (draft: SessionData) => {
+      // Keep the guard and the file operation under the same chat lock as the cut.
+      const removed = fromMsgId === undefined ? 0 : this.cut(draft, fromMsgId, reset, reset.expectedHistory);
+      if (reset.expectedHistory && !removed) throw new WorkspaceError("VALIDATION_FAILED", "This turn is no longer available.");
+      await applyFiles?.();
+      if (!delivery || reset.turns.some(turn => turn.turnId === fromMsgId))
+        draft.resets = [...(draft.resets ?? []), reset].slice(-5);
       return removed;
+    };
+    if (!delivery) return this.change(chatId, cut);
+    let count = 0;
+    await this.receiveOutbox(delivery, undefined, undefined, async draft => {
+      count = await cut(draft);
+    });
+    return count;
+  }
+
+  // Avoid stopping a newer turn on a stale request or retry. The locked edit checks again after Stop.
+  checkCut(chatId: string, fromMsgId: string, expected: ExpectedHistory): boolean {
+    const chat = this.sessions.get(chatId);
+    if (!chat?.chat) throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This conversation is unavailable.");
+    return cutIndex(chat, fromMsgId, expected) >= 0;
+  }
+
+  editUndoGuard(chatId: string, reset: ResetUndo, receiptSequence?: unknown): CutGuard | undefined {
+    const chat = this.sessions.get(chatId), id = reset.replacementId;
+    if (!chat || !id || !pendingReplacement(chat, reset)) return;
+    const entry = chat.inbox.find(item => item.userMessageId === id);
+    const sequence = CloudV2PromptCounterSchema.safeParse(entry?.outbox?.sequence ?? receiptSequence ?? "0");
+    if (!sequence.success) return;
+    return { fromMsgId: id, editResetId: reset.resetId, preserveQueue: id.startsWith("edit-v1-"), expected: { lastMsgId: id, revision: this.historyRevision(chatId),
+      userRevision: this.userRevision(chatId), sequence: sequence.data } };
+  }
+
+  // Wait for already admitted writes. New sends wait outside the chat mutation.
+  prepareCut(chatId: string, { fromMsgId, expected, editResetId, preserveQueue }: CutGuard, commit?: () => Promise<void>): Promise<boolean> {
+    return this.serialize(chatId, async () => {
+      if (!editResetId && !this.checkCut(chatId, fromMsgId, expected)) return false;
+      const chat = this.sessions.get(chatId)!;
+      if (editResetId && !chat.resets?.some(reset => reset.resetId === editResetId && pendingReplacement(chat, reset))) return false;
+      if (!preserveQueue && chat.inbox.some(entry => entry.state === "queued" && !(editResetId && entry.userMessageId === fromMsgId) &&
+          (!entry.outbox || BigInt(entry.outbox.sequence) > BigInt(expected.sequence))))
+        throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation has newer messages. Reload it before editing.");
+      if (commit) {
+        // Order the final conditional Stop with writes. On refusal let all
+        // pending events through. On success fence late output until the cut.
+        await commit();
+        this.cutting.add(chatId);
+      }
+      return true;
     });
   }
 
-  async truncateMessages(chatId: string, fromMsgId: string): Promise<number> {
-    return this.change(chatId, draft => this.cut(draft, fromMsgId));
+  finishCut(chatId: string): void { this.cutting.delete(chatId); }
+
+  async truncateMessages(chatId: string, fromMsgId: string, expected?: ExpectedHistory): Promise<number> {
+    return this.change(chatId, draft => this.cut(draft, fromMsgId, undefined, expected));
   }
 
-  private cut(draft: SessionData, fromMsgId: string, reset?: ResetUndo): number {
-    const index = draft.rows.findIndex(row => row.msgId === fromMsgId);
+  private cut(draft: SessionData, fromMsgId: string, reset?: ResetUndo, expected?: ExpectedHistory): number {
+    const index = cutIndex(draft, fromMsgId, expected);
     if (index < 0) return 0;
     const removed = draft.rows.slice(index), ids = new Set(removed.map(row => row.msgId));
     if (reset) {
@@ -622,12 +781,18 @@ export class SessionStore {
     }
     draft.turns = draft.turns?.filter(turn => !ids.has(turn.turnId));
     for (const entry of [...draft.inbox, ...draft.steers]) if (ids.has(entry.userMessageId)) entry.historyRemoved = true;
+    if (draft.interactionResults) for (const id of ids) {
+      const key = "msg:" + id, result = draft.interactionResults[key];
+      if (reset && result) (reset.interactionResults ??= {})[key] = result;
+      delete draft.interactionResults[key];
+    }
     this.replaceTranscript(draft, draft.rows.slice(0, index));
     if (reset) { reset.cutRevision = draft.historyRevision; reset.continuation = draft.continuation ?? 0; }
     return removed.length;
   }
 
   private replaceTranscript(draft: SessionData, rows: CloudV2MessageRow[]): void {
+    draft.replayPending = rows.length;
     draft.rows = rows; draft.messages = transcript(rows);
     draft.historyRevision = (draft.historyRevision ?? 0) + 1;
     draft.historyBeforeEpoch = draft.deliveryEpoch;
@@ -636,12 +801,27 @@ export class SessionStore {
     draft.chat!.updatedAt = Math.max(Date.now(), (draft.chat!.updatedAt ?? 0) + 1);
   }
 
-  async undoReset(chatId: string, resetId: string): Promise<{ transcriptRestored: boolean; messagesRestored: number }> {
-    return this.change(chatId, draft => {
+  async undoReset(chatId: string, resetId: string, restoreFiles?: () => Promise<void>): Promise<{ transcriptRestored: boolean; messagesRestored: number }> {
+    return this.change(chatId, async draft => {
       const reset = draft.resets?.find(record => record.resetId === resetId);
-      const restore = !!reset?.rows.length && reset.cutRevision === draft.historyRevision && reset.continuation === (draft.continuation ?? 0);
+      if (!reset || (reset.replacementId && !pendingReplacement(draft, reset)))
+        return { transcriptRestored: false, messagesRestored: 0 };
+      await restoreFiles?.();
+      const restore = !!reset.rows.length && reset.cutRevision === draft.historyRevision &&
+        (!!reset.replacementId || reset.continuation === (draft.continuation ?? 0));
       if (restore) {
+        if (reset.replacementId) {
+          const index = draft.rows.findIndex(row => row.msgId === reset.replacementId);
+          if (index >= 0) draft.rows.splice(index);
+          draft.turns = draft.turns?.filter(turn => turn.turnId !== reset.replacementId);
+          const entry = draft.inbox.find(item => item.userMessageId === reset.replacementId);
+          if (entry) {
+            entry.historyRemoved = true;
+            if (entry.state === "queued") entry.state = "cancelled";
+          }
+        }
         this.replaceTranscript(draft, [...draft.rows, ...reset.rows]);
+        if (reset.interactionResults) Object.assign(draft.interactionResults ??= {}, reset.interactionResults);
         draft.turns = [...(draft.turns ?? []), ...reset.turns];
         const ids = new Set(reset.rows.map(row => row.msgId));
         for (const entry of [...draft.inbox, ...draft.steers]) if (ids.has(entry.userMessageId)) delete entry.historyRemoved;
@@ -959,7 +1139,7 @@ export class SessionStore {
     // Tombstones also cover an unknown id, so a delayed renderer upsert cannot
     // resurrect a conversation after a deletion races its initial creation.
     await this.change(chatId, (draft) => {
-      draft.chat = null; draft.rows = []; draft.messages = []; draft.inbox = []; draft.steers = []; draft.turns = []; draft.pendingInteractions = []; draft.resets = [];
+      draft.chat = null; draft.rows = []; draft.messages = []; draft.inbox = []; draft.steers = []; draft.turns = []; draft.pendingInteractions = []; delete draft.interactionResults; draft.resets = [];
       delete draft.parkedPlan;
       draft.nativeSessionId = undefined; draft.executionId = undefined; draft.paused = true;
     }, null, true);
@@ -1021,15 +1201,7 @@ export class SessionStore {
       if (!row || !changed || changed.has(msgId)) return null;
       payload = row.payload;
     }
-    if (offset < 0 || offset > payload.length) return null;
-    // Room for the reply around the piece.
-    let end = offset, size = encodedBytes({ chunk: "", done: false });
-    while (end < payload.length) {
-      const block = Math.min(8192, payload.length - end), bytes = Buffer.byteLength(JSON.stringify(payload.slice(end, end + block))) - 2;
-      if (end > offset && size + bytes > budget) break;
-      size += bytes; end += block;
-    }
-    return { chunk: payload.slice(offset, end), done: end === payload.length };
+    return rowPart(payload, offset, budget);
   }
 
   /** Keeps the version of a row sent as a stub for its read's pieces, bounded in total size and age. */
@@ -1065,6 +1237,7 @@ export class SessionStore {
     });
     let imported = 0;
     await this.update(chatId, (draft) => {
+      if (this.cutting.has(chatId)) throw new WorkspaceError("CONVERSATION_MUTATING", "This conversation is being reset.");
       // Legacy imports carry no cut revision. After a worker-owned cut, none
       // can prove they precede its retained history rather than resurrect it.
       if (draft.historyRevision) return;
@@ -1088,6 +1261,8 @@ export class SessionStore {
       });
       upsertRows(draft.rows, canonicalRows);
       const incoming = new Map(transcript(canonicalRows).map((message) => [message.id, message]));
+      if ([...incoming.values()].some(message => changedUserText(current.get(message.id), message)))
+        draft.userRevision = (draft.userRevision ?? 0) + 1;
       draft.messages = draft.rows.flatMap((row) => {
         const message = incoming.get(row.msgId) ?? current.get(row.msgId);
         return message ? [message] : [];
@@ -1101,17 +1276,17 @@ export class SessionStore {
       if (draft.executionId !== value.request.executionId) throw new WorkspaceError("session-expired", "This execution has ended.");
       if (value.kind === "permission") dismissParkedPlan(draft);
       (draft.pendingInteractions ??= []).push(value);
-      recordNotification(draft, notification);
+      recordInteraction(draft, notification, value.kind === "permission" ? { permission: { state: "waiting" } } : undefined);
     });
   }
 
-  async finishInteraction(chatId: string, value: SavedInteraction, notification: SessionNotification): Promise<void> {
+  async finishInteraction(chatId: string, value: SavedInteraction, notification: SessionNotification, result: InteractionRecord): Promise<void> {
     await this.update(chatId, draft => {
       if (draft.executionId !== value.request.executionId ||
           !draft.pendingInteractions?.some(item => item.id === value.id && item.kind === value.kind))
         throw new WorkspaceError("session-expired", "This request is no longer pending.");
       draft.pendingInteractions = (draft.pendingInteractions ?? []).filter(item => item.id !== value.id);
-      recordNotification(draft, notification);
+      recordInteraction(draft, notification, result);
     });
   }
 
@@ -1176,7 +1351,7 @@ export class SessionStore {
       draft.chat!.permissionMode = approved ? "danger" : "plan";
       draft.chat!.lastModeId = mode;
       recordUser(draft, entry);
-      recordNotification(draft, notification);
+      recordInteraction(draft, notification, interactionRecord(waiting, response, { reason: "answered" }));
       delete draft.parkedPlan;
       return notification;
     }, undefined, false, () => {
@@ -1187,6 +1362,7 @@ export class SessionStore {
 
   async fold(chatId: string, notification: SessionNotification, currentOwner?: () => boolean): Promise<false | void> {
     return this.serialize(chatId, () => {
+      if (this.cutting.has(chatId)) return false;
       if (currentOwner && !currentOwner()) return;
       const current = this.sessions.get(chatId);
       if (!current) throw new Error("Unknown chat.");
@@ -1200,14 +1376,23 @@ export class SessionStore {
         if (dismissal(saved) && saved?.kind === "tool") notification = { ...notification,
           update: { ...update, status: "failed", rawOutput: saved.rawOutput } };
       }
-      const { messages: folded, rows: changed } = foldTranscript(previous, notification);
+      const { messages: folded, rows: changed, userChanged } = foldTranscript(previous, notification);
       if (!changed.length) return;
       // Keep immutable message objects and row payload strings shared. A token
       // must not clone or JSON-encode all earlier turns in a long conversation.
       const rows = current.rows.slice();
       upsertRows(rows, changed);
-      const continuation = (current.continuation ?? 0) + (changed.some(row => !current.rows.some(existing => existing.msgId === row.msgId)) ? 1 : 0);
-      this.sessions.set(chatId, { ...current, continuation, messages: folded, rows });
+      // A failed start can arrive through the live stream or finish(). The
+      // matching notice is part of the prompt, not a continuation past it.
+      const update = notification.update;
+      const failure = update.sessionUpdate === "error_notice" && update.turnFailure?.turnId;
+      const failedStart = failure && current.resets?.some(reset =>
+        reset.replacementId === failure && reset.cutRevision === current.historyRevision);
+      const continuation = (current.continuation ?? 0) + (!failedStart && changed.some(row =>
+        !current.rows.some(existing => existing.msgId === row.msgId)) ? 1 : 0);
+      const next = { ...current, continuation, messages: folded, rows };
+      if (userChanged) next.userRevision = (current.userRevision ?? 0) + 1;
+      this.sessions.set(chatId, next);
       this.recordMessageChange(chatId, changed.map(row => row.msgId), false);
       this.dirty.add(chatId);
       if (!this.timers.has(chatId)) {
@@ -1227,14 +1412,14 @@ export class SessionStore {
     });
   }
 
-  async enqueue(chatId: string, input: PromptInput, admit?: () => void): Promise<{ entry: InboxEntry; duplicate: boolean }> {
-    return this.change(chatId, (draft) => {
+  async enqueue(chatId: string, input: PromptInput, admit?: () => void, edit?: (draft: SessionData) => Promise<void>): Promise<{ entry: InboxEntry; duplicate: boolean }> {
+    return this.change(chatId, async (draft) => {
       admit?.();
       const existing = draft.inbox.find((entry) => entry.requestId === input.requestId || entry.userMessageId === input.userMessageId);
       if (existing) {
         if (JSON.stringify(existing.prompt) !== JSON.stringify(input.prompt) || JSON.stringify(existing.bubble) !== JSON.stringify(input.bubble) ||
             existing.planReview?.id !== input.planReview?.id || existing.planReview?.decision !== input.planReview?.decision ||
-            existing.reviewerUserId !== input.reviewerUserId ||
+            existing.reviewerUserId !== input.reviewerUserId || existing.speed !== input.speed ||
             existing.senderUserId !== undefined && input.senderUserId !== undefined && existing.senderUserId !== input.senderUserId)
           throw new Error("That message was already submitted with different content.");
         if (!input.planReview && input.outbox) this.numbered(draft, input.outbox.epoch);
@@ -1251,6 +1436,12 @@ export class SessionStore {
         if (draft.inbox.some(entry => entry.planReview?.id === waiting.id && (entry.state === "queued" || entry.state === "running")))
           throw new WorkspaceError("session-expired", "A decision for this plan is already awaiting confirmation.");
       } else if (input.outbox) this.numbered(draft, input.outbox.epoch);
+      // The server offers a later sequence only once earlier queued deliveries
+      // have settled. A refused speed delivery can therefore never hold the head.
+      if (input.outbox) draft.inbox = draft.inbox.filter(item =>
+        !item.speed || item.state !== "queued" || !item.outbox || item.outbox.acknowledged || item.outbox.dispatchId ||
+        BigInt(item.outbox.sequence) >= BigInt(input.outbox!.sequence));
+      if (edit) await edit(draft);
       const entry: InboxEntry = { ...input, state: "queued" };
       draft.continuation = (draft.continuation ?? 0) + 1;
       // A new explicit Send resumes Stop's pause and takes precedence over
@@ -1258,6 +1449,7 @@ export class SessionStore {
       const firstQueued = draft.inbox.findIndex((item) => item.state === "queued");
       if (draft.paused && firstQueued >= 0) draft.inbox.splice(firstQueued, 0, entry);
       else draft.inbox.push(entry);
+      if (edit) recordUser(draft, entry);
       draft.paused = false;
       return { entry, duplicate: false };
     });
@@ -1274,7 +1466,7 @@ export class SessionStore {
     });
   }
 
-  async finish(chatId: string, requestId: string, response?: PromptResponse, error?: string, failureNotice?: SessionNotification, failure?: BridgeAgentFailure): Promise<void> {
+  async finish(chatId: string, requestId: string, response?: PromptResponse, error?: string, failureNotice?: SessionNotification, failure?: BridgeAgentFailure, modelOverloaded = false): Promise<void> {
     await this.update(chatId, (draft) => {
       const entry = draft.inbox.find((entry) => entry.requestId === requestId);
       if (!entry || (entry.state !== "running" && !(entry.outbox && entry.state === "queued"))) return;
@@ -1283,6 +1475,7 @@ export class SessionStore {
       entry.response = entry.state === "cancelled" ? { ...response, stopReason: "cancelled" } : response;
       entry.error = error;
       if (entry.state === "failed" && failure) entry.failure = failure;
+      if (entry.state === "failed" && entry.outbox && modelOverloaded) entry.modelOverloaded = true;
       if (entry.state === "failed" && failureNotice) {
         // The reporter observes this terminal state as soon as change() saves
         // it. Commit the user row and notice in that same durable snapshot.
@@ -1301,14 +1494,15 @@ export class SessionStore {
       .flatMap(value => value.inbox.filter(entry => entry.outbox).map(entry => ({ chatId: value.chatId, entry }))));
   }
 
-  async receiveOutbox(item: CloudV2PromptDelivery, admit?: () => void, reviewerUserId?: string): Promise<InboxEntry> {
+  async receiveOutbox(item: CloudV2PromptDelivery, admit?: () => void, reviewerUserId?: string, edit?: (draft: SessionData) => Promise<void>): Promise<InboxEntry> {
     const { payload, receipt, deliveryId } = item;
     const { entry } = await this.enqueue(payload.chatId, { requestId: `outbox:${payload.userMessageId}`,
       userMessageId: payload.userMessageId, prompt: payload.prompt, bubble: payload.bubble, startedAt: payload.startedAt,
       ...(item.senderUserId ? { senderUserId: item.senderUserId } : {}),
       ...(item.senderUserId && item.senderName ? { senderName: item.senderName } : {}),
       ...(payload.planReview ? { planReview: payload.planReview, reviewerUserId } : {}),
-      outbox: { deliveryId, epoch: receipt.epoch, sequence: receipt.sequence, model: payload.model, effort: payload.effort, mode: payload.mode, permissionMode: payload.permissionMode, acknowledged: false } }, admit);
+      ...(payload.speed !== undefined ? { speed: payload.speed } : {}),
+      outbox: { deliveryId, epoch: receipt.epoch, sequence: receipt.sequence, model: payload.model, effort: payload.effort, mode: payload.mode, permissionMode: payload.permissionMode, acknowledged: false } }, admit, edit);
     return entry;
   }
 
@@ -1344,7 +1538,8 @@ export class SessionStore {
       const entry = draft.inbox.find(value => value.requestId === requestId);
       if (!entry?.outbox || entry.state !== "running") return;
       if (entry.accessEnded) entry.state = "interrupted";
-      else if (entry.cancelRequested || cancelled) entry.state = "cancelled";
+      // Only a confirmed Codex read wins a race with Stop. Revocation still wins.
+      else if (cancelled || (entry.cancelRequested && !(draft.chat?.agentId === "codex" && outcome === "delivered"))) entry.state = "cancelled";
       else if (outcome === "queued") { entry.state = "queued"; entry.outbox.steerDeclined = true; }
       else if (outcome === "delivered") { entry.state = "completed"; entry.outbox.accepted = true; recordUser(draft, entry, turnId); }
       else entry.state = "interrupted";
@@ -1513,7 +1708,13 @@ export class SessionStore {
     try {
       const file = await open(temporary, "wx", 0o600);
       const { messages: _liveMessages, ...saved } = data;
-      try { await file.writeFile(JSON.stringify(saved)); await file.sync(); } finally { await file.close(); }
+      // Before the dispatch fsync, only a fresh server delivery can authorize
+      // this message. Keep it off a previous worker's FIFO: that worker cannot
+      // receive the speed choice and would wait forever for its ACK.
+      const awaitingRedelivery = saved.inbox.filter(item => item.speed && item.state === "queued" && !item.outbox?.dispatchId);
+      const disk = awaitingRedelivery.length ? { ...saved, awaitingRedelivery,
+        inbox: saved.inbox.filter(item => !awaitingRedelivery.includes(item)) } : saved;
+      try { await file.writeFile(JSON.stringify(disk)); await file.sync(); } finally { await file.close(); }
       await rename(temporary, destination);
       onReplace?.();
       const directory = await open(this.directory, constants.O_RDONLY);

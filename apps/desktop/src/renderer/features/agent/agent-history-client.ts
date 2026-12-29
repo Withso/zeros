@@ -31,6 +31,7 @@ import {
   bridgeChatList,
   bridgeChatSnapshot,
   bridgeChatDelete,
+  bridgeChatDeleteUnused,
   bridgeChatClearProviderIdentity,
   bridgeChatSwitchAgent,
   bridgeChatBulkUpsert,
@@ -38,6 +39,7 @@ import {
   bridgeMessageWindow,
   bridgeMessageWindowSnapshot,
   bridgeMessageWindowOlder,
+  bridgePreviousMessageId,
   bridgeMessagePrompts,
   bridgeMessageClear,
   bridgeMessageTruncateFrom,
@@ -197,6 +199,11 @@ export async function windowMessagesSnapshot(
   const leadingPrompt = leadingPromptFromWire(turnOpening, messages, source);
   return { ...rest, messages, ...(rest.complete !== undefined ? { complete: rest.complete && messages.length === page.messages.length } : {}),
     ...(leadingPrompt ? { leadingPrompt } : {}) };
+}
+
+export async function probeOlderMessages(chatId: string, beforeMsgId: string) {
+  const id = await bridgePreviousMessageId(requireBridge("check for older messages"), chatId, beforeMsgId);
+  return id ? [{ id }] : [];
 }
 
 /** Fetch the next page of older messages relative to the oldest
@@ -607,6 +614,8 @@ export interface ChatRowWire {
   /** Read-only `zeros local` lineage; omitted for a chat no agent started. */
   parentChatId?: string | null;
   rootChatId?: string | null;
+  /** The agent's status, read-only (readStatusNote checks it); absent from an engine or worker that has none. */
+  statusNote?: unknown;
 }
 
 export async function dbListChats(): Promise<ChatRowWire[]> {
@@ -620,6 +629,11 @@ export async function dbChatSnapshot(): Promise<ChatSnapshotWire> {
 
 export async function dbDeleteChat(id: string): Promise<void> {
   await bridgeChatDelete(requireBridge("delete the chat"), id);
+}
+
+/** Local only: see bridgeChatDeleteUnused. */
+export async function dbDeleteUnusedChat(id: string, draft = false): Promise<void> {
+  await bridgeChatDeleteUnused(requireBridge("close the chat"), id, draft);
 }
 
 export async function dbClearChatProviderIdentity(input: {

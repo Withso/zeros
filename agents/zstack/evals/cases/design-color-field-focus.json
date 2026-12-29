@@ -1,0 +1,9 @@
+{
+  "id": "design-color-field-focus",
+  "kind": "replay",
+  "area": "desktop-design",
+  "fixedBy": "pr:3605",
+  "symptom": "After Enter saved the color or opacity of a text layer, an immediate Shift+Enter left the layer selected. The input had blurred and the canvas did not yet have focus.",
+  "rule": "Give the keyboard back to the field’s owner on Enter, before the next shortcut. Cover the next key without waiting for a save or the next paint. Keep popovers open and return to edited words where appropriate.",
+  "check": "pnpm test:ui-smoke --scenario=design-style-card"
+}

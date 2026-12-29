@@ -106,6 +106,7 @@ import {
   upsertLocalFollow,
   type LocalNotificationRow,
 } from "../db/local-orchestration";
+import { driveFolders } from "../drive/folders";
 import { searchMessages } from "../db/messages";
 import { listTurnsForChat } from "../db/turns";
 import { assertAnswerAllowed, cardKind, parseCardId, projectCard } from "./cards";
@@ -280,11 +281,33 @@ export class LocalOrchestrationService {
     signal?: AbortSignal,
   ): Promise<unknown> {
     const ctx = this.context(scope);
+    if (command.startsWith("drive.") && !driveFolders()) throw new LocalOrchestrationError("USAGE", "Unknown command drive.");
     if (command !== "tools" && LOCAL_MUTATING_COMMANDS.has(command)) {
       if (command === "card.answer") this.assertActiveTurn(ctx);
       else this.assertCanMutate(ctx);
     }
     switch (command) {
+      case "drive.list":
+      case "drive.status":
+      case "drive.history":
+      case "drive.search":
+      case "drive.get":
+      case "drive.save":
+      case "drive.add":
+      case "drive.undo":
+      case "drive.delete":
+      case "drive.restore": {
+        const { owner } = ctx;
+        const active = () => {
+          const current = this.context(scope);
+          if (current.owner.id !== owner.id || current.owner.path !== owner.path || current.caller.archived)
+            throw new LocalOrchestrationError("NOT_LOCAL", "This chat changed workspaces.");
+          if (LOCAL_MUTATING_COMMANDS.has(command)) this.assertCanMutate(current);
+          else this.assertActiveTurn(current);
+        };
+        return driveFolders()!.command(owner.path, owner.kind === "worktree" ? owner.id : undefined,
+          scope.chatId, scope.agentId, command, args, active, signal, requestId);
+      }
       case "tools":
         return this.workspaceTool(ctx, { ...args, requestId }, signal);
       case "whoami":

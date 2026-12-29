@@ -45,13 +45,14 @@ describe("electron:cloud control plane", () => {
     expect(webEnvironment(w, p, ports.api)).not.toHaveProperty("CLOUD_V2_CHECKPOINT_RETRY_ENABLED");
   });
 
-  it("passes each cloud v2 switch the launching process sets, and none it does not", () => {
+  it("passes each cloud v2 and plan switch the launching process sets, and none it does not", () => {
     const { workspace: w, profile: p } = fixture();
     const runtime = { ZEROS_CLOUD_V2_RUNTIME_SHA256: RUNTIME };
     const off = backendEnvironment(w, p, ports, run, runtime);
     for (const name of CLOUD_V2_SWITCHES) expect(off).not.toHaveProperty(name);
     const on = { CLOUD_V2_READY_COPIES_ENABLED: "true", CLOUD_V2_PERSONAL_CLOUD_ENABLED: "true", CLOUD_V2_RETENTION_ENABLED: "true",
-      CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto", CLOUD_V2_READY_COPY_VERIFY_FORK: "false", CLOUD_V2_CHECKPOINT_RETRY_ENABLED: "true" };
+      CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto", CLOUD_V2_READY_COPY_VERIFY_FORK: "false", CLOUD_V2_CHECKPOINT_RETRY_ENABLED: "true",
+      ORGANIZATION_PLANS_ENABLED: "true", ORGANIZATION_PLAN_OPS_ENABLED: "false" };
     expect(backendEnvironment(w, p, ports, run, { ...runtime, ...on })).toMatchObject(on);
     // A blank value is unset, and nothing else is taken from the launching process.
     const { CLOUD_V2_RETENTION_ENABLED: _blank, ...rest } = on;

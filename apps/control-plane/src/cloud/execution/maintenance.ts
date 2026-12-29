@@ -105,6 +105,8 @@ export class CloudExecutionMaintenance {
         SELECT $1,least(
           clock_timestamp()+make_interval(secs=>$2::double precision/1000),
           (SELECT min(client_token_expires_at) FROM live),
+          CASE WHEN nullif(current_setting('app.organization_plans',true),'') IS NOT NULL
+            THEN organization_plan_next_boundary((SELECT org_id FROM live LIMIT 1)) END,
           (SELECT min(s.provider_session_expires_at) FROM auth_sessions s JOIN live l ON l.provider_session_id=s.provider_session_id
             AND s.user_id=l.user_id AND s.provider='workos'),
           (SELECT min(edge) FROM organization_member_seat_periods p CROSS JOIN LATERAL unnest(p.hold_periods) r

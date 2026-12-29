@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { CloudAgentProviderSchema } from "./agent-providers";
+import { AGENT_PROVIDERS, CloudAgentProviderSchema } from "./agent-providers";
 
 export const CloudProviderFailureSchema = z.object({
   source: z.literal("provider"),
@@ -67,7 +67,7 @@ export function cloudFailureMessage(failure: CloudFailure, mcpServerName?: strin
     case "rate-limited": return "The provider's usage or rate limit was reached. Try again later.";
     case "session-expired": return "The provider session is no longer available. Start a new session to continue.";
     case "model-unavailable": return "This model is unavailable for the provider account. Choose another model.";
-    case "provider-unavailable": return "The provider could not be reached or is temporarily unavailable. Try again later.";
+    case "provider-unavailable": return `${AGENT_PROVIDERS[failure.provider].name} could not be reached or is temporarily unavailable. Try again later.`;
     case "creator-required": return "This workspace has no Creator. An admin can reassign it.";
     case "sign-in-required": return "This MCP server requires sign-in. Connect the server to continue.";
     case "sign-in-refused": return "Access to this MCP server was refused. Check the server connection and account permissions.";

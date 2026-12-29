@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { collapseDesignFrameLayers, designFrameDisclosure, resetDesignLayerDisclosureForTests, toggleDesignLayerExpanded } from "../state/design-layer-disclosure";
-import { bringDesignPanelsBack, designOnlyCanvas, forgetDesignCards, setDesignCardOutOfView, setDesignOnlyCanvas, shownDesignCard, toggleDesignFullPanel, toggleDesignLayersCard, toggleDesignStyleCard } from "../state/design-cards";
+import { bringDesignPanelsBack, designCardSpot, designOnlyCanvas, forgetDesignCards, setDesignCardSpot, setDesignOnlyCanvas, shownDesignCard, toggleDesignFullPanel, toggleDesignLayersCard, toggleDesignStyleCard } from "../state/design-cards";
 import { designWorkspaceView, useDesignWorkspaceUiStore } from "../state/design-workspace-ui";
 
 const select = (frame: string, nodeId: string | null = null) =>
@@ -34,6 +34,24 @@ describe("the Layers card", () => {
     toggleDesignLayersCard("ws");
     toggleDesignLayersCard("ws", ["home.html"]);
     expect(designFrameDisclosure("ws", "home.html")).toEqual({ treeExpanded: true, expandedNodeIds: ["home-hero"] });
+  });
+
+  it("keeps the place a person gave it until it is closed", () => {
+    const spot = { side: "left", x: 40, y: 60 } as const;
+    toggleDesignLayersCard("ws");
+    expect(designCardSpot(shown())).toBeNull();
+    setDesignCardSpot(shown()!, spot);
+    select("pricing.html");
+    expect(designCardSpot(shown())).toBeNull();
+    select("home.html", "home-hero");
+    expect(designCardSpot(shown())).toEqual(spot);
+    setDesignOnlyCanvas("ws", true);
+    bringDesignPanelsBack("ws");
+    expect(designCardSpot(shown())).toEqual(spot);
+    toggleDesignLayersCard("ws");
+    toggleDesignLayersCard("ws");
+    expect(shown()).not.toBeNull();
+    expect(designCardSpot(shown())).toBeNull();
   });
 
   it("stays with its frame: hidden on another one, back on its own", () => {
@@ -75,17 +93,6 @@ describe("the Layers card", () => {
     select("home.html");
     setSelection("ws", "home.html", null, undefined, { removed: true });
     select("pricing.html");
-    expect(shown()).toBeNull();
-  });
-
-  it("opens again when its frame took it out of view", () => {
-    toggleDesignLayersCard("ws");
-    const away = shown()!;
-    setDesignCardOutOfView(away, true);
-    toggleDesignLayersCard("ws");
-    expect(shown()).toEqual({ frame: "home.html" });
-    expect(shown()).not.toBe(away);
-    toggleDesignLayersCard("ws");
     expect(shown()).toBeNull();
   });
 

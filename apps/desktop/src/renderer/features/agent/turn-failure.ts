@@ -6,7 +6,8 @@ import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
 import { BEDROCK_UNMAPPED_MODEL_MESSAGE, isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
-import { isOlderCliVersion, parseProviderBinaryOverride, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
+import { isVertexAccessError, isVertexModelMissing, isVertexProjectMissing } from "@zeros/protocol/claude-vertex";
+import { isOlderCliVersion, parseProviderBinaryOverride, PROVIDER_OUTAGE_CODE, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import { isProviderWorkEvent } from "./transcript-notices";
 
@@ -18,12 +19,14 @@ export interface TurnFailure {
   kind: string;
   newChatAllowed: boolean;
   title?: string;
-  remedy?: "api-key" | "sign-in" | "model" | "usage" | "retry" | "bedrock" | "codex-policy";
+  remedy?: "api-key" | "sign-in" | "model" | "usage" | "retry" | "bedrock" | "vertex" | "vertex-model" | "codex-policy";
   provider?: string;
   /** Team sharing: the person has no login of their own for this agent; their own sign-in fixes it, and the unsent message can be retried. */
   ownAccount?: true;
   /** Epoch ms when the provider's rate limit resets; Retry waits for it. */
   retryAt?: number;
+  /** Epoch ms when the Claude or Codex usage limit that stopped the turn resets. */
+  limitResetsAt?: number;
   /** Cursor account and policy limits read as information, not alarms. */
   tone?: "neutral";
   /** Claude needs updated Consumer Terms accepted on claude.ai or in its own terminal UI. */
@@ -32,7 +35,15 @@ export interface TurnFailure {
   customBinary?: { provider: "claude" | "codex"; version?: string; bundledVersion?: string };
   /** The conversation no longer fits the model's context window. */
   contextFull?: true;
+  /** The agent's company is down or overloaded. Its public status page, unless the message links it already. */
+  outage?: { statusPage?: { company: string; url: string } };
 }
+
+const STATUS_PAGES: Record<string, { company: string; url: string } | undefined> = {
+  claude: { company: "Claude", url: "https://status.claude.com" },
+  codex: { company: "OpenAI", url: "https://status.openai.com" },
+  cursor: { company: "Cursor", url: "https://status.cursor.com" },
+};
 
 /** Cursor notice codes whose card is the neutral (grey) notice. */
 const NEUTRAL_CURSOR_CODES = new Set<string>([CURSOR_MCP_SERVERS_BLOCKED]);
@@ -188,22 +199,28 @@ export function turnFailureForCard(input: {
       title: credentials ? "Amazon Bedrock credentials need attention" : "Amazon Bedrock model access denied",
       message: credentials ? "Refresh your AWS credentials and check the selected profile." : "Check model access in the selected AWS region.",
     };
+    const vertex = vertexFailure(raw, kind);
+    if (vertex) return { kind, provider, newChatAllowed: false, ...vertex };
   }
   const cleaned = failureLine(message) || "The provider could not complete the request.";
   const disabledSubscription = /your organization has disabled Claude subscription access for Claude Code/i.test(raw);
-  const invalidKey = /\b(?:invalid|incorrect|expired|missing|revoked) (?:[\w-]+ )?API key\b|\bAPI key (?:is |was )?(?:invalid|incorrect|expired|missing|revoked)\b/i.test(raw);
+  const invalidKey = provider !== "opencode" && provider !== "antigravity" &&
+    /\b(?:invalid|incorrect|expired|missing|revoked) (?:[\w-]+ )?API key\b|\bAPI key (?:is |was )?(?:invalid|incorrect|expired|missing|revoked)\b/i.test(raw);
   const modelAccess = kind === "model-unavailable" || (cloud?.source === "provider" && cloud.reason === "model-unavailable") ||
     (!cloud && provider === "claude" && raw.includes(BEDROCK_UNMAPPED_MODEL_MESSAGE)) ||
     /(?:does not have|don't have|no) access to (?:the )?model\b/i.test(raw);
+  const down = nativeCode === PROVIDER_OUTAGE_CODE || (cloud?.source === "provider" && cloud.reason === "provider-unavailable");
   const apiError = /(?:API Error\b|unexpected status|HTTP)\s*:?\s*[45]\d\d\b/i.test(raw) && raw.includes("{");
   const remedy = disabledSubscription || invalidKey ? "api-key" :
     (kind === "auth-required" || (cloud?.source === "provider" && cloud.reason === "auth-required")) && !organizationMessage && !ownAccount ? "sign-in" :
-    modelAccess ? "model" : kind === "rate-limited" ? "usage" : apiError ? "retry" : undefined;
+    modelAccess ? "model" : kind === "rate-limited" && !down ? "usage" : apiError ? "retry" : undefined;
   const newChatAllowed = (!remedy || remedy === "usage") && !organizationMessage && !terms && ![
     "auth-required", "verification-required", "cloud-credentials-unavailable",
   ].includes(kind);
   const retryAt = [notice?.retryAt, input.fallback?.retryAt, cloud?.source === "provider" ? cloud.retryAt : undefined]
     .find((value): value is number => Number.isSafeInteger(value) && (value as number) > 0);
+  const limitResetsAt = remedy === "usage" && (provider === "claude" || provider === "codex")
+    ? notice?.limitResetsAt ?? (notice ? undefined : input.fallback?.limitResetsAt) : undefined;
   const neutral = provider === "cursor" && (kind === "rate-limited" || NEUTRAL_CURSOR_CODES.has(notice?.code ?? ""));
   const binary = parseProviderBinaryOverride(notice?.providerBinary);
   const binaryProvider = provider === "claude" ? "claude" : provider === "codex" ? "codex" : undefined;
@@ -217,20 +234,47 @@ export function turnFailureForCard(input: {
   const detail = disabledSubscription ? "Use an Anthropic API key, or ask your admin to turn it on." :
     invalidKey ? "Update your API key in provider settings, then retry." :
     remedy === "retry" ? (failureLine(raw).split("\n", 1)[0] || cleaned) : cleaned;
+  const shown = (!title && remedy !== "retry" && cloud && !ownAccount && !(!notice && !input.fallback && input.recoveryFailure)
+    ? limitResetsAt && provider ? `${AGENT_NAMES[provider as "claude" | "codex"]}'s usage limit was reached.` : cloudFailureMessage(cloud)
+    : detail).slice(0, 8000);
+  const statusPage = down && provider && !/https?:\/\/status\./i.test(shown) ? STATUS_PAGES[provider] : undefined;
   return {
     ...(cloud ? { cloud } : {}),
-    message: (!title && remedy !== "retry" && cloud && !ownAccount && !(!notice && !input.fallback && input.recoveryFailure)
-      ? cloudFailureMessage(cloud) : detail).slice(0, 8000),
+    message: shown,
     ...(title ? { title } : {}),
     ...(remedy ? { remedy, ...(provider ? { provider } : {}) } : {}),
     kind,
     newChatAllowed,
     ...(ownAccount ? { ownAccount: true as const } : {}),
     ...(retryAt ? { retryAt } : {}),
+    ...(limitResetsAt ? { limitResetsAt } : {}),
     ...(neutral ? { tone: "neutral" as const } : {}),
     ...(terms ? { terms } : {}),
     ...(customBinary ? { customBinary } : {}),
     ...(contextFull ? { contextFull: true as const } : {}),
+    ...(down ? { outage: statusPage ? { statusPage } : {} } : {}),
+  };
+}
+
+function vertexFailure(raw: string, kind: string): Pick<TurnFailure, "remedy" | "title" | "message"> | undefined {
+  // Zeros names the route it set up. Claude's own settings can also turn it on.
+  if (!/\bGoogle Cloud (?:Vertex AI|credentials|authentication failed)\b/i.test(raw)) return;
+  if (isVertexModelMissing(raw)) return {
+    remedy: "vertex-model", title: "Model unavailable on Google Cloud",
+    message: "Enable this model in Google Cloud, or choose another. Newer models need the region global, us or eu.",
+  };
+  if (isVertexProjectMissing(raw)) return {
+    remedy: "vertex", title: "Google Cloud project missing", message: "Add a project ID in Claude settings, then retry.",
+  };
+  // Google names the permission, API or terms that are missing, so show its own words.
+  if (isVertexAccessError(raw)) return {
+    remedy: "vertex", title: "Google Cloud refused the request",
+    message: failureLine(/\bAPI Error: 403\s+([^\n]+)/.exec(raw)?.[1] ?? "").slice(0, 1000) ||
+      "Check the project's permissions and model access in Google Cloud.",
+  };
+  if (kind === "auth-required" || kind === "cloud-credentials-unavailable") return {
+    remedy: "vertex", title: "Google Cloud credentials need attention",
+    message: "Run gcloud auth application-default login in a terminal, or replace your key file if you use one. Then retry.",
   };
 }
 
@@ -270,7 +314,7 @@ export function turnFailureDisplay(failure: TurnFailure, creatorName: string | n
   // viewer can connect fixes it, whoever pays. Provider actions stay for the provider rejecting the viewer's own login.
   if (reason === "credentials-unavailable")
     return { message: "Couldn't start this turn. Try again.", retry: true, reconnect: false, reconnectLabel: undefined, reassign: false };
-  if (failure.remedy === "bedrock")
+  if (failure.remedy === "bedrock" || failure.remedy === "vertex" || failure.remedy === "vertex-model")
     return { message: failure.message, retry: true, reconnect: true, reconnectLabel: "Open Claude settings", reassign: false };
   if (failure.remedy === "sign-in" && !failure.cloud)
     return { message: `Sign in to ${providerName?.trim() || "your provider"} to continue`, retry: true, reconnect: true, reconnectLabel: "Sign in", reassign: false };

@@ -247,8 +247,9 @@ const registry = (): BridgeRegistryAgent[] =>
         }
       : {}),
     ...(id === "claude" && getProviderPrefs(id).bedrock ? { bedrockRegion: getProviderPrefs(id).awsRegion || "us-east-1" } : {}),
+    ...(id === "claude" && getProviderPrefs(id).vertex ? { vertexRegion: getProviderPrefs(id).vertexRegion || "global" } : {}),
     authenticated:
-      (id === "claude" && getProviderPrefs(id).bedrock === true) || staleCredentialHint ||
+      (id === "claude" && (getProviderPrefs(id).bedrock || getProviderPrefs(id).vertex) === true) || staleCredentialHint ||
       (getProviderPrefs(id).authMethod === "apiKey"
         ? secrets.has(accounts[id]) ||
           (apiKeyFixture === id && params.get("keySource") !== "none")
@@ -715,6 +716,9 @@ RuntimeClient.prototype.request = async function <
     rows.set(chatId, existing);
     initialTurnId = existing[0]?.id ?? initialTurnId;
     result = { imported: messages.length };
+  } else if (request.op === "turns.reset") {
+    rows.delete(chatId);
+    result = { truncated: 1, resetId: "" };
   } else if (request.op === "messages.truncateFrom") {
     rows.delete(chatId);
     result = { removed: 1 };

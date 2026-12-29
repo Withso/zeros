@@ -33,6 +33,7 @@ import type { RendererContext } from "./types";
 import { isInBetweenMessage } from "../turn-partition";
 import { useTurnDisclosure, useTurnDisclosureStore } from "../turn-disclosures";
 import { useStepDisclosure } from "../step-disclosures";
+import { useFindFold } from "../find/find-folds";
 import { useShowAllSteps } from "../../settings/show-all-steps";
 import { gatedEventIds, isWorkingGroup, workingFeedEvents, workingGroupSpan } from "../working-group";
 import {
@@ -109,6 +110,11 @@ export const EventStripe = memo(function EventStripe({
       for (const id of thoughts) store?.set(id, "details", next);
     },
   } : null);
+  useFindFold({
+    open: !group || open,
+    reveal: () => setOpen(true),
+    holds: ({ path }) => events.some((event) => path.includes(event.id)),
+  });
   if (events.length === 0) return null;
 
   const awaiting = gatedEventIds(events, ctx.pendingPermission?.request.toolCall.toolCallId, ctx.pendingQuestionToolCallIds);

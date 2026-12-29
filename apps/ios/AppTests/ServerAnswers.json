@@ -159,9 +159,11 @@
         "placement": "cloud",
         "version": 2,
         "chatEdits": 1,
+        "wakesOnUseUntil": "2026-01-01T00:10:00.000Z",
         "viewerRole": "creator",
         "readOnly": false,
         "canExecute": true,
+        "teamWriting": 1,
         "canManage": true,
         "following": true,
         "pinned": true,
@@ -293,9 +295,11 @@
         "placement": "cloud",
         "version": 2,
         "chatEdits": 1,
+        "wakesOnUseUntil": "2026-01-01T00:10:00.000Z",
         "viewerRole": "creator",
         "readOnly": false,
         "canExecute": true,
+        "teamWriting": 1,
         "canManage": true,
         "following": true,
         "pinned": true,
@@ -426,9 +430,11 @@
       "placement": "cloud",
       "version": 2,
       "chatEdits": 1,
+      "wakesOnUseUntil": "2026-01-01T00:10:00.000Z",
       "viewerRole": "creator",
       "readOnly": false,
       "canExecute": true,
+      "teamWriting": 1,
       "canManage": true,
       "following": true,
       "pinned": true,
@@ -557,9 +563,11 @@
       "placement": "cloud",
       "version": 2,
       "chatEdits": 1,
+      "wakesOnUseUntil": "2026-01-01T00:10:00.000Z",
       "viewerRole": "creator",
       "readOnly": false,
       "canExecute": true,
+      "teamWriting": 1,
       "canManage": true,
       "following": true,
       "pinned": true,
@@ -598,9 +606,23 @@
               "low",
               "medium"
             ],
-            "defaultEffort": "medium"
+            "defaultEffort": "medium",
+            "supportsFast": true
           }
-        ]
+        ],
+        "usage": {
+          "provider": "claude",
+          "plan": "Pro",
+          "windows": [
+            {
+              "id": "five-hour",
+              "usedPercent": 91.5,
+              "resetsAt": 1800003600000,
+              "observedAt": 1800000000000,
+              "cycleId": "cycle"
+            }
+          ]
+        }
       }
     ],
     "permissionModes": [
@@ -650,6 +672,17 @@
       }
     ]
   },
+  "prompts.delayed": {
+    "receipt": {
+      "workspaceId": "44444444-4444-4444-8444-444444444444",
+      "chatId": "contract-chat",
+      "userMessageId": "77777777-7777-4777-8777-777777777777",
+      "sequence": "1",
+      "epoch": "0",
+      "acceptedAt": "2026-01-01T00:00:00.000Z",
+      "workspaceState": "running"
+    }
+  },
   "prompts.send": {
     "receipt": {
       "workspaceId": "44444444-4444-4444-8444-444444444444",
@@ -661,7 +694,20 @@
       "workspaceState": "running"
     }
   },
+  "prompts.start": {
+    "workspace": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "organizationId": "22222222-2222-4222-8222-222222222222"
+    }
+  },
+  "prompts.recover": {
+    "workspace": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "organizationId": "22222222-2222-4222-8222-222222222222"
+    }
+  },
   "prompts.list": {
+    "stopCount": "0.0.0",
     "epoch": "0",
     "items": [
       {
@@ -681,6 +727,7 @@
           "agentId": "claude",
           "model": "contract-model",
           "effort": "medium",
+          "speed": "fast",
           "mode": "prompt",
           "permissionMode": "bypass",
           "planReview": {
@@ -725,13 +772,18 @@
             ]
           }
         },
-        "cancelRequested": false
+        "cancelRequested": false,
+        "startFailed": true,
+        "stoppedByUserId": "11111111-1111-4111-8111-111111111111",
+        "cancelCause": "user",
+        "begun": true
       }
     ],
     "nextAfter": "1",
     "queueRevision": 1
   },
   "prompts.stop": {
+    "result": "stopped",
     "chatId": "contract-chat",
     "epoch": "1"
   },
@@ -741,6 +793,8 @@
         {
           "id": "contract-chat",
           "title": "Chat",
+          "archived": true,
+          "closedAt": 1700000000000,
           "historyCache": {
             "revision": 3,
             "messageCount": 1
@@ -768,7 +822,10 @@
           "kind": "text",
           "payload": "{}",
           "createdAt": 1,
-          "index": 0
+          "index": 0,
+          "permission": { "state": "allowed" },
+          "result": { "reason": "answered", "replyId": "reply-1" },
+          "contextFull": true
         }
       ],
       "historyState": {
@@ -779,7 +836,8 @@
         "msgId": "message-1",
         "kind": "text",
         "payload": "{}",
-        "createdAt": 1
+        "createdAt": 1,
+        "contextFull": true
       }
     },
     "workspace": {
@@ -799,7 +857,10 @@
           "kind": "text",
           "payload": "{}",
           "createdAt": 1,
-          "index": 0
+          "index": 0,
+          "permission": { "state": "allowed" },
+          "result": { "reason": "answered", "replyId": "reply-1" },
+          "contextFull": true
         }
       ],
       "historyState": {
@@ -811,5 +872,256 @@
       "id": "44444444-4444-4444-8444-444444444444",
       "organizationId": "22222222-2222-4222-8222-222222222222"
     }
+  },
+  "workspaces.archive": {
+    "workspace": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "organizationId": "22222222-2222-4222-8222-222222222222",
+      "creatorUserId": "11111111-1111-4111-8111-111111111111",
+      "createdBySessionId": "session",
+      "name": "Example workspace",
+      "number": 2,
+      "title": "Example title",
+      "repository": "example/project",
+      "branch": "zeros/shared",
+      "baseBranch": "main",
+      "state": "stopped",
+      "boatSandboxId": "bx_fixture",
+      "computerBuildId": "77777777-7777-4777-8777-777777777777",
+      "errorCode": "boot_failed",
+      "activeAt": "2026-01-01T00:00:00.000Z",
+      "archivedAt": "2026-01-01T00:00:00.000Z",
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "updatedAt": "2026-01-01T00:00:00.000Z",
+      "setup": {
+        "state": "failed",
+        "startedAt": 1,
+        "finishedAt": 2,
+        "exitCode": 1,
+        "reason": "exit"
+      },
+      "agentCost": {
+        "totalUsd": 1.5,
+        "estimated": true
+      },
+      "sourcePending": false,
+      "sourceExisting": true,
+      "recoverable": true,
+      "privateOwnerUserId": "11111111-1111-4111-8111-111111111111",
+      "projectId": "77777777-7777-4777-8777-777777777777",
+      "checkoutFolder": "project",
+      "folder": "project",
+      "lostWork": {
+        "restored": "2026-01-01T00:00:00.000Z",
+        "stoppedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "unrestoredSubmodules": [
+        {
+          "path": "lib",
+          "reason": "denied",
+          "since": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "preparing": "copy",
+      "keep": false,
+      "archiveReason": "idle",
+      "machineExpectedGoneAt": {
+        "at": "2026-01-01T00:00:00.000Z",
+        "estimate": true
+      },
+      "backupRemovalAt": "2026-01-01T00:00:00.000Z",
+      "restores": "work",
+      "checkoutPath": "/home/user/example/project",
+      "githubUnavailableReason": "denied",
+      "github": {
+        "repositoryId": "42",
+        "branch": "zeros/shared",
+        "baseBranch": "main",
+        "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "prNumber": 12,
+        "prState": "draft",
+        "prUrl": "https://example.invalid/project/pull/12"
+      },
+      "root": "/home/user/example",
+      "repositories": [
+        {
+          "repository": "example/project",
+          "checkoutPath": "/home/user/example/project",
+          "branch": "zeros/shared",
+          "baseBranch": "main",
+          "github": {
+            "repositoryId": "42",
+            "branch": "zeros/shared",
+            "baseBranch": "main",
+            "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "prNumber": 12,
+            "prState": "draft",
+            "prUrl": "https://example.invalid/project/pull/12"
+          },
+          "setup": {
+            "state": "failed",
+            "startedAt": 1,
+            "finishedAt": 2,
+            "exitCode": 1,
+            "reason": "exit"
+          },
+          "environment": {
+            "state": "ready",
+            "errorCode": "denied"
+          }
+        }
+      ],
+      "project": {
+        "id": "77777777-7777-4777-8777-777777777777",
+        "name": "Project"
+      },
+      "placement": "cloud",
+      "version": 2,
+      "chatEdits": 1,
+      "wakesOnUseUntil": "2026-01-01T00:10:00.000Z",
+      "viewerRole": "creator",
+      "readOnly": false,
+      "canExecute": true,
+      "teamWriting": 1,
+      "canManage": true,
+      "following": true,
+      "pinned": true,
+      "capabilities": {
+        "design": false,
+        "browser": false,
+        "simulators": false,
+        "terminal": true,
+        "files": true,
+        "git": true,
+        "agents": [
+          "codex",
+          "claude",
+          "cursor"
+        ],
+        "promptOutbox": 1,
+        "githubPullRequests": 1,
+        "mcp": 1
+      }
+    },
+    "teamSharing": 1,
+    "teamOwnership": 1
+  },
+  "chats.tools": {
+    "tools": [
+      {
+        "id": "88888888-8888-4888-8888-888888888888",
+        "name": "Calendar",
+        "enabled": true,
+        "state": "unknown",
+        "observedAt": null,
+        "canToggle": false,
+        "canRetry": false
+      }
+    ]
+  },
+  "chats.rename": {
+    "chat": {
+      "id": "contract-chat",
+      "closedAt": 1700000000000,
+      "title": "Example title",
+      "archived": true
+    }
+  },
+  "chats.suggestTitle": {
+    "chat": {
+      "id": "contract-chat",
+      "closedAt": 1700000000000,
+      "title": "Example title",
+      "archived": true
+    }
+  },
+  "chats.close": {
+    "chat": {
+      "id": "contract-chat",
+      "closedAt": 1700000000000,
+      "title": "Example title",
+      "archived": true
+    }
+  },
+  "history.prompts": {
+    "result": {
+      "prompts": [
+        {
+          "msgId": "message-1",
+          "text": "Example text",
+          "createdAt": 1
+        }
+      ]
+    },
+    "workspace": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "organizationId": "22222222-2222-4222-8222-222222222222"
+    }
+  },
+  "repositories.behavior": {
+    "prompts": {
+      "create_pr": "Example",
+      "fix_errors": "Example",
+      "resolve_merge_conflicts": "Example"
+    }
+  },
+  "organization.members": {
+    "members": [
+      {
+        "id": "11111111-1111-4111-8111-111111111111",
+        "email": "ada@example.invalid",
+        "display_name": "Ada Example"
+      }
+    ]
+  },
+  "gh.prInlineReview": {
+    "authority": {
+      "repository": "example/project"
+    },
+    "result": {
+      "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "threadsTruncated": false,
+      "threads": [
+        {
+          "id": "T1",
+          "path": "Sources/Example.swift",
+          "side": "RIGHT",
+          "startLine": 1,
+          "originalStartLine": 1,
+          "line": 2,
+          "isOutdated": false,
+          "isResolved": false,
+          "commentsTruncated": false,
+          "comments": [
+            {
+              "id": "C1",
+              "author": {
+                "login": "example",
+                "kind": "human"
+              },
+              "body": "Keep this.",
+              "createdAt": 1,
+              "url": "https://github.com/example/project/pull/7#discussion_r1"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "gh.prReviews": {
+    "authority": {
+      "repository": "example/project"
+    },
+    "result": [
+      {
+        "kind": "review",
+        "id": 2,
+        "author": "example",
+        "body": "All good.",
+        "createdAt": 2,
+        "url": "https://github.com/example/project/pull/7#pullrequestreview-2"
+      }
+    ]
   }
 }

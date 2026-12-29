@@ -247,6 +247,7 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
       expect(data).toEqual({ items: [{ repository: "example/project", name: "Trial", current: true }], hasMore: false });
       const wanted = { repository: data.items[0].repository, name: "Second" }, created = await agent.call("workspace.create", wanted, "second");
       expect(created).toMatchObject({ ok: true, data: { workspaceId: expect.any(String), state: "creating" } });
+      expect(created.data).not.toHaveProperty("repositories");
       expect(await agent.call("workspace.create", wanted, "second")).toEqual(created);
       const { workspaceId } = created.data;
       expect(await made(workspaceId)).toEqual({ creator_user_id: f.viewer.id, project_id: trial, name: "Second", created_by_session_id: caller, base_branch: "main",
@@ -270,7 +271,11 @@ database("Cloud-to-Cloud coordination through the worker's workspace tools and P
         { repository: "example/snapshot", name: "Mine" },
       ] });
       const from = async (repository: string) => { const reply = await agent.call("workspace.create", { repository }, randomUUID()); expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true }); return made(reply.data.workspaceId); };
-      expect(await from(both)).toMatchObject({ project_id: both, name: "Both", private_owner_user_id: null, repositories: ["example/project", "example/snapshot"] });
+      const createBoth = () => agent.call("workspace.create", { repository: both }, "both");
+      const created = await createBoth();
+      expect(created).toMatchObject({ ok: true, data: { repositories: ["example/project", "example/snapshot"] } });
+      expect(await createBoth()).toEqual(created);
+      expect(await made(created.data.workspaceId)).toMatchObject({ project_id: both, name: "Both", private_owner_user_id: null, repositories: ["example/project", "example/snapshot"] });
       expect(await from(again)).toMatchObject({ project_id: again, repositories: ["example/project"] });
       expect(await from("example/project")).toMatchObject({ project_id: trial, repositories: ["example/project"] });
       expect(await from("example/snapshot")).toMatchObject({ project_id: own, private_owner_user_id: f.viewer.id, repositories: ["example/snapshot"] });

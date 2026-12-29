@@ -21,11 +21,6 @@ export const AWS_REGION_PATTERN = /^[a-z]{2}(?:-[a-z0-9]+)+-\d+$/;
 export const AWS_PROFILE_PATTERN = /^[\w+=,.@ -]+$/;
 export const BEDROCK_UNMAPPED_MODEL_MESSAGE = "This model is unavailable on Amazon Bedrock. Choose another Claude model.";
 
-export function claudeUsesBedrock(value: unknown): boolean {
-  const flag = typeof value === "string" ? value.trim().toLowerCase() : value;
-  return flag === "1" || flag === "true" || flag === "yes" || flag === "on" || flag === true || flag === 1;
-}
-
 export function isBedrockCredentialError(message: string): boolean {
   return /\b(?:ExpiredToken(?:Exception)?|UnrecognizedClientException|InvalidClientTokenId|InvalidSignatureException|CredentialsProviderError)\b|security token included in the request is (?:invalid|expired)|(?:refresh|load|invalid|expired) (?:your )?(?:AWS|Bedrock) credentials|could not load credentials from any providers|\bprofile [^\n]{0,256}could not be found/i.test(message);
 }
@@ -47,8 +42,7 @@ export function bedrockSupportsModel(model: string, region: string): boolean {
   return profileFor(model.replace(/\[1m\]$/i, ""), profilePrefix(region)) !== undefined;
 }
 
-export function claudeSdkModel(model: string, env?: Record<string, string>): string {
-  if (!env || !claudeUsesBedrock(env.CLAUDE_CODE_USE_BEDROCK)) return model;
+export function bedrockSdkModel(model: string, env: Record<string, string | undefined>): string {
   const base = model.replace(/\[1m\]$/i, "");
   const region = env.AWS_REGION || env.AWS_DEFAULT_REGION || "us-east-1";
   const profile = profileFor(base, profilePrefix(region, env.ANTHROPIC_BEDROCK_REGION_PREFIX));

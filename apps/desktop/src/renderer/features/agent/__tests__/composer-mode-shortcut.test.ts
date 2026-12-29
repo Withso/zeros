@@ -8,7 +8,7 @@ import { useComposerEditor, type ComposerEditorApi } from "../composer-editor/us
 import type { SuggestionStore } from "../composer-editor/suggestion";
 import { PERMISSION_MODE_CYCLE_SHORTCUT, PermissionToggle } from "../composer-pills";
 import { clearMentionFilesCache } from "../mention-files-cache";
-import { SHORTCUT_CATEGORIES } from "../../../shell/shortcuts-catalog";
+import { SHORTCUT_CATEGORIES } from "../../../../../shared/shortcut-table";
 
 vi.mock("@/renderer/state/workspace-store", () => ({ useBrowserPickerSelection: () => null }));
 vi.mock("../composer-editor/suggestion-popup", () => ({

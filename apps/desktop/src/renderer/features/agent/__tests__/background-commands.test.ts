@@ -8,6 +8,18 @@ const record = (id: string, input: Record<string, unknown>, status: "in_progress
 }) as unknown as AgentMessage;
 
 describe("backgroundCommandsOf", () => {
+  it("shows OpenCode commands even when an action cannot be offered safely", () => {
+    const shell = { taskId: "sh_one", name: "npm run dev", command: "npm run dev", taskType: "opencode_shell",
+      startedAt: 2000, updatedAt: 2000, canStop: false, canOpen: false };
+    expect(hasCommandOutput(shell)).toBe(false);
+    expect(backgroundCommandsOf("chat", [], [shell], [
+      { taskId: "sh_old", command: "watch", startedAt: 1000, endedAt: 1500, stopped: true, canOpen: false },
+    ])).toMatchObject([
+      { taskId: shell.taskId, state: "running", canOpen: false, canStop: false },
+      { taskId: "sh_old", state: "stopped", canOpen: false },
+    ]);
+  });
+
   it("lists shell commands, running and finished, newest first, and leaves subagents and wake-ups out", () => {
     const messages = [
       record("a", { taskId: "t1", command: "pnpm test --filter auth" }, "completed", { createdAt: 1_000, settledAt: 5_000 }),

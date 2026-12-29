@@ -46,9 +46,9 @@ vi.mock("../../shared/ui/primitives/dropdown-menu", () => {
     DropdownMenu: passthrough, DropdownMenuContent: passthrough, DropdownMenuTrigger: passthrough,
     DropdownMenuSub: passthrough, DropdownMenuSubContent: passthrough, DropdownMenuSubTrigger: passthrough,
     DropdownMenuSeparator: () => null,
-    DropdownMenuItem: ({ children, onSelect, disabled }: { children: ReactNode; onSelect: () => void; disabled?: boolean }) => {
+    DropdownMenuItem: ({ children, onSelect, disabled, "aria-label": label }: { "aria-label"?: string; children: ReactNode; onSelect: () => void; disabled?: boolean }) => {
       fixture.selections.push(onSelect);
-      return createElement("button", { disabled }, children);
+      return createElement("button", { disabled, "aria-label": label }, children);
     },
   };
 });
@@ -94,4 +94,30 @@ describe("Local workspace and replica Open in targets", () => {
     fixture.selections[3]();
     expect(fixture.copy).toHaveBeenCalledWith(path);
   });
+});
+
+it("offers Add once after Terminal only in available Mac workspace menus", () => {
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  const render = (path: string) => renderToStaticMarkup(createElement(OpenInSubmenu, { path }));
+  for (const path of ["/local", "/organization-local"]) {
+    expect(render(path)).toMatch(/Terminal.*Add app….*Copy path/);
+  }
+  expect(render("cloud://org/workspace")).not.toContain("Add app…");
+  expect(render("remote://host/workspace")).not.toContain("Add app…");
+  expect(renderToStaticMarkup(createElement(OpenInPathButton, { path: "/replica" }))).not.toContain("Add app…");
+  vi.stubGlobal("navigator", { platform: "Linux" });
+  expect(render("/local")).not.toContain("Add app…");
+});
+it("names the remove action for added rows only, with long duplicate titles", () => {
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  const name = "An app ".repeat(20).trim();
+  const rows = ["1", "2"].map(id => ({ id, name, added: true, kind: "ide", iconDataUrl: null }));
+  fixture.apps.splice(2, 0, ...rows);
+  try {
+    const html = renderToStaticMarkup(createElement(OpenInSubmenu, { path: "/local" }));
+    expect(html.match(/aria-label="Remove /g)).toHaveLength(2);
+    expect(html).toContain('title="' + name + '"');
+  } finally {
+    fixture.apps.splice(2, 2);
+  }
 });

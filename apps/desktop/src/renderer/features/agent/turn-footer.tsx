@@ -1,3 +1,4 @@
+import { warnResetFiles } from "./edit-undo";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { TurnUsageCard } from "./turn-usage-card";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
@@ -22,6 +23,7 @@ import {
   Copy,
   Check,
   GitFork,
+  Laptop,
   MessageCircle,
   MoreHorizontal,
   Play,
@@ -63,12 +65,16 @@ import { useCachedRead } from "@/renderer/state/use-cached-read";
 import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { partitionTurn } from "./turn-partition";
 import { AgentNoticeText } from "./agent-notice";
-import { TurnFailureCard } from "./turn-failure-card";
+import { LimitAwareFailureCard } from "./limit-aware-failure-card";
 import { ContextFullCard } from "./context-full-card";
 import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
-import { filesFromTurnOnward } from "./turn-reset-files";
+import { latestForkableTurn, turnInFlight } from "./fork-chat-tab";
+import { useForkToWorkspace } from "./fork-to-workspace";
+import { useWorkspaceStore } from "@/renderer/state/workspace-store";
+import { filesFromTurnOnward, resetFilesLabel } from "./turn-reset-files";
+import { useResetFileCount } from "./use-reset-file-count";
 import { useAgentSessions } from "./sessions-hooks";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import type { AgentMessage } from "./use-agent-session";
@@ -86,6 +92,7 @@ import { Badge } from "@/renderer/shared/ui/primitives";
 import { turnCheckpointsAvailable } from "./chat-feature-availability";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { agentFamily } from "./model-catalog";
 import { turnProducedWork } from "./retry-agent-turn";
@@ -147,6 +154,7 @@ export function turnFooterFailureLabel(
     if (failure.cloud.reason === "model-unavailable") return "MODEL UNAVAILABLE";
     if (failure.cloud.reason === "provider-unavailable") return "PROVIDER UNAVAILABLE";
   }
+  if (failure.providerCode === PROVIDER_OUTAGE_CODE) return "PROVIDER UNAVAILABLE";
   if (
     failure.kind === "protocol-error" &&
     /agent response failure/i.test(failure.message)
@@ -190,6 +198,7 @@ export function settledTurnFailurePresentation(
   if (!failure) return { card: null, label: null };
   if (isLatestTurn) return { card: failure, label: null };
   if (failure.contextFull) return { card: null, label: "PROMPT TOO LONG" };
+  if (failure.outage) return { card: null, label: "PROVIDER UNAVAILABLE" };
   if (failure.kind === WORKSPACE_START_FAILED) return { card: null, label: "WORKSPACE FAILED TO START" };
   const label = turnFooterFailureLabel({
     kind: failure.kind as AgentFailure["kind"],
@@ -466,6 +475,27 @@ export const TurnChangesCard = memo(function TurnChangesCard({
   );
 });
 
+/** Mounted only while the menu is open, so its workspace reads cost nothing at
+ * rest. The files are today's, so only the latest finished answer offers it. */
+function ForkToWorkspaceItem({ chatId, promptId }: { chatId: string; promptId: string }) {
+  const chat = useWorkspaceStore((state) => state.chats.find((candidate) => candidate.id === chatId));
+  const item = useForkToWorkspace(chat);
+  const messages = useSessionsStore.getState().sessions[chatId]?.messages ?? [];
+  if (!item || latestForkableTurn(messages, turnInFlight(chatId)) !== promptId) return null;
+  return (
+    <DropdownMenuItem
+      disabled={item.disabled}
+      disabledReason={item.disabledReason}
+      onPointerEnter={item.warm}
+      onFocus={item.warm}
+      onSelect={item.fork}
+    >
+      <Laptop className="size-3.5" />
+      Fork to new workspace
+    </DropdownMenuItem>
+  );
+}
+
 interface TurnFooterProps {
   /** Painted from a cached, not yet validated transcript: shows only cached
    * turn metadata, reads nothing, and is inert. */
@@ -523,6 +553,8 @@ interface TurnFooterProps {
   onFork?: () => void;
   /** Warm the exact historical transcript when the menu item gains intent. */
   onForkIntent?: () => void;
+  /** This turn's prompt. The latest finished turn also forks to a new workspace. */
+  promptId?: string;
   /** Opens a side chat branched at this turn's answer. */
   onSideChat?: () => void;
   onSideChatIntent?: () => void;
@@ -562,6 +594,7 @@ export const TurnFooter = memo(function TurnFooter({
   onContinue,
   onFork,
   onForkIntent,
+  promptId,
   onSideChat,
   onSideChatIntent,
 }: TurnFooterProps) {
@@ -574,7 +607,8 @@ export const TurnFooter = memo(function TurnFooter({
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Resetting rewinds the chat only, unless files are asked for each time.
   const [resetFiles, setResetFiles] = useState(false);
-  const [resetFileCount, setResetFileCount] = useState(0);
+  const [resetScope, setResetScope] = useState<ReturnType<typeof filesFromTurnOnward>>({ count: 0 });
+  const resetCount = useResetFileCount(confirmOpen && !rewinds, chatId, turnId, resetScope.count);
   const resettable = !readOnly || rewinds;
   const forkSelectedRef = useRef(false);
   const changesId = useId();
@@ -747,18 +781,7 @@ export const TurnFooter = memo(function TurnFooter({
         ? { label: "Undo", onClick: () => void doUndo(res.resetId) }
         : undefined;
       if (conflicts > 0 || skipped > 0) {
-        const parts: string[] = [];
-        if (restored) parts.push(`${restored} restored`);
-        if (conflicts) parts.push(`${conflicts} conflicted`);
-        if (skipped) parts.push(`${skipped} skipped`);
-        toast.warning(`Reset — ${parts.join(" · ")}`, {
-          description:
-            conflicts > 0
-              ? "Conflicted files were left as-is (a concurrent edit overlapped); the conversation was still rolled back."
-              : "Those files had no snapshot to restore from — only the conversation was rolled back.",
-          action: undo,
-          duration: 8000,
-        });
+        warnResetFiles(res, undo);
       } else {
         toast.success(
           restored > 0
@@ -838,7 +861,8 @@ export const TurnFooter = memo(function TurnFooter({
   const footer = (
     <>
       {settledFailure.card && !contextFull && (
-        <TurnFailureCard
+        <LimitAwareFailureCard
+          resumeChatId={isLastTurn ? chatId : undefined}
           failure={settledFailure.card}
           providerName={providerName}
           folder={folder}
@@ -929,6 +953,7 @@ export const TurnFooter = memo(function TurnFooter({
                     Fork to new tab
                   </DropdownMenuItem>
                 )}
+                {onFork && promptId && <ForkToWorkspaceItem chatId={chatId} promptId={promptId} />}
                 {turnId && (
                   <DropdownMenuItem
                     disabled={resetting}
@@ -938,7 +963,7 @@ export const TurnFooter = memo(function TurnFooter({
                       // menu→dialog race that would otherwise dismiss the dialog.
                       window.setTimeout(() => {
                         setResetFiles(false);
-                        setResetFileCount(filesFromTurnOnward(chatId, turnId,
+                        setResetScope(filesFromTurnOnward(chatId, turnId,
                           useSessionsStore.getState().sessions[chatId]?.messages ?? []));
                         setConfirmOpen(true);
                       }, 0);
@@ -1028,7 +1053,8 @@ export const TurnFooter = memo(function TurnFooter({
                 checked={resetFiles}
                 disabled={resetting}
                 onChange={() => setResetFiles((on) => !on)}
-                label={resetFileCount > 0 ? `Also reset files (${resetFileCount})` : "Also reset files"}
+                label={resetFilesLabel(resetCount)}
+                hint={resetScope.hint}
               />}
             </DialogBody>
             <DialogFooter>

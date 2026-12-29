@@ -112,6 +112,23 @@ describe("cloud PR transport", () => {
     });
   });
 
+  it("says it can tell a partial check list from a whole one", async () => {
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    await requestCloudGithubPr(target, "gh.prChecks", { prNumber: 7 });
+    expect(f.request.mock.calls.map((call) => call[3].clientFeatures)).toEqual([undefined, ["partial-checks-v1"]]);
+  });
+
+  it("keeps the pull request it read when only the check list is refused, not when the pull request is", async () => {
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    const denied = Object.assign(new Error("denied"), { code: "github_cloud_access_denied" });
+    f.request.mockRejectedValueOnce(denied);
+    await expect(requestCloudGithubPr(target, "gh.prChecks", { prNumber: 7 })).rejects.toThrow();
+    expect(f.forget).not.toHaveBeenCalled();
+    f.request.mockRejectedValueOnce(denied);
+    await expect(requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 })).rejects.toThrow();
+    expect(f.forget).toHaveBeenCalled();
+  });
+
   it("asks to delete the head branch only of a control plane that accepts it", async () => {
     await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
     await requestCloudGithubPr(target, "gh.prMerge", { prNumber: 7, method: "squash", deleteBranch: true });

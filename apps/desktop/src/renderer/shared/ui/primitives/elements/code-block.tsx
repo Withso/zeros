@@ -17,7 +17,7 @@ const CodeBlock = React.forwardRef<HTMLDivElement, CodeBlockProps>(
     <div
       ref={ref}
       className={cn(
-        "bg-bg2/60 overflow-hidden rounded-lg border font-mono text-xs",
+        "bg-bg2/60 overflow-hidden rounded-lg border font-code text-xs",
         className,
       )}
       {...props}
@@ -39,18 +39,20 @@ const CodeBlock = React.forwardRef<HTMLDivElement, CodeBlockProps>(
 CodeBlock.displayName = "CodeBlock";
 
 export interface CodeBlockCopyButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  text: string;
+  /** A function is read when the button is pressed. */
+  text: string | (() => string);
+  label?: string;
 }
 
 const CodeBlockCopyButton = React.forwardRef<
   HTMLButtonElement,
   CodeBlockCopyButtonProps
->(({ className, text, ...props }, ref) => {
+>(({ className, text, label = "Copy code", ...props }, ref) => {
   const [copied, setCopied] = React.useState(false);
 
   const onCopy = React.useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(typeof text === "function" ? text() : text);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -68,7 +70,7 @@ const CodeBlockCopyButton = React.forwardRef<
         "text-fg2 hover:bg-selected-bg hover:text-fg1 focus-visible:border-accent inline-flex size-7 items-center justify-center rounded-md border border-transparent transition-colors focus-visible:outline-none",
         className,
       )}
-      aria-label={copied ? "Copied" : "Copy code"}
+      aria-label={copied ? "Copied" : label}
       {...props}
     >
       {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}

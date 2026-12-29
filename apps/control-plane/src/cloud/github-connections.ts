@@ -5,11 +5,13 @@ import { HttpError } from "../authz.js";
 import type { GithubBackendConfig } from "../config.js";
 import type { Tx } from "../db.js";
 import { exchangeGithubToken, revokeGithubAccessToken } from "../github.js";
-import { GithubTemporaryError, isGithubTemporary } from "../github-availability.js";
+import { GithubBackoff, GithubTemporaryError, isGithubTemporary } from "../github-availability.js";
 import type { RepositoryRequest } from "../github-repository-authority.js";
+import { CLOUD_SOURCE_PARALLEL, mapBounded } from "./source-authority.js";
 import { CloudGithubApi } from "./github-api.js";
 import { coalescedAuthorityCheck } from "./github-authority-checks.js";
 import type { CloudGithubSourceBranches, CloudGithubSourcePullRequests } from "./github-connection-contract.js";
+import { readGithubIssue, readGithubIssueList, type GithubIssue, type GithubIssueList, type GithubIssueRead } from "./github-issues.js";
 import {
   CloudGithubHttp,
   githubId,
@@ -21,6 +23,7 @@ import {
 } from "./github-http.js";
 import {
   CloudGithubConnectionStore,
+  historyBot,
   type CloudGithubConnectionScope,
   type CloudGithubAccount,
   type CloudGithubCredentialSnapshot,
@@ -94,7 +97,6 @@ const sourcePullRequests = z.array(z.object({
   head: z.object({ ref: z.string().min(1).max(255), repo: z.object({ full_name: z.string() }).nullable() }),
   base: z.object({ ref: z.string().min(1).max(255) }),
 })).max(50);
-const SOURCE_BACKOFF_MAX_MS = 15 * 60_000, SOURCE_BACKOFF_ENTRIES = 1_000;
 /** What a new workspace can begin from there: the first 100 branches by name, or the 50 newest open pull requests. */
 export async function readGithubSources(http: CloudGithubHttp, { repositoryId, defaultBranch }: Pick<CloudGithubRepositoryIdentity, "repositoryId" | "defaultBranch">,
   kind: "branches" | "pulls"): Promise<CloudGithubSourceBranches | CloudGithubSourcePullRequests> {
@@ -108,6 +110,27 @@ export async function readGithubSources(http: CloudGithubHttp, { repositoryId, d
     url: row.html_url, isDraft: row.draft === true, headBranch: row.head.ref, baseBranch: row.base.ref,
     headRepository: row.head.repo && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(row.head.repo.full_name) ? row.head.repo.full_name : null,
   }] : []) };
+}
+/** What of a repository's issues Create reads: the open ones, those a search finds, or one of them whole. */
+export type GithubIssuesLook = { search?: string | undefined } | { number: number };
+export async function readGithubIssueSource(http: CloudGithubHttp, { repositoryId, repository, issuesOff }: Pick<CloudGithubRepositoryIdentity, "repositoryId" | "repository" | "issuesOff">,
+  look: GithubIssuesLook): Promise<GithubIssueList | GithubIssue> {
+  const from = { path: `/repositories/${repositoryId}`, fullName: repository, hasIssues: !issuesOff };
+  const read: GithubIssueRead = (path, schema) => http.json(path, schema, { mayBeGone: true }).catch((error: unknown) => {
+    if (error instanceof HttpError && (error.code === "github_response_too_large" || error.code === "github_gone")) return null;
+    // The repository itself was just read, so this is a connection without the right to read issues.
+    if (error instanceof HttpError && error.code === "github_cloud_access_denied")
+      throw new HttpError(403, "github_issues_unavailable", "Your GitHub connection can't read issues in this repository.");
+    throw error;
+  });
+  if (!("number" in look)) {
+    const list = await readGithubIssueList(read, from, look.search);
+    if (!list) throw new GithubTemporaryError("github_unavailable");
+    return list;
+  }
+  const issue = await readGithubIssue(read, from, look.number);
+  if (!issue) throw new HttpError(404, "github_issue_unavailable", "This issue is no longer in this repository.");
+  return issue;
 }
 type AppCredential = Extract<CloudGithubCredential, { method: "github-app" }>;
 export type CloudGithubConnectionHealth =
@@ -190,7 +213,7 @@ export class RecentGithubProfiles {
 export class CloudGithubConnections {
   private readonly profiles = new RecentGithubProfiles();
   /** Per person and organization: until when GitHub's rate limit answers a source list without asking it again. */
-  private readonly sourceBackoff = new Map<string, number>();
+  private readonly sourceBackoff = new GithubBackoff();
   /** The next worker profile reads GitHub again. */
   forgetRecentProfiles(): void { this.profiles.clear(); }
   constructor(
@@ -739,34 +762,36 @@ export class CloudGithubConnections {
    * decides which repositories it can see. No /user read, and no write unless the token is due for renewal. */
   sources(scope: CloudGithubConnectionScope, repository: string, kind: "branches"): Promise<CloudGithubSourceBranches>;
   sources(scope: CloudGithubConnectionScope, repository: string, kind: "pulls"): Promise<CloudGithubSourcePullRequests>;
-  async sources(scope: CloudGithubConnectionScope, repository: string, kind: "branches" | "pulls") {
-    const key = JSON.stringify([scope.organizationId, scope.userId]), until = this.sourceBackoff.get(key) ?? 0;
-    if (until > Date.now()) throw new GithubTemporaryError("github_rate_limited", until - Date.now());
-    const read = async (failedTokenSha256?: string): Promise<CloudGithubSourceBranches | CloudGithubSourcePullRequests> => {
+  sources(scope: CloudGithubConnectionScope, repository: string, kind: "branches" | "pulls") {
+    return this.source(scope, repository, (http, identity) => readGithubSources(http, identity, kind));
+  }
+  /** The same for a repository's issues. GitHub counts searches on their own, so a used-up search holds only searches back. */
+  issues(scope: CloudGithubConnectionScope, repository: string, look: { number: number }): Promise<GithubIssue>;
+  issues(scope: CloudGithubConnectionScope, repository: string, look: { search?: string | undefined }): Promise<GithubIssueList>;
+  issues(scope: CloudGithubConnectionScope, repository: string, look: GithubIssuesLook) {
+    return this.source(scope, repository, (http, identity) => readGithubIssueSource(http, identity, look),
+      // Whole texts would push the smaller lists of everybody else out of the shared answers.
+      { limit: "search" in look && look.search ? "search" : "core", keep: false });
+  }
+  private async source<T>(scope: CloudGithubConnectionScope, repository: string,
+    ask: (http: CloudGithubHttp, identity: CloudGithubRepositoryIdentity) => Promise<T>, { limit = "core", keep = true }: { limit?: "core" | "search"; keep?: boolean } = {}): Promise<T> {
+    const read = async (failedTokenSha256?: string): Promise<T> => {
       const snapshot = await this.store.credential(scope, this.rotation, failedTokenSha256);
       const authority = coalescedAuthorityCheck(() => snapshot.assertCurrent());
       // Conditional reads: an unchanged list answers 304, which GitHub does not count against the token's rate limit.
       const http = new CloudGithubHttp({ apiBaseUrl: this.config?.apiBaseUrl ?? "https://api.github.com",
         token: snapshot.material.accessToken, assertCurrent: () => authority.assertCurrent(), exchanged: authority.exchanged,
-        fetch: this.fetchImpl, cacheScope: JSON.stringify(["cloud-source", scope.organizationId, scope.userId, snapshot.generation]) });
+        fetch: this.fetchImpl, ...(keep && { cacheScope: JSON.stringify(["cloud-source", scope.organizationId, scope.userId, snapshot.generation]) }) });
       try {
         const identity = await resolveCloudGithubRepository(http, await this.repositoryTarget(scope, repository));
-        return await readGithubSources(http, identity, kind);
+        return await ask(http, identity);
       } catch (error) {
         if (failedTokenSha256 || !(error instanceof HttpError) || error.code !== "github_authorization_expired") throw error;
         await snapshot.assertCurrent();
         return read(createHash("sha256").update(snapshot.material.accessToken).digest("hex"));
       }
     };
-    try { return await read(); }
-    catch (error) {
-      if (error instanceof GithubTemporaryError && error.code === "github_rate_limited") {
-        const now = Date.now();
-        for (const [entry, at] of this.sourceBackoff) if (at <= now || this.sourceBackoff.size >= SOURCE_BACKOFF_ENTRIES) this.sourceBackoff.delete(entry);
-        this.sourceBackoff.set(key, now + Math.min(error.retryAfterMs, SOURCE_BACKOFF_MAX_MS));
-      }
-      throw error;
-    }
+    return this.sourceBackoff.run(JSON.stringify([scope.organizationId, scope.userId, limit]), () => read());
   }
   private scope(
     input: Pick<RepositoryRequest, "organizationId" | "userId">,
@@ -828,7 +853,27 @@ export class CloudGithubConnections {
     return (await this.verify(input)).fingerprint;
   }
   async verify(input: RepositoryRequest): Promise<{ fingerprint: string; repositories: CloudGithubRepositoryIdentity[]; current: true }> {
-    const scope = this.scope(input);
+    return this.verifySelected(input, this.scope(input));
+  }
+
+  async verifyBotHistory(bot: { id: string; organizationId: string; ownerUserId: string },
+    targets: readonly Pick<CloudGithubRepositoryIdentity, "repository" | "repositoryId">[]): Promise<void> {
+    const scope = { organizationId: bot.organizationId, userId: bot.ownerUserId, [historyBot]: bot.id };
+    const generation = await this.store.fingerprint(scope);
+    const unique = new Map(targets.map(target => [target.repositoryId + ":" + target.repository, target]));
+    await mapBounded([...unique.values()], CLOUD_SOURCE_PARALLEL, async target => {
+      const [owner, name] = target.repository.split("/");
+      if (!owner || !name) throw changed();
+      const verified = await this.verifySelected({ ...scope, owner, repositories: [name],
+        repositoryIds: [target.repositoryId], access: "read" }, scope);
+      if (verified.fingerprint !== generation) throw changed();
+      if (verified.repositories[0]?.repository !== target.repository)
+        throw new HttpError(403, "github_repository_changed", "The repository changed.");
+    });
+    await this.store.assertCurrent(scope, generation);
+  }
+
+  private async verifySelected(input: RepositoryRequest, scope: CloudGithubConnectionScope) {
     if (
       !githubName.safeParse(input.owner).success ||
       !input.repositories.length ||

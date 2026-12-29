@@ -18,6 +18,7 @@ import { AgentIcon } from "../../../features/agent/agent-icon";
 import { chatUnread, subscribeChatUnread } from "../../../features/agent/chat-unread";
 import { formatCompactAge } from "../../../features/agent/format-age";
 import { useNativeSubagentOwners, useNativeSubagents, type NativeSubagent } from "../../../features/agent/native-subagents";
+import { useStatusNotes } from "../../../features/agent/chat-status-note";
 import { awaitingKindOfChat, useSessionsStore } from "../../../features/agent/sessions-store";
 import { sessionViewChatId } from "../../../features/agent/side-chat";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
@@ -36,7 +37,7 @@ import { sessionName } from "../../conversation/session-switcher";
 import { SidebarGroupHeader } from "../../sidebar-group-header";
 import { useCloudAsleepWorkspaceIds, useCloudErrorWorkspaceIds, useCloudWorkspaceStatus } from "../../sidebar-cloud-mark";
 import { prMarkGroups, workspacePullRequests, type SidebarPullRequest } from "../../sidebar-view-model";
-import { SidebarPlacementIcon, SidebarPrMarks, STATUS_TONE_CLS, sidebarStatusDot } from "../../sidebar-workspace-row-meta";
+import { SidebarPlacementIcon, SidebarPrMarks, SidebarStatusWord, sidebarStatusDot, sidebarStatusText } from "../../sidebar-workspace-row-meta";
 import { horizontalOverflow } from "../../workspace-tabs";
 import type { WorkbenchTab } from "../tab-model";
 import { useWorkbenchStatusSource } from "../tab-status";
@@ -164,7 +165,7 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
   const commandScope = workbenchScopeForFolder(folder);
   const opened = useOpenBackgroundCommand((state) => state.byScope[commandScope]);
   const openedIds = useMemo(() => (opened ? [opened.chatId] : NO_IDS), [opened]);
-  const openedCommand = useBackgroundCommands(active ? openedIds : NO_IDS).find((command) => command.taskId === opened?.taskId);
+  const openedCommand = useBackgroundCommands(active ? openedIds : NO_IDS).find((command) => command.taskId === opened?.taskId && command.canOpen !== false);
   // Every descendant's own workspace and place, for its row and for the
   // Needs you dot on its parent's tab.
   const places = useMemo(() => {
@@ -191,6 +192,7 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
   }, [places, tree]);
   const cloudErrors = useCloudErrorWorkspaceIds(childCloudFolders);
   const cloudAsleep = useCloudAsleepWorkspaceIds(childCloudFolders);
+  const notes = useStatusNotes(active);
   const signalOf = useCallback((chat: ChatThread): AgentsRowSignal => {
     const { place, own } = places.get(chat.id) ?? { place: NO_PLACE, own: null };
     return agentsRowSignal(chat, {
@@ -201,8 +203,9 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
       errorFolders: cloudErrors,
       asleepFolders: cloudAsleep,
       sending: sending.has(chat.id),
+      note: notes.get(chat.id),
     });
-  }, [places, statusOf, unread, acknowledged, cloudErrors, cloudAsleep, sending]);
+  }, [places, statusOf, unread, acknowledged, cloudErrors, cloudAsleep, sending, notes]);
   // Hidden retained tabs read nothing; closed rows use the last message time.
   const { summaries } = useChatTranscriptSummaries(active && folder ? folder : null, null, active);
   // Stored chats stay browsable while a cloud runtime sleeps.
@@ -403,13 +406,15 @@ function BackgroundCommandsCard({ commands, active, onOpen }: {
       <div id={listId} hidden={!expanded} className="flex flex-col gap-0.5">
         {expanded && commands.map((command) => (
           <div key={`${command.chatId}:${command.taskId}`} className="relative flex min-w-0 items-center" data-background-command={command.taskId}>
-            <Button
-              type="button"
-              variant="ghost"
-              aria-label={`Open ${command.command} output`}
-              onClick={() => onOpen(command)}
-              className="hover:bg-bg2-hover focus-visible:inset-ring focus-visible:inset-ring-accent absolute inset-0 size-full rounded-lg border-0 p-0 shadow-none focus-visible:outline-none"
-            />
+            {command.canOpen !== false && (
+              <Button
+                type="button"
+                variant="ghost"
+                aria-label={`Open ${command.command} output`}
+                onClick={() => onOpen(command)}
+                className="hover:bg-bg2-hover focus-visible:inset-ring focus-visible:inset-ring-accent absolute inset-0 size-full rounded-lg border-0 p-0 shadow-none focus-visible:outline-none"
+              />
+            )}
             <span className="pointer-events-none relative flex w-full min-w-0 items-center gap-2 px-2 py-1.5">
               <span className="flex h-4.5 w-4 shrink-0 items-center justify-center self-start">
                 {command.state === "running" && active
@@ -423,9 +428,11 @@ function BackgroundCommandsCard({ commands, active, onOpen }: {
                   <span className="text-fg3 shrink-0 tabular-nums">{formatCompactAge(command.state === "running" ? command.startedAt : command.endedAt ?? command.startedAt)}</span>
                 </span>
               </span>
-              <span aria-hidden="true" className="bg-selected-bg text-fg1 inline-flex h-6 shrink-0 items-center rounded-md px-2 text-3xxs leading-4">
-                Open
-              </span>
+              {command.canOpen !== false && (
+                <span aria-hidden="true" className="bg-selected-bg text-fg1 inline-flex h-6 shrink-0 items-center rounded-md px-2 text-3xxs leading-4">
+                  Open
+                </span>
+              )}
             </span>
           </div>
         ))}
@@ -461,7 +468,7 @@ function AgentsRow({ row, onOpen }: { row: AgentsRowItem; onOpen: (id: string) =
       <span className="pointer-events-none relative flex w-full min-w-0 items-center gap-2 px-2 py-1.5">
         <span className="flex h-4.5 w-4 shrink-0 items-center justify-center self-start" data-agents-lead="">
           {dot ? (
-            <span className={cn("size-1.5 rounded-full", dot)} role="img" aria-label={status?.label} data-agents-lead-dot="" />
+            <span className={cn("size-1.5 rounded-full", dot)} role="img" aria-label={status ? sidebarStatusText(status) : undefined} data-agents-lead-dot="" />
           ) : working ? (
             <AgentActivityIndicator activity="running" />
           ) : row.kind === "native" ? (
@@ -481,7 +488,7 @@ function AgentsRow({ row, onOpen }: { row: AgentsRowItem; onOpen: (id: string) =
               </span>
             )}
             {status ? (
-              <span className={cn("shrink-0 whitespace-nowrap", STATUS_TONE_CLS[status.tone])} data-agents-status-word="">{status.label}</span>
+              <SidebarStatusWord status={status} data-agents-status-word="" />
             ) : time ? (
               <span className="shrink-0 tabular-nums">{time}</span>
             ) : null}

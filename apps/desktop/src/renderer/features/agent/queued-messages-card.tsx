@@ -54,6 +54,8 @@ import { useVisibleClock } from "../../state/use-visible-clock";
 import type { AgentTextMessage } from "./use-agent-session";
 import { isPrAutoAction } from "./auto-action";
 import type { QueuePauseReason } from "./send-queue";
+import { useSendKeyNames } from "../settings/send-key";
+import { cloudMemoryInUse, PutToSleepMenu, type CloudMemoryFull } from "../../shell/cloud-wake";
 
 const PAUSED_LABEL: Record<QueuePauseReason, string> = {
   stop: "Paused after Stop",
@@ -74,6 +76,8 @@ export interface QueuedMessagesCardProps {
   selectedId: string | null;
   /** Row currently loaded into the composer for editing. */
   editingId: string | null;
+  /** What the editing row says it is, at its end. Absent: nothing. */
+  editingLabel?: string;
   collapsed: boolean;
   onToggleCollapsed: () => void;
   /** Absent: the keyboard does not reach these rows. */
@@ -100,8 +104,10 @@ export interface QueuedMessagesCardProps {
   pauseReason?: QueuePauseReason;
   /** Cloud readiness uses the existing editable queue; Local defaults match. */
   waiting?: boolean;
-  /** The parked first turn waits for its new workspace to finish setting up. */
+  /** It waits for its workspace to be set up or to wake. */
   waitingForWorkspace?: boolean;
+  /** While it waits for the workspace: no memory is left to wake it. */
+  memoryFull?: CloudMemoryFull;
   /** The queue owns the single persistent reason and explicit Retry action. */
   notSent?: boolean;
   statusMessage?: string;
@@ -126,6 +132,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   messages,
   selectedId,
   editingId,
+  editingLabel,
   collapsed,
   onToggleCollapsed,
   onSelect,
@@ -144,8 +151,9 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   pauseReason,
   waiting = false,
   waitingForWorkspace = false,
+  memoryFull,
   notSent = false,
-  statusMessage,
+  statusMessage: givenStatusMessage,
   statusStartedAt,
   active = true,
   onReconnect,
@@ -157,6 +165,9 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   agentName,
 }: QueuedMessagesCardProps) {
   const editing = editingId != null;
+  const full = waitingForWorkspace ? memoryFull : undefined;
+  const statusMessage = full ? cloudMemoryInUse(full) : givenStatusMessage;
+  const sendKey = useSendKeyNames();
   const listRef = useRef<HTMLDivElement>(null);
   const drag = useRowDrag(listRef, messages, editing ? undefined : onMove, onSelect);
   if (messages.length === 0) return null;
@@ -194,6 +205,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
             <ChevronDown size={16} aria-hidden="true" />
           )}
         </button>
+          {full && <PutToSleepMenu full={full} variant="ghost" />}
           {onReconnect && <Button variant="ghost" size="compact" onClick={onReconnect}>Reconnect</Button>}
           {onSettings && <Button variant="ghost" size="compact" onClick={onSettings}>Open Settings</Button>}
           {onResume && <Button variant="ghost" size="compact" onClick={onResume}>Resume</Button>}
@@ -260,6 +272,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                         </span>
                       </Tooltip>
                     )}
+                    {isEditing && editingLabel && <span className="text-fg2 shrink-0 text-xs">{editingLabel}</span>}
                     <div className="grid shrink-0 items-center justify-items-end">
                     {senderOf && (
                       <span
@@ -339,7 +352,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
               {editing ? (
                 <>
                   <span className="flex items-center gap-1.5">
-                    <Kbd>↵</Kbd> save
+                    <Kbd>{sendKey.glyph}</Kbd> save
                   </span>
                   <span className="flex items-center gap-1.5">
                     <Kbd>Esc</Kbd> cancel

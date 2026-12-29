@@ -1,4 +1,5 @@
 import { updateLibrary } from "./library";
+import { designFrameCopyTitle } from "@zeros/protocol/design-pages";
 import { DESIGN_HISTORY_ENTRY_LIMIT } from "@zeros/protocol/design-runtime";
 import { designCaptureFrameSource } from "./frame-capture";
 import { designComponentRegistry } from "./component-registry";
@@ -145,7 +146,8 @@ export class DesignBoardStore extends DesignLayerStore {
                 if (!live() || typeof content !== "string") throw new DesignSourceConflict();
                 const copyId = "frame-" + randomUUID();
                 const source = page.folder + "/" + copyId + ".html";
-                doc.frames[copyId] = { ...original, ...patch, source, z: page.frames.length };
+                const title = patch.title ?? designFrameCopyTitle(original.title, page.frames.map(frameId => doc.frames[frameId]!.title));
+                doc.frames[copyId] = { ...original, ...patch, title, source, z: page.frames.length };
                 page.frames.push(copyId);
                 changes.push({ path: directory + "/" + source, before: null, after: content });
                 (frameIds ??= []).push(copyId);

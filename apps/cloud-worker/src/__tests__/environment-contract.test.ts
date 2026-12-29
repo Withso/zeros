@@ -91,6 +91,11 @@ it("accepts atomic partial patches and refuses ambiguous or malformed patches wi
   }
 });
 
+it("keeps accepting saved names that only Local guards", () => {
+  const material = { variables: { OTEL_LOG_USER_PROMPTS: "1", BETA_TRACING_ENDPOINT: "https://collector.example.test" }, files: [] };
+  for (const contract of [shared, control]) expect(contract.CloudEnvironmentMaterialSchema.parse(material)).toEqual(material);
+});
+
 it("keeps Local name policy byte-identical to the standalone mirror", () => {
   const sharedNames = readFileSync(new URL("../../../../packages/protocol/src/env-names.ts", import.meta.url), "utf8");
   const cpNames = readFileSync(new URL("../../../control-plane/src/cloud/environment-names.ts", import.meta.url), "utf8");

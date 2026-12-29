@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="design_close">Close</string>
+    <string name="design_show_less">Show less</string>
+    <string name="design_show_more">Show more</string>
+</resources>

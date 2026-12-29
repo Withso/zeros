@@ -60,6 +60,7 @@ export const scenarioRegistry = [
   fresh("local-links", "local-links", "runLocalLinksSmoke", 1080, 1000),
   fresh("text-selection", "text-selection", "runTextSelectionSmoke", 1440, 1100),
   fresh("chat-selection", "chat-selection", "runChatSelectionSmoke", 1100, 760),
+  fresh("chat-find", "chat-find", "runChatFindSmoke", 1200, 820),
   fresh(
     "git-review-actions",
     "git-review-actions",
@@ -94,6 +95,8 @@ export const scenarioRegistry = [
     780,
   ),
   fresh("cloud-create-failure", "create-composer", "runCloudCreateFailureSmoke", 1100, 780),
+  fresh("cloud-create-return", "create-composer", "runCloudCreateReturnSmoke", 1100, 780),
+  fresh("cloud-create-branches", "create-composer", "runCloudCreateBranchesSmoke", 1100, 780),
   fresh("cloud-create-agent", "create-composer", "runCloudCreateAgentSmoke", 1100, 780),
   fresh("create-shortcut-typing", "create-drafts", "runCreateShortcutTypingSmoke", 1280, 800),
   fresh(
@@ -112,6 +115,7 @@ export const scenarioRegistry = [
   ),
   fresh("simulator-tab", "simulator-tab", "runSimulatorTabSmoke", 900, 760),
   fresh("chat-redraws", "chat-redraws", "runChatRedrawsSmoke", 2000, 1000),
+  fresh("live-answer", "live-answer", "runLiveAnswerSmoke", 2000, 900),
   fresh("context-gauge", "context-gauge", "runContextGaugeSmoke"),
   fresh("remote-chat-dock", "remote-chat-dock", "runRemoteChatDockSmoke", 900, 640),
   fresh("remote-create", "remote-create", "runRemoteCreateSmoke", 900, 640),
@@ -140,6 +144,9 @@ export const scenarioRegistry = [
   ),
   fresh("draft-indicators", "draft-indicators", "runDraftIndicatorsSmoke"),
   fresh("app-sidebar", "app-sidebar", "runAppSidebarSmoke", 1280, 800),
+  fresh("file-search", "file-search", "runFileSearchSmoke", 1440, 900, "app-sidebar"),
+  fresh("sidebar-sections", "sidebar-sections", "runSidebarSectionsSmoke", 1280, 800, "app-sidebar"),
+  fresh("sidebar-add-workspaces", "sidebar-add-workspaces", "runSidebarAddWorkspacesSmoke", 1280, 800, "app-sidebar"),
   fresh("bots", "bots", "runBotsSmoke", 1280, 800),
   fresh("chat-titles", "chat-titles", "runChatTitlesSmoke"),
   shared(
@@ -357,7 +364,10 @@ export const scenarioRegistry = [
   shared("tools", "tools", "runToolsSmoke"),
   shared("native-tools", "native-tools", "runNativeToolsSmoke"),
   shared("codex-transcript", "codex-transcript", "runCodexTranscriptSmoke"),
+  fresh("settings-saved-project", "settings-saved-project", "runSettingsSavedProjectSmoke"),
+  fresh("settings-project-scroll", "settings-scroll", "runSettingsProjectScrollSmoke", 1100, 480),
   shared("repo-settings", "repo-settings", "runRepoSettingsSmoke"),
+  fresh("settings-script-fields", "settings-scripts", "runSettingsScriptFieldsSmoke", 1100, 900),
   shared("folder-workspace", "folder-workspace", "runFolderWorkspaceSmoke"),
   shared(
     "workspace-recovery-navigation",
@@ -375,6 +385,7 @@ export const scenarioRegistry = [
   ),
   shared("folder-create", "folder-create", "runFolderCreateSmoke"),
   shared("folder-design-setup", "folder-create", "runFolderDesignSetupSmoke"),
+  fresh("shortcuts-list", "shortcuts-list", "runShortcutsListSmoke", 1000, 640),
   shared("dialog-chrome", "project-folder-setup", "runDialogChromeSmoke"),
   shared(
     "terminal-workbench",

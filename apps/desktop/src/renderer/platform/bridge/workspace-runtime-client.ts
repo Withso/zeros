@@ -1,8 +1,9 @@
+import { decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
 import { CloudCacheKnownSchema, type CloudCacheKnown } from "../../../../shared/cloud-chat-cache";
 import { subscribeWorkspaceAccessEnded, workspaceAccessEnded } from "../team-sharing-registry";
 import type { CloudHistoryReadOptions } from "../cloud-v2";
 import { WorkspaceScopeSchema, workspaceScopeKey, type WorkspaceScope, type WorkspaceTranscriptWindow } from "@zeros/protocol/workspace-client";
-import type { TranscriptAuthority } from "./workspace-transcript-attachment";
+import { readDesktopTranscript, type TranscriptAuthority } from "./workspace-transcript-attachment";
 import type { BridgeMessage } from "./messages";
 import type { CloudPromptReceiptFrame, CloudPromptReceiptStreamFrame } from "@zeros/protocol/cloud-v2-prompts";
 import { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
@@ -49,7 +50,7 @@ export type ChatSnapshotRefresh = "all" | "local" | "retained" | readonly string
 type RequestOptions = Exclude<
   Parameters<RuntimeClient["request"]>[1],
   number | undefined
-> & { historyCurrent?: () => boolean; historyScope?: string };
+> & { historyCurrent?: () => boolean; historyScope?: string; historyPayloads?: Map<string, string> };
 
 /** A shared read can outlive its first caller. Ordinary history reads also authorize quiet retries. */
 class HistoryReaders {
@@ -428,7 +429,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (workspaceAccessEnded(target)) throw new Error("Cloud transcript access ended");
     if (!WorkspaceScopeSchema.options.some(schema => schema.shape.placement.value === "cloud" &&
         schema.shape.chatId.safeParse(target.id).success)) return "legacy";
-    const list = () => this.history.peekSnapshot(this.historyKey(target, "chats.list", {})).data;
+    const listKey = this.historyKey(target, "chats.list", {});
+    const list = () => this.history.peekSnapshot(listKey).data;
     const contains = (snapshot: WireRecord) => Array.isArray(snapshot.chats) &&
       snapshot.chats.some(row => record(row).id === chatId) &&
       !(Array.isArray(snapshot.chatDeletions) && snapshot.chatDeletions.includes(chatId));
@@ -441,6 +443,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       if (lifetime.signal.aborted || !live?.transcriptOwner || this.historySource(live) !== "control-plane" || !contains(live)) return null;
       const peer = this.peers.get(cloudWorkspaceKey(target));
       if (peer && !peer.retired && peer.ownRead && !contains(peer.snapshot)) return null;
+      // Counts as a use: many older pages must not push out the list they need.
+      this.history.getSnapshot(listKey);
       return resolve(target, live.transcriptOwner);
     } };
   }
@@ -1228,6 +1232,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return entry && !entry.retired ? entry.client.status : "disconnected";
   }
 
+  /** Somebody asked this app for the workspace's machine and it isn't connected yet; a passive attach doesn't count. */
+  isWakingWorkspace(folder: string): boolean {
+    const target = parseCloudWorkspaceKey(folder);
+    return !!target && this.opening.get(cloudWorkspaceKey(target))?.wake === true;
+  }
+
   private passivePeer(target: CloudWorkspaceTarget): PeerEntry | null {
     const entry = this.peers.get(cloudWorkspaceKey(target));
     if (this.closed || !entry || entry.retired || entry.epoch !== this.accountEpoch ||
@@ -1862,6 +1872,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const wire = message as unknown as WireRecord;
     if (wire.type !== "WORKSPACE_REQUEST" || (wire.op !== "messages.window" && wire.op !== "messages.windowOlder"))
       return this.readNativeOnce(entry, message, options);
+    return this.readWindow(entry, message, options);
+  }
+
+  // Both transports fill oversized rows before exposing the page. Only a
+  // Cloud worker supplies continuations for the rest of the same window.
+  private async readWindow(entry: PeerEntry | null, message: Message, options: number | RequestOptions) {
+    const wire = message as unknown as WireRecord;
     const params = record(wire.params), deadline = performance.now() + WINDOW_READ_MS;
     // The deadline cancels a part still waiting for a transport slot or in flight, and no reply is taken after it.
     const expiry = new AbortController(), expiring = setTimeout(() => expiry.abort(), WINDOW_READ_MS);
@@ -1871,21 +1888,24 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     finally { clearTimeout(expiring); }
   }
 
-  private async readBoundedWindow(entry: PeerEntry, message: Message, wire: WireRecord, params: WireRecord, deadline: number,
+  private async readBoundedWindow(entry: PeerEntry | null, message: Message, wire: WireRecord, params: WireRecord, deadline: number,
     options: RequestOptions): Promise<BridgeMessage> {
     let raw: BridgeMessage | undefined;
     const request = async (op: string, values: WireRecord): Promise<WireRecord | BridgeMessage> => {
       const remaining = deadline - performance.now();
-      if (remaining <= 0) throw new Error("Could not read the current cloud transcript in time");
+      if (remaining <= 0) throw new Error("Could not read the current transcript in time");
       // Each part has at most what is left of the whole read's time.
-      const response = raw = await this.readNativeOnce(entry, { type: "WORKSPACE_REQUEST", op, params: { ...values, maxBytes: WINDOW_PART_BYTES } } as unknown as Message,
-        { ...options, timeoutMs: Math.min(options.timeoutMs ?? 5000, remaining) }, deadline);
-      if (performance.now() > deadline) throw new Error("Could not read the current cloud transcript in time");
+      const bounded = { ...options, timeoutMs: Math.min(options.timeoutMs ?? 5000, remaining) };
+      const response = raw = entry
+        ? await this.readNativeOnce(entry, { type: "WORKSPACE_REQUEST", op, params: { ...values, maxBytes: WINDOW_PART_BYTES } } as unknown as Message, bounded, deadline)
+        : await this.readLocalPage(op === wire.op ? message : { type: "WORKSPACE_REQUEST", op, params: values } as Message, bounded);
+      if (performance.now() > deadline) throw new Error("Could not read the current transcript in time");
       if (response.type === "WORKSPACE_ERROR" && (response as unknown as WireRecord).code === "history_too_large") throw new BoundedHistoryUnavailable();
       return response.type === "WORKSPACE_RESPONSE" ? record(record(response).result) : response;
     };
     const isReply = (value: WireRecord | BridgeMessage): value is WireRecord => !("type" in value && typeof value.type === "string");
     for (let attempt = 0; attempt < 3; attempt++) {
+      options.historyPayloads?.clear();
       const first = await request(String(wire.op), params);
       if (!isReply(first)) return first;
       if (!first.continuation && !first.at) return raw!;
@@ -1899,7 +1919,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         const following = part.continuation === undefined ? undefined : record(part.continuation);
         // Each part moves toward the start of the same range, or the read cannot finish.
         if (!Array.isArray(part.messages) || (following && (following.start !== next.start || Number(following.end) >= Number(next.end))))
-          throw new Error("Could not read the current cloud transcript");
+          throw new Error("Could not read the current transcript");
         parts.unshift(part.messages);
         next = following;
       }
@@ -1911,14 +1931,19 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         let payload = "";
         for (;;) {
           const piece = await request("messages.rowPart", { chatId: params.chatId, msgId: row.msgId, offset: payload.length, epoch: at.epoch, after: at.after });
-          if (!isReply(piece)) throw new Error("Could not read the current cloud transcript");
+          if (!isReply(piece)) throw new Error("Could not read the current transcript");
           if (piece.reset === true) return undefined;
-          if (typeof piece.chunk !== "string" || (!piece.chunk && piece.done !== true)) throw new Error("Could not read the current cloud transcript");
+          if (typeof piece.chunk !== "string" || (!piece.chunk && piece.done !== true) || payload.length + piece.chunk.length > row.payloadLength)
+            throw new Error("Could not read the current transcript");
           payload += piece.chunk;
           if (piece.done === true) break;
         }
         if (payload.length !== row.payloadLength) return undefined;
         const { payloadLength: _length, ...rest } = row;
+        if (options.historyPayloads && typeof row.msgId === "string") {
+          options.historyPayloads.set(row.msgId, payload);
+          return { ...rest, payload: "" };
+        }
         return { ...rest, payload };
       };
       const messages: unknown[] = [];
@@ -1928,7 +1953,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       const { continuation: _continuation, at: _at, ...whole } = first;
       return { type: "WORKSPACE_RESPONSE", op: wire.op, result: { ...whole, messages, ...(turnOpening !== undefined ? { turnOpening } : {}) } } as unknown as BridgeMessage;
     }
-    throw new Error("Could not read the current cloud transcript");
+    throw new Error("Could not read the current transcript");
   }
 
   /** `until`: an absolute deadline (performance.now) that also bounds conflict retries and their backoff. */
@@ -2168,30 +2193,51 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     }
     if (wire.type === "WORKSPACE_REQUEST" && wire.op === "chats.upsert")
       return await this.localChatWrite(message, options, [params.chat]) as T;
-    if (this.localScopes.has(String(params.chatId)) && typeof options !== "number" && options.historyScope &&
-        (wire.op === "messages.window" || wire.op === "messages.windowOlder")) {
-      const scope = this.localScopes.get(String(params.chatId));
-      if (!scope || workspaceScopeKey(scope) !== options.historyScope || !options.historyCurrent?.())
-        throw new Error("Local transcript access changed");
-      const response = await super.request<T>({ ...message, params: { ...params, localTranscript: scope.accessRevision } } as Message, options);
-      if (response.type !== "WORKSPACE_RESPONSE" || response.op !== wire.op || !options.historyCurrent())
-        throw new Error("Local transcript access changed");
-      const { localTranscript, ...result } = record(response.result);
-      if (localTranscript !== scope.accessRevision) throw new Error("Local transcript access changed");
-      return { ...response, result };
-    }
+    if (wire.type === "WORKSPACE_REQUEST" && (wire.op === "messages.window" || wire.op === "messages.windowOlder"))
+      return await this.readWindow(null, message, options) as T;
     return super.request<T>(message, options);
   }
 
-  override send(message: Message): void {
+  /** Recover one live result through the ordinary scoped, revision-checked window reader. */
+  async readLocalTool(chatId: string, toolCallId: string, cancelled?: AbortSignal) {
+    if (this.executionIdentity.kind !== "local" || isRemoteDestinationValue(chatId) || parseCloudScopedId(chatId) || remoteRouter()?.claims({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId } }))
+      throw new Error("Expected a Local tool");
+    const msgId = `tool-${toolCallId}`;
+    const { window } = await readDesktopTranscript(this, chatId, 1, { localToolId: msgId }, WINDOW_READ_MS, async options => {
+      const response = await this.readWindow(null, { type: "WORKSPACE_REQUEST", op: "messages.window",
+        params: { chatId, localToolId: msgId, limit: 1 } }, options);
+      if (response.type !== "WORKSPACE_RESPONSE") throw new Error("Local result unavailable");
+      return record(response.result);
+    }, cancelled);
+    const rows = window.messages;
+    if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.msgId !== msgId) throw new Error("Missing tool result");
+    const message = decodeStoredAgentMessage(rows[0], "local");
+    if (message.kind !== "tool" || message.toolCallId !== toolCallId) throw new Error("Invalid tool result");
+    return message;
+  }
+
+  private async readLocalPage(message: Message, options: RequestOptions): Promise<BridgeMessage> {
+    const wire = message as unknown as WireRecord;
+    const params = record(wire.params);
+    if (options.historyCurrent && !options.historyCurrent()) throw new Error("Local transcript access changed");
+    const scope = this.localScopes.get(String(params.chatId));
+    if (!scope || !options.historyScope) return super.request(message, options);
+    if (workspaceScopeKey(scope) !== options.historyScope || !options.historyCurrent)
+      throw new Error("Local transcript access changed");
+    const response = await super.request({ ...message, params: { ...params, localTranscript: scope.accessRevision } } as Message, options);
+    if (response.type !== "WORKSPACE_RESPONSE" || response.op !== wire.op || !options.historyCurrent())
+      throw new Error("Local transcript access changed");
+    const { localTranscript, ...result } = record(response.result);
+    if (localTranscript !== scope.accessRevision) throw new Error("Local transcript access changed");
+    return { ...response, result };
+  }
+
+  override send(message: Message): boolean | void {
     // Fire-and-forget has no remote form yet: a remote message is refused, never sent Local or Cloud.
     if (remoteRouter()?.claims(message as unknown as WireRecord)) throw remoteUnavailableError();
     assertNoRemoteIdentity(message as unknown as WireRecord);
     const target = cloudRequestTarget(message as unknown as WireRecord);
-    if (!target) {
-      super.send(message);
-      return;
-    }
+    if (!target) return super.send(message);
     const entry = this.peers.get(cloudWorkspaceKey(target));
     if (this.routing.canAccess && !this.routing.canAccess(target))
       throw new Error("Cloud workspace access changed");
@@ -2202,7 +2248,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       );
     this.assertCurrent(entry);
     if (message.type === "AGENT_CANCEL") throw new Error("Cloud Stop requires an acknowledged request");
-    entry.client.send(cloudOutgoing(entry.scope, message as unknown as WireRecord) as Message);
+    return entry.client.send(cloudOutgoing(entry.scope, message as unknown as WireRecord) as Message);
   }
 
   override on(

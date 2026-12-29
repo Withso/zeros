@@ -7,7 +7,8 @@ import {
 } from "./cloud-computer-fixtures";
 import type { CloudSourceBranch as GithubBranch } from "../../../platform/cloud-source-direct";
 const transport = vi.hoisted(() => ({ branches: vi.fn(), prs: vi.fn(), local: vi.fn() }));
-vi.mock("../../../platform/cloud-source-direct", () => ({
+vi.mock("../../../platform/cloud-source-direct", async original => ({
+  ...await original<object>(),
   readCloudSourceBranches: transport.branches,
   readCloudSourcePrs: transport.prs,
 }));

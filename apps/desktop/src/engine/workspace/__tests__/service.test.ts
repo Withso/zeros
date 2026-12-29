@@ -17,6 +17,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { runSessionId } from "@zeros/protocol/run-actions";
+import { FileSearchPageSchema } from "@zeros/protocol/file-search";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
 import { DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { createDesignWebDocumentState } from "@zeros/design-web";
@@ -241,8 +242,13 @@ describe("WorkspaceService", () => {
     }
   });
 
+  it("reserves repository removal and its preview for this computer", () => {
+    for (const op of ["project.removalWorkspaces", "project.removalChanges", "workspace.deleteFromRepository"])
+      expect(svc.isRemoteAllowed(op)).toBe(false);
+  });
+
   it("keeps recovery and snapshot disposal local and validates the archive date", async () => {
-    for (const op of ["workspace.recover", "workspace.recoveryInfo", "workspace.locate", "workspace.deleteSnapshot", "workspace.deleteMissing"]) {
+    for (const op of ["workspace.recover", "workspace.recoveryInfo", "workspace.locate", "workspace.reconnectRepository", "workspace.deleteSnapshot", "workspace.deleteMissing"]) {
       expect(svc.isRemoteAllowed(op)).toBe(false);
     }
     await expect(
@@ -900,6 +906,23 @@ describe("WorkspaceService", () => {
       content: 'format = "zeros-design"\nversion = 2\nid = "design_new"\ncanvas = "canvas.json"\n',
     })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
     expect(fs.readFileSync(path.join(dir, "ordinary/design.toml"), "utf8")).toBe('name = "ordinary"\n');
+  });
+
+  it("file.read and file.write keep an older encoding, and an older client can't replace it", async () => {
+    const { upsertRepoByRoot } = await import("../../db/projects");
+    upsertRepoByRoot({ repoRoot: dir, repoSlug: "older-encoding" });
+    const file = path.join(dir, "latin.txt"), bytes = () => fs.readFileSync(file).toString("latin1");
+    fs.writeFileSync(file, Buffer.from("café", "latin1"));
+    const request = { workspaceId: dir, path: "latin.txt" };
+    await expect(svc.handle("file.read", request, { remote: false })).resolves.toMatchObject({ kind: "text", content: "café", encoding: "windows-1252" });
+    await expect(svc.handle("file.write", { ...request, content: "caf\ufffd " }, { remote: false })).resolves.toMatchObject({ kind: "error" });
+    await expect(svc.handle("file.write", { ...request, encodedText: "x", encoding: "windows-1252" }, { remote: false })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(bytes()).toBe("café");
+    await expect(svc.handle("file.write", { ...request, encodedText: "caf", encoding: "windows-1252", expectedContent: "café" }, { remote: false })).resolves.toEqual({ kind: "success", path: "latin.txt", bytes: 3 });
+    await expect(svc.handle("file.read", { ...request, encoding: "windows-1252" }, { remote: false })).resolves.toMatchObject({ content: "caf", encoding: "windows-1252" });
+    await expect(svc.handle("file.write", { ...request, encodedText: "è →", encoding: "windows-1252", expectedContent: "caf" }, { remote: false })).resolves.toMatchObject({ kind: "error", missingCharacter: "→" });
+    await expect(svc.handle("file.write", { ...request, encodedText: "è →", encoding: "windows-1252", expectedContent: "caf", convert: true }, { remote: false })).resolves.toMatchObject({ kind: "success" });
+    expect(fs.readFileSync(file, "utf8")).toBe("è →");
   });
 
   it("file.write replaces a file only while it holds the expected text", async () => {
@@ -4638,6 +4661,32 @@ describe("WorkspaceService", () => {
     expect(r.files).toContain("hello.txt");
   });
 
+  it("searches the text of files in pages, for the desktop app only", async () => {
+    fs.writeFileSync(path.join(dir, "many.txt"), "needle\n".repeat(600));
+    fs.writeFileSync(path.join(dir, ".env"), "KEY=needle\n");
+    const params = { workspaceId: LOCAL_MAIN_WORKSPACE_ID, query: "needle", searcher: "window" };
+    const pages = [FileSearchPageSchema.parse(await svc.handle("file.search", params))];
+    while (pages.at(-1)!.cursor)
+      pages.push(FileSearchPageSchema.parse(await svc.handle("file.search", { ...params, cursor: pages.at(-1)!.cursor })));
+    expect(new Set(pages.flatMap((page) => page.files.map((file) => file.path)))).toEqual(new Set(["many.txt"]));
+    expect(pages.flatMap((page) => page.files.flatMap((file) => file.hits.map((hit) => hit.line)))).toEqual(Array.from({ length: 600 }, (_, index) => index + 1));
+
+    await expect(svc.handle("file.search", params, { remote: true })).rejects.toMatchObject({ code: "REMOTE_RESTRICTED" });
+    expect(svc.isRemoteAllowed("file.search")).toBe(false);
+  });
+
+  it("names why a file search was refused", async () => {
+    const params = { workspaceId: LOCAL_MAIN_WORKSPACE_ID, query: "hi", searcher: "window" };
+    const refusal = (more: Record<string, unknown>) =>
+      svc.handle("file.search", { ...params, ...more }).then(() => null, (error: unknown) => git.isGitError(error) && error.code);
+    expect(await refusal({ query: "" })).toBe("VALIDATION_FAILED");
+    expect(await refusal({ query: "two\nlines" })).toBe("VALIDATION_FAILED");
+    expect(await refusal({ folder: dir })).toBe("VALIDATION_FAILED");
+    expect(await refusal({ workspaceId: "unknown" })).toBe("WORKSPACE_NOT_FOUND");
+    expect(await refusal({ query: "(", regex: true })).toBe("FILE_SEARCH_PATTERN");
+    expect(await refusal({ cursor: "gone:0" })).toBe("FILE_SEARCH_ENDED");
+  });
+
   it("searches ignored mention paths locally while keeping the remote file-tree boundary", async () => {
     fs.writeFileSync(path.join(dir, ".gitignore"), ".context/\n");
     fs.mkdirSync(path.join(dir, ".context/attachments"), { recursive: true });
@@ -5747,6 +5796,22 @@ describe("WorkspaceService", () => {
       expect(list).not.toHaveBeenCalled();
     } finally { list.mockRestore(); }
   });
+  it("reads the issues of a repository on GitHub locally and keeps them from remote clients", async () => {
+    const list = vi.spyOn(git, "listIssues").mockResolvedValue({ issues: [] }), one = vi.spyOn(git, "getIssue").mockResolvedValue({ number: 128 } as never);
+    const originUrl = "git@github.com:acme/atlas.git";
+    try {
+      expect(await svc.handle("gh.issueList", { originUrl })).toEqual({ issues: [] });
+      await svc.handle("gh.issueList", { originUrl, search: "login" });
+      expect(await svc.handle("gh.issueGet", { originUrl, number: 128 })).toEqual({ number: 128 });
+      expect([list.mock.calls, one.mock.calls]).toEqual([[[{ owner: "acme", repo: "atlas" }], [{ owner: "acme", repo: "atlas", search: "login" }]], [[{ owner: "acme", repo: "atlas", number: 128 }]]]);
+      list.mockClear();
+      one.mockClear();
+      await expect(svc.handle("gh.issueList", { originUrl: "https://gitlab.com/acme/atlas" })).rejects.toThrow();
+      await expect(svc.handle("gh.issueList", { originUrl, search: "x".repeat(201) })).rejects.toThrow();
+      await expect(svc.handle("gh.issueGet", { originUrl, number: "128/comments" })).rejects.toThrow();
+      expect([svc.isRemoteAllowed("gh.issueList"), svc.isRemoteAllowed("gh.issueGet"), list.mock.calls, one.mock.calls]).toEqual([false, false, [], []]);
+    } finally { list.mockRestore(); one.mockRestore(); }
+  });
   it("preserves the Local create-from repository PR discovery contract", async () => {
     const list = vi.spyOn(git, "listPrs").mockResolvedValue([]);
     try {
@@ -5838,10 +5903,13 @@ describe("WorkspaceService", () => {
     ]) {
       expect(svc.isRemoteAllowed(op)).toBe(true);
     }
-    // Exact local timeout-recovery probes and unknown/future ops are denied.
+    // Local-only reads and unknown/future ops are denied.
     for (const op of [
+      "messages.rowPart",
       "workspace.get",
       "workspace.lifecycleStatus",
+      "workspace.baseRefresh",
+      "file.lfsState",
       "workspace.createFromBranchStatus",
       "design.frames",
       "design.frame",
@@ -5867,6 +5935,12 @@ describe("WorkspaceService", () => {
     ]) {
       expect(svc.isRemoteAllowed(op)).toBe(false);
     }
+  });
+
+  it("keeps base retries Local and ignores receipts from a previous engine", async () => {
+    const params = { workspaceId: "ws_missing", receipt: "old", retry: true };
+    await expect(svc.handle("workspace.baseRefresh", params)).resolves.toEqual({ state: "quiet" });
+    await expect(svc.handle("workspace.baseRefresh", params, { remote: true })).rejects.toThrow();
   });
 
   it("answers a GitHub HTTPS offer only for a known workspace, offer and choice", async () => {
@@ -6355,6 +6429,24 @@ describe("WorkspaceService", () => {
       query: "needle",
     })) as { hits: { chatId: string }[] };
     expect(local.hits.some((h) => h.chatId === "s1")).toBe(true);
+  });
+
+  it("answers messages.search with one message per chat when it names the chats, never for remote", async () => {
+    const message = (msgId: string) => ({
+      msgId, kind: "text", payload: JSON.stringify({ role: "user", text: "needle haystack" }), createdAt: 1,
+    });
+    for (const [chatId, count] of [["s1", 3], ["s2", 1], ["s3", 1]] as const) {
+      await svc.handle("chats.upsert", { chat: { id: chatId, title: "t" } });
+      await svc.handle("messages.import", { chatId, messages: Array.from({ length: count }, (_, n) => message(`${chatId}-${n}`)) });
+    }
+    const search = async (params: Record<string, unknown>, options?: { remote: boolean }) =>
+      ((await svc.handle("messages.search", { query: "needle", ...params }, options)) as { hits: { chatId: string }[] }).hits.map((hit) => hit.chatId).sort();
+    expect(await search({ chatIds: ["s1", "s2", 7] })).toEqual(["s1", "s2"]);
+    expect(await search({ chatIds: [] })).toEqual([]);
+    // A named chat keeps every message, as before.
+    expect(await search({ chatId: "s1", chatIds: ["s2"] })).toEqual(["s1", "s1", "s1"]);
+    expect(await search({})).toEqual(["s1", "s1", "s1", "s2", "s3"]);
+    expect(await search({ chatIds: ["s1", "s2"] }, { remote: true })).toEqual([]);
   });
 
   it("does not reap processes in a foreign folder that replaced a stale workspace path", async () => {

@@ -43,7 +43,7 @@ export async function openDock({ agentId = "claude", commands = {}, queue = {} }
   const named = (name: string) => [...document.querySelectorAll("button")].find(button => (button.getAttribute("aria-label") ?? button.textContent) === name);
   return {
     bridge, parent, sent, named, settle, draw,
-    connection: (connected: boolean) => act(async () => { hosts({ connected }); }),
+    connection: (connected: boolean, reconnects?: true) => act(async () => { hosts({ connected, reconnects }); }),
     event: (body: object) => act(async () => { seq += 1; bridge.apply({ kind: "event", hostId: HOST, stream: STREAM, seq, order: { bootId: HOST, sequence: seq }, event: { workspaceId: WORKSPACE, chatId: CHAT, turnId: TURN, ...body } } as never); await new Promise(resolve => setTimeout(resolve, 0)); }),
     queue: (change: Partial<RemoteQueueView>) => { shown = { ...shown, ...change }; },
     box: () => editor().getText({ blockSeparator: "\n" }),

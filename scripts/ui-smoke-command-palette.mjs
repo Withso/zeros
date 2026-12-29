@@ -203,6 +203,7 @@ export async function runCommandPaletteSmoke({ page, check }) {
   await expect(shortcuts.getByRole("combobox")).toHaveValue("⌘K");
   await expect(shortcuts.locator('[data-slot="command-item"]')).toHaveText([
     /Open command palette/,
+    /Clear terminal/,
   ]);
   await expect(dialog).toHaveCount(0);
   await page.keyboard.press("Escape");

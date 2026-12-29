@@ -2,11 +2,11 @@
 // repository's tree, and a reset or its undo touches exactly the files the
 // turn authored, in the repository that holds each one.
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { rename, truncate, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { config } from "../../__tests__/worker-fixtures";
 import { workerChildEnvironment } from "../../drivers/shared/agent-environment";
 import { SessionStore } from "../../sessions/session-store";
@@ -55,6 +55,110 @@ async function setup() {
     worktree: await git(name)("diff"), readme: await read(`${name}/readme.txt`) });
   return { root, scope, store, turns, chats, edit, read, git, state: state_ };
 }
+
+it.each(["Reset", "Undo"])("leaves a later ignored file alone during %s", async phase => {
+  const f = await setup();
+  const file = join(f.root, "web/notes");
+  await writeFile(file, "old\nsecond\nthird\n");
+  await f.edit("one", { "web/notes": "new\nsecond\nthird\n" });
+  await writeFile(file, "new\nsecond\nmine\n");
+  if (phase === "Reset") await f.edit("two", { "web/.gitignore": "notes\n" });
+  const reset = await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" }) as { resetId: string; skipped: unknown[] };
+  if (phase === "Undo") await writeFile(join(f.root, "web/.gitignore"), "notes\n");
+  const undo = await f.chats.handle("turns.undoReset", { resetId: reset.resetId }) as { restored: unknown[] };
+  expect(await f.read("web/notes")).toBe((phase === "Reset" ? "new" : "old") + "\nsecond\nmine\n");
+  expect(phase === "Reset" ? reset.skipped : undo.restored).toContainEqual(expect.objectContaining({ path: "web/notes", result: "skipped" }));
+});
+
+it("does not delete a file behind a gitlink in the safety copy", async () => {
+  const f = await setup();
+  await mkdir(join(f.root, "web/inner"));
+  await f.edit("one", { "web/inner/notes": "new" });
+  const git = f.git("web/inner");
+  await git("init", "-q");
+  await git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "initial");
+  const reset = await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" });
+  expect(await f.read("web/inner/notes")).toBe("new");
+  expect(reset).toMatchObject({ skipped: [{ path: "web/inner/notes" }] });
+});
+
+it.each(["during a turn", "during reset"])("protects the repository without a safety copy %s", async when => {
+  const f = await setup();
+  await f.edit("one", { "web/demo": "mine", "api/demo": "other" });
+  const target = f.turns as unknown as { captureRepository(...args: unknown[]): Promise<string | null> };
+  const real = target.captureRepository.bind(target);
+  const capture = vi.spyOn(target, "captureRepository").mockImplementation(async (...args) => {
+    if ((args[0] as { folder: string }).folder === "web") return null;
+    return real(...args);
+  });
+  if (when === "during a turn") {
+    await f.edit("two", { "api/other": "more" });
+    capture.mockRestore();
+  }
+  try {
+    await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" });
+    expect(await f.read("web/demo")).toBe("mine");
+    await expect(f.read("api/demo")).rejects.toMatchObject({ code: "ENOENT" });
+  } finally { capture.mockRestore(); }
+});
+
+it("does not let Undo touch a path omitted from the post-reset copy", async () => {
+  const f = await setup();
+  await f.edit("one", { "web/demo": "new" });
+  const target = f.turns as unknown as { captureRepository(...args: unknown[]): Promise<string | null> };
+  const real = target.captureRepository.bind(target);
+  const capture = vi.spyOn(target, "captureRepository").mockImplementation(async (...args) => {
+    if (String(args[3]).endsWith("/post")) (args[1] as { path: string }[]).push({ path: "demo" });
+    return real(...args);
+  });
+  const reset = await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" }) as { resetId: string };
+  capture.mockRestore();
+  await f.chats.handle("turns.undoReset", { resetId: reset.resetId });
+  await expect(f.read("web/demo")).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each(["Reset", "Undo"])("protects the skipped inode renamed after the turn, before %s", async when => {
+  const f = await setup();
+  const movie = join(f.root, "web/movie");
+  await writeFile(movie, "large");
+  await truncate(movie, 51_000_000);
+  await f.edit("one", { "web/readme.txt": "edited" });
+  const reset = () => f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" }) as Promise<{ resetId: string }>;
+  const id = when === "Undo" ? (await reset()).resetId : undefined;
+  const value = await f.read("web/readme.txt");
+  await rename(movie, join(f.root, "web/readme.txt"));
+  await writeFile(join(f.root, "web/readme.txt"), value);
+  if (id) await f.chats.handle("turns.undoReset", { resetId: id });
+  else await reset();
+  expect(await f.read("web/readme.txt")).toBe(value);
+});
+
+it("counts the reset span without a path silently skipped in a later turn", async () => {
+  const f = await setup();
+  const scope = () => f.chats.handle("turns.get", { chatId: "chat", turnId: "one", resetScope: true });
+  await f.edit("one", { "web/demo": "small", "api/demo": "small" });
+  expect(await scope()).toMatchObject({ resetCount: 2 });
+  await truncate(join(f.root, "web/demo"), 51_000_000);
+  await f.edit("two", { "api/demo": "other" });
+  expect(await scope()).toMatchObject({ resetCount: 1 });
+  expect(await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" }))
+    .toMatchObject({ resetPaths: ["api/demo"] });
+});
+
+it("protects the skipped path across the span, without protecting its namesake in another repository", async () => {
+  const f = await setup();
+  await f.edit("one", { "web/demo": "small", "api/demo": "small" });
+  await truncate(join(f.root, "web/demo"), 51_000_000);
+  await f.edit("two", { "web/demo": "tiny" });
+  expect(f.store.turnRecord("chat", "two")?.files).toMatchObject([{ path: "web/demo", tooLarge: true }]);
+  const result = await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" }) as { resetId: string };
+  expect(result).toMatchObject({ resetPaths: ["api/demo"] });
+  expect(await f.read("web/demo")).toBe("tiny");
+  await expect(f.read("api/demo")).rejects.toMatchObject({ code: "ENOENT" });
+  await f.chats.handle("turns.undoReset", { resetId: result.resetId });
+  expect(await f.read("api/demo")).toBe("small");
+  expect(await f.read("web/demo")).toBe("tiny");
+});
 
 it("records a turn across two repositories with project-folder paths, and resets both", async () => {
   const f = await setup();
@@ -113,4 +217,15 @@ it("gives one repository's own view only its own turn changes, relative to it", 
   const project = await f.turns.historyDiff({ workspaceId: f.scope.key, history: { kind: "last-turn" } }) as { files: { path: string }[] };
   expect(project.files.map(file => file.path).sort()).toEqual(["api/readme.txt", "web/readme.txt"]);
   await expect(f.turns.historyDiff({ workspaceId: f.scope.key, history: { kind: "last-turn" } }, "docs")).rejects.toThrow(/one of the workspace's repositories/);
+});
+
+it("shares a single retry deadline across the workspace", async () => {
+  const { git, edit, store } = await setup();
+  for (const name of ["api", "web"]) await git(name)("init", "unborn");
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now += 3_001);
+  try {
+    await edit("one", { "api/readme.txt": "edit", "web/readme.txt": "edit" });
+    expect(store.storedTurn("chat", "one")?.files.map(file => file.path)).toEqual(["api/readme.txt"]);
+  } finally { clock.mockRestore(); }
 });

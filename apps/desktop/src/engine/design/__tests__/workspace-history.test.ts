@@ -5,6 +5,8 @@ import {
   catalogDesignHistoryEntry,
   catalogDesignHistoryBytes,
   documentDesignHistoryEntry,
+  dropDesignDocumentSteps,
+  geometryDesignHistoryEntry,
   frameDesignHistoryEntry,
   pruneWorkspaceDesignFrameHistory,
   pruneWorkspaceDesignHistory,
@@ -38,6 +40,20 @@ function transfer(): Extract<
 }
 
 describe("deleted Design frame history", () => {
+  it("forgets the newest steps of one frame's document and leaves all others", () => {
+    const document = (frame: string) => documentDesignHistoryEntry(frame);
+    const [first, other, second] = [document("a.html"), document("b.html"), document("a.html")];
+    const structure = geometryDesignHistoryEntry([{ file: "a.html", before: { x: 0, y: 0, w: 1, h: 1, z: 0 }, after: { x: 1, y: 0, w: 1, h: 1, z: 0 } }]);
+    const state = { undo: [first, other, structure, second], redo: [document("a.html")], bytes: 0 };
+    state.bytes = [...state.undo, ...state.redo].reduce((sum, { bytes }) => sum + bytes, 0);
+    dropDesignDocumentSteps(state, "undo", "a.html", 1);
+    expect(state.undo).toEqual([first, other, structure]);
+    dropDesignDocumentSteps(state, "undo", "a.html", Infinity);
+    expect(state.undo).toEqual([other, structure]);
+    expect(state.redo).toHaveLength(1);
+    expect(state.bytes).toBe(other.bytes + structure.bytes + state.redo[0]!.bytes);
+  });
+
   it("prunes earlier deleted-frame entries by the exact removed page folder", () => {
     const deleted = frameDesignHistoryEntry(point(removed), null);
     const survivor = documentDesignHistoryEntry("page-beta/home.html");

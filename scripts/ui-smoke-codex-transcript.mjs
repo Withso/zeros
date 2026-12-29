@@ -289,6 +289,12 @@ export async function runCodexTranscriptSmoke({ page, check, captureDirectory })
   await expect(backgroundTranscript.locator("[data-background-task-id]")).toHaveCount(0);
   await expect(waitingCard).toHaveCount(0);
   check("Stopping a background task removes its row", true);
+  await background.getByRole("button", { name: "Wait again", exact: true }).click();
+  const reused = backgroundTranscript.getByRole("button", { name: "Stop Follow-up", exact: true });
+  await expect(reused).toBeVisible();
+  await reused.click();
+  await expect(backgroundTranscript.locator("[data-background-task-id]")).toHaveCount(0);
+  check("A new task with the same ID gets its own Stop button", true);
   await background.getByRole("button", { name: "Stop background work", exact: true }).click();
   await expect(waitingCard).toHaveCount(0);
   await expect(chatTab.getByRole("status")).toHaveCount(0);

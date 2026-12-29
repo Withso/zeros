@@ -7,6 +7,8 @@ import type { McpBinding } from "./envelope.js";
  * it is never a token, and status never reveals grant material. */
 export interface McpAccount { id: string; label: string | null; identity: string | null; isDefault: boolean; status: "connected" | "needs-auth" }
 
+export const MCP_REFRESH_CLAIM_MS = 60_000;
+
 /** A grant is connected while its access token is valid or renewable. */
 export const mcpGrantConnected = (alias: "g" | "n") =>
   `${alias}.refresh_claim IS NULL AND (${alias}.access_expires_at IS NULL OR ${alias}.access_expires_at>clock_timestamp() OR ${alias}.refreshable)`;

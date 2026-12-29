@@ -6,9 +6,13 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import pg from "pg";
+import { withSystemTx } from "../db.js";
 import { HttpError } from "../authz.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import * as handoff from "./bot-handoff.js";
+import { readBotAgents } from "./bot-options.js";
+import { CloudV2PromptOutbox } from "./prompt-outbox.js";
 import { CloudProjects } from "./projects.js";
 import { CloudRepositoryLevels } from "./repository-levels.js";
 
@@ -48,11 +52,17 @@ database("private Bot conversations", () => {
     return base + "/" + (await response.json()).bot.id + "/messages";
   }
 
+  it("advertises model changes alongside agents with or without a project", async () => {
+    const options = `/v1/cloud-v2/organizations/${f.organizationId}/bots/options`;
+    expect(await (await f.call(options)).json()).toEqual({ agents: expect.any(Array), modelChange: true });
+    expect(await (await f.call(options + "?projectId=" + projectId)).json()).toMatchObject({
+      agents: expect.any(Array), modelChange: true, projectId,
+    });
+  });
+
   it("creates an empty parent, pins authorized project reads to its active turn and checks links again", async () => {
     const { creator, organizationId: org } = f;
     const base = `/v1/cloud-v2/organizations/${org}/bots`;
-    const options = await f.call(base + "/options");
-    expect(await options.json()).toEqual({ agents: expect.any(Array) });
     const permitted = f.cp.routes.bots!.authorize;
     const auth = vi.spyOn(f.cp.routes.bots!, "authorize");
     const response = await f.call(base, "POST", {
@@ -133,7 +143,7 @@ database("private Bot conversations", () => {
     const followUp = { deliveryId: next.deliveryId, userMessageId: next.payload.userMessageId };
     expect((await worker("prompts/ack", followUp)).ok).toBe(true);
     expect((await worker("prompts/begin", { ...followUp, dispatchId: randomUUID() })).ok).toBe(true);
-    const summarize = () => worker("bot-reply", { ...followUp, chatId, text: "Summary" });
+    const summarize = () => worker("bot-reply", { ...followUp, chatId, text: "Summary", file: { name: "summary.md", markdown: "Notes" } });
     auth.mockRejectedValue(new HttpError(403, "access_denied", "Access denied"));
     expect((await f.call(link)).ok).toBe(false);
     const configuration = () => f.worker("config", undefined, { token, boot, features: features + ",bot-projects-v1", method: "GET" });
@@ -145,6 +155,16 @@ database("private Bot conversations", () => {
     expect((await configuration()).status).toBe(200);
     expect((await summarize()).ok).toBe(true);
     expect((await f.call(path)).ok).toBe(true);
+
+    // A report in a replacement chat can quote the previous machine only when context travels with it.
+    await pool.query("UPDATE cloud_v2_bot_turns SET workspace_id=gen_random_uuid(),chat_id=gen_random_uuid() WHERE id=$1", [followUp.userMessageId]);
+    const summary = path + "/" + followUp.userMessageId + "/file";
+    auth.mockRejectedValue(new HttpError(403, "access_denied", "Access denied"));
+    expect((await f.call(summary)).status).toBe(200);
+    Object.assign(f.cp.routes.bots!, { trialHandoff: true });
+    expect((await f.call(summary)).status).toBe(403);
+    auth.mockImplementation(permitted);
+    expect((await f.call(summary)).status).toBe(200);
   });
 
   it("creates one private parent, session and prompt under simultaneous first sends", async () => {
@@ -180,6 +200,9 @@ database("private Bot conversations", () => {
   async function start() {
     expect((await send()).status).toBe(202);
     const [{ id }] = await parent();
+    return bootParent(id);
+  }
+  async function bootParent(id: string) {
     const boot = randomUUID(), token = await f.cp.store.rotateWorkerToken(id);
     const features = f.features + ",bot-parent-v1,agent-interactions-v1,prompt-activity-v1";
     const worker = (endpoint: string, data?: unknown) => f.worker(endpoint, data, { boot, token, features });
@@ -211,8 +234,567 @@ database("private Bot conversations", () => {
     const batch = () => f.worker("history/batch", { bootId: boot.boot, sequence: 1, frames: [],
       events: [{ t: "outcome", outcome: { userMessageId: delivery.userMessageId, dispatchId, state: "completed" } }] },
     { token: boot.token, boot: boot.boot, features: f.features + ",bot-parent-v1,agent-interactions-v1,history-batch-v1,turn-events-v1" });
-    return { ...boot, answer, finish, batch };
+    return { ...boot, answer, finish, batch, delivery };
   }
+
+  const normal = { agent: "cursor", model: "default", effort: null, fast: true };
+  const other = { ...normal, model: "grok-4.7", effort: "high" };
+  const models = (allowed = ["default", other.model]) => pool.query(`UPDATE cloud_agent_organization_connections SET models=$3
+    WHERE org_id=$1 AND owner_user_id=$2 AND provider='cursor'`, [f.organizationId, f.creator.id, allowed]);
+  const chosen = (message: string, choice: typeof normal | typeof other, request = randomUUID()) =>
+    f.call(path, "POST", { text: message, choice }, f.creator, { "Idempotency-Key": request });
+
+  it.each(["creating", "starting", "stopping"].flatMap(state => [false, true].map(fastChange => ({ state, fastChange }))))(
+    "dispatches on a moving machine ($state, Fast change $fastChange)", async ({ state, fastChange }) => {
+      await models();
+      let id: string;
+      if (state === "creating") {
+        expect((await send()).status).toBe(202);
+        id = (await parent())[0].id;
+        expect((await control("stop")).status).toBe(200);
+      } else {
+        const active = await running();
+        id = active.id;
+        expect((await active.answer()).status).toBe(200);
+        expect((await active.finish()).status).toBe(200);
+        await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
+        if (state === "starting") {
+          await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+          expect((await send("Wake", randomUUID())).status).toBe(202);
+          expect((await control("stop")).status).toBe(200);
+        }
+      }
+      expect(await parent()).toMatchObject([{ id, state }]);
+      const boot = randomUUID();
+      const early = state === "starting" && fastChange ? await f.cp.store.rotateWorkerToken(id) : null;
+      if (early) expect(await f.cp.store.beginWorkerHello(early, boot)).toBeTruthy();
+      const key = randomUUID();
+      const post = () => chosen("Next", fastChange ? { ...normal, fast: false } : other, key);
+      let response = await post();
+      if (state === "creating" && fastChange) {
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ error: { code: "bot_waking", message: "Wait until the Bot is awake." } });
+        expect((await history()).messages).toHaveLength(1);
+        await bootParent(id);
+        response = await post();
+      }
+      expect(response.status).toBe(202);
+      const { receipt } = await response.json();
+      if (early) {
+        expect(await f.cp.store.acceptWorkerHello(early, boot)).toBeNull();
+        const pull = await f.worker("prompts/pull", { waitMs: 0 }, { boot, token: early, features: f.features + ",bot-parent-v1,agent-interactions-v1" });
+        if (pull.ok) expect((await pull.json()).prompts).toEqual([]);
+      }
+      if (state === "stopping" || fastChange) {
+        expect(await parent()).toMatchObject([{ id, state: "stopping" }]);
+        await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+        await new CloudV2PromptOutbox(pool).wakePending();
+        expect(await parent()).toMatchObject([{ id, state: "starting" }]);
+      }
+      const fresh = await bootParent(id);
+      expect(fresh.config.botParent.fast).toBe(!fastChange);
+      expect((await (await fresh.worker("prompts/pull", { waitMs: 0 })).json()).prompts)
+        .toMatchObject([{ payload: { userMessageId: receipt.id, model: fastChange ? normal.model : other.model } }]);
+    });
+
+  it.each([false, true])("accepts a new choice after Stop without losing either request (Fast change %s)", async fastChange => {
+    await models();
+    const { id, answer, finish, worker } = await running();
+    expect((await control("stop")).status).toBe(200);
+    expect((await history()).messages[0].stopPending).toBe(true);
+    const choice = fastChange ? { ...normal, fast: false } : other;
+    const response = await chosen("Later", choice);
+    expect(response.status).toBe(202);
+    const { receipt } = await response.json();
+    expect(await profile()).toMatchObject(choice);
+    expect((await answer()).ok).toBe(false);
+    const delayed = await worker("prompts/pull", { waitMs: 0 });
+    if (delayed.ok) expect((await delayed.json()).prompts).toEqual([]);
+    let next = worker;
+    if (fastChange) {
+      expect(await parent()).toMatchObject([{ id, state: "stopping" }]);
+      await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+      await new CloudV2PromptOutbox(pool).wakePending();
+      expect((await finish()).ok).toBe(false);
+      const fresh = await bootParent(id);
+      expect(fresh.config.botParent.fast).toBe(false);
+      expect((await history()).messages[0]).not.toHaveProperty("stopPending");
+      next = fresh.worker;
+    } else {
+      expect((await history()).messages[0].stopPending).toBe(true);
+      expect((await finish("cancelled")).status).toBe(200);
+    }
+    const batch = await (await next("prompts/pull", { waitMs: 0 })).json();
+    expect(batch.prompts).toMatchObject([{ payload: { userMessageId: receipt.id, model: choice.model } }]);
+    expect((await answer()).ok).toBe(false);
+    const page = await history();
+    expect(page.messages).toMatchObject([{ status: "cancelled", text }, { id: receipt.id, text: "Later" }]);
+    expect(page.messages[0]).not.toHaveProperty("stopPending");
+    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id<>$2", [id, receipt.id])).rows[0].state)
+      .toBe("cancelled");
+  });
+
+  const haiku = { agent: "claude", model: "claude-haiku-5-5", effort: null, fast: false };
+  async function allowTrial() {
+    const { id } = await f.login(f.creator, "claude");
+    await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, "claude", { expectedRevision: 1, credentialId: id,
+      credentialRevision: 1, models: [haiku.model], consent: "zeros-managed" });
+    Object.assign(f.cp.routes.bots!, { trialHandoff: true });
+  }
+
+  async function completeStop(id: string) {
+    expect(await parent()).toMatchObject([{ id, state: "stopping" }]);
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    await new CloudV2PromptOutbox(pool).wakePending();
+    expect(await parent()).toMatchObject([{ id, state: "starting" }]);
+  }
+
+  it("keeps switching closed without the trial and never advertises it", async () => {
+    expect((await chosen("No", haiku)).status).toBe(422);
+    await allowTrial();
+    expect(await (await f.call(root().split("/bots/")[0] + "/bots/options")).json()).not.toHaveProperty("agentChange");
+    expect(await parent()).toEqual([]);
+  });
+
+  it.each([false, true])("keeps the same agent's chat and exact prompt (handoff enabled %s)", async enabled => {
+    if (enabled) await allowTrial();
+    const earlier = vi.spyOn(handoff, "earlierAgent"), build = vi.spyOn(handoff, "previousTurns");
+    const { worker, config, answer, finish } = await running();
+    const message = 'Check "again"\n<unchanged>';
+    const { queued } = await (await chosen(message, normal)).json();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toMatchObject([{ payload: { userMessageId: queued.id, chatId: config.botParent.chatId, agentId: normal.agent } }]);
+    expect(prompts[0].payload.prompt).toEqual([{ type: "text", text: JSON.stringify({ instructions: "Cite line numbers", message }) }]);
+    expect(build).not.toHaveBeenCalled();
+    if (!enabled) expect(earlier).not.toHaveBeenCalled();
+  });
+
+  it("checks access before handing a held message to a replacement agent with Send now", async () => {
+    await allowTrial();
+    await models();
+    const { id, answer, finish } = await running();
+    const { queued } = await (await chosen("Next", other)).json();
+    await models(["default"]);
+    await answer();
+    await finish();
+    const [held] = (await history()).queue;
+    expect(held).toMatchObject({ id: queued.id, blockedReason: "model_unavailable" });
+    const build = vi.spyOn(handoff, "previousTurns");
+    const verify = vi.spyOn(f.cp.routes.bots!, "authorize");
+    verify.mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+    expect((await queue(held, "send", { choice: haiku })).status).toBe(403);
+    expect(build).not.toHaveBeenCalled();
+    expect((await history()).queue).toEqual([held]);
+    expect((await queue(held, "send", { choice: haiku })).status).toBe(200);
+    expect(build).toHaveBeenCalledTimes(1);
+    await completeStop(id);
+    const { worker } = await bootParent(id);
+    build.mockClear();
+    verify.mockRejectedValueOnce(new HttpError(503, "github_unavailable", "Try again"));
+    expect((await worker("prompts/pull", { waitMs: 0 })).status).toBe(503);
+    expect(build).not.toHaveBeenCalled();
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0, held: [] })).json();
+    expect(prompts).toMatchObject([{ payload: { agentId: "claude", userMessageId: held.id } }]);
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(prompts[0].payload.prompt[0].text).message).toContain('"bot":"Verified"');
+  });
+
+  it("hands a queued conversation there and back on one machine with private fresh sessions", async () => {
+    await allowTrial();
+    const { id, worker, finish, answer, config, delivery, boot, token } = await running();
+    const first = (await (await chosen("Second", haiku)).json()).queued;
+    const back = (await (await chosen("Third", normal)).json()).queued;
+    expect(first.choice).toEqual(haiku);
+    expect((await worker("bot-reply", { ...delivery, chatId: config.botParent.chatId, text: "Verified",
+      file: { name: "plan.md", markdown: "Private body" } })).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    expect((await finish()).ok).toBe(true);
+    const oldConfig = await f.worker("config", undefined, { boot, token, method: "GET",
+      features: f.features + ",bot-parent-v1,agent-interactions-v1,prompt-activity-v1" });
+    expect(oldConfig.ok).toBe(false);
+    await completeStop(id);
+    expect((await answer()).ok).toBe(false);
+    const chats = new Set([config.botParent.chatId]);
+    for (const [item, choice, prior] of [[first, haiku, "Cursor"], [back, normal, "Claude"]] as const) {
+      const fresh = await bootParent(id);
+      expect(Object.keys(fresh.config.agents)).toEqual([choice.agent]);
+      const { chatId } = fresh.config.botParent;
+      expect(chats.has(chatId)).toBe(false);
+      chats.add(chatId);
+      const { prompts } = await (await fresh.worker("prompts/pull", { waitMs: 0 })).json();
+      expect(prompts).toMatchObject([{ payload: { chatId, agentId: choice.agent, userMessageId: item.id } }]);
+      const prompt = JSON.parse(prompts[0].payload.prompt[0].text);
+      expect(prompt.message).toContain(`<context_handoff from="${prior}">`);
+      expect(prompt.message).toContain('{"user":"Check the timeout","bot":"Verified","file":"plan.md"}');
+      if (item === first) expect(prompt.message).toContain('{"file":"plan.md","markdown":"Private body"}');
+      else {
+        expect(prompt.message).not.toContain("Private body");
+        expect(prompt.message).toContain('{"file":"next.md","markdown":"Latest report"}');
+      }
+      expect(prompt.message.endsWith("User message:\n" + item.text)).toBe(true);
+      if (item === back) expect(prompt.message).toContain('{"user":"Second","bot":"Reply","file":"next.md"}');
+      const info = { deliveryId: prompts[0].deliveryId, userMessageId: item.id }, dispatchId = randomUUID();
+      await fresh.worker("prompts/ack", info);
+      expect((await fresh.worker("prompts/begin", { ...info, dispatchId })).status).toBe(200);
+      expect((await fresh.worker("bot-reply", { ...info, chatId, text: "Reply",
+        ...(item === first ? { file: { name: "next.md", markdown: "Latest report" } } : {}) })).status).toBe(200);
+      expect((await fresh.worker("prompts/outcome", { userMessageId: item.id, dispatchId, state: "completed" })).status).toBe(200);
+      if (item === first) await completeStop(id);
+    }
+    const page = await history();
+    expect(page.messages.map((m: { text: string }) => m.text)).toEqual([text, "Verified", "Second", "Reply", "Third", "Reply"]);
+    expect(page.queue).toEqual([]);
+    expect(JSON.stringify(page)).not.toContain("context_handoff");
+    expect(await (await f.call(path + "/" + delivery.userMessageId + "/file")).json()).toMatchObject({ name: "plan.md", markdown: "Private body" });
+    expect((await pool.query("SELECT 1 FROM cloud_v2_bot_turns WHERE handoff IS NOT NULL")).rowCount).toBe(0);
+  });
+
+  it("rechecks access, keeps the original handoff on a failed wake and ignores repeated sends", async () => {
+    await allowTrial();
+    const { id, answer, finish } = await running();
+    await answer();
+    await finish();
+    const key = randomUUID();
+    const { receipt } = await (await chosen("Second", haiku, key)).json();
+    expect(receipt.id).toBeTruthy();
+    const saved = async () => (await pool.query("SELECT handoff FROM cloud_v2_bot_turns WHERE id=$1", [receipt.id])).rows[0].handoff;
+    const original = await saved();
+    expect(original).toBeTruthy();
+    await completeStop(id);
+    await failWake(id);
+    const revision = (await profile()).revision;
+    const auth = vi.spyOn(f.cp.routes.bots!, "authorize").mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+    expect((await retryWake(receipt.id, revision)).status).toBe(403);
+    expect(await saved()).toBe(original);
+    expect((await retryWake(receipt.id, revision)).status).toBe(200);
+    expect(await saved()).toBe(original);
+    expect((await (await chosen("Second", haiku, key)).json()).receipt.id).toBe(receipt.id);
+    const { worker } = await bootParent(id);
+    auth.mockRejectedValueOnce(new HttpError(503, "github_unavailable", "Try again"));
+    expect((await worker("prompts/pull", { waitMs: 0 })).status).toBe(503);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0, held: [] })).json();
+    expect(prompts).toHaveLength(1);
+    expect(JSON.parse(prompts[0].payload.prompt[0].text).message).toContain('{"user":"Check the timeout","bot":"Verified"}');
+  });
+
+  it.each(["Stop", "Recover", "refusal"])("keeps handing over until the new chat answers after %s", async action => {
+    await allowTrial();
+    const { id, answer, finish } = await running();
+    await answer();
+    await finish();
+    expect((await chosen("No answer", haiku)).status).toBe(202);
+    await completeStop(id);
+    let next;
+    if (action === "Recover") {
+      const { queued } = await (await chosen("Continue", haiku)).json();
+      await failWake(id);
+      expect((await control("recover")).status).toBe(200);
+      expect((await queue(queued, "send")).status).toBe(200);
+    } else {
+      if (action === "Stop") expect((await control("stop")).status).toBe(200);
+      else {
+        next = await bootParent(id);
+        vi.spyOn(f.cp.routes.bots!, "authorize").mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+        expect((await (await next.worker("prompts/pull", { waitMs: 0 })).json()).prompts).toEqual([]);
+      }
+      expect((await chosen("Continue", haiku)).status).toBe(202);
+    }
+    const { worker } = next ?? await bootParent(id);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toHaveLength(1);
+    const message = JSON.parse(prompts[0].payload.prompt[0].text).message;
+    expect(message).toContain('{"user":"Check the timeout","bot":"Verified"}');
+    expect(message.endsWith("User message:\nContinue")).toBe(true);
+    expect((await history()).messages.map((m: { text: string }) => m.text)).toEqual([text, "Verified", "No answer", "Continue"]);
+  });
+
+  it("builds a held handoff only after the preceding answer arrives", async () => {
+    await allowTrial();
+    const { id, answer, finish } = await running();
+    const { queued } = await (await chosen("Next", haiku)).json();
+    expect((await control("pause")).status).toBe(200);
+    await answer();
+    await finish();
+    expect((await control("resume")).status).toBe(200);
+    const verify = vi.spyOn(f.cp.routes.bots!, "authorize");
+    verify.mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+    expect((await queue(queued, "send")).status).toBe(403);
+    expect(await profile()).toMatchObject(normal);
+    expect((await history()).queue).toEqual([queued]);
+    expect((await queue(queued, "send")).status).toBe(200);
+    const stored = (await pool.query(`SELECT t.handoff,p.payload FROM cloud_v2_bot_turns t JOIN cloud_v2_prompt_outbox p
+      ON p.workspace_id=t.workspace_id AND p.user_message_id=t.id::text WHERE t.id=$1`, [queued.id])).rows[0];
+    expect(JSON.stringify(stored)).not.toMatch(/Verified|context_handoff/);
+    await completeStop(id);
+    const { worker } = await bootParent(id);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(JSON.parse(prompts[0].payload.prompt[0].text).message).toContain('{"user":"Check the timeout","bot":"Verified"}');
+  });
+
+  it("refuses to retry a changed handoff without consuming the failed delivery", async () => {
+    await allowTrial();
+    const { id, answer, finish } = await running();
+    await answer();
+    await finish();
+    const { receipt } = await (await chosen("Question", haiku)).json();
+    await completeStop(id);
+    await failWake(id);
+    const revision = (await profile()).revision;
+    await pool.query("UPDATE cloud_v2_bot_turns SET file_name='notes.md',file_markdown='Different' WHERE workspace_id=$1 AND ordinal=1", [id]);
+    expect((await retryWake(receipt.id, revision)).status).toBe(409);
+    expect(await history()).toMatchObject({ failureReason: "wake_failed" });
+    await pool.query("UPDATE cloud_v2_bot_turns SET file_name=NULL,file_markdown=NULL WHERE workspace_id=$1 AND ordinal=1", [id]);
+    expect((await retryWake(receipt.id, revision)).status).toBe(200);
+  });
+
+  it("can redirect an unstarted delivery to another agent without including it twice", async () => {
+    await allowTrial();
+    const { id, receipt, revision, waiting } = await failedWake();
+    const retry = () => f.call(root() + "/recover", "POST", { retryMessageId: receipt.id, expectedRevision: revision, choice: haiku });
+    const build = vi.spyOn(handoff, "previousTurns");
+    vi.spyOn(f.cp.routes.bots!, "authorize").mockRejectedValueOnce(new HttpError(403, "access_denied", "Access denied"));
+    expect((await retry()).status).toBe(403);
+    expect(build).not.toHaveBeenCalled();
+    expect((await history()).queue).toEqual(waiting);
+    expect((await retry()).status).toBe(200);
+    expect(build).toHaveBeenCalledTimes(1);
+    expect((await retry()).status).toBe(409);
+    const { worker } = await bootParent(id);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toMatchObject([{ payload: { agentId: "claude", userMessageId: receipt.id } }]);
+    expect(JSON.parse(prompts[0].payload.prompt[0].text).message.match(/Wake up/g)).toHaveLength(1);
+    expect((await history()).queue).toEqual(waiting);
+  });
+
+  it("locks two windows in order, saves their choices and replays the original receipt", async () => {
+    await models();
+    const { id } = await profile(), request = randomUUID();
+    const holder = await pool.connect();
+    const waiting = (blocker: number, query: string) => vi.waitFor(async () => {
+      const { rows } = await pool.query(`SELECT pid FROM pg_stat_activity
+        WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
+          AND query LIKE $2`, [blocker, query]);
+      expect(rows).toHaveLength(1);
+      return rows[0].pid;
+    }, { timeout: 3000 });
+    const requests: Promise<Response>[] = [];
+    try {
+      await holder.query("BEGIN");
+      const { rows } = await holder.query("SELECT pg_backend_pid() AS pid FROM cloud_v2_bots WHERE id=$1 FOR KEY SHARE", [id]);
+      requests.push(chosen("First", other, request));
+      const leader = await waiting(rows[0].pid, "%FROM cloud_v2_bots WHERE id=%FOR UPDATE");
+      requests.push(chosen("Second", normal));
+      // A concurrent first send locks the organization before attempting to provision.
+      await waiting(leader, "%FROM organizations%FOR UPDATE");
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+      await Promise.allSettled(requests);
+    }
+    const [a, b] = await Promise.all(requests);
+    expect(a.status).toBe(202);
+    const first = await a.json();
+    expect(await b.json()).toMatchObject({ queued: { text: "Second", choice: normal } });
+    expect(await (await chosen("First", other, request)).json()).toEqual(first);
+    expect((await chosen("First", normal, request)).status).toBe(409);
+    expect(await profile()).toMatchObject(other);
+    expect(await history()).toMatchObject({ messages: [{ choice: other }], queue: [{ choice: normal }] });
+  });
+
+  it("dispatches different saved choices in order after edits, including an older window", async () => {
+    await models();
+    const { worker, answer, finish, id } = await running();
+    const key = randomUUID();
+    const first = (await (await chosen("Later", other, key)).json()).queued;
+    expect(first).toMatchObject({ choice: other });
+    expect((await chosen("Later", normal, key)).status).toBe(409);
+    expect((await queue(first, "edit", { text: "Edited" })).status).toBe(200);
+    const second = (await (await send("Last", randomUUID())).json()).queued;
+    expect(second.choice).toEqual(normal);
+    expect(await profile()).toMatchObject(normal);
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    for (const [item, choice, message] of [[first, other, "Edited"], [second, normal, "Last"]] as const) {
+      expect(await parent()).toMatchObject([{ id, state: "running" }]);
+      expect(await profile()).toMatchObject(choice);
+      const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+      expect(prompts).toHaveLength(1);
+      const { payload, deliveryId } = prompts[0];
+      expect(payload).toMatchObject({ userMessageId: item.id, model: choice.model });
+      expect(JSON.parse(payload.prompt[0].text).message).toBe(message);
+      const userMessageId = item.id, dispatchId = randomUUID();
+      await worker("prompts/ack", { deliveryId, userMessageId });
+      expect((await worker("prompts/begin", { userMessageId, deliveryId, dispatchId })).status).toBe(200);
+      expect((await worker("bot-reply", { deliveryId, userMessageId, chatId: payload.chatId, text: "OK" })).status).toBe(200);
+      expect((await worker("prompts/outcome", { userMessageId, dispatchId, state: "completed" })).status).toBe(200);
+    }
+    expect((await history()).queue).toEqual([]);
+    expect((await (await chosen("Later", other, key)).json()).receipt.id).toBe(first.id);
+  });
+
+  it("holds an unavailable choice until Send now explicitly replaces it", async () => {
+    await models();
+    const { answer, finish } = await running();
+    const first = (await (await chosen("First", other)).json()).queued;
+    const second = (await (await send("Last", randomUUID())).json()).queued;
+    expect((await queue(first, "send", { choice: normal })).status).toBe(409);
+    await models(["default"]);
+    await answer();
+    await finish();
+    const page = await history();
+    expect(page.queue).toMatchObject([{ ...first, blockedReason: "model_unavailable" }, second]);
+    expect((await queue(first, "send")).status).toBe(422);
+    expect((await queue(first, "send", { choice: normal })).status).toBe(200);
+    expect(await history()).toMatchObject({ queue: [second], messages: [{}, {}, { text: "First", choice: normal }] });
+  });
+
+  it("uses the original choice without a restart when the model is unchanged", async () => {
+    const { answer, finish, id } = await running();
+    await answer();
+    await finish();
+    expect((await chosen("Again", normal)).status).toBe(202);
+    expect(await parent()).toMatchObject([{ id, state: "running" }]);
+    expect(await history()).not.toHaveProperty("switching");
+  });
+
+  it("restarts for Fast only after completion, fencing the previous worker", async () => {
+    const { answer, finish, worker, id } = await running();
+    const next = (await (await chosen("Next", { ...normal, fast: false })).json()).queued;
+    expect(await parent()).toMatchObject([{ id, state: "running" }]);
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    expect(await parent()).toMatchObject([{ id, state: "stopping", bot_parent: { fast: false } }]);
+    const delayed = await worker("prompts/pull", { waitMs: 0 });
+    if (delayed.ok) expect((await delayed.json()).prompts).toEqual([]);
+    expect((await pool.query("SELECT wake_after_stop FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [next.id])).rows)
+      .toEqual([{ wake_after_stop: true }]);
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    expect((await worker("prompts/pull", { waitMs: 0 })).ok).toBe(false);
+    expect((await answer()).ok).toBe(false);
+    await new CloudV2PromptOutbox(pool).wakePending();
+    expect(await parent()).toMatchObject([{ id, state: "starting" }]);
+    const fresh = await bootParent(id);
+    expect(fresh.config.botParent.fast).toBe(false);
+    expect((await (await fresh.worker("prompts/pull", { waitMs: 0 })).json()).prompts)
+      .toMatchObject([{ payload: { userMessageId: next.id } }]);
+  });
+
+  it.each(["wake", "setup"])("retries a failed %s with a replacement choice and holds the queue", async failure => {
+    const failed = failure === "wake" ? await failedWake() : await firstStartFailure();
+    const { id, receipt, revision } = failed;
+    const waiting = (await history()).queue;
+    await models([other.model]);
+    expect((await retryWake(receipt.id, revision)).status).toBe(422);
+    const retry = () => f.call(root() + "/recover", "POST", { retryMessageId: receipt.id, expectedRevision: revision, choice: other });
+    expect((await retry()).status).toBe(200);
+    expect((await retry()).status).toBe(409);
+    const target = failure === "wake" ? id : (await parent()).find(row => row.id !== id).id;
+    const { worker } = await bootParent(target);
+    const { prompts } = await (await worker("prompts/pull", { waitMs: 0 })).json();
+    expect(prompts).toMatchObject([{ payload: { userMessageId: receipt.id, agentId: "cursor", model: other.model, effort: "high" } }]);
+    expect((await history()).queue).toEqual(waiting);
+  });
+
+  it("rolls back a legacy server retiring a queued choice without delivering it", async () => {
+    const { id, config } = await running();
+    const queued = (await (await send("Later", randomUUID())).json()).queued;
+    const bot = await profile();
+    await pool.query("UPDATE cloud_v2_bot_queue SET choice=$2 WHERE id=$1",
+      [queued.id, { agent: "cursor", model: "default", effort: null, fast: true }]);
+    await expect(withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true)", [f.creator.id, f.organizationId]);
+      await tx.query("UPDATE cloud_v2_bot_queue SET message=NULL WHERE id=$1", [queued.id]);
+      await tx.query(`INSERT INTO cloud_v2_bot_turns (bot_id,id,ordinal,request_id,workspace_id,chat_id,profile_revision,message)
+        VALUES ($1,$2,2,'legacy',$3,$4,1,'Later')`, [bot.id, queued.id, id, config.botParent.chatId]);
+    })).rejects.toMatchObject({ code: "42501" });
+    expect(await history()).toMatchObject({ queue: [{ id: queued.id, text: "Later" }] });
+  });
+
+  it("allows another choice before the next send even while the old machine names the previous provider", async () => {
+    const { answer, finish } = await running();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    const bot = await profile();
+    const choose = (revision: number, agent: string, model: string) => withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+        [f.creator.id, f.organizationId, bot.id + ":" + revision]);
+      return (await tx.query(`UPDATE cloud_v2_bots SET agent=$2,model=$3,fast=false,
+        revision=revision+1,updated_at=now() WHERE id=$1`, [bot.id, agent, model])).rowCount;
+    });
+    expect(await choose(bot.revision, "claude", "claude-haiku-5-5")).toBe(1);
+    expect(await choose(bot.revision + 1, "claude", "claude-opus-5-5[1m]")).toBe(1);
+    expect(await choose(bot.revision + 2, "cursor", "default")).toBe(1);
+  });
+
+  it.each(["user", "idle_stop", "worker_silent", null])("only treats an owner's Stop as closed for selection (%s)", async cause => {
+    const { id } = await running();
+    expect((await control("stop")).status).toBe(200);
+    if (cause !== "user") await pool.query("UPDATE cloud_v2_prompt_outbox SET cancel_cause=$2 WHERE workspace_id=$1", [id, cause]);
+    const bot = await profile();
+    const change = withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+        [f.creator.id, f.organizationId, bot.id + ":" + bot.revision]);
+      return (await tx.query("UPDATE cloud_v2_bots SET fast=false,revision=revision+1 WHERE id=$1", [bot.id])).rowCount;
+    });
+    if (cause === "user") expect(await change).toBe(1);
+    else await expect(change).rejects.toMatchObject({ code: "42501" });
+  });
+
+  it.each([
+    ...["missing", "deleted", "failed", "foreign", "deleting", "archived"].map(state => ({ state, change: "agent" })),
+    ...["creating", "starting", "stopping", "pending"].flatMap(state =>
+      ["agent", "fast", "model"].map(change => ({ state, change }))),
+  ])("checks a $state machine under the application role before changing $change", async ({ state, change }) => {
+    expect((await send()).status).toBe(202);
+    const [{ id }] = await parent();
+    const bot = await profile();
+    if (state !== "pending")
+      await pool.query("UPDATE cloud_v2_prompt_outbox SET state='cancelled',terminal_at=now() WHERE workspace_id=$1", [id]);
+    if (state === "missing" || state === "foreign") {
+      await pool.query("UPDATE cloud_v2_bots SET parent_workspace_id=$1 WHERE id=$2",
+        [state === "foreign" ? f.workspace.id : randomUUID(), bot.id]);
+    } else if (state === "archived") {
+      await pool.query("UPDATE cloud_v2_workspaces SET state='stopped',archived_at=now() WHERE id=$1", [id]);
+    } else {
+      await pool.query("UPDATE cloud_v2_workspaces SET state=$2 WHERE id=$1", [id, state === "pending" ? "running" : state]);
+    }
+    const write = withSystemTx(pool, async tx => {
+      expect((await tx.query("SELECT current_user")).rows[0].current_user).toBe("zeros_app");
+      await tx.query("SELECT set_config('app.user_id',$1,true),set_config('app.bot_org_id',$2,true),set_config('app.bot_model_change',$3,true)",
+        [f.creator.id, f.organizationId, bot.id + ":" + bot.revision]);
+      return (await tx.query(`UPDATE cloud_v2_bots SET agent=$2,model=$3,effort=NULL,fast=$4,
+        revision=revision+1,updated_at=now() WHERE id=$1`, [bot.id, change === "agent" ? "claude" : bot.agent,
+        change === "model" ? "grok-4.7" : bot.model, change === "fast" ? !bot.fast : bot.fast])).rowCount;
+    });
+    if (["missing", "deleted", "failed", "starting", "stopping"].includes(state) || (state === "creating" && change === "model"))
+      expect(await write).toBe(1);
+    else await expect(write).rejects.toMatchObject({ code: "42501" });
+  });
+
+  it("retries an unverified Claude 5.6 runtime without disarming a queued send", async () => {
+    const { id } = await f.login(f.creator, "claude");
+    const model = "claude-opus-5-6[1m]";
+    await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, "claude", { expectedRevision: 1, credentialId: id,
+      credentialRevision: 1, models: [model], consent: "zeros-managed" });
+    const ready = vi.fn(async (): Promise<boolean | undefined> => true);
+    vi.spyOn(f.cp.routes.bots!, "options").mockImplementation((org, user, existing) =>
+      readBotAgents(pool, org, user, ready, existing));
+    path = await createBot("claude", model, false);
+    ready.mockResolvedValueOnce(false);
+    expect((await send()).status).toBe(422);
+    ready.mockResolvedValueOnce(undefined);
+    expect((await send()).status).toBe(503);
+    const { answer, finish } = await running();
+    expect((await send("Continue", randomUUID())).status).toBe(202);
+    expect((await answer()).status).toBe(200);
+    ready.mockResolvedValueOnce(undefined);
+    expect((await finish()).status).toBe(503);
+    expect((await history()).queue).toHaveLength(1);
+    expect((await finish()).status).toBe(200);
+    expect((await history()).queue).toHaveLength(0);
+  });
 
   it("serializes editable requests and advances exactly once after a delivered completion without a desktop", async () => {
     const { answer, finish, worker } = await running();
@@ -326,6 +908,25 @@ database("private Bot conversations", () => {
     expect((await pool.query("SELECT id FROM cloud_v2_bot_turns")).rowCount).toBe(1);
   });
 
+  it.each(["stop", "pause", "archive"])("keeps a usage-limit resume out of the private chat after %s", async action => {
+    const { id, config, finish } = await running();
+    const queued = (await (await send("later", randomUUID())).json()).queued;
+    expect((await control(action)).status).toBe(200);
+    await finish("failed");
+    const [{ state, person_stopped_at: stoppedAt }] = await parent();
+    expect(state).toBe(action === "archive" ? "stopping" : "running");
+    expect(stoppedAt !== null).toBe(action === "archive");
+    await f.cp.store.transition(id, [state], "stopped");
+    const lastStop = encodeURIComponent(stoppedAt?.toISOString() ?? "none");
+    const prompt = f.prompt(randomUUID(), { chatId: config.botParent.chatId });
+    const planned = await f.call(`/v1/cloud-v2/workspaces/${id}/prompts?lastStop=${lastStop}`, "POST", prompt);
+    expect(planned.status).toBe(404);
+    expect((await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/prompts?lastStop=none`, "POST", prompt)).status).toBe(201);
+    expect((await parent())[0].state).toBe("stopped");
+    expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [id])).rowCount).toBe(1);
+    expect(await history()).toMatchObject({ queue: [queued], messages: [{ role: "user", text }] });
+  });
+
   it("permanently deletes only the verified parent, its private queue and history", async () => {
     const { id } = await running();
     await send("later", randomUUID());
@@ -337,10 +938,276 @@ database("private Bot conversations", () => {
     await expect(f.cp.store.get(f.workspace.id, f.creator.id)).resolves.toMatchObject({ id: f.workspace.id });
   });
 
+  it("distinguishes an unused Bot and a failed wake from a failed answer", async () => {
+    const list = async () => (await (await f.call(root().split("/bots/")[0] + "/bots")).json()).bots[0];
+    expect(await list()).toMatchObject({ hasRun: false, failureReason: null });
+    expect(await profile()).toMatchObject({ hasRun: false });
+    const { id, answer, finish } = await running();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    expect(await list()).toMatchObject({ hasRun: true, activity: "sleeping", failureReason: null });
+    expect((await send("Wake up", randomUUID())).status).toBe(202);
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='worker_boot_timeout',access_epoch=access_epoch+1
+      WHERE id=$1`, [id]);
+    for (const result of [await list(), await profile(), await history()])
+      expect(result).toMatchObject({ activity: "failed", failureReason: "wake_failed", hasRun: true });
+    expect((await history()).messages.at(-1)).toMatchObject({ status: "failed", failureReason: "wake_failed" });
+    expect((await parent())[0].state).toBe("failed");
+  });
+
+  const retryWake = (retryMessageId: string, expectedRevision: number, user = f.creator) =>
+    f.call(root() + "/recover", "POST", { expectedRevision, retryMessageId }, user);
+  async function failWake(id: string, fence = true, code = "worker_boot_timeout") {
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code=$2,boat_sandbox_id='private-test-machine',
+      access_epoch=access_epoch+$3 WHERE id=$1 AND state='starting'`, [id, code, fence ? 1 : 0]);
+  }
+  async function failedWake(fence = true, code?: string) {
+    const { id, answer, finish } = await running();
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    const request = randomUUID();
+    const { receipt } = await (await send("Wake up", request)).json();
+    const waiting = [];
+    for (const message of ["First", "Second"]) waiting.push((await (await send(message, randomUUID())).json()).queued);
+    await failWake(id, fence, code);
+    const delivery = (await pool.query(`SELECT state,start_failed,payload IS NULL AS cleared FROM cloud_v2_prompt_outbox
+      WHERE workspace_id=$1 AND user_message_id=$2`, [id, receipt.id])).rows[0];
+    expect(delivery).toEqual({ state: fence ? "cancelled" : "queued", start_failed: fence, cleared: fence });
+    const before = await history();
+    expect(before).toMatchObject({ failureReason: "wake_failed", queue: waiting });
+    expect(before.messages.at(-1)).toMatchObject({ id: receipt.id, text: "Wake up", failureReason: "wake_failed" });
+    return { id, request, receipt, waiting, revision: (await profile()).revision };
+  }
+
+  it.each([true, false])("retries a failed wake once on the same machine through the answer (fenced %s)", async fence => {
+    const { id, request, receipt, waiting, revision } = await failedWake(fence);
+    expect((await history()).recovery).toBe("restart");
+    const retry = () => retryWake(receipt.id, revision);
+    expect((await Promise.all([retry(), retry()])).map(r => r.status).sort()).toEqual([200, 409]);
+    expect(await parent()).toMatchObject([{ id, state: "starting" }]);
+    expect(await (await send("Wake up", request)).json()).toEqual({ receipt });
+    expect((await retry()).status).toBe(409);
+    const { worker } = await bootParent(id);
+    const pull = async () => (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts;
+    const prompts = await pull();
+    expect(prompts).toHaveLength(1);
+    const [{ payload, deliveryId }] = prompts;
+    expect(payload.userMessageId).toBe(receipt.id);
+    expect(JSON.parse(payload.prompt[0].text)).toEqual({ instructions: "Cite line numbers", message: "Wake up" });
+    const delivery = { userMessageId: receipt.id, deliveryId }, dispatchId = randomUUID();
+    expect((await worker("prompts/ack", delivery)).status).toBe(200);
+    expect(await (await worker("prompts/begin", { ...delivery, dispatchId })).json()).toMatchObject({ dispatch: true });
+    expect((await worker("bot-reply", { ...delivery, chatId: payload.chatId, text: "Awake" })).status).toBe(200);
+    expect((await worker("prompts/outcome", { userMessageId: receipt.id, dispatchId, state: "completed" })).status).toBe(200);
+    expect((await retry()).status).toBe(409);
+    expect(await pull()).toEqual([]);
+    expect(await history()).toMatchObject({ queue: waiting, recovery: null, failureReason: null, messages: [
+      { text }, { text: "Verified" }, { id: receipt.id, text: "Wake up", status: "answered" }, { text: "Awake" },
+    ] });
+  });
+
+  it("keeps the same failed wake after a rollback or a second failed start", async () => {
+    const { id, receipt, revision, waiting } = await failedWake();
+    const before = await history();
+    vi.spyOn(f.cp.store.prompts, "enqueue").mockRejectedValueOnce(new HttpError(503, "unavailable", "Unavailable"));
+    expect((await retryWake(receipt.id, revision)).status).toBe(503);
+    expect(await history()).toEqual(before);
+    expect((await retryWake(receipt.id, revision)).status).toBe(200);
+    await failWake(id);
+    expect(await history()).toMatchObject({ messages: before.messages, queue: waiting, recovery: "restart", failureReason: "wake_failed" });
+    expect((await retryWake(receipt.id, revision)).status).toBe(409);
+    expect((await retryWake(receipt.id, (await profile()).revision)).status).toBe(200);
+  });
+
+  it("rejects an older failed wake even with the current Bot revision", async () => {
+    const { id, receipt, revision, waiting } = await failedWake();
+    expect((await control("recover", revision)).status).toBe(200);
+    await bootParent(id);
+    await f.cp.store.stopIdle(id, new Date(Date.now() + 60_000));
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    expect((await queue(waiting[0], "send")).status).toBe(200);
+    await failWake(id);
+    const current = (await profile()).revision;
+    expect((await retryWake(receipt.id, current)).status).toBe(409);
+    expect((await retryWake(waiting[0].id, current)).status).toBe(200);
+  });
+
+  it("refuses a failed wake retry for another owner, stale selection, injected text or unavailable model", async () => {
+    const { id, receipt, revision } = await failedWake();
+    const before = await history();
+    expect((await retryWake(receipt.id, revision, f.admin)).status).toBe(404);
+    expect((await retryWake(receipt.id, revision - 1)).status).toBe(409);
+    expect((await retryWake(before.messages[0].id, revision)).status).toBe(409);
+    const input = { retryMessageId: receipt.id, expectedRevision: revision };
+    expect((await f.call(root() + "/recover", "POST", { ...input, text: "Different" })).status).toBe(400);
+    expect((await f.call(root() + "/stop", "POST", input)).status).toBe(400);
+    await pool.query("DELETE FROM cloud_agent_organization_connections WHERE org_id=$1 AND owner_user_id=$2", [f.organizationId, f.creator.id]);
+    expect((await retryWake(receipt.id, revision)).status).toBe(422);
+    expect(await history()).toEqual(before);
+    await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.creator.id]);
+    expect((await retryWake(receipt.id, revision)).status).toBe(404);
+    expect((await parent())[0]).toMatchObject({ id, state: "failed" });
+  });
+
+  it.each(["worker_boot_timeout", "sandbox_missing"])("plain recovery after %s keeps the failed wake readable without sending", async code => {
+    const { id, receipt, revision, waiting } = await failedWake(false, code);
+    if (code === "sandbox_missing") {
+      expect((await history()).recovery).toBe("replace");
+      expect((await retryWake(receipt.id, revision)).status).toBe(409);
+    }
+    expect((await control("recover", revision)).status).toBe(200);
+    const target = (await parent()).find(row => row.state !== "deleting");
+    expect(target.id === id).toBe(code !== "sandbox_missing");
+    const { worker } = await bootParent(target.id);
+    expect((await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts).toEqual([]);
+    expect((await history()).messages.at(-1)).toMatchObject({ id: receipt.id, text: "Wake up" });
+    expect((await history()).queue).toEqual(waiting);
+  });
+
+  async function firstStartFailure(fence = true) {
+    const { receipt } = await (await send()).json();
+    const { queued } = await (await send("Wait for me", randomUUID())).json();
+    const { workspace_id: id } = (await pool.query("SELECT workspace_id FROM cloud_v2_bot_turns WHERE id=$1", [receipt.id])).rows[0];
+    const failed = await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='worker_boot_timeout',
+      access_epoch=access_epoch+$2 WHERE id=$1 AND state='creating' AND running_at IS NULL`, [id, fence ? 1 : 0]);
+    expect(failed.rowCount).toBe(1);
+    return { id, receipt, queued, revision: (await profile()).revision };
+  }
+
+  it("plain Recover after the first start fails keeps both messages without sending either", async () => {
+    const { id, receipt, queued, revision } = await firstStartFailure();
+    expect(await history()).toMatchObject({ recovery: "replace", hasRun: false, queue: [queued] });
+    expect((await control("recover", revision)).status).toBe(200);
+    const fresh = (await parent()).find(row => row.id !== id);
+    const { worker } = await bootParent(fresh.id);
+    expect((await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts).toEqual([]);
+    expect(await history()).toMatchObject({ messages: [{ id: receipt.id, text }], queue: [queued] });
+  });
+
+  it.each([true, false])("retries the first start once through the answer and holds the queue (fenced %s)", async fence => {
+    const { id, receipt, queued, revision } = await firstStartFailure(fence);
+    const page = await history();
+    expect(page).toMatchObject({ recovery: "replace", failureReason: "start_failed", hasRun: false,
+      messages: [{ id: receipt.id, text, status: "failed", failureReason: "start_failed" }], queue: [queued] });
+    expect((await retryWake(queued.id, revision)).status).toBe(409);
+    expect((await retryWake(receipt.id, revision, f.admin)).status).toBe(404);
+    const retry = () => retryWake(receipt.id, revision);
+    const attempts = await Promise.all([retry(), retry()]);
+    expect(attempts.map(result => result.status).sort()).toEqual([200, 409]);
+    expect(await (await send()).json()).toEqual({ receipt });
+    const machines = await parent();
+    const fresh = machines.filter(row => row.id !== id);
+    expect(fresh).toHaveLength(1);
+    const { worker } = await bootParent(fresh[0].id);
+    const pull = async () => (await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts;
+    const prompts = await pull();
+    expect(prompts).toHaveLength(1);
+    const [{ payload, deliveryId }] = prompts;
+    expect(payload.userMessageId).toBe(receipt.id);
+    expect(JSON.parse(payload.prompt[0].text).message).toBe(text);
+    const delivery = { userMessageId: receipt.id, deliveryId }, dispatchId = randomUUID();
+    expect((await worker("prompts/ack", delivery)).status).toBe(200);
+    expect(await (await worker("prompts/begin", { ...delivery, dispatchId })).json()).toMatchObject({ dispatch: true });
+    expect((await worker("bot-reply", { ...delivery, chatId: payload.chatId, text: "Ready" })).status).toBe(200);
+    expect((await worker("prompts/outcome", { userMessageId: receipt.id, dispatchId, state: "completed" })).status).toBe(200);
+    expect((await retry()).status).toBe(409);
+    expect(await pull()).toEqual([]);
+    expect(await history()).toMatchObject({ messages: [{ id: receipt.id, text, status: "answered" }, { text: "Ready" }],
+      queue: [queued], failureReason: null });
+  });
+
+  it("rolls a project-free first start retry back and can retry another failed setup with the same message", async () => {
+    const base = root().split("/bots/")[0] + "/bots";
+    const created = await f.call(base, "POST", { name: "New", agent: "cursor", model: "default",
+      avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" },
+    }, f.creator, { "Idempotency-Key": randomUUID() });
+    const bot = (await created.json()).bot;
+    path = base + "/" + bot.id + "/messages";
+    const { id, receipt, queued, revision } = await firstStartFailure();
+    const before = await history();
+    vi.spyOn(f.cp.store.prompts, "enqueue").mockRejectedValueOnce(new HttpError(503, "unavailable", "Unavailable"));
+    expect((await retryWake(receipt.id, revision)).status).toBe(503);
+    expect(await history()).toEqual(before);
+    expect((await retryWake(receipt.id, revision)).status).toBe(200);
+    const next = (await pool.query("SELECT workspace_id FROM cloud_v2_bot_turns WHERE id=$1", [receipt.id])).rows[0].workspace_id;
+    expect(next).not.toBe(id);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',access_epoch=access_epoch+1 WHERE id=$1", [next]);
+    expect(await history()).toMatchObject({ failureReason: "start_failed", messages: before.messages, queue: [queued] });
+    expect((await retryWake(receipt.id, revision)).status).toBe(409);
+    expect((await retryWake(receipt.id, (await profile()).revision)).status).toBe(200);
+    expect((await (await send()).json()).receipt).toEqual(receipt);
+  });
+
+  it("retains the Stop check on its own message when another message arrives before acknowledgement", async () => {
+    const { worker } = await running();
+    const { revision } = await profile();
+    expect((await control("stop", revision)).status).toBe(200);
+    expect((await send("Next", randomUUID())).status).toBe(202);
+    expect((await control("stop", revision)).status).toBe(409);
+    const [stop] = (await (await worker("prompts/pull", { waitMs: 0 })).json()).stops;
+    const cursor = async () => (await (await f.call(root() + "/events")).json()).cursor;
+    const before = await cursor();
+    expect((await history()).messages).toMatchObject([{ stopPending: true }, { text: "Next", status: "working" }]);
+    expect((await worker("prompts/stop-ack", stop)).status).toBe(200);
+    expect(await cursor()).not.toBe(before);
+    expect((await history()).messages).toMatchObject([{ status: "cancelled" }, { text: "Next", status: "working" }]);
+  });
+
+  it("clears the Stop check when the turn ends even if the acknowledgement is lost", async () => {
+    const { finish } = await running();
+    expect((await control("stop")).status).toBe(200);
+    expect((await finish("cancelled")).status).toBe(200);
+    const page = await history();
+    expect(page).toMatchObject({ activity: "idle", messages: [{ text, status: "cancelled" }] });
+    expect(page.messages[0]).not.toHaveProperty("stopPending");
+  });
+
+  it("reports an unconfirmed Stop until the worker acknowledges it and rejects a late answer", async () => {
+    const { worker, answer, finish } = await running();
+    const revision = (await profile()).revision;
+    const list = async () => (await (await f.call(root().split("/bots/")[0] + "/bots")).json()).bots[0];
+    expect((await control("stop", revision)).status).toBe(200);
+    expect((await control("stop", revision)).status).toBe(409);
+    expect((await answer()).status).toBe(409);
+    const [stop] = (await (await worker("prompts/pull", { waitMs: 0 })).json()).stops;
+    const cursor = async () => (await (await f.call(root() + "/events")).json()).cursor;
+    const before = await cursor();
+    for (const entry of [await list(), await profile(), await history()]) expect(entry.activity).toBe("working");
+    expect((await history()).messages).toMatchObject([{ text, status: "working", stopPending: true }]);
+    expect((await worker("prompts/stop-ack", stop)).status).toBe(200);
+    expect(await cursor()).not.toBe(before);
+    expect(await history()).toMatchObject({ activity: "idle", messages: [{ text, status: "cancelled" }] });
+    expect((await history()).messages[0]).not.toHaveProperty("stopPending");
+    expect((await answer()).status).toBe(409);
+    expect((await finish("cancelled")).status).toBe(200);
+    expect((await send("New request", randomUUID())).status).toBe(202);
+    expect((await control("stop", revision)).status).toBe(409);
+    expect((await history()).messages.at(-1)).toMatchObject({ text: "New request", status: "working" });
+  });
+
+  it("allows the running request to finish after Pause, keeps the queue and starts nothing on Resume", async () => {
+    const { worker, answer, finish } = await running();
+    const { queued } = await (await send("Later", randomUUID())).json();
+    expect((await control("pause")).status).toBe(200);
+    expect((await answer()).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    expect(await history()).toMatchObject({ lifecycle: "paused", queue: [queued],
+      messages: [{ text, status: "answered" }, { text: "Verified" }] });
+    expect((await send("Another", randomUUID())).status).toBe(409);
+    expect((await control("resume")).status).toBe(200);
+    expect((await finish()).status).toBe(200);
+    expect((await (await worker("prompts/pull", { waitMs: 0 })).json()).prompts).toEqual([]);
+    expect((await history()).queue).toEqual([queued]);
+  });
+
   it("offers no machine recovery for a failed turn on a healthy parent", async () => {
     const { finish } = await running();
     expect((await finish("failed")).status).toBe(200);
-    expect(await history()).toMatchObject({ activity: "failed", recovery: null, messages: [{ status: "failed" }] });
+    expect(await history()).toMatchObject({ activity: "failed", failureReason: null, hasRun: true, recovery: null, messages: [{ status: "failed" }] });
     expect((await control("recover")).status).toBe(409);
     expect((await parent())[0].state).toBe("running");
   });
@@ -508,6 +1375,7 @@ database("private Bot conversations", () => {
     await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='worker_boot_timeout',
       boat_sandbox_id='private-test-machine',running_at=now() WHERE id=$1`, [id]);
     expect(await history()).toMatchObject({ activity: "failed", recovery: "restart" });
+    expect((await retryWake((await history()).messages[0].id, (await profile()).revision)).status).toBe(409);
     expect((await control("recover")).status).toBe(200);
     expect(await parent()).toMatchObject([{ id, state: "starting" }]);
     expect((await history()).recovery).toBeNull();

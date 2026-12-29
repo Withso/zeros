@@ -43,6 +43,21 @@ database("acting-user live client authority", () => {
     expect((await f.worker("client-lease", { ...input, clientId: randomUUID() })).status).toBe(409);
   });
 
+  it("binds a deliberate setup rerun to a writer, its repository and previous run", async () => {
+    const client = await open();
+    const frame = { type: "WORKSPACE_REQUEST", id: "again", op: "workspace.rerunSetup",
+      params: { repository: f.workspace.repository, expectedStartedAt: 123 } };
+    const lease = () => f.worker("client-lease", { clientId: client.clientId, requestId: frame.id, operation: frame.op });
+    await f.cp.execution.clients.forward(f.workspace.id, client.context.contextId, frame);
+    const response = await lease();
+    expect(response.status).toBe(200);
+    expect((await response.json()).userId).toBe(f.viewer.id);
+    await expect(f.cp.execution.clients.forward(f.workspace.id, client.context.contextId,
+      { ...frame, params: { ...frame.params, repository: "other/project" } })).rejects.toMatchObject({ code: "actor_changed" });
+    await f.cp.execution.clients.close(f.workspace.id, client.clientId);
+    expect((await lease()).status).not.toBe(200);
+  });
+
   it("keeps a terminal with its opener across EOF and cannot transfer it to another member", async () => {
     const first = await open(), input = { clientId: first.clientId, requestId: "open-terminal", terminalId: "terminal" };
     await f.cp.execution.clients.forward(f.workspace.id, first.context.contextId, { type: "PTY_CREATE", id: input.requestId, sessionId: input.terminalId });

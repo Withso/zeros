@@ -19,6 +19,8 @@ export interface BackgroundCommand {
   startedAt: number;
   /** When it ended; absent while running. */
   endedAt?: number;
+  canOpen?: boolean;
+  canStop?: boolean;
 }
 
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value : null);
@@ -28,12 +30,12 @@ const object = (value: unknown): Record<string, unknown> =>
 const NO_OUTPUT = new Set(["local_agent", "local_workflow", "scheduled_wakeup"]);
 
 /** Whether a background task's output can be opened. Claude may omit the task type on shell work. */
-export function hasCommandOutput(task: { taskType?: unknown; command?: unknown }): boolean {
-  return text(task.command) !== null && !NO_OUTPUT.has(text(task.taskType) ?? "");
+export function hasCommandOutput(task: { taskType?: unknown; command?: unknown; canOpen?: unknown }): boolean {
+  return task.canOpen !== false && text(task.command) !== null && !NO_OUTPUT.has(text(task.taskType) ?? "");
 }
 
 /** Newest first. A provider can reuse a task id for a later run: the newest record wins.
- * Codex's and Cursor's terminals come from the live snapshot and the ended list, not records. */
+ * Codex, Cursor and OpenCode terminals come from the live snapshot and ended list. */
 export function backgroundCommandsOf(
   chatId: string,
   messages: readonly AgentMessage[],
@@ -54,11 +56,14 @@ export function backgroundCommandsOf(
       ...(running ? {} : { endedAt: m.settledAt ?? m.updatedAt }),
     });
   }
-  for (const task of ended ?? []) {
-    if (!byTask.has(task.taskId)) byTask.set(task.taskId, { chatId, ...task, state: "done" });
+  for (const { stopped, ...task } of ended ?? []) {
+    if (!byTask.has(task.taskId)) byTask.set(task.taskId, { chatId, ...task, state: stopped ? "stopped" : "done" });
   }
   for (const task of liveCodexTerminals(live)) {
-    byTask.set(task.taskId, { chatId, taskId: task.taskId, command: task.command, state: "running", startedAt: task.startedAt });
+    byTask.set(task.taskId, {
+      chatId, taskId: task.taskId, command: task.command, state: "running", startedAt: task.startedAt,
+      canOpen: task.canOpen, canStop: task.canStop,
+    });
   }
   return [...byTask.values()].sort((a, b) => b.startedAt - a.startedAt);
 }
@@ -71,13 +76,14 @@ export function useBackgroundCommands(chatIds: readonly string[]): readonly Back
   const key = useSessionsStore((state) => chatIds.flatMap((chatId) => {
     const slot = state.sessions[chatId];
     return slot?.messages
-      ? backgroundCommandsOf(chatId, slot.messages, slot.backgroundTasks, slot.endedCodexTerminals).map((c) => [c.chatId, c.taskId, c.command, c.state, c.startedAt, c.endedAt ?? ""].join(SEP))
+      ? backgroundCommandsOf(chatId, slot.messages, slot.backgroundTasks, slot.endedCodexTerminals).map((c) => [c.chatId, c.taskId, c.command, c.state, c.startedAt, c.endedAt ?? "", c.canOpen !== false, c.canStop !== false].join(SEP))
       : [];
   }).join(ROW));
   return useMemo(() => (key
     ? key.split(ROW).map((row) => {
-        const [chatId, taskId, command, state, startedAt, endedAt] = row.split(SEP);
+        const [chatId, taskId, command, state, startedAt, endedAt, canOpen, canStop] = row.split(SEP);
         return { chatId: chatId!, taskId: taskId!, command: command!, state: state as BackgroundCommand["state"],
+          canOpen: canOpen === "true", canStop: canStop === "true",
           startedAt: Number(startedAt), ...(endedAt ? { endedAt: Number(endedAt) } : {}) };
       })
     : []), [key]);

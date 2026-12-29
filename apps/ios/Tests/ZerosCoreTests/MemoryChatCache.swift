@@ -36,6 +36,10 @@ actor MemoryChatCache: ChatCache {
         return .committed
     }
 
+    func eraseTranscripts(_ ids: Set<String>, in workspace: ChatCacheKey.Workspace) {
+        entries = entries.filter { $0.key.workspace != workspace || !ids.contains($0.key.chatID) }
+    }
+
     func purge(_ scope: ChatCacheKey.Workspace) throws {
         guard !purgedAccounts.contains(scope.account) else { throw ChatCacheError.accountPurged }
         purgedWorkspaces.insert(scope)

@@ -330,6 +330,9 @@ export interface AvailableCommand {
    *  a command (the conservative default for any source that predates this
    *  field). */
   kind?: "command" | "skill";
+  /** Zeros runs this command itself because the agent doesn't offer it here.
+   *  Never set on an entry that came from an agent, a project or a person. */
+  runsIn?: "zeros";
 }
 
 // Curated built-in command tables + merge helpers. Re-exported here so the
@@ -342,6 +345,7 @@ export {
   claudeAvailableCommands,
   claudeAvailableSubagents,
   slashCommandKind,
+  zerosRunsCommand,
   bareInlineSlashCommand,
 } from "./builtin-commands";
 export type { SlashCommandKind } from "./builtin-commands";
@@ -387,6 +391,9 @@ export interface BackgroundTask {
   name: string;
   /** Provider-native task category, intentionally open for forward compat. */
   taskType?: string;
+  /** Omit for the existing provider defaults. False hides an unavailable action. */
+  canStop?: boolean;
+  canOpen?: boolean;
   /** Native agent role, when this background task runs a subagent. */
   subagentType?: string;
   /** Epoch milliseconds. Preserved across metadata refreshes. */
@@ -677,6 +684,8 @@ export interface AvailableSubagentsUpdate {
 export interface BackgroundTasksUpdate {
   sessionUpdate: "background_tasks_update";
   tasks: BackgroundTask[];
+  /** Commands removed from this snapshot by an explicit Stop, for providers without transcript records. */
+  stoppedTaskIds?: string[];
   /** True only when the parent session reports idle while work remains. */
   waiting: boolean;
   /** Claude's parent can resume after prompt() has settled. Keep that activity
@@ -806,6 +815,9 @@ export interface ErrorNoticeUpdate {
   /** Epoch ms when the provider's rate limit resets. The renderer shows it in
    *  local time and holds Retry until then. */
   retryAt?: number;
+  /** Epoch ms when the person's own usage limit resets (Claude and Codex). The
+   *  chat can resume by itself then. */
+  limitResetsAt?: number;
   /** Classified provider failure, including autonomous work with no prompt
    * receipt. Does not establish turn ownership or automatic recoverability. */
   failureKind?: string;
@@ -1117,7 +1129,19 @@ export interface QuestionSpec {
   /** One field of an MCP server's form (D47): its own label, so the card can
    * show the whole form as labelled fields. `prompt` keeps the full copy for
    * the transcript and for clients that predate it. */
-  mcpField?: { label: string; description?: string };
+  mcpField?: {
+    label: string;
+    description?: string;
+    /** mcp-form-fields-v1. Display only. The original schema still validates the answer. */
+    type?: "string" | "integer" | "number" | "array" | "boolean";
+    format?: "email" | "uri" | "date" | "date-time" | "time";
+    minimum?: number;
+    maximum?: number;
+    minLength?: number;
+    maxLength?: number;
+    minItems?: number;
+    maxItems?: number;
+  };
 }
 
 export interface QuestionRequest {
@@ -1164,8 +1188,9 @@ export interface QuestionAnswer {
 export type QuestionOutcome =
   | { outcome: "answered"; answers: QuestionAnswer[] }
   | { outcome: "declined" }
-  /** `unanswerable`: nobody could be shown the question, so asking again is no use. */
-  | { outcome: "dismissed"; unanswerable?: true };
+  /** `unanswerable`: nobody could be shown the question, so asking again is no use.
+   *  `stopped`: the turn was stopped with the question open, so the agent doesn't go on. */
+  | { outcome: "dismissed"; unanswerable?: true; stopped?: true };
 
 export interface QuestionResponse {
   outcome: QuestionOutcome;

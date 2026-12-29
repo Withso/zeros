@@ -97,6 +97,7 @@ export interface Turn {
   save(toolName: string, call?: string, args?: Record<string, unknown>): void;
   /** Has the client save what was said so far, of which it also keeps a record by itself. */
   keep(messages: readonly { role: string; content: unknown }[]): void;
+  keepTurn(text: string, previous?: Buffer[], answer?: string): Buffer;
   /** Sends an `InteractionUpdate`. */
   update(message: Message): void;
 }
@@ -151,6 +152,19 @@ export async function cursorStandIn(play: (turn: Turn) => Promise<void>) {
       await play({
         text: pick(request, 2, 1, 1, 1)?.toString("utf8") ?? "", allowedTools, excludedTools, request, update, save, exec, keep,
         mcp: (server, tool, args) => exec("mcp", { 1: `${server}-${tool}`, 2: Object.entries(args).map(([key, value]) => ({ 1: key, 2: json(value) })), 4: server, 5: tool, 9: server }),
+        keepTurn: (text, previous = [], answer) => {
+          let index = 2000;
+          const put = (data: Message) => {
+            const blob = encode(data), id = createHash("sha256").update(blob).digest();
+            send({ 4: { 1: index++, 3: { 1: id, 2: blob } } });
+            return id;
+          };
+          // ConversationStateStructure.turns references AgentConversationTurnStructure
+          // blobs. Only this form lets the SDK continue the saved step via resumeTurn.
+          const id = put({ 1: { 1: put({ 1: text }), 2: answer ? [put({ 1: { 1: answer } })] : [] } });
+          send({ 3: { 8: [...previous, id] } });
+          return id;
+        },
         say: text => update({ 1: { 1: text } }),
       });
       update({ 14: { 1: 1, 2: 1 } });

@@ -11,9 +11,10 @@ import type {
   SidebarViewPreferences,
   SidebarWorkspaceSort,
 } from "../state/sidebar-list-preferences";
-import { SIDEBAR_VIEW_DEFAULTS } from "../state/sidebar-list-preferences";
+import { SIDEBAR_AGENT_STATUS_FILTERS, SIDEBAR_PR_FILTERS, SIDEBAR_VIEW_DEFAULTS } from "../state/sidebar-list-preferences";
 import { workspacePrTone } from "./workspace-glyph";
 import { reconcileSetupFailureAcknowledgements } from "../state/setup-failure-acknowledgements";
+import type { StatusNote } from "../state/status-note";
 
 /** What the sidebar knows about a workspace's chats, read once for the list. */
 export interface SidebarWorkspaceSignal {
@@ -21,6 +22,8 @@ export interface SidebarWorkspaceSignal {
   working: boolean;
   unread: boolean;
   draft: boolean;
+  /** A queued message is being changed. Only the row says so; it is no status to filter by. */
+  editing?: boolean;
   /** "Setup failed" still shows (not yet acknowledged). Absent: read the
    *  workspace's own setupState. */
   setupFailed?: boolean;
@@ -28,6 +31,8 @@ export interface SidebarWorkspaceSignal {
   cloudError?: boolean;
   /** A chat has a cloud send this Mac still holds (cloudSendInFlight): a stopped machine stays working for it. */
   sending?: boolean;
+  /** Its agent's own words. Absent: none, or an engine or worker that doesn't send them. */
+  note?: StatusNote;
 }
 
 export const NO_SIGNAL: SidebarWorkspaceSignal = Object.freeze({ awaiting: null, working: false, unread: false, draft: false });
@@ -84,7 +89,7 @@ export function observeSidebarSetupFailures(args: {
  * nothing is working. */
 export function agentStatusOf(workspace: Workspace, signal: SidebarWorkspaceSignal = NO_SIGNAL): SidebarAgentStatusFilter {
   if (signal.setupFailed ?? workspace.setupState === "failed") return "needs-you";
-  if (signal.cloudError || signal.awaiting) return "needs-you";
+  if (signal.cloudError || signal.awaiting || signal.note?.waiting) return "needs-you";
   if (signal.working) return "working";
   if (signal.unread) return "needs-you";
   return "idle";
@@ -177,15 +182,17 @@ export function isCloudRow(workspace: Pick<Workspace, "placement" | "path">): bo
   return workspace.placement === "cloud" || isCloudWorkspace(workspace.path);
 }
 
+type SidebarRowFilters = Pick<SidebarViewPreferences, "statuses" | "prStates" | "owners" | "unreadOnly" | "draftOnly">;
+
 /** Whether the view narrows the list beyond the per-owner repository and
  * placement filters. */
-export function sidebarViewFilters(view: SidebarViewPreferences): boolean {
+export function sidebarViewFilters(view: SidebarRowFilters): boolean {
   return view.statuses.length > 0 || view.prStates.length > 0 || view.owners.length > 0 || view.unreadOnly || view.draftOnly;
 }
 
 export function filterSidebarWorkspaces(
   workspaces: readonly Workspace[],
-  view: SidebarViewPreferences,
+  view: SidebarRowFilters,
   signalOf: (workspace: Workspace) => SidebarWorkspaceSignal,
   ownerOf?: (workspace: Workspace) => SidebarOwnerFilter | null,
   islandOf?: (workspace: Workspace) => string | null,
@@ -206,6 +213,28 @@ export function filterSidebarWorkspaces(
     }
     return true;
   });
+}
+
+/** How many workspaces each choice of Filter › Status and Filter › PR state would show. */
+export interface SidebarFilterCounts {
+  statuses: Record<SidebarAgentStatusFilter, number>;
+  prStates: Record<SidebarPrFilter, number>;
+}
+
+export function sidebarFilterCounts(
+  workspaces: readonly Workspace[],
+  signalOf: (workspace: Workspace) => SidebarWorkspaceSignal,
+  islandOf: (workspace: Workspace) => string | null,
+): SidebarFilterCounts {
+  const statuses = Object.fromEntries(SIDEBAR_AGENT_STATUS_FILTERS.map(status => [status, 0])) as Record<SidebarAgentStatusFilter, number>;
+  const prStates = Object.fromEntries(SIDEBAR_PR_FILTERS.map(state => [state, 0])) as Record<SidebarPrFilter, number>;
+  for (const workspace of workspaces) {
+    statuses[agentStatusOf(workspace, signalOf(workspace))] += 1;
+    const tones = new Set(workspacePullRequests(workspace, islandOf(workspace)).map(pull => pull.tone));
+    if (tones.size === 0) prStates.none += 1;
+    for (const tone of tones) prStates[tone] += 1;
+  }
+  return { statuses, prStates };
 }
 
 const finite = (value: number | null | undefined) =>
@@ -296,6 +325,16 @@ export function orderSidebarGroups<T>(groups: readonly T[], keyOf: (group: T) =>
     .map((group, index) => ({ group, index, rank: rank.get(keyOf(group)) }))
     .sort((a, b) => (a.rank ?? order.length + a.index) - (b.rank ?? order.length + b.index))
     .map(({ group }) => group);
+}
+
+/** The order after moving `key` to `to` (an index in the current order). */
+export function moveSidebarGroup(keys: readonly string[], key: string, to: number): string[] {
+  const from = keys.indexOf(key);
+  if (from < 0) return [...keys];
+  const next = keys.filter((entry) => entry !== key);
+  const target = Math.max(0, Math.min(next.length, to > from ? to - 1 : to));
+  next.splice(target, 0, key);
+  return next;
 }
 
 /** The group a workspace falls in for a grouping beyond Repository. */

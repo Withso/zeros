@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DesignTransactionSession } from "../history";
+import { DesignHistoryStepLostError, DesignTransactionSession } from "../history";
 import {
   DesignTransactionIdReuseError,
   type DesignTransactionAdapter,
@@ -169,34 +169,135 @@ describe("DesignTransactionSession", () => {
     expect(session.undo(TEST_ACTOR)?.state.nodes.first).toBe("value-1");
   });
 
-  it("retains history for the exact revision and clears it on external edits", () => {
-    const initial = testState();
-    const session = new DesignTransactionSession(initial, TEST_ADAPTER);
-    const outcome = session.apply(
-      transaction(initial, "transaction-1", [
-        textOperation("operation-1", "first", "updated"),
-      ]),
-    );
-    expect(session.reconcile({ ...outcome.state }, "same snapshot")).toEqual({
-      changed: false,
-      historyCleared: false,
+  describe("after something else changed the document", () => {
+    const changed = (state: TestDesignState, nodes: Record<string, string>) => ({
+      ...state,
+      revision: state.revision + 1,
+      nodes: { ...state.nodes, ...nodes },
     });
-    expect(session.status().canUndo).toBe(true);
-
-    const external = {
-      ...outcome.state,
-      revision: outcome.state.revision + 1,
-      nodes: { ...outcome.state.nodes, first: "external" },
+    const edited = (...edits: [node: string, text: string][]) => {
+      const session = new DesignTransactionSession(testState(), TEST_ADAPTER);
+      for (const [index, [node, text]] of edits.entries())
+        session.apply(
+          transaction(session.currentState(), `edit-${index}`, [
+            textOperation(`operation-${index}`, node, text),
+          ]),
+        );
+      return session;
     };
-    expect(session.reconcile(external, "Git worktree changed")).toEqual({
-      changed: true,
-      historyCleared: true,
+    const lost = (run: () => unknown) => {
+      try {
+        run();
+      } catch (error) {
+        if (error instanceof DesignHistoryStepLostError)
+          return { mode: error.mode, steps: error.steps };
+        throw error;
+      }
+      return null;
+    };
+
+    it("keeps the steps when what they wrote is still there", () => {
+      const session = edited(["first", "a"], ["first", "b"]);
+      expect(
+        session.reconcile(
+          changed(session.currentState(), { second: "theirs" }),
+          "Git worktree changed",
+        ),
+      ).toEqual({ changed: true });
+      expect(session.status()).toMatchObject({
+        canUndo: true,
+        undoDepth: 2,
+        lastReconciliationReason: "Git worktree changed",
+      });
+      expect(session.undo()?.state.nodes).toEqual({
+        first: "a",
+        second: "theirs",
+      });
+      expect(session.undo()?.state.nodes.first).toBe("one");
+      session.reconcile(
+        changed(session.currentState(), { second: "again" }),
+        "changed",
+      );
+      expect(session.redo()?.state.nodes.first).toBe("a");
+      expect(session.redo()?.state.nodes).toEqual({
+        first: "b",
+        second: "again",
+      });
     });
-    expect(session.status()).toMatchObject({
-      canUndo: false,
-      canRedo: false,
-      retainedBytes: 0,
-      lastReconciliationReason: "Git worktree changed",
+
+    it("drops the steps whose content is gone in one go, changes nothing, and goes on with the one before them", () => {
+      const session = edited(["second", "mine"], ["first", "a"], ["first", "b"]);
+      const theirs = changed(session.currentState(), { first: "theirs" });
+      session.reconcile(theirs, "changed");
+      expect(session.status()).toMatchObject({ canUndo: false, undoDepth: 3 });
+      expect(lost(() => session.undo())).toEqual({ mode: "undo", steps: 2 });
+      expect(session.currentState()).toBe(theirs);
+      expect(session.undo()?.state.nodes).toEqual({
+        first: "theirs",
+        second: "two",
+      });
+      expect(session.undo()).toBeNull();
+    });
+
+    it("never replays a no-op over another writer's change on redo", () => {
+      const initial = testState();
+      const session = new DesignTransactionSession(initial, TEST_ADAPTER);
+      session.apply(transaction(initial, "mixed", [
+        textOperation("edit", "first", "mine"),
+        textOperation("noop", "second", "two"),
+      ]));
+      session.undo();
+      session.reconcile(
+        changed(session.currentState(), { second: "theirs" }),
+        "outside",
+      );
+      expect(session.redo()?.state.nodes).toEqual({
+        first: "mine",
+        second: "theirs",
+      });
+    });
+
+    it("does the same for redo", () => {
+      const session = edited(["first", "a"], ["first", "b"]);
+      session.undo();
+      session.undo();
+      session.reconcile(
+        changed(session.currentState(), { first: "theirs" }),
+        "changed",
+      );
+      expect(session.status().canRedo).toBe(false);
+      expect(lost(() => session.redo())).toEqual({ mode: "redo", steps: 2 });
+      expect(session.redo()).toBeNull();
+      expect(session.status().retainedBytes).toBe(0);
+    });
+
+    it("takes a step back again once its content has come back", () => {
+      const session = edited(["first", "a"]);
+      const mine = session.currentState();
+      session.reconcile(changed(mine, { first: "theirs" }), "changed");
+      session.reconcile(changed(mine, {}), "put back");
+      expect(session.undo()?.state.nodes.first).toBe("one");
+    });
+
+    it("never joins an edit to a step whose content is gone", () => {
+      const session = new DesignTransactionSession(testState(), TEST_ADAPTER);
+      const drag = (index: number, text: string) =>
+        session.apply(
+          transaction(
+            session.currentState(),
+            `drag-${index}`,
+            [textOperation(`operation-${index}`, "first", text)],
+            { coalesceKey: "drag", createdAt: index },
+          ),
+        );
+      drag(1, "a");
+      session.reconcile(
+        changed(session.currentState(), { first: "theirs" }),
+        "changed",
+      );
+      drag(2, "b");
+      expect(session.undo()?.state.nodes.first).toBe("theirs");
+      expect(session.undo()).toBeNull();
     });
   });
 

@@ -14,11 +14,12 @@
 //   project-opening    { root: string } (early "folder picked" signal, pre-respawn)
 //   menu-open-project  {} (File → Open Folder / Cmd+O → renderer openProject)
 //   menu-edit-history  { direction: "undo" | "redo" } (focused app surface)
-//   menu-app-command   { command, fromKey } (Settings…, View sidebar toggles; renderer shell/menu-app-commands.ts)
+//   menu-app-command   { command } (Settings…, View panel toggles; renderer shell/menu-app-commands.ts)
 //   menu-help          { item: "shortcuts" | "feedback" | "whats-new" } (Help menu)
 //   deep-link          string
 //   local-navigation   string (validated Local chat/workspace, cloud workspace or Create link; navigation only)
 //   app-zoom-changed   number (window zoom factor from View or Settings)
+//   shortcut-pressed   { key, code, control, alt, shift, meta } (a press the window never sees: ⌘R, and any reload key while a shortcut row waits)
 //   engine-restarted   { port: number }
 //   engine-crash       { ... } (watchdog could not respawn)
 //   data-problem       DataProblem | null (shared/data-problem.ts: this Mac's data can't be opened, or can again)
@@ -49,6 +50,8 @@
 //     browser-frame-permission-settled { id }
 //   browser-frame-permission-blocked { origin, kinds, reason, frameNames } (denied, say why)
 //   browser-frame-popup { frameNames, url } (a Browser iframe's page tried to open a window)
+//   browser-frame-leave { frameName, action, url?, fromPage? } (a Browser iframe's page may have unsaved changes and held back this
+//     action) and browser-frame-leave-settled { frameName } (it is leaving)
 //   browser-frame-crashed { frameName } (a Browser iframe's renderer process died)
 //   browser-session-notice { browserSessionId, workspaceId, conversationId, notice } (download, popup, dialog, sign-in, approval timeout)
 // ──────────────────────────────────────────────────────────
@@ -138,6 +141,10 @@ export function setMainWindow(win: BrowserWindow): void {
     if (mainWindow === win && details.isMainFrame && !details.isSameDocument) {
       localNavigationReady = false;
     }
+  });
+  // The page that listened is gone; the one that comes back asks for what waited.
+  win.webContents.on("render-process-gone", () => {
+    if (mainWindow === win) localNavigationReady = false;
   });
   onWindowClosed(win, () => {
     if (mainWindow === win) {

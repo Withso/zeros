@@ -104,6 +104,7 @@ export function mcpElicitationAuditInput(
 }
 
 interface BuildMcpQuestionOptions {
+  fieldHints?: boolean;
   sessionId: string;
   questionId: string;
   nativeRequestId: string;
@@ -144,7 +145,7 @@ export function buildMcpElicitationQuestion(
   const questions =
     request.mode === "url"
       ? [buildUrlQuestion(request)]
-      : buildFormQuestions(request);
+      : buildFormQuestions(request, options.fieldHints);
   // A form whose every field the card can show as a labelled field
   // (Cust-MCP-Chat #4); URL and unsupported requests keep the question card.
   const server = boundedRequesterName(request);
@@ -175,6 +176,7 @@ export function buildMcpElicitationQuestion(
 export function answerMcpElicitation(
   request: McpElicitationRequestLike,
   response: QuestionResponse,
+  fieldHints = false,
 ): McpElicitationAnswer {
   if (response.outcome.outcome === "declined") return declined();
   if (response.outcome.outcome === "dismissed") return cancelled();
@@ -207,7 +209,7 @@ export function answerMcpElicitation(
   // The two OpenAI form spellings deliberately carry opaque JSON. Advertising
   // support is allowed only when the client has a safe fallback for shapes it
   // cannot validate. Never reinterpret an unsupported root/field as empty.
-  if (!canRenderMcpForm(request)) return cancelled();
+  if (!canRenderMcpForm(request, fieldHints)) return cancelled();
 
   const schema = asRecord(request.requestedSchema);
   const properties = asRecord(schema?.properties) ?? {};
@@ -398,8 +400,46 @@ function buildUrlQuestion(request: McpElicitationRequestLike): QuestionSpec {
   };
 }
 
+const fieldFormats = ["email", "uri", "date", "date-time", "time"] as const;
+type Field = NonNullable<QuestionSpec["mcpField"]>;
+
+/** Only after canRenderMcpForm accepts the complete schema. Leave out
+ * oversized limits instead of inventing a different constraint. */
+function mcpFieldHints(property: Record<string, unknown>): Partial<Field> {
+  const { type, format } = property;
+  if (type === "boolean") return { type };
+  if (type !== "string" && type !== "number" && type !== "integer" && type !== "array") return {};
+  const hints: Partial<Field> = { type };
+  const bounds = type === "string" ? ["minLength", "maxLength"] as const
+    : type === "array" ? ["minItems", "maxItems"] as const : ["minimum", "maximum"] as const;
+  const cap = type === "string" ? 1_000_000 : type === "array" ? MAX_MCP_ENUM_OPTIONS : Number.MAX_SAFE_INTEGER;
+  for (const key of bounds) {
+    const value = numeric(property[key]);
+    if (value != null && Math.abs(value) <= cap) hints[key] = value;
+  }
+  if (type === "string") {
+    const known = fieldFormats.find(item => item === format);
+    if (known) hints.format = known;
+  }
+  return hints;
+}
+
+export function unsupportedMcpQuestion(requester?: string): QuestionSpec {
+  return {
+    id: MCP_UNSUPPORTED_ID,
+    prompt:
+      `${requester ?? "This MCP server"} requested a form with unsupported fields. ` +
+      "Cancel the request to continue safely.",
+    header: requester,
+    multiSelect: false,
+    options: [{ id: "cancel", label: "Cancel request" }],
+    allowOther: false,
+  };
+}
+
 function buildFormQuestions(
   request: McpElicitationRequestLike,
+  fieldHints = false,
 ): QuestionSpec[] {
   if (codexToolSuggestionMeta(request)) {
     const requester = boundedRequesterName(request);
@@ -416,20 +456,8 @@ function buildFormQuestions(
       },
     ];
   }
-  if (!canRenderMcpForm(request)) {
-    const requester = boundedRequesterName(request);
-    return [
-      {
-        id: MCP_UNSUPPORTED_ID,
-        prompt:
-          `${requester ?? "This MCP server"} requested a form with unsupported fields. ` +
-          "Cancel the request to continue safely.",
-        header: requester,
-        multiSelect: false,
-        options: [{ id: "cancel", label: "Cancel request" }],
-        allowOther: false,
-      },
-    ];
+  if (!canRenderMcpForm(request, fieldHints)) {
+    return [unsupportedMcpQuestion(boundedRequesterName(request))];
   }
   const schema = asRecord(request.requestedSchema);
   const properties = asRecord(schema?.properties) ?? {};
@@ -556,7 +584,7 @@ function buildFormQuestions(
       id: key,
       prompt,
       header: requester,
-      mcpField: { label: title, ...(description ? { description } : {}) },
+      mcpField: { label: title, ...(description ? { description } : {}), ...(fieldHints && mcpFieldHints(property)) },
       multiSelect: isArray,
       options,
       allowOther: freeText,
@@ -696,7 +724,7 @@ function displayApprovalParam(value: unknown): string | null {
 /** True when Zeros can both render and validate every field in a form. The
  * standard MCP primitive schema is covered; opaque OpenAI extensions outside
  * that subset use the explicit cancellation fallback above. */
-export function canRenderMcpForm(request: McpElicitationRequestLike): boolean {
+export function canRenderMcpForm(request: McpElicitationRequestLike, fieldHints = false): boolean {
   if (
     request.mode !== undefined &&
     request.mode !== "form" &&
@@ -804,9 +832,7 @@ export function canRenderMcpForm(request: McpElicitationRequestLike): boolean {
         }
         if (
           property.format !== undefined &&
-          !["email", "uri", "date", "date-time"].includes(
-            String(property.format),
-          )
+          !fieldFormats.some(format => format === property.format && (format !== "time" || fieldHints))
         ) {
           return false;
         }
@@ -1253,6 +1279,11 @@ function optionIndex(id: string | undefined): number | null {
   return Number.isInteger(value) && value >= 0 ? value : null;
 }
 
+/** A time without a calendar date cannot establish an announced leap second. */
+export function validMcpTime(value: string): boolean {
+  return validDateTime("2000-01-01T" + value, false);
+}
+
 function validStringFormat(value: string, format: unknown): boolean {
   switch (format) {
     case "email":
@@ -1267,6 +1298,8 @@ function validStringFormat(value: string, format: unknown): boolean {
       return validCalendarDate(value);
     case "date-time":
       return validDateTime(value);
+    case "time":
+      return validMcpTime(value);
     default:
       return true;
   }
@@ -1360,7 +1393,7 @@ function compileSafeMcpPattern(pattern: unknown): RegExp | null {
   }
 }
 
-function validDateTime(value: string): boolean {
+function validDateTime(value: string, allowLeapSecond = true): boolean {
   const match =
     /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(
       value,
@@ -1375,7 +1408,7 @@ function validDateTime(value: string): boolean {
     hour <= 23 &&
     minute <= 59 &&
     // RFC 3339 reserves 60 for an announced leap second.
-    second <= 60 &&
+    second <= (allowLeapSecond ? 60 : 59) &&
     offsetHour <= 23 &&
     offsetMinute <= 59
   );

@@ -1,3 +1,6 @@
+import { chromium } from "@playwright/test";
+import { mutateDesignNodeDuplicateSource } from "@zeros/design-web/html";
+import { mutateDesignComponentStateStyles } from "@zeros/design-web/component-states";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { cp, mkdtemp, rm } from "node:fs/promises";
@@ -64,6 +67,37 @@ describe("the committed component fixture through WorkspaceService", () => {
     resetWorkspaceDesignApisForTests();
     closeState();
     await rm(root, { recursive: true, force: true });
+  });
+
+  it("paints the copy's hover and pressed colors in a prepared instance", async () => {
+    const file = "library/chip.html";
+    let source = read(file).replace("</template>",
+      '<zd-variant name="hover" zd-state="hover"></zd-variant><zd-variant name="pressed" zd-state="active"></zd-variant></template>');
+    for (const [state, color] of [["hover", "teal"], ["active", "navy"]] as const)
+      source = mutateDesignComponentStateStyles(source, file, { nodeId: "chip-label", state, styles: [["color", color]] }).source;
+    writeFileSync(path.join(root, "design", file), mutateDesignNodeDuplicateSource(source, "chip-label", "second"));
+    const shown = (await frame("screens/hosts.html")).srcDoc!;
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.setContent(shown);
+      const part = page.locator('[data-oid="inst-ignored"] [data-zd-part="second"]');
+      expect(await part.count()).toBe(1);
+      await part.hover({ timeout: 2500 });
+      const matchesColor = (expected: string) => part.evaluate((element, name) => {
+        const reference = document.createElement("span");
+        reference.style.color = name;
+        document.body.append(reference);
+        const matches = getComputedStyle(reference).color === getComputedStyle(element).color;
+        reference.remove();
+        return matches;
+      }, expected);
+      expect(await matchesColor("teal")).toBe(true);
+      await page.mouse.down();
+      expect(await matchesColor("navy")).toBe(true);
+    } finally {
+      await browser.close();
+    }
   });
 
   it("prepares the main and its host, and expands each instance with its values or the defaults", async () => {

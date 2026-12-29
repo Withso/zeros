@@ -14,11 +14,11 @@ function fixture(phase: RecoveryAttempt["phase"] = "waiting") {
     replacement_create: null, replacement_sandbox_id: null, replacement_boot_id: null, checkpoint_object: null,
     checkpoint_upload_until: null, completed_at: null, first_error_code: null, setup_succeeded_at: null,
     worker_ready_at: null, disk_verified_at: null, source_deleted_at: null, replacement_deleted_at: null } as RecoveryAttempt;
-  const workspace = { id: workspaceId, repository: "fixture/project", baseBranch: "main", state: "running", stopGeneration: "0" };
+  const workspace = { id: workspaceId, organizationId: "org", repository: "fixture/project", baseBranch: "main", state: "running", stopGeneration: "0" };
   const store = { claim: vi.fn(async () => attempt), read: vi.fn(async () => attempt), workspace: vi.fn(async () => workspace),
     canFence: vi.fn(async () => true), fence: vi.fn(async () => true), fail: vi.fn(), defer: vi.fn(),
     startCapture: vi.fn(async () => true), stopped: vi.fn(async () => true), ready: vi.fn(async () => true), succeed: vi.fn(async () => false),
-    ownedSandbox: vi.fn(async (_sandbox: string) => true), sourceDisposable: vi.fn(async () => true),
+    cleanupSandbox: vi.fn(async (_id: string, _lease: string, _sandbox: string) => "done"),
     ownedCheckpoint: vi.fn(async () => false), deletedSandbox: vi.fn(), purge: vi.fn(async () => false) };
   const compute = { exec: vi.fn(), stop: vi.fn(), delete: vi.fn(), findSandbox: vi.fn(async () => null) };
   const checkpoints = { storage: { uploadUrl: vi.fn(), downloadUrl: vi.fn(), size: vi.fn(), delete: vi.fn() }, seal: vi.fn(), open: vi.fn() };
@@ -34,6 +34,17 @@ describe("fresh checkpoint recovery coordinator", () => {
     const f = fixture(); f.store.canFence.mockResolvedValue(false);
     await f.recovery.run(f.attempt.id);
     expect(f.store.fence).not.toHaveBeenCalled(); expect(f.githubToken).not.toHaveBeenCalled(); expect(f.compute.exec).not.toHaveBeenCalled();
+  });
+  it("identifies a replacement as a recovery of the same workspace", async () => {
+    const f = fixture("restoring");
+    const request = { name: "fixture-recovery", env: {}, from: "snapshot-fixture", requestedAt: new Date(f.now).toISOString() };
+    Object.assign(f.attempt, { replacement_create: request, checkpoint_object: "object-fixture" });
+    Object.assign(f.store, { creating: vi.fn(async () => true) });
+    const create = vi.fn().mockRejectedValueOnce(new Error("unavailable"));
+    Object.assign(f.compute, { create });
+    await f.recovery.run(f.attempt.id);
+    expect(create).toHaveBeenCalledExactlyOnceWith({ ...request, kind: "recovery", organizationId: "org",
+      workspaceId: f.attempt.workspace_id, key: `${f.attempt.id}:recovery` });
   });
   describe("a workspace of several repositories", () => {
     const several = (f: ReturnType<typeof fixture>) => {
@@ -159,6 +170,15 @@ describe("fresh checkpoint recovery coordinator", () => {
     expect(f.store.fail).toHaveBeenCalledWith(f.attempt.id, "recovery_capture_unconfirmed", f.attempt.lease_id);
     expect(f.compute.exec).not.toHaveBeenCalled(); expect(f.checkpoints.storage.downloadUrl).not.toHaveBeenCalled();
   });
+  it("continues from a verified shutdown and fresh capture if the provider cannot stop the source", async () => {
+    const f = fixture("restoring");
+    const prepare = vi.fn(async () => false);
+    Object.assign(f.store, { prepare });
+    f.compute.stop.mockRejectedValue(new Error("synthetic stop failed"));
+    await f.recovery.run(f.attempt.id);
+    expect(f.compute.stop).toHaveBeenCalledExactlyOnceWith(f.attempt.source_sandbox_id);
+    expect(prepare).toHaveBeenCalledOnce();
+  });
   it("never delivers restore credentials twice after an unknown restore result", async () => {
     const f = fixture("restoring"); f.attempt.replacement_create = { restoreClaimedAt: new Date(f.now).toISOString() } as never;
     await f.recovery.run(f.attempt.id);
@@ -175,6 +195,15 @@ describe("fresh checkpoint recovery coordinator", () => {
     await f.recovery.run(f.attempt.id);
     expect(f.store.ready).toHaveBeenCalled(); expect(f.compute.delete).not.toHaveBeenCalled();
   });
+  it("never deletes an original after a successful recovery", async () => {
+    const f = fixture("succeeded"); f.attempt.completed_at = new Date(f.now - 25 * 60 * 60_000);
+    f.attempt.replacement_sandbox_id = "bx_candidatefixture"; f.attempt.published_at = new Date(f.now - 25 * 60 * 60_000);
+    await f.recovery.run(f.attempt.id);
+    expect(f.compute.delete).not.toHaveBeenCalled();
+    expect(f.store.cleanupSandbox).toHaveBeenCalledWith(f.attempt.id, f.attempt.lease_id, f.attempt.source_sandbox_id);
+    expect(f.store.purge).toHaveBeenCalled();
+  });
+
   it("leaves the currently owned original VM intact while reconciling a failed attempt", async () => {
     const f = fixture("failed"); f.attempt.completed_at = new Date(f.now - 25 * 60 * 60_000);
     await f.recovery.run(f.attempt.id);
@@ -184,8 +213,6 @@ describe("fresh checkpoint recovery coordinator", () => {
   it("retains the original if Stop wins after candidate publication but before continuity is proven", async () => {
     const f = fixture("failed"); f.attempt.completed_at = new Date(f.now - 25 * 60 * 60_000);
     f.attempt.replacement_sandbox_id = "bx_candidatefixture"; f.attempt.published_at = new Date(f.now - 25 * 60 * 60_000);
-    f.store.ownedSandbox.mockImplementation(async sandbox => sandbox === f.attempt.replacement_sandbox_id);
-    f.store.sourceDisposable.mockResolvedValue(false);
     await f.recovery.run(f.attempt.id);
     expect(f.compute.delete).not.toHaveBeenCalled();
   });
@@ -201,7 +228,8 @@ describe("fresh checkpoint recovery coordinator", () => {
     f.attempt.checkpoint_object = "fresh-uncertain"; f.attempt.checkpoint_upload_until = new Date(f.now + 60_000);
     await f.recovery.run(f.attempt.id);
     expect(f.checkpoints.storage.delete).not.toHaveBeenCalled(); expect(f.store.purge).not.toHaveBeenCalled();
-    f.attempt.checkpoint_upload_until = null; f.store.ownedSandbox.mockResolvedValue(false);
+    f.attempt.checkpoint_upload_until = null; f.attempt.replacement_sandbox_id = "bx_unused";
+    f.store.cleanupSandbox.mockResolvedValueOnce("done").mockResolvedValueOnce("delete");
     f.compute.delete.mockRejectedValue(new Error("synthetic provider failure"));
     await f.recovery.run(f.attempt.id);
     expect(f.store.deletedSandbox).not.toHaveBeenCalled(); expect(f.store.purge).not.toHaveBeenCalled();

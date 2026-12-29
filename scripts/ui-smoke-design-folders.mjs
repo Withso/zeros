@@ -82,6 +82,15 @@ export async function runDesignFoldersSmoke({ page, check }) {
   await page.keyboard.press("Enter");
   await expect(trigger).toBeFocused();
   check("the same name again changes nothing", await count() === before);
+  await choose("Rename folder…");
+  await page.keyboard.type("Half a name");
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.active(false));
+  await expect(rename).toBeHidden();
+  await page.waitForTimeout(300);
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.active(true));
+  check("leaving the tab does not save an unfinished folder name", await count() === before);
+  if (await rename.count()) await rename.press("Escape");
+  await expect(trigger).toHaveText("Web shop");
 
   await choose("Hide folder");
   await expect(trigger).toHaveText(FIRST);

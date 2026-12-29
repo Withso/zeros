@@ -1,6 +1,8 @@
+import { CodexSteerReceipts, supportsCodexSteerReceipts } from "@zeros/protocol/codex-steering";
 import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { legacyCodexConnections, readCodexConnections, type McpStatusPage } from "@zeros/protocol/codex-mcp-inventory";
 import { randomUUID } from "node:crypto";
+import { codexPlanUsage } from "../plan-usage";
 import { createRequire } from "node:module";
 import path, { dirname, join } from "node:path";
 import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprovalsReviewer, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements, codexQuestionFeatureArgs, mapCodexUserInputToQuestion, mapNativeQuestionAnswerToCodex, isCodexApprovalMethod,
@@ -8,6 +10,7 @@ import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprova
   type ContentBlock, type PromptResponse, type SessionNotification, type QuestionResponse, type RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
+import { codexLimitResetsAt, mergeCodexLimits } from "@zeros/protocol/usage-limit-reset";
 import { CODEX_FAST_CATALOG_UNAVAILABLE, chatSpeed, codexSpeedTiers, serviceTierForSpeed, type ChatSpeed, type CodexSpeedTiers } from "@zeros/protocol/codex-service-tiers";
 import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { normalizeProviderError } from "../shared/provider-error";
@@ -50,6 +53,7 @@ interface Turn {
   model?: string;
   effort: ReturnType<typeof codexEffort>;
   fastTier: string | null;
+  speedPinned: boolean;
   settingsPending?: Promise<void>;
   stopping: boolean;
   ack: Promise<void>;
@@ -69,7 +73,10 @@ const record = (value: unknown): Record<string, unknown> =>
 /** One native app-server process per chat; no Local engine services are loaded. */
 export class CodexDriver implements Driver {
   private readonly listeners = new Set<(event: SessionNotification) => void>();
+  /** The account's usage limits as Codex last sent them, for when the one that stops a turn resets. */
+  private limits: ReturnType<typeof mergeCodexLimits>;
   private rpc?: JsonRpcProcess;
+  private steerReceipts?: CodexSteerReceipts;
   private inventory?: CodexBackgroundWork;
   get backgroundWork(): boolean { return this.inventory?.busy ?? false; }
   get backgroundWorkPending(): boolean { return !this.closed && (this.inventory?.checking ?? false); }
@@ -113,7 +120,8 @@ export class CodexDriver implements Driver {
     this.mapper = new CodexEventMapper({ onLog: message => logProviderDiagnostic("codex", input, message), onAsyncQuestion: request => {
       if (this.state !== "ready" || !input.onQuestion) return;
       void input.onQuestion(cleanInteraction({ ...request, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS }, input), this.lifetime.signal).catch(() => {});
-    }, sessionId: input.sessionId, resumed: !!input.nativeSessionId, emit: (event) => {
+    }, limitResetsAt: code => codexLimitResetsAt(code, this.limits),
+    sessionId: input.sessionId, resumed: !!input.nativeSessionId, emit: (event) => {
       // A configured proxy token must never escape through provider error text
       // or transcript metadata. Native stderr is not observed at all.
       const clean = redactDriverValue(event, this.input);
@@ -143,7 +151,8 @@ export class CodexDriver implements Driver {
       redact: (message) => this.redact(message),
     });
     try {
-      await this.rpc.request("initialize", { clientInfo: { name: "zeros_cloud_worker", title: "Zeros", version: "0.0.0" }, capabilities: { experimentalApi: true, requiredHumanApproval: true } });
+      const initialized = await this.rpc.request<{ userAgent?: string }>("initialize", { clientInfo: { name: "zeros_cloud_worker", title: "Zeros", version: "0.0.0" }, capabilities: { experimentalApi: true, requiredHumanApproval: true } });
+      if (supportsCodexSteerReceipts(initialized?.userAgent)) this.steerReceipts = new CodexSteerReceipts();
       this.rpc.notify("initialized", {});
       const fastModels = this.readFastModels();
       // Managed policy (e.g. requirements.toml in the Cloud Computer) rejects a
@@ -202,7 +211,7 @@ export class CodexDriver implements Driver {
     }] };
   }
 
-  async prompt(content: ContentBlock[]): Promise<PromptResponse> {
+  async prompt(content: ContentBlock[], frozenSpeed?: "fast" | "off"): Promise<PromptResponse> {
     this.assertReady();
     if (this.prompting || this.compaction) throw new Error("Codex already has an active turn.");
     let resolve!: Turn["resolve"], reject!: Turn["reject"], acknowledge!: Turn["acknowledge"], finish!: Turn["finish"];
@@ -210,8 +219,14 @@ export class CodexDriver implements Driver {
     const ack = new Promise<void>((yes) => { acknowledge = yes; });
     const done = new Promise<void>((yes) => { finish = yes; });
     const review = content.length === 1 && content[0]?.type === "text" && content[0].text.trim() === "/review";
+    // review/start has no per-turn tier and uses a separate review model.
+    const fastTier = this.selectedFastTier(this.model, frozenSpeed);
+    if (frozenSpeed === "fast" && (!fastTier || review))
+      throw new WorkspaceError("agent-unavailable", "Fast is unavailable for this request. Try again later or turn Fast off.");
+    if (review && frozenSpeed === "off" && this.input?.reviewFast)
+      throw new WorkspaceError("agent-unavailable", "This review requires Fast. Change the review settings and try again.");
     const turn: Turn = { review, input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
-      fastTier: this.selectedFastTier(this.model), stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
+      fastTier, speedPinned: frozenSpeed !== undefined, stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
     this.active = turn; this.prompting = true;
     const reviewSettings = review ? this.reviewSettings() : undefined;
     try {
@@ -269,7 +284,7 @@ export class CodexDriver implements Driver {
   }
 
   private dispatchTurn(turn: Turn, allowRetry: boolean): void {
-    if (turn.model === this.model) turn.fastTier = this.selectedFastTier(turn.model);
+    if (!turn.speedPinned && turn.model === this.model) turn.fastTier = this.selectedFastTier(turn.model);
     this.fileEditPathsByItemId.clear();
     this.mapper!.startTurn({ allowRetryBeforeOutput: allowRetry, retrying: !allowRetry });
     if (allowRetry) driverTiming(this.input, "turn_sent");
@@ -310,14 +325,20 @@ export class CodexDriver implements Driver {
     if (this.active !== turn || turn.stopping || turn.retryTimer || !turn.id) return "queued";
     // A fresh turn would omit steering input that may already have been delivered.
     this.mapper!.disallowTurnRetry();
-    try {
-      const response = await this.rpc!.request<{ turnId: string }>("turn/steer", { threadId: this.nativeSessionId, expectedTurnId: turn.id, input });
-      return response.turnId === turn.id ? "delivered" : "interrupted";
-    } catch (error) {
-      // Invalid params/turn preconditions prove non-delivery; losing a receipt
-      // after dispatch does not. The worker must never auto-replay the latter.
-      return error instanceof RpcError && error.code === -32602 ? "queued" : "interrupted";
-    }
+    const turnId = turn.id, receipts = this.steerReceipts;
+    const clientUserMessageId = receipts ? randomUUID() : undefined;
+    const submit = async (): Promise<SteerOutcome> => {
+      if (this.active !== turn || turn.stopping || turn.id !== turnId) return "queued";
+      try {
+        const response = await this.rpc!.request<{ turnId: string }>("turn/steer", {
+          threadId: this.nativeSessionId, expectedTurnId: turnId, input, ...(clientUserMessageId ? { clientUserMessageId } : {}),
+        });
+        return response.turnId === turnId ? "delivered" : "interrupted";
+      } catch (error) {
+        return error instanceof RpcError && error.code === -32602 ? "queued" : "interrupted";
+      }
+    };
+    return receipts && clientUserMessageId ? receipts.send(turnId, clientUserMessageId, submit) : submit();
   }
 
   async setModel(model: string): Promise<void> {
@@ -362,7 +383,7 @@ export class CodexDriver implements Driver {
           // Model switches and their remembered knobs apply at turn/start.
           if (turn.model !== this.model) return;
           const effort = this.effort;
-          const fastTier = this.selectedFastTier(turn.model);
+          const fastTier = turn.speedPinned ? turn.fastTier : this.selectedFastTier(turn.model);
           const effortChanged = effort !== undefined && effort !== turn.effort;
           const fastChanged = fastTier !== turn.fastTier;
           if (!effortChanged && !fastChanged) return;
@@ -395,12 +416,16 @@ export class CodexDriver implements Driver {
   async interrupt(): Promise<void> {
     const turn = this.active;
     if (!turn) return this.stopCompaction();
-    turn.stopping = true; turn.abort.abort();
+    turn.stopping = true;
     if (turn.retryTimer) {
+      turn.abort.abort();
       this.settle(undefined, "cancelled");
       return;
     }
+    // The interrupt goes out first: the abort releases an open question with an
+    // empty answer, which Codex takes for leave to go on.
     turn.interrupt ??= this.stop(turn);
+    turn.abort.abort();
     return turn.interrupt;
   }
 
@@ -456,6 +481,11 @@ export class CodexDriver implements Driver {
 
   private notification(method: string, params: unknown): void {
     const p = record(params);
+    if (method === "account/rateLimits/updated") {
+      this.limits = mergeCodexLimits(this.limits, p.rateLimits);
+      const reading = codexPlanUsage(p.rateLimits);
+      if (reading) this.input?.onPlanUsage?.(reading);
+    }
     if (p.threadId !== undefined && p.threadId !== this.nativeSessionId) return;
     const turn = this.active;
     const nativeTurn = p.turnId ?? record(p.turn).id;
@@ -490,12 +520,14 @@ export class CodexDriver implements Driver {
     }
     if (nativeTurn !== undefined && nativeTurn !== turn.id) return;
     if (method === "item/started" || method === "item/completed") {
+      if (p.threadId === this.nativeSessionId) this.steerReceipts?.observe(p.turnId, p.item);
       const item = record(p.item), paths = codexFileChangePaths(item);
       if (item.type === "fileChange" && typeof item.id === "string" && paths.length) this.fileEditPathsByItemId.set(item.id, paths);
     }
     this.observe(turn);
     this.mapper!.handle(method, params);
     if (this.mapper!.sawTurnTerminal) {
+      this.steerReceipts?.complete(turn.id, record(p.turn).items);
       const failure = this.mapper!.terminalFailure ?? this.mapper!.terminalError;
       if (failure && !turn.stopping && this.mapper!.shouldRetryTurn) {
         if (turn.retryTimer) return;
@@ -534,6 +566,7 @@ export class CodexDriver implements Driver {
   private settle(error?: Error, stopReason = this.mapper?.stopReason): void {
     const turn = this.active;
     if (!turn) return;
+    this.steerReceipts?.disconnect();
     this.active = undefined; turn.abort.abort();
     clearTimeout(turn.retryTimer);
     turn.buffered.length = 0;
@@ -585,11 +618,11 @@ export class CodexDriver implements Driver {
         const native = p as McpElicitationRequestLike;
         const nativeRequestId = (typeof native.elicitationId === "string" && native.elicitationId) || String(id);
         const request = buildMcpElicitationQuestion({ sessionId: input.sessionId, questionId: randomUUID(), nativeRequestId,
-          toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
+          toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, fieldHints: true, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
         request.toolCallId = this.mapper!.emitBlockingQuestionToolCall(request.toolCallId, "MCP input requested", mcpElicitationAuditInput(native), request.toolCallId) ?? request.toolCallId;
-        const response = await nativeInputResponse(() => input.onQuestion!(cleanInteraction(request, input), turn.abort.signal), turn.abort.signal,
+        const response = await nativeInputResponse(() => input.onQuestion!(cleanInteraction(request, input), turn.abort.signal, native), turn.abort.signal,
           { outcome: { outcome: "dismissed" } } as QuestionResponse);
-        const answer = answerMcpElicitation(native, response);
+        const answer = answerMcpElicitation(native, response, true);
         return answer.openUrl ? { action: "cancel", content: null, _meta: null } : answer.response;
       }
       this.unsupportedInput("elicitation", params);
@@ -608,14 +641,14 @@ export class CodexDriver implements Driver {
   private assertReady(): void {
     if (this.state !== "ready" || !this.rpc || !this.nativeSessionId) throw new Error("Codex driver is not ready.");
   }
-  private selectedFastTier(model: string | undefined): string | null {
-    if (this.speed === "off") return null;
+  private selectedFastTier(model: string | undefined, speed = this.speed): string | null {
+    if (speed === "off") return null;
     const tier = model ? this.fastModels.get(model) : undefined;
     if (!tier && !this.fastCatalogAvailable && !this.loggedFastCatalogUnavailable) {
       this.loggedFastCatalogUnavailable = true;
       logProviderDiagnostic("codex", this.input!, CODEX_FAST_CATALOG_UNAVAILABLE);
     }
-    return serviceTierForSpeed(this.speed, tier);
+    return serviceTierForSpeed(speed, tier);
   }
 
   private async readFastModels(): Promise<Map<string, CodexSpeedTiers | undefined>> {
@@ -669,7 +702,8 @@ export class CodexDriver implements Driver {
   private error(error: unknown): Error {
     const native = normalizeProviderError("codex", error);
     const rawMessage = this.redact(native.message);
-    const failure = retainProviderFailure("codex", error, native.category === "model-unavailable"
+    const limitResetsAt = codexLimitResetsAt(native.code, this.limits);
+    const failure = retainProviderFailure("codex", limitResetsAt ? { ...native, limitResetsAt } : error, native.category === "model-unavailable"
       ? codexModelUnavailableMessage(native.message) : rawMessage);
     return Object.defineProperty(failure, "rawMessage", { value: rawMessage });
   }

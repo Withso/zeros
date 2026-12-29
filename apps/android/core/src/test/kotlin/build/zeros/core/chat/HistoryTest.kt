@@ -56,6 +56,23 @@ class HistoryTest {
         }
 
     @Test
+    fun `a session names what it ran with last, as far as the server knows`() {
+        fun ran(fields: String): List<String?> {
+            val chat = WireJson.decodeFromString<ChatSummary>("""{"id":"chat-42","title":"Example"$fields}""")
+            return listOf(chat.agentId, chat.model, chat.effort, chat.permissionMode)
+        }
+        assertEquals(
+            listOf("claude", "opus", "high", "plan"),
+            ran(""","agentId":"claude","model":"opus","effort":"high","permissionMode":"plan","fast":false"""),
+        )
+        assertEquals(listOf(null, null, null, null), ran(""))
+        assertEquals(
+            listOf("claude", null, null, null),
+            ran(""","agentId":"claude","model":null,"effort":null,"permissionMode":null"""),
+        )
+    }
+
+    @Test
     fun `a page of messages`() =
         runTest {
             val page = client("history-messages-range-response").messages(chat, 1..2)

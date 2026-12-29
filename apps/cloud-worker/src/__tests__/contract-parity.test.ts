@@ -258,6 +258,27 @@ it("keeps negotiated worker push frames strict and excludes caller-supplied auth
   expect(legacyWorkerFrame.safeParse(controls[0]).success).toBe(false);
 });
 
+it("keeps targeted Stop separate from worker Stops and acknowledgements in both contracts", () => {
+  const stop = { chatId: "chat", throughEpoch: "0" }, reply = { chatId: "chat", epoch: "1" };
+  const target = { ...stop, expectedSequence: "9007199254740993" };
+  for (const schemas of [sharedPrompts, controlPrompts]) {
+    expect(schemas.CLOUD_PROMPT_STOP_TARGET_FEATURE).toBe("prompt-stop-target-v1");
+    expect(schemas.CloudV2TargetedStopSchema.safeParse(target).success).toBe(false);
+    expect(schemas.CloudV2TargetedStopSchema.safeParse({ ...stop, expectedUserMessageId: "message-1" }).success).toBe(false);
+    const bound = { ...target, expectedUserMessageId: "message-1" };
+    expect(schemas.CloudV2TargetedStopSchema.parse(bound)).toEqual(bound);
+    expect(schemas.CloudV2TargetedStopSchema.safeParse({ ...target, expectedUserMessageId: "" }).success).toBe(false);
+    expect(schemas.CloudV2PromptStopSchema.safeParse(bound).success).toBe(false);
+    expect(schemas.CloudV2PromptStopSchema.safeParse(target).success).toBe(false);
+    expect(schemas.CloudV2TargetedStopSchema.safeParse(stop).success).toBe(false);
+    expect(schemas.CloudV2TargetedStopReplySchema.safeParse(reply).success).toBe(false);
+    for (const result of ["stopped", "already_finished", "newer_turn"]) {
+      expect(schemas.CloudV2TargetedStopReplySchema.parse({ ...reply, result })).toEqual({ ...reply, result });
+      expect(schemas.CloudV2PromptStopReplySchema.safeParse({ ...reply, result }).success).toBe(false);
+    }
+  }
+});
+
 it("preserves optional attachment groups through both durable prompt contracts without weakening bounds", () => {
   const segment = { type: "attachment", name: "frame.jpg", mimeType: "image/jpeg", kind: "image",
     delivery: "reference", diskPath: ".context/local/attachments/att-1/frame.jpg", attachmentId: "att-1" };
@@ -275,6 +296,15 @@ it("preserves optional attachment groups through both durable prompt contracts w
     for (const group of [null, {}, { id: "", name: "frames" }, { id: "g".repeat(161), name: "frames" },
       { id: "g", name: "" }, { id: "g", name: "n".repeat(513) }, { id: "g", name: "frames", unrelated: true }])
       expect(schemas.CloudV2PromptSchema.safeParse({ ...payload, bubble: { segments: [{ ...segment, group }] } }).success).toBe(false);
+  }
+});
+
+it("keeps prompt speed optional and closed across worker and server", () => {
+  const prompt = { chatId: "chat", userMessageId: "message", agentId: "codex", prompt: [{ type: "text", text: "Go" }], startedAt: 1 };
+  for (const schemas of [sharedPrompts, controlPrompts]) {
+    expect(schemas.CLOUD_PROMPT_SPEED_FEATURE).toBe("prompt-speed-v1");
+    for (const speed of ["off", "fast"]) expect(schemas.CloudV2PromptSchema.parse({ ...prompt, speed })).toEqual({ ...prompt, speed });
+    for (const speed of ["ultrafast", "other", true, null]) expect(schemas.CloudV2PromptSchema.safeParse({ ...prompt, speed }).success).toBe(false);
   }
 });
 

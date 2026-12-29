@@ -9,3 +9,4 @@ export * from "./playwright";
 export * from "./revision";
 export * from "./references";
 export * from "./shadow";
+export * from "./transfer-styles";

@@ -8,6 +8,7 @@ import {
 import {
   bridgePtyCreate,
   bridgePtyWrite,
+  bridgePtyClear,
   bridgePtyResize,
   bridgePtyKill,
   bridgePtyList,
@@ -76,9 +77,12 @@ export interface PtyDataEvent {
   data: string;
   /** Cloud: the shell's output offset at the end of `data`. */
   outputOffset?: number;
+  /** Someone cleared the terminal here; `data` is empty. */
+  clear?: true;
 }
 
 export interface PtyExitEvent {
+  idle?: boolean;
   sessionId: string;
   exitCode: number | null;
   signal: number | null;
@@ -128,6 +132,12 @@ export async function ptyWrite(
 ): Promise<void> {
   const bridge = getActiveBridge();
   if (bridge) bridgePtyWrite(bridge, args);
+}
+
+/** Clears every copy of the terminal: other views, its history and what a reload brings back. */
+export async function ptyClear(args: { sessionId: string }): Promise<void> {
+  const bridge = getActiveBridge();
+  if (bridge) bridgePtyClear(bridge, args);
 }
 
 export async function ptyResize(args: {

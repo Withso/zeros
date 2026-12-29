@@ -26,9 +26,11 @@ import { reviewAnnotationVersion, type ReviewAnnotationPayload } from "@/rendere
 import { reviewCodeViewVersion } from "@/renderer/features/code-review/review-code-view-items";
 import { ReviewFeedback } from "@/renderer/features/code-review/review-feedback";
 import { labelReviewGutter, REVIEW_GUTTER_CSS } from "@/renderer/features/code-review/review-pierre-options";
+import { useDiffSelection } from "@/renderer/features/code-review/use-diff-selection";
 import { useInlineReview } from "@/renderer/features/code-review/use-inline-review";
 import type { CodeReviewController } from "@/renderer/features/code-review/use-code-review";
 import { isNativeEditHistoryTarget, registerEditHistory } from "@/renderer/shared/ui/edit-history";
+import { useCodeFontRevision } from "@/renderer/shared/theme/code-font";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import {
   FILES_DIFF_GUTTER_CSS,
@@ -208,6 +210,7 @@ function EditableDiffSession({
   // A native edit can be followed by Save before React commits its draft prop.
   const currentValue = useRef(value);
   const theme = useCodeTheme();
+  const fontRevision = useCodeFontRevision();
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   useScrollMemory(scroller, scrollMemoryKey);
   const [item, setItem] = useState<CodeViewItem<ReviewAnnotationPayload>>(() => {
@@ -263,12 +266,21 @@ function EditableDiffSession({
     ],
     [item, stableAnnotations, annotationVersion],
   );
+  const selectionRedrawn = useDiffSelection({
+    active,
+    view: codeView,
+    scroller,
+    items,
+    layout: diffStyle,
+    editor: () => codeView.current?.getEditor(query.path),
+  });
   // An empty base is a new or untracked file: no row wash, only bars and +.
   const newFile = oldFile === null;
   const options = useMemo(() => {
     const base = zerosCodeViewOptions<ReviewAnnotationPayload>({
       diffStyle,
       codeThemeId: theme,
+      fontRevision,
       disableFileHeader: true,
       surface: "bg1",
     });
@@ -284,6 +296,7 @@ function EditableDiffSession({
       onPostRender: (node: HTMLElement) => {
         finishDiffRender(node);
         labelReviewGutter(node);
+        selectionRedrawn();
       },
       unsafeCSS: `${base.unsafeCSS}${FILES_DIFF_GUTTER_CSS}${REVIEW_GUTTER_CSS}${newFile ? NEW_FILE_DIFF_CSS : ""}`,
       disableLineNumbers: !lineNumbers,
@@ -297,7 +310,7 @@ function EditableDiffSession({
       },
       expandUnchanged: true,
     };
-  }, [theme, newFile, lineNumbers, wordWrap, diffStyle, inline.options, commentable]);
+  }, [theme, fontRevision, newFile, lineNumbers, wordWrap, diffStyle, inline.options, commentable, selectionRedrawn]);
   useEffect(
     () => () => {
       EditStateManager.clear("file-diff", sessionKey);

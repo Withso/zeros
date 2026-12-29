@@ -42,7 +42,10 @@ and `placement`. Check `ok` before using `data`. On failure inspect `error.code`
   `workspace.create`, `workspace.rename` and `workspace.archive`. Sleep, wake and
   unarchive are Cloud-only. `workspace.create` takes a `repository` as
   `repository.list` returns it: `owner/name`, or in Cloud the ID of a project,
-  which brings all of its repositories. Follow the catalog's `available` flag and recheck
+  which brings all of its repositories. When a Cloud workspace has several
+  repositories, the creation receipt lists their names in project order in
+  `repositories`. Older receipts can omit this list.
+  Follow the catalog's `available` flag and recheck
   target visibility on each call. `permission.check` reports readability and
   the caller's write mode. It never authorizes a subsequent action.
 - **Sessions.** List, create, check status, wait or cancel. `message.send` resumes

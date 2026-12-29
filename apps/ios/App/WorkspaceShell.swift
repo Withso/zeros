@@ -11,6 +11,9 @@ struct WorkspaceShell: View {
     @Binding var link: WorkspaceLink?
     let scope: OrganizationStores
     @State private var path: [Route] = []
+    /// A link put the workspace in the place of a screen that was open.
+    @State private var replaces = false
+    @State private var writing: ChatCacheKey?
     @State private var place = HomePlace.home
     @State private var home = HomeState()
     @State private var sheet: Sheet?
@@ -55,6 +58,9 @@ struct WorkspaceShell: View {
 
     var body: some View {
         places
+        #if DEBUG
+        .overlay(alignment: .topTrailing) { OpeningControl(online: scope.chats.online) }
+        #endif
         .sheet(item: $sheet) { item in
             switch item {
             case .status(let key): if let row = scope.workspaces.document(key) { WorkspaceStatus(row: row) { sheet = nil } }
@@ -73,6 +79,7 @@ struct WorkspaceShell: View {
         .onChange(of: link, initial: true) { _, destination in
             guard let destination, destination.organizationID == scope.key.organizationID else { return }
             sheet = nil
+            replaces = !path.isEmpty
             path = [.workspace(scope.key.workspace(destination.workspaceID))]
             link = nil
         }
@@ -84,17 +91,37 @@ struct WorkspaceShell: View {
             scope.newWorkspace.leftPending()
         }
         .onChange(of: scenePhase) { _, phase in
+            #if DEBUG
+            if FixtureTransport.resumeFile {
+                FixtureTransport.away.withLock { $0 = phase == .background }
+                if phase == .background { FixtureTransport.uploadGate.continuation.finish() }
+            }
+            #endif
             if phase == .background {
                 scope.workspaces.backgrounded()
                 reads.hide()
             } else if phase == .active {
                 scope.chats.nudge()
+                Task { await scope.shared?.send() }
             }
         }
+        #if DEBUG
+        .task(id: scope.generation) {
+            guard let server = scope.recovery as? SessionSampleTransport else { return }
+            for await effect in server.stopEvents.stream { scope.apply(effect, visibleChat: reads.visible) }
+        }
+        #endif
         .task(id: scope.generation) {
             await scope.chats.restoreDrafts()
             await scope.chats.resumeSaved()
+            await scope.shared?.send()
             #if DEBUG
+            if FixtureTrouble.chosen == .reconnecting {
+                scope.chats.setLive([FixtureTransport.writableID: ["chat-1": .working]], workspaceID: { $0 })
+            }
+            if FixtureTransport.openingNews {
+                scope.chats.setLive([FixtureTransport.writableID: ["chat-7": .waiting]], workspaceID: { $0 })
+            }
             if FixtureTransport.lists {
                 // Two agents at work and one asking you something, as the account stream would say.
                 var working = Dictionary(uniqueKeysWithValues: FixtureTransport.listWorkingIDs.map {
@@ -103,16 +130,7 @@ struct WorkspaceShell: View {
                 working[FixtureTransport.listWaitingID] = ["chat": .waiting]
                 scope.apply(.live(working), visibleChat: nil)
             }
-            if FixtureTransport.working {
-                // The agent run's chat is at work, as the account stream would say once its workspace is read.
-                Task {
-                    for _ in 0..<100 where scope.workspaces.workspaceID(matching: FixtureTransport.workingWorkspaceID) == nil {
-                        try? await Task.sleep(for: .milliseconds(100))
-                    }
-                    scope.apply(.live([FixtureTransport.workingWorkspaceID: [FixtureTransport.workingChatID: .working]]),
-                                visibleChat: nil)
-                }
-            }
+            if let sample = SessionSample.chosen { await open(sample) }
             // Access to the workspace you can send in ends while the app is open, as on the Home board's No longer available.
             if ProcessInfo.processInfo.arguments.contains("-fixture-workspace-removed") {
                 Task {
@@ -127,13 +145,18 @@ struct WorkspaceShell: View {
                 scope.chats.connectivity(online: false)
                 return
             }
+            // The phone's own network would bring an offline sample back at once.
+            if SessionSample.chosen?.online == false { return }
             #endif
-            for await online in networkPathUpdates() {
+            for await online in paths() {
                 let back = online && !scope.chats.online
                 scope.chats.connectivity(online: online)
                 guard back else { continue }
                 session.native?.stream?.networkReturned()
-                Task { await scope.icons.reconnected() }
+                Task {
+                    await scope.icons.reconnected()
+                    await scope.shared?.send()
+                }
             }
         }
         .task(id: scenePhase == .active) { if scenePhase == .active { await scope.icons.refresh() } }
@@ -155,6 +178,31 @@ struct WorkspaceShell: View {
         }
     }
 }
+
+#if DEBUG
+extension WorkspaceShell {
+    /// Opens the sample's chat over its workspace, as after two taps.
+    fileprivate func open(_ sample: SessionSample) async {
+        let workspace = scope.key.workspace(SessionSampleTransport.workspaceID)
+        let chat = ChatCacheKey(workspace: workspace, chatID: SessionSample.chatID)
+        // Prepare the sample before navigating. The workspace route would also choose a chat.
+        await scope.workspaces.openWorkspace(workspace)
+        guard !Task.isCancelled, scope.authorizes(.chat(chat)) else { return }
+        for live in sample.stream { scope.apply(.live([workspace.workspaceID: live]), visibleChat: nil) }
+        if !sample.draft.isEmpty { scope.chats.store(for: chat)?.composer.adopt(sample.draft) }
+        path = [.chat(chat)]
+        for text in sample.queued {
+            try? await scope.chats.store(for: chat)?.sender.send(text, options: SendOptions(continuing: scope.workspaces.session(chat)))
+        }
+        if sample.reconnecting { scope.chats.connection.stream(away: true) }
+        if !sample.online {
+            // Once the chat was read, as when the network goes while you look at it.
+            try? await Task.sleep(for: .seconds(1))
+            scope.chats.connectivity(online: false)
+        }
+    }
+}
+#endif
 
 extension WorkspaceShell {
     /// One of the two places with what opens over it, also over its bar, so only the place you are in has a path.
@@ -203,28 +251,41 @@ extension WorkspaceShell {
                     return true
                 }
             case .workspace(let key):
-                WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) },
-                                  open: { path.append($0) })
+                SessionOpener(scope: scope, key: key, waits: replaces) { chat, focused in
+                    guard path.last == .workspace(key), scope.authorizes(.chat(chat)) else { return }
+                    writing = focused ? chat : nil
+                    // The chat takes this screen's place where it stands, as one screen.
+                    var swap = Transaction()
+                    swap.disablesAnimations = true
+                    withTransaction(swap) { path[path.count - 1] = .chat(chat) }
+                }
             case .chat(let key):
                 if let store = scope.chats.store(for: key) {
-                    TranscriptScreen(store: store, workspaces: scope.workspaces,
-                                     showStatus: { sheet = .status(key.workspace) },
-                                     select: { next in
+                    let showStatus = { sheet = .status(key.workspace) }
+                    let select = { (next: ChatCacheKey) in
                         guard path.last == .chat(key), scope.authorizes(.chat(next)) else { return }
                         path[path.count - 1] = .chat(next)
-                    })
-                    .id(key)
+                    }
+                    SessionScreen(store: store, scope: scope, showStatus: showStatus, select: select, focused: writing == key)
+                        // Inside the identity: another chat chosen in the title's menu appears too.
+                        .onAppear { writing = nil; scope.chats.shown(key) }
+                        .id(key)
                 }
             }
+        } else if case .chat = route {
+            SessionGone(leave: leaveGone)
         } else {
-            WorkspaceGone {
-                place = .home
-                path.removeAll()
-            }
+            WorkspaceGone(leave: leaveGone)
         }
     }
 
+    private func leaveGone() {
+        place = .home
+        path.removeAll()
+    }
+
     private func routed(from old: [Route], to new: [Route]) {
+        if new.isEmpty { replaces = false }
         // Search's keyboard goes as a result opens: while it stands, iOS 27 brings it back with the screen, over the
         // search field.
         if old.isEmpty, !new.isEmpty {
@@ -236,6 +297,16 @@ extension WorkspaceShell {
         guard old.contains(waiting), !new.contains(waiting) else { return }
         scope.newWorkspace.pendingShown = false
         scope.newWorkspace.leftPending()
+    }
+
+    private func paths() -> AsyncStream<Bool> {
+        #if DEBUG
+        if FixtureTransport.openingReconnect {
+            FixtureTransport.openingPath.continuation.yield(false)
+            return FixtureTransport.openingPath.stream
+        }
+        #endif
+        return networkPathUpdates()
     }
 
     private var streamTargets: [AccountStreamTarget] {
@@ -364,83 +435,6 @@ private struct WorkspaceStatus: View {
             }
             .navigationTitle("Workspace status")
             .toolbar { Button("Done") { close() } }
-        }
-    }
-}
-
-private struct WorkspaceSessions: View {
-    let scope: OrganizationStores
-    let key: ChatCacheKey.Workspace
-    let showStatus: () -> Void
-    let open: (Route) -> Void
-
-    var body: some View {
-        let resource = scope.workspaces.sessions(in: key)
-        List {
-            if scope.workspaces.detail(key)?.value == nil {
-                Group {
-                    if scope.workspaces.detail(key)?.failed == true {
-                        Button("Couldn’t load workspace. Try again") { Task { await scope.workspaces.openWorkspace(key) } }
-                    } else {
-                        ProgressView("Loading workspace")
-                    }
-                }
-                .listRowBackground(ZerosColor.canvas)
-            } else {
-                if case .unavailableInThisVersion = scope.workspaces.detail(key)?.value {
-                    Label("Not available in this version", systemImage: "lock")
-                }
-                Section {
-                    ForEach(resource?.value?.chats ?? [], id: \.id) { chat in
-                        let model: String? = if case .string(let model) = chat.fields["model"] { model } else { nil }
-                        NavigationLink(value: Route.chat(ChatCacheKey(workspace: key, chatID: chat.id))) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(sessionTitle(chat)).foregroundStyle(ZerosColor.ink)
-                                if let model {
-                                    Text(model).font(ZerosType.toolTarget).foregroundStyle(ZerosColor.secondary)
-                                        .accessibilityHidden(true)
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        // The row is named by its title alone, as before the model line; the model is its value.
-                        .accessibilityValue(Text(verbatim: model ?? ""))
-                    }
-                    .listRowBackground(ZerosColor.canvas)
-                    Group {
-                        if resource?.failed == true {
-                            Button("Couldn’t load sessions. Try again") { Task { await scope.workspaces.loadSessions(in: key) } }
-                        } else if resource?.value == nil {
-                            ProgressView("Loading sessions")
-                        } else if resource?.value?.chats.isEmpty == true {
-                            Text("No sessions")
-                        }
-                    }
-                    .listRowBackground(ZerosColor.canvas)
-                }
-                if case .available = scope.workspaces.detail(key)?.value {
-                    Button("Workspace status", action: showStatus).foregroundStyle(ZerosColor.ink)
-                        .listRowBackground(ZerosColor.canvas)
-                }
-            }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(ZerosColor.canvas)
-        .tint(ZerosColor.ink)
-        .navigationTitle(scope.workspaces.document(key).map { $0.title ?? $0.name } ?? String(localized: "Workspace"))
-        // Inline wherever it opens from: a link opens it straight over Home, whose bar is inline, and a large title
-        // left from that push sat over the first row.
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if scope.workspaces.canStartSession(in: key) {
-                Button {
-                    if let chat = scope.workspaces.startSession(in: key) { open(.chat(chat)) }
-                } label: {
-                    Label { Text("New session") } icon: { Image("lucide-square-pen") }
-                }
-                .accessibilityIdentifier("new-session")
-            }
         }
     }
 }

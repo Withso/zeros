@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { runFile } from "../git/git-exec";
+import { runFile, saysNoRepository } from "../git/git-exec";
 import {
   assertContextDirectory,
   CONTEXT_DIR,
@@ -282,7 +282,7 @@ async function ignoredPaths(
     return stdout.split("\0").filter(Boolean);
   } catch (error) {
     const failure = error as { code?: unknown; stderr?: string };
-    if (failure.code === 1 || failure.stderr?.includes("not a git repository"))
+    if (failure.code === 1 || saysNoRepository(failure.stderr ?? ""))
       return [];
     throw error;
   }
@@ -317,7 +317,7 @@ async function exposeSharedContext(
       { timeoutMs: 5_000 },
     );
   } catch (error) {
-    if ((error as { stderr?: string }).stderr?.includes("not a git repository"))
+    if (saysNoRepository((error as { stderr?: string }).stderr ?? ""))
       return;
     throw error;
   }

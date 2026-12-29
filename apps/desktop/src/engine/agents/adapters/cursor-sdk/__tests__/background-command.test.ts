@@ -1,3 +1,6 @@
+import { TURN_CONTINUATION_PREAMBLE } from "@zeros/protocol/turn-continuation";
+import { createHash } from "node:crypto";
+import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BackgroundTasksUpdate } from "@zeros/protocol/agent-events";
@@ -12,6 +15,7 @@ import { AgentGateway } from "../../../gateway";
 const TITLE = "Start the \"dev\" server";
 
 describe.skipIf(process.platform === "win32")("a background command of Cursor's in Local, with its real SDK", () => {
+  let clocks: LocalRuntimeClocks;
   let root: string, checkout: string, gateway: AgentGateway;
   let server: Awaited<ReturnType<typeof cursorStandIn>>;
   let play: (turn: Turn, chat: string) => Promise<unknown>;
@@ -29,7 +33,8 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
     });
     for (const [name, value] of Object.entries({ SHELL: "/bin/sh", HOME: path.join(root, "home"), ZEROS_USER_SETTINGS_DIR: path.join(root, "settings"), ZEROS_DATA_DIR: path.join(root, "data"),
       NO_PROXY: "127.0.0.1", CURSOR_BACKEND_URL: server.url, CURSOR_API_KEY: "key_synthetic-test-only" })) vi.stubEnv(name, value);
-    gateway = new AgentGateway({ projectRoot: checkout, executionBoundary: new HostExecutionBoundary({ projectRoot: checkout }), events: {
+    clocks = new LocalRuntimeClocks();
+    gateway = new AgentGateway({ localRuntimeClocks: clocks, localRuntimeIdle: () => true, projectRoot: checkout, executionBoundary: new HostExecutionBoundary({ projectRoot: checkout }), events: {
       onSessionUpdate: (_agent, { sessionId, update }) => { if (update.sessionUpdate === "background_tasks_update") rows.set(sessionId, update); }, onPermissionRequest: () => {}, onQuestionRequest: () => {}, onAgentStderr: () => {}, onAgentExit: () => {},
     } });
   });
@@ -47,6 +52,85 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
   const running = async (chat: string) => (await pids(chat)).map(pid => { try { process.kill(pid, 0); return true; } catch { return false; } });
   const started = (chat: string) => vi.waitFor(async () => expect(await running(chat)).toEqual([true, true]), { timeout: 10_000 });
   const gone = (chat: string) => vi.waitFor(async () => expect(await running(chat)).toEqual([false, false]), { timeout: 5_000 });
+
+  async function retireWhenIdle(sessionId: string, [id, eligible, confirm, retire]: Parameters<LocalRuntimeClocks["arm"]>) {
+    expect(id).toBe(sessionId);
+    // Model discovery can start while the checkpoint is being read. Retry the whole idle check as the clock does.
+    await vi.waitUntil(async () => {
+      if (!eligible() || !await confirm() || !eligible()) return false;
+      clocks.cancel(id);
+      retire();
+      return true;
+    }, { timeout: 10_000 });
+  }
+
+  it("resumes the saved checkpoint in a fresh Local SDK host through the gateway", async () => {
+    const armed = vi.spyOn(clocks, "arm");
+    const answer = { role: "assistant", content: "saved answer" };
+    const saved = createHash("sha256").update(JSON.stringify(answer)).digest();
+    const history: boolean[] = [];
+    play = async turn => {
+      history.push(turn.request.includes(saved));
+      turn.keep([answer]);
+    };
+    const { sessionId } = await gateway.newSession("cursor", { cwd: checkout });
+    const send = () => gateway.prompt("cursor", sessionId, [{ type: "text", text: "continue" }]);
+    expect(await send()).toMatchObject({ stopReason: "end_turn" });
+    await retireWhenIdle(sessionId, armed.mock.calls.at(-1)!);
+    expect(await send()).toMatchObject({ stopReason: "end_turn" });
+    expect(history).toEqual([false, true]);
+  }, 60_000);
+
+  it.each([[false, true], [true, true], [true, false]])(
+    "continues a saved Stop in a new SDK host (prior answer %s, native continuation %s)", async (prior, retry) => {
+    const armed = vi.spyOn(clocks, "arm");
+    let reached!: () => void;
+    const started = new Promise<void>(resolve => { reached = resolve; });
+    const turns: Buffer[] = [];
+    let continuation = false;
+    play = async (turn, word) => {
+      if (word === "first") turns.push(turn.keepTurn(turn.text, [], "prior answer"));
+      else if (word === "stop-here") {
+        turns.push(turn.keepTurn(turn.text, turns));
+        reached();
+        await new Promise(() => {});
+      } else continuation = (retry ? !turn.text : word === "resume-once") && turns.every(id => turn.request.includes(id));
+    };
+    const { sessionId } = await gateway.newSession("cursor", { cwd: checkout });
+    const send = (text: string) => gateway.prompt("cursor", sessionId, [{ type: "text", text }]);
+    expect(armed).not.toHaveBeenCalled();
+    if (prior) expect(await send("first")).toMatchObject({ stopReason: "end_turn" });
+    armed.mockClear();
+    const pending = send("stop-here");
+    await started;
+    await gateway.cancel("cursor", sessionId);
+    expect(await pending).toMatchObject({ stopReason: "cancelled" });
+    expect(armed).toHaveBeenCalled();
+    await retireWhenIdle(sessionId, armed.mock.calls.at(-1)!);
+    expect(await send((retry ? TURN_CONTINUATION_PREAMBLE : "") + "resume-once")).toMatchObject({ stopReason: "end_turn" });
+    expect(continuation).toBe(true);
+  }, 60_000);
+
+  it("rejects a cancelled run that only inherited its predecessor's checkpoint", async () => {
+    const armed = vi.spyOn(clocks, "arm");
+    let reached!: () => void;
+    const started = new Promise<void>(resolve => { reached = resolve; });
+    play = async (turn, word) => {
+      if (word === "first") turn.keepTurn(turn.text, [], "prior answer");
+      else { reached(); await new Promise(() => {}); }
+    };
+    const { sessionId } = await gateway.newSession("cursor", { cwd: checkout });
+    const send = (text: string) => gateway.prompt("cursor", sessionId, [{ type: "text", text }]);
+    await send("first");
+    armed.mockClear();
+    const pending = send("stop");
+    await started;
+    await gateway.cancel("cursor", sessionId);
+    expect(await pending).toMatchObject({ stopReason: "cancelled" });
+    const [, eligible, confirm] = armed.mock.calls.at(-1)!;
+    await vi.waitFor(() => expect(eligible()).toBe(true), { timeout: 10_000 });
+    expect(await confirm()).toBe(false);
+  }, 60_000);
 
   const starts = [
     // The model starts it in the background, or the SDK moves it there when its time is up.

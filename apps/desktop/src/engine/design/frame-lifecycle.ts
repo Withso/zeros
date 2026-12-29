@@ -43,6 +43,9 @@ import path from "node:path";
 
 import {
   copiedDesignOidAttribute,
+  designDuplicateReader,
+  designTransferStyles,
+  remapDesignStyleElements,
   createDesignWebDocumentState,
   designSlotOfNodeId,
   mutateDesignNodeAttributeSource,
@@ -100,7 +103,7 @@ import { assertDesignFrameRestorePage, designFramePage, designPageForWrite, desi
 import { assertDesignPageHasRoom } from "./frame-limits";
 import { currentDesignWriteAuthority } from "./write-authority";
 import { isDesignComponentVariantName, portableDesignName } from "@zeros/protocol/design-path";
-import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
+import { DESIGN_MAX_FRAMES_PER_PAGE, designFrameCopyTitle } from "@zeros/protocol/design-pages";
 import { designTitleSlug } from "./design-naming";
 import {
   DESIGN_FRAMES_MOVE_LIMIT,
@@ -583,6 +586,7 @@ export function rewriteFrameTitleSource(source: string, title: string): string {
 function reseedFrameOids(source: string, salt: string): string {
   const document = parse(source, { sourceCodeLocationInfo: true });
   const edits: Array<{ start: number; end: number; text: string }> = [];
+  const ids = new Map<string, string>();
   let index = 0;
   for (const { element, oid } of designNodeRecords(document)) {
     const location = element.sourceCodeLocation?.attrs?.["data-oid"];
@@ -591,6 +595,7 @@ function reseedFrameOids(source: string, salt: string): string {
       .update(`${salt}:${index++}:${oid}`)
       .digest("hex")
       .slice(0, 9)}`;
+    ids.set(oid, next);
     edits.push({
       start: location.startOffset,
       end: location.endOffset,
@@ -604,7 +609,7 @@ function reseedFrameOids(source: string, salt: string): string {
     offset = edit.end;
   }
   parts.push(source.slice(offset));
-  return parts.join("");
+  return remapDesignStyleElements(parts.join(""), ids, false);
 }
 
 function designComponentHost(source: string, component: string, variant: string | null, oid: string, frameRoot = false): string {
@@ -641,7 +646,8 @@ export async function duplicateDesignFrame(
     if (cut === undefined) await designFrameTarget(workspacePath, originalFile);
     const canvas = await readCanvas(workspacePath);
     const page = designPageForWrite(canvas, input.pageId);
-    assertDesignPageHasRoom(page.title, designPageFrameFiles(canvas, page).length);
+    const pageFiles = designPageFrameFiles(canvas, page);
+    assertDesignPageHasRoom(page.title, pageFiles.length);
     const original = cut ?? await readBoundedDesignFrameSource(
       workspacePath,
       originalFile,
@@ -664,7 +670,7 @@ export async function duplicateDesignFrame(
     );
     // A cut frame comes back as itself, not as a copy of itself.
     const title = cut === undefined
-      ? `${originalMeta.title} copy`.slice(0, 120)
+      ? designFrameCopyTitle(originalMeta.title, pageFiles.map(file => canvas.frame_info[file]?.title))
       : input.cutTitle?.trim().slice(0, 120) || originalMeta.title;
     const directory = designDirectory(workspacePath);
     const kind = (cut !== undefined ? input.cutKind : undefined) ?? originalMeta.kind;
@@ -681,9 +687,9 @@ export async function duplicateDesignFrame(
     const componentName = input.componentCopy
       ? [...designComponentRegistry(canvas).files].find(([, source]) => source === originalFile)?.[0]
       : undefined;
-    const existing = designPageFrameFiles(canvas, page).map(file => canvas.frames[file]!);
+    const existing = pageFiles.map(file => canvas.frames[file]!);
     const originalGeometry = canvas.frames[originalFile];
-    const automatic = originalGeometry && designPageFrameFiles(canvas, page).includes(originalFile)
+    const automatic = originalGeometry && pageFiles.includes(originalFile)
       ? duplicateFrameGeometry(originalGeometry, existing, originalMeta)
       : nextFrameGeometry(existing, originalMeta);
     const geometry = input.geometry ? normalizeGeometry(input.geometry, automatic) : automatic;
@@ -1294,8 +1300,13 @@ export async function transferDesignNode(
         .join("");
       fragment = `<div data-oid="${nodeId}"${carried}>${fragment}</div>`;
     }
+    let copies;
     if (input.duplicateNodeId) {
-      fragment = mutateDesignNodeDeleteSource(mutateDesignNodeDuplicateSource(fragment, nodeId, input.duplicateNodeId), nodeId);
+      const duplicate = designDuplicateReader(fragment, linkedComponentCopy ? undefined :
+        (_, ids) => designTransferStyles(record?.element ?? body, ids));
+      const copy = duplicate(nodeId, input.duplicateNodeId);
+      fragment = copy.fragment;
+      if (copy.transfer) copies = [copy.transfer];
       nodeId = input.duplicateNodeId;
     }
     const root =
@@ -1396,7 +1407,7 @@ export async function transferDesignNode(
         );
       source = withPositionedParent(source, destination.file, input.parentId, input.parentStyles);
       if (!linkedComponentCopy)
-        source = carryDesignStyles(sourceDocument, fromSource, sourceFile, [span], source, destination.file);
+        source = carryDesignStyles(sourceDocument, fromSource, sourceFile, [span], source, destination.file, undefined, copies);
       after = { ...destination, source };
     } else {
       const base = "frame";
@@ -1419,13 +1430,20 @@ export async function transferDesignNode(
         "",
         sourceFile,
       );
+      let head = fromSource.slice(0, bodySpan.startTag.endOffset);
+      if (copies) {
+        for (const { element } of elementRecords(sourceDocument).reverse()) {
+          const location = element.sourceCodeLocation;
+          if (element.tagName === "style" && location && location.endOffset <= bodySpan.startTag.endOffset)
+            head = head.slice(0, location.startOffset) + head.slice(location.endOffset);
+        }
+      }
+      const document = head + fragment + fromSource.slice(bodySpan.endTag.startOffset);
       after = {
         file,
         pageId: page.id,
         source: rebaseDesignHtmlReferences(
-          fromSource.slice(0, bodySpan.startTag.endOffset) +
-            fragment +
-            fromSource.slice(bodySpan.endTag.startOffset),
+          copies ? carryDesignStyles(sourceDocument, fromSource, sourceFile, [span], document, sourceFile, undefined, copies) : document,
           sourceFile,
           file,
           { strict: true },

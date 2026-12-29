@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { addresses } from "../../shared/__tests__/network-fixture";
 import { ClaudeSdkAdapter } from "../adapter";
 import { FULL_ACCESS_STAYS_MS } from "../../shared/constants";
 import * as containedProcess from "../contained-process";
@@ -25,6 +26,7 @@ import {
   type SessionNotification,
 } from "../../../types";
 import type { AvailableCommand, RequestPermissionRequest } from "@zeros/protocol/agent-events";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { applyUpdate } from "@zeros/protocol/agent-messages";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../../shared/constants";
@@ -231,6 +233,29 @@ describe("Claude native launch policy",()=>{
 });
 
 describe("Claude explicit approval hints", () => {
+  it.each(["Bash", "mcp__claude-in-chrome__navigate"])("waits two hours for a local %s approval and distinguishes withdrawal", async tool => {
+    const perms: PermCapture[] = [];
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("wait"), resultOk("wait")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], perms), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Continue" }] });
+      await tick();
+      const ask = captured[0].canUseTool as (name: string, input: object, options: object) => Promise<Record<string, unknown>>;
+      vi.useFakeTimers();
+      const abort = new AbortController();
+      const first = ask(tool, {}, { signal: abort.signal, toolUseID: "one" });
+      const second = ask(tool, {}, { signal: abort.signal, toolUseID: "two" });
+      vi.advanceTimersByTime(2 * 60 * 60_000);
+      expect(adapter.respondToPermission({ permissionId: perms[0].id, response: { outcome: { outcome: "selected", optionId: "allow_once" } } })).toBe(true);
+      expect(await first).toMatchObject({ behavior: "allow" });
+      abort.abort();
+      expect(await second).toMatchObject({ behavior: "deny", message: "Nobody answered." });
+      vi.useRealTimers();
+      await turn;
+    } finally { vi.useRealTimers(); await adapter.dispose(); }
+  });
+
   const hints = [
     { defaultToNo: true },
     { suppressAlwaysAllowRule: true },
@@ -516,6 +541,39 @@ describe("Claude fallback model persistence", () => {
         expect(captured).toHaveLength(2);
       } finally { await adapter.dispose(); }
     });
+  it("sends Google's dated model ID and keeps showing Zeros' own", async () => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn, control, captured } = makeScriptedQuery([[
+      { type: "system", subtype: "init", model: "claude-haiku-4-5@20251001", session_id: "vertex-fixture" },
+      assistantText("Ready"), resultOk("vertex-fixture"),
+    ]], { keepAliveAfterResult: true });
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: {
+        CLAUDE_CODE_USE_VERTEX: "1", CLOUD_ML_REGION: "global", ANTHROPIC_MODEL: "claude-haiku-4-5",
+      } });
+      await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] });
+      expect(captured[0]?.model).toBe("claude-haiku-4-5@20251001");
+      expect(emitted.some(item => item.update.sessionUpdate === "model_fallback")).toBe(false);
+      await adapter.setModel({ sessionId: session.sessionId, model: "claude-opus-4-8[1m]" });
+      expect(control.models).toContain("claude-opus-4-8[1m]");
+    } finally { await adapter.dispose(); }
+  });
+  it.each([
+    ["auth-required", "Google Cloud credentials expired or invalid · API Error: 401 Request had invalid authentication credentials."],
+    ["protocol-error", "Google Cloud authentication failed · check GCP IAM permissions and Vertex AI model access · API Error: 403 This model requires data sharing to be enabled for your project."],
+  ])("reports a Google Cloud failure as %s, so only a sign-in problem marks Claude as signed out: %s", async (kind, message) => {
+    const { queryFn } = makeScriptedQuery([[initMsg("vertex-failure"),
+      { type: "assistant", error: "authentication_failed", uuid: "vertex-denied", session_id: "vertex-failure",
+        message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text: message }] } },
+      { type: "result", subtype: "success", is_error: true, result: message, uuid: "vertex-end" }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: { CLAUDE_CODE_USE_VERTEX: "1" } });
+      await expect(adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] }))
+        .rejects.toMatchObject({ failure: { kind, message: expect.stringContaining("Google Cloud Vertex AI: ") } });
+    } finally { await adapter.dispose(); }
+  });
   it("explains why an unmapped saved model cannot be used on Bedrock", async () => {
     const mock = makeScriptedQuery([[]]);
     const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
@@ -1270,7 +1328,7 @@ function makeScriptedQuery(
 /** A single persistent query whose output can be advanced one SDK frame at a
  * time. This models autonomous/synthetic work that starts while the query is
  * idle, followed by a user send that the CLI leaves queued for the next turn. */
-function makePushableQuery(opts?: { ignoreAbort?: boolean; interrupt?: (input: unknown) => Promise<unknown>; inputGate?: Promise<void>; setModel?: (model: string) => Promise<void>; setPermissionMode?: (mode: string) => Promise<void>; getContextUsage?: (options?: ContextUsageOptions) => Promise<ContextUsage> }) {
+function makePushableQuery(opts?: { stopTask?: (id: string) => Promise<void>; ignoreAbort?: boolean; interrupt?: (input: unknown) => Promise<unknown>; inputGate?: Promise<void>; setModel?: (model: string) => Promise<void>; setPermissionMode?: (mode: string) => Promise<void>; getContextUsage?: (options?: ContextUsageOptions) => Promise<ContextUsage> }) {
   const inputsSeen: Msg[] = [];
   const output: Msg[] = [];
   const captured: Array<Record<string, unknown>> = [];
@@ -1324,7 +1382,7 @@ function makePushableQuery(opts?: { ignoreAbort?: boolean; interrupt?: (input: u
       if (streamFailure) throw streamFailure;
     })() as unknown as Record<string, unknown>;
     query.interrupt = opts?.interrupt ?? (async () => stop());
-    query.stopTask = async () => {};
+    query.stopTask = opts?.stopTask ?? (async () => {});
     query.setPermissionMode = async (mode: string) => { control.modes.push(mode); await opts?.setPermissionMode?.(mode); };
     query.setModel = async (model: string) => { control.models.push(model); await opts?.setModel?.(model); };
     query.applyFlagSettings = async (settings: Record<string, unknown>) => { control.flags.push(settings); };
@@ -2228,6 +2286,27 @@ describe("ClaudeSdkAdapter", () => {
     await adapter.dispose();
   });
 
+  it.each([false, true])("resumes the same Claude chat before sending on a new network (host=%s)", async onHost => {
+    const network = addresses({ en0: ["192.0.2.1"] });
+    const { queryFn, captured, control } = makeScriptedQuery([
+      [initMsg("sdk-wifi"), resultOk("sdk-wifi")],
+      [assistantText("resumed"), resultOk("sdk-wifi")],
+    ], { keepAliveAfterResult: true });
+    const adapter = new ClaudeSdkAdapter({ ...makeCtx([], []), onHost: onHost || undefined }, { queryFn });
+    try {
+      const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp" });
+      expect(network.read).not.toHaveBeenCalled();
+      const send = () => adapter.prompt({ sessionId, prompt: [textBlock("continue")] });
+      await send();
+      network.set({ en0: ["198.51.100.1"] });
+      const next = send();
+      expect(control.closes).toBe(1);
+      await next;
+      expect(captured[1]?.resume).toBe("sdk-wifi");
+      expect(network.read).toHaveBeenCalledTimes(2);
+    } finally { await adapter.dispose(); }
+  });
+
   it("closes an idle Claude query at the configured deadline and lazily resumes the next turn", async () => {
     vi.useFakeTimers();
     try {
@@ -2276,6 +2355,7 @@ describe("ClaudeSdkAdapter", () => {
     });
     try {
       const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const network = addresses({ en0: ["192.0.2.1"] });
       const first = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("first")] as never });
       await flushMicrotasks();
       live.push(initMsg("persistent"), {
@@ -2283,6 +2363,7 @@ describe("ClaudeSdkAdapter", () => {
         tasks: [{ task_id: "ongoing", description: "Ongoing work", ambient }],
       }, resultOk("persistent"));
       await first;
+      network.set({ en0: ["192.0.2.1"], utun3: ["10.0.0.5"] });
       const second = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("follow up")] as never });
       await flushMicrotasks();
       live.push(initMsg("persistent"), resultOk("persistent"));
@@ -2449,7 +2530,7 @@ describe("ClaudeSdkAdapter", () => {
       query.push(initMsg("one"), resultOk("one"));
       await turn;
       const hooks = query.captured[0].hooks as Record<string, Array<{ matcher?: string; timeout?: number }>>;
-      for (const event of ["PreToolUse", "Stop", "UserPromptSubmit"]) {
+      for (const event of ["PreToolUse", "Stop", "UserPromptSubmit", "PostCompact"]) {
         const listening = hooks[event].filter(({ matcher }) => !matcher);
         expect(listening, event).not.toHaveLength(0);
         for (const { timeout } of listening) expect(timeout, event).toBeGreaterThanOrEqual(600);
@@ -3578,6 +3659,81 @@ describe("ClaudeSdkAdapter", () => {
     expect(final?.size).toBe(200_000);
     expect(final?.used).toBe(12_000);
     await adapter.dispose();
+  });
+
+  describe("what Claude kept after compacting", () => {
+    type Row = { sessionUpdate: string; kind?: string; toolCallId?: string; title?: string; content?: unknown };
+    const status = (fields: Msg): Msg => ({ type: "system", subtype: "status", session_id: "sdk-kept", ...fields });
+    const compacting = status({ status: "compacting" });
+    const succeeded = status({ status: null, compact_result: "success" });
+    const boundary: Msg = { type: "system", subtype: "compact_boundary", session_id: "sdk-kept",
+      compact_metadata: { trigger: "manual", pre_tokens: 90_000 } };
+    const summary = { hook_event_name: "PostCompact", trigger: "manual", compact_summary: "<summary>\nGoal: ship\n</summary>" };
+    const kept = [{ type: "content", content: { type: "text", text: "Goal: ship" } }];
+    const start = async () => {
+      const emitted: SessionNotification[] = [];
+      const queries = [makePushableQuery(), makePushableQuery()];
+      let calls = 0;
+      const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), {
+        queryFn: ((params: unknown) => (queries[calls++].queryFn as (input: unknown) => unknown)(params)) as never,
+      });
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      return {
+        adapter, queries, sessionId: session.sessionId,
+        rows: () => emitted.map((n) => n.update as Row).filter((u) => u.kind === "compaction" || u.sessionUpdate === "tool_call_update"),
+        hook: (index = 0) => (queries[index].captured[0].hooks as Record<string, Array<{ hooks: Array<(input: unknown) => Promise<unknown>> }>>)
+          .PostCompact[0].hooks[0],
+      };
+    };
+
+    it("reaches the finished row from Claude's hook, without a subagent's own", async () => {
+      const t = await start();
+      try {
+        await t.adapter.compactContext({ sessionId: t.sessionId });
+        t.queries[0].push(initMsg("sdk-kept"), compacting);
+        await flushMicrotasks();
+        await expect(t.hook()(summary)).resolves.toEqual({});
+        await expect(t.hook()({ ...summary, compact_summary: "child", agent_id: "agent-1" })).resolves.toEqual({});
+        expect(t.rows()).toHaveLength(1);
+        t.queries[0].push(succeeded, boundary);
+        await flushMicrotasks();
+        expect(new Set(t.rows().map((row) => row.toolCallId)).size).toBe(1);
+        expect(t.rows().map((row) => row.content)).toEqual([undefined, kept, undefined]);
+      } finally { await t.adapter.dispose(); }
+    });
+
+    it("reaches the row of a Compact now that follows a Stop, and not from the stopped process", async () => {
+      const t = await start();
+      try {
+        const turn = t.adapter.prompt({ sessionId: t.sessionId, prompt: [textBlock("go")] as never }).catch(() => undefined);
+        await flushMicrotasks();
+        t.queries[0].push(initMsg("sdk-kept"), compacting);
+        await flushMicrotasks();
+        const stop = t.adapter.cancel({ sessionId: t.sessionId });
+        await t.hook()(summary);
+        t.queries[0].finish();
+        await Promise.all([turn, stop]);
+        expect(t.rows().at(-1)).toMatchObject({ title: "Compaction incomplete" });
+        await t.adapter.compactContext({ sessionId: t.sessionId });
+        t.queries[1].push(initMsg("sdk-kept"), compacting);
+        await flushMicrotasks();
+        await t.hook()({ ...summary, compact_summary: "old process" });
+        await t.hook(1)(summary);
+        t.queries[1].push(succeeded);
+        await flushMicrotasks();
+        expect(t.rows().flatMap((row) => row.content ?? [])).toEqual(kept);
+      } finally { await t.adapter.dispose(); }
+    });
+
+    it("never fails Claude's compaction when the row can't take it", async () => {
+      const t = await start();
+      try {
+        await t.adapter.compactContext({ sessionId: t.sessionId });
+        const state = (t.adapter as unknown as { sessions: Map<string, { translator: { noteCompactionSummary(value: unknown): void } }> }).sessions.get(t.sessionId)!;
+        state.translator.noteCompactionSummary = () => { throw new Error("closed"); };
+        await expect(t.hook()(summary)).resolves.toEqual({});
+      } finally { await t.adapter.dispose(); }
+    });
   });
 
   it("tolerates an older CLI without getContextUsage (no extra usage_update, no throw)", async () => {
@@ -4835,6 +4991,48 @@ describe("ClaudeSdkAdapter", () => {
       }
     },
   );
+
+  it.each([false, true])("keeps an explicit No when Stop arrives before Claude sends the denial result (host %s)", async onHost => {
+    const emitted: SessionNotification[] = [], perms: PermCapture[] = [];
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-1"), {
+      type: "assistant", message: { content: [{ type: "tool_use", id: "test", name: "Bash", input: { command: "pnpm test" } }] },
+    }]]);
+    const adapter = new ClaudeSdkAdapter({ ...makeCtx(emitted, perms), ...(onHost && { onHost: true as const }) }, { queryFn });
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp" });
+    try {
+      const turn = adapter.prompt({ sessionId, prompt: [textBlock("test")] as never });
+      await vi.waitFor(() => expect(emitted.some(n => n.update.sessionUpdate === "tool_call")).toBe(true));
+      const ask = captured[0].canUseTool as (name: string, input: object, options: object) => Promise<Record<string, unknown>>;
+      const decision = ask("Bash", { command: "pnpm test" }, { signal: new AbortController().signal, toolUseID: "test" });
+      adapter.respondToPermission({ permissionId: perms[0].id, response: { outcome: { outcome: "selected", optionId: "reject_once" } } });
+      expect((await decision).behavior).toBe("deny");
+      // The host stops forwarding activity as soon as cancellation begins.
+      if (onHost) expect(emitted.at(-1)?.update).toMatchObject({ sessionUpdate: "tool_call_update", status: "failed" });
+      await adapter.cancel({ sessionId });
+      await turn;
+      expect(emitted.map(n => n.update).filter(u => u.sessionUpdate === "tool_call_update")).toMatchObject([{ status: "failed" }]);
+    } finally { await adapter.dispose(); }
+  });
+
+  it.each(["cancel", "dispose"])("settles a running command before EOF on %s", async end => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-1"), {
+      type: "assistant", message: { content: [{ type: "tool_use", id: "test", name: "Bash", input: { command: "pnpm test" } }] },
+    }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    try {
+      const sessionId = session.sessionId;
+      const turn = adapter.prompt({ sessionId, prompt: [textBlock("test")] as never });
+      await vi.waitFor(() => expect(emitted.some(n => n.update.sessionUpdate === "tool_call" && n.update.kind === "execute")).toBe(true));
+      if (end === "dispose") await adapter.dispose();
+      else await adapter.cancel({ sessionId });
+      await turn;
+      expect(emitted.map(n => n.update)).toContainEqual(expect.objectContaining({
+        sessionUpdate: "tool_call_update", status: "completed", rawOutput: expect.objectContaining({ _zerosToolCompletion: "stopped" }),
+      }));
+    } finally { await adapter.dispose(); }
+  });
 
   it("cancel() interrupts the live query and settles a clean EOF as cancelled", async () => {
     const emitted: SessionNotification[] = [];
@@ -7047,6 +7245,37 @@ describe("ClaudeSdkAdapter AskUserQuestion", () => {
     await t.adapter.dispose();
   });
 
+  it("stops with an open question: the interrupt first, then a refusal that doesn't tell Claude to go on", async () => {
+    const order: string[] = [];
+    const emitted: SessionNotification[] = [];
+    const settles: SettleCapture[] = [];
+    const live = makePushableQuery({ interrupt: async () => { order.push("interrupt"); } });
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, [], { questions: [], settles }), { queryFn: live.queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] });
+    await tick();
+    live.push(initMsg("sdk-1"), { type: "assistant", message: { content: [
+      { type: "tool_use", id: "toolu_stop", name: "AskUserQuestion", input: QUESTION_INPUT }] } });
+    await tick();
+    const decision = (live.captured[0]!.canUseTool as CanUseTool)("AskUserQuestion", QUESTION_INPUT,
+      { signal: new AbortController().signal, toolUseID: "toolu_stop" });
+    void decision.then(() => order.push("refusal"));
+    await tick();
+    expect(order).toEqual([]);
+
+    await adapter.cancel({ sessionId: session.sessionId });
+
+    const result = await decision;
+    expect(order).toEqual(["interrupt", "refusal"]);
+    expect(result).toMatchObject({ behavior: "deny", interrupt: true });
+    expect(result.message).not.toMatch(/proceed|judgment/);
+    expect(settles.map(({ outcome }) => outcome)).toEqual([{ outcome: "dismissed", stopped: true }]);
+    expect(emitted.map(({ update }) => (update as { rawOutput?: { zerosQuestion?: object } }).rawOutput?.zerosQuestion).filter(Boolean))
+      .toEqual([{ outcome: "skipped", stopped: true }]);
+    await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
+    await adapter.dispose();
+  });
+
   it("an engine-side abort settles the question and notifies the renderer (timeout path)", async () => {
     // The 30-min response timeout and the turn-abort both route through
     // settleQuestion(dismissed) — abort is the testable twin (no fake
@@ -7618,6 +7847,84 @@ describe("ClaudeSdkAdapter.steer", () => {
     await adapter.dispose();
   });
 
+  it.each(["kept", "preparing", "finished during Stop", "refused", "timed out", "host", "background only", "quit"])(
+    "tracks a shell command through a Claude interrupt (%s)", async (scenario) => {
+      vi.useFakeTimers();
+      const emitted: SessionNotification[] = [];
+      const stopTask = vi.fn(async (_id: string) => {});
+      let acknowledge!: () => void;
+      const interrupt = vi.fn(async () => {
+        await new Promise<void>(resolve => { acknowledge = resolve; });
+        if (scenario === "refused") throw new Error("interrupt refused");
+        return { still_queued: [], cancelled: [] };
+      });
+      const live = makePushableQuery({ interrupt, stopTask });
+      const adapter = new ClaudeSdkAdapter({ ...makeCtx(emitted, []), ...(scenario === "host" ? { onHost: true as const } : {}) },
+        { queryFn: live.queryFn });
+      const snapshot = () => emitted.map(n => n.update).filter(u => u.sessionUpdate === "background_tasks_update").at(-1)!;
+      const records = () => emitted.map(n => n.update).filter(u =>
+        (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") && u.kind === "background_task");
+      try {
+        const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp" });
+        const prompt = (text: string) => adapter.prompt({ sessionId, prompt: [textBlock(text)] });
+        const first = prompt("start the server");
+        await flushMicrotasks();
+        const init = { ...initMsg("server"), capabilities: ["interrupt_cancel_queued_v1"] };
+        const shell = { task_id: "dev", task_type: "local_bash", run_id: "run-1" };
+        const level = { type: "system", subtype: "background_tasks_changed", tasks: [shell] };
+        live.push(init, { type: "assistant", message: { id: "launch", role: "assistant", content: [
+          { type: "tool_use", id: "bash", name: "Bash", input: { command: "npm run dev", run_in_background: true } },
+        ] } }, { type: "system", subtype: "task_started", ...shell, tool_use_id: "bash", is_backgrounded: true },
+        level, resultOk("server"));
+        await first;
+        const original = snapshot().tasks[0];
+        expect(original).toMatchObject({ taskId: "dev", command: "npm run dev" });
+        const turn = scenario === "background only" || scenario === "preparing" ? null : prompt("edit the login page");
+        await flushMicrotasks();
+        if (turn) live.push(init);
+        await flushMicrotasks();
+        const stopping = adapter.cancel({ sessionId, foregroundPrompt: scenario === "preparing" });
+        const duplicate = adapter.cancel({ sessionId });
+        if (scenario === "finished during Stop") {
+          live.push({ type: "system", subtype: "task_notification", ...shell, status: "completed" }, level);
+          await flushMicrotasks();
+        }
+        if (scenario === "timed out") await vi.advanceTimersByTimeAsync(5_000);
+        else acknowledge();
+        await Promise.all([stopping, duplicate]);
+        expect(interrupt).toHaveBeenCalledTimes(1);
+        if (turn) {
+          live.push(resultOk("server"));
+          await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
+        }
+        if (scenario === "kept" || scenario === "preparing" || scenario === "quit") {
+          expect(snapshot()).toMatchObject({ tasks: [original], waiting: false, activity: null });
+          expect(records()).toHaveLength(1);
+          await vi.advanceTimersByTimeAsync(40 * 60_000);
+          expect(live.control.closes).toBe(0);
+          if (scenario === "kept") {
+            const target = { sessionId, taskId: "dev" };
+            stopTask.mockRejectedValueOnce(new Error("not stopped"));
+            await expect(adapter.stopBackgroundTask(target)).rejects.toThrow();
+            expect(snapshot().tasks).toEqual([original]);
+            await adapter.stopBackgroundTask(target);
+            expect(stopTask).toHaveBeenLastCalledWith("dev");
+            live.push({ type: "system", subtype: "task_updated", ...shell, patch: { status: "killed" } }, level);
+            await flushMicrotasks();
+            await vi.advanceTimersByTimeAsync(30 * 60_000);
+          } else await adapter.dispose();
+        }
+        expect(snapshot().tasks).toEqual([]);
+        expect(records().at(-1)).toMatchObject({ rawOutput: { status:
+          scenario === "finished during Stop" ? "completed" : "stopped" } });
+        if (["kept", "refused", "timed out", "quit"].includes(scenario)) expect(live.control.closes).toBe(1);
+      } finally {
+        await adapter.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("cancels queued native steering and returns its ownership using the interrupt receipt", async () => {
     const interrupt = vi.fn(async () => ({ still_queued: [], cancelled: [live.inputsSeen[1]!.uuid] }));
     const live = makePushableQuery({ interrupt });
@@ -8031,6 +8338,70 @@ describe("ClaudeSdkAdapter.steer", () => {
     } finally {
       await adapter.dispose();
     }
+  });
+
+  it.each([
+    [{}, PROVIDER_OUTAGE_CODE],
+    [{ ANTHROPIC_BASE_URL: "https://api.anthropic.com/" }, PROVIDER_OUTAGE_CODE],
+    [{ ANTHROPIC_BASE_URL: "https://gateway.example.test" }, undefined],
+    [{ CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1" }, undefined],
+  ])("points to Anthropic only for a chat that Anthropic serves: %j", async (env, providerCode) => {
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-outage"),
+      { type: "result", subtype: "error_during_execution", is_error: true, errors: ["API Error: 529 Overloaded"] }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: env as Record<string, string> });
+      const error = await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never }).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ failure: { kind: "transport-closed", message: expect.stringContaining("529 Overloaded") } });
+      expect((error as AgentFailureError).failure.providerCode).toBe(providerCode);
+    } finally { await adapter.dispose(); }
+  });
+
+  it.each([
+    ["https://status.claude.com.", PROVIDER_OUTAGE_CODE],
+    ["your inference gateway (gateway.example.test).", undefined],
+    ["your Google Vertex AI service status.", undefined],
+    ["your Microsoft Foundry service status.", undefined],
+  ])("follows Claude's own words when only its settings choose the server: check %s", async (place, providerCode) => {
+    const said = `API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment. If it persists, check ${place}`;
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-outage-words"),
+      { type: "result", subtype: "success", is_error: true, result: said }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const error = await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never }).catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ failure: { kind: "transport-closed", message: expect.stringContaining(said) } });
+      expect((error as AgentFailureError).failure.providerCode).toBe(providerCode);
+    } finally { await adapter.dispose(); }
+  });
+
+  it("keeps when the usage limit that was hit resets, also on a later turn that it refuses", async () => {
+    const at = Math.floor(Date.now() / 1000) + 3600;
+    const limited = (text: string, uuid: string) => [
+      { type: "assistant", uuid, error: "rate_limit", message: { id: uuid, role: "assistant", model: "<synthetic>", content: [{ type: "text", text }] } },
+      { type: "result", subtype: "success", is_error: true, result: text },
+    ];
+    const limit = (status: string, extra = {}) => ({ type: "rate_limit_event",
+      rate_limit_info: { status, rateLimitType: "five_hour", resetsAt: at, overageStatus: "rejected", ...extra } });
+    const { queryFn } = makeScriptedQuery([
+      [initMsg("sdk-limit"), limit("rejected"), ...limited("You've hit your session limit · resets 4:30pm", "a1")],
+      limited("You've hit your session limit · resets 4:30pm", "a2"),
+      limited("Server is temporarily limiting requests (not your usage limit)", "a3"),
+      [limit("allowed"), ...limited("You've hit your session limit", "a4")],
+      [limit("rejected", { resetsAt: undefined }), ...limited("You've hit your session limit", "a5")],
+    ]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const failure = async () => (await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never })
+        .catch((error: unknown) => error) as AgentFailureError).failure;
+      for (const expected of [at * 1000, at * 1000, undefined, undefined, undefined]) {
+        const result = await failure();
+        expect(result).toMatchObject({ kind: "rate-limited" });
+        expect(result.limitResetsAt).toBe(expected);
+        expect(result.retryAt).toBeUndefined();
+      }
+    } finally { await adapter.dispose(); }
   });
 
   it("classifies provider throttling without immediately replaying the turn", async () => {

@@ -1,3 +1,4 @@
+import { crossBoundary, schedulePlan } from "../test-organization-plan.js";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
@@ -134,6 +135,29 @@ suite("account stream with wakes on: every authority change is read before the n
     expect(messages(client)).toHaveLength(1);
     expect(reads).toBe(2);
   });
+
+  it.each([0, 30_000])("rechecks a stream on a plan write, start and end with a %i ms old proof", async age => {
+    await start();
+    const client = await follow(f.viewer);
+    let sent = 0;
+    const deliver = async (expected: number) => {
+      await commit();
+      sent++;
+      await vi.waitFor(() => expect(messages(client)).toHaveLength(sent));
+      expect(reads).toBe(expected);
+    };
+    clock += age;
+    await deliver(1);
+    const edges = await schedulePlan(pool, f);
+    let expected = 2;
+    for (const edge of edges) {
+      await deliver(expected);
+      clock += age;
+      await deliver(expected++);
+      await crossBoundary(edge);
+    }
+    await deliver(expected);
+  }, 30_000);
 
   it("removes the workspace at the organization's hard deletion, through the members it cascades to", async () => {
     await start();

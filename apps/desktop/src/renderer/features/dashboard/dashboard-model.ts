@@ -1,12 +1,15 @@
-import type { Workspace } from "../../platform/git";
+import type { Workspace, WorkspaceStatus } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
 import type { MachineWorkspace } from "../../shell/sidebar-machine-workspace";
+import { workspaceProjectKey } from "../../state/workspace-resolution";
 import { projectDisplayName } from "../../state/project-identity";
 import type { PendingWorkspaceCreate } from "../../state/pending-workspaces";
 import type { ChatThread } from "../../state/store";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
+import type { WorkspaceStatusChanges } from "../../state/workspace-status-change";
 import { branchDisplayName } from "../../shared/lib/branch-name";
 import { workspaceNumberName } from "../../shared/lib/workspace-name";
+import { statusMeta } from "../../shared/lib/workspace-status";
 import type { DashboardArchive, DashboardSort } from "./preferences";
 import { NO_CREATOR } from "../../state/no-creator";
 
@@ -37,11 +40,11 @@ const timestamp = (value: number | null | undefined): number =>
 
 /** A pending create's repository, named and drawn as its row will be once it lands. */
 export function dashboardPendingRepository(
-  pending: Pick<PendingWorkspaceCreate, "repoSlug" | "repository">,
-  projectBySlug: ReadonlyMap<string, Project>,
+  pending: Pick<PendingWorkspaceCreate, "repoRoot" | "repoSlug" | "repository">,
+  projectByOwner: ReadonlyMap<string, Project>,
   projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
 ): { project: Project | null; repoName: string } {
-  const own = projectBySlug.get(pending.repoSlug);
+  const own = projectByOwner.get(workspaceProjectKey(pending));
   const project = own ? (projectGroupOf?.(own.id)?.[0] ?? own) : null;
   return {
     project,
@@ -72,13 +75,11 @@ export function dashboardRowBuilder(
   /** unified-workspaces: a repository's sides read as its default folder. */
   projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
 ): (workspace: Workspace) => DashboardRow {
-  const projectBySlug = new Map(
-    projects.map((project) => [project.repoSlug, project]),
-  );
+  const projectByOwner = new Map(projects.map(project => [workspaceProjectKey(project), project]));
   const titleOf = workspaceTitles(chats);
   return (workspace) => {
     const branch = branchDisplayName(workspace.branch);
-    const own = projectBySlug.get(workspace.repoSlug) ?? null;
+    const own = projectByOwner.get(workspaceProjectKey(workspace));
     const project = own ? (projectGroupOf?.(own.id)?.[0] ?? own) : null;
     return {
       workspace,
@@ -112,6 +113,38 @@ export function dashboardMachineRow(
     machine: row.machine,
     ownerId: row.ownerId ?? null,
   };
+}
+
+/** A workspace whose new status is still being saved is shown with it, whatever a list read meanwhile says. A change
+ * here counts as activity from the start, as the list will count it; another computer's own list doesn't. */
+export function dashboardRowsWithChanges(
+  rows: readonly DashboardRow[],
+  changes: WorkspaceStatusChanges,
+): readonly DashboardRow[] {
+  if (changes.size === 0) return rows;
+  return rows.map((row) => {
+    const change = changes.get(row.workspace.id);
+    return change
+      ? {
+          ...row,
+          workspace: { ...row.workspace, status: change.status },
+          lastActiveAt: row.machine ? row.lastActiveAt : Math.max(row.lastActiveAt, change.at),
+        }
+      : row;
+  });
+}
+
+/** Where a workspace's card lands among a column's, once it has that column's status. */
+export function dashboardLanding(
+  rows: readonly DashboardRow[],
+  workspaceId: string,
+  status: WorkspaceStatus,
+  sort: DashboardSort,
+): number {
+  const moved = dashboardRowsWithChanges(rows, new Map([[workspaceId, { status, at: Date.now() }]]));
+  return filterDashboardRows(moved, null, "", sort)
+    .filter((row) => row.workspace.archivedAt == null && statusMeta(row.workspace.status).value === status)
+    .findIndex((row) => row.workspace.id === workspaceId);
 }
 
 /** Archive is a durable flag. Missing folders and sleeping cloud VMs are not
@@ -221,7 +254,7 @@ export function filterDashboardPending(
           dashboardPendingLabel(row),
           row.branch,
           row.repoSlug,
-          projects.get(row.repoSlug)?.name,
+          projects.get(workspaceProjectKey(row))?.name,
           row.repository?.name,
         ]),
     )

@@ -117,7 +117,16 @@ export function sanitizeDesignFrameMarkup(source: string): string {
     "poster",
     "src",
   ]);
+  // Records are in parent-first order. A template's children belong to
+  // its content fragment, including when another component is nested in it.
+  const closed = new Set<DefaultTreeAdapterTypes.ParentNode>();
   for (const { element } of elementRecords(document)) {
+    const inside = element.parentNode !== null && closed.has(element.parentNode);
+    if (inside) closed.add(element);
+    if (element.tagName === "template" && "content" in element &&
+        (inside || element.attrs.some(attr => attr.name === "shadowrootmode" && attr.value.toLowerCase() === "closed")))
+      closed.add((element as DefaultTreeAdapterTypes.Template).content);
+    const plainLink = inside && (element.tagName === "a" || element.tagName === "area");
     const location = element.sourceCodeLocation;
     const httpEquiv = element.attrs
       .find((attribute) => attribute.name === "http-equiv")
@@ -146,6 +155,7 @@ export function sanitizeDesignFrameMarkup(source: string): string {
       const dangerous =
         name.startsWith("on") ||
         name === "srcdoc" ||
+        (plainLink && (name === "href" || name === "xlink:href")) ||
         (urlAttributes.has(name) && activeUrl(attribute.value));
       if (!dangerous) continue;
       // parse5 decodes namespace-qualified attributes (`xlink:href`) to
@@ -205,16 +215,24 @@ export function insertDesignRuntimeScript(
   };
 }
 
-export function insertDesignHeadMarkup(source: string, markup: string): string {
+export function insertDesignHeadMarkup(source: string, markup: string, afterStyles = false): string {
   const document = parseDesignSource(source);
   const records = elementRecords(document);
   const html = records.find(
     ({ element }) => element.tagName === "html",
   )?.element;
+  // Equally specific rules for a paste must follow the existing sheets.
+  let lastStyle: number | undefined;
+  if (afterStyles) {
+    for (const { element } of records) {
+      if (element.parentNode?.nodeName === "head" && (element.tagName === "style" || element.tagName === "link"))
+        lastStyle = element.sourceCodeLocation?.endOffset ?? lastStyle;
+    }
+  }
   // An implicit head still accepts metadata after the opening html/doctype.
   // Keep the doctype first so inserting styles cannot switch to quirks mode.
   const insertAt =
-    explicitHeadEnd(records) ??
+    lastStyle ?? explicitHeadEnd(records) ??
     html?.sourceCodeLocation?.startTag?.endOffset ??
     document.childNodes.find((node) => node.nodeName === "#documentType")
       ?.sourceCodeLocation?.endOffset ??

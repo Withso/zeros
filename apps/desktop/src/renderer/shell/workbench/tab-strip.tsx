@@ -15,7 +15,8 @@ import { warmSimulatorTab } from "../../features/simulators/simulator-tab";
 //   whatever it shows. Extra File and Browser tabs are all closable, including
 //   blanks. The Changes pill carries the live All Changes count (committed +
 //   uncommitted net diff).
-// - The ✕ on an extra File or Browser tab removes the whole tab.
+// - The ✕ on an extra File or Browser tab removes the whole tab. A Browser
+//   page with unsaved changes is asked first, in its own tab.
 // - Other tab pills: icon + truncated title + absolute-positioned close button
 //   (no width-on-hover layout shift) + fade gradient mask. Blank tabs keep the
 //   explicit Open file / Browser labels.
@@ -77,7 +78,8 @@ import { closeSideChat } from "../../features/agent/side-chat";
 import { FileItemContextMenu } from "./file-item-menu";
 import { SessionContextMenu } from "../conversation/session-context-menu";
 import { leaveSimulatorAnnotation } from "../../features/simulators/simulator-annotation-actions";
-import { nativeInvoke } from "../../platform/runtime";
+import { isElectron, nativeInvoke } from "../../platform/runtime";
+import { closeBrowserFrame } from "../../features/browser/browser-frame-leave";
 import {
   forgetBrowserTabFavicon,
   useBrowserTabFavicon,
@@ -170,7 +172,21 @@ export function WorkbenchTabStrip({
     )
       return;
     if (tab.type === "browser") {
-      forgetBrowserTabFavicon(`zeros-browser-${tab.id}`);
+      const frameName = `zeros-browser-${tab.id}`;
+      // An agent's page closes with its session; a person's page may have
+      // unsaved changes and is asked first.
+      if (!browserSessionId && !tab.browserConversationId && tab.url && isElectron()) {
+        closeBrowserFrame(
+          frameName,
+          () => {
+            forgetBrowserTabFavicon(frameName);
+            dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope });
+          },
+          () => dispatch({ type: "ACTIVATE_WORKBENCH_TAB", id: tab.id, scope }),
+        );
+        return;
+      }
+      forgetBrowserTabFavicon(frameName);
       if (browserSessionId) {
         dismissBrowserSession(browserSessionId);
         void nativeInvoke("browser_session_close", {
@@ -524,7 +540,7 @@ function TabPill({
   );
   if (tab.type === "files" && !tab.fixed && tab.filePath && !tab.skillSource && !tab.fileGroup) {
     return (
-      <FileItemContextMenu key={JSON.stringify([folderKey, tab.filePath])} cwd={folderKey} path={tab.filePath}>
+      <FileItemContextMenu key={JSON.stringify([folderKey, tab.filePath])} cwd={folderKey} path={tab.filePath} deleted={fileStatus === "deleted"}>
         {pill}
       </FileItemContextMenu>
     );

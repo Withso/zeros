@@ -20,10 +20,14 @@ import SwiftUI
     private(set) var startedAt: Date?
     private var engine: (any VoiceEngine)?
     private let makeEngine: @MainActor () -> any VoiceEngine
+    private let silence: Duration?
     /// Counts sessions, so an event from one that ended is never applied to the next.
     private var session = 0
 
-    init(engine makeEngine: @escaping @MainActor () -> any VoiceEngine = VoiceInput.defaultEngine) {
+    /// `silence`: how long it listens without a word before it stops by itself. Nil listens on.
+    init(givesUpAfter silence: Duration? = nil,
+         engine makeEngine: @escaping @MainActor () -> any VoiceEngine = VoiceInput.defaultEngine) {
+        self.silence = silence
         self.makeEngine = makeEngine
     }
 
@@ -72,11 +76,23 @@ import SwiftUI
             }
             phase = .listening
             startedAt = .now
+            giveUpWhenSilent()
         } catch {
             guard session == current else { return }
             await engine.cancel()
             reset()
             problem = (error as? VoiceProblem)?.problem ?? .failed
+        }
+    }
+
+    private func giveUpWhenSilent() {
+        guard let silence else { return }
+        let current = session
+        Task { [weak self] in
+            try? await Task.sleep(for: silence)
+            guard let self, session == current, phase == .listening, text.isEmpty else { return }
+            cancel()
+            problem = .nothingHeard
         }
     }
 
@@ -96,7 +112,10 @@ import SwiftUI
     }
 
     private func endFinishing(_ engine: any VoiceEngine) async -> String {
+        let current = session
         await engine.finish()
+        // The cross while the last words settled. Someone may be speaking again already.
+        guard session == current else { return "" }
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         reset()
         return words
@@ -169,7 +188,9 @@ nonisolated enum VoiceEvent: Sendable {
 }
 
 nonisolated enum VoiceProblemKind: Sendable, Equatable {
-    case microphone, speech, language, failed
+    case microphone, language, failed
+    /// Only where it gives up by itself: not a word for that long.
+    case nothingHeard
 }
 
 nonisolated struct VoiceProblem: Error {
@@ -194,7 +215,6 @@ nonisolated final class SpeechEngine: VoiceEngine, @unchecked Sendable {
 
     func start(_ onEvent: @escaping @MainActor @Sendable (VoiceEvent) -> Void) async throws {
         guard await AVAudioApplication.requestRecordPermission() else { throw VoiceProblem(problem: .microphone) }
-        guard await Self.speechAuthorized() else { throw VoiceProblem(problem: .speech) }
 
         let module: any SpeechModule
         if let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current) {
@@ -271,17 +291,6 @@ nonisolated final class SpeechEngine: VoiceEngine, @unchecked Sendable {
 
     private static func releaseSession() {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    }
-
-    private static func speechAuthorized() async -> Bool {
-        switch SFSpeechRecognizer.authorizationStatus() {
-        case .authorized: return true
-        case .notDetermined:
-            return await withCheckedContinuation { done in
-                SFSpeechRecognizer.requestAuthorization { done.resume(returning: $0 == .authorized) }
-            }
-        default: return false
-        }
     }
 }
 
@@ -478,7 +487,7 @@ struct VoiceProblemNotice: View {
         HStack {
             Label(message, systemImage: "mic.slash").font(.footnote).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            if problem == .microphone || problem == .speech, let settings = URL(string: UIApplication.openSettingsURLString) {
+            if problem == .microphone, let settings = URL(string: UIApplication.openSettingsURLString) {
                 Button("Settings") { openURL(settings) }.frame(minHeight: 44)
             } else {
                 Button("OK", action: dismiss).frame(minHeight: 44)
@@ -491,9 +500,9 @@ struct VoiceProblemNotice: View {
     private var message: LocalizedStringKey {
         switch problem {
         case .microphone: "Turn on Microphone for Zeros in Settings to dictate."
-        case .speech: "Turn on Speech Recognition for Zeros in Settings to dictate."
         case .language: "Dictation isn’t available for your language on this iPhone."
         case .failed: "Couldn’t start dictation. Try again."
+        case .nothingHeard: "Nothing heard"
         }
     }
 }

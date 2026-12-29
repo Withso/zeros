@@ -10,7 +10,7 @@ import { usableCloudOrganization } from "../team/cloud-owner";
 import { editableRepositories } from "./cloud-computer-model";
 import { computers, computerKey, patchRepository, TYPING_SAVE_MS, useRecipeDraft, type CachedComputer } from "./cloud-computer-store";
 import { CloudBehaviorSettings } from "./cloud-behavior-settings";
-import { SettingsGroup, SettingsSection } from "./settings-ui";
+import { SettingsField, SettingsGroup, SettingsSection } from "./settings-ui";
 import { BuildSecretsSection } from "./build-secrets-section";
 import { useCloudProjectFor } from "./cloud-github-levels";
 
@@ -84,8 +84,10 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
   const applyHint = data?.readyCopies ? "Saving builds this repository's project again." : "Changes apply after the next build.";
   const branch = (
     <SettingsGroup title="Start from" description={`New workspaces start from this branch. ${applyHint}`}>
-      <Input aria-label={`${repository} branch`} placeholder={`Branch or tag (default: ${liveBranch ?? "the repository's default"})`}
-        value={row?.ref ?? ""} onChange={event => update({ ref: event.target.value })} disabled={locked || !row} />
+      <SettingsField>
+        <Input aria-label={`${repository} branch`} placeholder={`Branch or tag (default: ${liveBranch ?? "the repository's default"})`}
+          value={row?.ref ?? ""} onChange={event => update({ ref: event.target.value })} disabled={locked || !row} />
+      </SettingsField>
     </SettingsGroup>
   );
   const setup = (

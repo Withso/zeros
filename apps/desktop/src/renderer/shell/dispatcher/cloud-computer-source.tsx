@@ -16,16 +16,18 @@ import {
   TabsTrigger,
 } from "../../shared/ui/primitives/tabs";
 import { readCloudSourceBranches, readCloudSourcePrs, type CloudSourceBranch, type CloudSourcePr } from "../../platform/cloud-source-direct";
+import { readCloudIssue, readCloudIssues, type IssueReads } from "../../platform/github-issues";
 import {
   computerBranchesCache,
   computerPrsCache,
   GITHUB_READ_MAX_AGE_MS,
 } from "../../state/read-caches";
 import { useRecoveringRead } from "../../state/use-recovering-read";
-import { BaseList, ReadState, SourceIcon, UseDefaultBranch } from "./create-from-source";
+import { BaseList, IssueList, ReadState, SourceIcon, UseDefaultBranch } from "./create-from-source";
 import { rememberCreateSourceTab, rememberedCreateSourceTab } from "./create-source-tab";
 import { searchBranches, searchPullRequests, type DispatcherBase } from "./dispatcher-source";
 import { CreateTargetPicker } from "./create-target-picker";
+import { useCreateIssues, warmIssues, type IssueActions } from "./use-create-issues";
 import { isCloudV2BaseBranch } from "../../platform/cloud-v2";
 
 export function computerSourceReadKey(
@@ -61,12 +63,19 @@ export function readComputerPrs(key: string) {
     throw readError(error);
   });
 }
-/** How a place reads the two lists by its key. Without `pulls`, a workspace there can't go on with a pull request. */
+/** How a place reads its lists by its key. Without `pulls`, a workspace there can't go on with a pull request. */
 export interface SourceReads {
   branches(key: string): Promise<CloudSourceBranch[]>;
   pulls?(key: string): Promise<CloudSourcePr[]>;
+  issues?: IssueReads;
 }
-const CLOUD_READS: SourceReads = { branches: readComputerBranches, pulls: readComputerPrs };
+const CLOUD_READS: SourceReads = {
+  branches: readComputerBranches, pulls: readComputerPrs,
+  issues: {
+    list: (key, search) => { const { organizationId, repository } = sourceForKey(key); return readCloudIssues(organizationId, repository, search); },
+    read: (key, number) => { const { organizationId, repository } = sourceForKey(key); return readCloudIssue(organizationId, repository, number); },
+  },
+};
 export function warmComputerSources(key: string, reads: SourceReads = CLOUD_READS): void {
   void computerBranchesCache
     .load(key, () => reads.branches(key), {
@@ -140,6 +149,7 @@ export function CloudComputerSourcePicker({
   disabled,
   openRequestId = null,
   onOpenRequestHandled,
+  issueActions,
 }: {
   readKey: string | null;
   /** Left out: Cloud's own. */
@@ -163,9 +173,11 @@ export function CloudComputerSourcePicker({
    *  id opens it once; the caller clears it via onOpenRequestHandled. */
   openRequestId?: number | null;
   onOpenRequestHandled?: () => void;
+  /** Left out: the message there takes no files, so no issues either. */
+  issueActions?: IssueActions;
 }) {
   const [open, setOpen] = useState(false);
-  const [chosenTab, setTab] = useState("branches"), tab = (chosenTab === "prs" ? reads.pulls : chosenTab === "own" ? own : null) ? chosenTab : "branches";
+  const [chosenTab, setTab] = useState("branches"), tab = (chosenTab === "prs" ? reads.pulls : chosenTab === "issues" ? reads.issues && issueActions : chosenTab === "own" ? own : null) ? chosenTab : "branches";
   // A chosen source opens its own tab; otherwise the tab used last.
   const openTab = () => value ? (value.kind === "pr" ? "prs" : own && value.source === "remote" ? "own" : "branches") : rememberedCreateSourceTab(placement) ?? "branches";
   const [query, setQuery] = useState("");
@@ -183,6 +195,7 @@ export function CloudComputerSourcePicker({
     enabled: active && open && tab === "own",
     maxAgeMs: GITHUB_READ_MAX_AGE_MS,
   });
+  const issues = useCreateIssues({ readKey, reads: reads.issues, actions: issueActions, query, shown: active && open && tab === "issues", close: () => setOpen(false) });
   const usable = active && !disabled && !off;
   useEffect(() => {
     if (!usable) setOpen(false);
@@ -190,7 +203,9 @@ export function CloudComputerSourcePicker({
   const base = (name: string) => computerBranchBase(name, source);
   const selected = value ?? (defaultBranch ? base(defaultBranch) : null);
   const warm = () => {
-    if (active && !disabled && readKey) warmComputerSources(readKey, reads);
+    if (!active || disabled || !readKey) return;
+    warmComputerSources(readKey, reads);
+    if (reads.issues && issueActions && openTab() === "issues") warmIssues(readKey, reads.issues);
   };
   // A requested open behaves like clicking the trigger. Keyed by request id
   // only; the caller clears the id once handled so a remount never reopens it.
@@ -260,13 +275,14 @@ export function CloudComputerSourcePicker({
         sideOffset={6}
         className="flex w-[480px] flex-col overflow-hidden p-0"
         aria-label="Create from source"
+        onCloseAutoFocus={issues.onCloseAutoFocus}
       >
         <div className="border-border1 flex shrink-0 items-center gap-2 border-b px-3 py-2">
           <Search className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
           <input
             type="search"
             aria-label="Search sources"
-            placeholder="Search by name"
+            placeholder={tab === "issues" ? "Search by title or number" : "Search by name"}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             spellCheck={false}
@@ -281,11 +297,12 @@ export function CloudComputerSourcePicker({
               type="button"
               size="standard"
               label="Refresh sources"
-              disabled={branches.refreshing || prs.refreshing || ownBranches.refreshing}
+              disabled={branches.refreshing || prs.refreshing || ownBranches.refreshing || issues.refreshing}
               onClick={() => {
                 if (tab === "own") return ownBranches.refresh();
                 branches.refresh();
                 if (tab === "prs") prs.refresh();
+                if (tab === "issues") issues.refresh();
               }}
             >
               <RefreshCw className="size-3.5" />
@@ -296,7 +313,7 @@ export function CloudComputerSourcePicker({
           value={tab}
           onValueChange={(next) => {
             setTab(next);
-            if (next === "branches" || next === "prs") rememberCreateSourceTab(placement, next);
+            if (next === "branches" || next === "prs" || next === "issues") rememberCreateSourceTab(placement, next);
             else if (next === "own") rememberCreateSourceTab("computer", next);
           }}
           className="flex min-h-0 flex-col"
@@ -320,6 +337,9 @@ export function CloudComputerSourcePicker({
             </TabsTrigger>
             {reads.pulls && <TabsTrigger value="prs" variant="chrome">
               Pull requests
+            </TabsTrigger>}
+            {reads.issues && issueActions && <TabsTrigger value="issues" variant="chrome">
+              Issues
             </TabsTrigger>}
           </TabsList>
           <div className="flex min-h-0 flex-col">
@@ -398,6 +418,9 @@ export function CloudComputerSourcePicker({
                   </p>
                 )}
               </ReadState>
+            </TabsContent>
+            <TabsContent value="issues" className="m-0 min-h-0 max-h-[300px] overflow-y-auto overscroll-contain">
+              <IssueList issues={issues} />
             </TabsContent>
           </div>
         </Tabs>

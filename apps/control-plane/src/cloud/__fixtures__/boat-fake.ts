@@ -1,7 +1,7 @@
 // A stateful Boat for tests. It encodes only what we rely on Boat for; each
 // assumption is listed in BOAT_FAKE_ASSUMPTIONS and nothing here talks to Boat.
 import { createHash } from "node:crypto";
-import type { BoatNamedSnapshotList, CloudV2CommandResult, CloudV2Compute } from "../boat.js";
+import { boatLabels, cleanMachineEnabled, type CleanMachinePolicy, type BoatMachine, type BoatCreateInput, type BoatForkInput, type BoatNamedSnapshotList, type CloudV2CommandResult, type CloudV2Compute } from "../boat.js";
 import { BoatBootPendingError, BoatForkRefusedError, BoatSnapshotExpiredError } from "../boat-client.js";
 import { CloudProviderError } from "../provider-error.js";
 import { READY_COPY_SECRET_PATHS } from "../ready-copies.js";
@@ -19,7 +19,11 @@ export const BOAT_FAKE_ASSUMPTIONS = [
   { verified: "2026-11-21", assumption: "Boat refuses a fork of a machine still archiving (409 fork_failed, \"Fork needs a completed snapshot\") before making anything" },
   { verified: "2026-11-21", assumption: "stoppedAt is null while archiving and set when the machine becomes archived: the archive-end time, not the accept time" },
   { verified: false, assumption: "a reply can be lost after Boat acted, so the caller sees an error although the machine exists" },
-  { verified: "2026-11-21", assumption: "a fork carries its source's environment; a fork request's env does not replace it" },
+  { verified: "2026-11-21", assumption: "without noEnv, a fork carried its source's environment despite env: {}" },
+  { verified: false, assumption: "noEnv starts without account settings and a fork inherits no source variables" },
+  { verified: false, assumption: "keepFiles preserves sign-in files on snapshot and fork starts, including from a noEnv source" },
+  { verified: false, assumption: "a request label finds the same machine after a conflict across a settings change" },
+  { verified: false, assumption: "labels on create and fork belong only to the new machine and PATCH replaces all labels" },
   { verified: "2026-11-21", assumption: "a fork is a fresh boot from its source's disk: none of its source's processes, and its enabled units start" },
   { verified: "2026-11-21", assumption: "worker unit stays disabled: a unit stopped and disabled before a stop is inactive and disabled after resume and in a fork; one left enabled runs in both" },
   { verified: "2026-11-21", assumption: "an explicit stop freezes running processes and resume restores them; a stop is accepted while a command runs and archives normally" },
@@ -30,12 +34,13 @@ export const BOAT_FAKE_ASSUMPTIONS = [
   { verified: "2026-11-21", assumption: "a fork accepts commands within seconds, as user with sudo -n systemctl" },
   { verified: false, assumption: "which calls count against Boat's creation-request limits: create and fork are assumed to, resume is assumed to as well" },
   { verified: false, assumption: "execLong input reaches only the last simple command, through a private file removed before it runs" },
+  { verified: false, assumption: "PUT /files writes as the machine's user, into a folder that user made" },
   { verified: "2026-11-21", assumption: "delete succeeds when the machine is already gone and inspect then answers 404 not_found" },
   { verified: false, assumption: "findSandbox returns the newest machine with that exact name" },
-  { verified: false, assumption: "GET /named-snapshots/<name> answers status \"ready\" for a snapshot that can start a machine and 404 for none, also for the shared Zeros base saved under another Boat organization" },
-  // Read on Alpha (read-only): 7 named snapshots, all ready, the oldest 26.9 days old; no expiry field and no paging.
-  { verified: true, assumption: "GET /named-snapshots/<name> answers status \"ready\" for this account's own snapshot and 404 with a code for none" },
-  { verified: true, assumption: "GET /named-snapshots lists every named snapshot of the account with an allowance { included, free, used, extra, pricePerExtraMonthlyDollars, pricePerExtraDailyDollars }; snapshots beyond included are billed" },
+  { verified: false, assumption: "GET /saved-snapshots/<name> answers status \"ready\" for a snapshot that can start a machine and 404 for none, also for the shared Zeros base saved under another Boat organization" },
+  { verified: false, assumption: "GET /saved-snapshots/<name> answers status \"ready\" for this account's own snapshot and 404 with a code for none" },
+  { verified: "2026-12-28", assumption: "GET /saved-snapshots lists existing snapshots, including those saved at the previous address, as ready" },
+  { verified: false, assumption: "GET /saved-snapshots returns an allowance { included, free, used, extra, pricePerExtraMonthlyDollars, pricePerExtraDailyDollars }; snapshots beyond included are billed" },
   { verified: false, assumption: "a named snapshot does not expire while it is not deleted" },
   { verified: false, assumption: "a machine's disk holds a project's 10 full clones with their dependencies (about 20-30 GB)" },
   { verified: "2026-11-23", assumption: "inspect reports hydrated, lastSnapshotAttemptAt and lastSnapshotStatus (in_progress | completed | failed)" },
@@ -45,6 +50,7 @@ export const BOAT_FAKE_ASSUMPTIONS = [
 ] as const;
 
 type Machine = {
+  noEnv: boolean; keepFiles: boolean; labels: Record<string, string>;
   id: string; name: string; state: "running" | "archiving" | "archived" | "deleted";
   env: Record<string, string>; files: Map<string, string>; from: string | null; source: string | null;
   createdAt: number; stoppedAt: number | null;
@@ -84,6 +90,8 @@ export class FakeBoat implements CloudV2Compute {
   script: Exec | null = null;
   /** A command the test makes fail at Boat before the machine runs any of it. */
   failCommand: ((machine: Machine, command: string) => boolean) | null = null;
+  /** How a fetch of a fork's one command ends (fork-start.ts): 0 unless the test says otherwise. */
+  forkFetch: ((dir: string, branch: string, token: string) => number) | null = null;
   /** Routes asked for before their machine accepted a command since its create, fork or resume: such a route answers
    * the gateway's 502 until it is asked for again (measured on real machines). */
   earlyRoutes: string[] = [];
@@ -107,7 +115,7 @@ export class FakeBoat implements CloudV2Compute {
   /** Names other deployments or people saved on the same account: listed, never this deployment's. */
   readonly foreignSnapshots = new Set<string>();
 
-  constructor(public clock: () => number = () => Date.now()) {}
+  constructor(public clock: () => number = () => Date.now(), public cleanMachines: CleanMachinePolicy = false) {}
 
   /** The next call of `op` acts, then loses its reply. */
   loseNextReply(op: "create" | "fork" | "stop" | "delete"): void { this.lose.add(op); }
@@ -143,7 +151,7 @@ export class FakeBoat implements CloudV2Compute {
     return id;
   }
 
-  async create(input: { key: string; from?: string; name: string; env: Record<string, string> }) {
+  async create(input: BoatCreateInput) {
     this.record("create", input);
     const known = this.keyed(input.key);
     if (known) return this.replied("create", { sandboxId: known });
@@ -152,17 +160,22 @@ export class FakeBoat implements CloudV2Compute {
       throw new CloudProviderError("provider_request_failed", "Boat API request did not succeed", false, { httpStatus: 400 });
     }
     const files = new Map(input.from ? this.snapshots.get(input.from) ?? [] : []);
-    const id = this.make(input.key, { name: input.name, env: { ...input.env }, files, from: input.from ?? null, source: null });
+    const noEnv = cleanMachineEnabled(this.cleanMachines, input);
+    const id = this.make(input.key, { noEnv, keepFiles: noEnv && Boolean(input.from),
+      labels: boatLabels(input, "alpha", input.key), name: input.name, env: { ...input.env }, files, from: input.from ?? null, source: null });
     return this.replied("create", { sandboxId: id });
   }
 
-  async fork(sourceId: string, input: { key: string; name?: string; ttlSeconds: number }) {
+  async fork(sourceId: string, input: BoatForkInput) {
     this.record("fork", sourceId, input);
     const known = this.keyed(input.key);
     if (known) return this.replied("fork", { sandboxId: known });
     const source = this.live(sourceId);
     if (source.state !== "archived") throw new BoatForkRefusedError();
-    const id = this.make(input.key, { name: `${source.name} fork`, env: { ...source.env }, files: new Map(source.archive ?? source.files), from: null, source: sourceId,
+    const keepFiles = cleanMachineEnabled(this.cleanMachines, input);
+    const noEnv = keepFiles || source.noEnv;
+    const id = this.make(input.key, { noEnv, keepFiles, labels: boatLabels(input, "alpha", input.key),
+      name: `${source.name} fork`, env: noEnv ? {} : { ...source.env }, files: new Map(source.archive ?? source.files), from: null, source: sourceId,
       worker: { enabled: source.worker.enabled, active: source.worker.enabled }, leaseUntil: this.clock() + input.ttlSeconds * 1000 });
     return this.replied("fork", { sandboxId: id });
   }
@@ -215,6 +228,12 @@ export class FakeBoat implements CloudV2Compute {
     machine.state = "running"; machine.leaseUntil = this.clock() + (ttlSeconds ?? 24 * 60 * 60) * 1000;
   }
 
+  async label(sandboxId: string, machine: BoatMachine) {
+    this.record("label", sandboxId, machine);
+    const target = this.live(sandboxId);
+    if (!Object.keys(target.labels).length) target.labels = boatLabels(machine, "alpha");
+  }
+
   async extendLease(sandboxId: string) { this.record("extendLease", sandboxId); this.live(sandboxId); }
 
   async stop(sandboxId: string) {
@@ -257,6 +276,13 @@ export class FakeBoat implements CloudV2Compute {
     // Written privately, then removed before the command itself runs.
     if (path) { machine.files.set(path, input!); machine.files.delete(path); }
     return this.run(sandboxId, command, input);
+  }
+
+  async writeFile(sandboxId: string, path: string, content: string): Promise<void> {
+    this.record("writeFile", sandboxId, path);
+    const machine = this.live(sandboxId), folder = path.slice(0, path.lastIndexOf("/"));
+    if (!this.commands.some(({ machineId, command }) => machineId === sandboxId && command.includes(`mkdir -m 700 -- ${folder} `))) throw lost();
+    machine.files.set(path, content);
   }
 
   private async run(sandboxId: string, command: string, input?: string): Promise<CloudV2CommandResult> {
@@ -316,11 +342,28 @@ export class FakeBoat implements CloudV2Compute {
       }
       return { exitCode: 0, stdout: "zeros-baseline recorded\n", timedOut: false };
     }
+    if (/^rm -rf -- \/tmp\/zeros-command-input-[0-9a-f-]+$/.test(command))
+      for (const path of [...machine.files.keys()]) if (path.startsWith(`${command.slice("rm -rf -- ".length)}/`)) machine.files.delete(path);
+    // A fork's one command (fork-start.ts): the token file read and gone, each fetch with its own line, then the look.
+    let fetches = "";
+    if (command.includes("zeros_fetch() {")) {
+      const plain = command.replace(/'\\''/g, "'"), file = /mapfile -t zeros_headers < (\S+)/.exec(plain)![1]!, lines = machine.files.get(file)?.split("\n");
+      machine.files.delete(file);
+      if (!lines) return { exitCode: 1, stdout: "", timedOut: false };
+      fetches = [...plain.matchAll(/^zeros_fetch (\d+) '([^']+)' '([^']+)' &$/gm)].map(([, index, dir, branch]) =>
+        `zeros-base ${index} ${this.forkFetch?.(dir!, branch!, Buffer.from(lines[Number(index)]!.slice("Authorization: Basic ".length), "base64").toString().slice("x-access-token:".length)) ?? 0}\n`).join("");
+    }
+    // A fork's first command (fork-start.ts) made its folder, and tells each base as the machine has it.
+    const plain = command.replace(/'\\''/g, "'").replace(/'\\''/g, "'");
+    const folder = command.includes("echo zeros-fork-folder-ready") ? "zeros-fork-folder-ready\n" : "";
+    const bases = [...plain.matchAll(/echo "zeros-base-at (\d+) \$\(git -C '([^']+)' rev-parse --verify -q 'refs\/remotes\/origin\/([^'^]+)\^\{commit\}'/g)]
+      .map(([, index, dir, branch]) => `zeros-base-at ${index} ${machine.files.get(`${dir}/.git/refs/remotes/origin/${branch}`) ?? "none"}\n`).join("");
     // Which checkouts a machine holds (ready-copies.ts readyCopyCheckoutsCommand): each one's HEAD, or missing.
     if (command.includes("zeros-checkouts-read")) {
-      const dirs = [...command.replace(/'\\''/g, "'").matchAll(/zeros-checkout-at '([^']+)'/g)].map(match => match[1]!);
-      return { exitCode: 0, stdout: `${dirs.map((dir, index) => `zeros-checkout ${index} ${machine.files.get(`${dir}/.git/HEAD`) ?? "missing"}`).join("\n")}\nzeros-checkouts-read\n`, timedOut: false };
+      const dirs = [...plain.matchAll(/zeros-checkout-at '([^']+)'/g)].map(match => match[1]!);
+      return { exitCode: 0, stdout: `${folder}${bases}${fetches}${dirs.map((dir, index) => `zeros-checkout ${index} ${machine.files.get(`${dir}/.git/HEAD`) ?? "missing"}`).join("\n")}\nzeros-checkouts-read\n`, timedOut: false };
     }
+    if (folder) return { exitCode: 0, stdout: folder, timedOut: false };
     if (command.includes("rev-parse HEAD")) {
       // A clone (computer.ts checkoutScript) leaves its checkout on the disk.
       const target = /clone (?:--no-checkout )?(?:--branch '[^']*' )?'https:\/\/github\.com\/[^']+\.git' '([^']+)'/.exec(command.replace(/'\\''/g, "'"))?.[1];
@@ -374,7 +417,7 @@ export class FakeBoat implements CloudV2Compute {
   machine(id: string): Machine | undefined { return this.machines.get(id); }
   /** Shortcut for tests that need a ready copy's source: a stopped machine. */
   stopped(name: string, files: Record<string, string> = {}): string {
-    const id = this.make(`fixture:${name}:${this.next}`, { name, env: {}, files: new Map(Object.entries(files)), from: null, source: null });
+    const id = this.make(`fixture:${name}:${this.next}`, { noEnv: false, keepFiles: false, labels: {}, name, env: {}, files: new Map(Object.entries(files)), from: null, source: null });
     const machine = this.machines.get(id)!;
     machine.state = "archived"; machine.stoppedAt = this.clock();
     return id;

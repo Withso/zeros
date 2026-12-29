@@ -19,7 +19,7 @@ import { nativeCloudChatCache } from "./cloud-chat-cache";
 import { readNativeCloudHistory } from "./cloud-chat-cache-history";
 import type { CloudCacheKnown } from "../../../shared/cloud-chat-cache";
 import { NativeCloudCacheError } from "./cloud-chat-cache-client";
-import { CloudLostWorkSchema, CloudUnrestoredSubmodulesSchema, CloudWorkspaceRetentionSchema, WorkspaceDisplayTitleSchema, type CloudWorkspaceDocument, type CloudWorkspaceRetention } from "./cloud-workspace-contract";
+import { ListedStatusNoteSchema, CloudLostWorkSchema, CloudUnrestoredSubmodulesSchema, CloudWorkspaceRetentionSchema, WorkspaceDisplayTitleSchema, type CloudWorkspaceDocument, type CloudWorkspaceRetention } from "./cloud-workspace-contract";
 import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
 
 const uuid = z.string().uuid();
@@ -57,6 +57,10 @@ export const CloudV2WorkspaceSchema = z.object({
   errorCode: z.string().nullable(),
   /** Set while an archived workspace is stopped; starting it clears the mark. */
   archivedAt: z.string().nullable().optional(),
+  /** When a person last stopped or archived it, from any device; null for never. Older control planes omit it. */
+  personStoppedAt: z.string().datetime().nullable().optional().catch(undefined),
+  /** Sleep rules: see CloudWorkspaceDocumentSchema. Older control planes omit it. */
+  wakesOnUseUntil: z.string().datetime().nullable().optional().catch(undefined),
   createdAt: z.string(),
   updatedAt: z.string(),
   version: z.literal(2),
@@ -125,20 +129,34 @@ const ERRORS: Record<string, string> = {
 /** A failed restore keeps its checkpoint; Start tries it again. */
 const RETRYABLE = new Set(["checkpoint_restore_failed", "checkpoint_download_failed", "checkpoint_prerequisites_missing", "checkpoint_repository_missing",
   "execution_first_boot_failed"]);
-/** The server marks a failed workspace `recoverable` when it can still run (control plane failure-retry.ts): Start then
- * recovers it (starts it as an ordinary start would). Without the mark, as on an older server or after a create that never
- * ran, the code's own copy stands. */
+const RECOVER_REPOSITORY = "Zeros can't confirm that this is still the same GitHub repository. The work is kept. Start it to try again.";
 const RECOVER_ERRORS: Record<string, string> = {
-  worker_boot_timeout: "The workspace computer did not start in time. Start it to try again.",
+  worker_boot_timeout: "The workspace computer did not start in time. The work is kept. Start it to try again.",
   cloud_source_checkout_failed: "The checkout couldn't be prepared and your files were kept. Start it to try again.",
+  cloud_source_review_required: RECOVER_REPOSITORY,
+  mcp_repository_identity_required: RECOVER_REPOSITORY,
+  cloud_repository_setup_review_required: "Zeros can't tell which setup script belongs to this workspace. The work is kept. Start it to try again.",
+  cloud_environment_not_found: "This workspace's saved environment is missing. The work is kept. Start it to try again.",
+  mcp_limit: "More than 128 MCP servers are set up. The work is kept. Remove some in Customize → MCP, then start it again.",
 };
-const RECOVER_ERROR = "This workspace couldn't start. Start it to try again.";
+const RECOVER_ERROR = "This workspace couldn't start right now. The work is kept. Start it to try again.";
 const cloudV2Recoverable = (workspace: CloudV2Workspace) =>
   workspace.state === "failed" && (workspace as Record<string, unknown>).recoverable === true;
 const startable = (workspace: CloudV2Workspace) => workspace.state === "stopped" ||
   (workspace.state === "failed" && (RETRYABLE.has(workspace.errorCode ?? "") || cloudV2Recoverable(workspace)));
-const errorMessage = (workspace: CloudV2Workspace, code: string) => cloudV2Recoverable(workspace) && !RETRYABLE.has(code)
-  ? RECOVER_ERRORS[code] ?? RECOVER_ERROR : ERRORS[code] ?? "This cloud workspace is unavailable.";
+function errorMessage(workspace: CloudV2Workspace, code: string, sharing: CloudWorkspaceDocument["sharing"]): string {
+  if (!startable(workspace) || RETRYABLE.has(code)) return ERRORS[code] ?? "This cloud workspace is unavailable.";
+  if (code === "workspace_creator_required" || code === "member_access_revoked") {
+    const reason = "This workspace's Creator no longer has cloud access. The work is kept.";
+    return sharing?.ownership && sharing.teamWriting && !workspace.privateOwnerUserId
+      ? `${reason} An admin can reassign it, then start it again.`
+      : `${reason} Start it when they have access again.`;
+  }
+  return RECOVER_ERRORS[code] ?? RECOVER_ERROR;
+}
+/** With the sleep rules the button says "Wake workspace", and so do the sentences beside it. */
+const inButtonWords = (workspace: CloudV2Workspace, sentence: string) => workspace.wakesOnUseUntil === undefined ? sentence
+  : sentence.replace(/\bStart it\b/g, "Wake it").replace(/\bstart it\b/g, "wake it");
 
 export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocument {
   const [owner, name] = workspace.repository.split("/") as [string, string];
@@ -179,15 +197,20 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     ...(workspace.githubUnavailableReason ? { githubUnavailableReason: workspace.githubUnavailableReason } : {}),
     ...(workspace.checkoutPath ? { checkoutPath: workspace.checkoutPath } : {}),
     ...(workspace.project ? { project: workspace.project } : {}),
-    ...(workspace.root && workspace.repositories ? { root: workspace.root, repositories: workspace.repositories } : {}),
+    // Keep either hint if the other is malformed. Only a single checkout omits both.
+    ...(workspace.root ? { root: workspace.root } : {}),
+    ...(workspace.repositories ? { repositories: workspace.repositories } : {}),
     // Malformed optional setup or agent cost must not invalidate the workspace document.
-    ...(sharing ? { sharing } : {}),
+    ...(sharing ? { sharing } : topLevel("pinned", z.boolean(), (workspace as Record<string, unknown>).pinned)),
     ...topLevel("setup", CloudV2SetupStatusSchema, (workspace as Record<string, unknown>).setup),
     ...topLevel("agentCost", CloudV2AgentCostSchema, (workspace as Record<string, unknown>).agentCost),
     ...topLevel("lostWork", CloudLostWorkSchema, (workspace as Record<string, unknown>).lostWork),
     ...topLevel("unrestoredSubmodules", CloudUnrestoredSubmodulesSchema, (workspace as Record<string, unknown>).unrestoredSubmodules),
+    ...topLevel("statusNote", ListedStatusNoteSchema, (workspace as Record<string, unknown>).statusNote),
     ...topLevel("preparing", z.literal("computer"), (workspace as Record<string, unknown>).preparing),
     ...retentionOf(workspace as Record<string, unknown>),
+    ...(workspace.personStoppedAt !== undefined ? { personStoppedAt: workspace.personStoppedAt } : {}),
+    ...(workspace.wakesOnUseUntil !== undefined ? { wakesOnUseUntil: workspace.wakesOnUseUntil } : {}),
     generation: {
       number: 1,
       architecture: "linux/amd64",
@@ -197,7 +220,7 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     },
     // The catalog orders observations by the server's workspace update time.
     version: Date.parse(workspace.updatedAt),
-    error: workspace.errorCode ? { code: workspace.errorCode, message: errorMessage(workspace, workspace.errorCode) } : null,
+    error: workspace.errorCode ? { code: workspace.errorCode, message: inButtonWords(workspace, errorMessage(workspace, workspace.errorCode, sharing)) } : null,
     createdAt: iso(workspace.createdAt),
     updatedAt: iso(workspace.updatedAt),
     deletedAt: workspace.state === "deleted" ? iso(workspace.updatedAt) : null,

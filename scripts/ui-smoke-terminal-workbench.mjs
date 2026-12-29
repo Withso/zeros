@@ -3,6 +3,7 @@ import { runNewTabEnvironmentSmoke } from "./ui-smoke-new-tab-environment.mjs";
 import { runSetupSidebarSmoke } from "./ui-smoke-setup-sidebar.mjs";
 import { runTerminalLifecycleSmoke } from "./ui-smoke-terminal-lifecycle.mjs";
 import { runTerminalHotkeysSmoke } from "./ui-smoke-terminal-hotkeys.mjs";
+import { runTerminalFindSmoke } from "./ui-smoke-terminal-find.mjs";
 
 function lastRunFor(page, workspaceId) {
   return page.evaluate(
@@ -1114,12 +1115,10 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
   await page
     .getByRole("button", { name: "Toggle workspace visibility" })
     .click();
-  await expect
-    .poll(() =>
-      page.evaluate(() => window.__zerosTerminalSmoke.shortcutListeners()),
-    )
-    .toBe(0);
-  check("hidden workspace surfaces release the Run shortcut", true);
+  check(
+    "hidden workspace surfaces release the Run shortcut",
+    (await page.evaluate(() => window.__zerosTerminalSmoke.runShortcut())) === false,
+  );
   check(
     "hidden terminal surfaces stop status and registry reads",
     await page.evaluate(async () => {
@@ -1146,11 +1145,6 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
   await page
     .getByRole("button", { name: "Toggle workspace visibility" })
     .click();
-  await expect
-    .poll(() =>
-      page.evaluate(() => window.__zerosTerminalSmoke.shortcutListeners()),
-    )
-    .toBe(1);
   await expect
     .poll(() =>
       header
@@ -1307,4 +1301,5 @@ export async function runTerminalWorkbenchSmoke({ page, check }) {
   await runNewTabEnvironmentSmoke({ page, check });
   await runTerminalLifecycleSmoke({ page, check });
   await runTerminalHotkeysSmoke({ page, check });
+  await runTerminalFindSmoke({ page, check });
 }

@@ -138,7 +138,7 @@ describe("chat rename and archive through the control plane", () => {
       expect(hasPendingCloudChatEdit(chatId)).toBe(true);
       expect(control.toasts).toEqual([]);
       const mirror = new ChatEngineMirror({ hasPendingEdit: hasPendingCloudChatEdit, hasPendingReopen: hasPendingCloudChatReopen,
-        canSyncCloud: () => true, persist: vi.fn(), deleteChat: vi.fn(), metrics: { pushed: vi.fn() }, warn: vi.fn() });
+        canSyncCloud: () => true, persist: vi.fn(), metrics: { pushed: vi.fn() }, warn: vi.fn() });
       const remote = threadToRow({ ...row(chatId), title: "Remote title", archived: true, updatedAt: row(chatId).updatedAt + 1 });
       expect(mirror.reconcile([row(chatId)], {
         chats: [remote], chatDeletions: [], confirmedCloudWorkspaces: [folder(ws)],
@@ -232,7 +232,7 @@ describe("chat rename and archive through the control plane", () => {
     const persist = vi.fn(async () => {});
     const mirror = new ChatEngineMirror({
       hasPendingEdit: hasPendingCloudChatEdit, canSyncCloud: () => true, persist,
-      deleteChat: vi.fn(), metrics: { pushed: vi.fn() }, warn: vi.fn(),
+      metrics: { pushed: vi.fn() }, warn: vi.fn(),
     });
     mirror.reconcile([row(chatId)], {
       chats: [threadToRow(row(chatId))], chatDeletions: [], confirmedCloudWorkspaces: [folder(ws)],

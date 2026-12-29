@@ -275,6 +275,18 @@ async function run() {
     }
   }
 
+  // Only the remote host requests this. The provider and its tools inherit
+  // the score at fork, without changing the host process itself.
+  const score = Number(supervisorOption("--oom-score-adj"));
+  if (process.platform === "linux" && Number.isInteger(score) && score > 0 && score <= 1000) {
+    try {
+      const file = "/proc/self/oom_score_adj";
+      if (Number(readFileSync(file, "utf8")) < score) writeFileSync(file, String(score));
+    } catch {
+      // A restricted procfs must not prevent an agent from starting.
+    }
+  }
+
   child = spawn(targetCommand, targetArgs, {
     cwd: process.cwd(),
     env: targetEnv,

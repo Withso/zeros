@@ -28,11 +28,29 @@ import { buildFixSetupPrompt, buildWriteSetupPrompt, setupLogTail } from "../set
 import { SetupView } from "../setup-tab";
 
 describe("setup agent briefs", () => {
-  it("asks for a committed, idempotent script and the command to save, never a settings edit", () => {
-    const text = buildWriteSetupPrompt();
+  it.each([true, false])("asks for a committed script, run actions and one list to save, never a settings edit (cloud: %s)", (cloud) => {
+    const text = buildWriteSetupPrompt({ cloud });
     expect(text).toContain("scripts/setup.sh");
     expect(text).toMatch(/idempotent/);
+    expect(text).toMatch(/Start each one, check that it comes up, then stop only what you started/);
+    expect(text).toMatch(/^- Setup: /m);
+    expect(text).toMatch(/^- Run actions: /m);
+    expect(text).toMatch(/say what is missing/);
+    expect(text).toMatch(/Never put a secret in the script/);
     expect(text).toMatch(/Don't edit Zeros settings files/);
+  });
+
+  it("asks for files to copy on this computer only, since a cloud machine clones the repository", () => {
+    const local = buildWriteSetupPrompt({ cloud: false });
+    expect(local).toMatch(/^- Files to copy: /m);
+    expect(local).toContain("git worktree list");
+    expect(local).toContain(".worktreeinclude");
+    // A pattern without a leading slash also matches inside node_modules.
+    expect(local).toContain("starting with `/`");
+    expect(local).toMatch(/don't open files that may hold secrets/);
+    const cloud = buildWriteSetupPrompt({ cloud: true });
+    expect(cloud).not.toMatch(/files to copy|main checkout|worktree/i);
+    expect(cloud).toMatch(/say which repository each line is for/);
   });
 
   it("carries the command and only the plain last 200 lines of the log", () => {
@@ -94,8 +112,15 @@ describe("Setup tab agent buttons", () => {
     expect(button("Add setup script")).toBeDefined();
     await act(async () => button("Write with agent")!.click());
     expect(appended()).toEqual([expect.objectContaining({
-      append: expect.objectContaining({ chatId: "chat-1", source: "manual", text: buildWriteSetupPrompt() }),
+      append: expect.objectContaining({ chatId: "chat-1", source: "manual", text: buildWriteSetupPrompt({ cloud: false }) }),
     })]);
+  });
+
+  it("leaves files to copy out of the brief in a cloud workspace", async () => {
+    const id = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    await render({ hasCommand: false, command: null, state: null, log: "", truncated: false }, id);
+    await act(async () => button("Write with agent")!.click());
+    expect(appended()[0]?.append.text).toBe(buildWriteSetupPrompt({ cloud: true }));
   });
 
   it("offers Fix with agent beside Rerun setup on a failed run, with its log", async () => {

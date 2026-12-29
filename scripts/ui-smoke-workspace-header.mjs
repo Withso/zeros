@@ -122,7 +122,7 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   // A live session can be marked unread or forked; the focused one shows the chords.
   await expect(copyMenu.getByRole("menuitem", { name: "Mark as unread", exact: true })).toBeVisible();
   await expect(copyMenu.getByRole("menuitem", { name: /^Fork to new tab/ })).toContainText("⌥⌘↵");
-  await expect(copyMenu.getByRole("menuitem", { name: /^Copy link/ })).toContainText("⇧⌘C");
+  await expect(copyMenu.getByRole("menuitem", { name: /^Copy link/ })).toContainText("⌃⌘C");
   await expect(session).toHaveAttribute("aria-expanded", "false");
   await closeCopyMenu();
   await session.click();

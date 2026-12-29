@@ -50,6 +50,18 @@ async function crowded({ page, check, tools, panel, back, shot }) {
   check("a click leaves them under the pointer, and the next one closes the panel", after.x === before.x && after.y === before.y,
     JSON.stringify({ before, after }));
 
+  const under = () => page.evaluate(([left, top]) => !document.elementFromPoint(left, top)?.closest("[data-design-selection-tools]"), middle(before));
+  await page.mouse.move(...middle(before));
+  const free = [await under()];
+  await page.keyboard.down("Shift");
+  free.push(await under());
+  await page.mouse.click(...middle(before));
+  await page.keyboard.up("Shift");
+  // The click takes the frame out of the selection.
+  await expect(tools).toBeHidden();
+  check("with Shift held a click reaches what lies under them", free.join() === "false,true" && await panel.isHidden(), free.join());
+  await surface(page, "select", "home.html");
+
   await view(0.6, 40, 40);
   await back();
   await page.mouse.move(700, 850);
@@ -129,6 +141,7 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await expect(tools).toHaveAttribute("data-aside", "");
     return tools.evaluate((element) => getComputedStyle(element).opacity === "0" && getComputedStyle(element).pointerEvents === "none");
   };
+  const there = async () => await tools.getAttribute("data-aside") === null && await tools.isVisible();
   const back = async () => {
     await expect(tools).toBeVisible();
     await expect(tools).not.toHaveAttribute("data-aside", "");
@@ -177,8 +190,8 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
 
     await page.mouse.move(center.x, center.y);
     await page.mouse.wheel(0, 40);
-    check("moving the canvas puts them away", await away());
-    await back();
+    check("moving the canvas takes them along", await there());
+    await page.waitForTimeout(400);
 
     const held = await tools.boundingBox();
     await page.keyboard.down("ArrowRight");
@@ -194,7 +207,7 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await page.mouse.wheel(0, 5);
     await page.mouse.down();
     await page.waitForTimeout(500);
-    check("a press that holds still keeps them away", await away());
+    check("a press that holds still leaves them there", await there());
     await page.mouse.up();
     await back();
 

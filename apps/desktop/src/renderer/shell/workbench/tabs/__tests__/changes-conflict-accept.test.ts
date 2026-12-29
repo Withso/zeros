@@ -51,6 +51,28 @@ describe("accepting a conflict from a Changes card", () => {
     expect(mocks.refresh).toHaveBeenCalledWith(cwd);
   });
 
+  it("saves a file in an older encoding in that encoding", async () => {
+    mocks.read.mockResolvedValue({ kind: "text", path, content: shown, bytes: 1, encoding: "windows-1252" });
+    await acceptCardConflict(cwd, path, shown, 1, "both");
+    expect(mocks.write).toHaveBeenCalledWith(cwd, path, expect.any(String), {
+      expectedContent: shown,
+      encoding: "windows-1252",
+    });
+  });
+
+  it("never writes text back in which a letter couldn't be read", async () => {
+    const lost = shown.replace("ours", "gr\ufffd\ufffde");
+    mocks.read.mockResolvedValue({ kind: "text", path, content: lost, bytes: 1, encoding: "unknown" });
+    await acceptCardConflict(cwd, path, lost, 0, "current");
+    expect(mocks.write).not.toHaveBeenCalled();
+    expect(mocks.error).toHaveBeenCalledWith("Couldn't save src/a.ts", { description: "Read only. Zeros can’t save this file’s encoding." });
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    // A � that is really in the file is text like any other.
+    mocks.read.mockResolvedValue({ kind: "text", path, content: lost, bytes: 1, encoding: "utf-8" });
+    await acceptCardConflict(cwd, path, lost, 0, "current");
+    expect(mocks.write).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the card when the write is refused and says why", async () => {
     mocks.write.mockResolvedValue({ kind: "error", path, bytes: 0, error: "Design paths are read-only here" });
     await acceptCardConflict(cwd, path, shown, 0, "current");

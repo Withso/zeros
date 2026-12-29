@@ -46,14 +46,13 @@ beforeAll(async () => {
       contents: `
         import { useState } from "react";
         import { createRoot } from "react-dom/client";
-        import { PatchDiff } from "@pierre/diffs/react";
+        import { ReviewDiffView } from "../../../features/code-review/review-code-view";
         import { EditableDiffEditor } from "./code-editor/editable-diff-editor";
         import { CodeEditor } from "./code-editor/code-editor";
         import { AddToChatPopup } from "./add-to-chat-popup";
         import { ReviewDraftStore } from "../../../features/code-review/review-draft-store";
         const review = { ownerKey: "popup", commentsAvailable: false, threads: [], drafts: new ReviewDraftStore(),
           loading: false, error: null, refresh: () => {}, operations: {} };
-        import { zerosCodeViewOptions } from "../../../shared/theme/diff-theme";
         window.appends = [];
         function Host({ kind, cwd }) {
           const [root, setRoot] = useState(null);
@@ -64,7 +63,7 @@ beforeAll(async () => {
               onChange={() => {}} onSave={() => {}} scrollMemoryKey="fixture" />
             : kind === "wide" ? <CodeEditor compact value={"start " + "x".repeat(600) + "\\nsecond line"} filePath="file.ts" onChange={() => {}} />
             : kind === "source" ? <CodeEditor value={${JSON.stringify(draft + "\n".repeat(80))}} filePath="file.ts" onChange={() => {}} />
-            : <PatchDiff patch={${JSON.stringify(patch)}} options={zerosCodeViewOptions({ diffStyle: "split", codeThemeId: "default" })} />}
+            : <ReviewDiffView path="file.ts" patch={${JSON.stringify(patch)}} review={review} active diffStyle="split" />}
             <AddToChatPopup root={root} active path="src/file.ts" />
           </div>;
         }
@@ -92,7 +91,8 @@ beforeAll(async () => {
             ? `const snapshot = { data: ${JSON.stringify(patch)}, updatedAt: 1, loading: false, refreshing: false, error: null };
                export const useWorkspaceFileDiffSnapshot = () => snapshot;
                export const loadWorkspaceFileDiff = async () => snapshot.data;
-               export const workspaceFileDiffKey = query => JSON.stringify(query);`
+               export const workspaceFileDiffKey = query => JSON.stringify(query);
+               export const prefetchWorkspaceFileRead = () => {}, prefetchWorkspaceFileDiff = () => {};`
             : args.path.endsWith("tab-status") ? "export const useWorkbenchStatusSource = () => {};"
               : args.path.endsWith("scroll-memory") ? "export const useScrollMemory = () => {};"
                 : args.path.endsWith("use-code-theme-fg") ? "export const useCodeThemeFg = () => null;"

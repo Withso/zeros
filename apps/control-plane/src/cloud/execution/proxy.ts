@@ -72,13 +72,17 @@ export async function proxyExecution(input: { execution: CloudExecutionContexts;
     const identify = (workspaceId: string) => { if (!identified) { identified = true; input.identify?.(workspaceId); } };
     const access = await execution.proxyAccess(token, identify);
     identify(access.workspaceId);
-    let coveredUntil = access.checkedAt + PROXY_CHECK_COVERS_MS;
+    let coveredUntil = access.checkedAt + PROXY_CHECK_COVERS_MS, validUntil = access.expiresAt;
+    const covered = () => performance.now() <= coveredUntil && Date.now() < validUntil;
     // With verdicts in memory (authorization-cache.ts) a check is a lookup: every chunk is checked, so a removal stops a
     // stream as soon as its notification arrives rather than after the window.
     const everyChunk = execution.authorizations?.mode === "on";
     const check = async () => {
       const started = performance.now(), expiresAt = await access.check();
-      coveredUntil = Math.max(coveredUntil, started + PROXY_CHECK_COVERS_MS);
+      if (started + PROXY_CHECK_COVERS_MS >= coveredUntil) {
+        coveredUntil = started + PROXY_CHECK_COVERS_MS;
+        validUntil = expiresAt;
+      }
       return expiresAt;
     };
     let login = access.login;
@@ -100,7 +104,7 @@ export async function proxyExecution(input: { execution: CloudExecutionContexts;
     const send = () => input.fetch(target + new URL(request.url).search, { method: request.method, headers: new Headers(headers),
       ...(!bodied ? {} : replayable ? { body: replayable } : { body: request.body, duplex: "half" }),
       redirect: "manual", signal: controller.signal } as RequestInit);
-    if (performance.now() > coveredUntil) await check();
+    if (!covered()) await check();
     upstream = await send();
     await check();
     // The provider can reject a stored ChatGPT login before its expiry; Codex on the VM cannot renew it.
@@ -144,7 +148,7 @@ export async function proxyExecution(input: { execution: CloudExecutionContexts;
           const value = await reader.read();
           if (closed) return;
           // Released only under a check that started at most PROXY_CHECK_COVERS_MS before now.
-          if (everyChunk || performance.now() > coveredUntil) await check();
+          if (everyChunk || !covered()) await check();
           if (closed) return;
           if (value.done) { close(); output.close(); } else output.enqueue(value.value);
         } catch { if (!closed) { close(); controller.abort(); void reader.cancel().catch(() => {}); output.error(new Error("Execution authorization ended")); } }

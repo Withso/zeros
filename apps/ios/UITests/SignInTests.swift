@@ -5,7 +5,7 @@ final class SignInTests: XCTestCase {
     @MainActor func testUpgradeRequiredOffersOnlyTheUpdate() {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in", "-scripted-upgrade"]
-        app.launch()
+        app.launchForTest()
         app.buttons["continue"].tap()
         let update = app.alerts["Update Zeros"]
         XCTAssertTrue(update.waitForExistence(timeout: 5))
@@ -21,7 +21,7 @@ final class SignInTests: XCTestCase {
     @MainActor func testAVersionThatStopsWorkingAsksForTheUpdateOverHome() {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in", "-scripted-outdated"]
-        app.launch()
+        app.launchForTest()
         app.buttons["continue"].tap()
         let workspace = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 10))
@@ -42,7 +42,7 @@ final class SignInTests: XCTestCase {
     @MainActor func testAnAccountThatWaitsForItsDeletionIsRestored() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in", "-scripted-deletion"]
-        app.launch()
+        app.launchForTest()
         app.buttons["continue"].tap()
         let restore = app.buttons["Restore account"]
         XCTAssertTrue(restore.waitForExistence(timeout: 5))
@@ -64,7 +64,7 @@ final class SignInTests: XCTestCase {
     @MainActor func testTheStartLeavesTheFirstScreen() {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in", "-start-animation"]
-        app.launch()
+        app.launchForTest()
         let signIn = app.buttons["continue"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["Terms"].firstMatch.isHittable)
@@ -74,7 +74,7 @@ final class SignInTests: XCTestCase {
 
     @MainActor func testUnconfiguredBuildDoesNotOfferSignIn() {
         let app = XCUIApplication()
-        app.launch()
+        app.launchForTest()
         XCTAssertTrue(app.staticTexts["Sign-in isn't available in this build"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["continue"].exists)
     }
@@ -82,7 +82,7 @@ final class SignInTests: XCTestCase {
     @MainActor func testSignInOutcomesAndSignOutClearsBoundIdentity() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in"]
-        app.launch()
+        app.launchForTest()
         let signIn = app.buttons["continue"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         signIn.tap()
@@ -109,7 +109,7 @@ final class SignInTests: XCTestCase {
     @MainActor func testSessionEndedElsewhereSaysSoAndSignsInAgain() {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in", "-scripted-ended-elsewhere"]
-        app.launch()
+        app.launchForTest()
         let signIn = app.buttons["continue"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         signIn.tap()
@@ -129,7 +129,7 @@ final class SignInTests: XCTestCase {
     @MainActor func testDisabledServerAfterExchangeDoesNotOfferRetry() {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in", "-scripted-client-disabled"]
-        app.launch()
+        app.launchForTest()
         let signIn = app.buttons["continue"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         signIn.tap()

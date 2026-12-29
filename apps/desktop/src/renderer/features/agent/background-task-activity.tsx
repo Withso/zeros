@@ -30,28 +30,8 @@ export const BackgroundTasksCard = memo(function BackgroundTasksCard({
   /** Opens a command's read-only output. */
   onOpen?: (taskId: string) => void;
 }) {
-  const [stops, setStops] = useState<ReadonlyMap<string, StopState>>(new Map());
   if (tasks.length === 0) return null;
   const count = `${tasks.length} background task${tasks.length === 1 ? "" : "s"}`;
-  const setStop = (taskId: string, next: StopState | null) =>
-    setStops((current) => {
-      const map = new Map(current);
-      // A provider can reuse a task id for a later run; never inherit a finished row's state.
-      for (const key of map.keys()) if (!tasks.some((task) => task.taskId === key)) map.delete(key);
-      if (next) map.set(taskId, next);
-      else map.delete(taskId);
-      return map;
-    });
-  const stop = (taskId: string) => {
-    setStop(taskId, { state: "stopping" });
-    onStop(taskId).catch((error: unknown) =>
-      setStop(taskId, {
-        state: "failed",
-        message: error instanceof Error && error.message ? error.message : "The task could not be stopped.",
-      }),
-    );
-  };
-
   return (
     <TooltipProvider>
       <div data-background-tasks className={cn(DOCK_CARD_CLS, "flex flex-col")}>
@@ -59,13 +39,12 @@ export const BackgroundTasksCard = memo(function BackgroundTasksCard({
         <ul className="border-border1 flex max-h-40 flex-col gap-0.5 overflow-y-auto border-t px-1.5 py-1.5">
           {tasks.map((task) => (
             <BackgroundTaskRow
-              key={task.taskId}
+              key={`${task.taskId}:${task.startedAt}`}
               task={task}
-              stop={stops.get(task.taskId)}
               // A cloud wake-up is a cron entry in the Claude process; only chat Stop retires it.
               unavailable={cloud && task.taskType === "scheduled_wakeup" ? "Stop the chat to cancel a wake-up" : undefined}
               active={active}
-              onStop={stop}
+              onStop={onStop}
               onOpen={onOpen && hasCommandOutput(task) ? onOpen : undefined}
             />
           ))}
@@ -77,20 +56,28 @@ export const BackgroundTasksCard = memo(function BackgroundTasksCard({
 
 const BackgroundTaskRow = memo(function BackgroundTaskRow({
   task,
-  stop,
   unavailable,
   active,
   onStop,
   onOpen,
 }: {
   task: BackgroundTask;
-  stop: StopState | undefined;
   unavailable: string | undefined;
   active: boolean;
-  onStop: (taskId: string) => void;
+  onStop: (taskId: string) => Promise<void>;
   onOpen?: (taskId: string) => void;
 }) {
+  // A late rejection belongs only to the run that requested Stop.
+  const [stop, setStop] = useState<StopState>();
   const stopping = stop?.state === "stopping";
+  const requestStop = async () => {
+    setStop({ state: "stopping" });
+    try {
+      await onStop(task.taskId);
+    } catch (error) {
+      setStop({ state: "failed", message: error instanceof Error && error.message ? error.message : "The task could not be stopped." });
+    }
+  };
   return (
     <li data-background-task-id={task.taskId} className="hover:bg-bg2-hover flex items-center gap-2 rounded-md py-1 pr-1 pl-2.5">
       <Tooltip label={task.command ?? task.name}>
@@ -109,7 +96,7 @@ const BackgroundTaskRow = memo(function BackgroundTaskRow({
           </IconButton>
         </Tooltip>
       )}
-      {stopping ? (
+      {task.canStop !== false && (stopping ? (
         <span className="flex size-6 shrink-0 items-center justify-center">
           <ZerosSpinner size={14} label={`Stopping ${task.name}`} />
         </span>
@@ -120,12 +107,12 @@ const BackgroundTaskRow = memo(function BackgroundTaskRow({
             size="compact"
             label={`Stop ${task.name}`}
             aria-disabled={unavailable ? true : undefined}
-            onClick={unavailable ? undefined : () => onStop(task.taskId)}
+            onClick={unavailable ? undefined : requestStop}
           >
             <Square aria-hidden="true" />
           </IconButton>
         </Tooltip>
-      )}
+      ))}
     </li>
   );
 });

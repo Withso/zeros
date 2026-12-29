@@ -10,6 +10,8 @@ import { checkCloudTurnFeedback, checkRestoredCloudPlan } from "./ui-smoke-cloud
 import { checkComposerDockFade } from "./ui-smoke-composer-dock-fade.mjs";
 import { checkPromptFold } from "./ui-smoke-composer-prompt-fold.mjs";
 import { checkModelPickerFocus } from "./ui-smoke-model-picker-focus.mjs";
+import { checkPromptRecall } from "./ui-smoke-prompt-recall.mjs";
+import { checkSendKey } from "./ui-smoke-send-key.mjs";
 
 export async function runComposerSendFailuresSmoke({ page, check, harnessBase }) {
   await page.clock.install();
@@ -41,6 +43,7 @@ export async function runComposerSendFailuresSmoke({ page, check, harnessBase })
   const { checkStreamingRenderScope } = await import("./ui-smoke-transcript-render-scope.mjs");
   await checkStreamingRenderScope({ page, check });
   await runFollowUpBehaviorSmoke({ page, check, harnessBase });
+  await checkSendKey({ page, check, harnessBase, screenshotDir });
   await page.goto(`${harnessBase}/harness-composer-send-failures.html?scheduled-wakeup`);
   for (const placement of ["Local", "Organization local"]) {
     await page.getByRole("button", { name: placement, exact: true }).click();
@@ -51,6 +54,7 @@ export async function runComposerSendFailuresSmoke({ page, check, harnessBase })
   check("A queued wake-up keeps the visible Local composer Send action available", true);
   await checkComposerDockFade({ page, check, harnessBase });
   await checkPromptFold({ page, check, harnessBase });
+  await checkPromptRecall({ page, check, harnessBase, screenshotDir });
   await open();
   const { checkIncrementalTranscriptPresentation } = await import("./ui-smoke-transcript-incremental.mjs");
   await checkIncrementalTranscriptPresentation({ page, check });

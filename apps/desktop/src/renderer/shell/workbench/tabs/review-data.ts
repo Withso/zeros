@@ -54,6 +54,7 @@ import { cloudPrRefVersion } from "../../../platform/cloud-github-pr";
 import { documentIsForeground, observeForeground, pollWhileForeground } from "../../../shared/lib/element-activity";
 import {
   CHECKS_POLL_ACTIVE_MS,
+  PARTIAL_CHECKS_POLL_MS,
   FULL_POLL_MS,
   hasPendingChecks,
 } from "./review-model";
@@ -431,9 +432,16 @@ async function refreshFull(
         };
         // Each read authorizes itself in cloud. Publish confirmed resources as
         // they arrive; a slow checks/timeline read cannot hold the PR header.
+        const prRead = read("pr", () => provider.getPr(target));
         await Promise.all([
-          read("pr", () => provider.getPr(target)),
-          read("checks", () => provider.getChecks(target)),
+          prRead,
+          read("checks", async () => {
+            const checks = await provider.getChecks(target);
+            if (!checks.partial) return checks;
+            // A partial list is read against GitHub's verdict, so an older verdict must not meet it.
+            await prRead;
+            return prConfirmed ? checks : e.snap.checks ?? checks;
+          }),
           read("commits", () => provider.getCommits(target)),
           read("timeline", () => provider.getTimeline(target)),
         ]);
@@ -479,14 +487,22 @@ async function refreshChecksOnly(
   if (e.inflightChecks || e.inflightFull) return;
   const generation = e.generation;
   e.inflightChecks = (async () => {
+    let settled = false;
     try {
       const checks = await provider.getChecks(target);
-      if (currentReviewEntry(provider, target, key, e) && e.generation === generation) patch(key, { checks });
+      if (currentReviewEntry(provider, target, key, e) && e.generation === generation) {
+        // Only GitHub's verdict says how a partial list ended, so the two are read again together.
+        settled = !!checks.partial && hasPendingChecks(e.snap.checks) && !hasPendingChecks(checks);
+        if (!settled) patch(key, { checks });
+      }
     } catch {
       // Fast-lane miss — the slow lane / event bus will repair.
     } finally {
       e.inflightChecks = null;
     }
+    if (!settled) return;
+    if (documentIsForeground()) void refreshFull(provider, target, key);
+    else patch(key, { stale: true });
   })();
   return e.inflightChecks;
 }
@@ -714,6 +730,7 @@ export function useReviewLiveData(args: {
   // head's checks/deployments settle; `pending` naturally disarms the lane as
   // soon as the completion is observed, regardless of the PR row's state.
   const pending = hasPendingChecks(snap.checks);
+  const checksPollMs = snap.checks?.partial ? PARTIAL_CHECKS_POLL_MS : CHECKS_POLL_ACTIVE_MS;
   const effectiveState = effectivePrPollState(snap.pr);
   const pollChecks = shouldPollReviewChecks({
     active,
@@ -725,11 +742,11 @@ export function useReviewLiveData(args: {
     return pollWhileForeground(() => {
       // A fresh full read already contains checks. Return events share the
       // full lane above, so they cannot start a redundant checks request.
-      if (Date.now() - entryFor(key).snap.loadedAt >= CHECKS_POLL_ACTIVE_MS)
+      if (Date.now() - entryFor(key).snap.loadedAt >= checksPollMs)
         void refreshChecksOnly(provider, target, key);
-    }, CHECKS_POLL_ACTIVE_MS);
+    }, checksPollMs);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
-  }, [pollChecks, provider, key]);
+  }, [pollChecks, checksPollMs, provider, key]);
 
   // Writes apply to the revision this render shows: the controls a person clicks were drawn from it, even when a
   // background refresh has already published a newer snapshot to the store.

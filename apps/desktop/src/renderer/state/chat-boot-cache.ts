@@ -14,6 +14,7 @@ import { cloudFolderForChatId } from "./boot-active-chat";
 import { isRemoteChatRow } from "./remote-destination";
 import type { ChatEffort, ChatThread } from "./store";
 import { normalizeChatPermissionMode } from "./chat-permission";
+import { readStatusNote } from "./status-note";
 import {
   ACTIVE_CHAT_KEY,
   CHATS_BACKUP_KEY,
@@ -81,6 +82,7 @@ export function sanitizeCachedChat(value: unknown): ChatThread | null {
   const providerMetadata = providerBinding
     ? coerceProviderMetadata(raw.providerMetadata)
     : null;
+  const statusNote = readStatusNote(raw.statusNote);
 
   return {
     id: raw.id,
@@ -123,6 +125,7 @@ export function sanitizeCachedChat(value: unknown): ChatThread | null {
     ...(typeof raw.parentChatId === "string" && typeof raw.rootChatId === "string"
       ? { parentChatId: raw.parentChatId, rootChatId: raw.rootChatId }
       : {}),
+    ...(statusNote ? { statusNote } : {}),
   };
 }
 

@@ -39,10 +39,10 @@ suite("computers people control from another device", () => {
   afterAll(async () => { await signals.stop(); await listening.end(); await pool.end(); });
   beforeEach(async () => { await resetMigratedTestDatabase(pool); });
 
-  async function setup(options: { holdMs?: number } = {}) {
+  async function setup(options: { holdMs?: number; manyDevices?: boolean } = {}) {
     let now = Date.now();
     const secrets = [{ sequence: 1, secret: randomBytes(32) }], signer = directorySigner(secrets);
-    const machines = new RemoteMachines(pool, signer, signals, { now: () => now, holdMs: options.holdMs ?? 0 });
+    const machines = new RemoteMachines(pool, signer, signals, { now: () => now, holdMs: options.holdMs ?? 0, manyDevices: options.manyDevices });
     const org = randomUUID(), web = randomUUID(), api = randomUUID();
     const person = async (name: string | null, role: "owner" | "admin" | "member" | null) => {
       const id = randomUUID();
@@ -186,15 +186,19 @@ suite("computers people control from another device", () => {
     expect((await w.as(w.owner, "GET", `/${machineId}`)).body as RemoteMachineDetail).toMatchObject({ people: [{ accountId: w.priya, devices: 1 }] });
   });
 
-  it("lets one person have as many personal computers as the app says, and another once one was released", async () => {
-    const w = await setup(), another = () => w.as(w.priya, "POST", "", w.enrollment(w.priya, null, {}, { ...pair(), hostId: randomUUID(), profileId: randomUUID() }));
+  it.each([[20, false], [200, true]] as const)("lets one person have %i personal computers and another once one was released", async (limit, manyDevices) => {
+    const w = await setup({ manyDevices }), one = () => w.enrollment(w.priya, null, {}, { ...pair(), hostId: randomUUID(), profileId: randomUUID() }), another = () => w.as(w.priya, "POST", "", one());
     const first = await w.enrolled(w.priya, null);
-    for (let n = 1; n < REMOTE_PERSONAL_MACHINE_LIMIT; n++) expect((await another()).status).toBe(201);
+    // Without the routes, which let one person change sixty things a minute.
+    for (let n = 1; n < limit - 1; n++) await w.machines.enroll(w.priya, one());
+    expect((await another()).status).toBe(201);
+    expect(REMOTE_PERSONAL_MACHINE_LIMIT).toBe(20);
     expect(await another()).toMatchObject({ status: 409, body: { error: { code: "machine_limit" } } });
     expect(await w.enrolled(w.priya, null)).toBe(first);
+    expect((await w.as(w.priya, "GET")).body!.machines).toHaveLength(limit);
     expect((await w.as(w.priya, "DELETE", `/${first}`)).status).toBe(204);
     expect((await another()).status).toBe(201);
-  });
+  }, 60_000);
 
   it("takes a device only from the person whose device proves its key", async () => {
     const w = await setup();

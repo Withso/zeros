@@ -437,6 +437,12 @@
   /* @generated tokens:utilities-green-solid:end */
 }
 
+@utility font-code {
+  font-family: var(--code-stack, var(--font-mono));
+  font-variant-ligatures: none;
+  font-synthesis: var(--code-synthesis, initial);
+}
+
 /* ── STACKING LAYERS → utilities ──
    Global layers are named, never numbered: z-panel < z-chrome < z-modal =
    z-dropdown < z-toast. Values live with the other cross-boundary layer rules in

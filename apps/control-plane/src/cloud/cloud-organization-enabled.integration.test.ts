@@ -5,9 +5,11 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { configureCloudPersonal, SYSTEM_DATABASE_CONTEXT } from "../db-context.js";
+import { configureCloudPersonal, configureOrganizationPlans, SYSTEM_DATABASE_CONTEXT } from "../db-context.js";
 import { withSystemTx, withUserTx } from "../db.js";
+import { withPlanOperator } from "../test-organization-plan.js";
 import { grantTestPro } from "../test-pro.js";
+import { CloudApiCredentials } from "./api/credentials.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const ENABLED = "SELECT cloud_organization_enabled(o) AS enabled FROM organizations o WHERE o.id=$1";
@@ -94,6 +96,21 @@ database("cloud_organization_enabled", () => {
     const answer = await withUserTx(pool, other.id, tx => tx.query("SELECT cloud_organization_enabled($1::organizations) AS enabled", [row]));
     expect(answer.rows[0].enabled).toBe(false);
     expect(await enabled(true, owner.personal, other.id)).toBeUndefined();
+  });
+
+  it("creates no API key for a Personal organization, even where its Cloud is on", async () => {
+    const { id, personal } = await person(), credentials = new CloudApiCredentials(pool);
+    await grantTestPro(pool, id);
+    await withPlanOperator(pool, id, client => client.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'max')", [personal]));
+    try {
+      for (const plans of [false, true]) for (const cloud of [false, true]) {
+        configureOrganizationPlans(pool, plans);
+        expect(await enabled(cloud, personal)).toBe(cloud);
+        for (const refused of [() => credentials.create(personal, id, "Key"), () => credentials.list(personal, id)])
+          await expect(refused()).rejects.toMatchObject({ status: 404, code: "not_found" });
+      }
+      expect((await pool.query("SELECT 1 FROM cloud_api_keys WHERE org_id=$1", [personal])).rowCount).toBe(0);
+    } finally { configureOrganizationPlans(pool, false); await credentials.close(); }
   });
 
   it("leaves the GitHub actor fingerprint byte-identical for an organization and admits Personal only while enabled", async () => {

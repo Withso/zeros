@@ -14,7 +14,6 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { createPortal } from "react-dom";
 import type { BrowserAppearance } from "@zeros/protocol/browser-tools";
 import { browserIframeResizeFreezeProps } from "./browser-iframe-resize-freeze";
-import { matchesShortcutLetter } from "../../../shared/lib/shortcut-letter";
 import { previewUnavailable, workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { useCloudWorkspaceAccountAccess } from "../../../features/team/cloud-workspace-account-access";
@@ -115,12 +114,14 @@ import {
 } from "../../../features/browser/browser-tab-notices";
 import {
   browserFramePermissionPolicy,
+  useBrowserLeaveAsk,
   useIframeFrameAsks,
 } from "../../../features/browser/browser-frame-asks";
 import {
   browserEscapeExitsDesignMode,
   browserShortcutAllowed,
 } from "../../../features/browser/browser-shortcuts";
+import { forgetBrowserTabFavicon } from "../../../features/browser/browser-tab-favicon-store";
 import { publishBrowserTabLoading } from "../../../features/browser/browser-tab-loading-store";
 import {
   AnnotateFrameLayer,
@@ -139,6 +140,7 @@ import {
   useWorkspaceDispatch,
   type PendingComposerAppend,
 } from "../../../state/store";
+import { isShortcut, shortcutText, useShortcut, useShortcutText } from "../../../state/shortcuts";
 import {
   isExpectedElectron,
   nativeInvoke,
@@ -1091,6 +1093,13 @@ function dismissNativeBrowserOverlay() {
   );
 }
 
+interface CloudBrowserPlace {
+  entries: Array<{ url: string; source: WorkbenchTab["previewSource"] }>;
+  index: number;
+  url: string;
+  source: WorkbenchTab["previewSource"];
+}
+
 function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const dispatch = useWorkspaceDispatch();
   const sessions = useAgentSessions();
@@ -1141,6 +1150,20 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     ].slice(-128);
     history.index = history.entries.length - 1;
   }, []);
+  // The cloud tab's place before and after its latest toolbar navigation: the
+  // page may hold it back, and Leave then goes there after all.
+  const cloudMove = useRef<{ from: CloudBrowserPlace; to: CloudBrowserPlace } | null>(null);
+  const cloudPlace = (): CloudBrowserPlace => ({
+    entries: logicalHistory.current.entries,
+    index: logicalHistory.current.index,
+    url: safeTabUrl,
+    source: tab.previewSource,
+  });
+  const showCloudPlace = ({ entries, index, url, source }: CloudBrowserPlace) => {
+    logicalHistory.current = { ...logicalHistory.current, entries, index };
+    updateTab({ url, previewSource: source });
+    setCloudNavigationVersion((value) => value + 1);
+  };
   const [previewRuntime, setPreviewRuntime] = useState(() => {
     const runtime = previewRuntimeStateForTab(tab.id, safeTabUrl);
     return runtime && runtime.expiresAt > Date.now() ? runtime : null;
@@ -1213,6 +1236,10 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
       if (url !== tab.url || tab.previewSource)
         updateTab({ url, previewSource: undefined });
     },
+    onLeaveAsk: (ask) => {
+      if (ask.fromPage || ask.action !== "navigate") cloudMove.current = null;
+      else if (cloudMove.current) showCloudPlace(cloudMove.current.from);
+    },
   });
   // A local server that is down or slow, or a site that can't be found, gets
   // the tab's own state over the page instead of Chromium's error page; the
@@ -1239,6 +1266,19 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     pageUrl: webview.state.currentUrl,
     reload: webview.reload,
   });
+  useBrowserLeaveAsk(
+    webview.leaveAsk !== null,
+    () => {
+      if (webview.leaveAsk?.action === "close") {
+        forgetBrowserTabFavicon(frameName);
+        dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope });
+        return;
+      }
+      if (cloudMove.current) showCloudPlace(cloudMove.current.to);
+      webview.leave();
+    },
+    webview.stay,
+  );
   const loadedUrl = webview.state.loadedUrl;
   useBrowserOfflineNotice({
     active,
@@ -1289,20 +1329,24 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   }, [attachWebviewFrame]);
   const replacePreviewUrl = webview.replace;
   const navigateFrame = webview.navigate;
-  const navigateLogicalCloud = useCallback(
-    (url: string, source: WorkbenchTab["previewSource"], record = true) => {
-      if (!previewAvailable && isLoopbackUrl(url)) return;
-      if (record) recordLogicalHistory(url, source);
-      clearPreviewRuntimeForTab(tab.id);
-      setPreviewRuntime(null);
-      if (electron)
-        void nativeInvoke("browser:revoke-preview-origin", { frameName }).catch(() => undefined);
-      updateTab({ url, previewSource: source });
-      setCloudNavigationVersion(value => value + 1);
-      if (!isLoopbackUrl(url)) navigateFrame(url);
-    },
-    [previewAvailable, recordLogicalHistory, tab.id, electron, frameName, updateTab, navigateFrame],
-  );
+  const navigateLogicalCloud = (
+    url: string,
+    source: WorkbenchTab["previewSource"],
+    historyIndex?: number,
+  ) => {
+    if (!previewAvailable && isLoopbackUrl(url)) return;
+    const from = cloudPlace();
+    if (historyIndex === undefined) recordLogicalHistory(url, source);
+    else logicalHistory.current.index = historyIndex;
+    cloudMove.current = { from, to: { ...cloudPlace(), url, source } };
+    clearPreviewRuntimeForTab(tab.id);
+    setPreviewRuntime(null);
+    if (electron)
+      void nativeInvoke("browser:revoke-preview-origin", { frameName }).catch(() => undefined);
+    updateTab({ url, previewSource: source });
+    setCloudNavigationVersion(value => value + 1);
+    if (!isLoopbackUrl(url)) navigateFrame(url);
+  };
   const navigateAddress = (url: string) => {
     if (cloudBrowser) {
       navigateLogicalCloud(url, undefined);
@@ -1318,12 +1362,10 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     const history = logicalHistory.current;
     const index = history.index + offset;
     const entry = history.entries[index];
-    if (!entry) return;
-    history.index = index;
-    navigateLogicalCloud(entry.url, entry.source, false);
+    if (entry) navigateLogicalCloud(entry.url, entry.source, index);
   };
   const reloadCloudPreview = () =>
-    navigateLogicalCloud(safeTabUrl, tab.previewSource, false);
+    navigateLogicalCloud(safeTabUrl, tab.previewSource, logicalHistory.current.index);
   const chromeWebview = cloudBrowser ? {
     ...webview,
     state: {
@@ -1587,22 +1629,14 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     webview.state.title,
   ]);
 
-  // ⌘⇧D toggles Design Mode here for the active tab. With focus inside the
+  // The Design Mode key toggles it here for the active tab. With focus inside the
   // iframe, the picker forwards the chord as `zeros:picker:toggle-request` to
   // that tab's own listener (use-iframe-webview.ts).
-  useEffect(() => {
-    if (!active || !designModeEnabled) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey && matchesShortcutLetter(e, "d")) {
-        // Text fields keep the chord.
-        if (!browserShortcutAllowed(e)) return;
-        e.preventDefault();
-        webview.setDesignMode(!webview.designModeActive);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [active, designModeEnabled, webview]);
+  useShortcut("browser-design-mode", () => webview.setDesignMode(!webview.designModeActive), {
+    enabled: active && designModeEnabled,
+    // Text fields keep the chord.
+    when: browserShortcutAllowed,
+  });
 
   const annotateEscapeRef = useRef<() => void>(() => {});
   // The first Escape dismisses the chip (ElementChip stops propagation); the next
@@ -2144,6 +2178,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     if (!snapshot) {
       const reason = result.error;
       if (reason === "cancelled" || reason === "superseded") return;
+      const designModeKeys = shortcutText("browser-design-mode");
       const description =
         reason === "element-not-found"
           ? "The selected element is no longer in the page. Click it again in design mode."
@@ -2151,7 +2186,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
             ? "Fork timed out — the page may be large. Reload the tab and try again."
             : reason === "capture-failed" || reason === "capture-error"
               ? "Capture failed. Reload the browser tab, re-enter design mode, and select the element again."
-              : "Reload the browser tab, enter design mode (⌘+Shift+D), and select the element again.";
+              : `Reload the browser tab, enter design mode${designModeKeys ? ` (${designModeKeys})` : ""}, and select the element again.`;
       toast.error("Could not fork this element.", { description });
       return;
     }
@@ -3206,6 +3241,7 @@ function ElementChip({
     };
   }, [onDismiss]);
 
+  const addKeys = useShortcutText("add-selection-to-chat");
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -3213,18 +3249,10 @@ function ElementChip({
       onDismiss();
       return;
     }
-    // ⌘+L or Ctrl+L stages the selection in the active chat's composer.
-    // Also Enter (without Shift) submits. Shift/Option variants are
-    // rejected so this plain chord can't double-fire alongside other
-    // L-key chords (⇧⌘L is the internal copy-logs shortcut).
-    const isCmdL =
-      (e.metaKey || e.ctrlKey) &&
-      !e.shiftKey &&
-      !e.altKey &&
-      (e.key === "l" || e.key === "L");
+    // ⌘L stages the selection in the active chat's composer, and so does Enter.
     const isEnter =
       e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing;
-    if (isCmdL || isEnter) {
+    if (isEnter || isShortcut(e.nativeEvent, "add-selection-to-chat")) {
       e.preventDefault();
       onSubmit(text);
     }
@@ -3289,8 +3317,8 @@ function ElementChip({
             onKeyDown={handleKeyDown}
             placeholder={
               elements.length === 1
-                ? "Describe the change or ⌘L to add to chat"
-                : `Describe (${elements.length} elements) or ⌘L`
+                ? `Describe the change${addKeys ? ` or ${addKeys} to add to chat` : ""}`
+                : `Describe (${elements.length} elements)${addKeys ? ` or ${addKeys}` : ""}`
             }
             spellCheck={false}
             autoFocus

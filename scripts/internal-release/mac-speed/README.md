@@ -22,6 +22,8 @@ Each checkout runs its native **Zeros Local** Electron app, Bun engine and produ
 
 One warm-up per build is recorded and excluded. Five rounds of the defaults at `e9be90df6`, `65352d182` and C alternate builds. A and C also run three times each with the independent engine enabled. These results are reported separately. Every measured launch records the time to a usable window, opening the 2,500-entry chat from the header menu, ten such switches and resident memory after 60 idle seconds. The final default round also records memory at five minutes, one descriptive point per build. Process counts include descendants, each PID once. Shared memory can be counted by more than one process.
 
+Chat choices run from the mouse press on the row to the first frame showing both the newest message and a usable writing field. The report separates the first long chat, eight new short chats, the return to the landing chat and the return to the long chat. In a Mac comparison, about two thirds of the old switch time passed before the press while Playwright waited to click the row, so only `legacyOpenMs` and `legacySwitchMs` retain the old clock through authoritative confirmation.
+
 Idle time totals 33 minutes. Measurements stop by minute 43 to reserve cleanup time. The command reports at 45 minutes even if cleanup stalls. A partial report contains completed samples, any in-progress readings and the list of missing trials. Use comparisons only for a complete run with `ok` and `cleaned` true.
 
 Each metric reports its median, minimum, maximum and median absolute deviation (MAD). A difference is reported only when every within-round difference points the same way and their median magnitude exceeds all of the following.

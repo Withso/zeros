@@ -3,6 +3,7 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Download, X } from "lucide-react";
 import DOMPurify from "dompurify";
 import type { ComposerAttachment } from "../../features/agent/composer-attachments";
+import { LocalLinkHtml } from "../../features/agent/local-links/text";
 import { FileTypeIcon } from "../../features/agent/composer-editor/file-type-icon";
 import { PanelHeader, Tabs, TabsContent, TabsList, TabsTrigger, Tooltip } from "../../shared/ui/primitives";
 import { WorkbenchEmptyState, WorkbenchTabBanner } from "../workbench/tab-status";
@@ -93,16 +94,16 @@ export function CreateAttachmentPreviewPanel({ attachment, onClose }: {
         {!loaded && <WorkbenchEmptyState type="files" message={error ? "Attachment preview unavailable." : "Opening attachment…"} />}
         {loaded && !error && preview?.kind === "markdown" && (
           <TabsContent value="preview" className="zeros-agent-md text-fg1 m-0 min-w-0 select-text p-5 text-sm">
-            <div className="zeros-md-prose" dangerouslySetInnerHTML={{ __html: loaded.markdown }} />
+            <LocalLinkHtml className="zeros-md-prose" html={loaded.markdown} />
           </TabsContent>
         )}
         {loaded && !error && preview?.kind === "markdown" && (
           <TabsContent value="code" className="m-0 min-w-0" asChild>
-            <pre className="text-fg1 select-text p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap"><code>{preview.text}</code></pre>
+            <pre className="text-fg1 select-text p-4 font-code text-xs leading-relaxed break-words whitespace-pre-wrap"><code>{preview.text}</code></pre>
           </TabsContent>
         )}
         {loaded && !error && preview?.kind === "text" && (
-          <pre className="text-fg1 m-0 min-w-0 select-text p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap"><code>{preview.text}</code></pre>
+          <pre className="text-fg1 m-0 min-w-0 select-text p-4 font-code text-xs leading-relaxed break-words whitespace-pre-wrap"><code>{preview.text}</code></pre>
         )}
         {preview?.truncated && <p className="text-fg3 px-4 py-2 text-xs">Preview limited to the first 1 MB. Download the attachment to read the full file.</p>}
         {loaded && !error && preview?.kind === "image" && (

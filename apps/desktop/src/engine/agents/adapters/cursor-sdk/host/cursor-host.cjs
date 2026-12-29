@@ -69,7 +69,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 
 /** Process start, so every later measurement can be stated relative to boot. */
 const hostStartedAt = Date.now();
@@ -1680,9 +1680,8 @@ function settleElicitations(runId) {
 
 // Tool approvals (SDK 1.6.1 onToolApproval): with Auto-review on, the SDK asks
 // about each operation it would otherwise refuse. The engine shows the
-// person's permission card; anything but an explicit approval rejects. The
-// engine's own deadline is 30 minutes; this one only frees a run whose answer
-// was lost.
+// person's permission card; anything but an explicit approval rejects. Only
+// another computer has a deadline. Local approvals live with their run.
 const TOOL_APPROVAL_TIMEOUT_MS = 35 * 60_000;
 const MAX_PENDING_TOOL_APPROVALS = 16;
 // Same text as @zeros/protocol/cursor-tool-approval, which this CommonJS
@@ -1724,7 +1723,7 @@ function approvalRequest(request) {
   }
   return out;
 }
-function approveTool(runId, request, context) {
+function approveTool(runId, request, context, onHost) {
   const signal = context && context.signal;
   const payload = approvalRequest(request);
   if (!observedRuns.has(runId) || toolApprovals.size >= MAX_PENDING_TOOL_APPROVALS || !payload || (signal && signal.aborted)) {
@@ -1741,8 +1740,8 @@ function approveTool(runId, request, context) {
       if (notify) send({ k: "ev", ev: "run.toolApprovalSettled", runId, approvalId });
       resolve(decision);
     };
-    const timer = setTimeout(() => finish(rejectedApproval(), true), TOOL_APPROVAL_TIMEOUT_MS);
-    if (typeof timer.unref === "function") timer.unref();
+    const timer = onHost ? setTimeout(() => finish(rejectedApproval(), true), TOOL_APPROVAL_TIMEOUT_MS) : undefined;
+    timer?.unref?.();
     const onAbort = () => finish(rejectedApproval(), true);
     toolApprovals.set(approvalId, { runId, timer, onAbort, finish });
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
@@ -2037,7 +2036,7 @@ async function handle(m) {
         local.onMcpElicitation = (request) => elicit(runId, request);
       }
       if (observeToolApproval) {
-        local.onToolApproval = (request, context) => approveTool(runId, request, context);
+        local.onToolApproval = (request, context) => approveTool(runId, request, context, !!hostTools);
       }
       if (hostTools) Object.assign(local, hostToolOptions(hostTools, runId));
       if (Object.keys(local).length) sendOptions.local = local;
@@ -2223,6 +2222,47 @@ async function handle(m) {
       }
       const list = await Cursor.models.list(args.opts || {});
       ok(id, Array.isArray(list) ? list : []);
+      return;
+    }
+    case "store.checkpoint": {
+      // A terminal run can precede its final checkpoint. Confirm both
+      // references and read the root blob here, never send history over IPC.
+      const store = localStoreFor(args.cwd);
+      const { agentId, runId } = args;
+      const agent = await store?.agents.get({ agentId });
+      // The SDK resumes the latest run, even if a newer one inherited
+      // the same root. Runs are ordered by ascending turn number.
+      const page = await store?.runs.list({ filter: { agentIds: [agentId], limit: 1024 } });
+      const run = page && !page.nextCursor && page.items.at(-1);
+      const blobId = agent?.latestCheckpoint?.rootBlobId;
+      const saved = agent?.agentId === agentId && agent.cwd === args.cwd &&
+        agent.status === "idle" && !agent.activeRunId &&
+        run?.agentId === agentId && run.runId === runId &&
+        agent.latestCheckpoint?.schemaVersion === 1 && run.latestCheckpointRef?.schemaVersion === 1 &&
+        // At creation the SDK copies the previous checkpoint into both fields.
+        typeof blobId === "string" && blobId && run.startCheckpointRef?.rootBlobId !== blobId &&
+        run.latestCheckpointRef.rootBlobId === blobId &&
+        (await store.checkpoints.get({ agentId, blobId }))?.byteLength > 0;
+      let proof = null;
+      if (saved && run.status === "finished") proof = blobId;
+      if (saved && run.status === "cancelled" && run.endedAt && run.resume) {
+        // A changed root alone may just be a late save of a prior turn.
+        // Require a native continuation record and its actual user input.
+        const resume = JSON.parse(run.resume);
+        const messages = await Agent.messages.list(agentId, { runtime: "local", cwd: args.cwd, store });
+        const last = messages.at(-1);
+        const turn = last?.message?.turn?.value;
+        const text = turn?.userMessage?.text;
+        // Only a newly appended, unanswered input is unambiguous. A tool
+        // step or a gap in the run history needs stronger evidence.
+        if (resume?.kind === "turn" && typeof resume.start === "string" && Array.isArray(resume.needs) &&
+            Number.isInteger(resume.owner?.pid) && messages.length === run.turnNumber &&
+            last?.type === "user" && last.agent_id === agentId && turn?.steps?.length === 0 && text) {
+          const hash = value => createHash("sha256").update(value).digest("hex");
+          proof = `cancelled:${hash(text)}:${hash(run.resume)}:${blobId}`;
+        }
+      }
+      ok(id, proof);
       return;
     }
     case "store.open": {

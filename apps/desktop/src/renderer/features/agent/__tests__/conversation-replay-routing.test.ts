@@ -1,3 +1,4 @@
+import { checkPromptTurn, requestLocalPrompt } from "../local-prompt-recovery";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
@@ -30,7 +31,7 @@ it.each([
 ])("routes retained history for $cwd with engine capability $capable", async ({ cwd, capable, replay, local }) => {
   vi.useFakeTimers();
   const userMessage = { id: "next", kind: "text", role: "user", text: "Next task", createdAt: 2 };
-  const current = { cwd, agentId: "codex", sessionId: "execution", providerBinding: null, needsConversationReplay: true,
+  const current = { cwd, agentId: "codex", sessionId: "execution", pendingPermissions: [], pendingQuestions: [], providerBinding: null, needsConversationReplay: true,
     messages: [{ ...userMessage, id: "previous", text: "Retained instructions", createdAt: 1 }, userMessage] };
   const store = { sessions: { chat: current }, patchSession: vi.fn() };
   const request = vi.fn(async (_message: unknown) => ({ type: "AGENT_PROMPT_COMPLETE", stopReason: "end_turn" }));
@@ -42,14 +43,14 @@ it.each([
       { type: "text", text: "/review", editorSkill: { name: "review", path: "/repo/skills/review/SKILL.md" } },
       { type: "text", text: " draft" },
     ] },
-    getStore: () => store, synthesizeReplayPrompt, sameProviderBinding, isCloudWorkspace, CONVERSATION_REPLAY_CAPABILITY,
+    getStore: () => store, useSessionsStore: { subscribe: () => () => {} }, synthesizeReplayPrompt, sameProviderBinding, isCloudWorkspace, CONVERSATION_REPLAY_CAPABILITY,
     withoutQueueSkillMetadata, sessionOptionsBlockSend,
     localBackgroundOverride: true,
     promptAbortRef: { current: new Map() }, promptActivityRef: { current: new Map() },
     promptBackgroundIdleRef: { current: new Map() }, AbortController, DOMException,
     ownsPromptTurn: () => true, stoppedByUser: () => false, awaitComposerMode: () => null,
     requestLocalPrompt: async (_bridge: unknown, message: unknown) => request(message),
-    setTimeout, clearTimeout, PROMPT_INACTIVITY_TIMEOUT_MS: 1000, PROMPT_ABSOLUTE_TIMEOUT_MS: 2000,
+    performance, setTimeout, clearTimeout, PROMPT_INACTIVITY_TIMEOUT_MS: 1000, PROMPT_ABSOLUTE_TIMEOUT_MS: 2000,
   };
   vm.runInNewContext(code, context);
   const runPrompt = context.runPrompt as (execution: string, prompt: unknown[]) => Promise<unknown>;
@@ -64,4 +65,104 @@ it.each([
   expect(JSON.stringify(sent)).not.toContain("editorSkill");
   expect(JSON.stringify(sent)).not.toContain("/repo/skills/review/SKILL.md");
   expect(vi.getTimerCount()).toBe(0);
+});
+
+const minute = 60_000;
+function longRun(route: "local" | "cloud" | "remote" = "local", status = "connected") {
+  vi.useFakeTimers();
+  const cwd = route === "cloud" ? "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" : "/repo";
+  const current = { cwd, agentId: "codex", sessionId: "run", pendingPermissions: [] as object[], pendingQuestions: [] };
+  const store = { sessions: { chat: current }, patchSession: vi.fn() };
+  const read = vi.fn(async () => ({ chatId: "chat", turnId: "msg", status: "completed", stopReason: "end_turn" }));
+  const request = vi.fn(async (msg: { type: string }) => msg.type === "AGENT_PROMPT" ? new Promise<never>(() => {})
+    : { type: "WORKSPACE_RESPONSE", result: { turn: await read() } });
+  const bridge = { request, status, executionIdentity: { kind: route }, on: () => () => {}, onStatusChange: () => () => {} };
+  let update = () => {};
+  const activity = new Map<string, () => void>();
+  const context = {
+    current, userMessage: { id: "msg", createdAt: 1 }, bridge, chatId: "chat", promptId: "prompt", pendingAuth: [], requestExecutionId: null,
+    bubble: undefined, withoutQueueSkillMetadata, getStore: () => store, isCloudWorkspace, CONVERSATION_REPLAY_CAPABILITY, sessionOptionsBlockSend,
+    useSessionsStore: { subscribe(listener: () => void) { update = listener; return () => { update = () => {}; }; } },
+    localBackgroundOverride: false, promptAbortRef: { current: new Map() }, promptActivityRef: { current: activity },
+    promptBackgroundIdleRef: { current: new Map() }, AbortController, DOMException, Date, performance, requestLocalPrompt, checkPromptTurn,
+    ownsPromptTurn: () => true, stoppedByUser: () => false, awaitComposerMode: () => null,
+    promptInactivityError: () => new Error("timeout"), setTimeout, clearTimeout,
+    PROMPT_INACTIVITY_TIMEOUT_MS: 30 * minute, PROMPT_ABSOLUTE_TIMEOUT_MS: 360 * minute,
+  };
+  vm.runInNewContext(code, context);
+  const run = (context as unknown as { runPrompt(id: string, prompt: unknown[]): Promise<unknown> }).runPrompt;
+  const done = vi.fn();
+  const result = run("run", []).then(done, done);
+  return { done, read, request, result, store,
+    cards(count: number) { current.pendingPermissions = Array(count).fill({}); update(); },
+    async work(minutes: number) {
+      for (let i = 0; i < minutes; i += 20) {
+        activity.get("chat")?.();
+        await vi.advanceTimersByTimeAsync(Math.min(20, minutes - i) * minute);
+      }
+    },
+  };
+}
+
+it("pauses the quiet clock for two hours until the last approval closes", async () => {
+  const t = longRun();
+  t.cards(2);
+  await vi.advanceTimersByTimeAsync(120 * minute);
+  t.cards(1);
+  await vi.advanceTimersByTimeAsync(30 * minute);
+  t.cards(0);
+  await vi.advanceTimersByTimeAsync(30 * minute - 1);
+  expect(t.done).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await t.result;
+  expect(t.done).toHaveBeenCalledWith(new Error("timeout"));
+});
+
+it("excludes two hours awaiting approval from six hours, then checks the exact turn hourly", async () => {
+  const t = longRun();
+  t.read.mockResolvedValueOnce({ chatId: "chat", turnId: "msg", status: "running", stopReason: "" });
+  await t.work(359);
+  vi.setSystemTime(Date.now() - 8 * 60 * minute);
+  t.cards(1);
+  await t.work(120);
+  expect(t.done).not.toHaveBeenCalled();
+  expect(t.read).not.toHaveBeenCalled();
+  t.cards(0);
+  await t.work(60);
+  expect(t.read).toHaveBeenCalledOnce();
+  expect(t.done).not.toHaveBeenCalled();
+  await t.work(1);
+  expect(t.read).toHaveBeenCalledTimes(2);
+  await t.result;
+  expect(t.done).toHaveBeenCalledWith(expect.objectContaining({ type: "AGENT_PROMPT_COMPLETE", stopReason: "end_turn" }));
+  expect(t.store.patchSession).toHaveBeenCalledWith("chat", { transcriptDirty: true });
+  expect(t.request.mock.calls.map(([msg]) => msg.type)).toEqual(["AGENT_PROMPT", "WORKSPACE_REQUEST", "WORKSPACE_REQUEST"]);
+  expect(t.request.mock.calls[1][0]).toMatchObject({ op: "turns.get", params: { chatId: "chat", turnId: "msg" } });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it("fails at six hours only after an unanswered engine check", async () => {
+  const t = longRun();
+  t.read.mockRejectedValueOnce(new Error("offline"));
+  await t.work(360);
+  expect(t.read).toHaveBeenCalledOnce();
+  await t.result;
+  expect(t.done).toHaveBeenCalledWith(new Error("timeout"));
+});
+
+it("checks the older Cloud request on its open connection and leaves its approval clock alone", async () => {
+  const t = longRun("cloud");
+  t.cards(1);
+  await t.work(360);
+  expect(t.read).toHaveBeenCalledOnce();
+  await t.result;
+  expect(t.done).toHaveBeenCalledWith(expect.objectContaining({ type: "AGENT_PROMPT_COMPLETE" }));
+});
+
+it.each([["cloud", "disconnected"], ["remote", "connected"]] as const)("never dials a %s machine to check a turn", async (route, status) => {
+  const t = longRun(route, status);
+  await t.work(360);
+  await t.result;
+  expect(t.read).not.toHaveBeenCalled();
+  expect(t.done).toHaveBeenCalledWith(new Error("timeout"));
 });

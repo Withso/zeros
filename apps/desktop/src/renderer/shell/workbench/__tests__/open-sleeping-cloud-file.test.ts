@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { useOpenChatFileInWorkbench } from "../use-open-file";
 
-const f = vi.hoisted(() => ({ wake: vi.fn(async () => {}), dispatch: vi.fn(), files: new Map<string, string[]>() }));
+const f = vi.hoisted(() => ({ wake: vi.fn(async () => {}), dispatch: vi.fn(), files: new Map<string, string[]>(), wakesOnUseUntil: undefined as string | null | undefined }));
 vi.mock("../../../platform/bridge/active-bridge", async (original) => {
   const { WorkspaceRuntimeClient } = await import("../../../platform/bridge/workspace-runtime-client");
   const bridge = Object.assign(Object.create(WorkspaceRuntimeClient.prototype), {
@@ -13,6 +13,9 @@ vi.mock("../../../platform/bridge/active-bridge", async (original) => {
   });
   return { ...await original<object>(), getActiveBridge: () => bridge };
 });
+vi.mock("../../../state/cloud-workspace-catalog", async (original) => ({
+  ...await original<object>(), cloudWorkspaceDocument: () => ({ status: "stopped", wakesOnUseUntil: f.wakesOnUseUntil }),
+}));
 vi.mock("../../../state/cloud-workspace-wake", async (original) => ({
   ...await original<object>(), canOpenCloudWorkspace: () => true,
 }));
@@ -27,6 +30,7 @@ vi.mock("../../../state/store", async (original) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   f.files.clear();
+  f.wakesOnUseUntil = undefined;
 });
 
 function renderReference() {
@@ -47,6 +51,13 @@ it("opens a Cloud file tab immediately and explicitly wakes the file's workspace
   open(cwd, "src/auth/login.ts");
   expect(f.dispatch).toHaveBeenCalledOnce();
   expect(f.wake).toHaveBeenCalledWith(expect.objectContaining(target), { reason: "interaction" });
+});
+
+it.each([[10, 1], [-10, 0]])("with the sleep rules opens the tab and wakes only while use still does (%s minutes left)", (minutes, wakes) => {
+  f.wakesOnUseUntil = new Date(Date.now() + minutes * 60_000).toISOString();
+  renderReference()(cwd, "src/auth/login.ts");
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  expect(f.wake).toHaveBeenCalledTimes(wakes);
 });
 
 it("leaves an unverified basename inert in a sleeping Cloud workspace", () => {

@@ -148,6 +148,26 @@ describe("CursorHostClient proxy", () => {
     await sending;
     client.dispose();
   });
+  it("ignores a disposed transport's late response and exit during the next exact resume", async () => {
+    const first = new FakeTransport(), second = new FakeTransport();
+    const hosts = [first, second];
+    const client = new CursorHostClient(() => hosts.shift() ?? null);
+    const check = client.checkpoint("/fixture", "agent", "run");
+    expect(client.idle()).toBe(false);
+    first.emit({ k: "res", id: first.lastReq().id, ok: true, result: "root" });
+    expect(await check).toBe("root");
+    expect(client.idle()).toBe(true);
+    await client.dispose();
+    expect(first.disposed).toBe(true);
+    const resuming = client.module().Agent.resume("agent", {});
+    const id = second.lastReq().id;
+    first.emit({ k: "res", id, ok: true, result: { agentId: "other" } });
+    first.die();
+    second.emit({ k: "res", id, ok: true, result: { agentId: "agent" } });
+    expect((await resuming).agentId).toBe("agent");
+    await client.dispose();
+  });
+
   it("sends a confirmed model record beside create and resume options", async () => {
     const { client, fake } = makeClient();
     const record = { id: "composer-2.5", displayName: "Composer 2.5" };

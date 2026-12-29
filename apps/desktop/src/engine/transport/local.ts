@@ -19,6 +19,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createMessage } from "@zeros/protocol/messages";
 import { WebSocketServer, WebSocket } from "ws";
 import {
   MAX_BRIDGE_FRAME_BYTES,
@@ -26,6 +27,7 @@ import {
 } from "@zeros/protocol/schemas";
 import { ENGINE_PORT_SPAN } from "../runtime";
 import { TERMINAL_HISTORY_SNAPSHOT_PATH } from "../../../shared/terminal-history";
+import { localToolJson } from "./local-tool-result";
 import type { EngineMessage } from "../types";
 import type { Transport, TransportClient } from "./types";
 
@@ -167,13 +169,39 @@ const NON_ASCII = /[\u0080-\uffff]/g;
  * text mostly in another script stays as written: it is two-byte either way,
  * and escaping would only grow it. */
 export function engineMessageJson(message: unknown): string {
-  const text = JSON.stringify(message);
-  if (text.length < ENGINE_ASCII_MESSAGE_MIN) return text;
+  const update = (message as EngineMessage | null)?.type === "AGENT_SESSION_UPDATE";
+  const text = update
+    ? localToolJson(message as Extract<EngineMessage, { type: "AGENT_SESSION_UPDATE" }>)
+    : JSON.stringify(message);
+  // A tool update already checked its UTF-8 budget. Don't grow it past the limit.
+  if (text.length < ENGINE_ASCII_MESSAGE_MIN || (update && text.length > MAX_BRIDGE_FRAME_BYTES / 6)) return text;
   // UTF-8 bytes beyond one per character: none when every character is ASCII.
   const extra = Buffer.byteLength(text, "utf8") - text.length;
   if (extra === 0 || extra > text.length / 64) return text;
   // JSON.stringify writes a surrogate pair raw; each half escapes on its own.
-  return text.replace(NON_ASCII, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  const ascii = text.replace(NON_ASCII, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  // Escaping is only an optimization. Keep a UTF-8 reply that would otherwise overflow.
+  return ascii.length > MAX_BRIDGE_FRAME_BYTES ? text : ascii;
+}
+
+/** Preserve correlation before the receiver's frame limit discards the payload. */
+function localFrame(msg: EngineMessage): string {
+  const json = engineMessageJson(msg);
+  if (!("requestId" in msg) || !msg.requestId || Buffer.byteLength(json) <= MAX_BRIDGE_FRAME_BYTES) return json;
+
+  const requestId = msg.requestId;
+  if (msg.type === "WORKSPACE_RESPONSE" || msg.type === "WORKSPACE_ERROR") {
+    const diff = msg.op === "git.diff";
+    return JSON.stringify(createMessage({
+      type: "WORKSPACE_ERROR", source: "engine", requestId, op: msg.op,
+      code: diff ? "GIT_OUTPUT_TOO_LARGE" : "RESPONSE_TOO_LARGE",
+      message: diff ? "This result is too large. Select a file to view its changes." : "This result is too large.",
+    }));
+  }
+  return JSON.stringify(createMessage({
+    type: "AGENT_ERROR", source: "engine", requestId,
+    code: "RESPONSE_TOO_LARGE", message: "This result is too large.",
+  }));
 }
 
 class LocalClient implements TransportClient {
@@ -189,7 +217,7 @@ class LocalClient implements TransportClient {
   send(msg: EngineMessage): void {
     if (this.retired || this.ws.readyState !== WebSocket.OPEN) return;
     try {
-      this.ws.send(engineMessageJson(msg));
+      this.ws.send(localFrame(msg));
     } catch {
       this.retired = true;
     }
