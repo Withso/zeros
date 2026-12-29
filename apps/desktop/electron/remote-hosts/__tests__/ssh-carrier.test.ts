@@ -422,6 +422,7 @@ describe("remote host connection state", () => {
     expect(owner.every(state => remoteHostStateBlocksExecution(state))).toBe(true);
     expect((["unreachable", "host-not-running", "ssh-access-denied", "relay-allowance-used"] as const).some(state => remoteHostStateBlocksExecution(state))).toBe(false);
     // The room's daily allowance has its own state; a rate miss stays Unreachable.
+    expect(remoteHostStateOf({ kind: "relay-notice", code: "full" }, paired)).toEqual({ state: "relay-full", cause: "relay-full" });
     expect(remoteHostStateOf({ kind: "relay-notice", code: "quota-daily" }, paired)).toEqual({ state: "relay-allowance-used", cause: "relay-quota-daily" });
     expect(remoteHostStateOf({ kind: "relay-notice", code: "quota-daily", resetIn: 60_000 }, paired))
       .toEqual({ state: "relay-allowance-used", cause: "relay-quota-daily", resetIn: 60_000 });

@@ -6,10 +6,10 @@ import { issueCertificate, randomToken } from "@zeros/protocol/relay/credentials
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import { clockSkew } from "../../../src/engine/host/relay-retry";
 import { HostRelaySockets, type EngineStream } from "../../../src/engine/transport/relay-sockets";
-import { RelayRestoreRefused, sendLocal } from "../../../src/engine/transport/relay-link";
+import { MAX_QUEUED, RelayRestoreRefused, sendLocal } from "../../../src/engine/transport/relay-link";
 import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { RelayConnector, RelayRefusedError, registerDevRoom } from "../relay-connector";
-import { mf, ticket } from "../../../../../apps/relay/test/harness";
+import { mf, start, ticket } from "../../../../../apps/relay/test/harness";
 import { inspect, signed, open, request } from "../../../../../apps/relay/test/client";
 
 const cleanup: Array<() => unknown> = [];
@@ -330,4 +330,72 @@ it("never retries refused registrations, a stopped start or a ticket expiring be
   post.mockClear().mockImplementation(async () => { abort.abort(); throw new TypeError("fetch failed"); });
   await expect(registerDevRoom(options, roomTicket, Date.now() + 60_000)).rejects.toThrow();
   expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the nine-stream buffer limit when the room did not grant more devices", async () => {
+  const { options, server, roomTicket, connect } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  const connector = await connect();
+  const backlog = vi.spyOn(connector["ws"], "bufferedAmount", "get");
+  try {
+    backlog.mockReturnValue(9 * MAX_QUEUED);
+    await server.issue("session");
+    backlog.mockReturnValue(9 * MAX_QUEUED + 1);
+    await expect(server.issue("session")).rejects.toThrow();
+    await connector.ended;
+  } finally { backlog.mockRestore(); }
+});
+
+it("routes 32 admissions and leaves all of them up when the room refuses the next", async () => {
+  await mf.dispose();
+  await start("1", "dev", { MANY_DEVICES: "1" });
+  const { options, server, roomTicket, connect, peers, packets } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  await connect();
+  const room = { environment: "dev" as const, roomId: options.roomId };
+  await server.publish(issueCertificate(generateDeviceKey().signer, room, 1, randomToken(32), Date.now()));
+  for (let number = 1; number <= 33; number++) {
+    await (await inspect(options.roomId)).later(200);
+    const pass = await server.issue("session");
+    const client = await open("/stream", pass, { "x-relay-features": "many" });
+    const info = await client.json();
+    const packet = handshake(info);
+    client.binary(packet);
+    await expect.poll(() => packets.length, { interval: 5 }).toBe(number);
+    const peer = peers.find(p => p.info.passId === pass.passId)!;
+    peer.send(packet);
+    await client.receive();
+    if (number < 33) await peer.promote("admitted");
+    else {
+      await expect(peer.promote("admitted")).rejects.toThrow();
+      expect(await client.json()).toMatchObject({ kind: "relay-notice", code: "full" });
+    }
+  }
+  expect(server.connected).toBe(true);
+  expect(peers.filter(peer => !peer.closed)).toHaveLength(32);
+}, 30_000);
+
+it("discards waiting records and commands when their peer goes away", async () => {
+  await mf.dispose();
+  await start("1", "dev", { MANY_DEVICES: "1" });
+  const { options, server, roomTicket, connect, peers, packets } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  const connector = await connect();
+  const room = { environment: "dev" as const, roomId: options.roomId };
+  await server.publish(issueCertificate(generateDeviceKey().signer, room, 1, randomToken(32), Date.now()));
+  const client = await open("/stream", await server.issue("session"));
+  const message = handshake(await client.json());
+  client.binary(message);
+  await expect.poll(() => packets.length).toBe(1);
+  const wait = vi.spyOn(connector["pace"]!, "wait").mockReturnValue(5_000);
+  peers[0]!.send(message);
+  await expect.poll(() => connector["waitingBytes"]).toBe(message.length);
+  const promotion = expect(peers[0]!.promote("admitted")).rejects.toThrow();
+  await expect.poll(() => connector["waitingBytes"]).toBeGreaterThan(message.length);
+  client.socket.close();
+  await promotion;
+  await expect.poll(() => peers[0]!.closed).toBe(true);
+  expect(connector["waitingBytes"]).toBe(0);
+  wait.mockRestore();
+  expect(server.connected).toBe(true);
 });
