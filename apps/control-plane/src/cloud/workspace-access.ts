@@ -49,7 +49,7 @@ export function cloudV2ActorAccess(parameter: "$1" | "$2" | "$3" | "h.user_id") 
  * them alone. Pro again restores access with no repair step. */
 export const CLOUD_V2_PERSONAL_PRO_ENDED = sql`EXISTS (SELECT 1 FROM organizations o
   WHERE o.id = w.org_id AND o.is_personal AND o.created_by = w.creator_user_id AND o.deleted_at IS NULL
-    AND coalesce(current_setting('app.cloud_personal', true), '0') = '1' AND NOT account_pro_active(w.creator_user_id))`.text;
+    AND coalesce(current_setting('app.cloud_personal', true), '0') = '1' AND NOT organization_cloud_start_allowed(o,w.creator_user_id,account_pro_active(w.creator_user_id)))`.text;
 
 /** Live access fails only because the creator is on Hold. */
 export const CLOUD_V2_CREATOR_ON_HOLD = sql`EXISTS (

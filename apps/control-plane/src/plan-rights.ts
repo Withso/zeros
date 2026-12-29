@@ -86,7 +86,7 @@ type Rights = ReturnType<typeof rightsToday>;
 export function rightsByPlan(line: PlanRightsLine, plan: PlanId): Rights {
   const limits = ORGANIZATION_PLANS[plan];
   const admitted = line.active && (limits.members === null || line.position <= limits.members);
-  const cloud = admitted && limits.cloudMinutesPerMonth !== 0 && (!line.personal || line.personalCloud);
+  const cloud = admitted && limits.cloudMinutesPerMonth !== 0 && (line.personal ? line.personalCloud : line.cloud);
   return {
     openWorkspace: cloud,
     writeWorkspace: cloud,

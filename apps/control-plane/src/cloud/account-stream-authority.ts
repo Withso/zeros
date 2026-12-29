@@ -62,7 +62,7 @@ const DIAGNOSE_SQL = `SELECT
     AND s.provider_session_expires_at<=now()) AS session_expiry,
   coalesce(w.state IN ('deleting','deleted'), $6::uuid IS NOT NULL) AS workspace,
   coalesce(o.deleted_at IS NOT NULL OR (NOT o.is_personal AND NOT public.cloud_organization_enabled(o)), false) AS organization,
-  coalesce(o.is_personal AND NOT public.account_pro_active(o.created_by), false) AS pro,
+  coalesce(o.is_personal AND NOT public.organization_cloud_start_allowed(o,o.created_by,public.account_pro_active(o.created_by)), false) AS pro,
   coalesce(w.creator_user_id<>$1 AND NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id=w.org_id AND m.user_id=$1), false) AS membership,
   coalesce(NOT EXISTS (SELECT 1 FROM organization_members m JOIN users c ON c.id=m.user_id WHERE m.org_id=w.org_id AND m.user_id=w.creator_user_id
     AND c.auth_status='active' AND c.deleted_at IS NULL), false) AS creator,

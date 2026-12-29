@@ -22,7 +22,7 @@ import type { BoatCredentials } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
 import { loadWorkerEventScheduling, loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
 import { type ClientVersion, validateMinimumVersion, validateReleaseLedgerUrl } from "./client-compatibility.js";
-import { readCloudTeamOwnership } from "./db-context.js";
+import { readCloudTeamOwnership, readOrganizationPlans } from "./db-context.js";
 import { CloudV2WorkerSigner } from "./cloud/worker-auth.js";
 import { loadRuntimeCanaryPolicy, type RuntimeCanaryPolicy } from "./cloud/runtime-canary.js";
 import { loadRuntimeRelease, type RuntimeRelease } from "./cloud/runtime-release.js";
@@ -273,6 +273,7 @@ export type Config = {
   databaseMigrationRole?: string;
   databaseMigrationsOnBoot?: boolean;
   databasePoolMax?: number;
+  organizationPlans?: boolean;
   /** Combined preserves existing deployments; dedicated workers and realtime
    * replicas scale independently. */
   processRole?: "api" | "worker" | "realtime" | "combined";
@@ -477,7 +478,8 @@ export type CloudV2Config = {
   retention?: boolean;
   /** CLOUD_V2_SLEEP_RULES_ENABLED. Keep off until the shorter idle timeout and wake controls ship together. */
   sleepRules?: boolean;
-  /** CLOUD_V2_FAST_WAKE_ENABLED. Shorter retries, and a wake starts its worker before it switches services on. */
+  /** CLOUD_V2_FAST_WAKE_ENABLED. Shorter retries, a wake that starts its worker before it switches services
+   * on, and for a plain wake one command on the stored address. */
   fastWake?: boolean;
   /** Cloud in each user's Personal organization, for Pro (cloud_organization_enabled, 0262),
    * CLOUD_V2_PERSONAL_CLOUD_ENABLED=true. Every transaction sets app.cloud_personal to match
@@ -1601,6 +1603,7 @@ export function loadConfig(
     ...(migrationRole ? {databaseMigrationRole: migrationRole} : {}),
     databaseMigrationsOnBoot: e.DATABASE_MIGRATIONS_ON_BOOT === "true",
     databasePoolMax: e.DATABASE_POOL_MAX,
+    organizationPlans: readOrganizationPlans(env.ORGANIZATION_PLANS_ENABLED),
     processRole: e.CONTROL_PLANE_PROCESS_ROLE,
     shutdownDrainMs: e.CONTROL_PLANE_DRAIN_SECONDS * 1_000,
     workerPollIntervalsMs: loadWorkerPollIntervals(env),

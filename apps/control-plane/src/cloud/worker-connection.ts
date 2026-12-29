@@ -6,6 +6,8 @@ import type { CloudV2Workspace } from "./store.js";
 /** Port credentials stay out of ordinary documents; only an authorized sync
  * grant may also deliver them to the person's Mac. */
 export type WorkerRoute = { workspace: CloudV2Workspace; accessEpoch: string; url: string | null; token: string | null; bootId: string | null;
+  /** Which start the route belongs to: how many stops came before it. */
+  stopGeneration?: string;
   executionMode?: "legacy" | "prepared" | "active"; recoveryAttemptId?: string; workerTokenHash?: string | null; stopBootIds?: readonly string[]; portToken?: unknown };
 const peerFeatures = new WeakMap<WebSocket, ReadonlySet<string>>();
 export const workerSupportsActingUser = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("acting-user-v1") ?? false;

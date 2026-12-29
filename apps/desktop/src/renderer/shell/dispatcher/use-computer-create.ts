@@ -22,6 +22,7 @@ import {
 } from "../../features/remote-hosts/remote-create-here";
 import { useMachinePage, useManagesAgents } from "../../features/remote-hosts/use-machine-page";
 import type { RemoteMachine } from "../../features/remote-hosts/remote-workspaces-sync";
+import { useAwayForUpdate } from "../../features/remote-hosts/updating-computers";
 import { useFilesAnswer } from "../../features/remote-hosts/use-takes-files";
 import { useSettingsEscape } from "../../features/settings/settings-escape";
 import { useOpenGithubSettings } from "../../features/settings/use-open-github-settings";
@@ -204,12 +205,13 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
     setLast(scope);
   }, [active, busy, empty, gone, host?.connected, repositories, saved, scope, waits]);
   const holding = phase !== undefined && phase !== "failed";
+  const updating = useAwayForUpdate(hostId);
   const trouble = flow && !busy ? createTrouble(flow) : null, held = holding ? trouble : null;
   const noAgent = !held && host?.connected && repository && !empty && !agent && agents ? noAgentReady(agents, name, manages) : undefined;
   /** Why Create does nothing now: the line under the box, and its tooltip. */
   const off = held ? held.message
     : host?.takenOff ? `${name} isn’t added on this Mac any more. Add it again in Settings, Machines.`
-    : !host?.connected ? offlineLine(`${name} is offline. Connect it in Settings, Machines.`, host?.paused)
+    : !host?.connected ? offlineLine(updating ? `${name} is updating. You can create here again in a moment.` : `${name} is offline. Connect it in Settings, Machines.`, host?.paused)
       : !repositories.length ? `No repository on ${name} takes new workspaces from this device.`
         : !repository ? "Choose project" : !begins ? "Choose what it merges into." : noAgent;
   /** What a try came to, until the next one. Create may be pressed again. */

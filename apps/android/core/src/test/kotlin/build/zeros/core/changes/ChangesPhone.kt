@@ -23,7 +23,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
+import java.time.Clock
 import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 /** One workspace with everything that answers for it. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -60,6 +63,17 @@ internal class ChangesPhone(
     val routes = mutableMapOf<String, suspend () -> String>()
     var beforeWorkspace: suspend () -> Unit = {}
     val posted = mutableListOf<Pair<String, String>>()
+
+    /** Goes on with the time of the test. [skipped] is what passed while the phone slept. */
+    val clock =
+        object : Clock() {
+            override fun instant(): Instant = NOW.plusMillis(test.testScheduler.currentTime + skipped)
+
+            override fun getZone(): ZoneId = ZoneOffset.UTC
+
+            override fun withZone(zone: ZoneId): Clock = this
+        }
+    var skipped = 0L
 
     val client = CloudClient("https://api.example.com", ::send)
     val computer =
@@ -98,7 +112,7 @@ internal class ChangesPhone(
     }
 
     fun sleep(viewer: String = ME): WorkspaceSleep =
-        WorkspaceSleep(workspace, viewer, link, client, scope).also { test.runCurrent() }
+        WorkspaceSleep(workspace, viewer, link, client, scope, clock).also { test.runCurrent() }
 
     fun changes(sleep: WorkspaceSleep = sleep()): WorkspaceChanges =
         WorkspaceChanges(
@@ -135,6 +149,7 @@ internal class ChangesPhone(
 
     companion object {
         const val ME = "me"
+        val NOW: Instant = Instant.parse("2036-01-01T00:00:00Z")
 
         fun refused(
             status: Int,

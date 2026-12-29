@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { addExchangeList } from "../../../../../../scripts/internal-release/exchange-files.mjs";
-import { startExchanges } from "../exchange-schedule";
+import { startExchanges, workerLaunch } from "../exchange-schedule";
 import { hostProfileLayout } from "../profile";
 import { acquireHostProfileLock } from "../profile-lock";
 
@@ -101,12 +101,13 @@ it.skipIf(process.platform === "win32")("checks every host's policy and a ready 
   mkdirSync(profile, { mode: 0o700 });
   onTestFinished(() => rmSync(profile, { recursive: true, force: true }));
   const inventory = {
-    platform: "linux" as const, readDir: () => ["build.zeros.host.another.service"],
+    platform: "linux" as const, readDir: vi.fn(() => ["build.zeros.host.another.service"]),
     readFile: () => 'ExecStart="/bin/node" "--no-global-search-paths" "' + join(h.root, "zeros.cjs") + '" "host" "service" "run" "--profile" "' + profile + '"',
   };
   keepUpdatesOff(profile, true);
   const stop = h.start(h.launch, inventory);
-  await vi.advanceTimersByTimeAsync(120_000);
+  await vi.advanceTimersByTimeAsync(3600_000);
+  expect(inventory.readDir).toHaveBeenCalledOnce();
   expect(h.load).not.toHaveBeenCalled();
   keepUpdatesOff(profile, false);
   mkdirSync(join(h.root, ".update-ready"));
@@ -142,4 +143,26 @@ it.skipIf(process.platform === "win32")("reports a missing file in an interrupte
   await vi.advanceTimersByTimeAsync(24 * 3600_000);
   expect(error).toHaveBeenCalledTimes(2);
   again?.();
+});
+
+it.skipIf(process.platform === "win32")("looks again when the policy allows it, not every minute before", async () => {
+  const h = computer();
+  vi.setSystemTime(new Date("2026-12-29T10:20:00Z"));
+  const profile = join(h.root, "none"), inventory = { platform: "linux" as const, readDir: vi.fn(() => []), readFile: () => profile };
+  writeFileSync(join(h.root, "update-policy.json"), JSON.stringify({ enabled: true, hourUTC: 12 }), { mode: 0o600 });
+  const stop = h.start(h.launch, inventory);
+  const reads = vi.getTimerCount();
+  await vi.advanceTimersByTimeAsync(99 * 60_000);
+  expect([reads, h.quiet.mock.calls.length, h.load.mock.calls.length]).toEqual([1, 2, 0]);
+  await vi.advanceTimersByTimeAsync(2 * 60_000);
+  expect(h.load).toHaveBeenCalledOnce();
+  stop?.();
+});
+
+it.each(["win32", "darwin"] as const)("leaves the worker nothing that keeps the ended host's supervisor on %s", platform => {
+  const { file, args, options } = workerLaunch(platform, "node.tmp", "/z/program.tmp", "--exchange-installation");
+  // The supervisor reads the host's output until the last one who holds it is gone, and it runs from the Node to be replaced.
+  expect([file, options.detached, options.stdio]).toEqual(["node.tmp", true, "ignore"]);
+  expect(args.slice(1)).toEqual(["/z/program.tmp", "--exchange-installation", "--supervise"]);
+  expect(workerLaunch(platform, "node.tmp", "/z/program.tmp", "--finish-installation").args.includes("--supervise")).toBe(platform === "win32");
 });

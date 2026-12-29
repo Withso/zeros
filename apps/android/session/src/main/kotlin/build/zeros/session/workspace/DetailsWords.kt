@@ -38,6 +38,9 @@ internal val DetailsFailure.sentence: Int
         return RECOVER_SENTENCES[code] ?: R.string.workspace_details_failed_again_other
     }
 
+/** With the sleep rules the button wakes the workspace, and so does the sentence above it. */
+internal fun String.withWake(): String = replace("Start it", "Wake it").replace("start it", "wake it")
+
 private val RECOVER_SENTENCES =
     mapOf(
         "worker_boot_timeout" to R.string.workspace_details_failed_again_worker_boot,

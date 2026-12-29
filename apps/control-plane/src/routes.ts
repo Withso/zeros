@@ -389,7 +389,7 @@ type OrganizationRow = {
   /** The member's own default (Personal) organization: is_personal and created by them. */
   is_default?: boolean;
   cloud_workspaces_allowed: boolean;
-  /** cloud_organization_enabled (0262): a Personal organization's also needs its owner's Pro. */
+  /** Effective Cloud access for the organization. */
   cloud_enabled?: boolean;
   /** CLOUD_V2_PERSONAL_CLOUD_ENABLED, as this transaction sees it (app.cloud_personal). */
   personal_cloud?: boolean;
@@ -415,8 +415,7 @@ export type OrganizationSummary = {
   defaultTeamId: string | null;
   workspaceCapabilities: { local: boolean; cloud: boolean };
   teamCapabilities: { multiple: false; canCreate: false };
-  /** The signed-in member's Pro organization seat. For Personal only while its cloud is offered:
-   * `pro` with the owner's Pro, else `free` (which, unlike an organization's, opens nothing). */
+  /** The signed-in member's seat. Personal reports one only while its Cloud is offered. */
   seat?: OrganizationSeat;
 };
 
@@ -443,7 +442,7 @@ function organizationSummary(row: OrganizationRow): OrganizationSummary {
     workspaceCapabilities: {
       local: row.is_personal,
       // Display only; every authorization reads cloud_organization_enabled. A Personal row says cloud
-      // is offered while the switch is on, and /v1/me adds its seat from the owner's live Pro.
+      // is offered while the switch is on, and /v1/me reports whether the signed-in member has access.
       cloud: row.is_personal ? row.personal_cloud === true : row.cloud_enabled ?? row.cloud_workspaces_allowed,
     },
     teamCapabilities: { multiple: false, canCreate: false },
@@ -497,19 +496,18 @@ export function createRoutes(
         [user.id],
       ),
     );
-    const collaborative = result.rows.filter((row) => !row.is_personal).map((row) => row.id);
+    const withSeats = result.rows.filter((row) => !row.is_personal || row.personal_cloud).map((row) => row.id);
     const { sessionId, clientKind } = user.authentication;
     const { pro, seats, sessionEnds } = await withSystemTx(pool, async (tx) => ({
       pro: await accountProActive(tx, user.id),
-      seats: await memberSeatsAcross(tx, user.id, collaborative),
+      seats: await memberSeatsAcross(tx, user.id, withSeats),
       // A desktop or CLI login learns when its sign-in ends, so an unattended device can warn before it stops.
       sessionEnds: clientKind !== "desktop" ? undefined : !sessionId ? null : (await tx.query<{ expires_at: Date | null }>(
         `SELECT provider_session_expires_at AS expires_at FROM auth_sessions
           WHERE provider='workos' AND provider_session_id=$1 AND user_id=$2`, [sessionId, user.id])).rows[0]?.expires_at ?? null,
     }));
     const organizations = result.rows.map((row) => {
-      // A Personal organization's cloud, while offered, is usable with its owner's Pro (an organization's free seat may still open its workspaces; Personal's may not).
-      const seat = row.is_personal ? row.personal_cloud ? (pro ? "pro" as const : "free" as const) : undefined : seats.get(row.id);
+      const seat = seats.get(row.id);
       return seat ? { ...organizationSummary(row), seat } : organizationSummary(row);
     });
     // Compatibility: old clients treat these tenant roots as flat Teams. The

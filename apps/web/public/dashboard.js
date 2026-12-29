@@ -28,7 +28,10 @@ export function seatSummary(seats) {
   const count = (value) => (Number.isSafeInteger(value) && value > 0 ? value : 0);
   const pending = count(seats.pendingInvitations);
   const held = count(seats.heldMembers);
-  return `${count(seats.members)} of ${count(seats.memberLimit)} members${pending ? ` + ${pending} invited` : ""} · ${count(seats.freeMembers)} of ${count(seats.freeMemberLimit)} free seats${held ? ` · ${held} on Hold` : ""}`;
+  const limit = seats.unlimitedMembers === true ? "" : ` of ${count(seats.memberLimit)}`;
+  const free = seats.freeMemberLimit === 0 ? "" : ` · ${count(seats.freeMembers)} of ${count(seats.freeMemberLimit)} free seats`;
+  const singular = seats.unlimitedMembers === true ? seats.members === 1 : seats.memberLimit === 1;
+  return `${count(seats.members)}${limit} ${singular ? "member" : "members"}${pending ? ` + ${pending} invited` : ""}${free}${held ? ` · ${held} on Hold` : ""}`;
 }
 
 export function formatLifecycleDate(value) {

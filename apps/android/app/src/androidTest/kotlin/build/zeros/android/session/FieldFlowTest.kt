@@ -30,6 +30,8 @@ import build.zeros.core.pulls.AgentJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Before
@@ -38,6 +40,7 @@ import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
 import org.junit.runner.RunWith
+import java.time.Instant
 
 /** The message field in a session, with the real core and a server in memory. */
 @RunWith(AndroidJUnit4::class)
@@ -100,6 +103,47 @@ class FieldFlowTest {
         field.assertTextContains("/")
         assertEquals(1, app.cloud.requests.count { it.path.endsWith("/start") })
         assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
+    private val starts: Int get() = app.cloud.requests.count { it.path.endsWith("/start") }
+
+    private fun sleepByTheRules(until: JsonPrimitive) {
+        workspace.fields["wakesOnUseUntil"] = until
+        app.cloud.sleep(workspace)
+        waitFor(hasText("zeros · Asleep"))
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun onlyTheButtonWakesAWorkspaceThatSleepsForLong() {
+        open()
+        sleepByTheRules(JsonNull)
+        waitFor(hasText("Wake workspace"))
+        write("Look at the total")
+        compose.waitForIdle()
+        assertEquals(0, starts)
+        app.closeKeyboard()
+        Screenshots.save(compose.pictureWithDialogs(), "session-wake-button")
+        compose.onNodeWithText("Wake workspace").performClick()
+        waitFor(hasText("Waiting for workspace"))
+        Screenshots.save(compose.pictureWithDialogs(), "session-wake-waiting")
+        app.cloud.wake(workspace)
+        waitFor(hasText("zeros · Working rows"))
+        compose.onNodeWithText("Waiting for workspace").assertDoesNotExist()
+        field.assertTextContains("Look at the total")
+        assertEquals(1, starts)
+        assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
+    @Test
+    fun aTapInTheFieldWakesAWorkspaceThatJustFellAsleep() {
+        open()
+        sleepByTheRules(JsonPrimitive(Instant.now().plusSeconds(600).toString()))
+        compose.onNodeWithText("Wake workspace").assertDoesNotExist()
+        assertEquals(0, starts)
+        field.performClick()
+        waitFor(hasText("Waiting for workspace"))
+        app.waitUntil { starts == 1 }
     }
 
     @Test

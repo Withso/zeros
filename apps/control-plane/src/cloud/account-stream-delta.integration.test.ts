@@ -94,7 +94,8 @@ suite("account stream delta read: one statement answering as messages.since does
       bytes = JSON.stringify(await query.mock.results[0]!.value).length;
     } finally { query.mockRestore(); }
     expect(answer).toBe("too_large");
-    expect(bytes).toBeLessThan(8 * 1024);
+    // Column descriptions of every transaction setting count too, so this bound sits just above them and far below the 192 KiB.
+    expect(bytes).toBeLessThan(9 * 1024);
   });
 
   it("is one statement on one connection, with no authentication or access read", async () => {

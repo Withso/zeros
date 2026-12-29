@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type WebSocket from "ws";
 import type { LiveRecoveryProofBinding, LiveRecoveryWitness } from "./live-recovery-signals.js";
 import { dialWorker, WorkerConnectionFailure, type WorkerRoute } from "./worker-connection.js";
+import type { RouteAnswer } from "./worker-reroute.js";
 
 export const LIVE_CONNECTION_UNAVAILABLE = "live_connection_unavailable";
 export const LIVE_RECOVERY_WINDOW_MS = 60_000;
@@ -15,6 +16,9 @@ export type LiveRecoveryDeps = {
   witness(binding: LiveRecoveryProofBinding, expiresAt: number): Promise<LiveRecoveryWitness>;
   condition(route: WorkerRoute, unavailable: boolean): Promise<boolean>;
   rebuild?(route: WorkerRoute): Promise<boolean>;
+  /** Asks the machine provider for the route once more before a rebuild (worker-reroute.ts workerRouteQuestion). Only
+   * with CLOUD_V2_FAST_WAKE_ENABLED, whose wakes trust a stored address; without it the two windows alone decide. */
+  confirm?(route: WorkerRoute, signal: AbortSignal): Promise<RouteAnswer>;
   recovered?(route: WorkerRoute): Promise<void>;
   mint(workspaceId: string, bootId: string): string;
   ready(workspaceId: string): void;
@@ -97,6 +101,26 @@ export class CloudLiveRecovery {
   private async unavailable(route: WorkerRoute, reason: string) {
     if (await this.deps.condition(route, true)) this.log(route, "unavailable", reason);
   }
+  private async dial(route: BoundRoute, signal: AbortSignal): Promise<Verification> {
+    let socket: WebSocket;
+    try { socket = await (this.deps.dial ?? dialWorker)(route, this.deps.mint(route.workspace.id, route.bootId), { timeoutMs: DIAL_MS, signal }); }
+    catch (error) {
+      if (signal.aborted) return "changed";
+      return error instanceof WorkerConnectionFailure && error.reason === "gateway" ? "gateway" : "unavailable";
+    }
+    socket.close(1000);
+    return await this.current(route, signal) ? "connected" : "changed";
+  }
+  /** Refusals prove a lost machine only at an address the provider still names: "gateway" once it named the same one
+   * and that refused again. Another address is dialed by whoever connects next, and no answer proves nothing. */
+  private async confirmed(route: BoundRoute, signal: AbortSignal): Promise<Verification> {
+    const answer = await this.deps.confirm!(route, signal);
+    if (answer === "changed") { this.log(route, "rerouted", "gateway"); this.deps.ready(route.workspace.id); return "changed"; }
+    if (!await this.current(route, signal)) return "changed";
+    if (answer !== "same") return "unavailable";
+    await this.wait(RETRY_MS, signal);
+    return await this.current(route, signal) ? this.dial(route, signal) : "changed";
+  }
   private async verify(route: BoundRoute, signal: AbortSignal): Promise<Verification> {
     const deadline = this.now() + LIVE_RECOVERY_WINDOW_MS;
     const witness = await this.deps.witness({ workspaceId: route.workspace.id, sandboxId: route.workspace.boatSandboxId!,
@@ -109,25 +133,18 @@ export class CloudLiveRecovery {
         // A truncated final probe cannot distinguish a slow gateway refusal
         // from a dead route. Finish this window without inventing that evidence.
         if (remaining < DIAL_MS) { await this.wait(remaining, signal); break; }
-        let socket: WebSocket;
-        try { socket = await (this.deps.dial ?? dialWorker)(route, this.deps.mint(route.workspace.id, route.bootId), { timeoutMs: DIAL_MS, signal }); }
-        catch (error) {
-          if (signal.aborted) return "changed";
-          if (!(error instanceof WorkerConnectionFailure) || error.reason !== "gateway") return "unavailable";
-          gateway++;
-          await this.wait(Math.min(RETRY_MS, Math.max(0, deadline - this.now())), signal);
-          continue;
-        }
-        socket.close(1000);
-        return await this.current(route, signal) ? "connected" : "changed";
+        const result = await this.dial(route, signal);
+        if (result !== "gateway") return result;
+        gateway++;
+        await this.wait(Math.min(RETRY_MS, Math.max(0, deadline - this.now())), signal);
       }
       return await this.current(route, signal) ? gateway >= 2 && witness.seen() ? "gateway" : "unavailable" : "changed";
     } finally { witness.dispose(); }
   }
   private async run(attempt: Recovery): Promise<void> {
     const { route, abort: { signal } } = attempt;
-    for (let window = 0; window < 2; window++) {
-      const result = await this.verify(route, signal);
+    for (let step = 0; step < (this.deps.confirm ? 3 : 2); step++) {
+      const result = step < 2 ? await this.verify(route, signal) : await this.confirmed(route, signal);
       if (result === "changed") return;
       if (result === "connected") { await this.deps.condition(route, false); this.deps.ready(route.workspace.id); return; }
       if (result !== "gateway") { await this.unavailable(route, "gateway_not_proven"); return; }

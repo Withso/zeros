@@ -164,6 +164,8 @@ function watchdogSteps(on: boolean): string[] {
   ];
 }
 
+/** A shell function: whether the worker runs. `activating` is one that systemd is about to start again. */
+export const WORKER_RUNNING = 'running() { case "$(systemctl is-active zeros-worker.service 2>/dev/null || true)" in active|activating|reloading) ;; *) return 1 ;; esac; }';
 /** An earlier start left its services unfinished: this sign-in prints it for the log and tries again. */
 export const SERVICES_UNFINISHED = "zeros-services-unfinished";
 /** Launches what a wake leaves until its worker has started: switching the worker's unit and the watchdog on. Each
@@ -178,8 +180,7 @@ export const SERVICES_UNFINISHED = "zeros-services-unfinished";
 export function switchOnLater(pending: string, watchdog: boolean): string {
   const script = [
     "set -eu",
-    // `activating` is a worker systemd is about to start again.
-    'running() { case "$(systemctl is-active zeros-worker.service 2>/dev/null || true)" in active|activating|reloading) ;; *) return 1 ;; esac; }',
+    WORKER_RUNNING,
     "on=",
     "if running; then",
     // Bounded, because the next sign-in waits for the lock.
@@ -195,6 +196,39 @@ export function switchOnLater(pending: string, watchdog: boolean): string {
   return `{ setsid nohup bash -c ${quote(script)} >/dev/null 2>&1 </dev/null & }`;
 }
 
+/** What an installed runtime is compared by, as shell variables: the unit, the login shells' profile and the keys. */
+function expectedInstall(publicKeys?: readonly string[]): string[] {
+  if (publicKeys && (!publicKeys.length || publicKeys.length > 4 || publicKeys.some(key => key.length > 4096 || createPublicKey(key).asymmetricKeyType !== "ed25519")))
+    throw new Error("Invalid worker verification keys");
+  return [
+    `unit=$(printf %s ${quote(b64(WORKER_UNIT))} | base64 -d)`,
+    `profile=$(printf %s ${quote(b64(PROFILE))} | base64 -d)`,
+    ...(publicKeys ? [`keys=$(printf %s ${quote(b64(JSON.stringify(publicKeys)))} | base64 -d)`] : []),
+  ];
+}
+/** Whether the worker would start runtime `sha` exactly as an install leaves it. `pin`: the release, when `sha` is the one
+ * before it, which may be kept only until the release is staged beside it: the next wake switches. */
+function runtimeInPlace(sha: string, keys: boolean, pin?: string): string {
+  return `[ -f ${RUNTIMES}/${sha}/.complete ] && [ "$(readlink ${CURRENT} 2>/dev/null || true)" = ${RUNTIMES}/${sha} ] \\\n`
+    + "  && [ ! -e /opt/zeros/worker-runtime.env ] \\\n"
+    + '  && [ "$(cat /etc/systemd/system/zeros-worker.service 2>/dev/null || true)" = "$unit" ] \\\n'
+    + '  && [ "$(cat /etc/profile.d/zeros-worker.sh 2>/dev/null || true)" = "$profile" ]'
+    + (keys ? ' \\\n  && [ "$(cat /opt/zeros/worker-auth.json 2>/dev/null || true)" = "$keys" ]' : "")
+    + (pin ? ` \\\n  && [ ! -f ${RUNTIMES}/${pin}/.complete ]` : "");
+}
+
+/** The start of a wake's one command (lifecycle.ts wakeWorkerCommand): takes the install lock and names the runtime the
+ * worker would start in `version`, `pin` or `kept`. `leave` runs instead when neither is in place, or without a lock. */
+export function runtimeVersionSteps(input: { sha256: string; keep?: string; publicKeys?: readonly string[] }, leave: string): { lock: string[]; version: string[] } {
+  for (const sha of [input.sha256, ...(input.keep ? [input.keep] : [])]) if (!SHA256.test(sha)) throw new Error("Invalid runtime sha256");
+  const keys = !!input.publicKeys;
+  return {
+    lock: [`if [ ! -f ${RUNTIMES}/.install.lock ]; then ${leave}; fi`, `exec 9<${RUNTIMES}/.install.lock; flock -x 9`],
+    version: [...expectedInstall(input.publicKeys), `if ${runtimeInPlace(input.sha256, keys)}; then version=pin`,
+      ...(input.keep ? [`elif ${runtimeInPlace(input.keep, keys, input.sha256)}; then version=kept`] : []), `else ${leave}; fi`],
+  };
+}
+
 /** Installs the runtime if this VM does not have it, points the worker at it
  * and restarts a running worker onto it. Prints `runtime-changed` when it
  * switched versions. Root owns the runtime, so agents cannot modify it.
@@ -207,28 +241,16 @@ export function installRuntimeCommand(runtime: { sha256: string; url: string; pu
   options: { keep?: string; restart?: boolean; watchdog?: boolean | "later" } = {}): string {
   if (options.keep !== undefined && (!SHA256.test(options.keep) || options.keep === runtime.sha256)) throw new Error("Invalid kept runtime");
   const prepare = runtimePreparation(runtime);
-  const keys = runtime.publicKeys;
-  if (keys && (!keys.length || keys.length > 4 || keys.some(key => key.length > 4096 || createPublicKey(key).asymmetricKeyType !== "ed25519")))
-    throw new Error("Invalid worker verification keys");
-  const keysJson = keys ? JSON.stringify(keys) : null;
+  const keys = runtime.publicKeys, expected = expectedInstall(keys);
   const script = [
     "set -eu",
     // A resumed VM usually has everything already. Comparing first skips the
     // lock, the download check and every privileged rewrite on a slow restored disk.
-    `unit=$(printf %s ${quote(b64(WORKER_UNIT))} | base64 -d)`,
-    `profile=$(printf %s ${quote(b64(PROFILE))} | base64 -d)`,
-    ...(keysJson ? [`keys=$(printf %s ${quote(b64(keysJson))} | base64 -d)`] : []),
+    ...expected,
     // The watchdog converges before the runtime fast path, so a VM keeping its runtime never downloads the pin for it.
     ...(options.watchdog === "later" ? [] : watchdogSteps(options.watchdog === true)),
     ...[runtime.sha256, ...(options.keep ? [options.keep] : [])].map(sha =>
-      `if [ -f ${RUNTIMES}/${sha}/.complete ] && [ "$(readlink ${CURRENT} 2>/dev/null || true)" = ${RUNTIMES}/${sha} ] \\\n`
-      + "  && [ ! -e /opt/zeros/worker-runtime.env ] \\\n"
-      + '  && [ "$(cat /etc/systemd/system/zeros-worker.service 2>/dev/null || true)" = "$unit" ] \\\n'
-      + '  && [ "$(cat /etc/profile.d/zeros-worker.sh 2>/dev/null || true)" = "$profile" ]'
-      + (keysJson ? ' \\\n  && [ "$(cat /opt/zeros/worker-auth.json 2>/dev/null || true)" = "$keys" ]' : "")
-      // Keeping stops once the pin is staged beside it: the next wake switches.
-      + (sha === runtime.sha256 ? "" : ` \\\n  && [ ! -f ${RUNTIMES}/${runtime.sha256}/.complete ]`)
-      + `; then ${sha === runtime.sha256 ? "" : "echo runtime-kept; "}exit 0; fi`),
+      `if ${runtimeInPlace(sha, !!keys, sha === runtime.sha256 ? undefined : runtime.sha256)}; then ${sha === runtime.sha256 ? "" : "echo runtime-kept; "}exit 0; fi`),
     ...prepare,
     // Every step below is its own command, never part of an `&&` list: under set -e, bash goes on past a failure there.
     "sudo -n rm -f /opt/zeros/worker-runtime.env",
