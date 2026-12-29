@@ -204,6 +204,25 @@ export class Agents {
     private readonly botParent?: BotParent,
   ) { this.config = config; this.reviewConfig = config.codeReview; this.models = new CodexModelAvailability(modelDiscovery); this.models.configure(config); this.turns = new TurnService(store, scope); }
 
+  private noteProgress(route: Runtime, deliveryId: string): void {
+    if (!this.reportAgentProgress) return;
+    const at = performance.now();
+    if (route.lastProgress?.deliveryId === deliveryId && at - route.lastProgress.at < 60_000) return;
+    route.lastProgress = { deliveryId, at };
+    try { this.reportAgentProgress(deliveryId); } catch { /* Reporting never blocks the turn. */ }
+  }
+
+  programTurn(chatId: string): string | undefined {
+    const route = this.chats.get(chatId);
+    return route?.nativeRunning && !route.closed && !route.active?.cancelRequested ? route.active?.outbox?.deliveryId : undefined;
+  }
+
+  busyCommand(chatId: string, delivery: string): void {
+    const route = this.chats.get(chatId);
+    if (!route || this.programTurn(chatId) !== delivery || route.interactions?.blocking) return;
+    if ([...(route.tools?.values() ?? [])].some(tool => tool.active && !tool.question)) this.noteProgress(route, delivery);
+  }
+
   fenceReviewConfiguration(review: WorkerConfig["codeReview"]): boolean {
     if (JSON.stringify(this.reviewConfig) === JSON.stringify(review)) return false;
     this.reviewConfig = review;
@@ -1146,13 +1165,7 @@ export class Agents {
             && update.content.type === "text" && update.content.text.trim();
           const tool = (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
             && update.kind !== "question" && !route.tools?.get(update.toolCallId)?.question;
-          if (words || tool) {
-            const deliveryId = active.outbox.deliveryId, at = performance.now();
-            if (route.lastProgress?.deliveryId !== deliveryId || at - route.lastProgress.at >= 60_000) {
-              route.lastProgress = { deliveryId, at };
-              try { this.reportAgentProgress(deliveryId); } catch { /* Reporting never blocks the turn. */ }
-            }
-          }
+          if (words || tool) this.noteProgress(route, active.outbox.deliveryId);
         }
         if (this.firstWords && route.nativeRunning && active?.outbox && !active.cancelRequested &&
             update.sessionUpdate === "agent_message_chunk" && !update.parentToolId &&

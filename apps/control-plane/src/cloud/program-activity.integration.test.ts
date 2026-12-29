@@ -15,8 +15,8 @@ database("program activity while a cloud workspace is unattended", () => {
     await pool.query(`UPDATE cloud_v2_workspaces SET running_at=now()-$2::interval,
       active_at=now()-$2::interval,machine_person_activity_at=NULL WHERE id=$1`, [f.workspace.id, elapsed]);
   }
-  async function running(enabled = true) {
-    f = await executionFixture(pool, { programActivity: enabled });
+  async function running(enabled = true, agentProgress = false) {
+    f = await executionFixture(pool, { programActivity: enabled, agentProgress });
     await f.login();
     await f.activate();
     expect((await (await f.hello()).json()).programActivity).toBe(enabled ? true : undefined);
@@ -48,7 +48,28 @@ database("program activity while a cloud workspace is unattended", () => {
     await age("13 hours");
     await checkStop(false);
     await age("24 hours");
+    await pool.query("UPDATE cloud_v2_program_activity SET active_at=now()-interval '1 minute'");
+    const expired = await rows();
+    await report();
+    expect(await rows()).toEqual(expired);
     await checkStop(true);
+  });
+  it("at 25 hours only the live delivery of a busy build can extend the turn", async () => {
+    await running(true, true);
+    const turn = await f.dispatch();
+    expect((await f.worker("turn-lease", turn.lease)).status).toBe(200);
+    const { userMessageId, deliveryId, dispatchId } = turn.begin;
+    expect((await f.worker("prompts/outcome", { userMessageId, dispatchId, state: "accepted" })).status).toBe(200);
+    await age("25 hours");
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET updated_at=now()-interval '25 hours' WHERE workspace_id=$1", [f.workspace.id]);
+    await report();
+    expect(await rows()).toHaveLength(0);
+    const before = new Date(Date.now() - 900_000);
+    expect((await f.cp.store.idleSince(before)).some(w => w.id === f.workspace.id)).toBe(true);
+    await f.worker("agent-progress", { deliveryId });
+    await f.cp.store.stopIdle(f.workspace.id, before);
+    const renewed = await f.worker("execution-leases/renew", { contextIds: [turn.begun.contextId] });
+    expect((await renewed.json()).leases).toEqual([{ contextId: turn.begun.contextId, expiresAt: expect.any(Number) }]);
   });
   it("resumes normal sleep five minutes after the last observation", async () => {
     await running();
