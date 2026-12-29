@@ -82,7 +82,7 @@ export class CloudBotConversations {
   }
 
   private checkAgent(bot: CloudBot, choice: BotChoice) {
-    if (choice.agent !== bot.agent && !this.profiles.trialHandoff)
+    if (choice.agent !== bot.agent && !this.profiles.agentChange)
       throw new HttpError(422, "bot_model_unavailable", "Choose a model for the current agent.");
   }
 
@@ -94,7 +94,7 @@ export class CloudBotConversations {
       const sources = await withSystemTx(this.pool, async tx => {
         const state = await this.authorize(tx, { bot }, false);
         const target = await binding(tx, bot.id, state);
-        return target ? this.contextSources(tx, bot, this.profiles.trialHandoff ? undefined : target.workspace) : [];
+        return target ? this.contextSources(tx, bot, this.profiles.agentChange ? undefined : target.workspace) : [];
       });
       await this.checkContext(bot, sources);
     }
@@ -145,7 +145,7 @@ export class CloudBotConversations {
     const parent = workspace.botParent;
     if (!parent || !workspace.creatorUserId || !this.routes.promptOutbox) throw unavailable();
     // The previous boot can still poll for configuration while its replacement is bound.
-    if (this.profiles.trialHandoff && workspace.state === "stopping") throw stale();
+    if (this.profiles.agentChange && workspace.state === "stopping") throw stale();
     const selection = await this.select(workspace.organizationId, workspace.creatorUserId, parent.id);
     const { bot } = selection;
     requireBotModel(await this.profiles.options(bot.organizationId, bot.ownerUserId, bot), bot);
@@ -155,10 +155,10 @@ export class CloudBotConversations {
       const state = await this.authorize(tx, selection, false);
       const target = await binding(tx, bot.id, state);
       if (state.lifecycle === "archived" || target?.workspace !== workspace.id || target.chat !== parent.chatId) throw stale();
-      return this.contextSources(tx, bot, this.profiles.trialHandoff ? undefined : workspace.id);
+      return this.contextSources(tx, bot, this.profiles.agentChange ? undefined : workspace.id);
     });
     await this.checkContext(bot, sources);
-    if (prompts && this.profiles.trialHandoff) await withSystemTx(this.pool, async tx => {
+    if (prompts && this.profiles.agentChange) await withSystemTx(this.pool, async tx => {
       const state = await this.authorize(tx, selection, false);
       const target = await binding(tx, bot.id, state);
       if (target?.workspace !== workspace.id || target.chat !== parent.chatId || state.lifecycle === "archived") throw stale();
@@ -214,7 +214,7 @@ export class CloudBotConversations {
   }
 
   private async dispatch(tx: Tx, bot: CloudBot, user: AuthedUser, parent: Binding, item: { id: string; request_id: string; text: string; hash?: string }, automatic = false, from?: string) {
-    if (this.profiles.trialHandoff) from ??= await earlierAgent(tx, bot.id, parent.chat, 2_147_483_647);
+    if (this.profiles.agentChange) from ??= await earlierAgent(tx, bot.id, parent.chat, 2_147_483_647);
     const prefix = from && await previousTurns(tx, bot.id, 2_147_483_647, from);
     await this.enqueueTurn(tx, bot, user, parent, item, automatic);
     const result = await tx.query<Receipt>(`INSERT INTO cloud_v2_bot_turns
@@ -399,7 +399,7 @@ export class CloudBotConversations {
       RETURNING t.message,t.ordinal,t.handoff`, [bot.id, messageId, parent.workspace, parent.chat, user.id])).rows[0];
     if (!turn) throw stale();
     const from = turn.handoff?.split(":")[0] ?? selected.from ??
-      (this.profiles.trialHandoff ? await earlierAgent(tx, bot.id, parent.chat, turn.ordinal) : undefined);
+      (this.profiles.agentChange ? await earlierAgent(tx, bot.id, parent.chat, turn.ordinal) : undefined);
     const prefix = from && await previousTurns(tx, bot.id, turn.ordinal, from);
     const handoff = from && prefix ? pin(from, prefix, turn.message) : null;
     if (turn.handoff && handoff !== turn.handoff) throw handoffChanged();
@@ -576,7 +576,7 @@ export class CloudBotConversations {
         `SELECT workspace_id,ordinal,file_name AS name,file_markdown AS markdown
         FROM cloud_v2_bot_turns WHERE bot_id=$1 AND id=$2 AND file_name IS NOT NULL`, [id, turn])).rows[0];
       if (!row) throw missing();
-      const sources = await this.contextSources(tx, selection.bot, state.personal || this.profiles.trialHandoff ? undefined : row.workspace_id, row.ordinal);
+      const sources = await this.contextSources(tx, selection.bot, state.personal || this.profiles.agentChange ? undefined : row.workspace_id, row.ordinal);
       return { file: { name: row.name, markdown: row.markdown }, sources, personal: state.personal };
     });
     await this.checkHistory(selection, personal, sources);
@@ -740,7 +740,7 @@ export class CloudBotConversations {
       const row = await this.delivery(tx, selection, identity, token, bootId, input, false);
       if (row.reply !== null) return;
       const sessions = await resultProjects(tx, bot, row.message, input.results ?? []);
-      const sources = await this.contextSources(tx, bot, this.profiles.trialHandoff ? undefined : identity.id);
+      const sources = await this.contextSources(tx, bot, this.profiles.agentChange ? undefined : identity.id);
       return { reads: row.source_reads ?? [], sessions, sources };
     }) : undefined;
     // Remote authorization happens outside the delivery lock. A simultaneous

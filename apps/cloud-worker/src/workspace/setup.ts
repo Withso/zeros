@@ -44,6 +44,7 @@ type SetupStatus = {
   startedAt: string; finishedAt?: string; exitCode?: number | null; reason?: "timed_out" | "script_refused" | "source_changed";
   source?: { path: string; commit: string; blob: string };
   deferred?: true;
+  noop?: true;
   rerunOf?: number;
 };
 const setupBusy = () => new WorkspaceError("SETUP_BUSY", "Setup is still running. Wait for it to finish.");
@@ -163,6 +164,22 @@ export class WorkspaceSetup {
   private manualOperation?: Promise<void>;
   private unborn: boolean;
   private activeStartedAt?: string;
+  private current?: SetupStatus;
+  private prior?: Promise<SetupStatus | undefined>;
+  get repository(): string { return this.options.workspace.repository; }
+
+  async agentStatus(): Promise<CloudV2SetupStatus | undefined> {
+    if (this.noop) return;
+    const prior = this.current ?? await (this.prior ??= this.readStatus());
+    const status = this.current ?? prior;
+    if (!status || status.noop || status.deferred) return;
+    return wireStatus(status, this.running && status.startedAt === this.activeStartedAt);
+  }
+
+  async output(maxLines: number, maxBytes?: number) {
+    const saved = await readSetupOutput(this.options.directory, this.options.workspace.id, maxLines, maxBytes).catch(() => undefined);
+    return saved && { ...saved, lines: saved.lines.map(line => this.options.application?.text(line) ?? line) };
+  }
   private running = false;
   get busy(): boolean { return this.running || !!this.admission; }
 
@@ -405,7 +422,7 @@ export class WorkspaceSetup {
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
       if (file) {
         const now = new Date().toISOString();
-        await this.persist(file, { workspaceId: this.options.workspace.id, state: "succeeded", startedAt: now, finishedAt: now, exitCode: 0,
+        await this.persist(file, { workspaceId: this.options.workspace.id, state: "succeeded", startedAt: now, finishedAt: now, exitCode: 0, noop: true,
           ...(this.unborn ? { deferred: true } : {}) });
       }
       const status = await this.readStatus();
@@ -453,6 +470,7 @@ export class WorkspaceSetup {
       const status: SetupStatus = { workspaceId: workspace.id, state: "running", startedAt: new Date(manual?.startedAt ?? Date.now()).toISOString(),
         ...(manual && { rerunOf: manual.expected }) };
       this.activeStartedAt = status.startedAt;
+      this.current = status;
       await this.persist(statusFile, status);
       if (staging) {
         // Replace the old admission without an absent-file window in which startup could claim it.

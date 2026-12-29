@@ -174,6 +174,18 @@ describe("design protocol resources", () => {
     expect(body).not.toMatch(/http-equiv=["']?refresh/i);
   });
 
+  it("shows a link to a web address without the address", async () => {
+    const frame = await createDesignFrame(root, { title: "Linked" });
+    await writeFile(path.join(root, DESIGN_DIRECTORY_NAME, frame.file),
+      '<!doctype html><html><head></head><body><p data-oid="text">Read <a data-oid="link" href="https://example.invalid/more">more</a></p></body></html>');
+    const { sourceVersion } = await readDesignFrameRenderIdentity(root, frame.file);
+    for (const surface of [undefined, true]) {
+      const body = (await readDesignProtocolResource(root, { path: frame.file, sourceVersion, surface })).body.toString("utf8");
+      expect(body).toContain('<a data-oid="link" href="#zeros-web-address">more</a>');
+      expect(body).not.toContain("example.invalid");
+    }
+  });
+
   it("rejects stale generations, traversal, and symlink escapes", async () => {
     const frame = await createDesignFrame(root, { title: "Safe" });
     const stale = await readDesignProtocolResource(root, {
