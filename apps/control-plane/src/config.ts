@@ -477,7 +477,8 @@ export type CloudV2Config = {
   retention?: boolean;
   /** CLOUD_V2_SLEEP_RULES_ENABLED. Keep off until the shorter idle timeout and wake controls ship together. */
   sleepRules?: boolean;
-  /** CLOUD_V2_FAST_WAKE_ENABLED. Shorter retries, and a wake starts its worker before it switches services on. */
+  /** CLOUD_V2_FAST_WAKE_ENABLED. Shorter retries, a wake that starts its worker before it switches services
+   * on, and for a plain wake one command on the stored address. */
   fastWake?: boolean;
   /** Cloud in each user's Personal organization, for Pro (cloud_organization_enabled, 0262),
    * CLOUD_V2_PERSONAL_CLOUD_ENABLED=true. Every transaction sets app.cloud_personal to match
