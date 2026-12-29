@@ -136,12 +136,30 @@ export async function staffOwnerBootstrapMain(args: string[], env: NodeJS.Proces
   });
 }
 
+export function staffOwnerBootstrapSummary(journal: StaffOwnerBootstrapJournal): string {
+  if (!journal.staff) return "Production staff role-create intent prepared. No provider mutation.";
+  if ("first" in journal.staff) {
+    const { state, first, second } = journal.staff;
+    if (state === "unchanged") return "Nothing to do.";
+    if (first.nextRole === null) {
+      return state === "planned" ? "Both accounts will lose their staff roles." : "Both staff roles were removed.";
+    }
+    const verb = state === "planned" ? "becomes" : "became";
+    const owner = first.previousRole === first.nextRole ? "The first account is already a platform owner."
+      : `The first account ${verb} platform owner.`;
+    const developer = second.previousRole === second.nextRole ? "The second account is already a developer."
+      : `The second account ${verb} a developer.`;
+    return `${owner} ${developer}`;
+  }
+  return `Production staff ${journal.staff.state}. Temporary owner role absence verified.`;
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cancellation = new AbortController();
   const cancel = () => cancellation.abort();
   process.once("SIGINT", cancel); process.once("SIGTERM", cancel);
   void staffOwnerBootstrapMain(process.argv.slice(2), process.env, { signal: cancellation.signal }).then(journal => {
-    console.log(journal.staff ? `Production staff ${journal.staff.state}; temporary owner role absence verified.` : "Production staff role-create intent prepared; no provider mutation.");
+    console.log(staffOwnerBootstrapSummary(journal));
   }).catch(error => {
     console.error(error instanceof StaffOwnerBootstrapError ? error.message : "Production staff bootstrap failed; details withheld.");
     process.exitCode = 1;

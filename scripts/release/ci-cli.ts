@@ -49,6 +49,7 @@ async function main() {
     await appendFile(process.env.GITHUB_OUTPUT, `ready=${value}\n`);
   };
   const required = await patiently(() => github.requiredWorkflows());
+  const warnings = new Set<string>();
   let publicationPending: { since: number; observations: number; error: AlphaPublicationPendingError } | undefined;
   let destinationUnavailableSince: number | undefined, freshAt = -Infinity;
   try {
@@ -61,6 +62,11 @@ async function main() {
           freshAt = Date.now();
         }
         const evidence = await github.requiredChecks();
+        for (const { warning } of evidence) {
+          if (!warning || warnings.has(warning)) continue;
+          console.warn(`::warning::${warning}`);
+          warnings.add(warning);
+        }
         // Keep the completion check inside the poll: an overlapping publisher
         // here must retry CI as well as every frontier, not reuse old green CI.
         if (barrier && required.every(check => evidence.some(item => item.workflow === check.name && item.succeeded))) await github.assertCurrent();
