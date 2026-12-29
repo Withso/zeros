@@ -25,6 +25,22 @@ d("installed worker releases", () => {
     await candidate(older);
   });
 
+  it("falls back for a project Bot when an installed release supports Claude 5.6 but skips reply reminders", async () => {
+    await recordReleasedRuntime(pool, older);
+    await age(6);
+    const legacy = [...features, "bot-parent-v1", "agent-interactions-v1", "bot-claude-56-v1"];
+    read.mockResolvedValue(legacy);
+    expect(await select(id, false)).toBe(older);
+    expect(await select(id, true)).toBeUndefined();
+    expect(await select(id, true, { installed: older })).toBeUndefined();
+
+    const updated = [...legacy, "bot-claude-reply-v1"];
+    const compatible = installedRuntime(pool, { sha256: current }, async () => updated);
+    expect(await compatible(id, true)).toBe(older);
+    expect(await compatible(id, true, { sha256: older, features: new Set(legacy) })).toBeUndefined();
+    expect(await compatible(id, true, { sha256: older, features: new Set(updated) })).toBe(older);
+  });
+
   it("a new copy must have the exact release chosen for it, even during rollout", async () => {
     await pool.query("UPDATE cloud_v2_workspaces SET state='creating', worker_runtime_sha256=NULL WHERE id=$1", [id]);
     expect(await select(id, false, { sha256: previous, features: new Set(features) })).toBeUndefined();

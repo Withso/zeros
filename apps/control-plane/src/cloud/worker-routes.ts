@@ -24,6 +24,7 @@ import { SHARED_TURN_CONTEXT_HEADER, SHARED_TURN_FOLLOW_UPS_FEATURE, STOPPED_BY_
 import { workerRuntimeMcpServers } from "../mcp/model.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
 import { HotPathMetrics } from "./hot-path-metrics.js";
+import type { CloudStartRecords } from "./start-records.js";
 import type { CloudV2Store, CloudV2WorkerSession, CloudV2Workspace } from "./store.js";
 import { isCloudV2Token, hashCloudV2Token } from "./tokens.js";
 import type { LiveRecoveryProofBinding } from "./live-recovery-signals.js";
@@ -71,6 +72,7 @@ const targetsKey = createPrivateRateLimitKey();
 export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type CloudV2WorkerRouteDeps = {
+  starts?: Pick<CloudStartRecords, "firstWords">;
   botConversations?: Pick<CloudBotConversations, "source" | "reply" | "assignment" | "advance">;
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
   /** One Boat read about 75 s after each hello (cloud/provider-stop.ts). */
@@ -750,7 +752,15 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?
       workerTokenHash: hashCloudV2Token(token).toString("hex"), accessEpoch: workspace.accessEpoch });
     if (ready.boatSandboxId) void deps.outboundProof?.({ workspaceId: ready.id, bootId: input.bootId,
       sandboxId: ready.boatSandboxId, accessEpoch: workspace.accessEpoch }).catch(() => {});
-    return c.json({ config });
+    // The envelope, outside the strict configuration, is ignored by older workers.
+    return c.json({ config, ...(deps.starts && ready.startRequestedAt && { firstWordsUntil: ready.startRequestedAt + 60_000 }) });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/first-words`, async c => {
+    const at = Date.now();
+    const { workspace, bootId } = await session(c, deps);
+    const { deliveryId } = await body(c, z.object({ deliveryId: z.string().uuid() }).strict());
+    deps.starts?.firstWords(workspace.id, bootId, deliveryId, at);
+    return c.json({ ok: true });
   });
   app.post(`${CLOUD_V2_WORKER_API}/execution-leases/authority`, async c => {
     if (!workerFeatures(c).has(MESSAGE_AUTHORITY_FEATURE) || !deps.authority) throw new HttpError(404, "not_found", "Authority freshness is unavailable.");

@@ -39,7 +39,16 @@ export class CloudMachineSizes {
         try {
           const { state, cpus } = await this.compute.inspect(row.sandbox_id);
           if ((state !== "running" && state !== "idle") || cpus === undefined) continue;
-          await withSystemTx(this.pool, tx => tx.query("SELECT cloud_awake_cpus($1,$2,$3)", [row.id, row.sandbox_id, cpus]));
+          const confirmed = await withSystemTx(this.pool, tx => tx.query("SELECT cloud_awake_cpus($1,$2,$3) AS ok", [row.id, row.sandbox_id, cpus]));
+          if (confirmed.rows[0]?.ok) {
+            // A timing failure must never roll back the accounting observation.
+            await withSystemTx(this.pool, tx => tx.query(`UPDATE cloud_v2_start_records r SET machine_size=p.cpus::text
+              FROM cloud_awake_periods p JOIN cloud_v2_workspaces w ON w.id=p.workspace_id
+                AND w.boat_sandbox_id=p.sandbox_id AND w.worker_boot_id=p.worker_boot_id
+              WHERE p.id=$1 AND p.cpus_confirmed AND p.ended_at IS NULL AND w.state='running'
+                AND r.workspace_id=w.id AND r.asked_at=w.start_requested_at AND r.maintenance_attempt IS NULL`, [row.id]))
+              .catch(() => this.warn("[cloud-v2] could not write confirmed start size"));
+          }
         } catch { this.warn("[cloud-v2] could not confirm the running machine size"); }
       }
     } catch { this.warn("[cloud-v2] could not read open periods for machine sizes"); }
