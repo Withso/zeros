@@ -60,6 +60,7 @@ vi.mock("../ipc/commands/auth-session", () => ({
   onMainAuthSessionChanged: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); },
 }));
 
+import { RemoteNotices } from "../remote-hosts/notices";
 import { installNotifyUser } from "../notify-user/install";
 import { installLocalCommands } from "../local-commands/install";
 
@@ -458,6 +459,68 @@ describe("Mac alerts for seen chats", () => {
     notify = installNotifyUser();
   });
   afterEach(() => { notify.dispose(); vi.useRealTimers(); });
+
+  it("suppresses while loading but waits for half a second of readable content", async () => {
+    await send("a");
+    h.focused = true;
+    const report = (ready: string[]) => invoke("notify_user_view", { chats: ["local:a"], ready, accountId: h.account });
+    report([]);
+    expect(await send("a")).toBe(false);
+    vi.advanceTimersByTime(3000);
+    expect(h.open[0]!.closed).toBe(false);
+    report(["local:a"]);
+    vi.advanceTimersByTime(499);
+    report([]);
+    report(["local:a"]);
+    vi.advanceTimersByTime(499);
+    expect(h.open[0]!.closed).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(h.open[0]!.closed).toBe(true);
+  });
+
+  it.each(["account-b", null])("still suppresses the front chat when the shared account becomes %s", async account => {
+    h.account = account;
+    h.focused = true;
+    invoke("notify_user_view", { chats: ["local:a"], accountId: "account-b" });
+    expect(await send("a")).toBe(false);
+    vi.advanceTimersByTime(500);
+    expect(h.remove).toHaveBeenCalledTimes(account ? 1 : 0);
+  });
+
+  it("keeps a newer remote question and its pending click when an older one settles", async () => {
+    const host = "11111111-1111-4111-8111-111111111111", workspaceId = "22222222-2222-4222-8222-222222222222";
+    const notices = new RemoteNotices(notify.remote);
+    const ask = (askId: string) => notices.goOn({ hostId: host, workspaceId, chatId: "a", askId, times: 1 });
+    notices.sync(host, { account: "account-a", controllerId: undefined }, "Computer", null, []);
+    ask("one");
+    await vi.advanceTimersByTimeAsync(0);
+    ask("two");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.open.map(n => n.closed)).toEqual([true, false]);
+    h.window = null;
+    h.open[1]!.click!();
+    notices.answered(host, "one");
+    expect(h.open[1]!.closed).toBe(false);
+    expect(takeOpen()).toEqual({ chatId: "remote:" + host + ":" + workspaceId + ":a" });
+    notices.answered(host, "two");
+    expect(h.open[1]!.closed).toBe(true);
+    notices.clear();
+  });
+
+  it("settling one remote request keeps a newer permission check until access ends", async () => {
+    const chatId = "remote:host:workspace:a";
+    const ask = (about: string) => notify.remote.show({ chatId, workspaceName: "W", kind: "answer", about });
+    ask("old");
+    await vi.advanceTimersByTimeAsync(0);
+    ask("new");
+    notify.remote.close(chatId, "old");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.open.map(n => n.closed)).toEqual([true, false]);
+    ask("next");
+    notify.remote.close("remote:host:workspace:");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.open.map(n => n.closed)).toEqual([true, true]);
+  });
 
   it("counts visible panes independently and leaves the other alert clickable and the Dock unchanged", async () => {
     const cloud = event("0f0e0d0c-0b0a-4908-8706-050403020180");

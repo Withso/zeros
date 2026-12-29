@@ -227,6 +227,21 @@ function subscribeAgentNotifications(): () => void {
   });
 }
 
+// A selected chat suppresses banners immediately, even before its transcript mounts.
+const readableChats = new Map<symbol, string>();
+const readableListeners = new Set<() => void>();
+
+export function registerReadableChat(chatId: string): () => void {
+  if (!isMacPlatform()) return () => {};
+  const view = Symbol();
+  readableChats.set(view, chatId);
+  for (const listener of readableListeners) listener();
+  return () => {
+    readableChats.delete(view);
+    for (const listener of readableListeners) listener();
+  };
+}
+
 export function startNotifyUser(accountId: string | null = null): () => void {
   if (!isElectron()) return () => {};
   let stopped = false, lastView = "", clickRevision = 0;
@@ -248,18 +263,22 @@ export function startNotifyUser(accountId: string | null = null): () => void {
   };
   const mac = isMacPlatform() && typeof document !== "undefined";
   const publishView = (chats: ReadonlySet<string>) => {
-    const keys = mac && document.visibilityState === "hidden" ? []
-      : [...chats].slice(0, 64).map(id => notifyUserViewKey(notificationTarget(id)));
-    const view = JSON.stringify(keys);
+    const ids = mac && document.visibilityState === "hidden" ? [] : [...chats].slice(0, 64);
+    const keys = ids.map(id => notifyUserViewKey(notificationTarget(id)));
+    const readable = mac ? new Set(readableChats.values()) : null;
+    const args = readable ? { chats: keys, accountId, ready: keys.filter((_, i) => readable.has(ids[i]!)) } : { chats: keys };
+    const view = JSON.stringify(args);
     if (view === lastView) return;
     lastView = view;
-    void nativeInvoke("notify_user_view", mac ? { chats: keys, accountId } : { chats: keys }).catch(() => {});
+    void nativeInvoke("notify_user_view", args).catch(() => {});
   };
   stops.push(subscribeChatsInView(publishView));
   if (mac) {
     const onVisibility = () => publishView(chatsInView());
+    readableListeners.add(onVisibility);
     document.addEventListener("visibilitychange", onVisibility);
     stops.push(() => {
+      readableListeners.delete(onVisibility);
       document.removeEventListener("visibilitychange", onVisibility);
       publishView(new Set());
     });

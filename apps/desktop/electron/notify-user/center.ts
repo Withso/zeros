@@ -24,6 +24,7 @@ const CHAT_SEEN_MS = 500;
 export class NotifyUserCenter {
   private readonly seen = new Map<string, number>();
   private inView = new Set<string>();
+  private readable = new Set<string>();
   // A completed visit stays until the chat leaves, even if another pane changes.
   private readonly visits = new Map<string, ReturnType<typeof setTimeout> | null>();
   constructor(private readonly deps: {
@@ -36,20 +37,21 @@ export class NotifyUserCenter {
     attention(arrival: NotifyUserArrival): void;
   }) {}
 
-  setChatsInView(keys: readonly string[]): void {
+  setChatsInView(keys: readonly string[], ready: readonly string[] = keys): void {
     this.inView = new Set(keys);
+    this.readable = new Set(ready.filter(key => this.inView.has(key)));
     this.refreshFocus();
   }
 
-  refreshFocus(active = this.inView.size > 0 && this.deps.focused()): void {
+  refreshFocus(active = this.readable.size > 0 && this.deps.focused()): void {
     if (!this.deps.dismiss) return;
     for (const [key, timer] of this.visits) {
-      if (active && this.inView.has(key)) continue;
+      if (active && this.readable.has(key)) continue;
       if (timer !== null) clearTimeout(timer);
       this.visits.delete(key);
     }
     if (!active) return;
-    for (const key of this.inView) {
+    for (const key of this.readable) {
       if (this.visits.has(key)) continue;
       const timer = setTimeout(() => {
         if (this.visits.get(key) !== timer) return;

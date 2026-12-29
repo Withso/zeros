@@ -35,12 +35,12 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   // Only scoped IDs are safe to remove after a restart. Older alerts have no account or app profile.
   const notificationId = (key: string) => mac ? "chat:" + hash(JSON.stringify([profile, account, key])) : key;
   // Keep each shown notification referenced, or its click handler can be collected.
-  const shown = new Map<string, Notification>();
-  const pending = new Map<string, symbol>();
+  const shown = new Map<string, { notification: Notification; turnKey?: string }>();
+  const pending = new Map<string, { turnKey?: string }>();
   const shownTurns = new Set<string>();
   const closeShown = () => {
     pending.clear();
-    for (const notification of shown.values()) notification.close();
+    for (const { notification } of shown.values()) notification.close();
     shown.clear();
   };
   // The renderer's count of workspaces that need you; the Dock shows it only
@@ -48,9 +48,9 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   let badgeCount = 0;
   const applyBadge = () => { app.setBadgeCount(agentNotificationsEnabled() ? badgeCount : 0); };
   const stopNotificationWatch = onAgentNotificationsDisabled(closeShown);
-  let pendingOpen: NotifyUserChat | null = null;
-  const open = (target: NotifyUserChat) => {
-    pendingOpen = target;
+  let pendingOpen: { target: NotifyUserChat; turnKey?: string } | null = null;
+  const open = (target: NotifyUserChat, turnKey?: string) => {
+    pendingOpen = { target, turnKey };
     const window = getMainWindow();
     // A window whose page is gone is brought back first; its new page takes the pending click.
     if (!window || window.isDestroyed() || window.webContents.isCrashed()) { openMainWindowForNavigation(); return; }
@@ -63,7 +63,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     const key = notifyUserViewKey(target);
     const turn = turnKey ? JSON.stringify([key, turnKey]) : null;
     if (turn && shownTurns.has(turn)) return false;
-    const attempt = Symbol();
+    const attempt = { turnKey };
     pending.set(key, attempt);
     const permission = await macNotificationPermission().catch(() => "unknown");
     if (pending.get(key) !== attempt) return false;
@@ -72,13 +72,13 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     const title = `Zeros · ${workspaceName.trim() || "Workspace"}`;
     const id = notificationId(key);
     const notification = new Notification({ id, groupId: id, title, body });
-    notification.on("click", () => { if (shown.get(key) === notification) open(target); });
-    shown.get(key)?.close();
+    notification.on("click", () => { if (shown.get(key)?.notification === notification) open(target, turnKey); });
+    shown.get(key)?.notification.close();
     shown.delete(key);
-    shown.set(key, notification);
+    shown.set(key, { notification, turnKey });
     if (shown.size > SHOWN_LIMIT) {
       const oldest = shown.keys().next().value!;
-      shown.get(oldest)?.close();
+      shown.get(oldest)?.notification.close();
       shown.delete(oldest);
     }
     notification.show();
@@ -102,7 +102,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   };
   const dismiss = (key: string) => {
     pending.delete(key);
-    const notification = shown.get(key);
+    const notification = shown.get(key)?.notification;
     shown.delete(key);
     try {
       if (notification) notification.close();
@@ -120,7 +120,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
 
   // A notification names one account's chat; it must not stay clickable, or
   // open that chat in the window, after another account signs in.
-  const stopSessionWatch = onMainAuthSessionChanged(() => {
+  const syncAccount = () => {
     const next = getSessionUserForMain()?.accountId ?? null;
     if (next === account) return;
     if (mac) center.setChatsInView([]);
@@ -130,22 +130,25 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     pendingOpen = null;
     badgeCount = 0;
     applyBadge();
-  });
+  };
+  const stopSessionWatch = onMainAuthSessionChanged(syncAccount);
 
   const remote: RemoteNoticeSink = {
     show: ({ chatId, workspaceName, kind, about }) => {
       void show({ chatId }, workspaceName.slice(0, 120), agentMessages[kind], hash(about)).catch(() => {});
     },
-    close: prefix => {
+    close: (prefix, about) => {
       const from = notifyUserViewKey({ chatId: prefix });
       // Only host and workspace prefixes end in a colon. Chat IDs are URI-encoded.
-      const matches = (key: string) => prefix.endsWith(":") ? key.startsWith(from) : key === from;
-      for (const key of pending.keys()) if (matches(key)) pending.delete(key);
-      for (const [key, notification] of shown) if (matches(key)) {
-        notification.close();
+      const settled = about === undefined ? undefined : hash(about);
+      const matches = (key: string, turnKey?: string) => (settled === undefined || settled === turnKey) &&
+        (prefix.endsWith(":") ? key.startsWith(from) : key === from);
+      for (const [key, attempt] of pending) if (matches(key, attempt.turnKey)) pending.delete(key);
+      for (const [key, alert] of shown) if (matches(key, alert.turnKey)) {
+        alert.notification.close();
         shown.delete(key);
       }
-      if (pendingOpen && matches(notifyUserViewKey(pendingOpen))) pendingOpen = null;
+      if (pendingOpen && matches(notifyUserViewKey(pendingOpen.target), pendingOpen.turnKey)) pendingOpen = null;
     },
   };
   const requireMainFrame = (event: IpcMainInvokeEvent) => {
@@ -258,11 +261,17 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   };
   setCommand("notify_user_view", (args, event) => {
     const win = requireMainFrame(event);
-    if (mac && args.accountId !== account) return false;
+    // A sibling development copy can change the shared login without a session event here.
+    if (mac && !app.isPackaged) syncAccount();
+    const unverified = mac && args.accountId !== account;
+    if (unverified && (account !== null || app.isPackaged)) return false;
     if (!Array.isArray(args.chats) || args.chats.length > 64) throw new Error("Invalid chats in view.");
     const keys = args.chats.map(chat => text(chat, 600));
+    // An unsigned development session can suppress banners but cannot prove ownership.
+    const ready = unverified ? [] : args.ready ?? keys;
+    if (!Array.isArray(ready) || ready.length > 64) throw new Error("Invalid readable chats.");
     watchPage(win);
-    center.setChatsInView(keys);
+    center.setChatsInView(keys, ready.map(chat => text(chat, 600)));
     return true;
   });
   setCommand("notify_user_badge", (args, event) => {
@@ -275,7 +284,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   /** A click while no window existed opens its chat once the window is back. */
   setCommand("notify_user_take_open", (_args, event) => {
     requireMainFrame(event);
-    const target = pendingOpen; pendingOpen = null;
+    const target = pendingOpen?.target ?? null; pendingOpen = null;
     return target;
   });
   return {

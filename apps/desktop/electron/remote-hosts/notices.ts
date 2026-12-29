@@ -14,7 +14,7 @@ export interface RemoteNotice {
 export interface RemoteNoticeSink {
   show(notice: RemoteNotice): void;
   /** An exact chat ID, or a host or workspace prefix ending in a colon when access ends. */
-  close(chatIdOrPrefix: string): void;
+  close(chatIdOrPrefix: string, about?: string): void;
 }
 /** Whom this Mac speaks for on one host. */
 export interface RemoteNoticeReader { account: string; controllerId: string | undefined }
@@ -143,7 +143,7 @@ export class RemoteNotices {
     if (!asked) return;
     clearTimeout(asked.ends);
     host.asked.delete(requestId);
-    this.sink.close(remoteScopedId({ hostId, workspaceId: asked.workspaceId }, asked.chatId));
+    this.sink.close(remoteScopedId({ hostId, workspaceId: asked.workspaceId }, asked.chatId), requestId);
   }
 
   private done(hostId: string, host: Host, turnId: string, { workspaceId, chatId }: Place, stopReason: string): void {
