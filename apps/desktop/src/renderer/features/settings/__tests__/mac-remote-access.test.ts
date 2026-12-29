@@ -92,7 +92,7 @@ it("goes back and says the update failed when the switch itself did", async () =
 });
 
 it.each([
-  ["machine-limit", "Your account already has 20 computers, the most it can have. Remove one in Machines first."],
+  ["machine-limit", "Your account already has 200 computers, the most it can have. Remove one in Machines first."],
 ])("goes back and says once why it stays off: %s", async (refused, words) => {
   const error = vi.spyOn(toast, "error").mockImplementation(() => "");
   state.invoke.mockImplementation(async (_command: string, { action }: { action: string }) => action === "enable" ? { ...off, refused } : off);

@@ -18,7 +18,7 @@ export const REMOTE_MACHINE_CONTEXTS = Object.freeze({
   room: "zeros.remote.machine.v1/room",
 });
 export const REMOTE_MACHINE_PROOF_MS = 10 * 60_000;
-export const REMOTE_PERSONAL_MACHINE_LIMIT = 20;
+export const REMOTE_PERSONAL_MACHINE_LIMIT = 200;
 export const remoteMachineHostProof = (value: { accountId: string; organizationId: string | null; hostId: string; profileId: string; at: number }): string =>
   `${REMOTE_MACHINE_CONTEXTS.host}\0${JSON.stringify([value.accountId, value.organizationId, value.hostId, value.profileId, value.at])}`;
 export const remoteMachineDeviceProof = (value: { accountId: string; machineId: string; at: number }): string =>

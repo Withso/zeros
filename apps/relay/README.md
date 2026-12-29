@@ -28,7 +28,7 @@ entitlement is a separate check.
    reserves a slot in the owner's Durable Object. The host returns the
    reservation, and the issuer checks the session again before signing a
    ticket for it. Ten slots are allowed across all of an owner's profiles
-   and thirty reservations per rolling hour.
+   and thirty reservations per rolling hour, or more with `MANY_DEVICES`.
 2. The host posts to `/register` with a ten-minute ticket in the Authorization
    header and a room-key signature in `X-Zeros-Room-Proof`. The Worker requires
    explicit enablement and verifies both signatures before contacting storage.
@@ -125,9 +125,9 @@ same key binds it again with a fresh epoch.
 
 `X-Relay-Features` is a comma-separated list, read without case or surrounding
 space. Unknown and repeated names are ignored, and a header longer than 128
-characters or with more than 8 names is ignored whole. `split-rates` counts on
-`/host` and `/stream`, `recovery` on `/host` only; the Worker passes the room
-only the names its path honours.
+characters or with more than 8 names is ignored whole. `split-rates` and `many`
+count on `/host` and `/stream`, `recovery` on `/host` only; the Worker passes
+the room only the names its path honours.
 
 A host that names `recovery` receives `features: ["recovery"]` in its `ready`
 notice; an older host never sees the field. Such a host may publish `recovery`
@@ -147,6 +147,19 @@ room keeps at most 256 of those apart from the pass limit and drops the one
 that expires first. That record ends with the room, so a host never
 restores a pass it has revoked. Only recovery passes cross a registration, and only this
 way. A stream on a recovery pass reaches only a host that named the feature.
+
+A room admits 4 devices, holds 4 more at their handshake and counts 30 attempts
+of all devices a minute; one owner has 10 rooms and 30 reservations an hour. With
+`MANY_DEVICES` set to `1` an owner has 200 rooms and 400 reservations, and a
+host that names `many` receives it in `features`: its room admits 32, holds 16
+and counts 120. A host that doesn't name it keeps the smaller numbers, since an
+older one loses every connection when too many come. The host may then send five
+bulk records a second for each admitted device, at least the usual 50, and four
+times as many at once. A device that left still counts for half a minute, until
+the host has surely heard of it. Bytes and the daily allowance don't grow. One
+device too many is closed and the others stay: it hears `full` if it named
+`many`, otherwise `quota`, and the host always hears `quota`.
+`deploy/relay.ts` sets the switch to `0`.
 
 Restores share the host's control rate (20 messages a second, bursts of 40);
 a host that exceeds it is closed with `quota`. A host therefore paces its
