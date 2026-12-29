@@ -291,6 +291,7 @@ it.each([
   ["not-a-member", "Your account no longer has access to this computer. Ask its administrator."],
   ["directory-expired", "This computer has been offline too long to check who may use it. Connect it to the internet, then try again."],
   ["access-revoked", "This Mac’s access to that computer has ended. Add it again."],
+  ["relay-full", "This computer has as many devices connected as it can take. Try again when one has left."],
   ["not-connected", "Couldn’t connect to this machine."],
 ])("says why a computer refused Connect: %s", async (reason, words) => {
   const error = vi.spyOn(toast, "error");

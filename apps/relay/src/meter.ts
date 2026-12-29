@@ -5,6 +5,8 @@ const day = (now: number) => Math.floor(now / 86400000);
 export const untilReset = (now: number) => (day(now) + 1) * 86400000 - now;
 export type Ledger = {
   day: number;
+  /** Closed days only. Older daily ledgers start with no carry. */
+  previous?: { messages: number; bytes: number };
   seq: number;
   messages: number;
   bytes: number;
@@ -49,6 +51,14 @@ function reconcile(l: Ledger, p: Progress) {
     bytes: l.bytes - l.reservedBytes + p.bytes,
     reservedMessages: 0,
     reservedBytes: 0,
+  };
+}
+/** A live reservation includes unused capacity. Never report that capacity as traffic. */
+export function lifetime(row: Ledger, progress?: Progress) {
+  const actual = progress ? reconcile(row, progress) : row;
+  return {
+    messages: (row.previous?.messages ?? 0) + actual.messages,
+    bytes: (row.previous?.bytes ?? 0) + actual.bytes,
   };
 }
 // Called only for a new host socket. A hibernation wake keeps the original
@@ -109,7 +119,7 @@ export function charge(
   const l = row ?? fresh(now, 0);
   const spent = reconcile(l, p);
   if (day(now) < l.day) throw Error("clock reversed");
-  const base = day(now) > l.day ? fresh(now, l.seq) : spent;
+  const base = day(now) > l.day ? { ...fresh(now, l.seq), previous: lifetime(spent) } : spent;
   if (!continueCounting && (base.messages >= dailyMessages || base.bytes + length > dailyBytes))
     return false;
   if (

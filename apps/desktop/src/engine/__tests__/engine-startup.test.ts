@@ -61,6 +61,7 @@ function fixture() {
     setupHostControlChannel: vi.fn(), setupParentDeathWatchdog: vi.fn(),
     local, transports: [local], setup: { reconcileStaleRuns: vi.fn() },
     activityHeartbeat: { start: vi.fn(), stop: vi.fn() },
+    driveRuntime: { start: vi.fn(), stop: vi.fn() },
     startGateway: vi.fn(), writePortFile: vi.fn(), gatewayReloadChain: Promise.resolve(),
     scopedMcpGateways: { stop: vi.fn() }, mcpCallback: { stop: vi.fn() },
     handoverLine: new HandoverLine(() => {}), mcpHost: { close: vi.fn() }, vaultConfirmation: { close: vi.fn() },
@@ -216,6 +217,7 @@ describe("engine startup readiness", () => {
     const engine = fixture();
     try {
       await engine.start();
+      expect(engine.driveRuntime.start).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
       await visitedLocal;
       expect(maintenance.transition).toHaveBeenCalledExactlyOnceWith("ws_local");
       expect(maintenance.cleanup).toHaveBeenCalledExactlyOnceWith(localPath, expect.any(Function));
