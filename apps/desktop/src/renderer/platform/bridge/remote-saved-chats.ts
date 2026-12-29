@@ -17,16 +17,20 @@ const SAVE_GAP_MS = 2_000;
 export function savedPage(messages: readonly AgentMessage[]): RemoteSavedPage {
   const kept: RemoteSavedPage["messages"] = [], shown: RemoteSavedPage["shown"] = [];
   const size = new TextEncoder();
-  let bytes = 0, all = true;
+  let bytes = 0, all = true, missingPrompt = false;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
+    // A missing prompt would merge the following reply into the preceding one.
+    if ((message.kind === "text" && message.role === "user" && !message.text && !message.queued) ||
+        (message.kind === "unknown" && message.userTurn)) missingPrompt = true;
     if (message.kind !== "text" || message.queued || !message.text) continue;
     const text = message.text.length > MESSAGE_LENGTH ? `${message.text.slice(0, MESSAGE_LENGTH).replace(/[\uD800-\uDBFF]$/, "")}…` : message.text;
     // Old readers use shown for identity and ignore the page-local id. Its
     // suffix keeps a prompt's interruption without changing the strict page shape.
     const summary = message.turnSummary;
-    const code = message.role === "user" && summary && "remoteInterruption" in summary ? summary.remoteInterruption : null;
-    const suffix = code === "unknown" || code === "restart" || code === "restart-saved" ? "." + code : "";
+    const code = !missingPrompt && message.role === "user" && summary && "remoteInterruption" in summary ? summary.remoteInterruption : null;
+    if (message.role === "user" && !message.steeredTurnId) missingPrompt = false;
+    const suffix = message.steeredTurnId ? ".steer" : code === "unknown" || code === "restart" || code === "restart-saved" ? "." + code : "";
     const said = { id: suffix, role: message.role === "user" ? "user" as const : "agent" as const, text };
     const row = { msgId: message.id, createdAt: Math.max(0, Math.floor(message.createdAt)) };
     bytes += size.encode(JSON.stringify([said, row])).byteLength + 16;
@@ -43,9 +47,12 @@ export function savedPage(messages: readonly AgentMessage[]): RemoteSavedPage {
 export function savedMessages(value: unknown): AgentMessage[] | null {
   const page = PageSchema.safeParse(value);
   if (!page.success || page.data.shown.length !== page.data.messages.length) return null;
+  let opening: string | undefined;
   return page.data.messages.map(({ id: local, role, text }, index) => {
     const { msgId: id, createdAt } = page.data.shown[index]!;
     const code = role === "user" && local.startsWith(index + ".") ? local.slice(String(index).length + 1) : "";
+    if (code === "steer" && opening) return { id, kind: "text", role: "user", text, createdAt, steeredTurnId: opening };
+    if (role === "user") opening = id;
     if (code === "unknown" || code === "restart" || code === "restart-saved") {
       return { id, kind: "text", role: "user", text, createdAt, turnSummary: {
         remoteInterruption: code, agentId: null, ord: 0, summary: null, startedAt: createdAt,

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { webcrypto } from "node:crypto";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -14,6 +15,7 @@ const target = { hostId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }
 
 it("follows renames, access and other devices, saving once without touching an offline draft or its files", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("crypto", webcrypto);
   const choice = { modeId: "plan", modelId: "model", effort: "high" };
   const host = { organizationId: null as string | null, name: "studio-linux", pairing: "a", grant: { repositories: { web: ["read", "run-agent"] } }, noAccess: false };
   const saved = vi.fn(), drafts = { get: vi.fn(), set: vi.fn() };
@@ -26,8 +28,8 @@ it("follows renames, access and other devices, saving once without touching an o
   };
   const parent = document.body.appendChild(document.createElement("div")), root = createRoot(parent);
   onTestFinished(() => { act(() => root.unmount()); parent.remove(); vi.unstubAllGlobals(); });
-  const draw = (last = true, active = true) => act(async () => root.render(createElement(RemoteInterruptionNotice,
-    { chatId, target, interruption: "restart-saved", active, last })));
+  const draw = (last = true, active = true, turnId = "first") => act(async () => root.render(createElement(RemoteInterruptionNotice,
+    { chatId, target, turnId, interruption: "restart-saved", active, last })));
   const click = () => parent.querySelector("button");
   const change = () => act(async () => { for (const listen of [...h.listeners]) listen(); });
   await draw(false);
@@ -53,13 +55,24 @@ it("follows renames, access and other devices, saving once without touching an o
   saved.mockReturnValueOnce(new Promise<void>((_, fail) => { reject = fail; }));
   await act(async () => { const button = click()!; button.click(); button.click(); });
   expect(click()).toBeNull();
-  expect(saved).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
   expect(saved.mock.calls[0]).toEqual([chatId, { do: "save", text: "Continue. Your last change may be unfinished, so check it first.", operationId: expect.any(String), ...choice }]);
   await act(async () => reject());
   expect(click()?.textContent?.trim()).toBe("Continue");
   expect(h.error).toHaveBeenCalledOnce();
   expect(drafts.get).not.toHaveBeenCalled();
   expect(drafts.set).not.toHaveBeenCalled();
+
+  // The save succeeded, but reading back the queue failed. Reopen before retrying.
+  await draw(false);
+  await draw();
+  await act(async () => click()!.click());
+  await vi.waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
+  expect(saved.mock.calls[1]).toEqual(saved.mock.calls[0]);
+  await draw(true, true, "later");
+  await act(async () => click()!.click());
+  await vi.waitFor(() => expect(saved).toHaveBeenCalledTimes(3));
+  expect(saved.mock.calls[2]![1].operationId).not.toBe(saved.mock.calls[0]![1].operationId);
 
   host.organizationId = "org";
   scope = "shared";

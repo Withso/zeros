@@ -14,10 +14,21 @@ import { sentChoice } from "./offered-agents";
 import { refusalText } from "./remote-chat-words";
 
 const CONTINUE = "Continue. Your last change may be unfinished, so check it first.";
+// One UUIDv8 per interrupted prompt across reopens and devices. A save can
+// have succeeded even when the following queue read failed.
+async function continueId(chatId: string, turnId: string) {
+  const key = new TextEncoder().encode(JSON.stringify(["continue", chatId, turnId]));
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", key), 0, 16);
+  bytes[6] = (bytes[6]! & 15) | 128;
+  bytes[8] = (bytes[8]! & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
 const never = () => () => {};
 
-export function RemoteInterruptionNotice({ chatId, target, interruption, active, last, provider }: {
-  chatId: string; target: RemoteWorkspaceTarget; interruption: RemoteInterruption; active: boolean; last: boolean; provider?: string | null;
+export function RemoteInterruptionNotice({ chatId, turnId, target, interruption, active, last, provider }: {
+  chatId: string; turnId: string; target: RemoteWorkspaceTarget; interruption: RemoteInterruption; active: boolean; last: boolean; provider?: string | null;
 }) {
   const watch = active ? onRemoteRouterChange : never;
   const bridge = useSyncExternalStore(watch, activeRemoteHostBridge, () => null);
@@ -27,13 +38,13 @@ export function RemoteInterruptionNotice({ chatId, target, interruption, active,
     : "This reply stopped before it finished.";
   return (
     <AgentNotice message={message} tone="neutral" className="my-2 first:mt-0">
-      {last && active && bridge && <ContinueReply bridge={bridge} chatId={chatId} target={target} provider={provider} />}
+      {last && active && bridge && <ContinueReply bridge={bridge} chatId={chatId} turnId={turnId} target={target} provider={provider} />}
     </AgentNotice>
   );
 }
 
-function ContinueReply({ bridge, chatId, target, provider }: {
-  bridge: RemoteHostBridge; chatId: string; target: RemoteWorkspaceTarget; provider?: string | null;
+function ContinueReply({ bridge, chatId, turnId, target, provider }: {
+  bridge: RemoteHostBridge; chatId: string; turnId: string; target: RemoteWorkspaceTarget; provider?: string | null;
 }) {
   const { hostId } = target, key = remoteWorkspaceKey(target), { queues } = bridge;
   const watch = useCallback((listen: () => void) => {
@@ -69,9 +80,11 @@ function ContinueReply({ bridge, chatId, target, provider }: {
     pending.current = true;
     setSaving(true);
     try {
+      const operationId = await continueId(chatId, turnId);
+      if (!ready() || bridge !== activeRemoteHostBridge() || bridge.accessKey(key) !== scope) return;
       const choice = queues.choice(chatId);
       const agent = bridge.agentLists?.view(hostId)?.agents.find(row => row.provider === provider) ?? null;
-      await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text: CONTINUE, ...(choice && sentChoice(agent, choice)) });
+      await queues.act(chatId, { do: "save", operationId, text: CONTINUE, ...(choice && sentChoice(agent, choice)) });
       workspaceWork(key);
     } catch (error) {
       toast.error(refusalText(error instanceof RemoteRefusedError ? error.reason : undefined, bridge.host(hostId)?.name));

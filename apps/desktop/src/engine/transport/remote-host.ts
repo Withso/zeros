@@ -1059,7 +1059,7 @@ export class RemoteHostTransport {
             const principal = session.principal;
             const stream = this.stream(principal.controllerId, principal.grantEpoch);
             this.send(session, { type: "event", cursor: this.cursor(principal, stream.next++), event });
-          });
+          }, session.agentSessions && session.interruptions);
           session.history?.focus(session.focused);
           if (this.monthly) session.history?.pace(this.monthly);
         }

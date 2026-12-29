@@ -43,6 +43,15 @@ export function composeMacHost(options: Options) {
     ...identity, bindings, port, access: directory, grant: id => controllers.grant(id),
     ledger: new HostReceiptLedger(db, bootId), promptStore: new SqlitePromptStore(db),
     recordPayer: (turnId, provider) => recordMachinePayer(db, turnId, provider),
+    macInterruptions: {
+      record: (turnId, reason) => db.prepare("INSERT OR IGNORE INTO host_turn_interruptions (turn_id, reason) VALUES (?, ?)").run(turnId, reason),
+      // Local uses the originating operation as the opening message id.
+      read: operation => {
+        const reason = db.prepare(`SELECT i.reason FROM host_prompt_states s
+          JOIN host_turn_interruptions i ON i.turn_id = s.turn_id WHERE s.operation_id = ?`).pluck().get(operation);
+        return reason === undefined || reason === "restart" || reason === "recovered" ? reason : "unknown";
+      },
+    },
     publish: (scope, event, routing) => transport.publish(scope, event, routing),
   });
   const transport = new RemoteHostTransport({

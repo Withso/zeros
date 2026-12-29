@@ -292,7 +292,7 @@ export class HostTranscript {
         const entry = entryOf(row);
         if (entry.kind === "done" && entry.stopReason === "interrupted") {
           const reason = this.db.prepare("SELECT reason FROM host_turn_interruptions WHERE turn_id = ?").pluck().get(entry.turnId);
-          if (reason !== undefined) entry.interruption = reason === "restart" || reason === "recovered" ? reason : "unknown";
+          entry.interruption = reason === "restart" || reason === "recovered" ? reason : "unknown";
         }
         if (entry.kind === "user" && this.senders) entry.sender = this.senders.get(entry.turnId, entry.seq);
         return entry;

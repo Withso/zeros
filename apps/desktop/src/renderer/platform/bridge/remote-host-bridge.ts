@@ -893,6 +893,9 @@ export class RemoteHostBridge implements RemoteRouter {
         if (event.kind === "done" || event.kind === "message") this.rows.worked(hostId, event.workspaceId);
         this.transcripts.receive(hostId, event);
         const chatKey = remoteScopedId({ hostId, workspaceId: event.workspaceId }, event.chatId);
+        // A Mac records the reason outside Local's change cursor. Reread the
+        // opening prompt even if none of its stored text changed.
+        if (event.kind === "done" && event.interruption) this.stored.forgetChat(chatKey);
         this.queues.event(chatKey, event);
         this.chatAgents.event(chatKey, event.kind);
         this.changed(hostId, event);

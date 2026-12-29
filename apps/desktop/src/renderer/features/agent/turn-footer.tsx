@@ -865,7 +865,7 @@ export const TurnFooter = memo(function TurnFooter({
   const footer = (
     <>
       {remote && interruption && (
-        <RemoteInterruptionNotice key={turnId} chatId={chatId} target={remote} interruption={interruption}
+        <RemoteInterruptionNotice key={turnId} chatId={chatId} turnId={turnId} target={remote} interruption={interruption}
           provider={provider} active={surfaceActive && !provisional} last={!!isLastTurn} />
       )}
       {!remote && settledFailure.card && !contextFull && (

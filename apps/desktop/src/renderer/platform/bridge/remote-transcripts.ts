@@ -32,7 +32,7 @@ type Read = { entries: RemoteTranscriptEntry[]; left: RemoteRewound["ranges"]; h
 type Step = RemoteTranscriptEntry | { kind: "taken-back"; seq: number; by: string | null };
 type TurnEvent = { workspaceId: string; chatId: string; turnId: string; kind: string };
 /** Already checked by the stream. A message that waits, and a queue, have no turn. */
-export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string; update?: RemoteAgentUpdate; sender?: RemoteSender };
+export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string; interruption?: string; update?: RemoteAgentUpdate; sender?: RemoteSender };
 export type RemoteInterruption = "restart-saved" | "restart" | "unknown";
 /** A prompt as its computer recorded it, with who wrote it where that computer keeps it. */
 export type RemotePrompt = AgentTextMessage & { sender?: RemoteSender };
@@ -344,16 +344,24 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   });
 }
 
+export function savedReplyPart(message: AgentMessage) {
+  return message.kind === "tool" || message.kind === "thinking" ||
+    (message.kind === "text" && message.role === "agent" && !!message.text.trim());
+}
+
+export function interruptionOf(reason: string, saved: boolean): RemoteInterruption {
+  if (reason === "restart") return saved ? "restart-saved" : "restart";
+  return reason === "recovered" ? "restart" : "unknown";
+}
+
 /** What the end says stands on the message that opened the turn, as Cloud keeps it. A step that Stop or a failure cut off has no other end. */
 function endTurn(messages: AgentMessage[], opened: string, { stopReason, recordedAt, interruption }: Extract<RemoteTranscriptEntry, { kind: "done" }>, claude: boolean): AgentMessage[] {
   let remoteInterruption: RemoteInterruption | undefined;
   if (stopReason === "interrupted" && interruption) {
     const kept = messages.filter(message => message.turnId !== opened || !("remoteGap" in message));
-    const saved = kept.length === messages.length && kept.some(message => message.turnId === opened &&
-      (message.kind === "tool" || message.kind === "thinking" || (message.kind === "text" && message.role === "agent" && message.text.trim())));
+    const saved = kept.length === messages.length && kept.some(message => message.turnId === opened && savedReplyPart(message));
     messages = kept;
-    remoteInterruption = interruption === "restart" ? saved ? "restart-saved" : "restart" :
-      interruption === "recovered" ? "restart" : "unknown";
+    remoteInterruption = interruptionOf(interruption, saved);
   }
   const status = stopReason === "end_turn" ? "completed" : stopReason === "cancelled" || (claude && stopReason === "interrupted") ? "cancelled" : "failed";
   return messages.map(message => {

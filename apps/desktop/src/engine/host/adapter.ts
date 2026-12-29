@@ -575,6 +575,11 @@ export interface HostAdapterDeps {
   now?: () => number;
   newId?: () => string;
   recordPayer?(turnId: string, provider: string): void;
+  /** A paired Mac serves Local rows instead of a second transcript. */
+  macInterruptions?: {
+    record(turnId: string, reason: HostInterruption): void;
+    read(operationId: string): HostInterruption | undefined;
+  };
   transcript?: Pick<HostTranscript, "append" | "previews" | "search" | "window" | "openTurn" | "closeTurn" | "noteUnrecorded"> & Partial<Pick<HostTranscript, "ended" | "said">>;
   /** Where chats went on from an earlier point. Without it nobody goes back. */
   rewinds?: Pick<HostRewinds, "reach" | "take" | "undo" | "undoable" | "ranges" | "messageAt">;
@@ -827,7 +832,8 @@ export class HostAdapter {
       publish: ({ message, state, turnId }) => this.publishMessage(message, state, turnId),
       interrupted: (message, interruption) => {
         const { workspaceId, chatId, turnId, target, sender } = message;
-        const end = { kind: "done", stopReason: "interrupted", interruption } as const;
+        const end = interruption === "cancelled" ? { kind: "done", stopReason: "cancelled" } as const
+          : { kind: "done", stopReason: "interrupted", interruption } as const;
         this.recordTranscript({ workspaceId, chatId, turnId, bindingGeneration: target.bindingGeneration }, end);
         if (interruption === "unknown") this.deps.publish?.({
           hostId: deps.hostId, profileId: deps.profileId, repositoryId: target.repositoryId, kind: "transcript", turnOwnerId: sender.controllerId,
@@ -1329,8 +1335,10 @@ export class HostAdapter {
   }
 
   /** A read. Reads claim no receipt; each is authorized against the current grant and binding. */
-  openHistory(notify: (event: RemoteHistoryEvent) => void) {
-    return this.deps.port.openHistory?.(notify);
+  openHistory(notify: (event: RemoteHistoryEvent) => void, interruptions = false) {
+    const history = this.deps.port.openHistory?.(notify);
+    if (history && interruptions) history.interruption = this.deps.macInterruptions?.read;
+    return history;
   }
 
   async read(session: RemotePrincipal, input: unknown, includeTranscriptBinding = false, history?: StoredChatHistory, rewinds = false, answer?: Promise<void>): Promise<HostResult> {
@@ -1653,8 +1661,8 @@ export class HostAdapter {
       else if (payload.kind === "update") this.recordTranscript(turn, { kind: "update", update: payload.update });
       else if (payload.kind === "done") {
         const reason = payload.interruption === "restart" && turn.missingOutput ? "recovered" : payload.interruption;
-        this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason, ...(reason && { interruption: reason }) });
-        if (reason !== payload.interruption) payload = { ...payload, interruption: reason };
+        const recorded = this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason, ...(reason && { interruption: reason }) });
+        if (recorded !== payload.interruption) payload = { ...payload, interruption: recorded };
         this.turnChanged(turn);
       }
       else if (payload.kind === "refused")
@@ -1886,8 +1894,13 @@ export class HostAdapter {
   private recordTranscript(
     turn: Pick<Turn, "workspaceId" | "bindingGeneration" | "chatId" | "turnId" | "missingOutput">,
     entry: HostTranscriptEntryInput,
-  ): void {
-    if (!this.deps.transcript) return;
+  ): HostInterruption | undefined {
+    const reason = entry.kind === "done" ? entry.interruption : undefined;
+    if (!this.deps.transcript) {
+      try { if (reason) this.deps.macInterruptions?.record(turn.turnId, reason); }
+      catch { return "unknown"; }
+      return reason;
+    }
     const key = transcriptKey(turn.workspaceId, turn.bindingGeneration, turn.chatId);
     const missing = this.unrecorded.get(key) ?? 0;
     const ended = this.endedUnrecorded.get(key);
@@ -1898,7 +1911,14 @@ export class HostAdapter {
       );
       this.unrecorded.delete(key);
       this.endedUnrecorded.delete(key);
+      return reason;
     } catch {
+      // The append rolled back. A failure of the optional reason must not
+      // retire the recovered prompt with only a gap and no ending.
+      if (entry.kind === "done" && entry.interruption) {
+        this.recordTranscript(turn, { kind: "done", stopReason: entry.stopReason });
+        return "unknown";
+      }
       turn.missingOutput = true;
       this.unrecorded.set(key, missing + 1);
       // The turn's open record stays, so a restart before the next recorded
