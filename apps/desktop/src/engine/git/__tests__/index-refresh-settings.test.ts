@@ -99,7 +99,7 @@ describe("a person's own Git settings", () => {
   });
 
   it("a clock that differs by more than two seconds leaves the list alone", async () => {
-    const folder = await checkout(), index = await indexOf(folder), ahead = new Date(Date.now() + 60_000);
+    const folder = await checkout(), index = await indexOf(folder), ahead = new Date(Math.floor(Date.now() / 1000) * 1000 + 60_000);
     await utimes(index, ahead, ahead);
     await refresh(folder);
     expect((await stat(index)).mtimeMs).toBe(ahead.getTime());
