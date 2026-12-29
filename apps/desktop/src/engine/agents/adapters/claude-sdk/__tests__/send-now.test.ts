@@ -1,8 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, it, vi } from "vitest";
-import { sendNowCases, type OpenScripted } from "../../../../../../../../packages/protocol/src/__tests__/fixtures/claude-send-now-cases";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { sendNowCases, startScripted, type OpenScripted } from "../../../../../../../../packages/protocol/src/__tests__/fixtures/claude-send-now-cases";
 import type { AgentAdapterContext } from "../../../types";
 import { ClaudeSdkAdapter } from "../adapter";
 
@@ -23,3 +23,8 @@ const open: OpenScripted = async (native, mode, emit) => {
     stop: () => adapter.cancel({ sessionId }), close: () => adapter.dispose(), answer: () => answer() };
 };
 it.each(sendNowCases)("%s", (_name, run) => run(open));
+it("keeps the process and its other background work when Stop ended the moved command", async () => {
+  const f = await startScripted(open), message = f.chat.steer("Also the docs.", true); await vi.advanceTimersByTimeAsync(0);
+  const stopped = f.chat.stop(); await vi.advanceTimersByTimeAsync(6_000); await stopped; await message;
+  expect(f.calls).toEqual(["move A", "interrupt", "stop task-A"]); await f.end();
+});

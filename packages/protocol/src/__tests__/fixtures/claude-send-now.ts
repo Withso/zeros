@@ -22,7 +22,7 @@ const waits = (file: string, then: string) => `until [ -e ${file} ]; do sleep 0.
 const said = (request: Fixture["requests"][number]) => request.messages.map(message => ({ role: message.role,
   text: typeof message.content === "string" ? message.content : message.content.map(block => block.text ?? JSON.stringify(block)).join("\n") }));
 
-async function chat(open: Open, steps: Parameters<typeof claudeNativeApi>[0], options: { aside?: Parameters<typeof claudeNativeApi>[1]; env?: Record<string, string>; moving?: () => void } = {}) {
+async function chat(open: Open, steps: Parameters<typeof claudeNativeApi>[0], options: { aside?: Parameters<typeof claudeNativeApi>[1]; env?: Record<string, string>; moving?: () => void; refuseStop?: boolean } = {}) {
   const fixture = await claudeNativeApi(steps, options.aside), updates: SessionNotification["update"][] = [], moves: string[] = [];
   Object.assign(fixture.env, { IS_SANDBOX: "1" }, options.env);
   const native: Parameters<Open>[1] = args => {
@@ -30,6 +30,7 @@ async function chat(open: Open, steps: Parameters<typeof claudeNativeApi>[0], op
       persistSession: false, settingSources: [], strictMcpConfig: true } });
     const move = live.backgroundTasks.bind(live);
     live.backgroundTasks = id => { const moved = move(id); moves.push(id ?? "all"); options.moving?.(); return moved; };
+    if (options.refuseStop) live.stopTask = async () => { throw new Error("stop_task_refused"); };
     return live;
   };
   const session = await open(fixture, native, event => { updates.push(event.update); });
@@ -87,11 +88,12 @@ export async function expectSendNowMoves(open: Open): Promise<void> {
   } finally { helped(); await run.close(); }
 }
 
-/** Stop in the moment of the move: the command must end with the turn, not go on hidden in the background. */
-export async function expectStopEndsMove(open: Open): Promise<void> {
+/** Stop in the moment of the move: the command must end with the turn, not go on hidden in the background, also when
+ * Claude Code refuses to end it. The waiting message must not start. */
+export async function expectStopEndsMove(open: Open, refuseStop = false): Promise<void> {
   let stopped: Promise<void> | undefined;
   const run = await chat(open, () => [{ name: "Bash", input: { command: waits("go", "touch survived"), description: "Run all the tests" } }],
-    { moving: () => { stopped ??= run.session.stop(); } });
+    { refuseStop, moving: () => { stopped ??= run.session.stop(); } });
   try {
     const turn = run.session.prompt("Run the offline fixture tools.");
     await vi.waitFor(() => expect(JSON.stringify(run.updates)).toContain("Run all the tests"), 10_000);
@@ -99,10 +101,13 @@ export async function expectStopEndsMove(open: Open): Promise<void> {
     await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
     await stopped; await message;
     expect(run.moves).toEqual(["toolu_fixture_1"]);
+    // A closed program has two seconds to leave, and takes the command with it.
+    if (refuseStop) await vi.waitFor(() => expect(run.fixture.running()).toBe(0), 4_000);
     await run.release("go");
     await new Promise(resolve => setTimeout(resolve, 700));
     expect(existsSync(join(run.fixture.directory, "survived"))).toBe(false);
     expect(inBackground(run.updates)).toEqual([]);
+    expect(run.fixture.requests).toHaveLength(1);
   } finally { await run.close(); }
 }
 

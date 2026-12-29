@@ -34,8 +34,8 @@ export function claudeMovedCommandOutput(result: unknown): string | undefined {
 export class ClaudeSendNow {
   private readonly unread = new Set<string>();
   private readonly calls = new Map<string, Call>();
-  /** Tasks moved, or being moved, for messages that Claude has not read. */
-  private readonly moved = new Map<string, Set<string>>();
+  /** Tasks moved, or being moved, in this turn while Claude had read none of the messages. */
+  private readonly moved = new Set<string>();
   private readonly notes = new Set<string>();
   private readonly heldRows = new Set<string>();
   private readonly held: SessionNotification[] = [];
@@ -53,11 +53,16 @@ export class ClaudeSendNow {
     this.renew();
   }
 
-  /** Claude read the message, or it went back or got lost. What was moved for it is ordinary background work now. */
-  settled(messageId: string): void {
-    this.unread.delete(messageId);
-    for (const [taskId, messages] of this.moved) if (messages.has(messageId)) this.moved.delete(taskId);
+  /** Claude read the message, which makes what was moved ordinary background work, or it went back or got lost. */
+  settled(messageId: string, read: boolean): void {
+    if (!this.unread.delete(messageId)) return;
+    if (read) this.moved.clear();
     if (!this.unread.size) this.pause();
+  }
+
+  /** The driver's own turn ended. Not every result frame says so, and a message moves nothing in a later turn. */
+  turnEnded(): void {
+    this.unread.clear(); this.moved.clear(); this.calls.clear(); this.notes.clear(); this.pause(); this.release();
   }
 
   /** Every native frame, in order. */
@@ -70,7 +75,6 @@ export class ClaudeSendNow {
       return;
     }
     if (frame.parent_tool_use_id || frame.agent_id) return;
-    if (frame.type === "result") { this.calls.clear(); this.notes.clear(); this.pause(); this.release(); return; }
     const content = record(frame.message).content;
     for (const item of Array.isArray(content) ? content : []) {
       const block = record(item);
@@ -110,8 +114,8 @@ export class ClaudeSendNow {
 
   /** The person pressed Stop. Returns the tasks that have to end with the turn: an interrupt ends only what is in the foreground. */
   stopped(): string[] {
-    const tasks = [...this.moved.keys()];
-    this.unread.clear(); this.moved.clear(); this.calls.clear(); this.notes.clear(); this.pause(); this.release();
+    const tasks = [...this.moved];
+    this.turnEnded();
     return tasks;
   }
 
@@ -164,7 +168,7 @@ export class ClaudeSendNow {
   private async moveCall(id: string, call: Call): Promise<void> {
     const query = this.query(), taskId = call.taskId!;
     call.again = Date.now() + MOVE_AGAIN_MS;
-    this.moved.set(taskId, new Set(this.unread)); this.notes.add(id);
+    this.moved.add(taskId); this.notes.add(id);
     // A program without the control, or with background work switched off, says so once.
     try { if (await query?.backgroundTasks?.(id) === true) { this.calls.delete(id); return; } }
     catch { this.closed = true; }

@@ -33,7 +33,8 @@ import { WorkspaceError } from "../../workspace/scope";
 
 export const CLAUDE_VERSION = "0.3.356";
 interface NativeQuery extends AsyncIterable<unknown> {
-  interrupt(): Promise<unknown>; setModel(model: string): Promise<void>; close(): void;
+  /** The SDK takes the option, but its types leave it out. */
+  interrupt(options?: { cancelQueued: true }): Promise<unknown>; setModel(model: string): Promise<void>; close(): void;
   applyFlagSettings: Query["applyFlagSettings"];
   setPermissionMode?: Query["setPermissionMode"];
   getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
@@ -408,7 +409,8 @@ export class ClaudeDriver implements Driver {
     const stop = (async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const interrupted = process.query.interrupt();
+        // Otherwise Claude starts a waiting message before the query closes.
+        const interrupted = process.query.interrupt({ cancelQueued: true });
         // An interrupt leaves background work running, and the move may win. Closing gives it another moment.
         for (const taskId of moved) void Promise.resolve(process.query.stopTask?.(taskId)).catch(() => {});
         await Promise.race([interrupted, new Promise<void>(resolve => { timer = setTimeout(resolve, this.options.interruptTimeoutMs ?? 5_000); })]);
@@ -736,6 +738,7 @@ export class ClaudeDriver implements Driver {
         }
         const usage = this.mapper!.turnUsage, effectiveModel = this.active!.model ?? usage?.perModel?.find(entry => entry.model)?.model;
         const terminalFailure = this.mapper!.terminalFailure;
+        process.sendNow.turnEnded();
         this.settle(terminalFailure ? Object.assign(
           retainProviderFailure("claude", terminalFailure, this.redact(terminalFailure.message)),
           { rawMessage: this.redact(terminalFailure.message) },
@@ -857,7 +860,7 @@ export class ClaudeDriver implements Driver {
   }
   private receipt(id: string, outcome: SteerOutcome): void {
     const receipt = this.steers.get(id); if (!receipt) return;
-    this.process?.sendNow.settled(id);
+    this.process?.sendNow.settled(id, outcome === "delivered");
     this.steers.delete(id); clearTimeout(receipt.timer); receipt.resolve(outcome);
   }
   private detach(process: Process): void {

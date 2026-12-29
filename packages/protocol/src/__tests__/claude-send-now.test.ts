@@ -39,7 +39,7 @@ it("moves a command when Claude Code gets to know it, and leaves one alone that 
 it("leaves the next command where it is once Claude has read the only message", async () => {
   const h = setup();
   h.see(called("first"), called("second"), known("first")); h.sendNow.sent("one"); await flush();
-  h.see(ended("first")); h.sendNow.settled("one"); h.see(known("second"));
+  h.see(ended("first")); h.sendNow.settled("one", true); h.see(known("second"));
   await vi.advanceTimersByTimeAsync(20_000);
   expect(h.asked()).toEqual(["first"]);
 });
@@ -58,7 +58,6 @@ it.each<[string, object[]]>([
   ["work Claude itself started in the background", [called("A", { run_in_background: true }), known("A", { is_backgrounded: true })]],
   ["work that is in the background already", [called("A"), known("A", { is_backgrounded: true })]],
   ["a call Claude Code has no task for", [called("A")]],
-  ["a call of a turn that ended", [called("A"), known("A"), { type: "result" }]],
   ["a call nobody announced", [known("A")]],
 ])("never moves %s", async (_case, frames) => {
   const h = setup(); h.see(...frames); h.sendNow.sent("one");
@@ -74,11 +73,11 @@ it("asks again each second for 15 seconds when a call can't be moved, then waits
   expect(h.sendNow.note(hook("A", { backgroundedByUser: true }))).toEqual({});
 });
 
-it.each(["read", "result", "stop", "close"])("ends its attempts on %s", async end => {
+it.each(["read", "refused", "end of the turn", "stop", "close"])("ends its attempts on %s", async end => {
   const h = setup(() => false);
   h.see(called("A"), known("A")); h.sendNow.sent("one");
   await vi.advanceTimersByTimeAsync(1_500); const before = h.asked().length;
-  if (end === "read") h.sendNow.settled("one"); else if (end === "result") h.see({ type: "result" }); else if (end === "stop") h.sendNow.stopped(); else h.sendNow.close();
+  if (end === "read" || end === "refused") h.sendNow.settled("one", end === "read"); else if (end === "end of the turn") h.sendNow.turnEnded(); else if (end === "stop") h.sendNow.stopped(); else h.sendNow.close();
   expect(vi.getTimerCount()).toBe(0);
   await vi.advanceTimersByTimeAsync(20_000); expect(h.asked()).toHaveLength(before);
 });
@@ -130,7 +129,26 @@ it("hands Stop what was moved, or is being moved, for an unread message", async 
 it("leaves a moved command running at Stop once Claude has read the message", async () => {
   const h = setup();
   h.see(called("A"), known("A")); h.sendNow.sent("one"); h.sendNow.sent("two"); await flush();
-  h.sendNow.settled("one"); expect(h.sendNow.stopped()).toEqual([]);
+  h.sendNow.settled("one", true); expect(h.sendNow.stopped()).toEqual([]);
+});
+
+it("hands Stop the command also when a message it was moved for went back, or both did", async () => {
+  for (const back of [["one"], ["one", "two"]]) {
+    const h = setup(); h.see(called("A"), known("A")); h.sendNow.sent("one"); h.sendNow.sent("two"); await flush();
+    for (const id of back) h.sendNow.settled(id, false);
+    // Other messages settle too, like the turn's own prompt. They say nothing about these.
+    h.sendNow.settled("prompt", true);
+    expect(h.sendNow.stopped()).toEqual(["task-A"]);
+  }
+});
+
+it("forgets the turn's messages and calls when the turn ends, not with a result frame", async () => {
+  const h = setup(id => id === "A");
+  h.see(called("A"), known("A"), { type: "result" }); h.sendNow.sent("one"); await flush(); expect(h.asked()).toEqual(["A"]);
+  h.see(called("old"), known("old")); await flush(); h.sendNow.turnEnded();
+  h.see(called("later"), known("later")); await vi.advanceTimersByTimeAsync(20_000);
+  expect(h.asked()).toEqual(["A", "old"]); expect(h.sendNow.stopped()).toEqual([]);
+  h.see(called("next"), known("next")); h.sendNow.sent("two"); await flush(); expect(h.asked()).toEqual(["A", "old", "next"]); h.sendNow.close();
 });
 
 it("adds the note only to a call that it moved", async () => {

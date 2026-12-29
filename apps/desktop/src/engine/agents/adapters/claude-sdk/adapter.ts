@@ -2186,7 +2186,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   ): void {
     const pending = state.pendingSteers.get(uuid);
     state.pendingSteers.delete(uuid);
-    state.sendNow?.settled(uuid);
+    state.sendNow?.settled(uuid, outcome === "delivered");
     if (!pending) return;
     if (pending.completionTimer) clearTimeout(pending.completionTimer);
     pending.resolve(outcome);
@@ -2214,7 +2214,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   private finishPendingSteers(state: SdkSession, outcome: SteerOutcome): void {
     for (const uuid of state.pendingSteers.keys())
       this.settleSteer(state, uuid, outcome);
-    state.sendNow?.stopped();
+    state.sendNow?.turnEnded();
   }
 
   private observeNativePromptStage(state: SdkSession, query: Query | null, uuid: string, stage: NativePromptStage): void {
@@ -2648,6 +2648,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           }
           state.turn = null;
           state.turnMessageUuids.clear();
+          state.sendNow?.turnEnded();
           continuationFailure = false;
           const terminalError = state.translator.terminalError;
           if (state.cancelRequested || state.disposed) {
@@ -2992,15 +2993,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             )?.interrupt({ cancelQueued: true })
           : query?.interrupt();
         // An interrupt leaves background work running, and the move may win.
-        for (const taskId of movedForSendNow)
-          void Promise.resolve(query?.stopTask?.(taskId)).catch(() => {});
-        const receipt = await Promise.race([
-          interrupt,
-          new Promise<undefined>((resolve) => {
-            deadline = setTimeout(() => resolve(undefined), 5_000);
-            deadline.unref?.();
-          }),
-        ]);
+        // A task that has ended by then confirms too.
+        const movedEnded = Promise.all(movedForSendNow.map(async (taskId) => query?.stopTask(taskId)))
+          .then(() => true, () => false);
+        const late = new Promise<undefined>((resolve) => {
+          deadline = setTimeout(() => resolve(undefined), 5_000);
+          deadline.unref?.();
+        });
+        const receipt = await Promise.race([interrupt, late]);
         if (
           state.cancelSeq !== cancelSeq ||
           (state.query && state.query !== query)
@@ -3011,6 +3011,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             if (typeof uuid === "string")
               this.settleSteer(state, uuid, "queued");
         }
+        const movedStopped = await Promise.race([movedEnded, late]);
         const queueStopped =
           supportsQueueCancellation &&
           receipt &&
@@ -3018,12 +3019,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           receipt.still_queued.length === 0 &&
           Array.isArray(receipt.cancelled);
         if (
-          (!queueStopped || discardedPrompt) &&
+          (!queueStopped || discardedPrompt || !movedStopped) &&
           query &&
           state.query === query
         ) {
-          // Older/mismatched wrappers and surviving sends cannot stay alive
-          // behind Stop. Resume this same conversation on the next send.
+          // Older/mismatched wrappers, surviving sends and moved commands
+          // cannot stay alive behind Stop. Resume this same conversation on
+          // the next send.
           const turn = state.turn;
           state.turn = null;
           state.turnMessageUuids.clear();

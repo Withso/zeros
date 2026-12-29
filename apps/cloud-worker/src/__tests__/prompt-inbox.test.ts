@@ -1010,6 +1010,35 @@ it.each(["codex", "claude", "cursor"] as const)("preserves the right result when
   expect(f.driver.prompts).toHaveLength(1);
 });
 
+it.each(["before it arrives", "during its dispatch"] as const)("steers a message as soon as the approval that opened %s is answered", async when => {
+  const relay = new PullRelay(), dispatch = defer<unknown>(), f = await setup({ relay, agent: "claude", interactions: true });
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "1", "claude")], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  const card = () => f.driver.opened!.onPermission!({ sessionId: f.driver.opened!.sessionId, nativeRequestId: "card", toolCall: { toolCallId: "card", title: "Run", kind: "execute", status: "pending" },
+    options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }] });
+  const second = delivery(randomUUID(), "chat", "0", "2", "claude"), begins = () => relay.calls.filter(call => call.op === "begin" && call.body.userMessageId === second.receipt.userMessageId);
+  let asked: ReturnType<typeof card> | undefined;
+  if (when === "before it arrives") asked = card(); else relay.onBegin = () => dispatch.promise;
+  await until(async () => (await persisted(f.directory))[0].pendingInteractions?.length ?? 0).toBe(asked ? 1 : 0);
+  relay.enqueue({ prompts: [{ ...second, payload: { ...second.payload, mode: "steer" } } as Delivery], stops: [] });
+  if (when === "before it arrives") await until(async () => (await persisted(f.directory))[0].inbox[1]?.outbox.acknowledged).toBe(true);
+  else {
+    await until(() => begins().length).toBe(1); asked = card();
+    await until(() => relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(1); dispatch.resolve({ dispatch: true, state: "dispatching" });
+    await until(async () => (await persisted(f.directory))[0].inbox[1].state).toBe("queued");
+  }
+  expect(f.driver.steers).toHaveLength(0);
+  const { frame } = relay.bridge("AGENT_PERMISSION_REQUEST")[0]!; if (frame.type !== "AGENT_PERMISSION_REQUEST") throw new Error("Missing approval request");
+  await relay.request(CLIENT_A, browserFrame("AGENT_PERMISSION_RESPONSE", { chatId: "chat", executionId: f.driver.opened!.sessionId,
+    permissionId: frame.permissionId, response: { outcome: { outcome: "selected", optionId: "allow_once" } } }));
+  await expect(asked).resolves.toMatchObject({ outcome: { outcome: "selected" } });
+  await until(() => f.driver.steers.length).toBe(1);
+  await until(async () => (await persisted(f.directory))[0].inbox[1].state).toBe("completed");
+  expect(f.driver.prompts).toHaveLength(1); expect(new Set(begins().map(call => call.body.dispatchId)).size).toBe(1);
+  f.driver.complete();
+});
+
 it.each(["delivered", "queued"] as const)("durably steers an active turn, retaining a %s provider response without a second attempt", async outcome => {
   const f = await setup(), first = delivery();
   f.driver.steerResult = outcome;

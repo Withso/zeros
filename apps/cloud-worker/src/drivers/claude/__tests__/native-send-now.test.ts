@@ -13,3 +13,4 @@ const open: Parameters<typeof expectSendNowMoves>[0] = async (fixture, native, e
 
 it.concurrent("lets Claude read a Send now message while its command and its helper go on", () => expectSendNowMoves(open), 25_000);
 it.concurrent("ends the command when the person presses Stop in the moment of the move", () => expectStopEndsMove(open), 25_000);
+it.concurrent("ends the command with Stop also when Claude Code refuses to end it", () => expectStopEndsMove(open, true), 25_000);
