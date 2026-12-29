@@ -53,6 +53,19 @@ d("cloud v2 shared base sweeps", () => {
     pool.query(`UPDATE cloud_v2_shared_bases SET superseded_at = clock_timestamp() - $2 * interval '1 day' WHERE name = $1`, [base, days]);
 
   describe("build claim", () => {
+    it("free starts waits before claiming the shared base and only asks when due", async () => {
+      const allow = vi.fn(async () => false);
+      boat.freeStarts = { allow };
+      await claimSharedBaseBuild(deps(A));
+      expect(boat.calls).toEqual([]);
+      expect(await bases.row(name(A))).toBeNull();
+      allow.mockResolvedValue(true);
+      expect(await claimSharedBaseBuild(deps(A))).toMatchObject({ code: "shared_base_ready", name: name(A) });
+      await claimSharedBaseBuild(deps(A));
+      expect(allow).toHaveBeenCalledTimes(2);
+      expect(boat.calls.filter(call => call.op === "create")).toHaveLength(1);
+    });
+
     it("builds the pinned runtime's base once, whatever ready copies say, nothing when off, and supersedes the older base", async () => {
       expect(await claimSharedBaseBuild(deps(A, { override: { kind: "off" } }))).toMatchObject({ code: "shared_base_off" });
       expect(boat.calls).toEqual([]);

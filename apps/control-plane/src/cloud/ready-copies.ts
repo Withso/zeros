@@ -95,6 +95,7 @@ export type CloudV2ReadyCopy = {
   idempotencyKey: string; machineId: string | null; machinePending: boolean; builtFromBase: string | null;
   computerBuildId: string | null; createdBy: string | null; result: ReadyCopyRepositoryResult[] | null;
   failureReason: string | null; failureRepository: string | null; failureStep: ReadyCopyStep | null; failureDetail: string | null;
+  pendingArchive?: { attemptAt: string | null; status: string | null };
   stale: boolean; refresh: boolean; machineDeletedAt: Date | null;
   inputs: string | null; manualRetry: boolean; trigger: ReadyCopyTrigger | null; triggeredBy: string | null;
   /** A finer reason for the history line: the submodules switch, which rebuilds as setup_changed. */
@@ -107,6 +108,7 @@ type Row = {
   idempotency_key: string; machine_id: string | null; machine_pending: boolean; built_from_base: string | null;
   computer_build_id: string | null; created_by: string | null; result: ReadyCopyRepositoryResult[] | null;
   failure_reason: string | null; failure_repository: string | null; failure_step: ReadyCopyStep | null; failure_detail: string | null;
+  archive_snapshot: { attemptAt: string | null; status: string | null } | null;
   stale: boolean; refresh: boolean; machine_deleted_at: Date | null;
   inputs: string | null; manual_retry: boolean; trigger: ReadyCopyTrigger | null; triggered_by: string | null; trigger_detail: "submodules_changed" | null;
   setup_output: string | null; detail_pruned_at: Date | null;
@@ -117,6 +119,7 @@ const copy = (row: Row): CloudV2ReadyCopy => ({
   idempotencyKey: row.idempotency_key, machineId: row.machine_id, machinePending: row.machine_pending,
   builtFromBase: row.built_from_base, computerBuildId: row.computer_build_id, createdBy: row.created_by, result: row.result,
   failureReason: row.failure_reason, failureRepository: row.failure_repository, failureStep: row.failure_step, failureDetail: row.failure_detail,
+  ...(row.state === "building" && row.archive_snapshot ? { pendingArchive: row.archive_snapshot } : {}),
   stale: row.stale, refresh: row.refresh, machineDeletedAt: row.machine_deleted_at, inputs: row.inputs, manualRetry: row.manual_retry,
   trigger: row.trigger, triggeredBy: row.triggered_by, triggerDetail: row.trigger_detail ?? null, setupOutput: row.setup_output, detailPrunedAt: row.detail_pruned_at,
   stoppedAt: row.stopped_at, lastForkedAt: row.last_forked_at, createdAt: row.created_at, startedAt: row.started_at, finishedAt: row.finished_at,
@@ -186,6 +189,14 @@ const REQUESTED_WITH_BASE = sql`FROM cloud_projects p JOIN organizations o ON o.
   JOIN cloud_v2_computers c ON c.org_id=p.org_id
   JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.org_id=c.org_id AND b.state='succeeded' AND b.base_only
   WHERE p.copy_requested_at IS NOT NULL`;
+// Matches prepare(): a create waits only while it has no forkable copy and time left.
+const foregroundCopy = (now: SqlFragment) => sql`(c.manual_retry OR coalesce(c.trigger IN
+    ('manual','project_created','repositories_changed','setup_changed','branch_changed','secrets_changed'), NOT c.refresh)
+  OR (EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.org_id=c.org_id AND w.project_id=c.project_id
+    AND w.state='creating' AND w.boat_sandbox_id IS NULL AND w.waiting_for_base_at IS NULL
+    AND w.created_at > ${now} - make_interval(secs => ${nonNegative(READY_COPY_FORK_WAIT_MS)}::double precision / 1000))
+    AND NOT EXISTS (SELECT 1 FROM cloud_v2_ready_copies r WHERE r.project_id=c.project_id AND r.state='ready'
+      AND NOT r.stale AND r.machine_id IS NOT NULL AND r.stopped_at > ${now} - make_interval(secs => ${nonNegative(READY_COPY_EXPIRY_MS)}::double precision / 1000))))`;
 const queuedCopies = (now: SqlFragment) => sql`FROM cloud_v2_ready_copies c
   JOIN organizations o ON o.id=c.org_id AND ${ORGANIZATION_AVAILABLE_SQL}
   WHERE c.state='building' AND c.started_at IS NULL AND (NOT c.refresh OR (
@@ -391,15 +402,44 @@ export class CloudV2ReadyCopies {
 
   /** Starts the oldest queued generation. First copies go first; refresh
    * starts stay within READY_COPY_REFRESH_STARTS across the deployment. */
-  async claim(now: Date): Promise<CloudV2ReadyCopy | null> {
-    const row = (await this.tx(async tx => {
-      await tx.query("/* lock_purpose='cloud-v2-ready-copy-claim' */ SELECT pg_advisory_xact_lock(hashtextextended('cloud-v2-ready-copy-claim',0))");
-      return tx.query<Row>(
-        `UPDATE cloud_v2_ready_copies SET started_at=$1, heartbeat_at=$1, updated_at=$1
-         WHERE id=(SELECT c.id ${queuedCopies(BOUND_NOW).text} ORDER BY c.refresh, c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
-         RETURNING *`, [now]);
-    })).rows[0];
-    return row ? copy(row) : null;
+  async claim(now: Date, freeStarts?: CloudV2Compute["freeStarts"]): Promise<CloudV2ReadyCopy | null> {
+    // Leave started_at empty while asking Boat. Build now can still make a
+    // pending renewal a foreground request. No lock spans the network call.
+    const take = async (onlyForeground: boolean): Promise<CloudV2ReadyCopy | null> => {
+      const row = await this.tx(async tx => {
+        await tx.query("/* lock_purpose='cloud-v2-ready-copy-claim' */ SELECT pg_advisory_xact_lock(hashtextextended('cloud-v2-ready-copy-claim',0))");
+        const queued = queuedCopies(BOUND_NOW);
+        const filter = onlyForeground ? sql`AND ${foregroundCopy(BOUND_NOW)}` : sql``;
+        const claimed = (await tx.query<Row>(
+          `UPDATE cloud_v2_ready_copies SET started_at=$1, heartbeat_at=$1, updated_at=$1
+           WHERE id=(SELECT c.id ${queued.text} ${filter.text} ORDER BY c.refresh, c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
+           RETURNING *`, [now])).rows[0];
+        if (claimed || !onlyForeground) return claimed;
+        return (await tx.query(`SELECT 1 ${queued.text} LIMIT 1`, [now])).rowCount ? "price" as const : null;
+      });
+      if (row === "price") return await freeStarts!.allow() ? take(false) : null;
+      return row ? copy(row) : null;
+    };
+    return take(!!freeStarts);
+  }
+
+  /** Build now can join a renewal already waiting for a free start. */
+  async requestNow(id: string, userId: string | null): Promise<void> {
+    await this.tx(tx => tx.query(`UPDATE cloud_v2_ready_copies SET manual_retry=true, trigger='manual', triggered_by=$2
+      WHERE id=$1 AND state='building' AND started_at IS NULL AND NOT manual_retry`, [id, userId]));
+  }
+
+  async foreground(id: string, now: Date): Promise<boolean> {
+    return this.tx(async tx => (await tx.query<{ requested: boolean }>(
+      `SELECT ${foregroundCopy(BOUND_NOW).text} AS requested FROM cloud_v2_ready_copies c WHERE c.id=$2`, [now, id])).rows[0]?.requested === true);
+  }
+
+  /** Keep the stopped machine and checkout list until its verification fork is free. */
+  async deferVerification(id: string, verification: { repositories: ReadyCopyRepositoryResult[]; stoppedAt: Date; archive: { attemptAt: string | null; status: string | null } }): Promise<void> {
+    await this.tx(tx => tx.query(`UPDATE cloud_v2_ready_copies SET started_at=NULL, heartbeat_at=NULL,
+      result=$2, stopped_at=$3, archive_snapshot=$4
+      WHERE id=$1 AND state='building' AND NOT machine_pending`, [id, JSON.stringify(verification.repositories),
+      verification.stoppedAt, JSON.stringify(verification.archive)]));
   }
 
   async heartbeat(id: string): Promise<void> {
@@ -947,11 +987,18 @@ export class CloudV2ReadyCopyBuilder {
       refresh: !!ready, inputs, trigger, ...(triggerDetail ? { triggerDetail } : {}) });
   }
 
+  private async joinRequested(organizationId: string, projectId: string, userId: string | null) {
+    const { copies, compute } = this.deps;
+    const job = await copies.building(organizationId, projectId);
+    if (job && !job.startedAt && compute.freeStarts) await copies.requestNow(job.id, userId);
+    return job;
+  }
+
   /** Build now (whoever may edit the project; the route checks): coalesces with
    * a running build, at most one manual start per project each READY_COPY_MANUAL_INTERVAL_MS. */
   async buildNow(organizationId: string, projectId: string, userId: string): Promise<CloudV2ReadyCopy | null> {
     const { copies } = this.deps, now = this.now();
-    const building = await copies.building(organizationId, projectId);
+    const building = await this.joinRequested(organizationId, projectId, userId);
     if (building) return building;
     if (!await copies.manualAllowed(projectId, now))
       throw new HttpError(429, "ready_copy_build_limited", "This project's copy was started a few minutes ago. Try again later.");
@@ -960,7 +1007,7 @@ export class CloudV2ReadyCopyBuilder {
 
   /** Retry now from the Cloud Computer page: a new generation whatever the backoff, which also starts it over. */
   async retryNow(organizationId: string, projectId: string, userId: string | null = null): Promise<CloudV2ReadyCopy | null> {
-    return (await this.deps.copies.building(organizationId, projectId)) ?? this.manual(organizationId, projectId, userId, this.now());
+    return (await this.joinRequested(organizationId, projectId, userId)) ?? this.manual(organizationId, projectId, userId, this.now());
   }
 
   private async manual(organizationId: string, projectId: string, userId: string | null, now: Date): Promise<CloudV2ReadyCopy | null> {
@@ -984,7 +1031,7 @@ export class CloudV2ReadyCopyBuilder {
     })) return;
     await this.maintain();
     if (this.closed) return;
-    const job = await this.deps.copies.claim(this.now());
+    const job = await this.deps.copies.claim(this.now(), this.deps.compute.freeStarts);
     if (job) await this.run(job);
     await this.cleanup();
     await this.deps.copies.forget();
@@ -1033,6 +1080,7 @@ export class CloudV2ReadyCopyBuilder {
         let machineId = candidate.machineId;
         // A create or fork whose reply was lost: the same key names its machine.
         if (!machineId && candidate.machinePending && now.getTime() - (candidate.startedAt ?? candidate.createdAt).getTime() < KEY_WINDOW_MS) {
+          if (compute.freeStarts && !await compute.freeStarts.allow()) continue;
           machineId = await this.machine(candidate).catch(error => { if (lostOrRefused(error)) return null; throw error; });
         }
         if (machineId) await deleteBoatMachine(compute, machineId, { kind: "ready-copy", organizationId: candidate.organizationId });
@@ -1076,6 +1124,12 @@ export class CloudV2ReadyCopyBuilder {
     const base = await copies.base(job.organizationId), project = await copies.project(job.projectId);
     if (!base) throw failure("ready_copy_base_changed");
     if (!project || project.organizationId !== job.organizationId || !project.buildable || !project.repositories.length) throw failure("ready_copy_project_changed");
+    if (job.pendingArchive && job.machineId && job.result && job.stoppedAt) {
+      if (!await this.archiveHoldsByFork(job.machineId, job, job.result)) throw failure("ready_copy_archive_incomplete");
+      if (!await copies.promote(job.id, { repositories: job.result, stoppedAt: job.stoppedAt, archive: job.pendingArchive }))
+        throw failure("ready_copy_superseded");
+      return;
+    }
     if (!await copies.machinePending(job.id)) return;
     const machineId = await this.machine(job);
     await copies.machineCreated(job.id, machineId);
@@ -1165,10 +1219,15 @@ export class CloudV2ReadyCopyBuilder {
       this.deps.logger?.warn(`[cloud-v2] ready copy archive incomplete (${stopped.failed ? "failed_attempt" : stopped.holds === null ? "unknown" : "no_completed_attempt"})`);
       throw failure("ready_copy_archive_incomplete");
     }
-    // Switchable: one throwaway fork reads the checkouts back from the archive itself.
-    if (this.deps.verifyArchiveByFork && !await this.archiveHoldsByFork(machineId, job, result)) throw failure("ready_copy_archive_incomplete");
-    const archive = { attemptAt: stopped.attemptAt?.toISOString() ?? null, status: stopped.status };
-    if (!await copies.promote(job.id, { repositories: result, stoppedAt: stopped.stoppedAt ?? this.now(), archive })) throw failure("ready_copy_superseded");
+    const saved = { repositories: result, stoppedAt: stopped.stoppedAt ?? this.now(),
+      archive: { attemptAt: stopped.attemptAt?.toISOString() ?? null, status: stopped.status } };
+    // A verification fork consumes a separate start.
+    if (this.deps.verifyArchiveByFork) {
+      if (compute.freeStarts && !await copies.foreground(job.id, this.now()) && !await compute.freeStarts.allow())
+        return copies.deferVerification(job.id, saved);
+      if (!await this.archiveHoldsByFork(machineId, job, result)) throw failure("ready_copy_archive_incomplete");
+    }
+    if (!await copies.promote(job.id, saved)) throw failure("ready_copy_superseded");
   }
 
   /** Whether every checkout of `result` is on the machine at its recorded commit (any commit when none was recorded). */
