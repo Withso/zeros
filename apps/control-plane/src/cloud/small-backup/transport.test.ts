@@ -89,6 +89,7 @@ it("refuses a size mismatch and an envelope from a different object", async () =
 it("binds a create-only PUT and exact GET range in the storage signatures without contacting storage", async () => {
   const store = signedObjects({ bucket: "fixture", endpoint: "https://storage.invalid", accessKeyId: "fixture", secretAccessKey: "fixture" });
   const headers = (url: string) => new URL(url).searchParams.get("X-Amz-SignedHeaders")!.split(";");
+  expect([...new URL(await store.put("fixture")).searchParams.keys()]).not.toContain("x-amz-checksum-crc32");
   expect(headers(await store.put("fixture"))).toContain("if-none-match");
   expect(headers(await store.range("fixture", 123))).toContain("range");
 });

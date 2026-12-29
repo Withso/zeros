@@ -1,7 +1,7 @@
-import { GetObjectCommand, HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { z } from "zod";
 import type { CloudAgentCredentialKeys } from "../../agent-credentials/agent-credential-envelope.js";
-import { cloudStorageClient, presignCloudStorage, type StaticCloudStorage } from "../storage-credentials.js";
+import { presignCloudStorage, type StaticCloudStorage } from "../storage-credentials.js";
 import { check } from "./git.js";
 import { issueKey, unlockKey, type Envelope } from "./keys.js";
 import type { MachineTicket } from "./machine.js";
@@ -10,7 +10,11 @@ import { GRANT_SECONDS, type SmallBackupStops } from "./stop-store.js";
 import { validate, type Pointer } from "./storage.js";
 
 export function signedObjects(storage: StaticCloudStorage) {
-  const client = cloudStorageClient(storage, 1), Bucket = storage.bucket;
+  // The bytes do not exist at signing time. The SDK default signs the
+  // checksum of an empty PUT, which is wrong for every sealed archive.
+  const { bucket: Bucket, endpoint, accessKeyId, secretAccessKey } = storage;
+  const client = new S3Client({ region: "auto", endpoint, forcePathStyle: true, maxAttempts: 1,
+    requestChecksumCalculation: "WHEN_REQUIRED", credentials: { accessKeyId, secretAccessKey } });
   return {
     put: (Key: string) => presignCloudStorage(client, new PutObjectCommand({ Bucket, Key, IfNoneMatch: "*" }), GRANT_SECONDS, storage),
     range: (Key: string, size: number) => presignCloudStorage(client,
