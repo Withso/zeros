@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import {
   designLayoutMenuState,
-  editLayer, openLayersDrawer, showPropertiesTab,
+  editLayer, openHomeLayers, openLayersDrawer, showPropertiesTab,
 } from "./ui-smoke-design-helpers.mjs";
 // An unmarked, visibly smaller HTML root must remain a real layer beneath the
 // canvas frame. Exercise both rows through the production inspector and API.
@@ -125,7 +125,12 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
   await committed(() =>
     layout.getByRole("switch", { name: "Clip content", exact: true }).click(),
   );
-  await openLayersDrawer(page);
+  const revealChildren = async () => {
+    await openHomeLayers(page);
+    if (await row.getAttribute("aria-expanded") !== "true") await row.locator("[data-layer-disclosure]").click();
+    await expect(childRow).toBeVisible();
+  };
+  await revealChildren();
   check(
     "canvas clipping preserves the authored frame's styles and layer rows",
     (await red.evaluate(
@@ -180,7 +185,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     fullBounds.x + fullBounds.width * 0.5,
     fullBounds.y + fullBounds.height * 0.5,
   );
-  await openLayersDrawer(page);
+  await openHomeLayers(page);
   check(
     "the outer frame takes precedence over a viewport-sized authored child",
     (await canvasRow.getAttribute("aria-selected")) === "true",
@@ -221,7 +226,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     () => runtime.locator("body > div[data-oid]").count(),
     "authored-frame-sibling-created",
   );
-  await openLayersDrawer(page);
+  await revealChildren();
   check(
     "drawing on the canvas background adds a sibling without replacing existing layers",
     (await red.count()) === 1 &&

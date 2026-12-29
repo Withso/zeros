@@ -46,11 +46,11 @@ export async function runDesignAskAgentSmoke({ page, check }) {
     await expect(heading).toHaveCount(1);
     await page.keyboard.press("Backspace");
     await page.keyboard.press("Delete");
-    // Its buttons belong to the chat as well: Space, Escape and Delete stay theirs.
+    // Delete and tool keys on the composer buttons must stay off the canvas.
     await slotComposer.locator("button").last().focus();
     await page.keyboard.press("Delete");
     await page.keyboard.press("v");
-    await page.keyboard.press("Escape");
+
     // Key handlers run synchronously; two painted frames let any state they set render.
     await paintedFrames(page);
     check("keys in the composer never edit the canvas", (await heading.count()) === 1);
@@ -65,6 +65,15 @@ export async function runDesignAskAgentSmoke({ page, check }) {
     check("scrolling over the composer leaves the canvas still", (await world.getAttribute("style")) === camera);
     await slotComposer.locator('[contenteditable="true"]').first().focus();
 
+    // With no editor menu left to close, Escape returns the draft to chat.
+    await page.keyboard.press("Escape");
+    await expect(slot).toHaveCount(0);
+    await expect(columnComposer).toContainText("Make the hero short");
+    await expect(heading).toHaveCount(1);
+    await viewport.focus();
+    await page.keyboard.press("ControlOrMeta+l");
+    await expect(slotComposer).toBeVisible();
+    await slotComposer.locator('[contenteditable="true"]').first().focus();
     await page.keyboard.press("ControlOrMeta+l");
     await expect(slot).toHaveCount(0);
     await expect(columnComposer).toBeVisible();
