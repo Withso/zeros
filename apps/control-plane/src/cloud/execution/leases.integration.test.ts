@@ -46,6 +46,75 @@ database("execution lease and retirement authority through the router", () => {
     expect([await begunAt(a.input.userMessageId), await begunAt(steer.input.userMessageId)]).toEqual([first, steered]);
   });
 
+  const outcome = (turn: Awaited<ReturnType<ExecutionFixture["dispatch"]>>, state: string) =>
+    f.worker("prompts/outcome", { userMessageId: turn.input.userMessageId, dispatchId: turn.begin.dispatchId, state });
+
+  it("begins a steer again as the next turn only once its turn is over, whichever report comes first", async () => {
+    const a = await f.dispatch(), steer = await f.dispatch(f.prompt(randomUUID(), { mode: "steer" }));
+    const again = async (dispatchId = steer.begin.dispatchId) => { const response = await f.worker("prompts/begin", { ...steer.begin, dispatchId }); return { status: response.status, body: await response.json() }; };
+    expect(await again()).toMatchObject({ status: 200, body: { mode: "steer", contextId: a.begun.contextId } });
+    expect(await again(randomUUID())).toMatchObject({ status: 409, body: { error: { code: "prompt_conflict" } } });
+    expect((await retire(a.begun.contextId)).status).toBe(200);
+    expect(await again()).toMatchObject({ status: 409, body: { error: { code: "actor_busy" } } });
+    expect((await outcome(a, "completed")).status).toBe(200);
+    const next = await again();
+    expect(next).toMatchObject({ status: 200, body: { mode: "prompt", state: "dispatching", actingUser: { userId: f.creator.id, userMessageId: steer.input.userMessageId } } });
+    expect(next.body.contextId).not.toBe(a.begun.contextId);
+    expect((await again()).body).toMatchObject({ mode: "prompt", contextId: next.body.contextId });
+    expect((await f.worker("prompts/ack", { userMessageId: steer.input.userMessageId, deliveryId: steer.begin.deliveryId, declinedDispatchId: steer.begin.dispatchId })).status).toBe(200);
+    expect((await pool.query("SELECT state,execution_context_id FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id=$2", [f.workspace.id, steer.input.userMessageId])).rows[0])
+      .toEqual({ state: "dispatching", execution_context_id: next.body.contextId });
+    expect((await outcome(steer, "completed")).status).toBe(200);
+    expect(await again()).toMatchObject({ status: 200, body: { dispatch: false, state: "completed" } });
+  });
+
+  it("never begins a steer again that its agent took", async () => {
+    const a = await f.dispatch(), steer = await f.dispatch(f.prompt(randomUUID(), { mode: "steer" }));
+    expect((await outcome(steer, "accepted")).status).toBe(200);
+    expect((await f.worker("prompts/ack", { userMessageId: steer.input.userMessageId, deliveryId: steer.begin.deliveryId, declinedDispatchId: steer.begin.dispatchId })).status).toBe(200);
+    expect((await outcome(a, "completed")).status).toBe(200); expect((await retire(a.begun.contextId)).status).toBe(200);
+    expect((await f.worker("prompts/begin", steer.begin)).status).toBe(409);
+    expect((await outcome(steer, "completed")).status).toBe(200);
+    expect(await (await f.worker("prompts/begin", steer.begin)).json()).toMatchObject({ dispatch: false, state: "completed" });
+  });
+
+  it("releases a declined steer only to the delivery and dispatch that held it", async () => {
+    await f.dispatch(); const steer = await f.dispatch(f.prompt(randomUUID(), { mode: "steer" }));
+    const report = async (declinedDispatchId: string, deliveryId = steer.begin.deliveryId) => {
+      const response = await f.worker("prompts/ack", { userMessageId: steer.input.userMessageId, deliveryId, declinedDispatchId });
+      return [response.status, (await response.json()).state];
+    };
+    expect(await report(randomUUID())).toEqual([200, "dispatching"]);
+    expect(await report(steer.begin.dispatchId, randomUUID())).toEqual([409, undefined]);
+    expect(await report(steer.begin.dispatchId)).toEqual([200, "inboxed"]);
+    expect(await report(steer.begin.dispatchId)).toEqual([200, "inboxed"]);
+  });
+
+  it("never accepts a declined dispatch again, whether or not a turn had it", async () => {
+    const a = await f.dispatch(), steer = await f.dispatch(f.prompt(randomUUID(), { mode: "steer" })), id = steer.input.userMessageId;
+    const report = async () => (await (await f.worker("prompts/ack", { userMessageId: id, deliveryId: steer.begin.deliveryId, declinedDispatchId: steer.begin.dispatchId })).json()).state;
+    const begin = async (dispatchId: string, deliveryId: string) => { const response = await f.worker("prompts/begin", { userMessageId: id, deliveryId, dispatchId }); return [response.status, (await response.json()).mode]; };
+    expect(await report()).toBe("inboxed");
+    expect(await begin(steer.begin.dispatchId, steer.begin.deliveryId)).toEqual([409, undefined]);
+    expect((await outcome(a, "completed")).status).toBe(200); expect((await retire(a.begun.contextId)).status).toBe(200);
+    expect(await begin(steer.begin.dispatchId, steer.begin.deliveryId)).toEqual([409, undefined]);
+    // The worker's next begin names the new delivery. A report that arrives after it changes nothing.
+    const next = randomUUID();
+    expect(await begin(next, steer.begin.dispatchId)).toEqual([200, "prompt"]);
+    expect(await report()).toBe("dispatching");
+    expect(await begin(next, steer.begin.dispatchId)).toEqual([200, "prompt"]);
+
+    // A message whose begin was refused while the chat was busy, and that is declined for that reason.
+    const waiting = f.prompt(); expect((await f.send(waiting, f.viewer)).status).toBe(201);
+    expect((await f.worker("prompts/outcome", { userMessageId: id, dispatchId: next, state: "completed" })).status).toBe(200);
+    const offered = (await (await f.worker("prompts/pull", { waitMs: 0 })).json()).prompts[0], declinedDispatchId = randomUUID();
+    const refused = { userMessageId: waiting.userMessageId, deliveryId: offered.deliveryId, dispatchId: declinedDispatchId };
+    expect((await f.worker("prompts/ack", { userMessageId: waiting.userMessageId, deliveryId: offered.deliveryId })).status).toBe(200);
+    expect(await (await f.worker("prompts/begin", refused)).json()).toMatchObject({ error: { code: "actor_busy" } });
+    expect(await (await f.worker("prompts/ack", { userMessageId: waiting.userMessageId, deliveryId: offered.deliveryId, declinedDispatchId })).json()).toEqual({ state: "inboxed" });
+    expect(await (await f.worker("prompts/begin", refused)).json()).toMatchObject({ error: { code: "prompt_conflict" } });
+  });
+
   it("rechecks a steer's own dispatch after a held login read", async () => {
     const parent = await f.dispatch();
     expect((await f.worker("turn-lease", parent.lease)).status).toBe(200);

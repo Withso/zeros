@@ -407,6 +407,21 @@ export async function runSetupObservationSmoke({ page, check }) {
             ).length,
         ),
       ).toBe(0);
+      if (placement !== "cloud") {
+        const tabs = probe.getByRole("tablist", { name: "Terminal sessions" });
+        const setup = tabs.getByRole("tab", { name: "Setup", exact: true });
+        await tabs.getByRole("tab", { name: "Test", exact: true }).click();
+        await probe.evaluate((id) => window.__zerosTerminalSmoke.setupSnapshot(id, "running", ""), id);
+        await expect(setup.locator(".bg-yellow-text")).toHaveCount(1);
+        await probe.evaluate((id) => window.__zerosTerminalSmoke.setupSnapshot(id, "passed", "old"), id);
+        await expect(setup.locator(".bg-green-text")).toHaveCount(1);
+        await probe.evaluate((id) => window.__zerosTerminalSmoke.setupSnapshot(id, null, ""), id);
+        await expect(setup.locator(".bg-green-text")).toHaveCount(0);
+        await setup.click();
+        await expect(output).toContainText("Not run since this workspace came back.");
+        await expect(output.getByRole("button", { name: "Run setup again" })).toBeEnabled();
+        check(`${placement} Setup forgets the previous result after restore`, true);
+      }
       expect(errors).toEqual([]);
     } finally {
       await probe.close();

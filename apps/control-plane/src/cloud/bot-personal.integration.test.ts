@@ -16,6 +16,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL }); });
   beforeEach(async () => {
     f = await executionFixture(pool, { personal: true, readyCopies: true, botsEnabled: true, lifecycle: true });
+    // A real developer role also grants staff Pro. Exercise the expiring
+    // account entitlement on its own, while retaining the real Bot role.
+    await pool.query("DELETE FROM staff_pro_benefits WHERE user_id=$1", [f.creator.id]);
+    f.creator.accountRevision = Number((await pool.query("SELECT auth_revision FROM users WHERE id=$1", [f.creator.id])).rows[0].auth_revision);
     await f.login(f.creator, "cursor");
     base = `/v1/cloud-v2/organizations/${f.organizationId}/bots`;
   });
@@ -52,7 +56,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
       { token, boot, features: features + ",history-batch-v1,turn-events-v1" });
     const answer = () => worker("bot-reply", { ...delivery, chatId, text: "Verified" });
     const finish = (state = "completed") => worker("prompts/outcome", { userMessageId, dispatchId, state });
-    return { id, answer, finish, batch };
+    return { id, answer, finish, batch, boot, token, dispatchId, userMessageId };
   }
 
   it("lists only with the Personal switch and an internal owner", async () => {
@@ -296,6 +300,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
     expect((await submit()).status).toBe(200);
     expect(await sent()).toBe(1);
     expect((await history(path)).queue).toEqual([]);
+  });
+
+  it("records a refused login when Pro ends during a Bot answer without leaving work running", async () => {
+    const path = await make();
+    const { boot, token, dispatchId, userMessageId } = await running(path);
+    await expire();
+    const response = await f.worker("prompts/outcome", { dispatchId, userMessageId, state: "failed" },
+      { boot, token, botFailureReason: "auth-required" });
+    expect(response.status).toBe(200);
+    expect(await history(path)).toMatchObject({ activity: "failed", retryMessageId: null,
+      messages: [{ status: "failed", failureReason: "auth-required" }] });
+    expect((await post(path + "/messages/" + userMessageId + "/retry", {})).status).toBe(403);
+    await renew();
+    expect((await history(path)).retryMessageId).toBe(userMessageId);
   });
 
   it("shows a refused late answer as failed and never auto-sends on replay after renewal", async () => {

@@ -861,7 +861,8 @@ export function TerminalPanel({
                   prefetchSettingsForRepo(activeWs.repoRoot);
               }}
               onRun={startRun}
-              onRunSetup={handleRunSetup}
+              onRunSetup={isRemoteDestinationValue(folderKey) && (!runControl.remote || runControl.remote.blocked)
+                ? undefined : handleRunSetup}
               setupRunDisabled={setupRunDisabled}
               onStop={stopRun}
               onOpenPreview={openRunPreview}
@@ -1297,8 +1298,8 @@ function useSetupTabDot(
     folderRef.current = folderKey;
     const prev = sameFolder ? prevRef.current : null;
     prevRef.current = status;
-    if (!sameFolder || setupActive) {
-      setUnseen(null); // switched away, or seen — the in-panel badge conveys it
+    if (!sameFolder || setupActive || status === null) {
+      setUnseen(null); // A restored checkout has no previous outcome to announce.
       return;
     }
     // Any observed change ONTO an outcome counts as an unseen result — not
@@ -1310,7 +1311,7 @@ function useSetupTabDot(
       setUnseen(status);
     }
   }, [folderKey, status, setupActive]);
-  if (setupActive) return null;
+  if (setupActive || status === null) return null;
   if (status === "running") return "running";
   return unseen;
 }
