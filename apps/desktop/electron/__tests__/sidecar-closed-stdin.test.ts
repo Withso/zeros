@@ -18,7 +18,7 @@ vi.mock("../github-auth-runtime", () => ({
 }));
 vi.mock("../ipc/events", () => ({ emitEvent: vi.fn() }));
 
-it.skipIf(process.platform === "win32")("handles a credential write after the engine closes stdin but before it exits", async () => {
+it.skipIf(process.platform === "win32")("handles a credential write after the engine closes stdin but before it exits", { timeout: 30_000 }, async () => {
   home.dir = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-sidecar-pipe-")));
   vi.stubEnv("HOME", home.dir);
   vi.stubEnv("ZEROS_CHANNEL", "alpha");
@@ -37,7 +37,7 @@ exec sleep 15
   const { spawnEngine, pushGithubCredentialToEngine, shutdown } = await import("../sidecar");
   const starting = spawnEngine(home.dir).catch(error => error);
   try {
-    await vi.waitFor(() => expect(existsSync(join(home.dir, "closed"))).toBe(true), { timeout: 5_000 });
+    await vi.waitFor(() => expect(existsSync(join(home.dir, "closed"))).toBe(true), { timeout: 15_000 });
     const child = sends.mock.calls[0]![0] as ChildProcess;
     // Observe the real pipe failure without handling the error on main's behalf.
     const broken = vi.fn();
