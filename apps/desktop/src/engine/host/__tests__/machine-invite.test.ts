@@ -11,7 +11,8 @@ import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
 import { inviteMachine, PAIRING_ENDED } from "../machine-invite";
 import { writeServiceMarker } from "../service-marker";
 import { SERVICE_EXIT } from "../service-exit";
-import { madeProfileRoot, windowsTimeout } from "./profile-fixtures";
+import * as windowsProfile from "../windows-profile";
+import { madeProfileRoot, onWindows, windowsTimeout } from "./profile-fixtures";
 
 /** An organization's computer whose administrator approved a device. `offers`: what each look at its list says of the full terminal. */
 function computer(offers: (look: number) => boolean | undefined | Error, called: string | null = "org-host", kind: string | null = "organization") {
@@ -131,6 +132,15 @@ describe("beside the line, a device that asks through Zeros", () => {
 
   describe("losing the host while waiting for a device", () => {
     it.each(["personal", "organization"])("recognizes a delayed removal of the same %s computer", async kind => {
+      if (onWindows) {
+        const inspect = windowsProfile.inspectWindowsFile;
+        const timing = vi.spyOn(windowsProfile, "inspectWindowsFile").mockImplementation(async (...args) => {
+          const start = performance.now();
+          try { return await inspect(...args); }
+          finally { console.log(kind, Math.round(performance.now() - start), "ms"); }
+        });
+        onTestFinished(() => timing.mockRestore());
+      }
       const w = own({ kind, review(root, profileId) {
         const timer = setTimeout(() => writeServiceMarker(root, profileId, SERVICE_EXIT.ended), 50);
         onTestFinished(() => clearTimeout(timer));
