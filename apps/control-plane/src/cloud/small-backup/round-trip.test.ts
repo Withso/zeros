@@ -48,3 +48,40 @@ it("recovers two independent indexes and working folders, other branches and the
     expect(git(target, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
   }
 });
+
+it("preserves a paused rebase's original tip, conflict bytes and all three index stages", async () => {
+  const { main, second, source, fresh } = fixture();
+  for (const [root, value] of [[main, "left"], [second, "right"]] as const) {
+    writeFileSync(join(root, "file"), value);
+    git(root, "commit", "-qam", value);
+  }
+  const original = git(second, "rev-parse", "HEAD");
+  expect(() => git(second, "rebase", "main")).toThrow();
+  const stages = git(second, "ls-files", "--unmerged");
+  expect(stages.split("\n")).toHaveLength(3);
+  const save = await captureSmallBackup([source]);
+  const target = fresh();
+  const recovery = await restoreBranches(save, "repo", target);
+  const branch = "recovered/detached-" + git(second, "rev-parse", "HEAD").slice(0, 12);
+  expect(git(target, "rev-parse", branch + "-original")).toBe(original);
+  await restoreEdits(recovery, branch);
+  expect(git(target, "ls-files", "--unmerged")).toBe(stages);
+  expect(readFileSync(join(target, "file"))).toEqual(readFileSync(join(second, "file")));
+  expect(git(second, "ls-files", "--unmerged")).toBe(stages);
+  expect(existsSync(join(target, ".git/rebase-merge"))).toBe(false);
+});
+
+it("stops before changing a destination with a missing prerequisite or existing work", async () => {
+  const { source, fresh, root } = fixture();
+  const save = await captureSmallBackup([source]);
+  git(root, "init", "-q", "missing");
+  await expect(restoreBranches(save, "repo", join(root, "missing"))).rejects.toThrow("backup_git_failed");
+  expect(git(join(root, "missing"), "branch", "--list")).toBe("");
+  const target = fresh();
+  git(target, "branch", "recovered/main");
+  const restored = await restoreBranches(save, "repo", target);
+  expect(restored.trees.has("recovered/main-2")).toBe(true);
+  writeFileSync(join(target, ".env"), "existing");
+  await expect(restoreEdits(restored, "recovered/main-2")).rejects.toThrow();
+  expect(readFileSync(join(target, ".env"), "utf8")).toBe("existing");
+});
