@@ -220,10 +220,11 @@ async function exercise({ page, check }) {
   await page.keyboard.press("v");
   await page.keyboard.press("Escape");
   await expect(item("note")).not.toHaveAttribute("data-selected", "");
-  await page.evaluate(async (camera) => {
+  const setCamera = (camera) => page.evaluate(async (next) => {
     const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-    useDesignWorkspaceUiStore.getState().setViewport("ws_design_pages_harness", camera);
-  }, cameraBeforeItemPan);
+    useDesignWorkspaceUiStore.getState().setViewport("ws_design_pages_harness", next);
+  }, camera);
+  await setCamera(cameraBeforeItemPan);
   await expect.poll(async () => Math.round((await item("note").boundingBox()).x)).toBe(Math.round(noteBefore.x));
 
   // Export PNG captures inside the frame's own document; items are never in it.
@@ -348,16 +349,14 @@ async function exercise({ page, check }) {
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-design-canvas-item][data-selected]")).toHaveCount(0);
   const mounted = await items().count();
-  await page.evaluate(async () => {
-    const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-    const store = useDesignWorkspaceUiStore.getState();
-    const view = store.byWorkspace.ws_design_pages_harness;
-    store.setViewport("ws_design_pages_harness", { zoom: view.zoom, panX: view.panX - 20_000, panY: view.panY });
-  });
+  const itemCamera = await cameraOf();
+  await setCamera({ ...itemCamera, panX: itemCamera.panX - 20_000 });
   await expect(items()).toHaveCount(0);
   check("items far off screen are not mounted", mounted === 4, String(mounted));
   await viewport.focus();
   await page.keyboard.press("Shift+Digit1");
   await expect(page.locator('[data-design-frame="page-1/home.html"]')).toBeInViewport();
+  // Fit zooms to the frames. These four items were drawn beyond their bounds.
+  await setCamera(itemCamera);
   await expect(items()).toHaveCount(4);
 }

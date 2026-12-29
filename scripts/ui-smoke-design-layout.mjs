@@ -409,6 +409,9 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
     rows.length === 2 && rows.every((row) => row.scrollWidth <= row.width),
     JSON.stringify(rows),
   );
+  // Center uses read-only calc() expressions. Pick editable pixel offsets.
+  await constrain("x", "Left");
+  await constrain("y", "Top");
   // These fields size to their contents. Measure the typed value, then
   // cancel each edit so none of the following geometry depends on this test.
   const fields = page.locator(

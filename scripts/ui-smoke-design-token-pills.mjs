@@ -121,6 +121,8 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
   await pillOf("border-radius").click();
   const picker = page.locator("[data-design-token-picker]");
   await picker.waitFor();
+  const choices = () => picker.locator("[data-design-token-option]").evaluateAll(options =>
+    options.map(option => option.dataset.designTokenOption).sort());
   const groups = await picker.locator('[role="group"]').evaluateAll((nodes) =>
     nodes.map((node) => node.getAttribute("aria-label")),
   );
@@ -129,10 +131,10 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
     groups.includes("Radius") &&
       groups.includes("Spacing") &&
       (await picker.locator('[data-design-token-option="--bg2"]').count()) === 0 &&
-      (await picker.locator('[data-design-token-option="--radius-md"]').getAttribute("aria-pressed")) === "true" &&
-      ((await picker.textContent()) ?? "").includes("A size field lists size tokens only."),
+      (await picker.locator('[data-design-token-option="--radius-md"]').getAttribute("aria-pressed")) === "true",
     groups.join(","),
   );
+  expect(await choices()).toEqual(["--radius-lg", "--radius-md", "--space-2", "--space-4", "--text-heading-lg", "--text-heading-lg--line-height", "--text-xs"]);
   await picker.getByRole("searchbox", { name: "Search size tokens" }).fill("nothing like it");
   check(
     "a search that matches nothing says so",
@@ -234,8 +236,9 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
   check(
     "the text style picker lists text styles with their measure",
     ((await picker.textContent()) ?? "").includes("13 on an 18 line") &&
-      ((await picker.textContent()) ?? "").includes("A text field lists text styles only."),
+      (await picker.locator('[data-design-token-option="--text-heading-lg"]').getAttribute("aria-pressed")) === "true",
   );
+  expect(await choices()).toEqual(["--text-heading-lg", "--text-xs"]);
   await picker.locator('[data-design-token-option="--text-xs"]').click();
   await expect.poll(() => Promise.all([style("home-heading", "font-size"), style("home-heading", "line-height")]))
     .toEqual(["var(--text-xs)", "var(--text-xs--line-height)"]);

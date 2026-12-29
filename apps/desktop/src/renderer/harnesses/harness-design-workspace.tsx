@@ -86,7 +86,7 @@ const HARNESS_LAYER_COUNT = new URLSearchParams(window.location.search).has(
 const styleSourcesHarness = new URLSearchParams(window.location.search).has(
   "styleSources",
 );
-const HARNESS_STYLE_SOURCES: DesignWorkspaceSnapshotWire["styleSources"] = [
+const HARNESS_STYLE_SOURCES: NonNullable<DesignWorkspaceSnapshotWire["styleSources"]> = [
   {
     id: "app",
     title: "App tokens",
@@ -952,7 +952,7 @@ async function main() {
     ...(styleOriginsHarness
       ? {
           styleSources: [
-            { ...HARNESS_STYLE_SOURCES![0]!, title: "App styles", kind: "tailwind", status: "ready" as const, messages: [], themes: [],
+            { ...HARNESS_STYLE_SOURCES[0]!, title: "App styles", kind: "tailwind", status: "ready" as const, messages: [], themes: [],
               tokens: [] },
           ],
           styleSourceErrors: [],
@@ -966,9 +966,9 @@ async function main() {
     ...(tokenPillsHarness
       ? {
           styleSources: [
-            { ...HARNESS_STYLE_SOURCES![0]!, title: "App styles", status: "ready" as const, messages: [], themes: [],
+            { ...HARNESS_STYLE_SOURCES[0]!, title: "App styles", status: "ready" as const, messages: [], themes: [],
               tokens: [{ name: "--surface", value: "gainsboro", themeValues: {} }] },
-            { ...HARNESS_STYLE_SOURCES![1]!, title: "Brand kit", status: "ready" as const, messages: [],
+            { ...HARNESS_STYLE_SOURCES[1]!, title: "Brand kit", status: "ready" as const, messages: [],
               tokens: [{ name: "--brand-accent", value: "rebeccapurple", themeValues: {} }] },
           ],
           styleSourceErrors: [],
@@ -983,7 +983,7 @@ async function main() {
       ? { styleSources: HARNESS_STYLE_SOURCES, styleSourceErrors: [] }
       : designTokensHarness
         ? {
-            styleSources: [{ ...HARNESS_STYLE_SOURCES![0]!, title: "App styles", status: "ready" as const, messages: [] }],
+            styleSources: [{ ...HARNESS_STYLE_SOURCES[0]!, title: "App styles", status: "ready" as const, messages: [] }],
             styleSourceErrors: [],
           }
         : {}),
