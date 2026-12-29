@@ -43,6 +43,7 @@ import {
 } from "lucide-react";
 
 import { cn } from "../../shared/ui/cn";
+import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import { StatusIcon } from "../../shared/ui/primitives/status-icon";
@@ -545,6 +546,7 @@ export function DashboardPage() {
         };
       });
   return (
+    <ActivityScope.Provider value={active}>
     <div className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
       <div
         className="flex shrink-0 items-center gap-3 px-6 pt-4 pb-3"
@@ -662,6 +664,7 @@ export function DashboardPage() {
         />
       )}
     </div>
+    </ActivityScope.Provider>
   );
 }
 

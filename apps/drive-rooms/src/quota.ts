@@ -70,6 +70,9 @@ export class Quota {
     }
     return true;
   }
+  get drive() {
+    return this.state?.account.drive;
+  }
   get next() {
     if (this.barrier?.blocked) return Infinity;
     return Math.min(this.state?.report ?? Infinity, this.state?.recount ?? Infinity);
@@ -104,12 +107,13 @@ export class Quota {
   start(store: Storage) {
     this.used ??= store.liveBytes();
   }
-  charge(delta: number, create: boolean, text: boolean) {
-    const next = this.used! + delta;
+  held = 0;
+  check(delta: number, create: boolean, text: boolean, credit = 0) {
+    const next = this.used! + delta + this.held - credit;
     const edit = !create && text;
     const cap = this.share && (edit ? this.share.maximum : this.share.normal);
     if ((create || delta > 0) && (cap === undefined || next > cap || (create && !delta && next === cap))) {
-      const need = Math.max(next, this.used! + 1);
+      const need = Math.max(next, this.used! + this.held - credit + 1);
       if (
         !this.refused ||
         Date.now() >= this.refused.until ||
@@ -118,17 +122,21 @@ export class Quota {
         throw new NeedSpace(need, edit);
       throw new Refusal("full", "Organization storage is full.");
     }
+  }
+  charge(delta: number) {
     if (delta < 0) {
       this.reduced = true;
       this.refused = undefined;
     }
-    this.used = next;
+    this.used! += delta;
   }
   async reserve({ need, edit }: NeedSpace) {
     const s = this.state!;
     this.share = undefined;
 
-    this.share = await this.organizations.getByName(s.account.org).reserve(s.account, this.used!, need, edit);
+    this.share = await this.organizations
+      .getByName(s.account.org)
+      .reserve(s.account, this.used!, need, edit, false, undefined, this.held);
     this.refused =
       this.share.available === undefined ? undefined : { ...this.share.available, until: Date.now() + 3000 };
   }
@@ -139,6 +147,12 @@ export class Quota {
       state.report = now + 60000;
       this.persist();
     }
+  }
+  release(now: number) {
+    if (!this.state) return;
+    this.state.report = now;
+    this.refused = undefined;
+    this.persist();
   }
   get returning() {
     return this.reduced;
@@ -151,7 +165,9 @@ export class Quota {
     if (recount || this.used === undefined) this.used = store.liveBytes();
     const corrected = recount && previous !== undefined && previous !== this.used;
     this.share = undefined;
-    await this.organizations.getByName(s.account.org).reserve(s.account, this.used!, 0, false, corrected);
+    await this.organizations
+      .getByName(s.account.org)
+      .reserve(s.account, this.used!, 0, false, corrected, undefined, this.held);
     this.reduced = false;
 
     if (recount) delete s.recount;

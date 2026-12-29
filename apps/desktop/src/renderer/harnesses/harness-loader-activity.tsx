@@ -10,7 +10,7 @@ import { WorkingDuration } from "../shared/ui/loading/live-duration";
 import { ZerosSpinner } from "../shared/ui/loading/zeros-spinner";
 import { RunStream } from "../shared/ui/loading/run-stream";
 
-const local = new URLSearchParams(location.search).get("legacy") !== "1";
+const owned = new URLSearchParams(location.search).get("owner") !== "0";
 const wallTime = Date.now;
 let elapsedShift = 0;
 Date.now = () => wallTime() + elapsedShift;
@@ -29,7 +29,7 @@ declare global {
       move: (offscreen: boolean) => void;
       hide: (hidden: boolean) => void;
       elapse: (ms: number) => void;
-      shimmerPhaseGap: () => number;
+      phrase: () => { words: string | null; sweptMs: number };
       unmount: () => void;
     };
   }
@@ -37,7 +37,7 @@ declare global {
 function Fixture() {
   const [active, setActive] = useState(true);
   window.loaderActivityFixture.retain = next => flushSync(() => setActive(next));
-  return <ActivityScope.Provider value={local ? active : undefined}>
+  return <ActivityScope.Provider value={owned ? active : undefined}>
     <main id="activity-owner" className="flex items-center gap-6 p-6 text-fg1" style={{ position: "absolute", top: 0 }}>
       <ZerosSpinner variant="stream" />
       <ZerosSpinner variant="agent" />
@@ -59,12 +59,10 @@ window.loaderActivityFixture = {
   move: offscreen => { document.getElementById("activity-owner")!.style.top = offscreen ? "2000px" : "0"; },
   hide: hidden => { document.getElementById("activity-owner")!.style.visibility = hidden ? "hidden" : "visible"; },
   elapse: ms => { elapsedShift += ms; },
-  shimmerPhaseGap: () => {
+  phrase: () => {
     const element = document.querySelector(".zeros-gibberish-thinking")!;
-    const progress = element.getAnimations()[0]?.effect?.getComputedTiming().progress ?? -1;
-    const expected = ((Date.now() - startedAt) % 3_000) / 3_000;
-    const gap = Math.abs(expected - progress);
-    return Math.min(gap, 1 - gap);
+    const sweep = element.getAnimations().find(animation => animation instanceof CSSAnimation);
+    return { words: element.textContent, sweptMs: Number(sweep?.currentTime ?? -1) };
   },
   unmount: () => flushSync(() => root.unmount()),
 };

@@ -1,6 +1,7 @@
 import { distinctProviderLog, quietProviderNotice } from "@zeros/protocol/provider-notice-policy";
 import { claudeUncheckedAutoCode, claudeUncheckedAutoDenials, claudeUncheckedAutoMessage } from "@zeros/protocol/claude-auto-mode";
 import { claudeCompactionContent, CLAUDE_COMPACTION_ID_PREFIX } from "@zeros/protocol/claude-compaction";
+import { claudeMovedCommandOutput } from "@zeros/protocol/claude-send-now";
 
 import { isBackgroundCommand } from "../../../../../shared/background-command";
 import { ClaudeQueryUsage } from "./usage-accounting";
@@ -2870,7 +2871,8 @@ export class ClaudeStreamTranslator {
     // Tool results — emit as tool_call_update with completed status.
     for (const b of blocks) {
       if (b.type !== "tool_result") continue;
-      const tool = b as unknown as ClaudeToolResultBlock;
+      const native = b as unknown as ClaudeToolResultBlock, movedOutput = resultCount === 1 ? claudeMovedCommandOutput(event.tool_use_result) : undefined;
+      const tool = movedOutput === undefined ? native : { ...native, content: movedOutput };
       if (typeof tool.tool_use_id !== "string" || !tool.tool_use_id) continue;
       const nativeTool = this.toolInputs.get(tool.tool_use_id);
       if (nativeTool && !event.parent_tool_use_id && !tool.is_error && resultCount === 1)

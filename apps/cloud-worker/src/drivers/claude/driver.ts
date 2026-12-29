@@ -14,6 +14,7 @@ import { CLAUDE_MID_RUN_CONTEXT_REFRESH_MS, mapClaudeContextUsage } from "@zeros
 import { cloudAgentInstructions, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
+import { CLAUDE_MOVABLE_TOOLS, ClaudeSendNow } from "@zeros/protocol/claude-send-now";
 import { driverTiming } from "../../agent-timings";
 import { persistCompileCache } from "../../compile-cache";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
@@ -32,7 +33,8 @@ import { WorkspaceError } from "../../workspace/scope";
 
 export const CLAUDE_VERSION = "0.3.356";
 interface NativeQuery extends AsyncIterable<unknown> {
-  interrupt(): Promise<unknown>; setModel(model: string): Promise<void>; close(): void;
+  /** The SDK takes the option, but its types leave it out. */
+  interrupt(options?: { cancelQueued: true }): Promise<unknown>; setModel(model: string): Promise<void>; close(): void;
   applyFlagSettings: Query["applyFlagSettings"];
   setPermissionMode?: Query["setPermissionMode"];
   getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
@@ -40,6 +42,7 @@ interface NativeQuery extends AsyncIterable<unknown> {
   supportedAgents?: () => Promise<unknown[]>;
   mcpServerStatus?: Query["mcpServerStatus"];
   stopTask?: Query["stopTask"];
+  backgroundTasks?: Query["backgroundTasks"];
 }
 /** The SDK's 1.3 MB entry and its dependencies load once, on first use. */
 let sdkQuery: Promise<NonNullable<ClaudeOptions["query"]>> | undefined;
@@ -78,6 +81,8 @@ interface Process {
   /** The auto-compact window this query's flag layer holds; absent = none. */
   autoCompactWindow?: number;
   contextReadAt?: number;
+  /** Lets this query read a Send now message during a command. */
+  sendNow: ClaudeSendNow;
 }
 interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean; botFailed?: boolean }
 interface Receipt extends Deferred<SteerOutcome> { timer?: ReturnType<typeof setTimeout> }
@@ -148,7 +153,7 @@ export class ClaudeDriver implements Driver {
     if (input.modeId !== undefined && input.modeId !== "plan" && input.modeId !== "bypass") throw new Error("Invalid Claude mode.");
     this.modeId = input.modeId ?? "bypass";
     this.mapper = new ClaudeStreamTranslator({ sessionId: input.sessionId, streamPartials: true,
-      onLog: message => logProviderDiagnostic("claude", input, message), emit: event => this.emit(event) });
+      onLog: message => logProviderDiagnostic("claude", input, message), emit: event => { if (!this.process?.sendNow.holds(event)) this.emit(event); } });
     return { nativeSessionId: this.nativeSessionId, ...(!this.resumed ? { provisional: true } : {}), ...(fresh ? { resumedFresh: true as const } : {}) };
   }
 
@@ -262,12 +267,13 @@ export class ClaudeDriver implements Driver {
     finally { clearTimeout(timer); }
   }
 
-  async steer(content: ContentBlock[]): Promise<SteerOutcome> {
+  async steer(content: ContentBlock[], options?: { sendNow?: boolean }): Promise<SteerOutcome> {
     const process = this.process, turn = this.active;
     if (!process || !turn || this.stopping || this.disposed || this.steers.size >= 128) return "queued";
     const message = nativeContent(content), uuid = randomUUID(), receipt = createDeferred<SteerOutcome>();
     this.steers.set(uuid, receipt); turn.uuids.add(uuid);
     process.input.push({ type: "user", uuid, session_id: this.nativeSessionId!, message: { role: "user", content: message }, parent_tool_use_id: null });
+    if (options?.sendNow) process.sendNow.sent(uuid);
     return receipt.promise;
   }
 
@@ -395,6 +401,7 @@ export class ClaudeDriver implements Driver {
     if (this.stopping) return this.stopping;
     const process = this.process;
     if (!process) return Promise.resolve();
+    const moved = process.sendNow.stopped();
     // The SDK's public interrupt signature cannot guarantee cancellation of
     // all queued input. Retire this query, then resume only on an explicit send.
     this.detach(process);
@@ -402,7 +409,11 @@ export class ClaudeDriver implements Driver {
     const stop = (async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([process.query.interrupt(), new Promise<void>(resolve => { timer = setTimeout(resolve, this.options.interruptTimeoutMs ?? 5_000); })]);
+        // Otherwise Claude starts a waiting message before the query closes.
+        const interrupted = process.query.interrupt({ cancelQueued: true });
+        // An interrupt leaves background work running, and the move may win. Closing gives it another moment.
+        for (const taskId of moved) void Promise.resolve(process.query.stopTask?.(taskId)).catch(() => {});
+        await Promise.race([interrupted, new Promise<void>(resolve => { timer = setTimeout(resolve, this.options.interruptTimeoutMs ?? 5_000); })]);
       } catch { /* Closing the retired query also stops unsupported controls. */ }
       finally { clearTimeout(timer); process.query.close(); }
     })();
@@ -438,6 +449,7 @@ export class ClaudeDriver implements Driver {
     // bypass forbids canUseTool, so only AskUserQuestion receives a hook.
     const fullAccessQuestions = this.modeId === "bypass" && !!session.onQuestion;
     let process: Process | undefined;
+    const sendNow = new ClaudeSendNow(() => process && this.process === process ? process.query : undefined, event => this.emit(event));
     const model = reviewModel ?? this.model;
     // A review process runs at the repository's review effort and Fast; the chat's process at its own.
     const effort = reviewModel ? session.reviewEffort ?? this.effort : this.effort;
@@ -454,23 +466,23 @@ export class ClaudeDriver implements Driver {
       permissionMode: this.nativeMode(this.modeId),
       ...(fullAccessQuestions ? { permissionPromptToolName: "stdio" } : {}),
       ...(this.modeId === "bypass" ? { allowDangerouslySkipPermissions: true } : {
-        canUseTool: (name, input, options) => process && this.process === process
-          ? this.canUseTool(process, name, input, options) : Promise.resolve({ behavior: "deny", message: "This turn ended." }),
+        canUseTool: sendNow.whileAsking((name, input, options): Promise<PermissionResult> => process && this.process === process
+          ? this.canUseTool(process, name, input, options) : Promise.resolve({ behavior: "deny", message: "This turn ended." })),
         // Plan may apply Auto mode's check. Claude runs an unchecked call the
         // callback allows, so ask only when the chat's creator answers prompts.
         ...(session.onPermission ? { askWhenAutoModeCannotCheck: true } : {}),
       }),
       includePartialMessages: true, persistSession: true, settingSources: ["user", "project", "local"],
       systemPrompt: { type: "preset", preset: "claude_code", append: cloudAgentInstructions(session) },
-      onUserDialog: (request, options) => process && this.process === process && !this.disposed
-        ? this.dialog(process, request, options?.signal) : Promise.resolve({ behavior: "cancelled" }),
-      onElicitation: async (request, options) => {
+      onUserDialog: sendNow.whileAsking((request, options) => process && this.process === process && !this.disposed
+        ? this.dialog(process, request, options?.signal) : Promise.resolve({ behavior: "cancelled" })),
+      onElicitation: sendNow.whileAsking(async (request, options) => {
         if (!process || this.process !== process || this.disposed) return { action: "cancel" };
         if (session.onQuestion && request.mode !== "url") return this.elicit(process, request, options?.signal);
         // A sign-in link opens on the person's device, which a cloud turn can't reach.
         this.emit(unsupportedInputNotice(session.sessionId, "elicitation"));
         return { action: "cancel" };
-      },
+      }),
       supportedDialogKinds: session.onQuestion ? ["ask_user_question"] : [],
       hooks: {
         // A hook and not canUseTool: Claude goes on applying every deny and ask rule after a hook's yes.
@@ -478,7 +490,7 @@ export class ClaudeDriver implements Driver {
           process?.fullAccess === "holds" && this.process === process && this.modeId === "bypass" && hook.hook_event_name === "PreToolUse"
             ? claudeBypassHookOutput(hook.tool_name) : {}] }] } : {}),
         ...(fullAccessQuestions ? { PreToolUse: [{ matcher: "^AskUserQuestion$", timeout: CLOUD_INPUT_TIMEOUT_MS / 1_000 + 5,
-          hooks: [async (hook, toolUseID, options) => {
+          hooks: [sendNow.whileAsking(async (hook, toolUseID, options) => {
             if (hook.hook_event_name !== "PreToolUse" || hook.tool_name !== "AskUserQuestion") return {};
             const payload = record(hook.tool_input), denied = () => claudeQuestionHookOutput(payload);
             if (!process || this.process !== process || this.disposed || process.abort.signal.aborted || options.signal.aborted) return denied();
@@ -494,7 +506,7 @@ export class ClaudeDriver implements Driver {
               return claudeQuestionHookOutput(payload, this.process === process && !this.disposed && !signal.aborted ? response : undefined);
             } catch { return denied(); }
             finally { clearTimeout(timer); }
-          }],
+          })],
         }] } satisfies Partial<NonNullable<Options["hooks"]>> : {}),
         // Claude refuses the prompt when no answer comes in time, after 30 seconds by itself. This one answers at once, so a late
         // answer only means that the machine stood still, and the work waits for it.
@@ -508,6 +520,7 @@ export class ClaudeDriver implements Driver {
           }
           return {};
         }] }],
+        PostToolUse: [{ matcher: CLAUDE_MOVABLE_TOOLS, timeout: 600, hooks: [async hook => sendNow.note(hook)] }],
         // Claude waits for this before it confirms the compaction. A subagent's own compaction has no row here.
         PostCompact: [{ timeout: 600, hooks: [async (hook) => {
           if (process && this.process === process && !this.disposed && hook.hook_event_name === "PostCompact" && !hook.agent_id) {
@@ -540,7 +553,7 @@ export class ClaudeDriver implements Driver {
       options.canUseTool = async (name, input) => allowedTools.includes(name)
         ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: "Outside the Bot role." };
     }
-    process = { reviewModel, query: start({ prompt: input, options }), input, modeId: this.modeId, abort: new AbortController(), questions: new Map(),
+    process = { reviewModel, query: start({ prompt: input, options }), input, modeId: this.modeId, abort: new AbortController(), questions: new Map(), sendNow,
       ...(this.autoCompactWindow !== undefined ? { autoCompactWindow: this.autoCompactWindow } : {}) };
     this.mapper!.beginProcess(); this.process = process;
     void this.consume(process);
@@ -685,6 +698,7 @@ export class ClaudeDriver implements Driver {
           if (this.results.size > 4_000) this.results.delete(this.results.values().next().value!);
         }
         this.observeSteering(frame, root);
+        process.sendNow.observe(frame);
         const ids = [frame.user_message_uuid, ...(Array.isArray(frame.user_message_uuids) ? frame.user_message_uuids : [])].filter((id): id is string => typeof id === "string" && !!id);
         const acknowledgement = isResult && isClaudeBackgroundAcknowledgement(frame);
         const owned = !!this.active && isResult && !acknowledgement && (ids.length ? ids.some(id => this.active!.uuids.has(id)) : !isUnownedClaudeResult(frame));
@@ -724,6 +738,7 @@ export class ClaudeDriver implements Driver {
         }
         const usage = this.mapper!.turnUsage, effectiveModel = this.active!.model ?? usage?.perModel?.find(entry => entry.model)?.model;
         const terminalFailure = this.mapper!.terminalFailure;
+        process.sendNow.turnEnded();
         this.settle(terminalFailure ? Object.assign(
           retainProviderFailure("claude", terminalFailure, this.redact(terminalFailure.message)),
           { rawMessage: this.redact(terminalFailure.message) },
@@ -845,10 +860,11 @@ export class ClaudeDriver implements Driver {
   }
   private receipt(id: string, outcome: SteerOutcome): void {
     const receipt = this.steers.get(id); if (!receipt) return;
+    this.process?.sendNow.settled(id, outcome === "delivered");
     this.steers.delete(id); clearTimeout(receipt.timer); receipt.resolve(outcome);
   }
   private detach(process: Process): void {
-    process.abort.abort(); process.questions.clear();
+    process.abort.abort(); process.questions.clear(); process.sendNow.close();
     if (this.process !== process) return;
     clearTimeout(process.contextRead?.timer); process.contextRead = undefined;
     this.process = undefined;

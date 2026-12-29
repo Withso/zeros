@@ -84,7 +84,7 @@ export async function checkRelease(version: string, read: Readers) {
   let summary = "", program = "";
   const result = () => {
     const notes = [summary, program].filter(Boolean);
-    const lines = [...facts, ...reasons];
+    const lines = [...new Set([...facts, ...reasons])];
     if (notes.length) lines.push("To know, not a reason", ...notes);
     lines.push(reasons.length ? "NO" : "YES");
     return { ok: !reasons.length, text: lines.join("\n") };
@@ -130,9 +130,10 @@ export async function checkRelease(version: string, read: Readers) {
   await Promise.all([
     ...checks.map(({ file, name }) => inspect(name, async () => {
       const data = await github(`/actions/workflows/${file}/runs?head_sha=${sourceSha}&per_page=100`);
-      const evidence = requiredCIEvidence({ repository, sourceSha }, file, name, data);
-      if (!evidence.succeeded) reasons.push(evidence.runId
-        ? `${name} run ${evidence.runId} has not passed on its latest attempt (${evidence.attempt}).` : `${name} has no matching run for this commit.`);
+      const evidence = requiredCIEvidence({ repository, sourceSha, releaseBranch: `release/${version}` }, file, name, data);
+      if (evidence.warning) facts.unshift(evidence.warning);
+      if (!evidence.succeeded) reasons.push(evidence.warning ?? (evidence.runId
+        ? `${name} run ${evidence.runId} has not passed on its latest attempt (${evidence.attempt}).` : `${name} has no matching run for this commit.`));
     })),
     inspect("The Cloud program's release proof", async () => {
       const old = identityPin(production);

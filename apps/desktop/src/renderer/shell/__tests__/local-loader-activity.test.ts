@@ -30,11 +30,11 @@ function frame() {
   for (const callback of callbacks) callback(16);
 }
 
-describe("Local loader activity", () => {
-  it("owns no frame while the Local window is hidden and resumes on reveal", () => {
+describe("loader activity under an owner", () => {
+  it("owns no frame while the window is hidden and resumes on reveal", () => {
     page.visibilityState = "hidden";
     const tick = vi.fn();
-    cleanups.push(startLoaderRun({ host: host(), tick, local: true }));
+    cleanups.push(startLoaderRun({ host: host(), tick, observed: true }));
     expect(frames.size).toBe(0);
     page.visibilityState = "visible"; page.dispatchEvent(new Event("visibilitychange"));
     expect(frames.size).toBe(1); frame(); expect(tick).toHaveBeenCalledOnce();
@@ -42,9 +42,9 @@ describe("Local loader activity", () => {
     expect(frames.size).toBe(0);
   });
 
-  it("checks Local visibility on activity changes, not every animation frame", () => {
+  it("checks visibility on activity changes, not every animation frame", () => {
     const element = host(), tick = vi.fn();
-    cleanups.push(startLoaderRun({ host: element, tick, local: true }));
+    cleanups.push(startLoaderRun({ host: element, tick, observed: true }));
     for (let index = 0; index < 60; index++) frame();
     console.info(JSON.stringify({ frames: 60, visibilityReads: vi.mocked(element.checkVisibility).mock.calls.length }));
     expect(tick).toHaveBeenCalledTimes(60);
@@ -53,9 +53,9 @@ describe("Local loader activity", () => {
     focused = true; win.dispatchEvent(new Event("focus")); expect(frames.size).toBe(1);
   });
 
-  it("removes off-screen Local hosts and releases the last shared frame", () => {
+  it("removes off-screen hosts and releases the last shared frame", () => {
     const element = host(), tick = vi.fn();
-    const stop = startLoaderRun({ host: element, tick, local: true }); cleanups.push(stop);
+    const stop = startLoaderRun({ host: element, tick, observed: true }); cleanups.push(stop);
     intersection([{ target: element, isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver);
     expect(frames.size).toBe(0);
     intersection([{ target: element, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
@@ -64,7 +64,7 @@ describe("Local loader activity", () => {
     win.dispatchEvent(new Event("focus")); expect(frames.size).toBe(0);
   });
 
-  it("keeps the existing cloud/default loader loop unchanged", () => {
+  it("keeps the loop of a loader without an owner unchanged", () => {
     page.visibilityState = "hidden";
     const tick = vi.fn(), element = host();
     cleanups.push(startLoaderRun({ host: element, tick }));
@@ -74,9 +74,9 @@ describe("Local loader activity", () => {
     expect(element.checkVisibility).toHaveBeenCalledTimes(60);
   });
 
-  it("settles an active Local run when its retained owner deactivates", () => {
+  it("settles an active run when its retained owner deactivates", () => {
     const onActivity = vi.fn();
-    const stop = startLoaderRun({ host: host(), tick: vi.fn(), local: true, onActivity });
+    const stop = startLoaderRun({ host: host(), tick: vi.fn(), observed: true, onActivity });
     cleanups.push(stop);
     expect(onActivity).toHaveBeenLastCalledWith(true);
     stop();

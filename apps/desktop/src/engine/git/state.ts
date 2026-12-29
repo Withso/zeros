@@ -55,6 +55,7 @@ import type {
   PrState,
 } from "./types";
 import { workspaceViewMode } from "./types";
+import { stopIndexRefreshes } from "./index-refresh";
 import { setManagedWorkspaceRootsForTesting } from "./workspace-ceiling";
 
 export const WORKSPACE_OWNERSHIP_META_KEY = "workspace.ownership.v1";
@@ -175,6 +176,7 @@ function open(): Database.Database {
 
 /** Close on app exit. Best-effort — closes the shared engine DB. */
 export function closeState(): void {
+  void stopIndexRefreshes();
   closeZerosDb();
 }
 

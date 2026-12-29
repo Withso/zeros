@@ -21,6 +21,7 @@ import { parseSmokeArgs } from "../ui-smoke/cli.mjs";
 const originalOrder = [
   "full-disk-access",
   "local-storage",
+  "drive",
   "local-links",
   "text-selection",
   "chat-selection",
@@ -43,6 +44,7 @@ const originalOrder = [
   "simulator-tab",
   "chat-redraws",
   "live-answer",
+  "resting-words",
   "context-gauge",
   "remote-chat-dock",
   "remote-create",

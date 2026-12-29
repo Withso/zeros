@@ -162,7 +162,7 @@ export function GlassTiles({
     };
     const stop = startLoaderRun({
       host,
-      local: activityScope === true,
+      observed: activityScope === true,
       onActivity: activityScope === true ? active => {
         if (active) flow.start(performance.now()); else settle();
       } : undefined,

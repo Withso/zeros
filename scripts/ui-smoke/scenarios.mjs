@@ -57,6 +57,7 @@ const coreInline = {
 export const scenarioRegistry = [
   fresh("full-disk-access", "full-disk-access", "runFullDiskAccessSmoke", 1080, 680),
   fresh("local-storage", "local-storage", "runLocalStorageSmoke", 1200, 1240),
+  fresh("drive", "drive", "runDriveSmoke", 1280, 800),
   fresh("local-links", "local-links", "runLocalLinksSmoke", 1080, 1000),
   fresh("text-selection", "text-selection", "runTextSelectionSmoke", 1440, 1100),
   fresh("chat-selection", "chat-selection", "runChatSelectionSmoke", 1100, 760),
@@ -116,6 +117,7 @@ export const scenarioRegistry = [
   fresh("simulator-tab", "simulator-tab", "runSimulatorTabSmoke", 900, 760),
   fresh("chat-redraws", "chat-redraws", "runChatRedrawsSmoke", 2000, 1000),
   fresh("live-answer", "live-answer", "runLiveAnswerSmoke", 2000, 900),
+  fresh("resting-words", "resting-words", "runRestingWordsSmoke", 1280, 800),
   fresh("context-gauge", "context-gauge", "runContextGaugeSmoke"),
   fresh("remote-chat-dock", "remote-chat-dock", "runRemoteChatDockSmoke", 900, 640),
   fresh("remote-create", "remote-create", "runRemoteCreateSmoke", 900, 640),

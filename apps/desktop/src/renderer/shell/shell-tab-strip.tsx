@@ -22,10 +22,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Bot, Check, ChevronDown, FolderGit2, House, Plus, Server, Settings, X, type LucideIcon } from "lucide-react";
+import { Bot, HardDrive, Check, ChevronDown, FolderGit2, House, Plus, Server, Settings, X, type LucideIcon } from "lucide-react";
 import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
+import { useInternalFeatureActive } from "../features/settings/internal-features";
 import { BotAvatar } from "../features/bots/avatar";
 import { useShownBot } from "../features/bots/use-shown-bot";
 import { useAnyChatUnread, useRemoteWorkspaceUnread } from "../features/agent/chat-unread";
@@ -40,6 +41,7 @@ import { isRemoteDestinationValue } from "../state/remote-destination";
 import { remoteRowIsUnnamed, useProjects, useWorkspaceRowsFor } from "../state/use-projects";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { cn } from "../shared/ui/cn";
+import { ActivityScope } from "../shared/ui/loading/activity-scope";
 import { prefersReducedMotion } from "../shared/ui/motion/soft-motion";
 import {
   DropdownMenu,
@@ -180,9 +182,10 @@ const TAB_CLOSE_CLS =
 const STRIP_BUTTON_CLS = "shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1";
 const STATUS_DOT_BASE_CLS = "size-1.5 rounded-full";
 
-const PAGE_TABS: Record<"dashboard" | "customize" | "bots" | "create" | "settings", { label: string; icon: LucideIcon | typeof CustomizeIcon }> = {
+const PAGE_TABS: Record<"dashboard" | "customize" | "drive" | "bots" | "create" | "settings", { label: string; icon: LucideIcon | typeof CustomizeIcon }> = {
   dashboard: { label: "Home", icon: House },
   customize: { label: "Customize", icon: CustomizeIcon },
+  drive: { label: "Drive", icon: HardDrive },
   bots: { label: "Bots", icon: Bot },
   create: { label: "New tab", icon: Plus },
   settings: { label: "Settings", icon: Settings },
@@ -202,7 +205,14 @@ function tabRepositoryProjectId(tab: ShellTab): string | null {
 export function ShellTabStrip() {
   const newTabAriaKeys = useShortcutAriaKeys("create-workspace");
   useShellTabHotkeys();
-  const { tabs, activeId } = useShellTabs();
+  const { tabs: savedTabs, activeId } = useShellTabs();
+  const driveEnabled = useInternalFeatureActive("drive");
+  // Mirror the shell's Home fallback during staff verification or after
+  // the switch goes off. Preserve saved destinations through a cold start.
+  const tabs = useMemo(() => driveEnabled || !savedTabs.some(tab => tab.destination.kind === "drive")
+    ? savedTabs
+    : savedTabs.map(tab => tab.destination.kind === "drive" ? { ...tab, destination: { kind: "dashboard" as const } } : tab),
+  [savedTabs, driveEnabled]);
   const workspaces = useShellTabsWorkspaces();
   const { projects } = useProjects();
   const bot = useShownBot(tabs.some((tab) => tab.destination.kind === "bots"));
@@ -536,7 +546,7 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
     note,
   });
   const dot = sidebarStatusDot(status);
-  if (status?.tone === "working" && activity) return <AgentActivityIndicator activity={activity} />;
+  if (status?.tone === "working" && activity) return <ActivityScope.Provider value={true}><AgentActivityIndicator activity={activity} /></ActivityScope.Provider>;
   if (dot) return <span className={cn(STATUS_DOT_BASE_CLS, dot)} role="img" aria-label={status ? sidebarStatusText(status) : undefined} data-shell-tab-mark="status" />;
   // Finished and read: the unread dot has gone, the check stays.
   if (!status && finished) {

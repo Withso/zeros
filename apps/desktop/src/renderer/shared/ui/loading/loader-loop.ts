@@ -18,8 +18,9 @@ export interface LoaderRun {
   /** The element whose visibility gates this run's turns. */
   host: Element;
   tick: (now: number) => void;
-  /** Local owners opt into event-driven foreground/viewport observation. */
-  local?: boolean;
+  /** An owner (ActivityScope) says whether the host shows: foreground and
+   *  viewport are observed, and the run leaves the loop at rest. */
+  observed?: boolean;
   /** Land finite animations when hidden and restart their model on reveal. */
   onActivity?: (active: boolean) => void;
 }
@@ -30,7 +31,7 @@ let loaderFrameId = 0;
 function runLoaders(now: number) {
   loaderFrameId = 0;
   loaderRuns.forEach((run) => {
-    if (!run.local && !isElementActuallyVisible(run.host)) return;
+    if (!run.observed && !isElementActuallyVisible(run.host)) return;
     run.tick(now);
   });
   if (loaderRuns.size) loaderFrameId = window.requestAnimationFrame(runLoaders);
@@ -49,7 +50,7 @@ export function startLoaderRun(run: LoaderRun): () => void {
     loaderRuns.add(run);
     if (!loaderFrameId) loaderFrameId = window.requestAnimationFrame(runLoaders);
   };
-  if (!run.local) { add(); return remove; }
+  if (!run.observed) { add(); return remove; }
   const stop = observeElementActivity(run.host, active => {
     run.onActivity?.(active);
     if (active) add(); else remove();

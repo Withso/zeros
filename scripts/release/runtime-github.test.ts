@@ -12,7 +12,7 @@ function fixture(channel: "alpha" | "production" = "alpha") {
   const run = { id: 123, run_attempt: 2, head_sha: config.workflowSha, head_branch: config.branch, path: ".github/workflows/runtime-release.yml", event: "workflow_dispatch",
     repository: { full_name: config.repository }, head_repository: { full_name: config.repository }, status: "in_progress" };
   const artifact = { name: "runtime-release-123-2", expired: false, workflow_run: { head_sha: config.workflowSha } };
-  const state = { head: config.workflowSha, dirty: false, moved: false, ancestor: true, ci: "success", changedTree: false, symlink: false, oversize: false, approval: true, approvalAttempt: 2, approvalName: "Approve runtime promotion", approvalStep: "Record runtime approval" };
+  const state = { head: config.workflowSha, dirty: false, moved: false, ancestor: true, ci: "success", ciBranch: "main", earlierGreen: false, changedTree: false, symlink: false, oversize: false, approval: true, approvalAttempt: 2, approvalName: "Approve runtime promotion", approvalStep: "Record runtime approval" };
   const seen: string[] = [];
   const command = vi.fn(async (file: string, args: string[], options?: { env?: NodeJS.ProcessEnv }) => {
     if (file === "git") {
@@ -37,9 +37,11 @@ function fixture(channel: "alpha" | "production" = "alpha") {
       }
       if (url.includes("/actions/workflows/")) {
         const file = url.includes("preflight") ? "preflight.yml" : "codeql.yml";
-        return Response.json({ total_count: 1, workflow_runs: [{ id: 122, run_attempt: 1, name: file === "preflight.yml" ? "Preflight" : "CodeQL",
-          path: `.github/workflows/${file}`, head_sha: new URL(url).searchParams.get("head_sha"), status: "completed", conclusion: state.ci, event: "push",
-          repository: { full_name: config.repository }, head_repository: { full_name: config.repository } }] });
+        const latest = { id: 122, run_attempt: 1, name: file === "preflight.yml" ? "Preflight" : "CodeQL",
+          path: `.github/workflows/${file}`, head_sha: new URL(url).searchParams.get("head_sha"), head_branch: state.ciBranch, status: "completed", conclusion: state.ci, event: "push",
+          repository: { full_name: config.repository }, head_repository: { full_name: config.repository } };
+        const rows = state.earlierGreen ? [latest, { ...latest, id: 121, conclusion: "success" }] : [latest];
+        return Response.json({ total_count: rows.length, workflow_runs: rows });
       }
       if (url.includes("/artifacts?")) return Response.json({ total_count: 1, artifacts: [artifact] });
       if (url.includes("/jobs?")) return Response.json({ total_count: 1, jobs: [{ run_id: 123, run_attempt: state.approvalAttempt, head_sha: config.workflowSha,
@@ -129,6 +131,30 @@ describe("runtime release source and workflow provenance", () => {
     if (change === "failure") f.state.approval = false;
     else f.state.approvalAttempt = 1;
     await expect(f.client.source()).rejects.toThrow(/approval job/);
+  });
+  it("refuses earlier green checks in a standalone runtime promotion", async () => {
+    const f = fixture("production");
+    f.config.workflowFile = "runtime-release.yml";
+    Object.assign(f.state, { ci: "failure", earlierGreen: true });
+    await expect(f.client.source()).rejects.toThrow(/Preflight/);
+    await expect(f.client.mainSource(f.config.workflowSha)).rejects.toThrow(/Preflight/);
+    f.config.workflowFile = "release.yml";
+    f.run.path = ".github/workflows/release.yml";
+    f.state.approvalName = "Cloud runtime / Approve runtime promotion";
+    await expect(f.client.source()).resolves.toBeUndefined();
+    await expect(f.client.mainSource(f.config.workflowSha)).resolves.toBeUndefined();
+  });
+  it("requires main or this release branch at both Production source checks", async () => {
+    const f = fixture("production");
+    Object.assign(f.config, { workflowFile: "release.yml" });
+    f.run.path = ".github/workflows/release.yml";
+    f.state.approvalName = "Cloud runtime / Approve runtime promotion";
+    f.state.ciBranch = "release/9.9.9";
+    await expect(f.client.source()).rejects.toThrow(/Preflight/);
+    await expect(f.client.mainSource(f.config.workflowSha)).rejects.toThrow(/Preflight/);
+    f.state.ciBranch = f.config.branch;
+    await expect(f.client.source()).resolves.toBeUndefined();
+    await expect(f.client.mainSource(f.config.workflowSha)).resolves.toBeUndefined();
   });
   it("compares both the complete control-plane and protocol trees", async () => {
     const f = fixture(); expect(await f.client.sameControlPlane("3".repeat(40), "4".repeat(40))).toBe(true);

@@ -576,6 +576,9 @@ export interface AgentSteerMessage extends BaseMessage {
   receiptOnly?: boolean;
   /** Stable across retries of one steering attempt, new after a queued receipt. */
   attemptId?: string;
+  /** Send now: Claude may move a command it waits for to the background, so
+   * that it reads this at once. Missing, the message waits as it always did. */
+  sendNow?: boolean;
 }
 
 /** "queued" proves the provider did not consume the input. "interrupted"

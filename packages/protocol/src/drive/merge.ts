@@ -8,7 +8,7 @@ interface Edit {
   lines: string[];
 }
 
-function edits(base: string[], next: string[]): Edit[] | null {
+export function lineEdits(base: string[], next: string[]): Edit[] | null {
   let start = 0;
   while (start < base.length && base[start] === next[start]) start++;
   let end = base.length,
@@ -55,9 +55,9 @@ export function mergeLines(start: Uint8Array, current: Uint8Array, incoming: Uin
   const limit = 25_000;
   const [base, first, second] = [original, saved, next].map((text) => text.split("\n", limit));
   if ([base, first, second].some((lines) => lines.length === limit)) return null;
-  const left = edits(base, first);
+  const left = lineEdits(base, first);
   if (!left) return null;
-  const right = edits(base, second);
+  const right = lineEdits(base, second);
   if (!right) return null;
   const ordered = [...left, ...right].sort((a, b) => a.start - b.start || a.end - b.end);
   const out: string[] = [];

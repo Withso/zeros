@@ -47,6 +47,16 @@ export class Organization extends DurableObject<Reporting> {
     return Math.floor(limit / 4);
   }
 
+  empty(drive: string) {
+    const { storage } = this.ctx;
+    storage.transactionSync(() => {
+      const row = storage.sql
+        .exec<{ reserved: number }>("DELETE FROM shares WHERE drive=? RETURNING reserved", drive)
+        .toArray()[0];
+      if (row) storage.kv.put("reserved", (storage.kv.get<number>("reserved") ?? 0) - row.reserved);
+      storage.kv.put("fence:" + drive, Number.MAX_SAFE_INTEGER);
+    });
+  }
   async transition(account: Account, revision: number, binned: boolean, used: number) {
     const { kv } = this.ctx.storage;
     const key = "fence:" + account.drive;
@@ -62,9 +72,11 @@ export class Organization extends DurableObject<Reporting> {
     edit: boolean,
     corrected = false,
     transition?: { revision: number; binned: boolean },
+    held = 0,
   ): Promise<Share> {
     const storage = this.ctx.storage,
       kv = storage.kv;
+    if (kv.get("fence:" + account.drive) === Number.MAX_SAFE_INTEGER) throw Error("Drive closed");
     const active = kv.get<Account>("plan");
     if (active && active.org !== account.org) throw Error("Wrong organization");
     const plan = !active || account.revision > active.revision ? account : active;
@@ -89,8 +101,8 @@ export class Organization extends DurableObject<Reporting> {
       }
       if (transition) kv.put("fence:" + account.drive, transition.revision);
       const chunk = Math.min(4 * 1024 * 1024, Math.floor(limit / 1000));
-      const normal = Math.min(ordinary, need === 0 ? used : Math.max(used + chunk, need));
-      const maximum = Math.max(used, normal, need);
+      const normal = Math.min(ordinary, need === 0 ? used + held : Math.max(used + chunk, need));
+      const maximum = Math.max(used + held, normal, need);
       const dirty = (prev?.used ?? 0) !== used || corrected;
       const changed = dirty ? (kv.get<number>("generation") ?? 0) + 1 : 0;
       if (!prev || dirty || prev.reserved !== maximum || transition) {

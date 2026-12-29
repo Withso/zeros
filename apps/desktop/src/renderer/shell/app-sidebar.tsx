@@ -229,6 +229,7 @@ import { connectNextChatNeedingYou } from "./next-chat-needs-you";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
 import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tabs";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
+import { useInternalFeatureActive } from "../features/settings/internal-features";
 import { useBotsAvailable } from "../features/bots/bots-page";
 
 // --- CONSTANTS ---
@@ -1067,10 +1068,11 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
   // The list can peek wherever it is not on screen, except over Settings'
   // own section nav.
   // Bots fills the column with its own list, as Settings does with its nav.
-  const canPeek = activePage !== "settings" && activePage !== "bots" && !docked;
+  const canPeek = activePage !== "settings" && activePage !== "bots" && activePage !== "drive" && !docked;
   const botsAvailable = useBotsAvailable();
+  const driveAvailable = useInternalFeatureActive("drive");
   const railPage: RailPage =
-    effectiveActivePage === "dashboard" || effectiveActivePage === "customize" || effectiveActivePage === "bots" || effectiveActivePage === "settings"
+    effectiveActivePage === "dashboard" || effectiveActivePage === "customize" || effectiveActivePage === "bots" || effectiveActivePage === "drive" || effectiveActivePage === "settings"
       ? effectiveActivePage
       : effectiveActivePage === "create" ? null : "workspaces";
   const profileSession: ProfileSession | null = isLocalDevelopment()
@@ -1085,7 +1087,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
 
   const newSection = useNewSectionDraft();
   const sectionAnnouncement = useSectionAnnouncement();
-  const listOnPage = sidebarAvailable && activePage !== "settings" && activePage !== "bots";
+  const listOnPage = sidebarAvailable && activePage !== "settings" && activePage !== "bots" && activePage !== "drive";
   useLayoutEffect(
     () => setShownSections({ owner: filterOwner, onPage: listOnPage, onScreen: !hidden }),
     [filterOwner, hidden, listOnPage],
@@ -1481,6 +1483,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
           workspacesAttention={workspacesAttention}
           onHome={() => dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" })}
           onCustomize={() => dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" })}
+          onDrive={driveAvailable ? () => dispatch({ type: "SET_ACTIVE_PAGE", page: "drive" }) : undefined}
           onBots={botsAvailable ? () => dispatch({ type: "SET_ACTIVE_PAGE", page: "bots" }) : undefined}
           onCreate={handleCreateWorkspace}
           workspacesOpen={peeking}

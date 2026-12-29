@@ -71,7 +71,7 @@ interface Runtime {
   stopInFlight?: number; idleInputStop?: boolean; blockedInputTools?: Set<string>;
   permissionMode?: CloudPermissionMode; activePermissionMode?: CloudPermissionMode; modeRevision?: number;
   modeChanges?: Promise<void>;
-  interactions?: AgentInteractions; tools?: Map<string, { nativeId?: string; parentId?: string; active: boolean }>;
+  interactions?: AgentInteractions; tools?: Map<string, { nativeId?: string; parentId?: string; active: boolean; question?: boolean }>;
   preparing?: Promise<void>;
   retiring?: Promise<void>; pendingNative?: string; admitting: number;
   /** The native session was not on disk and a fresh one opened: the client replays the
@@ -80,6 +80,7 @@ interface Runtime {
   /** Survives delivery of the one-shot notice until this provider session has accepted a turn. */
   needsCompactHistory?: boolean;
   cancelling?: Promise<"succeeded" | "failed" | "cancelled">;
+  lastProgress?: { deliveryId: string; at: number };
   active?: InboxEntry; activeSpeed?: ChatSpeed; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
   workflowRunning?: boolean;
   /** A user's Compact now, from the provider's acceptance until it settles. Holds turns and keeps the machine awake. */
@@ -167,6 +168,7 @@ export class Agents {
   /** Set by the worker: the workspace's first-turn instructions for a driver that opens. */
   instructions?: () => Promise<string | undefined>;
   firstWords?: (deliveryId: string) => void;
+  reportAgentProgress?: (deliveryId: string) => void;
   setupNotice?: (previous: readonly string[]) => Promise<import("./workspace/setup-notices").SetupNotice | undefined>;
   reportPlanUsage?: (reading: import("@zeros/protocol/cloud-v2-relay").CloudPlanObservation) => void;
   private outboxDispatch?: OutboxDispatch;
@@ -592,7 +594,7 @@ export class Agents {
           const joined = !this.acting || await this.leaseSteer(route, entry, assigned);
           if (route.closed || stopping !== route.stopping) outcome = "interrupted";
           else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveSettings() || route.interactions?.blocking) outcome = "queued";
-          else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)));
+          else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)), { sendNow: true });
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
         if (outcome === "delivered") await this.update(route, { sessionId: route.id,
@@ -1104,7 +1106,13 @@ export class Agents {
           route.events = task.catch(() => { this.cancelForInput(route, INPUT_CANCELLED); });
           return task;
         },
-        publish: frame => this.broadcast(frame), update: event => this.update(route, event), activity: () => this.activity(),
+        publish: frame => this.broadcast(frame), update: event => this.update(route, event),
+        activity: () => {
+          this.activity();
+          // Claude reads a message that came while the person was asked after the answer, not after the turn.
+          if (route.agentId === "claude" && route.active && !route.closed && !this.chatMutations.has(route.chatId) && !route.interactions?.blocking)
+            this.resumeOutbox(route.chatId);
+        },
         timeout: reason => this.cancelForInput(route, reason),
       }) : undefined;
       route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set(); route.mcpServers = undefined; route.mcpConnections = new Map(); route.mcpCalls = new Map();
@@ -1139,6 +1147,19 @@ export class Agents {
           void this.store.acceptOutbox(route.chatId, active.requestId).catch(() => this.stop(route));
         }
         const update = notification.update;
+        if (this.reportAgentProgress && route.nativeRunning && active?.outbox && !active.cancelRequested) {
+          const words = (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk")
+            && update.content.type === "text" && update.content.text.trim();
+          const tool = (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
+            && update.kind !== "question" && !route.tools?.get(update.toolCallId)?.question;
+          if (words || tool) {
+            const deliveryId = active.outbox.deliveryId, at = performance.now();
+            if (route.lastProgress?.deliveryId !== deliveryId || at - route.lastProgress.at >= 60_000) {
+              route.lastProgress = { deliveryId, at };
+              try { this.reportAgentProgress(deliveryId); } catch { /* Reporting never blocks the turn. */ }
+            }
+          }
+        }
         if (this.firstWords && route.nativeRunning && active?.outbox && !active.cancelRequested &&
             update.sessionUpdate === "agent_message_chunk" && !update.parentToolId &&
             update.content.type === "text" && update.content.text.trim()) {
@@ -1157,7 +1178,8 @@ export class Agents {
         }
         if (notification.update.sessionUpdate === "tool_call" || notification.update.sessionUpdate === "tool_call_update") {
           const tool = notification.update, prior = route.tools?.get(tool.toolCallId);
-          route.tools?.set(tool.toolCallId, { nativeId: tool.nativeToolCallId ?? prior?.nativeId, parentId: ("parentToolId" in tool ? tool.parentToolId : undefined) ?? prior?.parentId,
+          route.tools?.set(tool.toolCallId, { question: tool.kind === "question" || prior?.question === true,
+            nativeId: tool.nativeToolCallId ?? prior?.nativeId, parentId: ("parentToolId" in tool ? tool.parentToolId : undefined) ?? prior?.parentId,
             active: tool.status ? tool.status === "pending" || tool.status === "in_progress" : prior?.active ?? true });
           this.noteRemovedMcpCall(route, tool);
           this.activity();
@@ -2027,7 +2049,7 @@ export class Agents {
             let outcome: SteerOutcome = "queued";
             if (route.closed) outcome = "interrupted";
             else if (accepting && route.active === accepting && route.stopping === stopping && route.driver) {
-              try { outcome = await route.driver.steer(expandVisualize(message.prompt)); } catch { outcome = "interrupted"; }
+              try { outcome = await route.driver.steer(expandVisualize(message.prompt), { sendNow: message.sendNow === true }); } catch { outcome = "interrupted"; }
             }
             await this.store.update(route.chatId, (draft) => {
               draft.steers.find((value) => value.executionId === route.id && value.attemptId === attemptId)!.outcome = outcome;

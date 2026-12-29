@@ -23,6 +23,7 @@ import { MAX_TEXT_BYTES } from "../files/read-file";
 import { readSource } from "./blobs";
 import { isUtf8 } from "node:buffer";
 import { ignored } from "./folder-io";
+import { historyPage } from "@zeros/protocol/drive/rules";
 import { maxTextBytes } from "@zeros/protocol/drive/merge";
 import { searchTerms } from "./commands";
 import { driveFolders } from "./folders";
@@ -446,10 +447,26 @@ async function runDrive(op: string, p: Record<string, unknown>, local: boolean):
         };
       }
       case "drive.history": {
-        const rows = db
-          .prepare("SELECT * FROM drive_versions WHERE file_id=? AND number<? ORDER BY number DESC LIMIT 51")
-          .all(id.parse(p.fileId), index.parse(p.before ?? Number.MAX_SAFE_INTEGER)) as Version[];
-        const versions = rows.slice(0, 50).map((v) => ({
+        const page = historyPage(50);
+        const fileId = id.parse(p.fileId);
+        const query = db.prepare(
+          "SELECT * FROM drive_versions WHERE file_id=? AND number<? ORDER BY number DESC LIMIT 128",
+        );
+        let cursor = index.parse(p.before ?? Number.MAX_SAFE_INTEGER);
+        let before = null;
+        while (true) {
+          const batch = query.all(fileId, cursor) as Version[];
+          for (const v of batch) {
+            if (!page.accept(v)) {
+              before = cursor;
+              break;
+            }
+            cursor = v.number;
+          }
+          if (before !== null || batch.length < 128) break;
+          await setImmediate();
+        }
+        const versions = page.rows.map((v) => ({
           ...change(v),
           kind: v.kind,
           number: v.number,
@@ -464,7 +481,7 @@ async function runDrive(op: string, p: Record<string, unknown>, local: boolean):
         return {
           available: true,
           versions,
-          before: rows.length > 50 ? rows[49].number : null,
+          before,
         };
       }
       case "drive.readRange":
@@ -557,24 +574,26 @@ async function runDrive(op: string, p: Record<string, unknown>, local: boolean):
         }
         case "drive.save": {
           const base = store.lookup(id.parse(p.base));
-          if (!base) return unavailable("gone");
-          const current = store.head(base.file_id, drive);
-          if (current.deleted_at !== null) return unavailable("gone");
+          if (!base && !p.path) return unavailable("gone");
           const text = z.string().max(MAX_TEXT_BYTES).parse(p.text);
           const encoding = z.string().optional().parse(p.encoding);
           if (text.includes("\0") || encoding === "unknown") return unavailable("text");
           const encoded = encoding && encoding !== "utf-8" ? encodeText(text, encoding) : { bytes: Buffer.from(text) };
           if ("missing" in encoded) return unavailable("text");
-          const answer = await store.save(
-            drive,
-            current.path,
-            encoded.bytes,
-            base.id,
-            person,
-            randomUUID(),
-            undefined,
-            "explicit",
-          );
+          // An edit based on a tombstoned file revives its identity. Only
+          // after retention has dropped the base do we need a fresh file.
+          const answer = base
+            ? await store.save(
+                drive,
+                store.head(base.file_id, drive).path,
+                encoded.bytes,
+                base.id,
+                person,
+                randomUUID(),
+                undefined,
+                "explicit",
+              )
+            : await store.upload(drive, validPath(z.string().parse(p.path), false), encoded.bytes, undefined, true);
           if (answer.result === "refused") return unavailable(answer.code);
           if (!answer.newest) return unavailable("gone");
           return {

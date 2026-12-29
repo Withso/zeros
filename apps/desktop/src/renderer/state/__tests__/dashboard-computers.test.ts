@@ -98,6 +98,30 @@ it("lists it with the same marks, and offers no Archive", async () => {
   expect(host.querySelector('[aria-label^="Archive"]')).toBeNull();
 });
 
+it.each(["board", "list"] as const)("rests its loader on the %s while Zeros isn't in front", async view => {
+  Object.assign(h, { view, turn: "working" });
+  let front = true;
+  vi.spyOn(document, "hasFocus").mockImplementation(() => front);
+  Element.prototype.checkVisibility ??= () => true;
+  Element.prototype.getAnimations ??= () => [];
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const frames = vi.spyOn(window, "requestAnimationFrame");
+  onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  const come = (to: boolean) => act(async () => { front = to; window.dispatchEvent(new Event(to ? "focus" : "blur")); });
+  /** Whether anything still asks for frames, once what was running has had its turn. */
+  const moves = async () => {
+    await new Promise(done => { setTimeout(done, 40); });
+    frames.mockClear();
+    await new Promise(done => { setTimeout(done, 60); });
+    return frames.mock.calls.length > 0;
+  };
+  const { host } = await show();
+  expect(host.querySelector("[data-dashboard-agent-status] [data-zeros-loader]")).not.toBeNull();
+  expect(await moves()).toBe(true);
+  await come(false); expect(await moves()).toBe(false);
+  await come(true); expect(await moves()).toBe(true);
+});
+
 it("can be picked up on the board exactly when that computer takes a status", async () => {
   Object.assign(HTMLElement.prototype, { setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false });
   const lifts = async (status: typeof h.status, view: typeof h.view = "board") => {

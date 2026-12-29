@@ -277,3 +277,36 @@ it("refuses the whole drop before reading if the names do not fit", async () => 
   expect(await call("upload", { sources: [{ source }] })).toEqual({ available: false, reason: "full" });
   expect(write).not.toHaveBeenCalled();
 });
+
+it("pages whole typing stretches across 200 saves, an hour, a ten minute pause and an agent", async () => {
+  const first = await save("notes.md");
+  const db = openZerosDb();
+  const insert =
+    db.prepare(`INSERT INTO drive_versions(id,file_id,number,sha256,bytes,kind,who,created_at,change,save_id,machine_id)
+    SELECT ?,file_id,?,sha256,bytes,'saved',?,?,?,?,machine_id FROM drive_versions WHERE id=?`);
+  db.transaction(() => {
+    for (let n = 2; n <= 260; n++)
+      insert.run(
+        randomUUID(),
+        n,
+        n <= 54 || n === 256 ? "agent" : "person",
+        (n + (n >= 255 ? 9 : 0)) * 60000,
+        n,
+        randomUUID(),
+        first.id,
+      );
+  })();
+  const page = async (before?: number) =>
+    (await call("history", { fileId: first.file_id, before })) as {
+      versions: { number: number }[];
+      before: number | null;
+    };
+  const latest = await page();
+  expect(latest.versions.map((v) => v.number).slice(0, 8)).toEqual([260, 256, 255, 254, 194, 134, 74, 54]);
+  expect(latest.versions).toHaveLength(50);
+  expect(latest.before).toBe(12);
+  const older = await page(12);
+  expect(older.versions.map((v) => v.number)).toEqual([11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+  expect(older.before).toBeNull();
+  expect(openDriveStore()!.historyCount(first.file_id)).toBe(260);
+});
