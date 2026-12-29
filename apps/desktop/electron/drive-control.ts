@@ -12,6 +12,8 @@ export class DriveControl {
   private bound?: Owner;
   private retiring = false;
   private missingUntil = 0;
+  private retryAt = 0;
+  private retryMs = 60000;
   private emptyUntil = 0;
   private readonly quiet = 6 * 3600_000;
   private generation = new AbortController();
@@ -44,6 +46,8 @@ export class DriveControl {
     this.generation = new AbortController();
     if (this.bound) this.main.write('{"type":"host.drive.reset"}\n');
     this.emptyUntil = 0;
+    this.retryAt = 0;
+    this.retryMs = 60000;
     this.bound = undefined;
   }
   async receive(value: unknown) {
@@ -71,6 +75,10 @@ export class DriveControl {
       reply({ data: { grant: null, matches: [], ambiguous: [], noProjects: true } });
       return;
     }
+    if (performance.now() < this.retryAt) {
+      reply({ error: "offline" });
+      return;
+    }
     const { signal } = this.generation;
     try {
       const session = await this.main.session();
@@ -94,6 +102,14 @@ export class DriveControl {
       const data = response.ok ? discovery.parse(await response.json()) : undefined;
       this.changed();
       if (signal.aborted) return;
+      if (response.status === 429 || response.status >= 500) {
+        this.retryAt = performance.now() + this.retryMs;
+        this.retryMs = Math.min(600000, this.retryMs * 2);
+        reply({ error: "offline" });
+        return;
+      }
+      this.retryAt = 0;
+      this.retryMs = 60000;
       if (response.status === 404) {
         this.missingUntil = Date.now() + this.quiet;
         reply({ error: "unconfigured" });

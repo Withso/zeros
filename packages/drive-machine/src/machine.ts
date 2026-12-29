@@ -22,7 +22,7 @@ interface Options {
     active?: () => boolean;
   }[];
   keepOffline?: boolean;
-  report?: (drive: string, error: string) => void;
+  report?: (drive: string, error: string, retryMs?: number) => void;
 }
 
 export type Placement = Options["folders"][number];
@@ -31,6 +31,9 @@ export type Rename = { path: string; name: string; saveId: string } & (
   | { folder: true }
   | { folder?: false; fileId: string }
 );
+
+const ticketLifetime = 3600000;
+const freshTicket = 5 * 60000;
 
 class Replica {
   readonly db: Journal;
@@ -46,6 +49,9 @@ class Replica {
   private stopped = false;
   private closed = false;
   private retry?: NodeJS.Timeout;
+  private reconnectMs = 1000;
+  private issued = Date.now();
+  private refreshMs = 60000;
   private fallback?: NodeJS.Timeout;
   private periodic?: NodeJS.Timeout;
   private gather?: NodeJS.Timeout;
@@ -53,7 +59,7 @@ class Replica {
   private failedReads = new Map<string, { timer?: NodeJS.Timeout; delay: number }>();
   // Issuance grants one hour. A resumed or copied grant may have less
   // time left, in which case the room ends it with 401 or 4003.
-  private deadline = performance.now() + 3600000;
+  private deadline = performance.now() + ticketLifetime;
   private expiry?: NodeJS.Timeout;
   private expired = false;
   private work = Promise.resolve();
@@ -192,7 +198,7 @@ class Replica {
     for (const folder of this.folders) folder.touch(pathKey(path));
   }
   start() {
-    if (this.stopped || this.expired || (this.socket && !this.connecting)) return Promise.resolve();
+    if (this.stopped || this.expired || this.retry || (this.socket && !this.connecting)) return Promise.resolve();
     if (!this.ticket) {
       if (!this.options.keepOffline || !this.db.cursor()) return Promise.resolve();
       return this.scan().then(() => {
@@ -211,9 +217,17 @@ class Replica {
     this.intake = !!this.options.keepOffline && !!this.db.cursor();
     this.paused = true;
     clearTimeout(this.retry);
+    this.retry = undefined;
+    clearTimeout(this.expiry);
     this.socket?.close();
     this.pump();
-    if (notify) this.options.report?.(this.drive, "expired");
+    if (notify) {
+      // The monotonic clock may pause during sleep. An old ticket can
+      // be refreshed immediately, but a freshly refused one must wait.
+      const old = Date.now() - this.issued >= freshTicket || this.remaining() <= ticketLifetime - freshTicket;
+      this.options.report?.(this.drive, "expired", old ? 0 : this.refreshMs);
+      this.refreshMs = old ? 60000 : Math.min(this.refreshMs * 2, 3600000);
+    }
   }
   private remaining() {
     return this.deadline - performance.now();
@@ -226,6 +240,7 @@ class Replica {
     if (this.remaining() <= 0) return this.expire();
     this.openingKnown = false;
     this.paused = true;
+    let readyAt: number | undefined;
     const socket = new Connection(
       this.options.origin,
       this.drive,
@@ -257,7 +272,7 @@ class Replica {
           this.expire();
           return;
         }
-        if (reason !== "offline") {
+        if (reason !== "offline" && reason !== "unavailable") {
           this.halt();
           this.options.report?.(this.drive, reason);
           return;
@@ -268,8 +283,22 @@ class Replica {
           this.intake = true;
           this.pump();
         }
-        if (!this.stopped)
-          this.retry = setTimeout(() => void this.start().catch(() => {}), 1000 + Math.random() * 500).unref();
+        if (readyAt !== undefined && performance.now() - readyAt >= 60000) this.reconnectMs = 1000;
+        const cap = reason === "offline" ? 30000 : 300000;
+        const delay =
+          this.reconnectMs >= cap
+            ? cap * (0.9 + Math.random() / 10)
+            : Math.min(cap, this.reconnectMs * (1 + Math.random() / 2));
+        this.reconnectMs = Math.min(cap, this.reconnectMs * 2);
+        const retry = setTimeout(async () => {
+          // A slow initial scan can outlive its socket. Starting before
+          // it unwinds would only join the failed connection's promise.
+          await this.connecting?.catch(() => {});
+          if (this.retry !== retry) return;
+          this.retry = undefined;
+          void this.start().catch(() => {});
+        }, delay).unref();
+        this.retry = retry;
       },
     );
     this.socket = socket;
@@ -337,6 +366,7 @@ class Replica {
         this.paused = false;
         void this.send();
       }
+      readyAt = performance.now();
       this.resumed = true;
       this.intake = true;
       this.paused = false;
@@ -607,19 +637,28 @@ class Replica {
     }
     if (this.stopped) return;
     this.ticket = ticket;
-    this.deadline = performance.now() + 3600000;
+    this.issued = Date.now();
+    this.deadline = performance.now() + ticketLifetime;
+    clearTimeout(this.expiry);
     this.failures.clear();
     if (this.expired) {
       this.expired = false;
       this.socket = undefined;
       this.caughtUp?.();
       await this.connecting?.catch(() => {});
-      return this.start();
     }
-    if (!this.socket) return this.start();
-    await this.socket.renew(ticket);
-    this.watchExpiry();
-    this.schedule();
+    // Issuance succeeded. A disconnected room keeps its retry schedule
+    // and uses this ticket on the next connection.
+    const socket = this.socket;
+    if (!socket) return this.start().catch(() => {});
+    try {
+      await socket.renew(ticket);
+      if (socket !== this.socket) return;
+      this.watchExpiry();
+      this.schedule();
+    } catch {
+      socket.close();
+    }
   }
   private halt() {
     this.stopped = true;

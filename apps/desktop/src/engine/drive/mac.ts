@@ -244,7 +244,7 @@ export class MacDrives {
       renewed.add(drive);
       const old = this.sessions.get(drive);
       if (old) {
-        if (ticket) void old.renew(ticket).catch(() => this.schedule(5000));
+        if (ticket) void old.renew(ticket);
         continue;
       }
       const root = join(finderRoot(), personal ? row.private_folder : row.folder);
@@ -263,9 +263,10 @@ export class MacDrives {
             shared: !personal && !!row.shared,
           },
         ],
-        report: (id, reason) => {
+        report: (id, reason, retryMs) => {
           if (this.sessions.get(id) !== machine) return;
-          if (reason === "expired") this.schedule(1000);
+          // The hourly request can already be in flight when the old ticket expires.
+          if (reason === "expired" && !this.queries.get(identity(query(row)))?.pending) this.schedule(retryMs ?? 0);
           if (reason === "removed" || reason === "replaced") {
             this.catalog.removed(id);
             void this.close(id);
