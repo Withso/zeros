@@ -1,3 +1,4 @@
+import { chooseMoreTool } from "./ui-smoke-design-helpers.mjs";
 /* global localStorage, window, getComputedStyle */
 import { expect } from "@playwright/test";
 
@@ -23,7 +24,7 @@ export async function runDesignLivePageSmoke({ page, check }) {
     const writes = () => page.evaluate(() => window.__zerosHarnessPages.calls.filter((call) => call.op === "design.canvas.item.put").length);
     const before = await writes();
 
-    await page.getByRole("toolbar", { name: "Canvas tools" }).getByRole("button", { name: "Live page tool", exact: true }).click();
+    await chooseMoreTool(page, "Live page");
     const box = await viewport.boundingBox();
     await page.mouse.click(box.x + 120, box.y + 120);
     const dialog = page.getByRole("dialog", { name: "Add a live page" });
@@ -92,7 +93,7 @@ export async function runDesignLivePageSmoke({ page, check }) {
     await expect(live).toHaveCount(0);
     check("Delete removes the live page", true);
 
-    await page.getByRole("toolbar", { name: "Canvas tools" }).getByRole("button", { name: "Live page tool", exact: true }).click();
+    await chooseMoreTool(page, "Live page");
     await page.mouse.click(box.x + 120, box.y + 120);
     const own = page.getByRole("dialog", { name: "Add a live page" }).getByRole("textbox", { name: "Page address" });
     await own.fill(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`);
@@ -108,7 +109,7 @@ export async function runDesignLivePageSmoke({ page, check }) {
     // so in place, and Edit address points it somewhere else.
     const hung = `${fixtureOrigin}/__zeros-live-hung/`;
     await page.route("**/__zeros-live-hung/**", () => {});
-    await page.getByRole("toolbar", { name: "Canvas tools" }).getByRole("button", { name: "Live page tool", exact: true }).click();
+    await chooseMoreTool(page, "Live page");
     await page.mouse.click(box.x + 120, box.y + 120);
     const hungAddress = page.getByRole("dialog", { name: "Add a live page" }).getByRole("textbox", { name: "Page address" });
     await hungAddress.fill(hung);

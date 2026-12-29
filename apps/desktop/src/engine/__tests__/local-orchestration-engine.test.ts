@@ -83,6 +83,8 @@ function setup(port: number) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-local-engine-"));
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-local-engine-repo-"));
   roots.push(root, repo);
+  // Finder's Drive folder is a sibling of the workspaces directory.
+  vi.stubEnv("ZEROS_WORKSPACES_DIR", path.join(root, "workspaces"));
   setZerosDbPathForTesting(path.join(root, "zeros.db"));
   upsertRepoByRoot({ repoRoot: repo, name: "repo" });
   setAgentControlAvailability({ ...initialAgentControlAvailability(), localOrchestration: true });
@@ -106,6 +108,7 @@ afterEach(() => {
   setAgentControlAvailability(initialAgentControlAvailability());
   closeZerosDb();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   while (roots.length > 0) {
     const dir = roots.pop()!;
     fs.rmSync(engineRuntimeDir(dir), { recursive: true, force: true });

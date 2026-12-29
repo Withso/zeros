@@ -11,7 +11,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
   );
   await openLayersDrawer(page);
   const layers = page.locator("[data-design-sidebar-panel]");
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const frame = page.locator('[data-design-frame="home.html"]');
   const runtime = () =>
     page.frameLocator(
@@ -167,20 +167,22 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
     page.locator("[data-design-position-section]").getByRole("button", { name: "Rotate 90° clockwise" }).click(),
   );
   await committed(() =>
-    layout.getByText("Clip content", { exact: true }).click(),
+    layout.getByRole("switch", { name: "Clip content", exact: true }).click(),
   );
   check(
     "rotation and clipping on a child leave the parent's declarations unchanged",
     await root.evaluate((el, before) => el.style.cssText === before, rootStyle),
   );
   await openLayersDrawer(page);
-  await layers
-    .locator('[data-design-frame-row="home.html"]')
-    .click({ position: { x: 80, y: 14 } });
+  const canvasRow = layers.locator('[data-design-frame-row="home.html"]');
+  await canvasRow.click({ position: { x: 80, y: 14 } });
+  if ((await canvasRow.getAttribute("aria-expanded")) !== "true")
+    await canvasRow.locator("[data-layer-disclosure]").click();
+  await expect(childRow).toBeVisible();
   await showPropertiesTab(page);
   const childStyle = await child.evaluate((el) => el.style.cssText);
   await committed(() =>
-    layout.getByText("Clip content", { exact: true }).click(),
+    layout.getByRole("switch", { name: "Clip content", exact: true }).click(),
   );
   const opacity = page
     .locator("[data-design-inspector]")
@@ -274,7 +276,7 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
       if (article && !painted && (!draft || getComputedStyle(draft).display === "none")) probe.blank++;
       const inspector = document.querySelector("[data-design-inspector]");
       if (inspector?.querySelector("[data-design-inspector-header]")?.getAttribute("data-design-selection-type") === "Frame" &&
-          !inspector.querySelector("[data-design-layout-section]")) probe.fallback++;
+          !inspector.querySelector("[data-design-size-section]")) probe.fallback++;
       if (!probe.done) requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);

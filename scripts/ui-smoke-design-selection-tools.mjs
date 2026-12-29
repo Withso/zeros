@@ -159,7 +159,7 @@ export async function runDesignSelectionToolsSmoke({ page, check }) {
     await viewport.focus();
     await page.keyboard.press("l");
     await expect(layers).toBeVisible();
-    check("The tools and both card keys work without an opt-in", await panel.isHidden());
+    check("The tools and both card keys work without an opt-in", await page.getByRole("complementary", { name: "Properties" }).isHidden());
 
     await open("autoLayout&newDesignTab");
     await back();

@@ -56,7 +56,7 @@ export async function runDesignStyleOriginsSmoke({ page, check }) {
   const radiusCard = (await card.textContent()) ?? "";
   check(
     "the card, titled as the panel names the field, says what the layer changed, what it replaced and how many layers use it",
-    radiusCard.startsWith("Corner radius") &&
+    radiusCard.startsWith("Radius") &&
       radiusCard.includes("8, changed on this layer") &&
       radiusCard.includes("radius-md (6) from the class .btn") &&
       radiusCard.includes("Used by 3 other layers in this frame") &&
@@ -143,7 +143,7 @@ export async function runDesignStyleOriginsSmoke({ page, check }) {
   // hides them.
   const shown = (locator) => locator.evaluate((element) => element.getClientRects().length > 0);
   const font = inspector.locator("[data-design-font-family]");
-  const weight = inspector.locator('[data-design-filter-property="font-weight"]');
+  const weight = inspector.locator('[role="combobox"][aria-label="Weight"]');
   const typography = inspector.locator("[data-design-typography-section]");
   await inspector.locator('[data-design-styled-by-source="component:composer"]').click();
   check(
@@ -155,10 +155,9 @@ export async function runDesignStyleOriginsSmoke({ page, check }) {
   check("another source hides Font and Weight", !(await shown(font)) && !(await shown(weight)) && (await shown(typography)));
   await inspector.getByRole("button", { name: "Show all" }).click();
 
-  // Type settings sits in a popover outside the panel; its fields keep the
-  // token shortcut, and choosing a token leaves the popover open.
-  await inspector.getByRole("button", { name: "Type settings", exact: true }).click();
-  const indent = page.locator('[data-design-popover] [data-design-style-property="text-indent"] input');
+  const rareText = inspector.getByRole("button", { name: /^Rarely used: Text/ });
+  if ((await rareText.getAttribute("aria-expanded")) !== "true") await rareText.click();
+  const indent = inspector.locator('[data-design-style-property="text-indent"] input');
   await indent.focus();
   await page.keyboard.press("Alt+ArrowDown");
   const typePicker = page.locator("[data-design-token-picker]");
@@ -168,9 +167,9 @@ export async function runDesignStyleOriginsSmoke({ page, check }) {
   await expect.poll(() =>
     runtime.locator('[data-oid="home-send"]').evaluate((element) => element.style.getPropertyValue("text-indent")),
   ).toBe("var(--radius-md)");
-  check("a token chosen there is written and Type settings stays open", (await page.locator("[data-design-popover]").count()) === 1);
-  await inspector.getByRole("button", { name: "Type settings", exact: true }).click();
-  await page.locator("[data-design-popover]").waitFor({ state: "detached" });
+  check("a token chosen there is written and Type settings stays open", await indent.isVisible());
+  await rareText.click();
+  await expect(indent).toBeHidden();
   await page.getByLabel("Design canvas", { exact: true }).focus();
   await page.keyboard.press("ControlOrMeta+z");
   await expect.poll(() =>

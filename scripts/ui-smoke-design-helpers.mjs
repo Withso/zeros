@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 /* global document, innerWidth, innerHeight, window */
 export async function designFrameElementBox(iframe, element) {
   // Playwright's cross-frame boundingBox applies iframe CSS zoom twice. Map
@@ -96,77 +97,26 @@ export async function designCanvasSafeRect(page) {
   });
 }
 
-/** Adds a Design tab section's first value. An empty section is one row with its
- * own plus (Stroke, Shadow, Blur, Transition, More styles), which
- * runs the section's add: Shadow adds a drop shadow, Blur a layer blur.
- * Typography on a non-text layer and Transform draw nothing while unused and
- * are added from the Add property menu (Transform opens its editor). */
+/** The full panel adds each property in its own row. */
 export async function addDesignSection(page, title) {
-  await waitForDesignInspectorSelection(page);
-  if (title === "Typography" || title === "Transform") {
-    await page
-      .locator("[data-design-add-property]")
-      .getByRole("button", { name: "Add property", exact: true })
-      .click();
-    await page.getByRole("menuitem", { name: title, exact: true }).click();
-    return;
-  }
-  const section = page
-    .locator("[data-design-inspector] section.zd-section")
-    .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
-  await section
-    .locator(".zd-section-header")
-    .getByRole("button", { name: /^Add / })
-    .click();
+  await showPropertiesTab(page);
+  const label = { Typography: "text", Transform: "transform", Shadow: "drop shadow", Blur: "layer blur" }[title];
+  if (!label) throw new Error("Unknown Design property " + title);
+  await page.getByRole("complementary", { name: "Properties" })
+    .getByRole("button", { name: "Add " + label, exact: true }).click();
 }
 
-/** The Design panel follows a new selection one painted frame after its
- * outline; read it only once it shows that selection. A Layers tab in front
- * gives way to `tab` (Design by default). */
-export async function waitForDesignInspectorSelection(page, tab = "Design") {
-  if (await page.locator('[data-design-floating-panel][data-design-panel-view="layers"]:visible').count()) {
-    await showPropertiesTab(page, tab);
-  }
+/** The panel follows a new selection one painted frame after its outline. */
+export async function waitForDesignInspectorSelection(page) {
   await page.locator("[data-design-selection-settling]").waitFor({ state: "detached" });
 }
 
-/** The Layers tree is a tab of the properties panel, which a new view keeps
- * closed. Opens the panel and the Layers tab (when they are not open
- * already) and waits for the tree.
- * The tab is selected by a dispatched event so neither the pointer nor focus
- * moves: smokes that open Layers as setup still assert on both. */
+/** Fixture setup for tests that need rows from several frames. A selection
+ * would open just its frame, so restore it after opening the page card.
+ * Tests of opening the card itself use the toolbar or L. */
 export async function openLayersDrawer(page) {
-  // The new Design tab lists the page's layers in a card, by L with no selection.
-  if (await page.locator("[data-design-new-tab]:visible").count()) {
-    await openLayersCard(page);
-    return;
-  }
-  // Layers lives in the properties panel, which a new view keeps closed.
-  const toggle = page
-    .getByRole("button", { name: "Toggle properties panel" })
-    .locator("visible=true")
-    .first();
-  await toggle.waitFor({ state: "visible", timeout: 15_000 });
-  if ((await toggle.getAttribute("aria-pressed")) !== "true") {
-    await toggle.evaluate((element) => element.click());
-  }
-  // Layers is a tab of the panel, beside Design and Code.
-  const tab = page
-    .locator('[data-design-inspector] [role="tab"]:visible', { hasText: /^Layers$/ })
-    .first();
-  await tab.waitFor({ state: "visible", timeout: 15_000 });
-  // Radix tabs select on mousedown, not click.
-  if ((await tab.getAttribute("aria-selected")) !== "true") {
-    await tab.dispatchEvent("mousedown", { button: 0 });
-  }
-  await page
-    .locator('[data-design-sidebar-panel] [role="tree"]:visible')
-    .first()
-    .waitFor({ state: "visible", timeout: 15_000 });
-}
-
-async function openLayersCard(page) {
-  if (await page.locator('[data-design-card="layers"][data-design-card-page]').count()) return;
+  await page.locator("[data-design-new-tab]:visible").first().waitFor();
+  if (await page.locator('[data-design-card="layers"][data-design-card-page]:visible').count()) return;
   await page.evaluate(async () => {
     const { closeDesignCard, toggleDesignLayersCard } =
       await import("/apps/desktop/src/renderer/features/design-workspace/state/design-cards.ts");
@@ -182,32 +132,46 @@ async function openLayersCard(page) {
   await page.locator('[data-design-sidebar-panel] [role="tree"]:visible').first().waitFor({ state: "visible", timeout: 15_000 });
 }
 
-/** Picks a row in the Layers tab, then shows the tab that edits it. */
-export async function editLayer(page, row, tab = "Design") {
+/** Open the home fixture's disclosure when a page card starts folded. */
+export async function openHomeLayers(page) {
   await openLayersDrawer(page);
+  const home = page.locator('[data-design-frame-row="home.html"]');
+  if ((await home.getAttribute("aria-expanded")) !== "true") {
+    await home.locator("[data-layer-disclosure]").click();
+    await expect(home).toHaveAttribute("aria-expanded", "true");
+  }
+}
+
+export async function closeLayersCard(page) {
+  const close = page.getByRole("button", { name: "Close Layers", exact: true });
+  await close.click();
+  await close.waitFor({ state: "hidden" });
+}
+
+export async function openThemeEditor(page, owner = page) {
+  const canvas = owner.locator("[data-design-canvas-viewport]:visible").first();
+  await canvas.focus();
+  await page.keyboard.press("Alt+t");
+  await page.getByRole("dialog", { name: "Theme editor" }).waitFor();
+  return canvas;
+}
+
+/** Pick a row in the Layers card, then show the panel that edits it. */
+export async function editLayer(page, row, tab = "Design") {
+  if (!(await row.isVisible())) await openLayersDrawer(page);
   await row.click();
   await showPropertiesTab(page, tab);
 }
 
-/** Leaves the Layers tab for one of the inspector's own tabs (Design by
- * default), whose content a Layers selection then edits. */
+/** Properties and the Layers card can be visible together. Component
+ * controls appear directly in the inspector for the selected component. */
 export async function showPropertiesTab(page, name = "Design") {
-  if (await page.locator("[data-design-new-tab]:visible").count()) {
-    const toggle = page.getByRole("button", { name: "Toggle properties panel" }).locator("visible=true").first();
-    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.evaluate((element) => element.click());
-    if (name === "Design" && !(await page.locator('[data-design-inspector] [role="tab"]:visible').count())) return;
-  }
-  const tab = page
-    .locator('[data-design-inspector] [role="tab"]:visible', { hasText: new RegExp(`^${name}$`) })
-    .first();
-  await tab.waitFor({ state: "visible", timeout: 15_000 });
-  // Radix tabs select on mousedown, not click.
-  if ((await tab.getAttribute("aria-selected")) !== "true") {
-    await tab.dispatchEvent("mousedown", { button: 0 });
-  }
-  await page
-    .locator('[data-design-floating-panel][data-design-panel-view="properties"]')
-    .waitFor({ state: "attached", timeout: 15_000 });
+  const toggle = page.getByRole("button", { name: "Toggle properties panel" }).locator("visible=true").first();
+  if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+  const panel = page.getByRole("complementary", { name: "Properties", exact: true });
+  await panel.waitFor();
+  await waitForDesignInspectorSelection(page);
+  if (name === "Controls") await panel.locator("[data-design-component-options]:visible").first().waitFor();
 }
 
 /** One snapshot of Layout's More layout actions menu as [text, disabled]
@@ -215,7 +179,7 @@ export async function showPropertiesTab(page, name = "Design") {
  * details, so separate reads of one row could straddle a re-render. */
 export async function designLayoutMenuRows(page) {
   const trigger = page
-    .locator("[data-design-layout-section]")
+    .locator("[data-design-floating-panel][aria-label=Properties]")
     .getByRole("button", { name: "More layout actions" });
   if ((await trigger.count()) === 0) return [];
   await trigger.click();
@@ -315,4 +279,22 @@ export async function beginDesignSourceRefresh(page) {
     } });
   });
   await page.locator('[data-design-frame="home.html"][data-design-preparing]').waitFor({ state: "attached" });
+}
+
+/** Drawing tools are on the bar. Hand, Note and Live page are in its menu. */
+export async function chooseMoreTool(page, name) {
+  await page.getByRole("toolbar", { name: "Canvas tools" })
+    .getByRole("button", { name: "More tools", exact: true }).click();
+  await page.getByRole("menuitem", { name }).click();
+}
+
+/** The words at the place that opened last, read from the file itself. */
+export async function expectOpenedDesignSource(page, words) {
+  await expect.poll(() => page.evaluate(async () => {
+    const [, path, line, column] = /^(.*):(\d+):(\d*)$/.exec(window.__zerosHarnessOpenedFiles.at(-1) ?? "") ?? [];
+    if (!path) return null;
+    const { readWorkspaceFile } = await import("/apps/desktop/src/renderer/platform/files.ts");
+    const { content } = await readWorkspaceFile("/tmp/north-one", path);
+    return `${path} ${content.split("\n")[line - 1].slice((column || 1) - 1).trim()}`;
+  }), { timeout: 15_000 }).toMatch(words);
 }
