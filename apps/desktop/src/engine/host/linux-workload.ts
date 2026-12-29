@@ -1,9 +1,9 @@
-// The same preference as the cloud worker. Keep a higher inherited score.
-export const WORKLOAD_OOM_SCORE = 800;
+import { WORKLOAD_OOM_SCORE, workloadGroup } from "./linux-groups";
 
-// The child sets its own score before it forks, also before Bubblewrap hides
-// /proc. Only shell builtins run before exec, so the PTY keeps the same PID.
-// A restricted /proc must never keep a terminal or agent from starting.
+// The child joins its group and sets its own score before it forks, also before
+// Bubblewrap hides both. Only shell builtins run before exec, so the PTY keeps
+// the same PID. Neither may ever keep a terminal or agent from starting. A
+// higher inherited score stays.
 const launch = `{
   if read -r score < /proc/self/oom_score_adj && [ "$score" -lt ${WORKLOAD_OOM_SCORE} ]; then
     printf '%s\\n' ${WORKLOAD_OOM_SCORE} > /proc/self/oom_score_adj
@@ -11,6 +11,8 @@ const launch = `{
 } 2>/dev/null
 exec "$@"`;
 
-export function linuxWorkload(command: string, args: string[], platform = process.platform): [string, string[]] {
-  return platform === "linux" ? ["/bin/sh", ["-c", launch, "sh", command, ...args]] : [command, args];
+/** `group`: what it joins; null for none. */
+export function linuxWorkload(command: string, args: string[], platform = process.platform, group = platform === "linux" ? workloadGroup() : null): [string, string[]] {
+  if (platform !== "linux") return [command, args];
+  return ["/bin/sh", ["-c", group ? `{ printf 0 > "$0/cgroup.procs"; } 2>/dev/null\n${launch}` : launch, group ?? "sh", command, ...args]];
 }

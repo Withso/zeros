@@ -293,6 +293,18 @@ jobs:
           bash scripts/ci/with-userns.sh node scripts/run-explicit-vitest.mjs
           apps/desktop/src/engine/host/__tests__/host-codex-sandbox.test.ts
 
+      - name: Memory groups with a real systemd (remote hosts)
+        # Gives an account of its own 2 GB, fills them and shows that only
+        # programs of the build end. Fails (never skips) without a user
+        # manager or Bubblewrap.
+        if: matrix.part == 3
+        timeout-minutes: 4
+        run: |
+          host=apps/desktop/src/engine/host containment=apps/desktop/src/engine/agents/containment
+          if ! git diff --quiet origin/main HEAD -- "$host"/linux-*.ts "$host"/service-*.ts "$host"/session-marks.ts "$host"/__tests__/linux-groups-real.ts "$containment"/host-boundary.ts "$containment"/host-process-supervisor.mjs scripts/ci/host-memory-groups.sh; then
+            bash scripts/ci/with-userns.sh bash scripts/ci/host-memory-groups.sh
+          fi
+
       - name: Code + Design authoring contracts
         # Keep transactional Design API, Local native authoring, lifecycle
         # and coding-agent capability contracts. Cloud API authoring is policy,

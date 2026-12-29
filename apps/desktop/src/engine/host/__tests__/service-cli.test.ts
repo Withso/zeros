@@ -111,7 +111,7 @@ it.skipIf(process.platform === "win32")("enables, reports and disables a host se
   expect(p.lines.pop()).toBe("No host service is enabled for this profile.");
 });
 
-it.runIf(process.platform === "linux")("installs, repairs and removes only the host memory drop-in, keeping the original unit", async () => {
+it.runIf(process.platform === "linux")("installs, repairs and removes only the host's two memory drop-ins, keeping the original unit", async () => {
   const p = await profile(), s = systemd(), home = join(p.root, "home");
   let stale = false, refuse = false;
   const install: ServiceInstallDeps = {
@@ -135,11 +135,22 @@ it.runIf(process.platform === "linux")("installs, repairs and removes only the h
   const config = JSON.parse(readFileSync(join(p.root, SERVICE_CONFIG_FILE), "utf8"));
   const spec = hostServiceSpec(p.root, config), unit = spec.label + ".service";
   const file = join(home, ".config/systemd/user", unit), drop = file + ".d/50-zeros-memory.conf";
+  const divide = file + ".d/60-zeros-groups.conf", divided = `[Service]
+Delegate=memory
+ExecStopPost=-/bin/sh -c 'read -r g </proc/self/cgroup; g=/sys/fs/cgroup$\${g#*::}; g=$\${g%%/.control}; for d in "$$g/work" "$$g"; do echo -memory >"$$d/cgroup.subtree_control"; done 2>/dev/null'
+`;
   const policy = "[Service]\nOOMPolicy=continue\n", reload = "systemctl --user daemon-reload";
   expect(readFileSync(file, "utf8")).toBe(systemdUnit(spec));
   expect(readFileSync(file, "utf8")).not.toContain("OOMPolicy");
   expect(readFileSync(drop, "utf8")).toBe(policy);
+  expect(readFileSync(divide, "utf8")).toBe(divided);
   expect(s.calls).toContain(reload);
+
+  // An installation that has only the first of them.
+  rmSync(divide);
+  await run("start");
+  expect(readFileSync(divide, "utf8")).toBe(divided);
+  expect(s.calls.indexOf(reload)).toBeLessThan(s.calls.indexOf("systemctl --user restart " + unit));
 
   // Updating a previous installation and repairing a failed reload on the next start.
   rmSync(drop);
@@ -164,15 +175,22 @@ it.runIf(process.platform === "linux")("installs, repairs and removes only the h
   const other = file + ".d/60-local.conf";
   writeFileSync(other, "# Mine");
   await run("disable");
-  expect(existsSync(drop)).toBe(false);
+  expect([drop, divide].map(existsSync)).toEqual([false, false]);
   expect(readFileSync(other, "utf8")).toBe("# Mine");
+  // An older version leaves the second behind when it is uninstalled. The next one installs over it and removes both.
+  writeFileSync(divide, divided, { mode: 0o600 });
+  expect(await p.storeKey()).toBe(0);
+  await run("enable");
+  await run("disable");
+  expect([drop, divide].map(existsSync)).toEqual([false, false]);
 
   const custom = "[Service]\nOOMPolicy=stop\n";
   writeFileSync(drop, custom);
+  writeFileSync(divide, custom);
   expect(await p.storeKey()).toBe(0);
   for (const verb of ["enable", "start", "disable"]) {
     await run(verb);
-    expect(readFileSync(drop, "utf8")).toBe(custom);
+    expect([drop, divide].map(one => readFileSync(one, "utf8"))).toEqual([custom, custom]);
   }
 });
 

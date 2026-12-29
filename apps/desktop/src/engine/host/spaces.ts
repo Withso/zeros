@@ -232,7 +232,8 @@ export class HostSpaces {
       const last = (line: string) => { note(line); timer = setTimeout(exit, 10_000); };
       let paused = false, pending: (() => void) | undefined;
       const readNext = (resume: () => void) => { if (paused) pending = resume; else resume(); };
-      const [shell, args] = linuxWorkload("/bin/bash", []);
+      // It runs inside, where a space has its own group.
+      const [shell, args] = linuxWorkload("/bin/bash", [], undefined, null);
       const ready = this.job(native, account, checkout, [shell, ...args], { size: [cols, rows], readNext, onData: bytes => emit(decoder.decode(bytes, { stream: true })) }, () => !killed && authorized(), note).then(found => {
         running = found;
         void found.over.then(({ why }) => { if (why && !killed) last(why); else exit(); });
