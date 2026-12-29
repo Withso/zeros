@@ -7,7 +7,7 @@ import { isGitError } from "../git/errors";
 import { runGitRead } from "../git/git-exec";
 import { assertHostWorkspacePath } from "../git/host-git-environment";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
-import { clearWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, getWorkspaceMeta, setWorkspaceMeta } from "../git/state";
+import { clearWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, getWorkspaceMeta, SETUP_RESTORE_KEY, setWorkspaceMeta } from "../git/state";
 import type { ArchiveOptions } from "../git/types";
 import { archiveWorkspace, checkWorkspaceArchive, recoverWorkspaceLifecycleEntry, restoreWorkspace, restoreWorkspaceContext } from "../git/worktree";
 import { lockedByOthers } from "../git/worktree-registry";
@@ -158,7 +158,7 @@ export class HostCheckoutArchive {
   /** `alone`: nobody else has work on this computer that a branch could show. */
   async restore(binding: RemoteWorkspaceBinding, alone: boolean): Promise<{ branch: string; conflicts: number; setupRestoreId?: string; branchWas?: "in-use" | "missing" }> {
     const { nativeWorkspaceId: native, repositoryId, workspaceId } = binding, row = this.own(binding);
-    let setupRestoreId: string | undefined;
+    let setupRestoreId = row.archivedAt == null ? getWorkspaceMeta(native, SETUP_RESTORE_KEY) : undefined;
     let conflicts = 0, branchWas: "in-use" | "missing" | undefined;
     if (row.archivedAt != null) {
       const ref = "refs/heads/" + row.branch, found = (await runGitRead(row.repoRoot, ["for-each-ref", "--format=%(refname) %(objectname)", ref])).stdout.trim();

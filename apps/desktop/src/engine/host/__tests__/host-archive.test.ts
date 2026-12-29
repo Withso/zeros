@@ -91,6 +91,25 @@ describe("a workspace archived from an app", () => {
         .toMatchObject({ latest: { state: "failed" } });
   });
 
+  it("returns the saved setup offer when retrying a restore whose final note failed", async () => {
+    const w = await world();
+    await w.permit();
+    w.settings('[scripts]\nsetup="echo ready"\n');
+    await w.must(w.archive("arun"));
+    const restore = () => w.operate("arun", "workspace.restore", w.id, { includeSetup: true });
+    const db = openZerosDb();
+    db.exec("CREATE TEMP TRIGGER refuse_finish BEFORE UPDATE ON workspace_meta WHEN NEW.key = 'host.archive.v1' AND NEW.value = '' BEGIN SELECT RAISE(ABORT, 'save failed'); END");
+    try {
+      expect(await restore()).toMatchObject({ ok: false, error: { code: "restore-failed" } });
+    } finally {
+      db.exec("DROP TRIGGER refuse_finish");
+    }
+    expect(getWorkspaceById(w.own)?.archivedAt).toBeNull();
+    const setupRestoreId = getWorkspaceMeta(w.own, "setup.restore.v1");
+    expect(setupRestoreId).toEqual(expect.any(String));
+    expect(await restore()).toMatchObject({ ok: true, result: { setupRestoreId } });
+  });
+
   it("shares the reset setup result and only accepts a restore offer once", async () => {
     const w = await world();
     await w.permit();
