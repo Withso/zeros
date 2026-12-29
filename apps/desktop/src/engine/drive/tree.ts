@@ -1,11 +1,11 @@
 import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, renameSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { checkPath, Refusal, pathKey } from "@zeros/protocol/drive/names";
 import { openBoundedDirectorySync } from "../files/bounded-read-sync";
 import { openZerosDb } from "../db/database";
-import { absent, ignored, mark, publish, readMark, type Place } from "./folder-io";
+import { absent, ignored, mark, publish, readMark, removeVacant, type Place } from "./folder-io";
 import { names } from "./projects";
 import type { DriveStore } from "./store";
 import type { DriveFolder } from "../../shared/drive";
@@ -100,7 +100,12 @@ export async function createItem(store: DriveStore, place: Place, path: string, 
     if (view.taken(pathKey(parts.slice(0, i).join("/")), i === parts.length))
       throw new Refusal("taken", "Another file or folder uses this name.");
   if (await own(place, folder)) {
-    const parent = directory(join(root, dirname(path)));
+    const parentPath = dirname(path);
+    const parent =
+      directory(join(root, parentPath)) ??
+      (folder && parentPath !== "." && view.taken(pathKey(parentPath), true)
+        ? openBoundedDirectorySync(join(root, parentPath), true)
+        : undefined);
     if (parent) {
       try {
         free(parent.path, basename(path));
@@ -173,24 +178,31 @@ async function descendants(place: Place, folder: string) {
 export async function deleteFolder(store: DriveStore, place: Place, folder: string, sync: () => Promise<unknown>) {
   await own(place);
   const paths = await descendants(place, folder);
-  const result = await store.deleteSelection(place.drive, subtree(place.drive, folder), { who: "person" });
-  if (result.skipped.length) throw new Refusal("taken", "Some files changed. Check the folder and try again.");
-  if (result.count) await sync();
-  // Only remove empty directories. New files, unsupported names and links
-  // always survive a concurrent delete.
-  for (const path of paths.reverse()) {
-    const parent = directory(join(place.root, dirname(path)));
-    if (!parent) continue;
-    try {
-      rmdirSync(join(parent.path, basename(path)));
-    } catch (error) {
-      if (!absent(error)) throw error;
-    } finally {
-      parent.close();
-    }
+  const result = await store.deleteSelection(
+    place.drive,
+    subtree(place.drive, folder),
+    { who: "person" },
+    undefined,
+    folder,
+  );
+  let kept = false;
+  if (result.count)
+    await sync().catch(() => {
+      kept = true;
+    });
+  // The deletion may have committed already. Preserve the receipt even
+  // if Finder has an unsupported file or a concurrent writer.
+  for (const path of paths.reverse())
+    await removeVacant(place.root, path, true).catch(() => {
+      kept = true;
+    });
+  const remaining = directory(join(place.root, folder));
+  if (remaining) {
+    kept = true;
+    remaining.close();
   }
   driveChanged();
-  return { count: result.count, groupId: result.groupId };
+  return { count: result.count, groupId: result.groupId, skipped: result.skipped.length, kept };
 }
 export async function downloadFolder(store: DriveStore, place: Place, folder: string) {
   const paths = await descendants(place, folder);

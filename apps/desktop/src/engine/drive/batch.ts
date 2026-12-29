@@ -32,7 +32,7 @@ export function lastDeletion(db: Db, drive: string) {
 // Hold the Drive's queue while yielding between short SQLite transactions.
 // The first chunk records the shared receipt with its counter. A restart can
 // recover even a partly completed batch by the same save ID.
-export async function batch(db: Db, drive: string, heads: Entry[], writer: Writer, restore: boolean) {
+export async function batch(db: Db, drive: string, heads: Entry[], writer: Writer, restore: boolean, folder?: string) {
   const saveId = randomUUID();
   const result = {
     groupId: heads.length ? saveId : null,
@@ -70,7 +70,10 @@ export async function batch(db: Db, drive: string, heads: Entry[], writer: Write
       insert.run(saved);
       publish.run(path, pathKey(path), saved.id, restore ? null : now, saved.change, head.file_id);
       counter = saved.change;
-      if (head === heads[0]) receipt.run(saveId, drive, request, outcome, head.file_id, saved.id, now);
+      if (head === heads[0]) {
+        receipt.run(saveId, drive, request, outcome, head.file_id, saved.id, now);
+        if (folder) db.prepare("INSERT INTO drive_deleted_folders(save_id,folder) VALUES(?,?)").run(saveId, folder);
+      }
     }
     advance.run(counter, drive);
     const direction = restore ? 1 : -1;

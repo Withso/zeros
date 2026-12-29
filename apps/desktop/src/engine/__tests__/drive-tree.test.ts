@@ -1,5 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
@@ -86,6 +98,7 @@ it("preserves empty Finder folders, downloads under a free name, and removes a t
   expect(existsSync(join(saved, "empty"))).toBe(true);
   const deleted = await ask("deleteFolder", { id, folder: "notes" });
   expect(deleted.count).toBe(1);
+  expect((await ask("bin", { id })).files[0]).toMatchObject({ groupFolder: "notes", groupCount: 1 });
   expect(existsSync(join(finder, "notes"))).toBe(false);
   expect(await list()).toMatchObject([{ files: 0, bytes: 0 }]);
   await ask("undoDelete", { groupId: deleted.groupId! });
@@ -231,3 +244,159 @@ it("rejects a previously visible project when its workspace belongs to an organi
     expect((await ask("find", { search: "doc" })).hits).toEqual([]);
   }
 });
+
+async function settle() {
+  const folders = driveFolders()!;
+  for (const path of [a, b]) await folders.open(null, path, { end: true });
+  await folders.poll();
+}
+it.each(["metadata", "unsupported", "changed"])("keeps Undo when deleting a Finder folder with %s", async (kind) => {
+  const [{ id }] = await list();
+  await ask("create", { id, path: "plans", kind: "folder" });
+  await ask("create", { id, path: "plans/a", kind: "file" });
+  await settle();
+  const dir = join(finder, "plans");
+  writeFileSync(join(dir, ".DS_Store"), "metadata");
+  if (kind === "unsupported") {
+    writeFileSync(join(dir, "key.pem"), "private");
+    symlinkSync(root, join(dir, "link"));
+  }
+  if (kind === "changed") {
+    const store = openDriveStore()!;
+    const original = store.deleteSelection.bind(store);
+    vi.spyOn(store, "deleteSelection").mockImplementationOnce(async (...args) => {
+      const answer = await original(...args);
+      answer.skipped.push({ fileId: "moved", path: "plans/changed" });
+      return answer;
+    });
+  }
+  const deleted = await ask("deleteFolder", { id, folder: "plans" });
+  expect(deleted).toMatchObject({ count: 1, skipped: kind === "changed" ? 1 : 0, groupId: expect.any(String) });
+  expect(existsSync(join(dir, ".DS_Store"))).toBe(false);
+  expect(existsSync(dir)).toBe(kind === "unsupported");
+  if (kind === "unsupported") expect(readFileSync(join(dir, "key.pem"), "utf8")).toBe("private");
+  await ask("undoDelete", { groupId: deleted.groupId! });
+  expect((await ask("folder", { id, folder: "plans" })).files).toHaveLength(1);
+});
+it("leaves a checkout file alone when only the parent's case differs", async () => {
+  const [{ id }] = await list();
+  await ask("create", { id, path: "dir", kind: "folder" });
+  await ask("create", { id, path: "dir/a", kind: "file" });
+  await settle();
+  const file = join(b, ".context/drive/dir/a");
+  const ino = statSync(file).ino;
+  await ask("rename", { id, path: "dir", name: "Dir", kind: "folder" });
+  for (let i = 0; i < 3; i++) {
+    await driveFolders()!.open(null, b, { end: true });
+    expect(statSync(file).ino).toBe(ino);
+  }
+  expect(existsSync(join(finder, "Dir/a"))).toBe(true);
+});
+it("reuses a Finder name while the old copy's missing timer is still running", async () => {
+  const [{ id }] = await list(),
+    folders = driveFolders()!;
+  await ask("create", { id, path: "old", kind: "file" });
+  await folders.poll();
+  unlinkSync(join(finder, "old"));
+  await folders.poll();
+  await ask("rename", { id, path: "old", kind: "file", name: "moved" });
+  await folders.poll();
+  await ask("create", { id, path: "old", kind: "file" });
+  await folders.poll();
+  expect(existsSync(join(finder, "old"))).toBe(true);
+});
+it("removes vacated parents after agent changes, preserving intentional empty folders", async () => {
+  const [{ id }] = await list();
+  await ask("create", { id, path: "kept", kind: "folder" });
+  const { file } = await ask("create", { id, path: "kept/a", kind: "file" });
+  await ask("create", { id, path: "empty", kind: "folder" });
+  await settle();
+  const dir = join(a, ".context/drive");
+  for (const sub of ["plans", "old"]) {
+    mkdirSync(join(dir, sub));
+    writeFileSync(join(dir, sub, "a"), sub);
+  }
+  await settle();
+  rmSync(join(dir, "plans"), { recursive: true });
+  renameSync(join(dir, "old"), join(dir, "new"));
+  await ask("delete", { files: [file!] });
+  await settle();
+  await settle();
+  expect((await ask("folder", { id, folder: "" })).folders.map((f) => f.path)).toEqual(["empty", "kept", "new"]);
+  expect(existsSync(join(b, ".context/drive/old"))).toBe(false);
+});
+it("creates the parent before Finder catches up", async () => {
+  const [{ id }] = await list(),
+    s = openDriveStore()!;
+  const d = await s.project(projectForRoot(a)!.canonicalId);
+  await s.save(d, "handoffs/a", Buffer.from("x"), null, { who: "agent" }, randomUUID());
+  await ask("create", { id, path: "handoffs/new", kind: "folder" });
+  expect(existsSync(join(finder, "handoffs/new"))).toBe(true);
+});
+it("yields during a folder-name match and cancels a superseded filter", async () => {
+  const db = openZerosDb(),
+    s = openDriveStore()!;
+  const d = await s.project(projectForRoot(a)!.canonicalId);
+  db.prepare(
+    `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<9999)
+ INSERT INTO drive_files SELECT 'file'||i,?,'december/item'||i,'december/item'||i,'v'||i,i,NULL FROM n`,
+  ).run(d);
+  const first = ask("find", { search: "decem" });
+  const next = ask("find", { search: "item9998" });
+  expect(await first).toMatchObject({ cancelled: true });
+  expect(await next).toMatchObject({ hits: [{ path: "december/item9998" }] });
+  expect(await ask("find", { search: "decem" })).toMatchObject({ hits: [{ path: "december" }] });
+});
+it.each([22, 31])(
+  "keeps every mark across edits, renames and deletes in three places, seed %i",
+  async (seed) => {
+    let n = seed;
+    const random = (count: number) => {
+      n = (Math.imul(1664525, n) + 1013904223) >>> 0;
+      return n % count;
+    };
+    const [{ id }] = await list();
+    const s = openDriveStore()!,
+      drive = await s.project(projectForRoot(a)!.canonicalId);
+    const places = [join(a, ".context/drive"), join(b, ".context/drive"), finder];
+    const marks: string[] = [];
+    const now = Date.now;
+    vi.spyOn(Date, "now").mockImplementation(() => now() + 10_000);
+    await settle();
+    for (let i = 0; i < 36; i++) {
+      const files = s.list(drive);
+      const current = files[random(files.length || 1)];
+      const dir = places[random(places.length)];
+      const action = random(6);
+      if (current && action === 0)
+        await fail("rename", {
+          id,
+          path: current.path,
+          kind: "file",
+          name: "note" + random(6),
+          fileId: current.file_id,
+        });
+      else if (current && action === 1)
+        await fail("rename", { id, path: current.path.split("/")[0], kind: "folder", name: "dir" + random(3) });
+      else if (current && action === 2)
+        await fail("delete", { files: [{ fileId: current.file_id, versionId: current.id }] });
+      else {
+        const folder = "dir" + random(3);
+        mkdirSync(join(dir, folder), { recursive: true });
+        const mark = "line-" + seed + "-" + i + "!\n";
+        marks.push(mark);
+        appendFileSync(join(dir, folder, "note" + random(4)), mark);
+      }
+      if (random(3) !== 0) await settle();
+    }
+    await settle();
+    await settle();
+    const rows = openZerosDb().prepare("SELECT id FROM drive_versions").all() as { id: string }[];
+    const text = (await Promise.all(rows.map((row) => s.read(row.id)))).join("\n");
+    for (const mark of marks) expect(text).toContain(mark);
+    const files = s.list(drive);
+    expect((await list())[0]).toMatchObject({ files: files.length, bytes: files.reduce((sum, f) => sum + f.bytes, 0) });
+    for (const file of files) expect(readFileSync(join(finder, file.path))).toEqual(await s.read(file.id));
+  },
+  30000,
+);

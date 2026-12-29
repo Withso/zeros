@@ -514,6 +514,7 @@ export class DriveStore {
     targets: { file: string; base: string }[],
     writer: Writer,
     stillOwned?: () => Promise<boolean>,
+    folder?: string,
   ) {
     return this.enqueue(drive, async () => {
       const expected = new Map(targets.map((t) => [t.file, t.base]));
@@ -533,7 +534,7 @@ export class DriveStore {
       }
       for (const head of heads) if (head.kind === "added") await this.materialize(head);
       if (stillOwned && !(await stillOwned())) return { count: 0, groupId: null, skipped };
-      const { count, groupId } = await batch(this.db, drive, heads, writer, false);
+      const { count, groupId } = await batch(this.db, drive, heads, writer, false, folder);
       return { count, groupId, skipped };
     });
   }

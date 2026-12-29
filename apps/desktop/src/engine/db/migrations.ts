@@ -2194,6 +2194,10 @@ MIGRATIONS.push({
       bytes INTEGER NOT NULL,
       changed INTEGER NOT NULL
     ) WITHOUT ROWID;
+    CREATE TABLE drive_deleted_folders (
+      save_id TEXT PRIMARY KEY REFERENCES drive_saves(save_id) ON DELETE CASCADE,
+      folder TEXT NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE drive_renames (
       file_id TEXT NOT NULL REFERENCES drive_files(id) ON DELETE CASCADE,
       path_key TEXT NOT NULL,

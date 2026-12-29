@@ -42,6 +42,7 @@ export interface DriveFile extends Change {
   /** Present on deleted files. Group by groupId across pages. Times are Unix milliseconds. */
   groupId?: string;
   groupCount?: number;
+  groupFolder?: string;
   until?: number;
   line?: number;
   text?: string;
@@ -103,11 +104,11 @@ export interface DriveChatChange {
 export interface DriveOperations {
   drives: [Record<string, never>, { drives: DriveEntry[] }];
   folder: [Location & { after?: string }, { folders: DriveFolder[]; files: DriveFile[]; after: string | null }];
-  find: [{ search: string }, { hits: DriveHit[]; more: boolean }];
+  find: [{ search: string }, { hits: DriveHit[]; more: boolean; cancelled?: boolean }];
   rename: [Item & { name: string; fileId?: string }, { path: string; count: number }];
   create: [Item, { path: string; file?: DriveFile }];
   save: [DriveId & { base: string; text: string; encoding?: string }, { file: DriveFile; beside?: string }];
-  deleteFolder: [Location, { count: number; groupId: string | null }];
+  deleteFolder: [Location, { count: number; groupId: string | null; skipped: number; kept: boolean }];
   downloadFolder: [Location, { saved: string }];
   chatChanges: [{ chatId: string; turnId?: string }, { changes: (DriveChatChange & { turnId: string })[] }];
   undoChange: [Pick<DriveChatChange, "fileId" | "before" | "after">, { change: DriveChatChange }];

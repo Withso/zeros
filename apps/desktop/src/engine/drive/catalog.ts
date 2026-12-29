@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import type { DriveEntry, DriveHit } from "../../shared/drive";
 import { openZerosDb } from "../db/database";
 import { pathKey } from "@zeros/protocol/drive/names";
@@ -70,28 +71,49 @@ export function catalog() {
   return [...groups.values()];
 }
 
+let searchGeneration = 0;
 export async function findNames(drives: LocalDrive[], search: string, places: DriveFolders) {
+  const generation = ++searchGeneration;
+  const cancelled = { hits: [], more: false, cancelled: true };
   const needle = pathKey(search);
   const hits: DriveHit[] = [];
-  const query = openZerosDb().prepare(`SELECT path FROM drive_files INDEXED BY drive_live_path
- WHERE drive_id=? AND deleted_at IS NULL AND instr(path_key,?)>0 ORDER BY path_key`);
+  const query = openZerosDb().prepare(`SELECT path,path_key FROM drive_files INDEXED BY drive_live_path
+ WHERE drive_id=? AND deleted_at IS NULL AND path_key>? AND instr(path_key,?)>0 ORDER BY path_key LIMIT 256`);
   for (const { entry, drive } of drives) {
     if (!drive) continue;
     const folders = new Set<string>();
-    for (const { path } of query.iterate(drive, needle) as Iterable<{ path: string }>) {
-      let prefix = "";
-      const parts = path.split("/");
-      for (const [i, name] of parts.entries()) {
-        prefix = prefix ? prefix + "/" + name : name;
-        if (!pathKey(name).includes(needle)) continue;
-        const folder = i < parts.length - 1;
-        if (folder && folders.has(pathKey(prefix))) continue;
-        if (folder) folders.add(pathKey(prefix));
+    let after = "",
+      lastParent = "";
+    for (;;) {
+      await setImmediate();
+      if (generation !== searchGeneration) return cancelled;
+      const rows = query.all(drive, after, needle) as { path: string; path_key: string }[];
+      for (const { path, path_key: key } of rows) {
+        const slash = key.lastIndexOf("/");
+        const parent = key.slice(0, slash + 1);
+        if (parent !== lastParent) {
+          lastParent = parent;
+          if (parent.includes(needle)) {
+            const parts = path.split("/");
+            let prefix = "";
+            for (const name of parts.slice(0, -1)) {
+              prefix = prefix ? prefix + "/" + name : name;
+              if (!pathKey(name).includes(needle) || folders.has(pathKey(prefix))) continue;
+              folders.add(pathKey(prefix));
+              if (hits.length === 200) return { hits, more: true };
+              hits.push({ id: entry.id, kind: "folder", path: prefix });
+            }
+          }
+        }
+        if (!key.slice(slash + 1).includes(needle)) continue;
         if (hits.length === 200) return { hits, more: true };
-        hits.push({ id: entry.id, kind: folder ? "folder" : "file", path: prefix });
+        hits.push({ id: entry.id, kind: "file", path });
       }
+      if (rows.length < 256) break;
+      after = rows.at(-1)!.path_key;
     }
     for await (const path of directoryNames(places.finder(drive))) {
+      if (generation !== searchGeneration) return cancelled;
       if (folders.has(pathKey(path)) || !pathKey(path.split("/").at(-1)!).includes(needle)) continue;
       if (hits.length === 200) return { hits, more: true };
       hits.push({ id: entry.id, kind: "folder", path });

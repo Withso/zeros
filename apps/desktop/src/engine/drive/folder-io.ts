@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants, linkSync, lstatSync, renameSync, unlinkSync, type Stats } from "node:fs";
-import { copyFile, lstat, open, readdir, mkdir, unlink } from "node:fs/promises";
+import { copyFile, lstat, open, readdir, mkdir, unlink, rmdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { openBoundedDirectorySync } from "../files/bounded-read-sync";
 import { excludeLocalGitPath } from "../git/local-path-exclude";
@@ -213,4 +213,36 @@ export async function inspect(root: string, retiring = false) {
   };
   await visit("", 0);
   return { files, refused, leftovers, directories };
+}
+
+// Only visit a directory we saw become empty or that the person chose
+// to delete. Never recurse through a leftover, or unlink a link.
+export async function removeVacant(root: string, path: string, explicit = false) {
+  checkPath(path);
+  let parent;
+  try {
+    parent = openBoundedDirectorySync(join(root, dirname(path)));
+    if (explicit) {
+      const held = openBoundedDirectorySync(join(root, path));
+      try {
+        for (const item of await readdir(held.path, { withFileTypes: true })) {
+          if (!ignored(item.name) || !item.isFile()) continue;
+          const target = join(held.path, item.name);
+          const stat = await lstat(target);
+          if (same(stat, lstatSync(target))) unlinkSync(target);
+        }
+      } finally {
+        held.close();
+      }
+    }
+    await rmdir(join(parent.path, basename(path)));
+  } catch (error) {
+    if (
+      !absent(error) &&
+      !["ENOTEMPTY", "EEXIST", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")
+    )
+      throw error;
+  } finally {
+    parent?.close();
+  }
 }

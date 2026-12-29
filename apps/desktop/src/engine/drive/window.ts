@@ -73,12 +73,18 @@ function pageOf(drive: string, rows: Row[], limit = 200) {
   if (files.some((f) => f.groupId)) {
     const counts = openZerosDb()
       .prepare(
-        `SELECT v.save_id AS id,count(*) AS n FROM drive_files f ${joinVersion}
+        `SELECT v.save_id AS id,count(*) AS n, d.folder FROM drive_files f ${joinVersion}
+    LEFT JOIN drive_deleted_folders d ON d.save_id=v.save_id
     WHERE f.drive_id=? AND f.deleted_at IS NOT NULL GROUP BY v.save_id`,
       )
-      .all(drive) as { id: string; n: number }[];
-    const groups = new Map(counts.map((c) => [c.id, c.n]));
-    for (const f of files) if (f.groupId) f.groupCount = groups.get(f.groupId);
+      .all(drive) as { id: string; n: number; folder: string | null }[];
+    const groups = new Map(counts.map((c) => [c.id, c]));
+    for (const f of files) {
+      const group = f.groupId && groups.get(f.groupId);
+      if (!group) continue;
+      f.groupCount = group.n;
+      if (group.folder) f.groupFolder = group.folder;
+    }
   }
   return { files, more: rows.length > limit };
 }
