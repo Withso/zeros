@@ -35,6 +35,7 @@ export type Rename = { path: string; name: string; saveId: string } & (
 class Replica {
   readonly db: Journal;
   private folders: Folder[] = [];
+  private preferred?: Folder;
   private socket?: Connection;
   private ticket: string;
   private sign = "";
@@ -148,6 +149,7 @@ class Replica {
   detach(place: string) {
     const folder = this.folders.find((f) => f.place === place);
     if (!folder) return;
+    if (this.preferred === folder) this.preferred = undefined;
     folder.stop();
     this.folders = this.folders.filter((f) => f !== folder);
     for (const readers of this.readers.values()) readers.delete(place);
@@ -166,6 +168,7 @@ class Replica {
   }
   prioritize(place: string) {
     const folder = this.placement(place);
+    this.preferred = folder;
     this.folders = [folder, ...this.folders.filter((f) => f !== folder)];
     this.pump();
   }
@@ -177,7 +180,7 @@ class Replica {
         for (let i = 0; i < 32 && this.intake && !this.stopped; i++) {
           const folder = this.folders.find((f) => f.busy);
           if (!folder) break;
-          await folder.step();
+          await folder.step(folder === this.preferred);
         }
       } finally {
         this.pumping = false;
@@ -591,7 +594,7 @@ class Replica {
     const data = payload(file) ?? (await this.socket.download([file]))[0];
     await this.serial(async () => {
       if (this.db.head(k)?.id !== file.id) throw Error("File changed");
-      await folder.apply(k, { id: file.id, data }, true);
+      await folder.apply(k, { id: file.id, data }, "fetch");
     });
   }
   refused() {

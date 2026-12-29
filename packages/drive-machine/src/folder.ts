@@ -200,7 +200,7 @@ export class Folder {
   get busy() {
     return this.reset || this.dirs.size > 0 || this.paths.size > 0;
   }
-  async step() {
+  async step(preferred = false) {
     if (this.reset) {
       await this.scan();
       return;
@@ -222,6 +222,23 @@ export class Folder {
         } else this.refused.set(sub, reason(e));
       }
       return;
+    }
+    // The first copy into a starting workspace can spend most of its
+    // time waiting for disk sync. Overlap a few independent creates.
+    // Edits, renames, deletions and Finder budget decisions stay ordered.
+    if (preferred && !this.host.finder && !this.urgent.size && this.paths.size > 1) {
+      const group: string[] = [];
+      const { db } = this.host;
+      for (const key of this.paths) {
+        if (this.hints.has(key) || db.copy(this.place, key) || db.latest(this.place, key) || !db.head(key)) break;
+        group.push(key);
+        if (group.length === 8) break;
+      }
+      if (group.length > 1) {
+        const results = await Promise.allSettled(group.map((key) => this.apply(key, undefined, "initial")));
+        for (const r of results) if (r.status === "rejected") throw r.reason;
+        return;
+      }
     }
     const key = this.urgent.values().next().value ?? this.paths.values().next().value;
     if (key !== undefined) await this.apply(key);
@@ -285,7 +302,8 @@ export class Folder {
       this.watch(prefix);
     }
   }
-  async apply(key: string, downloaded?: { id: string; data: Buffer }, explicit = false) {
+  async apply(key: string, downloaded?: { id: string; data: Buffer }, mode?: "fetch" | "initial") {
+    const explicit = mode === "fetch";
     const { db, active, drive, finder } = this.host,
       place = this.place;
     const head = db.head(key),
@@ -314,6 +332,10 @@ export class Folder {
         path = head.path;
       }
       const stat = await localStat(this.root, path);
+      if (mode === "initial" && stat) {
+        this.touch(key, path);
+        return;
+      }
       if (!stat && !copy && pending && (await readMark(this.root))?.id === drive && active()) db.cancelNew(place, key);
       if (
         stat &&

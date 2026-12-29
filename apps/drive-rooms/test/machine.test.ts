@@ -618,6 +618,48 @@ it("puts the starting turn first and keeps each folder's copy proof independent"
   }
 });
 
+it("lets independent first copies through while one write stalls and preserves a competing local file", async () => {
+  const io = await import("@zeros/drive-machine/folder-io");
+  const d = "turn-start",
+    dirName = root(d, "turn");
+  const { c } = await seed(d, "one", "two", "three");
+  const machine = new DriveMachine({
+    directory: join(dir, d, "state"),
+    origin: await h.url(),
+    ticket: ticket(d, "reader"),
+    folders: [{ drive: d, key: "turn", root: dirName }],
+  });
+  machines.push(machine);
+  const publish = io.publish;
+  let release!: () => void,
+    held = "";
+  const blocked = new Promise<void>((done) => {
+    release = done;
+  });
+  const spy = vi.spyOn(io, "publish").mockImplementation(async (...args) => {
+    if (!held && !args[1].startsWith(".")) {
+      held = args[1];
+      await blocked;
+    }
+    return publish(...args);
+  });
+  try {
+    machine.prioritize(d, "turn");
+    await machine.start();
+    await expect
+      .poll(() => ["one", "two", "three"].filter((n) => read(join(dirName, n)) === "initial").length, { timeout: 1500 })
+      .toBe(2);
+    writeFileSync(join(dirName, held), "mine");
+    release();
+    await machine.drain(AbortSignal.timeout(7000));
+    expect(read(join(dirName, held))).toBe("mine");
+  } finally {
+    release();
+    spy.mockRestore();
+    c.close();
+  }
+}, 12000);
+
 it("takes newest files first in Finder, shares the Mac limit, and never infers deletion from the rest", async () => {
   const { FinderSpace } = await import("@zeros/drive-machine");
   const a = "newest",
