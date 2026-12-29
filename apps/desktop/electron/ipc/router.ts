@@ -211,7 +211,6 @@ const commandTable: Record<string, CommandHandler> = {
   updater_install: notImpl("updater_install", 8),
   updater_status: notImpl("updater_status", 8),
   updater_require: notImpl("updater_require", 8),
-  updater_release_candidates: notImpl("updater_release_candidates", 8),
   // Remote workspaces: the window's only path to a host (gated in main).
   remote_hosts_feature: notImpl("remote_hosts_feature", 1),
   remote_hosts_list: notImpl("remote_hosts_list", 1),
