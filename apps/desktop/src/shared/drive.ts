@@ -1,0 +1,88 @@
+import type { FileMediaDescriptor, FileMediaRangeResult } from "@zeros/protocol/file-media";
+
+export type DriveCode = "name" | "key" | "size" | "taken" | "reused" | "gone" | "full" | "text" | "io" | "invalid";
+export type DriveUnavailable = {
+  available: false;
+  reason: DriveCode | "cloud" | "organization" | "remote" | "off";
+};
+export type DriveReply<T> = DriveUnavailable | ({ available: true } & T);
+export interface DriveInfo {
+  id: string;
+  name: string;
+  finder: string;
+  files: number;
+  current: number;
+  history: number;
+  bin: number;
+  counter: number;
+}
+interface Change {
+  versionId: string;
+  bytes: number;
+  when: number;
+  who: string;
+  chatId: string | null;
+}
+export interface DriveFile extends Change {
+  fileId: string;
+  path: string;
+  versions: number;
+  /** Present on deleted files. Group by groupId across pages. Times are Unix milliseconds. */
+  groupId?: string;
+  until?: number;
+  line?: number;
+  text?: string;
+}
+export interface DriveVersion extends Change {
+  number: number;
+  kind: "added" | "saved" | "merged" | "beside" | "deleted" | "restored";
+  contributors?: { who: string; chatId: string | null; bytes: number }[];
+}
+export interface DriveStream {
+  path: string;
+  versionId: string;
+  bytes: number;
+  media: FileMediaDescriptor;
+}
+export interface DrivePreview extends DriveStream {
+  kind: "text" | "image" | "video" | "binary" | "too-large";
+  content?: string;
+  encoding?: string;
+}
+export interface DriveSource {
+  source: string;
+  replace?: string;
+  keepBoth?: boolean;
+}
+export interface DriveUpload {
+  source: string;
+  path: string;
+  code?: DriveCode;
+  versionId?: string;
+}
+export type DriveTarget = { fileId: string; versionId: string };
+type Project = { repoRoot: string };
+type Page = Project & { page?: number };
+type Files = { files: DriveFile[]; more: boolean };
+export interface DriveOperations {
+  get: [Project, DriveInfo];
+  list: [Page & { search?: string }, Files];
+  bin: [Page, Files];
+  changes: [Project & { since: number }, Files & { next: number; reset: boolean }];
+  history: [{ fileId: string; before?: number }, { versions: DriveVersion[]; before: number | null }];
+  read: [{ versionId: string }, DrivePreview];
+  readRange: [{ versionId: string; offset: number; length: number }, FileMediaRangeResult];
+  export: [{ fileId: string } | { versionId: string }, DriveStream];
+  upload: [Project & { sources: DriveSource[]; folder?: string }, { results: DriveUpload[] }];
+  delete: [
+    { files: DriveTarget[] },
+    {
+      groupId: string | null;
+      count: number;
+      skipped: { fileId: string; path: string }[];
+    },
+  ];
+  undoDelete: [{ groupId: string }, { count: number; besideCount: number; beside: string[] }];
+  restore: [{ versionId: string }, { file: DriveFile }];
+  configure: [{ enabled: boolean }, { enabled: boolean }];
+}

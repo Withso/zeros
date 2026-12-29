@@ -1,3 +1,4 @@
+import { driveChanged } from "./events";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { openZerosDb } from "../db/database";
@@ -66,7 +67,15 @@ export class DriveStore {
   private enqueue<T>(key: string | null, work: () => T | Promise<T>) {
     const ready =
       key === null ? Promise.all([this.barrier, ...this.tails.values()]) : (this.tails.get(key) ?? this.barrier);
-    const result = ready.then(work);
+    const result = ready.then(async () => {
+      if (!key || key.startsWith("read:")) return work();
+      const before = this.details(key)?.counter;
+      try {
+        return await work();
+      } finally {
+        if (this.details(key)?.counter !== before) driveChanged();
+      }
+    });
     const done = result.then(
       () => {},
       () => {},
@@ -137,7 +146,7 @@ export class DriveStore {
       | Version
       | undefined;
   }
-  private lookup(id: string) {
+  lookup(id: string) {
     return (
       (this.db.prepare("SELECT * FROM drive_versions WHERE id=?").get(id) as Version | undefined) ?? prefix(this.db, id)
     );
@@ -147,7 +156,7 @@ export class DriveStore {
     if (!version) throw new Refusal("gone", "This version is no longer available.");
     return version;
   }
-  private head(file: string, drive: string) {
+  head(file: string, drive: string) {
     const entry = this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(file, drive) as Entry | undefined;
     if (!entry) throw new Refusal("gone", "This file is no longer available.");
     return entry;
@@ -202,7 +211,13 @@ export class DriveStore {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(saveId))
       throw new TypeError("Use a random UUID for each save.");
     const done = this.db.prepare("SELECT * FROM drive_saves WHERE save_id=?").get(saveId) as
-      | { drive_id: string; request: string; file_id: string; result: Outcome; saved_id: string | null }
+      | {
+          drive_id: string;
+          request: string;
+          file_id: string;
+          result: Outcome;
+          saved_id: string | null;
+        }
       | undefined;
     if (!done) return;
     if (done.drive_id !== drive || done.request !== request)
@@ -319,6 +334,18 @@ export class DriveStore {
         return { result: "refused", code: error.code, saved: null, newest: latest() ?? null };
       }
     });
+  }
+  upload(drive: string, path: string, data: Uint8Array, replace?: string, keepBoth = false) {
+    return this.attempt(
+      drive,
+      async () => {
+        path = checkPath(path);
+        if (keepBoth) path = availableName(this.db, drive, path, "person", Date.now());
+        if (this.byPath(drive, path)?.id !== replace) throw new Refusal("taken", "The file changed.");
+        return this.write(drive, path, data, replace ?? null, { who: "person" }, randomUUID(), undefined, "explicit");
+      },
+      () => this.byPath(drive, path),
+    );
   }
   saveFile(
     drive: string,
@@ -468,22 +495,39 @@ export class DriveStore {
     writer: Writer,
     stillOwned?: () => Promise<boolean>,
   ) {
+    return this.deleteSelection(drive, targets, writer, stillOwned).then((result) => result.count);
+  }
+  deleteSelection(
+    drive: string,
+    targets: { file: string; base: string }[],
+    writer: Writer,
+    stillOwned?: () => Promise<boolean>,
+  ) {
     return this.enqueue(drive, async () => {
       const expected = new Map(targets.map((t) => [t.file, t.base]));
-      const heads = this.list(drive).filter((h) => expected.get(h.file_id) === h.id);
+      const heads: Entry[] = [];
+      const skipped: { fileId: string; path: string }[] = [];
+      for (const [fileId, base] of expected) {
+        const h = this.head(fileId, drive);
+        if (h.deleted_at === null && h.id === base) heads.push(h);
+        else skipped.push({ fileId, path: h.path });
+      }
       for (const head of heads) if (head.kind === "added") await this.materialize(head);
-      if (stillOwned && !(await stillOwned())) return 0;
-      return (await batch(this.db, drive, heads, writer, false)).count;
+      if (stillOwned && !(await stillOwned())) return { count: 0, groupId: null, skipped };
+      const { count, groupId } = await batch(this.db, drive, heads, writer, false);
+      return { count, groupId, skipped };
     });
   }
   async undo(drive: string, from: number, to: number, writer: Writer) {
     return (await this.undoDetails(drive, from, to, writer)).count;
   }
-  undoDetails(drive: string, from: number, to: number, writer: Writer) {
+  undoDetails(drive: string, from: number, to: number, writer: Writer, groupId?: string) {
     return this.enqueue(drive, async () => {
       if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || from > to)
         throw new DriveError("Choose a valid Drive counter range.");
-      const heads = this.list(drive, true).filter((h) => h.change >= from && h.change <= to);
+      const heads = this.list(drive, true).filter(
+        (h) => h.change >= from && h.change <= to && (!groupId || h.save_id === groupId),
+      );
       const verified = new Set<string>();
       for (const head of heads) {
         if (verified.has(head.sha256)) continue;

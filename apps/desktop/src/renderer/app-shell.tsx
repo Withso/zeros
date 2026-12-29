@@ -67,6 +67,7 @@ import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync
 import { RemoteAttention } from "./features/remote-hosts/remote-attention";
 import { RemoteWorkspacesSync } from "./features/remote-hosts/remote-workspaces-sync";
 import { CloudHandoutHost } from "./features/remote-hosts/cloud-handouts";
+import { useDriveSwitch } from "./shell/use-drive-switch";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
 import { useGoHomeHotkey } from "./shell/use-go-home-hotkey";
@@ -810,6 +811,7 @@ function ShellRouter() {
   // Internal). Deliberately absent from the ⌥⌘/ catalog. See
   // apps/desktop/src/renderer/shell/use-copy-logs-hotkey.ts.
   useCopyLogsHotkey();
+  useDriveSwitch();
 
   // Every route flows through MainShellBody so the app sidebar is the one
   // constant across the workspace view and the Home sub-pages (Dashboard /

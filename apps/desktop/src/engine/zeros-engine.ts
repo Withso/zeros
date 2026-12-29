@@ -90,6 +90,7 @@ import {
 } from "./settings/store";
 import { importLocalSettingsAtBoot, publishSettingsSnapshot } from "./settings/local-layers";
 import { onSettingsNoticesChanged, recordMcpImportNotices } from "./settings/notices";
+import { DriveRuntime } from "./drive/runtime";
 import { driveFolders } from "./drive/folders";
 import { onWorktreeContentChange, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
@@ -858,7 +859,7 @@ export class ZerosEngine {
   private settingsWatcher: SettingsWatcher | null = null;
   private stopSettingsCommits: (() => void) | null = null;
   private pendingSettingsCommit: SettingsLayerRef[] | null = null;
-  private stopDriveFolders?: () => Promise<void>;
+  private readonly driveRuntime = new DriveRuntime();
   private gitWatcher: GitWatcher | null = null;
   /** Native worktree watching for a packaged Local engine (watch-host.cjs). */
   private watchHost: WatchHostClient | null = null;
@@ -3271,7 +3272,7 @@ export class ZerosEngine {
     // workspaces invalidation so File / All Files / Changes re-pull together.
     // One-shot Design style builds re-run on their inputs from this watcher,
     // rather than each running a watcher of its own.
-    this.stopDriveFolders = driveFolders()?.start();
+    this.driveRuntime.start(() => this.router.broadcastLocal(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["drive"] })));
     this.stopStyleBuildInputs = onWorktreeContentChange(designStyleInputChanged);
     const recordingAhead = new DesignRecordingAhead(designRecordingAheadDeps());
     this.designRecordingAhead = recordingAhead;
@@ -3554,8 +3555,7 @@ export class ZerosEngine {
     this.stopSettingsCommits?.();
     this.stopSettingsCommits = null;
     this.pendingSettingsCommit = null;
-    if (this.stopDriveFolders) await settle(this.stopDriveFolders);
-    this.stopDriveFolders = undefined;
+    await settle(() => this.driveRuntime.stop());
     const gitWatcher = this.gitWatcher;
     this.gitWatcher = null;
     this.stopStyleBuildInputs?.();
@@ -8752,6 +8752,7 @@ export class ZerosEngine {
           ? JSON.stringify([client.kind, client.accountUserId ?? this.clientAccount.get(client.id) ?? (client.kind === "local" ? this.ownerAccountSub : undefined), client.authorityEpoch, client.kind === "local" ? this.localCatalogBindingEpoch ?? 0 : undefined]) : "";
         if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
+          configureDrive: enabled => this.driveRuntime.configure(enabled),
           ...(metadata ? { transcriptWriter: writer } : {}),
           ...(STOPS_AGENTS_OF_CHATS.has(op)
             ? { withConversationMutation: this.withConversationMutation.bind(this) }

@@ -1,3 +1,4 @@
+import { handleDrive } from "../drive/window";
 import { driveFolders } from "../drive/folders";
 import { TranscriptPage, readRowPart } from "./transcript-page";
 import { saveLocalChats, type LocalTranscriptWriter } from "./local-chat-binding";
@@ -2893,6 +2894,7 @@ export class WorkspaceService {
        * decides whether history changes; the engine retires its live context. */
       withConversationMutation?: ConversationBarrier;
       previewAdmission?: DesignCatalogAdmission;
+      configureDrive?: (enabled: boolean) => Promise<unknown>;
     } = {},
   ): Promise<unknown> {
     if (designReplyCarriesFrames(op) && !opts.designReplyShaped) {
@@ -2902,6 +2904,12 @@ export class WorkspaceService {
     }
     const remote = opts.remote === true;
     const hostLocalResources = opts.hostLocalResources ?? !remote;
+    if (op.startsWith("drive.")) {
+      const local = !remote && hostLocalResources;
+      if (local && op === "drive.configure" && typeof params.enabled === "boolean" && opts.configureDrive)
+        return opts.configureDrive(params.enabled);
+      return handleDrive(op, params, local);
+    }
     const lifecycleMutationWorkspaceId = this.lifecycleMutationWorkspaceId(
       op,
       params,
