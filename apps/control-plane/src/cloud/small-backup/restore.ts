@@ -1,4 +1,6 @@
-import { chmodSync, lstatSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, mkdtempSync, openSync, renameSync,
+  rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { withParent } from "./files.js";
 import { drive, privateFile, type Repository, type SmallBackup, type Tree } from "./format.js";
 import { olderParts, olderProjectFiles } from "./retention.js";
@@ -64,6 +66,37 @@ async function install(save: SmallBackup, repo: Repository, root: string, prefix
   return trees;
 }
 
+// Hold the old checkout entry beside its destination until its identity is
+// confirmed. If another writer supplied it, put it back without overwriting
+// any later arrival. A collision leaves the held entry intact.
+function removeCheckoutEntry(target: string) {
+  const prior = lstatSync(target, { throwIfNoEntry: false, bigint: true });
+  if (!prior) return;
+  check(prior.isSymbolicLink() || (prior.isFile() && prior.nlink === 1n));
+  const directory = mkdtempSync(dirname(target) + "/.zeros-restore-");
+  const held = directory + "/entry";
+  try {
+    renameSync(target, held);
+    const moved = lstatSync(held, { bigint: true });
+    const same = prior.dev === moved.dev && prior.ino === moved.ino && prior.birthtimeNs === moved.birthtimeNs &&
+      prior.mtimeNs === moved.mtimeNs && prior.size === moved.size && prior.mode === moved.mode && prior.nlink === moved.nlink;
+    if (!same) linkSync(held, target);
+    unlinkSync(held);
+    check(same);
+  } finally { rmdirSync(directory); }
+}
+
+// Both the bytes and the final mode belong to this one exclusive open.
+function createFile(target: string, bytes: Buffer, mode: number) {
+  const fd = openSync(target, constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_WRONLY, 0o600);
+  try {
+    writeFileSync(fd, bytes);
+    fchmodSync(fd, mode);
+    const written = fstatSync(fd, { bigint: true }), current = lstatSync(target, { bigint: true });
+    check(written.nlink === 1n && written.dev === current.dev && written.ino === current.ino);
+  } finally { closeSync(fd); }
+}
+
 // Keep uncommitted files out of branch history. Materialize only the selected
 // tree, preserving separate index and working versions of the same path.
 export async function restoreEdits({ root, trees }: Restored, branch: string) {
@@ -84,18 +117,12 @@ export async function restoreEdits({ root, trees }: Restored, branch: string) {
   for (const { path, file } of linksLast(tree.edits, e => e.file?.kind)) {
     check(!drive(path));
     restoreFile(root, path, !!file, target => {
-      const prior = lstatSync(target, { throwIfNoEntry: false });
-      if (prior) {
-        check(prior.isSymbolicLink() || (prior.isFile() && prior.nlink === 1));
-        unlinkSync(target);
-      }
+      removeCheckoutEntry(target);
       if (!file) return;
       const payload = save.data.get(file.oid);
       check(payload && payload.type === "blob");
       if (file.kind === "link") return symlinkSync(payload.bytes, target);
-      const mode = privateFile(path) ? 0o600 : file.mode;
-      writeFileSync(target, payload.bytes, { mode, flag: "wx" });
-      chmodSync(target, mode);
+      createFile(target, payload.bytes, privateFile(path) ? 0o600 : file.mode);
     });
   }
 }
@@ -115,7 +142,7 @@ export async function restoreProjectFiles(save: SmallBackup, root: string, older
   for (const { path, oid, kind } of linksLast(files, p => p.kind)) {
     const payload = (older ?? save).data.get(oid);
     check(payload?.type === "blob" && privateFile(path) && !drive(path));
-    restoreFile(root, path, true, target => kind === "link" ? symlinkSync(payload.bytes, target) : writeFileSync(target, payload.bytes, { mode: 0o600, flag: "wx" }));
+    restoreFile(root, path, true, target => kind === "link" ? symlinkSync(payload.bytes, target) : createFile(target, payload.bytes, 0o600));
   }
   if (files.length) return (older ?? save).madeAt;
 }
