@@ -11,10 +11,17 @@ describe("manual Production owner bootstrap workflow", () => {
     expect(text).not.toMatch(/^ {2}(?:push|pull_request|workflow_call|schedule):/m);
     const inputs = text.split("    inputs:\n")[1]?.split("\npermissions:")[0] ?? "";
     expect([...inputs.matchAll(/^ {6}([a-z_]+):$/gm)].map(match => match[1])).toEqual([
-      "channel", "mode", "subject_user_id", "actor_user_id", "owner_organization_id", "reason", "confirm",
+      "channel", "mode", "basis", "change", "subject_user_id", "actor_user_id", "owner_organization_id", "reason", "confirm",
     ]);
     expect(inputs).toContain("options: [plan, apply]");
     expect(inputs).toContain("default: plan");
+    expect(inputs).toContain("options: [organization, first-owner]");
+    expect(inputs).toContain("default: organization");
+    expect(inputs).toContain("options: [grant, remove]");
+    expect(inputs).toContain("default: grant");
+    for (const id of ["subject_user_id", "actor_user_id", "owner_organization_id"]) {
+      expect(inputs.split("      " + id + ":")[1]?.split("type: string")[0]).toContain("required: false");
+    }
     expect(inputs).toContain("options: [production]"); expect(inputs).toContain("default: production");
     expect(text).not.toMatch(/\bbeta\b/i);
     expect(text).not.toMatch(/STAFF_BOOTSTRAP_ROLE|CONTROL_PLANE_STAFF_ROLE|caller_gated/);
@@ -62,7 +69,7 @@ describe("manual Production owner bootstrap workflow", () => {
     expect(prepare).toBeGreaterThan(0);
     expect(upload).toBeGreaterThan(prepare);
     expect(execute).toBeGreaterThan(upload);
-    const retention = text.slice(upload, text.indexOf("name: Plan or apply the audited owner role"));
+    const retention = text.slice(upload, text.indexOf("name: Plan or apply the audited staff change"));
     expect(retention).toContain("id: intent");
     expect(retention).toContain("if-no-files-found: error");
     expect(retention).toContain("include-hidden-files: true");
@@ -72,16 +79,18 @@ describe("manual Production owner bootstrap workflow", () => {
     expect(text).toContain("production-staff-bootstrap-result.json");
   });
 
-  it("takes expected email only from its dedicated environment secret and keeps secrets out of commands", () => {
+  it("takes both addresses only from dedicated environment secrets and keeps secrets out of commands", () => {
     const text = job(workflow(), "bootstrap");
     expect(text.split("    steps:\n")[0]).not.toContain("secrets.");
     expect([...new Set([...text.matchAll(/secrets\.([A-Z_]+)/g)].map(match => match[1]))].sort()).toEqual([
-      "PLANETSCALE_SERVICE_TOKEN", "PLANETSCALE_SERVICE_TOKEN_ID", "STAFF_EXPECTED_EMAIL",
+      "PLANETSCALE_SERVICE_TOKEN", "PLANETSCALE_SERVICE_TOKEN_ID", "STAFF_DEVELOPER_EMAIL", "STAFF_EXPECTED_EMAIL",
     ]);
-    expect(text).toContain("STAFF_EXPECTED_EMAIL: ${{ secrets.STAFF_EXPECTED_EMAIL }}");
-    expect(text).toContain("STAFF_OWNER_ORGANIZATION_ID: ${{ inputs.owner_organization_id }}");
+    for (const name of ["STAFF_EXPECTED_EMAIL", "STAFF_DEVELOPER_EMAIL"]) {
+      expect(text.split(name + ": ${{ secrets." + name + " }}")).toHaveLength(3);
+    }
+    expect(text).not.toMatch(/inputs\.(subject_user_id|actor_user_id|owner_organization_id|reason|confirm)/);
     const commands = [...text.matchAll(/^\s+run: ([^\n]*(?:\n {10}[^\n]*)*)/gm)].map(match => match[1]).join("\n");
-    expect(commands).not.toMatch(/\$\{\{|\$(?:STAFF_EXPECTED_EMAIL|PLANETSCALE_SERVICE_TOKEN)/);
+    expect(commands).not.toMatch(/\$\{\{|\$(?:STAFF_EXPECTED_EMAIL|STAFF_DEVELOPER_EMAIL|PLANETSCALE_SERVICE_TOKEN)/);
     expect(text).not.toMatch(/staff:manage|gh secret|gh variable|railway up|designation|canary-cli|release-cli/);
   });
 });
