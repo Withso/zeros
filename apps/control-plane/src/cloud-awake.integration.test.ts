@@ -3,7 +3,9 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { BoatApiClient } from "./cloud/boat-client.js";
 import { BoatCloudV2Compute } from "./cloud/boat.js";
+import { CloudAwakeObservations } from "./cloud/awake-observations.js";
 import { CloudMachineSizes } from "./cloud/machine-sizes.js";
+import { CloudV2Store } from "./cloud/store.js";
 import { withSystemTx, withUserTx } from "./db.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 
@@ -52,6 +54,47 @@ database("Cloud awake periods", () => {
     await run();
     expect(await seen(boot)).toBe(false);
     expect((await periods())[1].last_seen_at).toBeNull();
+  });
+
+  it("limits twenty reports on two servers to one write and leaves the idle and retention clocks alone", async () => {
+    await run();
+    await change("worker_token_hash=decode(repeat('a',64),'hex'),active_at=now()-interval '2 hours'");
+    const clocks = async () => (await pool.query(`SELECT updated_at,active_at,machine_person_activity_at,stopped_at,
+      worker_boot_id,access_epoch::text FROM cloud_v2_workspaces WHERE id=$1`, [id])).rows[0];
+    const before = await clocks();
+    const binding = { workspaceId: id, bootId: before.worker_boot_id, accessEpoch: before.access_epoch, workerTokenHash: "a".repeat(64) };
+    const servers = [new CloudAwakeObservations(pool), new CloudAwakeObservations(pool)];
+    const connect = vi.spyOn(pool, "connect");
+    try {
+      for (let i = 0; i < 20; i++) servers[i % 2]!.seen(binding);
+      expect(connect).toHaveBeenCalledTimes(2);
+    } finally { connect.mockRestore(); }
+    await vi.waitFor(async () => expect((await periods())[0].last_seen_at).toBeInstanceOf(Date));
+    expect(await clocks()).toEqual(before);
+
+    const idle = await new CloudV2Store(pool).idleSince(new Date(Date.now() - 60 * 60_000));
+    expect(idle.map(row => row.id)).toEqual([id]);
+    await change("state='stopping'");
+    const at = new Date(Date.now() + 1000);
+    servers[0]!.stopped(id, "sandbox-one", at);
+    await vi.waitFor(async () => expect((await periods())[0].boat_stopped_at).toEqual(at));
+    expect((await clocks()).stopped_at).toEqual(before.stopped_at);
+  });
+
+  it("ignores a stale worker proof and releases the caller before an observation fails", async () => {
+    await run();
+    await change("worker_token_hash=decode(repeat('a',64),'hex')");
+    const proof = { workspaceId: id, bootId: (await periods())[0].worker_boot_id, accessEpoch: "0", workerTokenHash: "b".repeat(64) };
+    const isolated = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 1 });
+    const warn = vi.fn(), observations = new CloudAwakeObservations(isolated, warn);
+    observations.seen(proof);
+    observations.seen({ ...proof, bootId: randomUUID(), workerTokenHash: "a".repeat(64) });
+    await isolated.query("SELECT 1");
+    await isolated.end();
+    expect((await periods())[0].last_seen_at).toBeNull();
+    expect(observations.seen({ ...proof, workerTokenHash: "a".repeat(64) })).toBeUndefined();
+    expect(observations.stopped(id, "sandbox-one", new Date())).toBeUndefined();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
   });
 
   it("confirms only the observed open period and dates just the last stopped disk once", async () => {

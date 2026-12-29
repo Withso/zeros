@@ -21,8 +21,9 @@ database("Boat archived a running VM on its own", () => {
 
   // Boat's stop time just after our worker's latest activity, as in the incident.
   const archived = () => ({ state: "archived", stoppedAt: new Date() });
+  const stopped = vi.fn();
   const check = (inspected: { state: string; stoppedAt?: Date | null } | Error = archived(), mode: "observe" | "on" = "on") => new ProviderStopCheck({
-    mode, store: f.cp.store, schedule: () => {}, wait: async () => {},
+    mode, awake: { stopped }, store: f.cp.store, schedule: () => {}, wait: async () => {},
     compute: { inspect: vi.fn(async () => { if (inspected instanceof Error) throw inspected; return inspected; }) },
   });
   const binding = async (): Promise<CloudV2ProviderStopBinding> => {
@@ -53,7 +54,9 @@ database("Boat archived a running VM on its own", () => {
   });
 
   it("keeps a stopped workspace with nothing waiting stopped", async () => {
-    expect(await check().check(await binding(), "wake_check")).toBe("stopped");
+    const machine = archived(), route = await binding();
+    expect(await check(machine).check(route, "wake_check")).toBe("stopped");
+    expect(stopped).toHaveBeenCalledWith(f.workspace.id, route.sandboxId, machine.stoppedAt);
     expect((await workspace()).state).toBe("stopped");
     expect(await stops()).toEqual([{ trigger: "wake_check", mode: "on", provider_state: "archived", rewake: false, outcome: "stopped" }]);
   });

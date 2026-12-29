@@ -3,6 +3,7 @@
 // repeats it: creation uses the workspace id as Boat's idempotency key, and
 // the worker credential is delivered by command after boot, never in the
 // sandbox definition, so it can be rotated on any retry.
+import type { CloudAwakeObservations } from "./awake-observations.js";
 import type { CloudStartRecords } from "./start-records.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -218,6 +219,7 @@ export function emitCloudV2Timing(observer: ((record: CloudV2TimingRecord) => vo
 }
 
 export type CloudV2LifecycleDeps = {
+  awake?: Pick<CloudAwakeObservations, "stopped">;
   starts?: CloudStartRecords;
   machineSizes?: Pick<CloudMachineSizes, "resumeType" | "confirm">;
   /** Database-only scan, once a minute, for running workspaces whose messages do not move (cloud/provider-stop.ts). */
@@ -1240,8 +1242,9 @@ export class CloudV2Lifecycle {
         }
         // Credentials go only with this stop's own completion. Retention keeps
         // Boat's stoppedAt, the time its 14-day deletion counts from.
-        await store.transition(workspace.id, ["stopping"], "stopped", { stopGeneration: workspace.stopGeneration, revoke: true,
+        const completed = await store.transition(workspace.id, ["stopping"], "stopped", { stopGeneration: workspace.stopGeneration, revoke: true,
           ...(this.retention && stoppedAt ? { stoppedAt } : {}), ...(archiveFailed ? { archiveFailed: true } : {}) });
+        if (completed && sandboxId && stoppedAt) this.deps.awake?.stopped(workspace.id, sandboxId, stoppedAt);
         return;
       }
       case "deleting": {
@@ -1672,7 +1675,11 @@ export class CloudV2Lifecycle {
           stop = { ...(stopped.stoppedAt ? { stoppedAt: stopped.stoppedAt } : {}), ...(archiveSuspect(stopped) ? { archiveFailed: true } : {}),
             ...(workerOff ? {} : { workerOffUnverified: true }) };
         }
-        if (await store.healFailed(candidate, "stopped", stop)) this.deps.logger?.warn(`[cloud-v2] failed workspace healed (stopped) workspace=${candidate.id.slice(0, 8)}`);
+        if (await store.healFailed(candidate, "stopped", stop)) {
+          if (candidate.boatSandboxId && stop.stoppedAt && (up || state === "archived"))
+            this.deps.awake?.stopped(candidate.id, candidate.boatSandboxId, stop.stoppedAt);
+          this.deps.logger?.warn(`[cloud-v2] failed workspace healed (stopped) workspace=${candidate.id.slice(0, 8)}`);
+        }
       } catch (error) {
         this.deps.logger?.warn(`[cloud-v2] failed workspace heal failed (${errorCode(error)}) workspace=${candidate.id.slice(0, 8)}`);
       }

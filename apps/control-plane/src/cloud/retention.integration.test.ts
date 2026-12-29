@@ -2140,7 +2140,9 @@ d("cloud v2 retention", () => {
           await scrubbed();
           await failedOpen(false);
           const generation = (await columns("stop_generation::text AS g")).g, from = boat.calls.length;
-          await heal();
+          const stopped = vi.fn();
+          await heal({ awake: { stopped } });
+          expect(stopped).toHaveBeenCalledExactlyOnceWith(id, vm, new Date(boat.machine(vm)!.stoppedAt!));
           expect(boat.calls.slice(from).map(call => call.op)).toEqual(["inspect"]);
           expect(await columns("state, error_code, archive_scrub, stop_generation::text AS g"))
             .toEqual({ state: "stopped", error_code: null, archive_scrub: "backup", g: generation });

@@ -1,3 +1,4 @@
+import type { CloudAwakeObservations } from "./awake-observations.js";
 import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, workerBehavior, type RuntimeMcpServer, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_ALWAYS_ALLOW_WORKER_FEATURE, MCP_TOOL_ACCOUNT_WORKER_FEATURE, AGENT_HANDOVERS_WORKER_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
@@ -69,6 +70,7 @@ const targetsKey = createPrivateRateLimitKey();
 export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type CloudV2WorkerRouteDeps = {
+  awake?: Pick<CloudAwakeObservations, "seen">;
   botConversations?: Pick<CloudBotConversations, "source" | "reply" | "assignment" | "advance">;
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
   /** One Boat read about 75 s after each hello (cloud/provider-stop.ts). */
@@ -430,6 +432,10 @@ async function applyTurnEvents(deps: CloudV2WorkerRouteDeps, tx: Tx, auth: { tok
 /** Mounted before user authentication. Every request is scoped by the worker
  * credential and current boot, never by an id supplied in the body. */
 export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
+  const seen = (workspace: CloudV2WorkerSession, token: string, bootId: string) => {
+    if (workspace.state === "running") deps.awake?.seen({ workspaceId: workspace.id, bootId, accessEpoch: workspace.accessEpoch,
+      workerTokenHash: hashCloudV2Token(token).toString("hex") });
+  };
   const busy = new BusyLog(deps.logger);
   const app = new Hono();
   const logins = deps.execution?.deps.logins;
@@ -896,12 +902,14 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const readings = report.planUsage && workerFeatures(c).has(PLAN_USAGE_FEATURE) ? report.planUsage : undefined;
       const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting, readings);
       if (!workspace) return privateActivity(token, bootId);
+      seen(workspace, token, bootId);
       credentialVerified(c);
       const loginRevision = workspace.executionMode === "active" ? await refreshLogins?.(workspace) : null;
       return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state,
         ...(readings ? { prompts: workspace.promptsPending } : {}), ...(waiting ? { waiting: waiting.seq } : {}) });
     }
     const auth = await session(c, deps), { idle } = await body(c, CloudV2WorkerActivitySchema);
+    seen(auth.workspace, auth.token, auth.bootId);
     if (!idle) await deps.store.markActive(auth.workspace.id);
     const loginRevision = auth.workspace.executionMode === "active" ? await refreshLogins?.(auth.workspace) : null;
     return c.json({ loginRevision: loginRevision ?? auth.workspace.loginRevision, state: auth.workspace.state });
@@ -1242,6 +1250,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       };
       try {
         const first = await pull(waitMs && deps.waitForPrompts ? "new" : "due");
+        seen(auth.workspace, auth.token, auth.bootId);
         if (!waiter || first.prompts.length || first.stops.length || first.chatEdits?.length || first.recovery || first.commands) return await reply(first);
         await heldOpen(waiter.wait);
         // The worker ended its own poll: its relay attached, so delivery moved to the push channel (HybridTransport aborts

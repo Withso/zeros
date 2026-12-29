@@ -1053,6 +1053,19 @@ describe("cloud v2 relay", () => {
       return frames;
     };
 
+    it("observes a worker pong with its dial proof, never a client pong", async () => {
+      enable();
+      const seen = vi.fn();
+      deps.awake = { seen };
+      const machine = await worker();
+      sockets[0]!.pong();
+      machine.pong();
+      await vi.waitFor(() => expect(seen).toHaveBeenCalledExactlyOnceWith({
+        workspaceId, bootId: workspaceId, accessEpoch, workerTokenHash: "a".repeat(64),
+      }));
+      expect(deps.workerActivity).not.toHaveBeenCalled();
+    });
+
     it.each(["", "push-signals-v10", "push-signals-v1", "push-signals-v1,runtime-update-v1"])(
       "negotiates timer changes and runtime hints for exact features: %s", async features => {
         const frames = enable(features), config = deps.config;

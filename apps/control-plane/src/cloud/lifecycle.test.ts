@@ -61,6 +61,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
   retention?: boolean; checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
   runtimeForWorkspace?: CloudV2LifecycleDeps["runtimeForWorkspace"]; bootEnv?: CloudV2LifecycleDeps["bootEnv"]; builds?: CloudV2LifecycleDeps["builds"]; recovery?: CloudV2LifecycleDeps["recovery"];
   authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; commandWaits?: CloudV2LifecycleDeps["commandWaits"]; logs?: true;
+  awake?: CloudV2LifecycleDeps["awake"];
   machineSizes?: CloudV2LifecycleDeps["machineSizes"]; readyCopies?: CloudV2LifecycleDeps["readyCopies"]; repositories?: CloudV2LifecycleDeps["repositories"];
   checkouts?: CloudV2LifecycleDeps["checkouts"]; submoduleToken?: CloudV2LifecycleDeps["submoduleToken"];
   claimExecutionRestore?: CloudV2LifecycleDeps["claimExecutionRestore"]; wakeBreaker?: true; sandboxName?: CloudV2LifecycleDeps["sandboxName"]; workerWatchdog?: true } = {}) {
@@ -149,6 +150,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
   const lifecycle = new CloudV2Lifecycle({
     ...(options.recovery ? { recovery: options.recovery } : {}),
     store, compute, now: options.now ?? (() => NOW), sleep: options.sleep ?? (async () => {}), fastWake: options.fastWake === true,
+    ...(options.awake ? { awake: options.awake } : {}),
     ...(options.machineSizes ? { machineSizes: options.machineSizes } : {}),
     ...(options.starts ? { starts: options.starts } : {}),
     ...(options.portKeyVersion ? { portKeyVersion: options.portKeyVersion } : {}), ...(options.assertExecution ? { assertExecution: options.assertExecution } : {}),
@@ -498,6 +500,20 @@ describe("cloud v2 lifecycle", () => {
     vi.mocked(timedOut.compute.exec).mockImplementation(async () => ({ exitCode: -1, stdout: "", timedOut: true }));
     await timedOut.lifecycle.tick();
     expect(timedOut.store.checkpointUploadDone).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("reports only Boat's actual stop without changing retention=%s", async retention => {
+    for (const at of [new Date(NOW - 3000), null]) {
+      const stopped = vi.fn();
+      const f = setup([workspace("stopping", { boatSandboxId: "bx_abc1", checkpoint: SAVED })], { awake: { stopped }, retention, checkpoints: checkpointsFake() });
+      vi.mocked(f.compute.inspect).mockResolvedValue({ name: "machine", state: "archived", stoppedAt: at });
+      vi.mocked(f.store.transition).mockResolvedValue(workspace("stopped"));
+      await f.lifecycle.tick();
+      expect(f.store.transition).toHaveBeenCalledWith(WS, ["stopping"], "stopped",
+        { stopGeneration: "2", revoke: true, ...(retention && at ? { stoppedAt: at } : {}) });
+      if (at) expect(stopped).toHaveBeenCalledExactlyOnceWith(WS, "bx_abc1", at);
+      else expect(stopped).not.toHaveBeenCalled();
+    }
   });
 
   it("marks a stop stopped only once Boat reports the VM archived", async () => {

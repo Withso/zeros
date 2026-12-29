@@ -1,3 +1,4 @@
+import type { CloudAwakeObservations } from "./awake-observations.js";
 import { workerSupportsDevFixtureGit, workerSupportsHistoryCadence, workerSupportsHistoryGzip, workerSupportsReviewEffort } from "./worker-connection.js";
 // The app keeps its ordinary bridge and one-use connect ticket. Each control-
 // plane replica dials the worker's private Boat route; no worker rendezvous or
@@ -80,6 +81,7 @@ const REFUSED_BOOT_REREAD_MS = 5_000;
 const GRANT_REFUSED = new Set([401, 403, 429]);
 
 export type CloudV2RelayDeps = {
+  awake?: Pick<CloudAwakeObservations, "seen">;
   starts?: Pick<CloudStartRecords, "waiting">;
   execution?: CloudExecutionContexts;
   store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision"> &
@@ -953,6 +955,9 @@ export class CloudV2Relay implements PromptReceiptSink {
   private attachWorker(room: Room, ws: WebSocket): void {
     this.watch(ws);
     const binding = room.workerBinding;
+    if (binding) ws.on("pong", () => {
+      if (room.worker === ws && !room.revoked && room.workspace.state === "running") this.deps.awake?.seen(binding);
+    });
     let activityPending = false;
     type Output = Extract<ReturnType<typeof CloudV2WorkerFrameSchema.parse>, { t: "frame" }>;
     let pending: Output[] | undefined, queuedBytes = 0;

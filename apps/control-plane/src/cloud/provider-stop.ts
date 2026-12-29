@@ -6,6 +6,7 @@
 // that waits too long on a running workspace (database-only scan), and once about 75 s after each wake. Only Boat's
 // own answer (`archived`, or the sandbox gone), confirmed by a second read, leads to CloudV2Store.providerStopped, which is
 // fenced to the observed boot and refuses an answer that predates our resume or our worker's latest activity.
+import type { CloudAwakeObservations } from "./awake-observations.js";
 import { CloudProviderError } from "./provider-error.js";
 import type { CloudV2ProviderStopBinding, CloudV2ProviderStopOutcome, CloudV2Store } from "./store.js";
 
@@ -21,6 +22,7 @@ const ARCHIVING_RECHECK_MS = 4_000, ARCHIVING_RECHECKS = 5;
 export const PROVIDER_STOP_CONFIRM_MS = 5_000;
 
 type Deps = {
+  awake?: Pick<CloudAwakeObservations, "stopped">;
   mode: ProviderStopMode;
   compute: { inspect(sandboxId: string): Promise<{ state: string; stoppedAt?: Date | null; snapshotStatus?: string | null }> };
   store: Pick<CloudV2Store, "providerStopped" | "providerStopSuspects">;
@@ -80,6 +82,8 @@ export class ProviderStopCheck {
       const archiveSuspect = statuses.includes("failed") || statuses.every(status => status === "in_progress");
       const result = await this.deps.store.providerStopped(binding, { trigger, state: inspected.state, stoppedAt: inspected.stoppedAt, archiveSuspect },
         this.deps.mode);
+      if (inspected.state === "archived" && inspected.stoppedAt && (result === "stopped" || result === "rewake" || result === "capped"))
+        this.deps.awake?.stopped(binding.workspaceId, binding.sandboxId, inspected.stoppedAt);
       if (result !== "stale") this.deps.logger?.warn("[cloud-v2] provider stop", { workspaceId: binding.workspaceId.slice(0, 8),
         sandboxId: binding.sandboxId, trigger, state: inspected.state, stoppedAt: inspected.stoppedAt?.toISOString() ?? null,
         snapshotStatus: statuses, archiveSuspect, result });

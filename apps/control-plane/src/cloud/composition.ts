@@ -32,6 +32,7 @@ import { cloudAgentCredentialKeys } from "../agent-credentials/agent-credentials
 import type { CloudAgentCredentialMaterial } from "../agent-credentials/agent-credential-envelope.js";
 import { createCloudV2AgentLogins, createCloudV2CodexRefresh } from "./agent-logins.js";
 import { BoatCloudV2Compute } from "./boat.js";
+import { CloudAwakeObservations } from "./awake-observations.js";
 import { CloudMachineSizes } from "./machine-sizes.js";
 import { CloudV2DeletionReceipts } from "./boat-deletions.js";
 import type { CloudV2ControlFrame } from "./contract.js";
@@ -243,6 +244,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(largeMachines ? { largeMachines } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
     unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
+  const awake = new CloudAwakeObservations(pool);
   const machineSizes = roles.lifecycle && largeMachines ? new CloudMachineSizes(pool, compute, largeMachines) : undefined;
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true,
@@ -818,7 +820,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   void liveSignals.start().catch(() => {});
   // Boat sometimes archives a resumed VM on its own; finish that stop and wake for waiting messages (provider-stop.ts).
   const providerStop = (v2.providerStopRecovery ?? "off") === "off" ? undefined
-    : new ProviderStopCheck({ mode: v2.providerStopRecovery!, compute, store, logger: console });
+    : new ProviderStopCheck({ awake, mode: v2.providerStopRecovery!, compute, store, logger: console });
   const providerStopRoute = (route: WorkerRoute) => {
     if (!providerStop || !route.workspace.boatSandboxId || !route.bootId || !route.workerTokenHash) return;
     void providerStop.check({ workspaceId: route.workspace.id, sandboxId: route.workspace.boatSandboxId, bootId: route.bootId,
@@ -832,6 +834,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const appAccessCache = roles.relay ? startAppAccessCache(v2.appAccessCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {}) : undefined;
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
+    awake,
     starts,
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}), ...(deployDrain ? { drain: deployDrain } : {}),
     localCommandsEnabled: id => localCommands.enabled(id), commandOffers: id => localCommands.offers(id), handoversOffered: async id => await agentHandovers?.offered(id) ?? false, historyBatch: true, turnEvents: v2.promptOutbox === true,
@@ -881,7 +884,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
   const authorityBarrier = new AuthorityBarrier(pool, undefined, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier);
-  const workers: CloudV2WorkerRouteDeps = { compute, ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
+  const workers: CloudV2WorkerRouteDeps = { awake, compute, ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
     ...(routes.bots?.conversations && v2.promptOutbox ? { botConversations: routes.bots.conversations } : {}),
     helloTransaction: work => withSystemTx(pool, work),
     appliedReady: async (id, boot) => {
@@ -1224,6 +1227,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   if (roles.lifecycle) void prepareProjects(pool, v2.readyCopies === true, console);
   const lifecycle = roles.lifecycle ? new CloudV2Lifecycle({
+    awake,
     fastWake: v2.fastWake === true, portKeyVersion: keys.currentKeyVersion,
     starts,
     ...(machineSizes ? { machineSizes } : {}),

@@ -55,6 +55,24 @@ function fixture(prompts = false) {
   return { bootId, token, deps, request, post, notify, cancelWait, pull, outcome,
     revoke: () => { allowed = false; }, revise: (value: string) => { revision = value; } };
 }
+it("observes current workers on pulls and busy or idle activity, independently of user activity", async () => {
+  const f = fixture(true), seen = vi.fn();
+  f.deps.awake = { seen };
+  const pull = f.request("prompts/pull", { waitMs: 25_000 });
+  await vi.waitFor(() => expect(seen).toHaveBeenCalledOnce());
+  f.notify();
+  expect((await pull).status).toBe(200);
+  expect(f.deps.store.markActive).not.toHaveBeenCalled();
+  f.deps.store.workerActivity = vi.fn((token, boot) => f.deps.store.workerSession(token, boot));
+  for (const idle of [true, false]) expect((await f.request("activity", { idle })).status).toBe(200);
+  expect(seen).toHaveBeenCalledTimes(3);
+  expect(seen).toHaveBeenCalledWith(expect.objectContaining({ bootId: f.bootId, workerTokenHash: expect.stringMatching(/^[a-f0-9]{64}$/) }));
+  f.revoke();
+  expect((await f.request("activity", { idle: true })).status).toBe(401);
+  expect((await f.request("prompts/pull", { waitMs: 0 })).status).toBe(401);
+  expect(seen).toHaveBeenCalledTimes(3);
+});
+
 it("accepts outbound hello and returns configuration, refusing stale runtimes", async () => {
   const f = fixture();
   const body = { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) };
