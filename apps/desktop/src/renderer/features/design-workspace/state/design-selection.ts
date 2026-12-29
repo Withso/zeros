@@ -1084,9 +1084,9 @@ export async function selectDesignFrame(
     return;
   }
   clearSelectionDetailDemand(workspaceId);
-  nextGeneration(selectionGenerationByWorkspace, workspaceId);
   const version = nextSelectionVersion();
   if (!frame) {
+    nextGeneration(selectionGenerationByWorkspace, workspaceId);
     if (designWorkspaceView(workspaceId).selectedFrame !== null) {
       useDesignWorkspaceUiStore.getState().setSelectedFrame(workspaceId, null, owner);
     }
@@ -1102,6 +1102,8 @@ export async function selectDesignFrame(
     current.selectedNodeId !== null ||
     current.frameSelected !== frameSelected
   ) {
+    // A passive refresh of the same frame must not cancel a pending hit test.
+    nextGeneration(selectionGenerationByWorkspace, workspaceId);
     const store = useDesignWorkspaceUiStore.getState();
     if (options?.targets) store.setSelectedTargets(workspaceId, options.targets, { owner, activeFrame: frame.file, explicit: options.explicit });
     else store.setSelection(workspaceId, frame.file, null, undefined, {
@@ -1599,7 +1601,11 @@ async function selectFrameBodyAt(
     // moment. Look again once the two agree.
     const saved = () => currentDesignSelectionFrame(workspaceId, frame).sourceVersion;
     let live = designFrameRuntime(workspaceId, frame.file);
-    for (let wait = 0; live?.sourceVersion !== saved() && wait < 2_000; wait += 16) {
+    for (let wait = 0; (!live || live.sourceVersion !== saved()) && wait < 2_000; wait += 16) {
+      // After Delete the frame can return to its picture while the hit is in flight.
+      // Its editor only comes back if the click opens it.
+      if (!live && input.intent === "deepest" && input.open)
+        return input.open(wanted, opened => selectFrameBodyAt({ ...input, owner, frame: opened, reading: false }, retries - 1));
       await new Promise((resolve) => setTimeout(resolve, 16));
       if (!wanted()) return null;
       live = designFrameRuntime(workspaceId, frame.file);

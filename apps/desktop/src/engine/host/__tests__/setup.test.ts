@@ -226,6 +226,18 @@ describe("zeros setup", () => {
     }
   }, onWindows ? 180_000 : undefined);
 
+  it("asks to run setup again after removal during the invitation", async () => {
+    const world = computer(), folder = world.repository("web"), said: string[] = [];
+    const invite: SetupDeps["invite"] = async (_, io) => {
+      io.err("This computer was removed from your Zeros account.");
+      return SERVICE_EXIT.ended;
+    };
+    expect(await runSetup(["--relay", RELAY, "--preview", LEASE, "--profile", world.root], {
+      ...world.deps(["Studio", folder, ""]), invite, out: line => said.push(line),
+    })).toBe(1);
+    expect(said.slice(-2)).toEqual(["This computer was removed from your Zeros account.", "Run zeros setup again to go on."]);
+  }, onWindows ? 180_000 : undefined);
+
   posixOnly("is done when nobody used the line but a device came another way, and not finished without any", async () => {
     const world = computer(), folder = world.repository("web");
     world.now.unused = true;

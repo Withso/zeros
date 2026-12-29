@@ -145,7 +145,7 @@ const githubAccess = !remoteMachineSignals || !githubCredentialKeys ? null
 const stopRevocations = githubAccess?.revocations.start();
 const app = createApp(config, pool, emailConfig, {
   ...(githubAccess ? { remoteGithub: githubAccess } : {}),
-  ...(remoteMachineSignals ? { remoteMachines: new RemoteMachines(pool, directorySigner(config.remoteMachines!.secrets), remoteMachineSignals, { manyDevices: config.remoteMachines?.manyDevices === true, countUsage: config.remoteMachines?.countUsage === true }) } : {}),
+  ...(remoteMachineSignals ? { remoteMachines: new RemoteMachines(pool, directorySigner(config.remoteMachines!.secrets), remoteMachineSignals, { manyDevices: config.remoteMachines?.manyDevices === true, countUsage: config.remoteMachines?.countUsage === true, slowUsage: config.remoteMachines?.slowUsage === true }) } : {}),
   ...(remoteMachineSignals ? { remoteAdding: new RemoteMachineAdding(pool, remoteMachineSignals) } : {}),
   ...(cloudV2?.handoverDelivery ? { agentHandovers: cloudV2.handoverDelivery } : {}),
   ...(cloudV2 && servesHttpApi ? { cloudV2: { routes: cloudV2.routes, proxy: cloudV2.proxy, workers: cloudV2.workers }, cloudApi: cloudV2.api } : {}),
