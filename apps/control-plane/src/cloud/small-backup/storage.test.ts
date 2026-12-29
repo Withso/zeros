@@ -224,7 +224,7 @@ it("keeps the old reader and cleanup isolated from new objects, and the new ones
   await expect(f.read()).rejects.toThrow();
   expect(get).not.toHaveBeenCalled();
   f.row.slots!.latest = current;
-  await removeRetired(f.storage, f.workspace, [old, current.object.replace(f.workspace, randomUUID())]);
+  await removeRetired(f.storage, f.workspace, [old, current.object.replace(f.workspace, randomUUID())], "remove");
   expect(f.objects.has(old)).toBe(true);
   const legacy = cloudV2CheckpointStorage({ async send({ input }: { input: { Key?: string } }) {
     if (input.Key) { f.objects.delete(input.Key); return {}; }
@@ -322,9 +322,9 @@ it("only removes retired objects and never reflects removal errors", async () =>
   await f.write();
   const current = f.row.slots!.latest.object;
   const remove = vi.spyOn(f.storage, "remove").mockRejectedValueOnce(new Error("private-name"));
-  await expect(removeRetired(f.storage, f.workspace, [first])).rejects.toThrow(/^backup_cleanup_failed$/);
+  await expect(removeRetired(f.storage, f.workspace, [first], "remove")).rejects.toThrow(/^backup_cleanup_failed$/);
   remove.mockRestore();
-  await removeRetired(f.storage, f.workspace, [first, current]);
+  await removeRetired(f.storage, f.workspace, [first, current], "remove");
   expect([...f.objects.keys()]).toEqual([current]);
 });
 
@@ -449,4 +449,17 @@ it("keeps the old save and refuses a changed access epoch during comparison", as
   await expect(f.write()).rejects.toThrow(/^backup_inconsistent$/);
   expect(f.row.slots!.latest.object).toBe(old);
   expect(f.objects.size).toBe(1);
+});
+
+it("only counts eligible removals by default, even when given a retired candidate", async () => {
+  const f = setup();
+  await f.write();
+  const old = f.row.slots!.latest.object;
+  f.next();
+  writeFileSync(join(f.main, "file"), "other");
+  await f.write();
+  const remove = vi.spyOn(f.storage, "remove");
+  const result = await removeRetired(f.storage, f.workspace, [old, f.row.slots!.latest.object]);
+  expect(remove).not.toHaveBeenCalled();
+  expect(result).toEqual({ eligible: 1, removed: 0 });
 });

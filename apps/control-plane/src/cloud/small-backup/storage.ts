@@ -166,10 +166,17 @@ export type BackupService = ReturnType<typeof backupService>;
 
 // Only for immutable objects already retired by the authority. Never list
 // or delete by a shared prefix, even when the workspace itself is gone.
-export async function removeRetired(storage: Storage, workspace: string, retired: string[]) {
+export async function removeRetired(storage: Storage, workspace: string, retired: string[], mode: "report" | "remove" = "report") {
+  let eligible = 0, removed = 0;
   try {
-    for (const object of retired) {
-      if (ownsObject(workspace, object) && await storage.isRetired(workspace, object)) await storage.remove(object);
+    for (const object of new Set(retired)) {
+      if (!ownsObject(workspace, object) || !await storage.isRetired(workspace, object)) continue;
+      eligible++;
+      if (mode === "remove") {
+        await storage.remove(object);
+        removed++;
+      }
     }
+    return { eligible, removed };
   } catch { throw new Error("backup_cleanup_failed"); }
 }
