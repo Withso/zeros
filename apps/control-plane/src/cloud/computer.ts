@@ -11,7 +11,7 @@ import { withSystemTx, type Tx } from "../db.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { anyRow } from "./sweep-probe.js";
 import { HttpError } from "../authz.js";
-import type { CloudV2Compute } from "./boat.js";
+import { deleteBoatMachine, type CloudV2Compute } from "./boat.js";
 import { installRuntimeCommand, type CloudV2Runtime } from "./runtime.js";
 import { cloudV2SandboxName, cloudV2SharedSnapshotReference, cloudV2SnapshotName, type CloudV2ResourceOwner } from "./resource-names.js";
 import { CloudSourceTargetSchema, type CloudSourceTarget } from "./source-authority.js";
@@ -1678,7 +1678,7 @@ export class CloudV2ComputerBuilder {
       if (sandboxId) { assertHeld(); await computers.update(id, { builderSandboxId: sandboxId }); }
     }
     if (sandboxId && !resource.builder_deleted_at) {
-      assertHeld(); await compute.delete(sandboxId);
+      assertHeld(); await deleteBoatMachine(compute, sandboxId, { kind: "computer-build", organizationId: resource.org_id });
       assertHeld(); await computers.confirmDeleted(id, "builder");
     }
     // The legacy build is kept for the setting being turned off again, never past its organization's erasure.

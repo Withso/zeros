@@ -9,11 +9,11 @@ import { encoded, relayContext, verifyCertificate, type RelayCertificate } from 
 import { beginRelay, type RelaySession } from "@zeros/protocol/relay/noise";
 import { passSchema, type Pass } from "@zeros/protocol/relay/passes";
 import { handshakeRecord, readHandshake, type Lane, type StreamId } from "@zeros/protocol/relay/records";
-import { MAX_PACKET, RELAY_FEATURES, route } from "../../src/engine/transport/relay-link";
+import { initialPace, MAX_PACKET, paceNotice, RELAY_FEATURES, route } from "../../src/engine/transport/relay-link";
 import { decodeRelayFrame, RELAY_SPLIT_RATE_SHARE, RelayPump, RelayWire, requestLane } from "../../src/engine/transport/relay-wire";
 import { encodeRemoteFrame } from "../../src/engine/transport/remote-frames";
 
-const stream = route.extend({ kind: z.literal("stream"), rates: z.literal("split").optional() });
+const stream = route.extend({ kind: z.literal("stream"), ...initialPace, rates: z.literal("split").optional() });
 const notice = z.strictObject({
   kind: z.literal("relay-notice"),
   /** `quota-daily`: the room's daily allowance is used until 00:00 UTC. Sent only to a peer that names `split-rates`. */
@@ -96,6 +96,7 @@ export interface RelayConnection {
   readonly channel: RelaySession;
   readonly ended: Promise<RelayEvidence>;
   readonly closed: boolean;
+  readonly slow?: boolean;
   /** After verifying a signed session welcome only. */
   admit(): void;
   send(frame: Buffer): void;
@@ -117,7 +118,7 @@ export async function openDevRelay(
       headers: relayHeaders(options, "/stream", { ...headers, ...RELAY_FEATURES }), perMessageDeflate: false, followRedirects: false, maxPayload: MAX_PACKET, handshakeTimeout: 5_000,
     });
     let closed = false;
-    let admitted = false;
+    let admitted = false, slow = false;
     let id: StreamId | undefined;
     let wire: RelayWire | undefined;
     const pump = new RelayPump();
@@ -159,8 +160,13 @@ export async function openDevRelay(
         if (!binary) {
           check(data.length <= 512);
           const frame = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
-          if (id) return stop(notice.parse(frame));
+          if (id) {
+            if (frame?.kind !== "pace") return stop(notice.parse(frame));
+            slow = paceNotice.parse(frame).slow;
+            return;
+          }
           const route = stream.parse(frame);
+          slow = route.slow === true;
           id = { streamId: Buffer.from(route.stream, "base64url").readBigUInt64BE(), generation: route.generation };
           if (route.rates === "split") pump.setShare(RELAY_SPLIT_RATE_SHARE);
           check(!signal.aborted && mayAct());
@@ -185,6 +191,7 @@ export async function openDevRelay(
         resolve({
           channel, ended, close,
           get closed() { return closed; },
+          get slow() { return slow; },
           admit() {
             check(sessionPass && !closed && mayAct());
             wire!.stream.admit();

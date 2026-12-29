@@ -1,3 +1,4 @@
+import { RELAY_ALLOWANCE } from "@zeros/protocol/relay/allowance";
 import { HOST_NOTICE_PREFIX } from "../../../shared/remote-turn-notice";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -17,7 +18,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOutcome } from "./publish-tool";
 import { catalogModels, listedModel } from "./catalog-models";
 import { askedSettings, fittingSettings, type HostModelAsk, type HostModelSettings, sameSettings, settingsEnv } from "./model-settings";
-import { BODY } from "@zeros/protocol/relay/records";
+import { BODY, wireSize } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -329,6 +330,8 @@ function authorized(check: () => boolean): boolean {
   }
 }
 
+type PublishedUpdate = Extract<HostAgentEvent, { kind: "update" }>;
+
 interface Turn {
   chatId: string;
   turnId: string;
@@ -362,6 +365,8 @@ interface Turn {
    * out; the bytes the turn replied, and each provider message's text so far.
    */
   outbox: Outgoing[];
+  slowTail?: PublishedUpdate;
+  slowBatch?: { remaining: number; next: number };
   waiting: { bytes: number; updates: number };
   readyAt?: number;
   streamView?: () => StreamView;
@@ -520,6 +525,21 @@ export class HostAgentSessions {
   private readonly pace: { messages: number; bytes: number; at: number } = { messages: HOST_UPDATE_RATE.burst, bytes: HOST_UPDATE_RATE.byteBurst, at: Date.now() };
   private paceTimer?: ReturnType<typeof setTimeout>;
   private scheduledAt = Infinity;
+  private slow = false;
+
+  relaySlow(slow: boolean): void {
+    if (this.slow === slow) return;
+    this.refill();
+    this.slow = slow;
+    if (slow) this.pace.messages = Math.min(1, this.pace.messages);
+    clearTimeout(this.paceTimer);
+    this.paceTimer = undefined;
+    this.viewsChanged(!slow);
+  }
+
+  private get updateRate() {
+    return this.slow ? RELAY_ALLOWANCE.slowUpdatesPerSecond : HOST_UPDATE_RATE.perSecond;
+  }
   private served = 0;
 
   /** The gateway's events, for the host to pass when it creates the gateway. */
@@ -1019,12 +1039,15 @@ export class HostAgentSessions {
         notice = HOST_TRIPWIRE_TEXT;
       } else {
         this.releaseHeld(turn);
-        this.flushAll(turn);
         if (turn.overflowed) notice = HOST_OVERFLOW_TEXT;
       }
-      if (notice) this.publish(turn, { kind: "update", turnId: turn.turnId, update: {
-        sessionUpdate: "agent_message_chunk", messageId: HOST_NOTICE_PREFIX + turn.turnId, text: bounded(notice, TEXT_PIECE),
-      } });
+      // Include the closing notice in the slow batch before deciding how to deliver it.
+      const closing = notice && { messageId: HOST_NOTICE_PREFIX + turn.turnId, text: bounded(notice, TEXT_PIECE) };
+      const gather = this.slow;
+      if (closing && gather) this.buffer(turn, { kind: "agent_message_chunk", ...closing });
+      this.flushAll(turn);
+      if (closing && !gather) this.publish(turn, { kind: "update", turnId: turn.turnId,
+        update: { sessionUpdate: "agent_message_chunk", ...closing } });
       const stopReason = notice || failed ? "failed" : complete ? "end_turn" : "cancelled";
       this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
       const session = this.sessions.get(turn.chatId);
@@ -1176,6 +1199,7 @@ export class HostAgentSessions {
     if (turn.tripped) return;
     turn.tripped = true;
     turn.outbox = [];
+    turn.slowTail = undefined;
     turn.waiting = { bytes: 0, updates: 0 };
     turn.readyAt = undefined;
     this.tripwire?.matched(source, turn.turnId);
@@ -1259,7 +1283,8 @@ export class HostAgentSessions {
       const last = turn.lastPiece;
       const fresh = entry.kind === "text" && (!last || last.kind !== entry.piece.kind ||
         last.messageId !== entry.piece.messageId || last.parentToolId !== entry.piece.parentToolId);
-      if (view === "hidden") turn.readyAt = now + UNSEEN_MS;
+      if (this.slow) turn.readyAt = now + RELAY_ALLOWANCE.slowTurnMs;
+      else if (view === "hidden") turn.readyAt = now + UNSEEN_MS;
       else if (view === "visible" && !fresh && turn.lastSentAt !== undefined && now - turn.lastSentAt < PAUSE_MS)
         turn.readyAt = Math.max(now + HOST_UPDATE_FLUSH_MS, turn.lastSentAt + STEADY_MS);
       else turn.readyAt = now + HOST_UPDATE_FLUSH_MS;
@@ -1273,17 +1298,22 @@ export class HostAgentSessions {
    * caller gives it, an activity's measured again (it is bounded). Past the
    * turn's bound the turn fails, and what waits still goes out first.
    */
-  private measure(turn: Turn, entry: Outgoing, given?: number): void {
+  private measure(turn: Turn, entry: Outgoing, given?: number, draining = false): void {
     const size = entry.kind === "text" ? given ?? entry.size : activitySize(entry.update);
     const updates = entry.kind === "text" ? Math.ceil(entry.piece.text.length / TEXT_PIECE) : 1;
     turn.waiting.bytes += size - entry.size;
     turn.waiting.updates += updates - entry.updates;
     entry.size = size;
     entry.updates = updates;
+    if (draining) return;
+    const pressure = turn.waiting.bytes >= HOST_OUTBOX_MAX.bytes / 4 || turn.waiting.updates >= HOST_OUTBOX_MAX.updates / 4;
+    if (this.slow && pressure) {
+      this.recordBatch(turn, true);
+      return;
+    }
     // Release the gathering delay while there is still room for a burst. The shared
     // message and byte buckets still decide when this turn can actually send.
-    if (turn.readyAt !== undefined && turn.readyAt > Date.now() &&
-      (turn.waiting.bytes >= HOST_OUTBOX_MAX.bytes / 4 || turn.waiting.updates >= HOST_OUTBOX_MAX.updates / 4)) {
+    if (pressure && turn.readyAt !== undefined && turn.readyAt > Date.now()) {
       turn.readyAt = Date.now();
       this.schedule();
     }
@@ -1298,7 +1328,7 @@ export class HostAgentSessions {
     const now = Date.now();
     const seconds = Math.max(0, now - this.pace.at) / 1000;
     this.pace.at = now;
-    this.pace.messages = Math.min(HOST_UPDATE_RATE.burst, this.pace.messages + seconds * HOST_UPDATE_RATE.perSecond);
+    this.pace.messages = Math.min(this.slow ? 1 : HOST_UPDATE_RATE.burst, this.pace.messages + seconds * this.updateRate);
     this.pace.bytes = Math.min(HOST_UPDATE_RATE.byteBurst, this.pace.bytes + seconds * HOST_UPDATE_RATE.bytesPerSecond);
   }
 
@@ -1309,12 +1339,12 @@ export class HostAgentSessions {
   }
 
   /** A new viewer should not have to wait for a hidden chat's full gathering window. */
-  viewsChanged(): void {
+  viewsChanged(resuming = false): void {
     const ready = Date.now() + HOST_UPDATE_FLUSH_MS;
     for (const turn of this.turns.values()) {
       if (turn.readyAt === undefined || turn.readyAt <= ready) continue;
       const view = turn.streamView?.();
-      if (view === "standard" || (view === "visible" && turn.gathering === "hidden")) turn.readyAt = ready;
+      if (!this.slow && (view === "standard" || (view === "visible" && (resuming || turn.gathering === "hidden")))) turn.readyAt = ready;
     }
     this.schedule();
   }
@@ -1322,11 +1352,11 @@ export class HostAgentSessions {
   /** Sends what waits once a turn's gathering window has passed and the host may send again. */
   private schedule(): void {
     let ready = Infinity;
-    for (const turn of this.turns.values()) if (turn.outbox.length && !turn.tripped && turn.readyAt !== undefined) ready = Math.min(ready, turn.readyAt);
+    for (const turn of this.turns.values()) if (!turn.tripped && turn.readyAt !== undefined) ready = Math.min(ready, turn.readyAt);
     // A new foreground turn may be due before an unseen turn that set the shared timer.
     if (ready === Infinity || (this.paceTimer && this.scheduledAt <= ready)) return;
     this.refill();
-    const messages = this.pace.messages >= 1 ? 0 : (1 - this.pace.messages) * 1000 / HOST_UPDATE_RATE.perSecond;
+    const messages = this.pace.messages >= 1 ? 0 : (1 - this.pace.messages) * 1000 / this.updateRate;
     const bytes = this.pace.bytes > 0 ? 0 : (1 - this.pace.bytes) * 1000 / HOST_UPDATE_RATE.bytesPerSecond;
     const wait = Math.max(ready - Date.now(), messages, bytes, 0);
     const due = Date.now() + Math.ceil(wait);
@@ -1347,33 +1377,77 @@ export class HostAgentSessions {
     this.paceTimer = undefined;
     this.refill();
     const now = Date.now();
-    const order = [...this.turns.values()].filter(turn => turn.outbox.length && !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now)
+    const order = [...this.turns.values()].filter(turn => !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now)
       .sort((a, b) => (a.served ?? 0) - (b.served ?? 0));
+    // Check again at delivery: the viewer may have moved while we gathered.
+    // Recording for absent readers must not compete with a visible chat.
+    for (const turn of order) if (turn.streamView?.() === "hidden") this.flushAll(turn, true);
     while (order.length && this.pace.messages >= 1 && this.pace.bytes > 0) {
       const turn = order.shift()!;
+      if (turn.readyAt === undefined) continue;
       const bytes = this.sendNext(turn);
       if (bytes) this.spend(bytes);
       turn.served = ++this.served;
-      if (turn.outbox.length) order.push(turn);
+      if (turn.outbox.length && turn.readyAt <= now) order.push(turn);
     }
     this.schedule();
   }
 
   /** Publishes everything the turn has waiting, before a prompt or the turn's end, which must follow it. */
-  private flushAll(turn: Turn): void {
+  private flushAll(turn: Turn, hidden = turn.streamView?.() === "hidden"): void {
     this.refill();
-    while (turn.outbox.length) {
+    while (turn.outbox.length || turn.slowTail) {
       const bytes = this.sendNext(turn);
-      if (bytes) this.spend(bytes);
+      if (bytes && !hidden) this.spend(bytes);
     }
   }
 
-  /**
-   * Publishes the first waiting update: one piece of text, never cut short or
-   * dropped, or a tool's state without output it already showed. Returns its
-   * JSON size, or 0 when that left nothing to send.
-   */
   private sendNext(turn: Turn): number {
+    if (turn.slowTail || (this.slow && cheaperFromHistory(turn))) return this.recordBatch(turn, false);
+    if (this.slow) turn.slowBatch ??= { remaining: turn.waiting.updates, next: Date.now() + RELAY_ALLOWANCE.slowTurnMs };
+    const event = this.takeNext(turn);
+    if (turn.slowBatch && (!this.slow || --turn.slowBatch.remaining <= 0 || !turn.outbox.length)) {
+      if (this.slow && turn.outbox.length) turn.readyAt = turn.slowBatch.next;
+      turn.slowBatch = undefined;
+    }
+    if (!event) return 0;
+    this.publish(turn, event);
+    return activitySize(event.update);
+  }
+
+  /**
+   * Keep the transcript current even when the line cannot keep up. A single
+   * update still goes live as usual. For several, reserve the last entry's
+   * cursor for one marker after the entire batch is readable. Under pressure
+   * hold just that one piece until the existing timer or a control event.
+   */
+  private recordBatch(turn: Turn, early: boolean): number {
+    const ready = turn.readyAt;
+    turn.slowBatch = undefined;
+    let last = turn.slowTail;
+    while (turn.outbox.length) {
+      const event = this.takeNext(turn);
+      if (!event) continue;
+      if (last) {
+        this.publish(turn, { ...last, delivery: "history" });
+        event.delivery = "deferred";
+      }
+      last = event;
+    }
+    if (early && last) {
+      turn.slowTail = last;
+      turn.readyAt = ready;
+      return 0;
+    }
+    turn.slowTail = undefined;
+    turn.readyAt = undefined;
+    if (!last) return 0;
+    this.publish(turn, last);
+    return activitySize(last.update);
+  }
+
+  /** Take one transcript entry, omitting tool output that was already shown. */
+  private takeNext(turn: Turn): PublishedUpdate | undefined {
     const entry = turn.outbox[0]!;
     turn.lastSentAt = Date.now();
     // Count the gathering window once, even when the batch splits into several
@@ -1389,13 +1463,12 @@ export class HostAgentSessions {
       // A piece never ends in half a surrogate pair.
       if (piece.length < text.length && /[\uD800-\uDBFF]$/.test(piece)) piece = piece.slice(0, -1);
       entry.piece.text = text.slice(piece.length);
-      if (entry.piece.text) this.measure(turn, entry, entry.size - Buffer.byteLength(piece));
+      if (entry.piece.text) this.measure(turn, entry, entry.size - Buffer.byteLength(piece), true);
       else this.shift(turn);
       const update = {
         sessionUpdate: kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}), text: piece,
       } as RemoteAgentUpdate;
-      this.publish(turn, { kind: "update", turnId: turn.turnId, update, ...(replayUnits > 1 && { replayUnits }) });
-      return activitySize(update);
+      return { kind: "update", turnId: turn.turnId, update, ...(replayUnits > 1 && { replayUnits }) };
     }
     this.shift(turn);
     let update: ActivityUpdate = entry.update;
@@ -1404,11 +1477,10 @@ export class HostAgentSessions {
       if (turn.shown.get(update.toolCallId) === content) {
         const { content: _same, ...rest } = update;
         update = rest;
-        if (update.sessionUpdate === "tool_call_update" && Object.keys(update).length === 2) return 0;
+        if (update.sessionUpdate === "tool_call_update" && Object.keys(update).length === 2) return;
       } else turn.shown.set(update.toolCallId, content);
     }
-    this.publish(turn, { kind: "update", turnId: turn.turnId, update, ...(replayUnits > 1 && { replayUnits }) });
-    return activitySize(update);
+    return { kind: "update", turnId: turn.turnId, update, ...(replayUnits > 1 && { replayUnits }) };
   }
 
   /** Tests only: a turn's running totals, and the same worked out again over what waits. */
@@ -2118,6 +2190,40 @@ export class HostAgentSessions {
       ...(request.expiresAt !== undefined ? { deadline: request.expiresAt } : {}),
     });
   }
+}
+
+/**
+ * One marker plus two window round trips costs at least five records when
+ * the tail doesn't cover the gap. Compare padded bytes too: a page can
+ * round up to a larger record than all its entries would use separately.
+ * The envelope estimates include the event cursor or the window row id.
+ */
+function cheaperFromHistory(turn: Turn): boolean {
+  const tail = RELAY_ALLOWANCE.warmHistoryEntries;
+  if (turn.waiting.updates < tail) return false;
+  const packet = (size: number) => wireSize("bulk", Math.min(BODY.bulk, size));
+  const request = packet(400);
+  let live = 0, history = request, records = 1, page = 0, rows = 0;
+  const finish = () => {
+    if (!rows) return;
+    history += request + packet(page + 256);
+    records += 2;
+    page = rows = 0;
+  };
+  for (let i = turn.outbox.length - 1; i >= 0; i--) {
+    const entry = turn.outbox[i]!;
+    const size = Math.ceil(entry.size / entry.updates);
+    for (let n = 0; n < entry.updates; n++) {
+      live += packet(size + 256);
+      const row = Math.max(128, size - OUTGOING_OVERHEAD + 128);
+      if (page + row + 256 > BODY.bulk) finish();
+      page += row;
+      rows++;
+      if (records === 1 && rows === tail) finish();
+    }
+  }
+  finish();
+  return records < turn.waiting.updates && history < live;
 }
 
 /** An update's size as it waits and as it is sent: its JSON, plus `OUTGOING_OVERHEAD`. */
