@@ -101,15 +101,15 @@ export function requireStaffRole(
   return staffRole;
 }
 
-/** Creating a collaborative organization requires an active Pro entitlement.
- * Staff roles grant no Pro; staff accounts need their own grant. */
-export function canCreateOrganization(pro: boolean): boolean {
-  return pro;
+type CreationRights = { pro: boolean; internal: boolean };
+
+export function canCreateOrganization(rights: CreationRights): boolean {
+  return rights.pro || rights.internal;
 }
 
 /** Authoritative API boundary for collaborative organization creation. */
-export function requireOrganizationCreationCapability(pro: boolean): void {
-  if (!canCreateOrganization(pro)) {
+export function requireOrganizationCreationCapability(rights: CreationRights): void {
+  if (!canCreateOrganization(rights)) {
     throw new HttpError(403, "pro_required", "Creating an organization requires Pro");
   }
 }
