@@ -24,6 +24,7 @@ import type { CloudV2CheckpointFork, CloudV2CheckpointReuse, CloudV2CheckpointRe
   CloudV2LifecycleWorkspace, CloudV2RestoreCreate, CloudV2WorkspaceState } from "./store.js";
 import { CLOUD_V2_WORKER_PORT, type CloudV2WorkerTiming, type CloudV2WorkerBootTiming } from "./contract.js";
 import type { WorkspaceCheckouts, WorkspaceSubmoduleCheckout } from "./workspace-repositories.js";
+import type { CloudMachineSizes } from "./machine-sizes.js";
 import { ALL_SWEEP_DUE, anyRow, type CloudV2SweepDue, type CloudV2SweepProbe } from "./sweep-probe.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { CLOUD_EXECUTION_ACTIVATIONS_DUE } from "./execution/activation.js";
@@ -218,6 +219,7 @@ export function emitCloudV2Timing(observer: ((record: CloudV2TimingRecord) => vo
 
 export type CloudV2LifecycleDeps = {
   starts?: CloudStartRecords;
+  machineSizes?: Pick<CloudMachineSizes, "resumeType" | "confirm">;
   /** Database-only scan, once a minute, for running workspaces whose messages do not move (cloud/provider-stop.ts). */
   providerStop?: { scan(): Promise<void> };
   store: Pick<CloudV2Store, "claimPending" | "nextLifecycleDue" | "defer" | "transition" | "rotateWorkerToken" | "workspaceImage" | "pinRestoreImage" | "revoke" | "idleSince" | "setWorkerRoute" | "leasesDue" | "markLeaseRenewed" | "recordInitialSandbox"
@@ -662,6 +664,8 @@ export class CloudV2Lifecycle {
   private nextBacklogReport = -Infinity;
   private nextRetryScan = -Infinity;
   private lastProviderStopScan = -Infinity;
+  private sizeScan: Promise<void> | null = null;
+  private lastSizeScan = -Infinity;
   private providerStopScan: Promise<void> | null = null;
   private healing: Promise<void> | null = null;
   private readonly breaker: CloudV2WakeBreaker | null;
@@ -735,6 +739,10 @@ export class CloudV2Lifecycle {
         .catch(() => {}).finally(() => { this.copying = null; });
     // A probe that found none of a scan's work stands for that scan, as the lease and heal scans below.
     const probed = (category: "providerStop" | "checkpointRetry" | "maintenanceWake") => !this.deps.probeClaims || due[category];
+    if (this.deps.machineSizes && !this.sizeScan && now - this.lastSizeScan >= MAINTENANCE_SCAN_MS) {
+      this.lastSizeScan = now;
+      this.sizeScan = this.deps.machineSizes.confirm().finally(() => { this.sizeScan = null; });
+    }
     // Idle stop skips a workspace with pending messages; this finds the ones whose VM Boat stopped underneath them.
     if (this.deps.providerStop && !this.providerStopScan && now - this.lastProviderStopScan >= 60_000) {
       this.lastProviderStopScan = now;
@@ -1109,7 +1117,8 @@ export class CloudV2Lifecycle {
           // and restart every wake to register a new process boot identity.
           const renewedAt = new Date(this.deps.now?.() ?? Date.now());
           try {
-            await this.measure(workspace, "boat_resume", () => compute.resume(sandboxId!));
+            const size = await this.deps.machineSizes?.resumeType(workspace.id, workspace.organizationId, sandboxId);
+            await this.measure(workspace, "boat_resume", () => size ? compute.resume(sandboxId!, undefined, size) : compute.resume(sandboxId!));
             // Backfill labels on older machines without delaying or failing a wake.
             void compute.label?.(sandboxId, workspaceMachine(workspace, "workspace")).catch(() => {});
             await store.markLeaseRenewed(workspace.id, sandboxId, renewedAt);
