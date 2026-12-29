@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteArchivedWorkspace, RemoteWorkspaceArchiveResult } from "@zeros/protocol/remote-archive";
 import type { RemoteAccessFrame } from "@zeros/protocol/remote-authority";
+import { sameArchiveCheckout } from "../../git/archive-loss";
 import { openZerosDb } from "../../db";
 import { getWorkspaceById, getWorkspaceLifecycle, getWorkspaceMeta, listWorkspaceLifecycles } from "../../git/state";
 import { operation } from "../../transport/__tests__/remote-host-fixtures";
@@ -338,6 +339,19 @@ describe("the owner's commands for an archived workspace", () => {
   }, 60_000);
 });
 
+it("accepts Git's Windows separators only for the exact checkout on Windows", () => {
+  const cwd = "C:\\work\\backend";
+  expect(sameArchiveCheckout("C:/work/backend", cwd, "win32")).toBe(true);
+  expect(sameArchiveCheckout(cwd, cwd, "win32")).toBe(true);
+  for (const other of ["C:/work/other", "D:/work/backend", "C:/Work/backend", "C:/work/./backend"]) {
+    expect(sameArchiveCheckout(other, cwd, "win32")).toBe(false);
+  }
+  for (const platform of ["darwin", "linux"] as const) {
+    expect(sameArchiveCheckout("/work/a/b", "/work/a\\b", platform)).toBe(false);
+    expect(sameArchiveCheckout("/work/a\\b", "/work/a\\b", platform)).toBe(true);
+  }
+});
+
 it("asks old and new clients about an ignored checkout before anything stops", async () => {
   const w = await world();
   git(w.folder, "init", "-q", "backend");
@@ -348,7 +362,7 @@ it("asks old and new clients about an ignored checkout before anything stops", a
   expect(old).not.toHaveProperty("loss");
   const detailed = asked(await w.archive("arun", { details: true }));
   expect(detailed).toMatchObject({ kind: "submodules", names: ["backend"], loss: { files: 1, commits: 0 } });
-  expect(existsSync(w.folder)).toBe(true);
+  expect(readFileSync(join(w.folder, "backend/own"), "utf8")).toBe("mine");
   expect(await w.archive("arun", { details: true, confirmed: [detailed.confirm] })).toMatchObject({ ok: true, result: { archivedAt: expect.any(Number) } });
 });
 
@@ -357,7 +371,8 @@ it("runs the archive script only once when it creates work requiring an answer",
   await w.permit();
   w.settings(`[scripts]\narchive="echo run >> ${inScript(log)}; git init -q backend; echo work > backend/new"\n`);
   const first = asked(await w.archive("arun", { details: true }));
-  expect(first.kind).toBe("submodules");
+  expect(first).toMatchObject({ kind: "submodules", names: ["backend"], loss: { files: 1, unchecked: 0 } });
+  expect(readFileSync(join(w.folder, "backend/new"), "utf8").trim()).toBe("work");
   await w.must(w.archive("arun", { details: true, confirmed: [first.confirm] }));
   expect(readFileSync(log, "utf8")).toBe("run\n");
 }, 60_000);

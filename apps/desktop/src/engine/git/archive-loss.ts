@@ -39,6 +39,11 @@ async function history(root: string, cwd: string, modules: string | undefined) {
   return within(root, admin) ? path.dirname(path.dirname(admin)) : null;
 }
 
+export function sameArchiveCheckout(reported: string, cwd: string, platform: NodeJS.Platform): boolean {
+  // Git for Windows reports forward slashes. On POSIX a backslash belongs to the name.
+  return (platform === "win32" ? reported.replaceAll("/", "\\") : reported) === cwd;
+}
+
 async function inspectRepository(root: string, name: string, modules: string | undefined, signal: AbortSignal) {
   const cwd = path.join(root, name);
   if (!within(root, cwd) || await realpath(cwd) !== cwd) throw new Error("Checkout moved");
@@ -48,7 +53,7 @@ async function inspectRepository(root: string, name: string, modules: string | u
     if (stderr) throw new Error("Incomplete repository inspection");
     return stdout;
   };
-  if ((await git("rev-parse", "--show-toplevel")).trimEnd() !== cwd) throw new Error("Unknown checkout");
+  if (!sameArchiveCheckout((await git("rev-parse", "--show-toplevel")).trimEnd(), cwd, process.platform)) throw new Error("Unknown checkout");
   const rows = (await git("status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all")).split("\0");
   const unborn = rows.includes("# branch.oid (initial)");
   const files = rows.filter(row => row && !row.startsWith("# ") && !(row.startsWith("? ") && row.endsWith("/"))).length;
