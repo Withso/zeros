@@ -32,7 +32,7 @@ const COVERED_TRIGGERS: Record<string, readonly string[]> = {
   organization_members: ["a1_organization_seat_refresh", "execution_member_delete", "execution_member_update", "execution_member_insert", "cloud_creator_member_loss",
     "authority_recheck_seats", "cloud_v2_private_member_left", "cloud_v2_private_member_returned",
     "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete", "zz_cloud_v2_authorization",
-    "zz_cloud_v2_worker_session"],
+    "zz_cloud_v2_authorization_join", "zz_cloud_v2_authorization_places", "zz_cloud_v2_worker_session"],
   // sign_in_verdict_*: invoker functions that only pg_notify the person whose sign-in verdicts drop (0293).
   // remote_machine_person_staff_role_changed: an invoker function that only pg_notifies the person's machines (0360).
   users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure",
@@ -155,6 +155,24 @@ d("triggers on user-writable tables with PostgreSQL", () => {
       } finally {
         await listener.query("UNLISTEN *"); listener.release();
       }
+    });
+
+    it("organization_members: a join and a changed role or join time tell the organization under tenant RLS", async () => {
+      const listener = new pg.Client({ connectionString: url }), heard: string[] = [], mine = `o:${fixture.organizationId}`;
+      listener.on("notification", notice => heard.push(notice.payload ?? ""));
+      await listener.connect();
+      try {
+        await listener.query("LISTEN zeros_cloud_v2_authorization");
+        const joiner = await addUser("Joiner");
+        const tells = async (statement: string, values: unknown[]) => {
+          heard.length = 0;
+          expect((await asUser(fixture.userId, statement, values)).rowCount).toBe(1);
+          await expect.poll(() => heard, { timeout: 5_000 }).toContain(mine);
+        };
+        await tells("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [fixture.organizationId, joiner]);
+        await tells("UPDATE organization_members SET role='admin' WHERE org_id=$1 AND user_id=$2", [fixture.organizationId, joiner]);
+        await tells("UPDATE organization_members SET created_at=created_at-interval '1 day' WHERE org_id=$1 AND user_id=$2", [fixture.organizationId, joiner]);
+      } finally { await listener.end(); }
     });
 
     it("organizations: local-command settings succeed when invoker RLS filters workspace cleanup", async () => {

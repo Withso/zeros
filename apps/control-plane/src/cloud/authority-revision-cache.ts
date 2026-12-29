@@ -39,6 +39,7 @@ export const AUTHORITY_REVISION_CACHE_INPUTS = {
   cloud_v2_workspaces: WORKER_SESSION_CACHE_INPUTS.cloud_v2_workspaces,
   organizations: WORKER_SESSION_CACHE_INPUTS.organizations,
   organization_members: WORKER_SESSION_CACHE_INPUTS.organization_members,
+  organization_plans: WORKER_SESSION_CACHE_INPUTS.organization_plans,
   organization_member_seat_periods: WORKER_SESSION_CACHE_INPUTS.organization_member_seat_periods,
   users: WORKER_SESSION_CACHE_INPUTS.users,
   account_entitlements: WORKER_SESSION_CACHE_INPUTS.account_entitlements,

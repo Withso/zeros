@@ -980,11 +980,17 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const loginListener = postgresNotificationSubscription(listenerPool, {
     // The existing shared LISTEN connection carries these hints. No connection
     // or polling loop is added for permission-cache invalidation or readiness.
-    channels: ["zeros_cloud_v2_logins", "zeros_cloud_github_access", "zeros_cloud_v2_execution", CLOUD_V2_READY_CHANNEL, CLOUD_V2_BOOT_CHANNEL, CLOUD_ENVIRONMENT_RELOAD_CHANNEL],
+    channels: [...(relay ? ["zeros_cloud_v2_authorization"] : []), "zeros_cloud_v2_logins", "zeros_cloud_github_access", "zeros_cloud_v2_execution", CLOUD_V2_READY_CHANNEL, CLOUD_V2_BOOT_CHANNEL, CLOUD_ENVIRONMENT_RELOAD_CHANNEL],
     // With quiet environment reloads, a held poll trusts the LISTEN session: losing it wakes them to read again.
     ...(v2.environmentReloadQuiet ? { onDisconnect: () => environmentSignals.wakeAll() } : {}),
     onReady: () => { environmentSignals.wakeAll(); source.invalidate(); relay?.revalidateSources({}); void relay?.refreshLogins(); void executionScope({}).catch(() => {}); void executionSweep().catch(() => {}); },
     onNotification: notice => {
+      // The relay keeps a short authority window even when the longer app cache is off.
+      if (notice.channel === "zeros_cloud_v2_authorization") {
+        const hint = authorizationHint(notice.channel, notice.payload);
+        if (typeof hint === "object" && hint.organizationId) relay?.revalidateSources({ organizationId: hint.organizationId });
+        return;
+      }
       if (notice.channel === CLOUD_V2_BOOT_CHANNEL) {
         // A new boot's hello ends a relay connect waiting out a boot that refused its grant (an in-VM worker restart).
         const hello = readySignals.notification(notice.payload ?? "");

@@ -1720,14 +1720,14 @@ export class CloudV2Store {
   }
 
   /** appAccessSnapshot's statement in the caller's transaction; `sessionRemainingMs` runs from this transaction's clock
-   * to the earliest attached session's expiry. */
+   * to the next plan change or the earliest attached session's expiry. */
   async appAccessSnapshotIn(tx: Tx, id: string, sessionIds: readonly string[]): Promise<{ accessEpoch: string; loginRevision: string;
     activeSessionIds: string[]; organizationId: string; creatorUserId: string | null; sessionRemainingMs?: number } | null> {
     const { rows } = await tx.query<{ access_epoch: string; login_revision: string; org_id: string; creator_user_id: string | null; active_session_ids: string[]; session_expires_at: Date | null; database_now: Date }>(
       `SELECT access_epoch::text, login_revision::text, org_id::text, creator_user_id::text, ARRAY(SELECT s.provider_session_id FROM auth_sessions s
          WHERE s.provider_session_id = ANY($2::text[]) AND ${LIVE_SESSION}) AS active_session_ids,
-         (SELECT min(s.provider_session_expires_at) FROM auth_sessions s
-          WHERE s.provider_session_id = ANY($2::text[]) AND ${LIVE_SESSION}) AS session_expires_at,
+         least(organization_plan_next_boundary(w.org_id), (SELECT min(s.provider_session_expires_at) FROM auth_sessions s
+          WHERE s.provider_session_id = ANY($2::text[]) AND ${LIVE_SESSION})) AS session_expires_at,
          clock_timestamp() AS database_now
        FROM cloud_v2_workspaces w WHERE w.id = $1 AND w.state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}`,
       [id, sessionIds]);

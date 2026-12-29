@@ -16,7 +16,7 @@ import type { DeliveryProof } from "../postgres-notifications.js";
 /** What the history read (`history`) and the prompt receipt read (`receipts`) answer for one person and workspace. */
 export type AccountStreamGrant = { organizationId: string; history: boolean; receipts: boolean;
   /** The team history route answers, which names each user row's sender; the creator route does not. */
-  senders?: boolean };
+  senders?: boolean; planBoundary?: number };
 export type AccountStreamRead = {
   /** This socket's own stored session, identity and account are current. */
   session: boolean;
@@ -157,7 +157,7 @@ type AckEntry = { workspaceId: string; history: boolean; receipts: boolean; chat
 /** An authority read: when it started, and the wake count then. `at` is -Infinity once a wake names it. */
 /** `read`: when the read began (A2 shadow; never -Infinity). `ends`: the session proof's provider session end, wall ms or
  * null for none; absent on a proof that came from authentication rather than the authority read. */
-type Proof = { at: number; wake: number; read?: number; ends?: number | null };
+type Proof = { planBoundary?: number; at: number; wake: number; read?: number; ends?: number | null };
 type Standing = Proof & AccountStreamGrant;
 type Stream = {
   ws: WebSocket; user: AuthedUser; person: Person;
@@ -392,13 +392,15 @@ export class AccountStream {
    * and the provider session's end, which the session proof carries as `ends`.
    */
   private fresh(proof: Proof | undefined): boolean {
-    return !!proof && this.now() - proof.at <= ACCOUNT_STREAM_AUTHORITY_WINDOW_MS;
+    return !!proof && this.now() - proof.at <= ACCOUNT_STREAM_AUTHORITY_WINDOW_MS &&
+      (proof.planBoundary === undefined || this.wall() < proof.planBoundary);
   }
 
   /** Whether the longer proof releases (wakes on) or would (shadow). A proof without `read` or, for a session, without
    * `ends` came from authentication rather than the authority read, and proves nothing past the window. */
   private lasting(proof: Proof | undefined, session = false): boolean {
     if (!proof || proof.at === -Infinity || proof.read === undefined || session && proof.ends === undefined) return false;
+    if (proof.planBoundary !== undefined && this.wall() >= proof.planBoundary) return false;
     return this.now() - proof.read <= ACCOUNT_STREAM_PROOF_MAX_AGE_MS && (proof.ends == null || this.wall() < proof.ends);
   }
 
@@ -823,7 +825,10 @@ export class AccountStream {
           // An answer older than the window, a lost LISTEN session or a wake during the read: its baseline
           // may be stale or miss a change, so read it again.
           if (!this.fresh(proof) || listener !== this.listener || woken(stream.person.id) ||
-            asked.some(workspaceId => woken(stream.person.id, workspaceId, answer.workspaces.get(workspaceId)?.organizationId))) continue;
+            asked.some(workspaceId => {
+              const grant = answer.workspaces.get(workspaceId);
+              return woken(stream.person.id, workspaceId, grant?.organizationId) || (grant?.planBoundary ?? Infinity) <= this.wall();
+            })) continue;
           stream.session = { ...proof, ends: answer.sessionEndsAt ?? null };
           const entries: AckEntry[] = [];
           for (const workspaceId of asked) {
