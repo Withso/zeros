@@ -219,3 +219,45 @@ it("keeps the old reader and cleanup isolated from new objects, and the new ones
   expect([...f.objects.keys()]).toEqual([current.object]);
   expect((await f.read()).latest.madeAt).toBe(current.madeAt);
 });
+
+it("still returns the newest work when only the supplementary object is unavailable", async () => {
+  const f = setup();
+  writeFileSync(join(f.main, "growing"), "small");
+  await f.write();
+  f.next();
+  writeFileSync(join(f.main, "growing"), Buffer.alloc(5_100_000));
+  writeFileSync(join(f.main, "file"), "new work");
+  await f.write();
+  f.objects.delete(f.row.slots!.older!.object);
+  const result = await f.read();
+  expect(result.olderUnavailable).toBe(true);
+  expect(result.older).toBeUndefined();
+  expect([...result.latest.data.values()].some(p => p.bytes.toString() === "new work")).toBe(true);
+});
+
+it("does not expose path information on a recovery collision", async () => {
+  const f = setup();
+  writeFileSync(join(f.root, ".env"), "secret");
+  await writeSmallBackup(f.service, { enabled: true, supported: true, access: f.access, stop: f.row.stop!,
+    projectRoot: f.root, sources: [f.source] });
+  const { restoreProjectFiles } = await import("./restore.js");
+  await expect(restoreProjectFiles((await f.read()).latest, f.root)).rejects.toThrow(/^backup_restore_failed$/);
+  expect(readFileSync(join(f.root, ".env"), "utf8")).toBe("secret");
+});
+
+it("does not grant a fresh five seconds to an upload when capture used part of the budget", async () => {
+  const f = setup(), timeout = new AbortController();
+  const timer = vi.spyOn(AbortSignal, "timeout");
+  const pause = pausePut(f);
+  timer.mockImplementationOnce(() => timeout.signal);
+  try {
+    const writing = f.write();
+    await pause.entered;
+    expect(timer.mock.calls.filter(([ms]) => ms === 5000)).toHaveLength(1);
+    timeout.abort();
+    await expect(writing).rejects.toThrow(/^backup_timeout$/);
+    pause.resume();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(f.row.slots).toBeUndefined();
+  } finally { timer.mockRestore(); }
+});

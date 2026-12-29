@@ -11,8 +11,8 @@ async function clean(root: string) {
   check(!status.length);
 }
 
-// Only for an empty-of-edits, disposable checkout and an in-memory capture.
-// No bytes from a stored or user-supplied archive enter this path.
+// Recovery targets a clean, disposable checkout. Stored bytes must first
+// pass openArchive on the machine.
 export async function restoreBranches(save: SmallBackup, id: string, root: string, older?: SmallBackup): Promise<Restored> {
   await clean(root);
   const repo = save.repositories.find(r => r.id === id);
@@ -83,7 +83,7 @@ export async function restoreEdits({ root, trees }: Restored, branch: string) {
   if (index.length) await run(["update-index", "-z", "--index-info"], index.join(""));
   for (const { path, file } of linksLast(tree.edits, e => e.file?.kind)) {
     check(!drive(path));
-    withParent(root, path, !!file, target => {
+    restoreFile(root, path, !!file, target => {
       const prior = lstatSync(target, { throwIfNoEntry: false });
       if (prior) {
         check(prior.isSymbolicLink() || (prior.isFile() && prior.nlink === 1));
@@ -100,6 +100,12 @@ export async function restoreEdits({ root, trees }: Restored, branch: string) {
   }
 }
 
+// Filesystem exceptions include the private path, even for a routine collision.
+function restoreFile(root: string, path: string, create: boolean, visit: (file: string) => void) {
+  try { withParent(root, path, create, visit); }
+  catch { throw new Error("backup_restore_failed"); }
+}
+
 function linksLast<T>(entries: T[], kind: (entry: T) => string | undefined) {
   return [...entries.filter(e => kind(e) !== "link"), ...entries.filter(e => kind(e) === "link")];
 }
@@ -109,7 +115,7 @@ export async function restoreProjectFiles(save: SmallBackup, root: string, older
   for (const { path, oid, kind } of linksLast(files, p => p.kind)) {
     const payload = (older ?? save).data.get(oid);
     check(payload?.type === "blob" && privateFile(path) && !drive(path));
-    withParent(root, path, true, target => kind === "link" ? symlinkSync(payload.bytes, target) : writeFileSync(target, payload.bytes, { mode: 0o600, flag: "wx" }));
+    restoreFile(root, path, true, target => kind === "link" ? symlinkSync(payload.bytes, target) : writeFileSync(target, payload.bytes, { mode: 0o600, flag: "wx" }));
   }
   if (files.length) return (older ?? save).madeAt;
 }

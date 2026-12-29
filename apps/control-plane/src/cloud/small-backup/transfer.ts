@@ -19,13 +19,19 @@ async function download(session: Session, object: string): Promise<SmallBackup> 
   finally { key.fill(0); }
 }
 
-export async function readSmallBackup(service: BackupService, access: Access): Promise<Saves> {
+type Recovery = Saves & { olderUnavailable: boolean };
+
+export async function readSmallBackup(service: BackupService, access: Access): Promise<Recovery> {
   return withinBudget(undefined, async budget => {
     const session = service(access, budget);
     const snapshot = await session.snapshot();
     check(snapshot.latest);
-    const saves: Saves = { latest: await download(session, snapshot.latest), expiresAt: expiresAfterUse(snapshot.lastUse) };
-    if (snapshot.older) saves.older = await download(session, snapshot.older);
+    const saves: Recovery = { olderUnavailable: false, latest: await download(session, snapshot.latest), expiresAt: expiresAfterUse(snapshot.lastUse) };
+    if (snapshot.older) {
+      try { saves.older = await download(session, snapshot.older); }
+      catch { saves.olderUnavailable = true; }
+    }
+    // Revocation, expiry or replacement must still reject the entire read.
     await session.finish(snapshot);
     return saves;
   });
