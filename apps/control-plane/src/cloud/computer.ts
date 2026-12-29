@@ -1057,6 +1057,11 @@ export class CloudV2Computers {
     return rows[0] ? build(rows[0]) : null;
   }
 
+  async waitedOn(buildId: string): Promise<boolean> {
+    return withSystemTx(this.pool, async tx => (await tx.query<{ waiting: boolean }>(
+      `SELECT ${AUTOMATIC_WAITED_ON} AS waiting FROM cloud_v2_computer_builds b WHERE b.id=$1`, [buildId])).rows[0]?.waiting === true);
+  }
+
   async returnUnstarted(buildId: string): Promise<void> {
     await withSystemTx(this.pool, tx => tx.query(`UPDATE cloud_v2_computer_builds SET state='queued',started_at=NULL,heartbeat_at=NULL
       WHERE id=$1 AND state='building' AND cleanup_requested_at IS NULL AND NOT builder_create_pending
@@ -1663,6 +1668,7 @@ export class CloudV2ComputerBuilder {
     let sandboxId = resource.builder_sandbox_id;
     if (resource.builder_create_pending) {
       assertHeld();
+      if (compute.freeStarts && !await compute.freeStarts.allow()) return;
       // Same key resolves an uncertain create; its response is never discarded.
       await computers.retryCreate(id);
       assertHeld();
@@ -1709,14 +1715,21 @@ export class CloudV2ComputerBuilder {
       await computers.resolveSourceTargets(job.organizationId, job.createdBy, await computers.buildSourceTargets(job.organizationId, job.id));
     }
     const log = (text: string) => computers.append(job.id, text);
-    if (job.automatic) await log("[zeros] prepared automatically by Zeros: Boat's stock image and this organization's install script, no repository\n");
-    await log(`[zeros] building Cloud Computer v${job.version}${REASON_LABEL[job.reason]}\n`);
     const base = await computers.buildBase(job.id);
     // The shared base the builder made for the pinned runtime (present at Boat), else a pinned name. With the builder's
     // shared base configured but not ready (failed, off, missing, or held past its 30 minutes), this organization's own
     // base is built instead, on this same row: a create waiting on it is never re-bound.
     const resolved = base.baseOnly && !base.installScript && computers.options.sharedBase ? await computers.sharedBaseNow().catch(() => ({ name: null })) : null;
     const shared = resolved ? resolved.name : computers.options.sharedBaseSnapshot;
+    const automatic = job.automatic || job.reason === "runtime" || job.reason === "refresh";
+    if (compute.freeStarts && automatic && !(base.baseOnly && !base.installScript && shared)
+        && !await computers.waitedOn(job.id) && !await compute.freeStarts.allow()) {
+      assertHeld();
+      await computers.returnUnstarted(job.id);
+      return;
+    }
+    if (job.automatic) await log("[zeros] prepared automatically by Zeros: Boat's stock image and this organization's install script, no repository\n");
+    await log(`[zeros] building Cloud Computer v${job.version}${REASON_LABEL[job.reason]}\n`);
     if (resolved && !resolved.name) await log("[zeros] Zeros's shared base is not ready, so this organization's own base is built\n");
     if (base.baseOnly && !base.installScript && shared) {
       // Nothing of the organization's own to install: no machine at all.

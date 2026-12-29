@@ -9,6 +9,52 @@ describe("cloud v2 Boat compute", () => {
   const workspace = { kind: "workspace", organizationId: "org-1", workspaceId: "ws-1" } as const;
   const backup = { ...workspace, kind: "backup-copy" } as const;
 
+  it.each([null, undefined, "0", -1, 0.03, NaN])("free starts only accepts numeric zero, defers %s", async nextStartDollars => {
+    const boat = client();
+    boat.request.mockResolvedValue({ nextStartDollars });
+    const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", freeStartsOnly: true });
+    expect(await compute.freeStarts!.allow()).toBe(false);
+    expect(await compute.freeStarts!.allow()).toBe(false);
+    expect(boat.request).toHaveBeenCalledExactlyOnceWith("/limits", { method: "GET", timeoutMs: 3000 });
+  });
+
+  it("free starts waits on a failed read, expires the wait and checks afresh after each kind of start", async () => {
+    const boat = client(), now = vi.spyOn(Date, "now").mockReturnValue(1000);
+    try {
+      const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", freeStartsOnly: true });
+      const gate = compute.freeStarts!;
+      boat.request.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ nextStartDollars: 0 });
+      expect(await gate.allow()).toBe(false);
+      now.mockReturnValue(31_000);
+      expect(await gate.allow()).toBe(true);
+      for (const start of [
+        () => compute.create({ ...workspace, key: "x", name: "sandbox", env: {} }),
+        () => compute.fork("bx_source", { ...workspace, key: "y", ttlSeconds: 300 }),
+        () => compute.resume("bx_source"),
+      ]) {
+        boat.request.mockResolvedValueOnce({ sandbox: { id: "bx_child" } }).mockResolvedValueOnce({ nextStartDollars: 0.03 });
+        await start();
+        expect(await gate.allow()).toBe(false);
+      }
+      expect(boat.request.mock.calls.filter(([path]) => path === "/limits")).toHaveLength(5);
+      expect(new BoatCloudV2Compute(boat).freeStarts).toBeUndefined();
+    } finally { now.mockRestore(); }
+  });
+
+  it("free starts never shares a quote or uses one overtaken by a person's start", async () => {
+    const boat = client(), quote = Promise.withResolvers<{ nextStartDollars: number }>();
+    boat.request.mockReturnValueOnce(quote.promise).mockResolvedValueOnce({}).mockResolvedValueOnce({ nextStartDollars: 0 });
+    const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", freeStartsOnly: true });
+    const gate = compute.freeStarts!, first = gate.allow();
+    expect(await gate.allow()).toBe(false);
+    await compute.resume("bx_source");
+    quote.resolve({ nextStartDollars: 0 });
+    expect(await first).toBe(false);
+    expect(await gate.allow()).toBe(true);
+    expect(await gate.allow()).toBe(false);
+    expect(boat.request).toHaveBeenCalledTimes(3);
+  });
+
   // Every create/fork caller must supply a BoatMachine. Cover the stock, snapshot and fork bodies by kind.
   const machines = [
     ["shared base", "stock", { kind: "base-build" }],

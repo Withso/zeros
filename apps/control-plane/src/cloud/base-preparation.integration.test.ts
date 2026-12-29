@@ -9,7 +9,7 @@ import { configureCloudPersonal } from "../db-context.js";
 import { grantTestPro } from "../test-pro.js";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
 import { CloudV2ComputerBuilder, CloudV2Computers, type CloudV2BaseState, type CloudV2ComputerOptions } from "./computer.js";
-import { CloudV2SharedBaseResolver, CloudV2SharedBases, sharedBaseBuilds, type SharedBaseState } from "./shared-base.js";
+import { claimSharedBaseBuild, CloudV2SharedBaseResolver, CloudV2SharedBases, sharedBaseBuilds, type SharedBaseState } from "./shared-base.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
 import { CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder } from "./ready-copies.js";
@@ -237,6 +237,19 @@ d("ready copies: a safe switch-on", () => {
       .toEqual([{ base_shared: true, automatic: true, created_by: null }]);
   });
 
+  it("free starts leaves an automatic base queued without a try until free", async () => {
+    const computers = computersWith();
+    await computers.ensureBase(org);
+    boat.freeStarts = { allow: async () => false };
+    await builder(computers).tick();
+    expect(creates()).toHaveLength(0);
+    expect((await computers.overview(org)).builds).toMatchObject([{ state: "queued", startedAt: null }]);
+    boat.freeStarts = { allow: async () => true };
+    await builder(computers).tick();
+    expect(creates()).toHaveLength(1);
+    expect((await computers.overview(org)).builds).toMatchObject([{ state: "succeeded", version: 1 }]);
+  });
+
   it("runs an automatic base with no creator, no source and no token: an empty builder environment, its install script, nothing cloned", async () => {
     await pool.query("INSERT INTO cloud_v2_computers (org_id, recipe_revision, install_script) VALUES ($1, 1, 'echo tools')", [org]);
     const computers = computersWith();
@@ -330,6 +343,16 @@ d("ready copies: a safe switch-on", () => {
         sharedBase: { state: async () => holder.state }, sharedBaseAvailable: async (name?: string) => !!name && boat.snapshots.has(name) });
       return { holder, computers };
     };
+
+    it("free starts lets a workspace request a missing shared base, but not an unrelated release", async () => {
+      await waiting();
+      boat.freeStarts = { allow: async () => false };
+      const deps = { bases: new CloudV2SharedBases(pool), compute: boat, pool, scope: { channel: "alpha" as const }, runtime };
+      expect(await claimSharedBaseBuild(deps)).toMatchObject({ code: "shared_base_ready" });
+      expect(await claimSharedBaseBuild({ ...deps, runtime: { ...runtime, sha256: "c".repeat(64) } }))
+        .toMatchObject({ code: "shared_base_waiting_for_free_start" });
+      expect(creates()).toHaveLength(1);
+    });
 
     it("waits on its organization's base row, held unclaimed; when the shared base is ready that row goes live on it with no machine", async () => {
       const { holder, computers } = resolved({ state: "building" });
@@ -433,6 +456,17 @@ d("ready copies: a safe switch-on", () => {
   });
 
   describe("a workspace waiting for its base", () => {
+    it("free starts lets a new workspace and the base it needs start immediately", async () => {
+      const allow = vi.fn(async () => false);
+      boat.freeStarts = { allow };
+      const { computers, id } = await waiting("echo tools");
+      await builder(computers).tick();
+      await due(id);
+      await lifecycle().tick();
+      expect(creates()).toHaveLength(2);
+      expect(allow).not.toHaveBeenCalled();
+    });
+
     it("waits while the base is prepared, then boots from it, its boot deadline counted from when the base went live", async () => {
       const { computers, id, buildId } = await waiting();
       // Created long ago as far as the deadline is concerned: still waits, never times out while its base is coming.
