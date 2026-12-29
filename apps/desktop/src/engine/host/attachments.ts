@@ -27,6 +27,8 @@ const NAMED = `EXISTS (SELECT 1 FROM host_prompt_attachments m LEFT JOIN host_pr
 /** Who attached which file to which message. The files themselves lie in the workspace. */
 export class HostAttachments {
   private pruned = 0;
+  /** Files being taken away, each by one try. A device that sends its file again ends that. */
+  private readonly leaving = new Map<string, object>();
 
   constructor(private readonly db: Database.Database, private readonly files: HostCheckoutAttachments,
     private readonly bindings: Pick<HostWorkspaceBindings, "get">, private readonly now: () => number = Date.now) {}
@@ -40,6 +42,7 @@ export class HostAttachments {
       if (!this.theirs(known, at, sender) || known.name !== name || known.mime_type !== mimeType || known.size !== size || known.digest !== digest) return null;
       // Its last answer got lost.
       if (known.placed) return { attachmentId, state: "attached" };
+      this.leaving.delete(attachmentId);
       this.db.prepare("UPDATE host_attachments SET unsent_since = ? WHERE attachment_id = ?").run(this.now(), attachmentId);
     } else {
       if (offset) return { attachmentId, state: "restart" };
@@ -54,12 +57,13 @@ export class HostAttachments {
     let full: unknown;
     const progress = await this.files.receive(at, sender.controllerId, fileOf(row), offset, Buffer.from(piece.base64, "base64"), authorize)
       .catch((error: unknown) => { if (noSpaceLeft(error)) full = error; return null; });
-    if (!progress && !known) this.forget(attachmentId);
+    if (!progress && (!known || full)) this.forget(attachmentId);
     if (full) throw full;
     if (progress?.state !== "attached") return progress;
-    if (this.db.prepare("UPDATE host_attachments SET placed = 1 WHERE attachment_id = ?").run(attachmentId).changes) return progress;
+    const isLeaving = () => this.leaving.has(attachmentId);
+    if (!isLeaving() && this.db.prepare("UPDATE host_attachments SET placed = 1 WHERE attachment_id = ?").run(attachmentId).changes) return progress;
     // Taken away while its last piece was on its way.
-    await this.files.remove(at, fileOf(row));
+    await this.files.remove(at, fileOf(row), () => isLeaving() || !this.row(attachmentId));
     return null;
   }
 
@@ -146,11 +150,21 @@ export class HostAttachments {
     else await this.take({ workspaceId, bindingGeneration: generation, repositoryId, nativeWorkspaceId }, row).catch(() => undefined);
   }
 
-  /** From the first step on no message can name it. What can't be deleted now is tried again by `prune`. */
+  /**
+   * From the first step on no message can name it. What can't be deleted now
+   * is tried again by `prune`. A row that changed since it was read is left
+   * alone, and so is a file that its device sends again while this waits.
+   */
   private async take(at: AttachmentPlace, row: Row): Promise<boolean> {
-    if (!this.db.prepare(`UPDATE host_attachments SET placed = 0 WHERE attachment_id = ? AND NOT ${NAMED}`).run(row.attachment_id).changes) return false;
-    this.files.discard(row.attachment_id);
-    if (await this.files.remove(at, fileOf(row))) this.forget(row.attachment_id);
+    const id = row.attachment_id;
+    if (!this.db.prepare(`UPDATE host_attachments SET placed = 0 WHERE attachment_id = ? AND placed = ? AND unsent_since IS ? AND NOT ${NAMED}`)
+      .run(id, row.placed, row.unsent_since).changes) return false;
+    this.files.discard(id);
+    const attempt = {}, unwanted = () => this.leaving.get(id) === attempt;
+    this.leaving.set(id, attempt);
+    try {
+      if (await this.files.remove(at, fileOf(row), unwanted) && unwanted()) this.forget(id);
+    } finally { if (unwanted()) this.leaving.delete(id); }
     return true;
   }
 

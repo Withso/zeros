@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { agentExecutable } from "../agent-install";
@@ -65,6 +65,12 @@ describe.skipIf(process.platform === "win32")("GitHub's gh on a person's own com
     expect(readdirSync(folder)).toEqual(["gh"]);
     await pass(48 * HOUR, one);
     expect([await one.bring(), asked.length]).toEqual([null, 1]);
+  });
+
+  it.each([{ code: "ENOSPC" }, { code: "EDQUOT" }, { code: `Unknown system error -${constants.errno.EDQUOT}`, errno: -constants.errno.EDQUOT }])("says that there is no space when its copy doesn't fit: %o", async says => {
+    const one = cli(current.release);
+    vi.spyOn(one as unknown as { copy(): Promise<void> }, "copy").mockRejectedValueOnce(Object.assign(new Error("full"), says));
+    expect(await one.bring()).toBe("no-space");
   });
 
   it("is there at once at the next start, also without a network, and an older one until the new one is", async () => {
