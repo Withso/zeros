@@ -16,8 +16,9 @@
 // ──────────────────────────────────────────────────────────
 
 import { createHash, randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import * as path from "node:path";
+import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
 import { openZerosDb, zerosWorkspacesRoot } from "./index";
 import { zerosStateRoot } from "./paths";
 
@@ -130,9 +131,10 @@ export function ensureReposFromWorkspaces(workspaces: WorkspaceSeed[]): void {
         added_at: now,
       });
     }
-    separateRepoSlugs(added);
+    return separateRepoSlugs(added);
   });
-  tx.immediate(workspaces);
+  const offline = tx.immediate(workspaces);
+  if (offline && !db.inTransaction) checkedSlugs.set(db, offline);
 }
 
 const checkedSlugs = new WeakMap<ReturnType<typeof openZerosDb>, string[]>();
@@ -149,17 +151,61 @@ export function freeRepoSlug(base: string): string {
   }
 }
 
+// A backlink can contradict a stale pointer, and a checkout can outlive
+// its pruned registry entry. Both directions must rule out an alias.
+function distinctRegistry(present: string, missing: string, scanned: Map<string, Set<string> | null>): string | undefined {
+  const git = path.join(present, ".git"), entries = path.join(git, "worktrees");
+  const read = (file: string) => readBoundedUtf8FileSync(file, 65536, { noFollow: true }).trim();
+  try {
+    const rows = openZerosDb().prepare(`SELECT path FROM workspaces WHERE repo_root = ?
+      AND placement = 'local' AND archived_at IS NULL`).pluck().all(missing) as string[];
+    let owned = scanned.get(present);
+    if (!rows.length || owned === null) return;
+    if (!owned) {
+      scanned.set(present, null);
+      if (!lstatSync(git).isDirectory()) return;
+      owned = new Set<string>();
+      let names: string[] = [];
+      try { names = readdirSync(entries); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+      }
+      for (const name of names) {
+        const admin = path.join(entries, name);
+        const back = read(path.join(admin, "gitdir"));
+        if (!back) return;
+        owned.add(canonicalRepoRoot(path.resolve(admin, back)));
+      }
+      scanned.set(present, owned);
+    }
+    let registry: string | undefined;
+    for (const folder of rows) {
+      const checkout = canonicalRepoRoot(folder, true);
+      if (!checkout) return;
+      const file = path.join(checkout, ".git");
+      const pointer = read(file).match(/^gitdir: (.+)$/)?.[1];
+      if (!pointer || owned.has(file)) return;
+      const parent = path.dirname(path.resolve(checkout, pointer));
+      const common = canonicalRepoRoot(path.dirname(parent));
+      if (path.basename(parent) !== "worktrees" || path.basename(common) !== ".git" ||
+          common === git || common.startsWith(git + path.sep) || (registry && registry !== common)) return;
+      registry = common;
+    }
+    return registry;
+  } catch {
+    return;
+  }
+}
+
 // Older windows can send the original slug again. Resolve collisions in
 // registration order, keeping the existing index readable by those windows.
-function separateRepoSlugs(added: Set<string>): void {
+function separateRepoSlugs(added: Set<string>): string[] | undefined {
   const db = openZerosDb();
-  if (added.size) checkedSlugs.delete(db);
-  const missing = checkedSlugs.get(db);
+  const missing = added.size ? undefined : checkedSlugs.get(db);
   if (missing && !missing.some(root => canonicalRepoRoot(root, true))) return;
+  // Publish the cache only after the enclosing transaction commits.
+  checkedSlugs.delete(db);
   try {
-    const offline = db.transaction(() => {
-      // A missing folder keeps its registration-time identity. If it returns
-      // through a link, the next list read can join the two aliases again.
+    return db.transaction(() => {
       const unavailable = new Set<string>();
       const roots = new Map<string, string>();
       const rootOf = (saved: string) => {
@@ -194,15 +240,24 @@ function separateRepoSlugs(added: Set<string>): void {
       const assigned = new Map<string, string>();
       const overlaps = db.prepare(`SELECT 1 FROM workspaces a JOIN workspaces b ON lower(a.branch) = lower(b.branch)
         WHERE a.repo_root = ? AND a.repo_slug = ? AND b.repo_slug = ? LIMIT 1`);
+      const byRegistry = new Map<string, string>();
+      const scanned = new Map<string, Set<string> | null>();
+      const projectPaths = new Set(projects.map(p => p.root_path));
+      const retry: (() => number)[] = [];
       for (const project of projects) {
         const slug = project.repo_slug;
         const root = rootOf(project.root_path);
         if (!first.has(slug)) first.set(slug, root);
-        // An earlier offline root reserves its slug. A later offline root
-        // could be a dangling link to it, so wait to rename that one.
-        if (unavailable.has(project.root_path)) continue;
-        const taken = first.get(slug) !== root || (added.has(project.root_path) && reserved.has(slug));
-        const preferred = assigned.get(root) ?? (taken ? null : slug);
+        const earlier = first.get(slug)!;
+        const offline = unavailable.has(project.root_path);
+        if (offline && unavailable.has(earlier)) continue;
+        // An unregistered missing path could be another spelling of this project.
+        if (offline && workspaces.some(w => w.repo_slug === slug && !projectPaths.has(w.repo_root) &&
+          owner(w) && unavailable.has(w.repo_root))) continue;
+        const registry = offline ? distinctRegistry(earlier, root, scanned) : undefined;
+        if (offline && !registry) continue;
+        const taken = earlier !== root || (added.has(project.root_path) && reserved.has(slug));
+        const preferred = assigned.get(root) ?? (registry && byRegistry.get(registry)) ?? (taken ? null : slug);
         if (preferred === slug) { assigned.set(root, slug); continue; }
         const rows = workspaces.filter(w => owner(w) === root && w.repo_slug === slug);
         const collides = (candidate: string) => rows.some(row => overlaps.get(row.repo_root, slug, candidate));
@@ -211,19 +266,24 @@ function separateRepoSlugs(added: Set<string>): void {
           !collides(w.repo_slug));
         const next = preferred || previous?.repo_slug || freeRepoSlug(slug);
         assigned.set(root, next);
+        if (registry) byRegistry.set(registry, next);
         db.prepare("UPDATE repos SET repo_slug = ? WHERE id = ?").run(next, project.id);
         for (const row of rows) {
           // A returning alias can already hold the same branch under both
           // slugs. Retain that reservation instead of dropping either row.
-          db.prepare(`UPDATE workspaces SET repo_slug = ?
+          const move = () => db.prepare(`UPDATE workspaces SET repo_slug = ?
             WHERE repo_root = ? AND repo_slug = ? AND placement = 'local'
             AND NOT EXISTS (SELECT 1 FROM workspaces b WHERE b.repo_slug = ?
-              AND lower(b.branch) = lower(workspaces.branch))`).run(next, row.repo_root, slug, next);
+              AND lower(b.branch) = lower(workspaces.branch))`).run(next, row.repo_root, slug, next).changes;
+          move();
+          retry.push(move);
         }
+      }
+      while (retry.reduce((changes, move) => changes + move(), 0) > 0) {
+        // A later move can release a branch needed earlier in the next round.
       }
       return [...unavailable];
     })();
-    checkedSlugs.set(db, offline);
   } catch {
     console.warn("[projects] Could not separate duplicate repository names");
   }
@@ -530,9 +590,10 @@ export function bulkUpsertRepos(projects: ProjectInput[]): void {
   const tx = db.transaction((rows: ProjectInput[]) => {
     const added = new Set<string>();
     for (const p of rows) writeProject(p, added);
-    separateRepoSlugs(added);
+    return separateRepoSlugs(added);
   });
-  tx(projects);
+  const offline = tx(projects);
+  if (offline && !db.inTransaction) checkedSlugs.set(db, offline);
 }
 
 /** One-time cleanup of phantom worktree "projects". A worktree path must never
