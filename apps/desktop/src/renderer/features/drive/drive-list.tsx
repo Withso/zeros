@@ -44,7 +44,7 @@ export interface Actions {
   download: (item: Item) => void;
 }
 
-/** Where it lies, as soon as the list has both kinds. */
+/** Where it lies, as soon as the list has a drive of an organization. */
 const liesIn = (entry: DriveEntry) =>
   entry.organization
     ? entry.kind === "project"
@@ -219,8 +219,8 @@ export const ROW =
 export function DriveList({ entries, onOpen }: { entries: DriveEntry[]; onOpen: (item: Item) => void }) {
   const scroll = useDriveScroll("list");
   const capacity = entries.find((e) => e.limit)?.limit;
-  const mixed = entries.some((e) => e.organization) && entries.some((e) => !e.organization);
-  const used = capacity ? entries.reduce((sum, entry) => sum + entry.bytes, 0) : 0;
+  const shared = entries.some((e) => e.organization);
+  const used = entries.reduce((sum, entry) => sum + (entry.limit ? entry.bytes : 0), 0);
   return (
     <div className="@container/drive min-h-0 flex-1 overflow-y-auto p-2" data-drive-list="" ref={scroll}>
       <div>
@@ -241,7 +241,7 @@ export function DriveList({ entries, onOpen }: { entries: DriveEntry[]; onOpen: 
               <span className="flex min-w-0 items-baseline gap-3">
                 <span className="text-fg1 min-w-0 truncate text-sm font-medium">{entry.name}</span>
                 <span className="text-fg3 min-w-0 shrink-2 truncate text-xs @max-md/drive:hidden">
-                  {mixed ? liesIn(entry) : belongsTo(entry)}
+                  {shared ? liesIn(entry) : belongsTo(entry)}
                 </span>
               </span>
               <span className="text-fg2 ml-auto flex shrink-0 items-center gap-4 text-xs tabular-nums">

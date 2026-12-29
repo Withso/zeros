@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type Ref } from "react";
 import { CodeView, type CodeViewItem } from "@pierre/diffs/react";
 import { FileX2, CircleUser, RotateCcw, X } from "lucide-react";
 
@@ -23,10 +23,10 @@ import { formatCompactAge } from "../agent/format-age";
 import { DiffHoverPreview } from "../agent/renderers/diff-hover-preview";
 import { buildUnifiedDiffPatch } from "../agent/renderers/tool-edit";
 import { loadOlderDriveVersions, refreshDrive, useDriveHistory, useDrivePreview } from "./drive-data";
-import { driveFileName, driveSize, writerName } from "./drive-model";
+import { driveFileName, driveSize } from "./drive-model";
 import { RetryRow, ItemMenu, PathHeader, itemActions, type Actions, type Item } from "./drive-list";
 import { useDriveEditor } from "./drive-editor";
-import { FileArriving } from "./drive-cloud-state";
+import { FileArriving, useWriters, type Writer } from "./drive-cloud-state";
 export function DriveHistory({
   listRef,
   fileId,
@@ -53,6 +53,7 @@ export function DriveHistory({
   listRef: Ref<HTMLElement>;
 }) {
   const contributors = versions[0]?.contributors ?? [];
+  const writers = useWriters();
   return (
     <aside
       ref={listRef}
@@ -63,11 +64,13 @@ export function DriveHistory({
         <section className="flex flex-col px-1.5 pt-1.5">
           <h3 className="text-fg3 text-3xxs m-0 flex h-7 items-center px-2 font-medium">Added by</h3>
           {contributors.map((entry) => (
-            <div key={`${entry.who}:${entry.chatId}`} className="text-fg2 flex h-7 items-center gap-2 px-2 text-xs">
-              <DriveWriterLabel who={entry.who} className="shrink-0" />
-              <span className="text-fg3 min-w-0 truncate">{entry.chatId ? titles.get(entry.chatId) : null}</span>
-              <span className="text-fg3 ml-auto shrink-0 tabular-nums">{driveSize(entry.bytes)}</span>
-            </div>
+            <AgentOf key={`${entry.who}:${entry.person}:${entry.chatId}`} label={writers.agentOf(entry)}>
+              <div className="text-fg2 flex h-7 items-center gap-2 px-2 text-xs">
+                <DriveWriterLabel writer={entry} className="max-w-36 shrink-0" />
+                <span className="text-fg3 min-w-0 truncate">{entry.chatId ? titles.get(entry.chatId) : null}</span>
+                <span className="text-fg3 ml-auto shrink-0 tabular-nums">{driveSize(entry.bytes)}</span>
+              </div>
+            </AgentOf>
           ))}
         </section>
       ) : null}
@@ -85,18 +88,20 @@ export function DriveHistory({
           const chosen = version.versionId === shown;
           return (
             <div key={version.versionId} className="group/version relative">
-              <Button
-                variant="ghost"
-                aria-current={chosen || undefined}
-                onClick={() => onPick(version.versionId)}
-                className={cn("h-8 w-full justify-start gap-2 px-2 font-normal", chosen && "bg-selected-bg")}
-              >
-                <DriveWriterLabel who={version.who} className="shrink-0" />
-                <span className="text-fg3 min-w-0 truncate">{versionNote(version, titles)}</span>
-                <span className="text-fg3 ml-auto shrink-0 tabular-nums">
-                  {index === 0 ? "Now" : formatCompactAge(version.when)}
-                </span>
-              </Button>
+              <AgentOf label={writers.agentOf(version)}>
+                <Button
+                  variant="ghost"
+                  aria-current={chosen || undefined}
+                  onClick={() => onPick(version.versionId)}
+                  className={cn("h-8 w-full justify-start gap-2 px-2 font-normal", chosen && "bg-selected-bg")}
+                >
+                  <DriveWriterLabel writer={version} className="max-w-36 shrink-0" />
+                  <span className="text-fg3 min-w-0 truncate">{versionNote(version, titles)}</span>
+                  <span className="text-fg3 ml-auto shrink-0 tabular-nums">
+                    {index === 0 ? "Now" : formatCompactAge(version.when)}
+                  </span>
+                </Button>
+              </AgentOf>
               {index > 0 && version.kind !== "deleted" ? (
                 <span
                   className={cn(
@@ -108,7 +113,7 @@ export function DriveHistory({
                     <IconButton
                       size="compact"
                       className="pointer-events-auto"
-                      label={`Restore the version by ${writerName(version.who)}`}
+                      label={`Restore the version by ${writers.name(version)}`}
                       onClick={() => onRestore(version.versionId)}
                     >
                       <RotateCcw />
@@ -239,7 +244,20 @@ export function PreviewSkeleton() {
     </div>
   );
 }
-export function DriveWriterLabel({ who, className }: { who: string; className?: string }) {
+/** Whose agent it was, for whoever looks for it. */
+function AgentOf({ label, children }: { label: string | null; children: ReactElement }) {
+  return label ? (
+    <Tooltip label={label} side="left">
+      {children}
+    </Tooltip>
+  ) : (
+    children
+  );
+}
+
+export function DriveWriterLabel({ writer, className }: { writer: Writer; className?: string }) {
+  const { who } = writer;
+  const { name } = useWriters();
   return (
     <span className={cn("flex min-w-0 items-center gap-1.5", className)}>
       {who === "person" ? (
@@ -247,7 +265,7 @@ export function DriveWriterLabel({ who, className }: { who: string; className?: 
       ) : who === "app" ? null : (
         <AgentIcon agentId={who} iconUrl={null} size={14} className="shrink-0" />
       )}
-      <span className="min-w-0 truncate">{writerName(who)}</span>
+      <span className="min-w-0 truncate">{name(writer)}</span>
     </span>
   );
 }
@@ -296,7 +314,10 @@ export function FilePanel({
   const previous = useDrivePreview(comparing ? before.versionId : null);
   const listRef = useRef<HTMLElement>(null);
   const latest = versions[0];
-  const who = version?.who ?? file.who;
+  const writer = version ?? file;
+  const { who } = writer;
+  const writers = useWriters();
+  const agentOf = writers.agentOf(writer);
   const when = version?.when ?? file.when;
   const age = useVisibleClockValue((now) => (now - when < 60_000 ? "now" : formatCompactAge(when, now)), index === 0);
   const item: Item = { id, path: file.path, file: latest ? { ...file, ...latest } : file };
@@ -338,21 +359,27 @@ export function FilePanel({
           </>
         ) : (
           <>
-            <span
-              className={cn(
-                "text-fg3 flex items-center gap-1.5 text-xs tabular-nums",
-                gone || waits ? "text-fg2" : "@max-lg/drive-file:hidden",
-              )}
-            >
-              {who !== "person" && who !== "app" && <AgentIcon agentId={who} iconUrl={null} size={14} />}
-              <span>
-                {gone ? "Deleted" : writerName(who)}
-                {gone ? (
-                  <span className="@max-lg/drive-file:hidden"> by {who === "person" ? "you" : writerName(who)}</span>
-                ) : null}
-                {` · ${waits ?? age}`}
+            <Tooltip label={agentOf ?? ""} disabled={!agentOf}>
+              <span
+                className={cn(
+                  "text-fg3 flex items-center gap-1.5 text-xs tabular-nums",
+                  gone || waits ? "text-fg2" : "@max-lg/drive-file:hidden",
+                )}
+              >
+                {who !== "person" && who !== "app" && <AgentIcon agentId={who} iconUrl={null} size={14} />}
+                <span className="flex items-center gap-1">
+                  {gone ? (
+                    <span>
+                      Deleted<span className="@max-lg/drive-file:hidden"> by</span>
+                    </span>
+                  ) : null}
+                  <span className={cn("max-w-40 truncate", gone && "@max-lg/drive-file:hidden")}>
+                    {gone && writers.name(writer) === "You" ? "you" : writers.name(writer)}
+                  </span>
+                  <span>· {waits ?? age}</span>
+                </span>
               </span>
-            </span>
+            </Tooltip>
             {gone ? (
               <Button size="compact" onClick={() => void restore(gone.versionId)}>
                 Restore

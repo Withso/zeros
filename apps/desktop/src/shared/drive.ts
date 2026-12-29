@@ -33,6 +33,8 @@ interface Change {
   bytes: number;
   when: number;
   who: string;
+  /** The account that wrote it, or the one its agent worked for. Only in an organization. */
+  person?: string;
   chatId: string | null;
 }
 export interface DriveFile extends Change {
@@ -54,7 +56,7 @@ export interface DriveFile extends Change {
 export interface DriveVersion extends Change {
   number: number;
   kind: "added" | "saved" | "merged" | "beside" | "deleted" | "restored";
-  contributors?: { who: string; chatId: string | null; bytes: number }[];
+  contributors?: { who: string; person?: string; chatId: string | null; bytes: number }[];
 }
 export interface DriveStream {
   path: string;
@@ -92,6 +94,7 @@ export interface DriveEntry {
   limit?: number;
   /** The organization it lies in. The Mac's own have none. */
   organization?: string;
+  organizationId?: string;
 }
 export type DriveFolder = { path: string; files: number };
 export type DriveHit = { id: string; path: string; kind: "folder" | "file" };

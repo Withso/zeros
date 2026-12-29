@@ -18,7 +18,7 @@ import { DriveTree, type Naming } from "./drive-tree";
 import { DriveBin, FolderContents, undo } from "./drive-folder";
 import { DriveNameDialog } from "./drive-name-dialog";
 import { FilePanel } from "./drive-file-page";
-import { DriveEnded, DriveOffline, StorageRow } from "./drive-cloud-state";
+import { DriveEnded, DriveOffline, DriveOrganization, StorageRow } from "./drive-cloud-state";
 
 export function useDriveTab(active: boolean, remote: boolean, personal: boolean | undefined) {
   const enabled = useInternalFeatureActive("drive");
@@ -319,7 +319,7 @@ function LocalDrives({
   );
   if (file) parts.push({ label: driveFileName(file.path) });
   return (
-    <>
+    <DriveOrganization.Provider value={entry.organizationId}>
       {slot && createPortal(tree, slot)}
       {file ? (
         <FilePanel
@@ -373,6 +373,6 @@ function LocalDrives({
           }}
         />
       ) : null}
-    </>
+    </DriveOrganization.Provider>
   );
 }

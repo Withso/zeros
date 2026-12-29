@@ -1,13 +1,32 @@
 import { createContext, useContext } from "react";
-import { ArrowUpRight, CloudOff, Lock, WifiOff } from "lucide-react";
+import { ArrowUpRight, File, Lock, WifiOff } from "lucide-react";
 import type { DriveFile, DrivePreview } from "../../platform/drive";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { Button } from "../../shared/ui/primitives";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { ProgressBar } from "../../shared/ui/primitives/progress-bar";
-import { driveSize } from "./drive-model";
+import { useMyUserId } from "../../platform/team-sharing-state";
+import { useOrganizationRoster } from "../../state/organization-roster";
+import { driveSize, writerName } from "./drive-model";
 
 export const DriveOffline = createContext(false);
+/** The organization the open drive lies in. The Mac's own have none. */
+export const DriveOrganization = createContext<string | undefined>(undefined);
+
+/** Names whoever wrote something: "You", a member, or the agent and whose it was. */
+export function useWriters() {
+  const organization = useContext(DriveOrganization);
+  const roster = useOrganizationRoster(organization, !!organization);
+  const me = useMyUserId();
+  const member = (person: string) =>
+    roster ? (roster.find(({ id }) => id === person)?.name ?? "Former member") : "A teammate";
+  return {
+    name: ({ who, person }: Writer) => (who === "person" && person && person !== me ? member(person) : writerName(who)),
+    agentOf: ({ who, person }: Writer) =>
+      who === "person" || who === "app" || !person ? null : `For ${person === me ? "you" : member(person)}`,
+  };
+}
+export type Writer = Pick<DriveFile, "who" | "person">;
 
 /** One sign for the whole tab, at the end of the path. Nothing below it moves. */
 export function OfflineMark({ short }: { short: boolean }) {
@@ -38,8 +57,13 @@ export function StorageRow({ upgrade }: { upgrade?: () => void }) {
         ) : null
       }
     >
-      Storage is full. New and large files stay on this Mac.
-      {upgrade ? null : " Ask an admin to upgrade."}
+      Storage is full. New <span className="@max-lg/drive-file:hidden">and large </span>files stay on this Mac.
+      {upgrade ? null : (
+        <>
+          {" "}
+          Delete files or ask an owner<span className="@max-lg/drive-file:hidden"> to upgrade</span>.
+        </>
+      )}
     </MessageRow>
   );
 }
@@ -65,7 +89,7 @@ export function FileDetail({ file }: { file: DriveFile }) {
 /** In place of a file that isn't on this Mac yet. */
 export function FileArriving({ preview }: { preview: DrivePreview }) {
   if (useContext(DriveOffline))
-    return <EmptyState icon={CloudOff}>This file isn’t on this Mac yet. It opens when you’re online.</EmptyState>;
+    return <EmptyState icon={File}>This file isn’t on this Mac yet. It opens when you’re online.</EmptyState>;
   const { received = 0, bytes } = preview;
   return (
     <div className="flex h-full items-center justify-center px-6 pb-12">
