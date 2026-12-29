@@ -860,3 +860,49 @@ it.each(["claude", "codex", "cursor"])("limits interrupted command rows to Claud
     expect(rows.slice(1).map(row => row.status)).toEqual([agentId === "claude" ? "completed" : "failed", "failed"]);
   }
 });
+
+it("continues from the exact entry after a deferred replay without rereading the prompt", async () => {
+  const h = setup();
+  h.record(1, prompt("p"));
+  await h.show();
+  h.say(1, text("before"));
+  h.sync("replayed");
+  h.record(1, text(" away"));
+  h.deliver({ kind: "deferred", turnId: TURN(1) });
+  expect((await h.show()).at(-1)?.text).toBe("before away");
+  h.say(1, text(" back"));
+  h.say(1, done);
+  expect((await h.show()).at(-1)?.text).toBe("before away back");
+  expect(h.read).toHaveBeenCalledTimes(2);
+});
+
+it("bounds a warm read to a small tail and the exact remaining gap", async () => {
+  const h = setup();
+  h.record(1, prompt("go"));
+  for (let i = 0; i < 150; i++) h.record(1, text("a"));
+  await h.show();
+  h.read.mockClear();
+  for (let i = 0; i < 12; i++) h.record(1, text("b"));
+  h.deliver({ kind: "deferred", turnId: TURN(1) });
+  expect((await h.show()).at(-1)?.text).toBe("a".repeat(150) + "b".repeat(12));
+  const pages = h.read.mock.calls.map(call => call[3] as { limit: number });
+  expect(pages[0]!.limit).toBeLessThanOrEqual(6);
+  expect(pages.reduce((n, page) => n + page.limit, 0)).toBe(12);
+});
+
+it("shows a Claude command interrupted while hidden as stopped on return", async () => {
+  const host = setup({ agentId: "claude" });
+  host.record(1, prompt("go"));
+  await host.show();
+  const focus = (visible: boolean) => host.bridge.apply({
+    kind: "focus", hostId: HOST, stream: STREAM(2), chats: visible ? [{ workspaceId: WS, chatId: CHAT }] : [],
+  });
+  focus(false);
+  host.record(1, tool("cmd", "pending"));
+  host.deliver({ kind: "deferred", turnId: TURN(1) });
+  host.say(1, { kind: "done", stopReason: "interrupted" });
+  focus(true);
+  const back = await host.show();
+  expect(back[1]).toMatchObject({ status: "completed", rawOutput: { _zerosToolCompletion: "stopped" } });
+  expect(back[1]).toEqual((await host.afresh())[1]);
+});

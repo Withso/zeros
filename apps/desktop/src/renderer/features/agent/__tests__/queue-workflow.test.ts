@@ -1407,6 +1407,16 @@ describe("Local queued follow-ups across a restart", () => {
     expect((await journal.read("chat")).entries.map(entry => entry.bubbleId)).toEqual(["saved"]);
   });
 
+  it("does not save the queue of a deleted chat again when its turn ends late", async () => {
+    const journal = createMemoryLocalQueueJournal();
+    const h = setup("claude", "streaming", journal);
+    h.context.localQueueReadRef.current.add("chat");
+    h.context.useWorkspaceStore = { getState: () => ({ chats: [], retiredDraftChatIds: ["chat"] }) };
+    h.actions.saveLocalQueue("chat");
+    await new Promise(resolve => setTimeout(resolve));
+    expect((await journal.read("chat")).entries).toEqual([]);
+  });
+
   it("erases a reset chat's saved follow-ups even when they were never read back", async () => {
     const journal = createMemoryLocalQueueJournal();
     await journal.write("chat", [{ bubbleId: "saved", createdAt: 1, text: "Saved" }]);

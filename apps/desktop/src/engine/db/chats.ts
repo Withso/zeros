@@ -24,7 +24,7 @@ import { composerModeSchema, type ComposerMode, type ComposerModeSnapshot } from
 import { WORKSPACE_NAME_LIMIT } from "@zeros/protocol/workspace-display-name";
 import { decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
-import { nextRev, recordTombstone, clearTombstone } from "./sync";
+import { nextRev, recordTombstone, clearTombstone, isChatErased } from "./sync";
 import {
   coerceProviderBinding,
   coerceProviderMetadata,
@@ -539,6 +539,7 @@ export function upsertChat(c: ChatRow): string | null {
   if (!c?.id) return null;
   const db = openZerosDb();
   const tx = db.transaction(() => {
+    if (isChatErased(c.id)) return null;
     const params = toDbParams(c);
     db.prepare(UPSERT_SQL).run({ ...params, rev: nextRev() });
     // A (re)created chat is alive again — drop any stale tombstone so a later pull
@@ -788,7 +789,7 @@ export function bulkUpsertChats(chats: ChatRow[]): string[] {
   const tx = db.transaction((rows: ChatRow[]) => {
     const titled: string[] = [];
     for (const c of rows) {
-      if (!c?.id) continue;
+      if (!c?.id || isChatErased(c.id)) continue;
       const params = toDbParams(c);
       stmt.run({ ...params, rev: nextRev() });
       clearTombstone("chat", c.id);

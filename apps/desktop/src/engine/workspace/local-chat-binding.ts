@@ -3,6 +3,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { WorkspaceScopeSchema, type WorkspaceScope } from "@zeros/protocol/workspace-client";
+import { CHAT_BINDING_PREFIX } from "../db/chat-deletion";
 import type { ChatRow } from "../db/chats";
 import { openZerosDb, zerosDbFile } from "../db/database";
 import { hasBufferedMessages } from "../db/messages";
@@ -12,7 +13,7 @@ import { isManagedWorktreePath, WORKSPACE_OWNERSHIP_META_KEY } from "../git/stat
 import { profileIdentity } from "../profile-identity";
 import { inspectProfileOwner } from "../profile-owner";
 
-const prefix = "local.chat-binding.v1.";
+const prefix = CHAT_BINDING_PREFIX;
 const installation = "local.transcript-device.v1";
 const hash = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 const writers = new WeakMap<ReturnType<typeof openZerosDb>, string>();

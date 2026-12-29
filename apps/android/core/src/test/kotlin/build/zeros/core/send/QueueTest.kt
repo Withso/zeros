@@ -963,6 +963,24 @@ class QueueTest {
         }
 
     @Test
+    fun `a refusal during the queue save waits for a tap before recovery`() =
+        phone { phone ->
+            phone.become(WorkspaceState.Stopped)
+            phone.saved.time = { 100.milliseconds }
+            phone.tap { send(MessageContent("look", waitsForFiles = true), OPTIONS) }
+            // Waiting is saved. The phone is now recording the wake before it asks for one.
+            phone.wait(250.milliseconds)
+            phone.become(WorkspaceState.Failed, runs = false)
+            phone.workspace.value =
+                phone.workspace.value?.copy(recoverable = true, errorCode = "cloud_source_review_required")
+            phone.wait(1.minutes)
+            assertEquals(emptyList(), phone.server.asked)
+            assertEquals(listOf("look: WorkspaceDidNotStart"), phone.card)
+            phone.tap { retry(phone.id("look")) }
+            assertEquals(listOf("recover"), phone.server.asked)
+        }
+
+    @Test
     fun `a start that nobody answers is tried again`() =
         phone { phone ->
             phone.become(WorkspaceState.Stopped)

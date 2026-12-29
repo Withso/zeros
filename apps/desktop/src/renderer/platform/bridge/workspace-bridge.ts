@@ -386,8 +386,12 @@ export async function bridgeReconcileGithubRemote(bridge: RuntimeClient, repoRoo
 export async function bridgeProjectRemove(
   bridge: RuntimeClient,
   repoRoot: string,
+  /** Also delete the chats in this folder for good, except the ones to keep. */
+  chats?: { folder: string; keep: string[] },
 ): Promise<void> {
-  await workspaceOp(bridge, "project.remove", { repoRoot });
+  await workspaceOp(bridge, "project.remove", { repoRoot, ...(chats ? { deleteChats: true, chatFolder: chats.folder, keepChats: chats.keep } : {}) },
+    // Their agents are stopped first, as for a workspace.
+    chats ? 60_000 : undefined);
 }
 
 export async function bridgeProjectRename(
@@ -729,6 +733,12 @@ export async function bridgeChatDelete(
   });
   await workspaceOp(bridge, "chats.delete", { id });
   if (erase) erase();
+}
+
+/** Local only: close a chat that was never used. The engine checks that where it deletes, and archives the chat
+ *  otherwise. Only the window knows of a saved draft. */
+export async function bridgeChatDeleteUnused(bridge: RuntimeClient, id: string, draft: boolean): Promise<void> {
+  await workspaceOp(bridge, "chats.delete", { id, ifUnused: true, draft });
 }
 
 export async function bridgeChatClearProviderIdentity(
@@ -2226,9 +2236,9 @@ export async function bridgeWorkspaceCreateFromBranchStatus(
 
 export async function bridgeWorkspaceDelete(
   bridge: RuntimeClient,
-  { workspaceId, includeBranch, missingOnly, expectedRepoRoot, registeredRoot, expectedUncommitted }: {
+  { workspaceId, includeBranch, missingOnly, expectedRepoRoot, registeredRoot, expectedUncommitted, keepChats }: {
     workspaceId: string; includeBranch: boolean; missingOnly?: boolean; expectedRepoRoot?: string;
-    registeredRoot?: string; expectedUncommitted?: number | null;
+    registeredRoot?: string; expectedUncommitted?: number | null; keepChats?: string[];
   },
 ): Promise<void> {
   if (missingOnly) {
@@ -2238,7 +2248,7 @@ export async function bridgeWorkspaceDelete(
   }
   if (expectedRepoRoot !== undefined) {
     // An older engine must reject the request instead of ignoring the owner.
-    await workspaceOp(bridge, "workspace.deleteFromRepository", { workspaceId, expectedRepoRoot, registeredRoot, expectedUncommitted }, 60_000);
+    await workspaceOp(bridge, "workspace.deleteFromRepository", { workspaceId, expectedRepoRoot, registeredRoot, expectedUncommitted, keepChats }, 60_000);
     return;
   }
   await workspaceOp(bridge, "workspace.delete", { workspaceId, includeBranch }, 60_000);

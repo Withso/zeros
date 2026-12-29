@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as close from "../chat-close";
 import { BLANK } from "../../../features/agent/sessions-store";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { isRemoteChatRow } from "../../../state/remote-destination";
 
 // Execute the real pane gesture with a spy on the session boundary.
 // No copy of archive or selection logic lives in the test.
@@ -36,6 +37,7 @@ function harness(local = false, running = false, pristine = false) {
   const wait = new Promise<boolean>(resolve => { confirm = resolve; });
   const closeSession = vi.fn(() => local ? undefined : wait);
   const spawn = vi.fn();
+  const deleteUnused = vi.fn(async () => {});
   const deleteChat = vi.fn(async () => {});
   const toast = { error: vi.fn() };
   const edits: Array<{ id: string; change: unknown; options?: { busy?: boolean } }> = [];
@@ -46,7 +48,7 @@ function harness(local = false, running = false, pristine = false) {
       edits.push({ id, change, options });
       send("title" in change ? { type: "UPDATE_CHAT_TITLE", id, title: change.title } : { type: change.archived ? "ARCHIVE_CHAT" : "UNARCHIVE_CHAT", id });
     },
-    ...close, isCloudWorkspace, dbDeleteChat: deleteChat, readOnly: false, EMPTY_CHATS: [],
+    ...close, isCloudWorkspace, isRemoteChatRow, dbDeleteChat: deleteChat, dbDeleteUnusedChat: deleteUnused, readOnly: false, EMPTY_CHATS: [],
     useWorkspaceStore: { getState: () => state },
     useSessionsStore: { getState: () => ({ sessions: { [chat.id]: { ...BLANK, status: "ready", executionId: "warm-execution",
       messages: pristine ? [] : [{ kind: "text", text: "retained" }] } } }) },
@@ -57,7 +59,7 @@ function harness(local = false, running = false, pristine = false) {
     setPaneActiveChat: vi.fn(), resolvePaneActiveChatId: () => chat.id, layout: {}, previousPaneChat: () => null,
   });
   vm.runInContext(code, context);
-  return { state, chat, actions, spawn, confirm, closeSession, toast, edits, deleteChat,
+  return { state, chat, actions, spawn, confirm, closeSession, toast, edits, deleteUnused, deleteChat,
     close: () => (context.closeTab as (paneId: string, chat: unknown) => void)("pane", chat) };
 }
 
@@ -66,13 +68,15 @@ describe("cloud tab close is instant", () => {
     const h = harness(local, false, true); h.close();
     expect(h.actions[0]).toEqual({ type: "DELETE_CHAT", id: h.chat.id });
     expect(h.closeSession).toHaveBeenCalledExactlyOnceWith(...(local ? [h.chat.id] : [h.chat.id, { reason: "idle-tab" }]));
-    // Leaving the list deletes no cloud chat, so the tab has to ask for it.
+    // Leaving the list deletes nothing, so the tab has to ask for it. Local: the engine checks again that it is unused.
+    expect(h.deleteUnused.mock.calls).toEqual(local ? [[h.chat.id, false]] : []);
     expect(h.deleteChat.mock.calls).toEqual(local ? [] : [[h.chat.id]]);
   });
 
-  it.each([[false], [true]])("asks for no deletion when a cloud chat was used (still working: %s)", running => {
-    const h = harness(false, running); h.close();
+  it.each([[true, false], [false, false], [false, true]])("asks for no deletion when the chat was used (Local: %s, still working: %s)", (local, running) => {
+    const h = harness(local, running); h.close();
     expect(h.actions[0]).toEqual({ type: "ARCHIVE_CHAT", id: h.chat.id });
+    expect(h.deleteUnused).not.toHaveBeenCalled();
     expect(h.deleteChat).not.toHaveBeenCalled();
   });
 

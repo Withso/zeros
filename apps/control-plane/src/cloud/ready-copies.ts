@@ -18,7 +18,7 @@ import { withSystemStatement, withSystemTx, type Tx } from "../db.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { anyRow } from "./sweep-probe.js";
 import { HttpError } from "../authz.js";
-import { CLOUD_V2_LEASE_SECONDS, workspaceMachine, type CloudV2Compute } from "./boat.js";
+import { deleteBoatMachine, CLOUD_V2_LEASE_SECONDS, workspaceMachine, type CloudV2Compute } from "./boat.js";
 import { diskSettled, stopKeepingWrites, type BoatStop } from "./boat-disk.js";
 import { BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
@@ -1034,7 +1034,7 @@ export class CloudV2ReadyCopyBuilder {
         if (!machineId && candidate.machinePending && now.getTime() - (candidate.startedAt ?? candidate.createdAt).getTime() < KEY_WINDOW_MS) {
           machineId = await this.machine(candidate).catch(error => { if (lostOrRefused(error)) return null; throw error; });
         }
-        if (machineId) await compute.delete(machineId);
+        if (machineId) await deleteBoatMachine(compute, machineId, { kind: "ready-copy", organizationId: candidate.organizationId });
         await copies.machineDeleted(candidate.id);
       } catch (error) { this.deps.logger?.warn(`[cloud-v2] ready copy cleanup will retry (${code(error, "provider_request_failed")})`); }
     }
@@ -1185,7 +1185,7 @@ export class CloudV2ReadyCopyBuilder {
       await this.ready(sandboxId);
       await diskSettled(compute, sandboxId, { sleep: ms => this.sleep(ms) });
       return await this.checkoutsHeld(sandboxId, result);
-    } finally { await compute.delete(sandboxId).catch(() => undefined); }
+    } finally { await deleteBoatMachine(compute, sandboxId, { kind: "ready-copy-test", organizationId: job.organizationId }).catch(() => undefined); }
   }
 
   /** One repository's submodules on the build machine: the plan composed with the build's own access, then each
