@@ -17,11 +17,12 @@ const MB = 2 ** 20, GB = 2 ** 30;
 const LITTLE = 64 * MB;
 const MINUTE_MS = 60_000, GONE_MS = 30_000, SELDOM_MS = 10_000, SHORT_MS = 2_000, SLOW_MS = 5_000;
 /**
- * For how much of the time between two looks a program of the service waited for memory. Measured with compilers on 2 GB: at
- * most 0.2% while they fit, also with 18 MB left, and 3 to 12% once they don't and stand still. The computer's own number is
- * far higher in both, because it counts what the kernel's threads do and what other services wait for.
+ * It stands still when both waited for memory for that much of the time between two looks: a program of the service, and
+ * anything on the computer. Measured on 1 and 2 GB. Each alone is also reached where all goes on: 17% in the service by a
+ * linker, and 94% on the computer by another service at a limit of its own. Programs that read far more files than fit can
+ * reach both for two seconds. To wait until that is sure would be too late: the host itself comes to a stop.
  */
-const STALLED = 0.03;
+const STALLED = { service: 0.03, computer: 0.3 };
 
 interface Places { root?: string; proc?: string; pid?: number }
 const ownGroup = (proc: string) => /^0::(\/.*)$/m.exec(readFileSync(join(proc, "self/cgroup"), "utf8"))?.[1] ?? "";
@@ -62,12 +63,14 @@ const number = (text: string, name: string) => Number(new RegExp(`^${name}:?\\s+
 type Kind = "agent" | "script" | "command" | "shell";
 /** `holds`: what it gives back when it ends, so without files. */
 interface Program { id: number; parent: number; start: string; name: string; holds: number; user: number; shell: boolean }
-/** The group whose commands hold most. `rest`: what each group held at that time besides its commands, where it was looked at. */
+/**
+ * The group whose commands hold most, none where that is little. `rest`: what each group held at that time besides its commands,
+ * where it was looked at.
+ */
 interface Most { at: number; group: string; commands: Program[]; rest: Map<string, number> }
-/** A time, and how long the service's programs had waited for memory by then. */
-interface Wait { at: number; waited: number }
-/** A timer can be half a minute late by then. */
-const stalled = (from: Wait, to: Wait) => to.at - from.at <= MINUTE_MS && to.waited - from.waited >= STALLED * Math.max(to.at - from.at, SHORT_MS);
+/** A time, and for how many ms at least one program had waited for memory by then. NaN where the kernel doesn't measure it. */
+interface Wait { at: number; service: number; computer: number }
+const stalled = (from: Wait, to: Wait) => (["service", "computer"] as const).every(one => to[one] - from[one] >= STALLED[one] * Math.max(to.at - from.at, SHORT_MS));
 interface GroupDeps { root?: string; proc?: string; pid?: number; remove?: (dir: string) => Promise<void>; kill?: (pid: number, signal: "SIGKILL") => void; say?: (line: string) => void; now?: () => number }
 
 export class HostGroups {
@@ -117,20 +120,25 @@ export class HostGroups {
     let next = SELDOM_MS, short = false;
     try {
       if (!this.short && this.began - this.tidied >= MINUTE_MS && !await this.tidy()) return null;
-      const { total, available, left, full } = this.memory();
+      const { total, available, left, lacks } = this.memory();
       // Programs that take less than 1 GB a second are seen before memory is short.
       next = left < 0 ? SHORT_MS : Math.min(Math.max(250, left / MB), SELDOM_MS) || SELDOM_MS;
       // What was ended has to show first, but not for ever.
-      short = left < 0 && full && !this.tried.some(one => this.began - one.sent! < GONE_MS && this.same(one)?.holds);
+      short = lacks > 0 && !this.tried.some(one => this.began - one.sent! < GONE_MS && this.same(one)?.holds);
       // Before anything else, and with what is known: every file takes long to read by now, and all programs take half a minute.
-      if (short && this.most && this.began - this.most.at <= MINUTE_MS && this.short && stalled(this.short, this.wait()) && this.end(this.most, available, left)) {
-        short = false;
-        return next;
+      if (short && this.most && this.began - this.most.at <= MINUTE_MS && this.short && stalled(this.short, this.wait())) {
+        if (this.end(this.most, available, lacks)) {
+          short = false;
+          return next;
+        }
+        this.most = undefined;
       }
+      // The more the host reads by now, the later the kernel gets to end something. So what is known is kept for a while.
+      if (lacks > 0 && this.most && this.began - this.most.at <= GONE_MS) return next;
       const most = this.most = left < Math.min(total / 4, 4 * GB) ? await this.findMost() : undefined;
       // Until none is found: one may have started from a program that still had the mark.
       for (const group of this.marked) if (group !== most?.group && !await this.score(group, FIRST_TO_GO, WORKLOAD_OOM_SCORE)) this.marked.delete(group);
-      if (most) {
+      if (most?.group) {
         this.marked.add(most.group);
         await this.score(most.group, WORKLOAD_OOM_SCORE, FIRST_TO_GO, most.commands.map(one => one.id));
       }
@@ -162,8 +170,10 @@ export class HostGroups {
     try { return readFileSync(join(group, "cgroup.procs"), "utf8").split("\n").filter(Boolean).map(Number); } catch { return; }
   }
   private inside = (id: number, group: string) => readFileSync(join(this.deps.proc, String(id), "cgroup"), "utf8").split("\n").includes("0::" + group.slice(this.deps.root.length));
-  /** `waited`: at least one program of the service did, in ms. NaN where the kernel doesn't measure it. */
-  private wait = (): Wait => ({ at: this.deps.now(), waited: Number(/^some .*total=(\d+)/m.exec(read(dirname(this.work), "memory.pressure"))?.[1]) / 1_000 });
+  private wait(): Wait {
+    const waited = (...file: string[]) => Number(/^some .*total=(\d+)/m.exec(read(...file))?.[1]) / 1_000;
+    return { at: this.deps.now(), service: waited(dirname(this.work), "memory.pressure"), computer: waited(this.deps.proc, "pressure/memory") };
+  }
   /** A number belongs to a program only together with its start. */
   private same(one: Program): Program | undefined {
     const now = this.program(one.id);
@@ -171,22 +181,25 @@ export class HostGroups {
   }
 
   /**
-   * The smallest of what the computer has and what each limit leaves. `left`: above the reserve. `full`: swap is used up, and
-   * the kernel can't help itself any more.
+   * `available` is the computer's, and so is `lacks`: what is missing of the reserve once swap is used up, and the kernel can't
+   * help itself any more. `left` is above the reserve, and counts each limit too. At a limit the kernel ends something by
+   * itself, and the rest of the computer goes on.
    */
-  private memory() {
+  private memory(limited = this.limited) {
     const info = read(this.deps.proc, "meminfo"), zfs = read(this.deps.proc, "spl/kstat/zfs/arcstats");
     const [swap, swapFree] = ["SwapTotal", "SwapFree"].map(name => number(info, name)) as [number, number];
     let [total, available] = ["MemTotal", "MemAvailable"].map(name => number(info, name) * 1024) as [number, number];
     // ZFS gives its cache back down to c_min, but the kernel counts all of it as used. A line is name, type, value.
     available += Math.max(number(zfs, "size +\\d+") - number(zfs, "c_min +\\d+"), 0) || 0;
-    for (const dir of this.limited) {
+    const lacks = swapFree * 10 <= swap && swapFree * 1_024 < reserve(total) ? reserve(total) - available : 0;
+    let least = available;
+    for (const dir of limited) {
       const limit = parseInt(read(dir, "memory.max")), stat = read(dir, "memory.stat");
       if (!limit) continue;
       total = Math.min(total, limit);
-      available = Math.min(available, ["active_file", "inactive_file", "slab_reclaimable"].reduce((sum, name) => sum + number(stat, name), limit - parseInt(read(dir, "memory.current"))));
+      least = Math.min(least, ["active_file", "inactive_file", "slab_reclaimable"].reduce((sum, name) => sum + number(stat, name), limit - parseInt(read(dir, "memory.current"))));
     }
-    return { total, available, left: available - reserve(total), full: swapFree * 10 <= swap && swapFree * 1_024 < reserve(total) };
+    return { total, available, left: least - reserve(total), lacks };
   }
 
   private program(id: number): Program | undefined {
@@ -198,7 +211,7 @@ export class HostGroups {
   }
 
   /** Programs are read only where they can change the answer. */
-  private async findMost(): Promise<Most | undefined> {
+  private async findMost(): Promise<Most> {
     const most: Most = { at: this.began, group: "", commands: [], rest: new Map() };
     let largest = 0;
     for (const { group, anon } of this.groups().map(group => ({ group, anon: number(read(group, "memory.stat"), "anon") || 0 })).sort((a, b) => b.anon - a.anon)) {
@@ -207,7 +220,7 @@ export class HostGroups {
       most.rest.set(group, anon - holds);
       if (holds > largest) [most.group, most.commands, largest] = [group, commands, holds];
     }
-    return largest >= LITTLE ? most : undefined;
+    return largest >= LITTLE ? most : { ...most, group: "", commands: [] };
   }
 
   /**
@@ -261,12 +274,12 @@ export class HostGroups {
    * Before the computer stands still, which is before the kernel acts. At once and not with a request: a program needs memory
    * to end by itself, and may refuse. Its agent sees a command that failed. Whether it ended something.
    */
-  private end({ group, commands, rest }: Most, available: number, left: number): boolean {
+  private end({ group, commands, rest }: Most, available: number, lacks: number): boolean {
     const size = (bytes: number) => `${Math.round(bytes / MB)} MB`, names: string[] = [];
     const holds = (one: string) => number(read(one, "memory.stat"), "anon") - (rest.get(one) ?? 0), now = holds(group);
     this.tried = this.tried.filter(one => this.same(one));
     const big = commands.filter(one => one.holds >= LITTLE && !this.tried.some(({ id, start }) => id === one.id && start === one.start)).sort((a, b) => b.holds - a.holds);
-    if (!(Math.min(now, big.reduce((sum, one) => sum + one.holds, 0)) >= -left)) return false;
+    if (!(Math.min(now, big.reduce((sum, one) => sum + one.holds, 0)) >= lacks)) return false;
     // Another one may hold more by now. Also where a file can't be read.
     if (!this.groups().every(one => one === group || holds(one) <= now)) return false;
     let freed = 0;
@@ -274,9 +287,8 @@ export class HostGroups {
       // As it is now.
       const one: HostGroups["tried"][number] | undefined = this.program(id);
       if (one?.start !== start || one.holds < LITTLE || !this.may(one) || !this.inside(id, group)) continue;
-      const { left, full } = this.memory();
       // Also where a number can't be read.
-      if (!(full && left + freed < 0)) break;
+      if (!(this.memory([]).lacks > freed)) break;
       this.tried.push(one);
       this.deps.kill(id, "SIGKILL");
       one.sent = this.deps.now();

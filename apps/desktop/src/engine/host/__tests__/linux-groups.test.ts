@@ -41,13 +41,13 @@ function computer(own = SERVICE) {
   // The kernel removes a group with its files, and only one that nothing runs in.
   const remove = async (dir: string) => { if (existsSync(join(dir, "cgroup.procs")) && readFileSync(join(dir, "cgroup.procs"), "utf8")) throw Error("EBUSY"); rmSync(dir, { recursive: true }); };
   mkdirSync(work);
-  let now = 1_000_000, waited = 0;
+  let now = 1_000_000, inService = 0, inAll = 0;
   const pressure = (file: string, total: number) => put(file, ["some", "full"].map((kind, at) => `${kind} avg10=0.00 avg60=0.00 avg300=0.00 total=${Math.round(total / (at + 1))}\n`).join(""));
-  /** `share`: for how much of that time a program of the service waited for memory. Another service waits all the time. */
-  const later = (ms: number, share = 1) => {
-    now += ms; waited += ms * share * 1_000;
-    pressure(join(base, "memory.pressure"), waited);
-    pressure(join(proc, "pressure/memory"), now * 1_000);
+  /** For how much of that time a program of the service waited for memory, and for how much anything on the computer did. */
+  const later = (ms: number, service = 1, computer = 1) => {
+    now += ms; inService += ms * service * 1_000; inAll += ms * computer * 1_000;
+    pressure(join(base, "memory.pressure"), inService);
+    pressure(join(proc, "pressure/memory"), inAll);
   };
   const said: string[] = [], ended: number[] = [], refuses = new Set<number>();
   const kill = (pid: number) => { ended.push(pid); if (refuses.has(pid)) throw Object.assign(Error("not permitted"), { code: "EPERM" }); };
@@ -150,7 +150,7 @@ it("marks nothing where the commands hold too little to help: they would end for
   const c = computer(), groups = c.groups(), group = groups.create("agent")!;
   c.program(group, 21, 10); c.program(group, 22, 21, { holds: 400 }); c.program(group, 23, 22, { holds: 30 });
   c.holds(group, 430);
-  c.memory(2_000, 10);
+  c.memory(2_000, 200);
   for (let i = 0; i < 3; i++) await groups.look();
   expect(c.score(23)).toBe(800);
   c.program(group, 24, 22, { holds: 34 });
@@ -199,7 +199,7 @@ function builds() {
     await act();
     stop();
   };
-  const looks = async (times: number, share = 1) => { let next: number | null = 0; while (times--) { c.later(2_000, share); next = await groups.look(); } return next; };
+  const looks = async (times: number, service = 1, computer = 1) => { let next: number | null = 0; while (times--) { c.later(2_000, service, computer); next = await groups.look(); } return next; };
   return { ...c, groups, group, fails, looks, gone: (pid: number) => rmSync(join(c.proc, String(pid)), { recursive: true }) };
 }
 
@@ -226,14 +226,31 @@ it("ends as many commands of one group as it takes, the biggest first, and waits
   expect(c.ended).toHaveLength(2);
 });
 
-it("ends nothing while the service's own programs hardly wait for memory, or where the kernel doesn't say", async () => {
-  const c = builds(), waited = join(c.base, "memory.pressure");
+// The highest that was measured between two looks, except for one of 288 where programs read files. All finish by themselves.
+it.each<[string, number, number]>([
+  ["another service is stuck at a limit of its own", 0, 0.94],
+  ["another service is stuck, and this one waits a little", 0.02, 0.94],
+  ["a linker waits for much, but gets on", 0.17, 0.14],
+  ["programs read files, and get on", 0.22, 0.28],
+])("ends nothing where %s", async (_name, service, computer) => {
+  const c = builds();
   c.memory(8_192, 60);
-  await c.looks(20, 0.02);
+  await c.looks(60, service, computer);
+  expect(c.ended).toEqual([]);
+  expect(c.score(25)).toBe(999);
+  // As when too much is started.
+  await c.looks(1, 0.04, 0.31);
+  expect(c.ended).toEqual([25, 26]);
+});
+
+it.each(["memory.pressure", "pressure/memory"])("ends nothing where the kernel doesn't say how long programs waited (%s), or where the time is unknown", async name => {
+  const c = builds();
+  c.memory(8_192, 60);
+  await c.looks(1);
   // One long wait, spread over an hour in which the computer slept.
   c.later(3_600_000);
   await c.groups.look();
-  await c.fails(file => file === waited, () => c.looks(5));
+  await c.fails(file => file.endsWith(name), () => c.looks(5));
   expect(c.ended).toEqual([]);
   expect(c.score(25)).toBe(999);
   await c.looks(1);
@@ -328,7 +345,7 @@ it("doesn't use what it saw more than a minute ago, also where no look got throu
   const c = builds();
   c.memory(8_192, 60);
   await c.looks(1);
-  await c.fails(file => { if (file.endsWith("21/stat")) c.later(6_000, 0); }, async () => { await c.looks(8, 0); await c.looks(2); });
+  await c.fails(file => { if (file.endsWith("21/stat")) c.later(6_000, 0); }, async () => { await c.looks(30, 0); await c.looks(2); });
   expect(c.ended).toEqual([]);
   await c.looks(1);
   expect(c.ended).toEqual([]);
@@ -382,17 +399,33 @@ it("ends them with few reads and with what it knows, when reading takes long bec
   // A walk through the programs doesn't get through any more. One that started in the meantime isn't known.
   c.program(c.group, 27, 22, { holds: 400 });
   await c.fails(file => { reads.push(file); if (/\/2[123]\/stat$/.test(file)) c.later(6_000); }, async () => {
-    c.later(2_000, 0);
+    c.later(31_000, 0);
     expect(await c.groups.look()).toBe(2_000);
     expect(reads.filter(file => file.endsWith("/stat"))).toEqual([join(c.proc, "21/stat")]);
     reads.length = 0;
     // The host's own timer comes late too.
-    c.later(25_000, 0.05);
+    c.later(20_000, 0.05);
     await c.groups.look();
   });
   expect(c.ended).toEqual([25, 26]);
-  expect(reads.length).toBeLessThan(16);
+  expect(reads.length).toBeLessThan(17);
   expect(c.score(27)).toBe(800);
+});
+
+it("reads the programs only every half minute once memory is gone, so that the kernel gets to act too", async () => {
+  for (const little of [false, true]) {
+    const c = builds(), walks = () => vi.mocked(readFileSync).mock.calls.filter(([file]) => file === join(c.group, "cgroup.procs")).length;
+    if (little) { for (const pid of [25, 26]) c.program(c.group, pid, 22, { holds: 1 }); c.gone(33); }
+    c.memory(8_192, 1_000);
+    await c.looks(1);
+    c.memory(8_192, 60);
+    vi.mocked(readFileSync).mockClear();
+    await c.looks(15, 0.02, 0.1);
+    expect(walks()).toBe(0);
+    await c.looks(15, 0.02, 0.1);
+    expect(walks()).toBe(1);
+    expect(c.ended).toEqual([]);
+  }
 });
 
 it("comes back soon when memory ran out during a walk, and looks for others when those it knows are gone", async () => {
@@ -430,19 +463,24 @@ it.each([[4_096, 3_500, 0, 0, 3_295], [2_048, 440, 0, 0, 312], [2_048, 200, 0, 0
     expect(await c.looks(1)).toBeCloseTo(next, -1);
   });
 
-it("follows the smallest limit of the service and what is above it", async () => {
+it("marks at the smallest limit of the service and what is above it, and ends nothing there: the kernel does, and only in it", async () => {
   const c = builds(), above = dirname(c.base);
   c.memory(64_000, 50_000);
   put(join(c.base, "memory.max"), "max\n");
-  put(join(above, "memory.max"), 4_000 * MB);
-  // 200 MB stay free of it. Files can go.
-  c.holds(above, 3_700, 280);
+  put(join(above, "memory.max"), 8_000 * MB);
+  // 400 MB stay free of it. Files can go.
+  c.holds(above, 7_500, 280);
   await c.looks(3);
   expect(c.ended).toEqual([]);
   expect(c.score(25)).toBe(999);
-  c.holds(above, 3_900, 90);
-  await c.looks(2);
+  c.holds(above, 7_990);
+  await c.looks(12);
+  expect(c.ended).toEqual([]);
+  // Then the computer itself lacks 60 MB. What the limit lacks doesn't count.
+  c.memory(8_192, 350);
+  await c.looks(4);
   expect(c.ended).toEqual([25]);
+  expect(c.said).toEqual(["Memory was short, with 350 MB available. Ended in agent-10-1: cc1plus (300 MB)."]);
 });
 
 it("counts what the cache of ZFS gives back, which the kernel takes for used", async () => {
