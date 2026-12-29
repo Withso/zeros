@@ -691,6 +691,9 @@ async function exercisePages({ page, check }) {
   const frames = page.locator("[data-design-frame]");
   const frameCount = await frames.count();
   if (frameCount) {
+    // Zoom to fit after the narrow view so the page bar is clear of the label.
+    await page.getByLabel("Design canvas", { exact: true }).focus();
+    await page.keyboard.press("Shift+Digit1");
     await frames.first().locator("[data-design-frame-label]").click();
     await expect.poll(async () => (await page.evaluate(async () => {
       const { designWorkspaceView } =

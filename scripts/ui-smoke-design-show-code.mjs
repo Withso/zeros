@@ -110,15 +110,30 @@ export async function runDesignShowCodeSmoke({ page, check }) {
   const inline = (property) => page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]').first().contentFrame()
     .locator('[data-oid="home-heading"]').evaluate((node, name) => node.style.getPropertyValue(name), property);
   await more.getByRole("button", { name: "Add style" }).click();
-  await more.getByLabel("Property name").fill("position");
+  const property = more.getByLabel("Property name");
+  await property.fill("posi");
+  expect(await property.evaluate((field) =>
+    Array.from(field.list.options, (option) => option.value))).toContain("position");
+  await property.fill("position");
   await more.getByLabel("Property value").fill("sticky");
   await page.keyboard.press("Enter");
   await expect.poll(() => inline("position")).toBe("sticky");
   await expect(written("position")).toHaveValue("sticky");
+  const heading = page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]').first().locator('[data-oid="home-heading"]');
+  await expect(heading).toHaveCSS("position", "sticky");
+  const savedPosition = () => page.evaluate(async () => {
+    const { readWorkspaceFile } = await import("/apps/desktop/src/renderer/platform/files.ts");
+    const { content } = await readWorkspaceFile("/tmp/north-one", "North One - Design/home.html");
+    return new DOMParser().parseFromString(content, "text/html")
+      .querySelector('[data-oid="home-heading"]').style.position;
+  });
+  await expect.poll(savedPosition).toBe("sticky");
   await written("position").fill("static");
   await written("position").press("Enter");
   await expect.poll(() => inline("position")).toBe("static");
   await expect(written("position")).toHaveCount(0);
+  await expect.poll(savedPosition).toBe("static");
+  await expect(heading).not.toHaveCSS("position", "sticky");
   check("a value no control has, such as sticky, is typed and changed there", true);
   await more.getByRole("button", { name: "Remove flex-shrink" }).click();
   await expect.poll(() => inline("flex-shrink")).toBe("");

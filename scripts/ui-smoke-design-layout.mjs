@@ -376,12 +376,19 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
     throw new Error("Style panel did not follow the single selection within the wait bound");
   // The rotation and flip buttons must still fit the narrowest supported panel.
   const widths = [];
+  const turns = [];
   for (const width of [220, 280, 420]) {
     await page
       .locator("[data-design-canvas-area]")
       .evaluate((element, value) => {
         element.style.setProperty("--zeros-design-style-width", `${value}px`);
       }, width);
+    turns.push(await position.getByRole("group", { name: "Rotate and flip" }).evaluate((group) => {
+      const bounds = group.getBoundingClientRect();
+      const buttons = Array.from(group.querySelectorAll("button"), button => button.getBoundingClientRect());
+      return buttons.length === 3 && buttons.every((button, i) =>
+        button.width > 0 && button.left >= (buttons[i - 1]?.right ?? bounds.left) && button.right <= bounds.right);
+    }));
     widths.push(await position.locator(
       ':is([data-design-card-row="Place"], [data-design-card-row="Turn"]) .zd-card-values > *',
     ).evaluateAll((fields) => fields.map((field) => field.getBoundingClientRect().width)));
@@ -389,7 +396,7 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
   check(
     "X and Y keep equal columns and leave room for the turn buttons at each width",
     widths.every((row) => row.length === 4 && Math.abs(row[0] - row[1]) < 1 &&
-      row[2] > 0 && row[3] >= 72) && widths[2][0] >= widths[1][0],
+      row[2] > 0 && row[3] > 0) && turns.every(Boolean) && widths[2][0] >= widths[1][0],
     JSON.stringify(widths),
   );
   await page.locator("[data-design-canvas-area]").evaluate((element) => {
@@ -402,25 +409,23 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
     rows.length === 2 && rows.every((row) => row.scrollWidth <= row.width),
     JSON.stringify(rows),
   );
+  // These fields size to their contents. Measure the typed value, then
+  // cancel each edit so none of the following geometry depends on this test.
+  const fields = page.locator(
+    '[data-design-position-section] :is([data-design-card-row="Place"], [data-design-card-row="Turn"]) input, [data-design-size-section] [data-design-size-axis] input',
+  );
+  const readings = [];
+  for (const field of await fields.all()) {
+    await field.fill("1395");
+    readings.push(await field.evaluate((input) => ({
+      value: input.value, width: input.clientWidth, required: input.scrollWidth,
+    })));
+    await field.press("Escape");
+  }
   check(
     "four-digit Layout values remain readable at the narrowest panel width",
-    await page
-      .locator(
-        '[data-design-position-section] :is([data-design-card-row="Place"], [data-design-card-row="Turn"]) input, [data-design-size-section] [data-design-size-axis] input',
-      )
-      .evaluateAll((inputs) => {
-        const context = document.createElement("canvas").getContext("2d");
-        return inputs.length === 5 && inputs.every((input) => {
-          const style = getComputedStyle(input);
-          context.font = `${style.fontSize} ${style.fontFamily}`;
-          return (
-            context.measureText("1395").width <=
-            input.clientWidth -
-              parseFloat(style.paddingLeft) -
-              parseFloat(style.paddingRight)
-          );
-        });
-      }),
+    readings.length === 5 && readings.every(({ value, width, required }) => value === "1395" && width > 0 && required <= width),
+    JSON.stringify(readings),
   );
 
   // Exercise the flip buttons together with the real canvas gesture, using a

@@ -240,10 +240,9 @@ export async function runDesignFrameChildrenSmoke({ page, waitFor, check }) {
   await editLayer(page, childRow);
   await waitForDesignInspectorSelection(page);
   check(
-    "the grid child exposes its child alignment pad",
-    (await layout
-      .getByRole("group", { name: "Align children", exact: true })
-      .count()) === 1,
+    "the grid child exposes both axes of child alignment",
+    (await layout.getByRole("group", { name: "Align children across", exact: true }).count()) === 1 &&
+      (await layout.getByRole("group", { name: "Align children down", exact: true }).count()) === 1,
   );
 
   // A new top-level frame keeps its drawn rectangle until its document or
