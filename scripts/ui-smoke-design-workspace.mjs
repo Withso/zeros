@@ -1392,7 +1392,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const appliedInspectorVisual =
     (await appliedInspectorField.count()) > 0
       ? await appliedInspectorField.evaluate((element) => {
-          const style = getComputedStyle(element);
+          const style = getComputedStyle(element.querySelector(".zd-card-value") ?? element);
           const input = element.querySelector("input");
           const inputStyle = input ? getComputedStyle(input) : null;
           return {
@@ -1408,8 +1408,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     !!appliedInspectorVisual &&
       appliedInspectorVisual.background !== "rgba(0, 0, 0, 0)" &&
       appliedInspectorVisual.borderWidth === "0px" &&
-      appliedInspectorVisual.fontSize === "12px" &&
+      appliedInspectorVisual.fontSize === "13px" &&
       !appliedInspectorVisual.fontFamily?.toLowerCase().includes("mono"),
+    JSON.stringify(appliedInspectorVisual),
   );
   const untouchedPaddingTop = page.locator(
     '[data-design-style-property="word-spacing"]',
@@ -2701,13 +2702,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     await page.mouse.move(1, 1);
     check("property fields hover in selected-bg and ring while editing, by pointer or keyboard", true);
 
-    // The W/H resizing menu sits over its field, outside it: the pointer on
-    // the menu keeps the field hovered, so the fill does not flicker back.
-    const sized = page
-      .locator("[data-design-inspector] .zd-size-control:has(.zd-size-trigger)")
-      .first();
-    await sized.locator(".zd-size-trigger").hover();
-    await showPropertiesTab(page);
+    // The sizing menu has its own field next to the number in this panel.
+    const sized = page.getByRole("combobox", { name: "Width sizing", exact: true });
+    await sized.hover();
     await expect
       .poll(() =>
         sized.evaluate((control) => {
@@ -2716,17 +2713,16 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
           control.append(probe);
           const highlight = getComputedStyle(probe).backgroundColor;
           probe.remove();
-          const field = control.querySelector(".zd-field");
-          return getComputedStyle(field).backgroundColor === highlight;
+          return getComputedStyle(control).backgroundColor === highlight;
         }),
       )
       .toBe(true);
     await page.mouse.move(1, 1);
-    check("a field stays hovered while the pointer is on its trailing menu", true);
+    check("the sizing field shows the same hover fill over its menu", true);
 
     // The Design-tab sheets (Layer tree, Inspector, Property field): owned
     // rows on bg2 with quiet fg3 type icons, a 40px selection header, 12px
-    // glyphs on 24px section actions, and a 20px-high in-field sizing word
+    // glyphs on 24px section actions, and a 24px sizing menu
     // at least as wide as it is tall.
     const sheetLook = await page.evaluate(() => {
       const layers = document.querySelector("[data-design-sidebar-panel]");
@@ -2750,11 +2746,11 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         owned: ownedFill === resolve("backgroundColor", "var(--bg2)"),
         icon: iconColor === resolve("color", "var(--fg3)"),
         header: inspector.querySelector("[data-design-inspector-header]").getBoundingClientRect().height,
-        glyphs: [...inspector.querySelectorAll(".zd-section-header .zd-icon-button svg")].map(
+        glyphs: [...inspector.querySelectorAll(".zd-panel-head button svg")].map(
           (svg) => svg.getBoundingClientRect().width,
         ),
         trigger: (() => {
-          const box = inspector.querySelector(".zd-size-trigger")?.getBoundingClientRect();
+          const box = inspector.querySelector('[aria-label="Width sizing"]')?.getBoundingClientRect();
           return box ? { width: box.width, height: box.height } : null;
         })(),
       };
@@ -2766,8 +2762,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         sheetLook.header === 40 &&
         sheetLook.glyphs.length > 0 &&
         sheetLook.glyphs.every((width) => width === 12) &&
-        sheetLook.trigger?.height === 20 &&
-        sheetLook.trigger.width >= 20,
+        sheetLook.trigger?.height === 24 &&
+        sheetLook.trigger.width >= 24,
       JSON.stringify(sheetLook),
     );
     // A row's visibility action is the 20px inline IconButton.
@@ -4850,9 +4846,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     headingOverlayBox.y + headingOverlayBox.height / 2 + 1,
   );
   check(
-    "an auto-layout drag shows its sibling insertion guide",
+    "an auto-layout drag reserves its insertion slot among siblings",
     await waitFor(
-      () => page.locator("[data-design-layout-insertion]").isVisible(),
+      () => page.locator("[data-design-drag-slot]").isVisible(),
       "design-element-snap-guide",
     ),
   );
@@ -4916,10 +4912,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         .count()) === 0,
   );
 
-  await addTransform();
-  await page
-    .getByRole("button", { name: "Edit transform" })
-    .waitFor({ state: "visible" });
+  // An empty transform collapses to Add until the first rotation preview.
+  await expect(inspector.locator("[data-design-transform-section]")).toBeVisible();
   const rotationCorners = headingOverlay.locator("[data-design-rotate-corner]");
   check(
     "every corner rotates from just outside the bounding box",
@@ -5536,32 +5530,17 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       "Make the next move unmistakable.",
     ) === true,
   );
-  const deepestHitText = await hitStack
-    .getByRole("menuitem")
-    .first()
-    .textContent();
-  check(
-    "nested hit stack initially focuses its deepest layer",
-    await waitFor(
-      () => hitStack.locator("[data-design-menu-layer]").first().evaluate(
-        (item) => item === document.activeElement,
-      ),
-      "design-hit-stack-initial-focus",
-    ),
-  );
+  // A pointer-opened menu owns focus until the first arrow enters it.
+  const hits = hitStack.locator("[data-design-menu-layer]");
+  await expect(hitStack).toBeFocused();
   await page.keyboard.press("ArrowDown");
-  check(
-    "nested hit stack supports roving arrow-key focus",
-    await waitFor(
-      () => page.evaluate(
-        (deepest) =>
-          document.activeElement?.getAttribute("role") === "menuitem" &&
-          document.activeElement.textContent !== deepest,
-        deepestHitText,
-      ),
-      "design-hit-stack-arrow-focus",
-    ),
-  );
+  await expect(hits.first()).toBeFocused();
+  check("keyboard navigation starts on the deepest layer", true);
+  await page.keyboard.press("ArrowDown");
+  await expect(hits.nth(1)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(hits.first()).toBeFocused();
+  check("nested hit stack supports roving arrow-key focus in both directions", true);
   await page.keyboard.press("Escape");
   check(
     "Escape closes the nested hit stack",
@@ -5641,12 +5620,21 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const firstDenseLayerId = await denseRows
     .first()
     .getAttribute("data-design-layer-id");
-  const initialDenseRowCount = await denseRows.count();
+  // Focus the tree before taking the baseline. The first paint still
+  // estimates the list height from the window, before the card is measured.
   await denseRows.first().focus();
+  await expect(denseRows.first()).toBeFocused();
+  await page.keyboard.press("Home");
   await page.keyboard.press("ArrowDown");
+  await expect(denseRows.first()).toBeFocused();
+  const initialDenseRowCount = await denseRows.count();
+  await page.keyboard.press("ArrowDown");
+  await expect(denseRows.nth(1)).toBeFocused();
   check(
     "dense Layers keeps the measured tall window during nearby arrow travel",
-    (await denseRows.count()) >= initialDenseRowCount,
+    (await denseRows.count()) >= initialDenseRowCount &&
+      await denseRows.last().evaluate((row) => row.getBoundingClientRect().bottom >=
+        row.closest("[data-radix-scroll-area-viewport]").getBoundingClientRect().bottom),
   );
   const denseViewport = denseLayersPanel.locator(
     "[data-radix-scroll-area-viewport]",

@@ -2,14 +2,6 @@ import { expect } from "@playwright/test";
 
 import { openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
-// A tall instance tree can push the second frame past the virtual rows.
-async function revealMainFrame(frameRow) {
-  const home = frameRow("home.html");
-  if (!(await frameRow("pricing.html").count()) && await home.getAttribute("aria-expanded") === "true") {
-    await home.locator("[data-layer-disclosure]").click();
-  }
-}
-
 // Variants, instances and inner parts (harness `?componentOptions`): the
 // main's Variant menu shows a variant without writing and saves a new one in
 // one line; a row writes the shown variant's line; an instance in the home
@@ -43,7 +35,9 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   const style = (file, selector, property) =>
     frame(file).locator(selector).first().evaluate((element, name) => getComputedStyle(element)[name], property).catch(() => null);
   // A control can sit in Controls or, when it drives the size, in Size.
-  const slider = (name) => page.locator("[data-design-inspector]").getByRole("slider", { name, exact: true });
+  const slider = (name) => (name === "Width"
+    ? page.locator("[data-design-inspector] [data-design-embedded-controls]")
+    : section).getByRole("slider", { name, exact: true });
   const variantRow = () => section.getByRole("button", { name: "Variant", exact: true });
   const sendButton = () => frame("pricing.html").locator(".send");
   const quiet = async () => {
@@ -57,7 +51,6 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   // Layers and the full panel can be open together.
   const selectMain = async () => {
     await openLayersDrawer(page);
-    await revealMainFrame(frameRow);
     await expect(async () => {
       if ((await frameRow("pricing.html").getAttribute("aria-selected")) !== "true") await frameRow("pricing.html").click();
       await expect(section).toHaveAttribute("data-design-component-options", "main", { timeout: 2_000 });
@@ -264,11 +257,8 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
         (file === "pricing.html" ? (await main()).includes(`data-oid="${nodeId}"`) : (await home()).includes(`data-oid="${nodeId}"`)));
   }
 
-  // A main layer shows each control once: Label (its text) above its Style
-  // and, since a text layer has no radius or fill field, Corner radius and
-  // Accent there too; Settle, which its transition shorthand reads, appears
-  // as a locked Duration whose card names it, and above as well, since no
-  // field shows it in place.
+  // The panel embeds Corner radius in Style, leaving Label, Accent and
+  // Settle above. Transition shows the duration set by Settle as locked.
   const stylePanel = page.locator("[data-design-style-panel]");
   const styleCard = page.locator("[data-design-style-card]");
   await openLayersDrawer(page);
@@ -280,13 +270,15 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   await showPropertiesTab(page);
   const compactRows = stylePanel.locator('[data-design-component-options="main"] [data-option-row]');
   await expect.poll(() => compactRows.count()).toBeGreaterThan(1);
-  const lockedDuration = stylePanel.locator('[data-design-style-property="transition-duration"]').first();
+  await stylePanel.getByRole("button", { name: "Edit transition" }).click();
+  const lockedDuration = page.locator('[data-design-style-property="transition-duration"]');
   await expect(lockedDuration).toHaveAttribute("data-design-origin", "control");
   const compactLabels = await compactRows.locator("[data-option-row-label]").allInnerTexts();
   check("a main layer lists its text, visibility and attribute controls above its Style, and those no field shows in place, each once",
-    ["Accent", "Corner radius", "Label"].every((name) => compactLabels.includes(name)) &&
-      (await stylePanel.locator('[data-design-component-options="main"]').innerText()).includes("Settle") &&
-      (await stylePanel.locator("[data-design-embedded-controls]").count()) === 0, compactLabels.join(" | "));
+    ["Accent", "Label", "Settle"].every((name) => compactLabels.filter((label) => label === name).length === 1) &&
+      !compactLabels.includes("Corner radius") &&
+      (await stylePanel.locator("[data-design-embedded-controls]").getByRole("slider", { name: "Corner radius" }).count()) === 1,
+    compactLabels.join(" | "));
   const promptsBeforeLock = await page.evaluate(() => (window.__zerosHarnessAgentPrompts ?? []).length);
   const writesBeforeLock = await writes();
   // A scroll closes an open card: bring the field into view before the press.
@@ -305,6 +297,8 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     lockBrief.text.includes('main component "Chat composer"') && lockBrief.text.includes('(data-oid "cc-send")') &&
       lockBrief.text.includes('"transition-duration"') && lockBrief.text.includes('the control "Settle"') && (await writes()) === writesBeforeLock,
     lockBrief.text.slice(0, 300));
+  if (await lockedDuration.isVisible()) await page.keyboard.press("Escape");
+  await expect(lockedDuration).toBeHidden();
   // On the main's root the card scrolls back to Controls.
   await selectMain();
   await showPropertiesTab(page);
@@ -323,7 +317,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   await expect(lockedInk).toHaveAttribute("data-design-origin", "control");
   await lockedInk.scrollIntoViewIfNeeded();
   await page.waitForTimeout(200);
-  await lockedInk.locator("input").first().click();
+  await lockedInk.getByRole("button", { name: "Color: token zd-ink" }).click();
   await styleCard.waitFor();
   await styleCard.locator('[data-design-card-action="controls"]').click();
   await expect(section.getByText("Ink", { exact: true }).first()).toBeInViewport();
@@ -911,7 +905,6 @@ export async function runDesignGatedSizeSmoke({ page, check }) {
     (await inspector.locator("[data-design-size-section] [data-design-embedded-controls]").getByText("Density").count()) >= 1 &&
       /Density/.test(instanceRefused) && (await writes()) === writesBeforeInstance, instanceRefused);
 
-  await revealMainFrame(frameRow);
   await expect(async () => {
     if ((await frameRow("pricing.html").getAttribute("aria-selected")) !== "true") await frameRow("pricing.html").click();
     await expect(section).toHaveAttribute("data-design-component-options", "main", { timeout: 2_000 });
