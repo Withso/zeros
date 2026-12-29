@@ -179,6 +179,22 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
       advance() { now += CLOUD_SOURCE_ADMISSION_MS; },
       resetCache() { source = authority(); } };
   }
+  it("checks project reads on a hidden retry attempt before showing history or the report", async () => {
+    const { messages, file, respond } = await protectedHistory();
+    const { rows: [original] } = await pool.query(`UPDATE cloud_v2_bot_turns SET reply=NULL,delivery_id=NULL,replied_at=NULL,
+      file_name=NULL,file_markdown=NULL WHERE ordinal=2 RETURNING id,message`);
+    await pool.query("UPDATE cloud_v2_bot_turns SET request_id=$1,message=$2 WHERE ordinal=3", ["retry/" + original.id, original.message]);
+    await expire();
+    const page = await (await f.call(messages)).json();
+    expect(page.messages.map((row: { text: string }) => row.text)).toEqual(["Hello", "Verified", "Ask 2", "Protected 3"]);
+    expect(page.messages[2].id).toBe(original.id);
+    expect(page.messages[3].file.id).toBe(file.split("/").at(-2));
+    expect((await f.call(file)).status).toBe(200);
+    respond(403);
+    expect((await f.call(messages)).status).toBe(403);
+    expect((await f.call(file)).status).toBe(403);
+  });
+
   it("checks earlier machines before opening a Personal report without Pro", async () => {
     const { file, respond } = await protectedHistory();
     await pool.query("UPDATE cloud_v2_bot_turns SET workspace_id=gen_random_uuid(),chat_id=gen_random_uuid() WHERE id=$1",
