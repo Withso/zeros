@@ -1,3 +1,4 @@
+import { freshAgentProgress } from "../agent-progress.js";
 import type { Tx } from "../../db.js";
 
 export const backgroundTurnHasForegroundSql = (context: string) => `EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox running
@@ -6,10 +7,11 @@ export const backgroundTurnHasForegroundSql = (context: string) => `EXISTS (SELE
 
 // An accepted receipt can lose its terminal outcome. Its absolute ceiling starts
 // at acceptance, independently of lease renewals and the background window.
-export const acceptedTurnExpiredSql = (context: string) => `EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox stuck
-  WHERE stuck.workspace_id=${context}.workspace_id AND stuck.chat_id=${context}.chat_id
-    AND stuck.execution_context_id=${context}.id AND stuck.state='accepted'
-    AND stuck.updated_at <= clock_timestamp() - interval '24 hours')`;
+export const acceptedTurnExpiredSql = (context: string, progress = false) => `EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p
+  WHERE p.workspace_id=${context}.workspace_id AND p.chat_id=${context}.chat_id
+    AND p.execution_context_id=${context}.id AND p.state='accepted'
+    AND p.updated_at <= clock_timestamp() - interval '24 hours'
+    ${progress ? `AND NOT (p.worker_boot_id=${context}.worker_boot_id AND ${freshAgentProgress.text})` : ""})`;
 
 /** Restart the background context's authority window after each settled turn. */
 export const backgroundTurnBeforeDeadlineSql = (context: string, opening: string) => `(
@@ -46,8 +48,8 @@ export const backgroundTurnCurrentSql = (context: string, opening: string) => `(
 )`;
 
 /** Both lease renewals and authority polls enforce the same turn deadlines. */
-export async function revokeStaleBackgroundTurns(tx: Tx, tokenHash: Buffer, bootId: string, ids: readonly string[], sharedFollowUps: boolean) {
-  const expired = acceptedTurnExpiredSql("c");
+export async function revokeStaleBackgroundTurns(tx: Tx, tokenHash: Buffer, bootId: string, ids: readonly string[], sharedFollowUps: boolean, progress = false) {
+  const expired = acceptedTurnExpiredSql("c", progress);
   const idleAndStale = `p.state='completed' AND p.execution_context_id=c.id
     AND NOT ${backgroundTurnHasForegroundSql("c")} AND ${backgroundTurnCurrentSql("c", "p")} IS NOT TRUE`;
   const stale = sharedFollowUps ? `(${expired} OR (${idleAndStale}))` : expired;

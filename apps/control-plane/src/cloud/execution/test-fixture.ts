@@ -28,6 +28,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   workerEventScheduling?: boolean;
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED. */
   silentWorkerStop?: boolean;
+  agentProgress?: boolean;
   /** CLOUD_V2_FILE_LINKS, with connected computers. */
   fileLinks?: boolean;
   /** CLOUD_V2_FAST_WAKE_ENABLED. */
@@ -51,6 +52,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
       ...(options.actingUserDefault === undefined ? {} : { actingUserDefault: options.actingUserDefault }),
       ...(options.teamOwnership === undefined ? {} : { teamOwnership: options.teamOwnership }),
       ...(options.personal ? { personalCloud: true } : {}),
+      ...(options.agentProgress ? { agentProgress: true } : {}),
       ...(options.live ? { accountStream: true, accountStreamLive: true } : {}),
       ...(options.readyCopies ? { readyCopies: true } : {}),
       ...(options.botsEnabled ? { botsEnabled: true } : {}),

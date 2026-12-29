@@ -69,6 +69,10 @@ it("keeps the worker watchdog off until a deployment opts in, and refuses ambigu
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
   expect(loadConfig(base).cloudV2?.workerWatchdog).toBe(false);
+  expect(loadConfig(base).cloudV2?.agentProgress).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_AGENT_PROGRESS_ENABLED: " TRUE " }).cloudV2?.agentProgress).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_AGENT_PROGRESS_ENABLED: "false" }).cloudV2?.agentProgress).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_AGENT_PROGRESS_ENABLED: "1" })).toThrow("CLOUD_V2_AGENT_PROGRESS_ENABLED");
   expect(loadConfig({ ...base, CLOUD_V2_WORKER_WATCHDOG_ENABLED: " TRUE " }).cloudV2?.workerWatchdog).toBe(true);
   expect(loadConfig({ ...base, CLOUD_V2_WORKER_WATCHDOG_ENABLED: "false" }).cloudV2?.workerWatchdog).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_WORKER_WATCHDOG_ENABLED: "1" })).toThrow("CLOUD_V2_WORKER_WATCHDOG_ENABLED");

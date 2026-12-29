@@ -462,6 +462,8 @@ export type CloudV2Config = {
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED=true; default off: a running workspace whose worker went silent with a message
    * waiting or a turn begun is stopped as an idle one is (cloud/lifecycle.ts CLOUD_V2_SILENT_WORKER_MS). */
   silentWorkerStop?: boolean;
+  /** Optional evidence that a live turn is progressing, independent of machine or person activity. */
+  agentProgress?: boolean;
   /** CLOUD_V2_WORKER_WATCHDOG_ENABLED=true; default off: runtime installs add a root timer that restarts a worker whose
    * heartbeat stopped advancing (cloud/runtime.ts WORKER_WATCHDOG_SERVICE); off removes it on each VM's next install. */
   workerWatchdog?: boolean;
@@ -684,6 +686,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (failedHeal && !["true", "false"].includes(failedHeal)) throw new Error("Invalid environment: CLOUD_V2_FAILED_HEAL_ENABLED must be true or false");
   const wakeBreaker = env.CLOUD_V2_WAKE_BREAKER_ENABLED?.trim().toLowerCase();
   if (wakeBreaker && !["true", "false"].includes(wakeBreaker)) throw new Error("Invalid environment: CLOUD_V2_WAKE_BREAKER_ENABLED must be true or false");
+  const agentProgress = env.CLOUD_V2_AGENT_PROGRESS_ENABLED?.trim().toLowerCase();
+  if (agentProgress && !["true", "false"].includes(agentProgress))
+    throw new Error("Invalid environment: CLOUD_V2_AGENT_PROGRESS_ENABLED must be true or false");
   const silentWorkerStop = env.CLOUD_V2_SILENT_WORKER_STOP_ENABLED?.trim().toLowerCase();
   if (silentWorkerStop && !["true", "false"].includes(silentWorkerStop))
     throw new Error("Invalid environment: CLOUD_V2_SILENT_WORKER_STOP_ENABLED must be true or false");
@@ -845,6 +850,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     largeMachines: largeMachinePolicy(env.CLOUD_V2_LARGE_MACHINES_ENABLED),
     failedHeal: failedHeal !== "false",
     wakeBreaker: wakeBreaker !== "false",
+    agentProgress: agentProgress === "true",
     silentWorkerStop: silentWorkerStop === "true",
     workerWatchdog: workerWatchdog === "true",
     readyCopies: readyCopies === "true",

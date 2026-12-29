@@ -73,6 +73,7 @@ export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type CloudV2WorkerRouteDeps = {
   starts?: Pick<CloudStartRecords, "firstWords">;
+  agentProgress?: (workspace: string, boot: string, delivery: string, at: number) => Promise<void>;
   botConversations?: Pick<CloudBotConversations, "source" | "reply" | "assignment" | "advance">;
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
   /** One Boat read about 75 s after each hello (cloud/provider-stop.ts). */
@@ -750,7 +751,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     if (ready.boatSandboxId) void deps.outboundProof?.({ workspaceId: ready.id, bootId: input.bootId,
       sandboxId: ready.boatSandboxId, accessEpoch: workspace.accessEpoch }).catch(() => {});
     // The envelope, outside the strict configuration, is ignored by older workers.
-    return c.json({ config, ...(deps.starts && ready.startRequestedAt && { firstWordsUntil: ready.startRequestedAt + 60_000 }) });
+    return c.json({ config, ...(deps.agentProgress && { agentProgress: true }), ...(deps.starts && ready.startRequestedAt && { firstWordsUntil: ready.startRequestedAt + 60_000 }) });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/agent-progress`, async c => {
+    const { workspace, bootId } = await session(c, deps);
+    const { deliveryId, at } = await body(c, z.object({ deliveryId: z.string().uuid(), at: z.number().int().positive().max(8640000000000000) }).strict());
+    await deps.agentProgress?.(workspace.id, bootId, deliveryId, at);
+    return c.json({ ok: true });
   });
   app.post(`${CLOUD_V2_WORKER_API}/first-words`, async c => {
     const at = Date.now();
