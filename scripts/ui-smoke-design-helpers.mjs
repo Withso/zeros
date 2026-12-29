@@ -125,11 +125,11 @@ export async function openLayersDrawer(page) {
     const id = document.querySelector("[data-design-workspace-surface]:not([inert])").dataset.designWorkspaceId;
     closeDesignCard(id, "layers");
     const { byWorkspace } = ui.getState(), view = byWorkspace[id];
-    ui.setState({ byWorkspace: { ...byWorkspace, [id]: { ...view, frameSelected: false, selectedNodeIds: [] } } });
+    ui.setState({ byWorkspace: { ...byWorkspace, [id]: { ...view, frameSelected: false, selectedNodeIds: [], selectionRemoved: false } } });
     toggleDesignLayersCard(id);
     ui.setState({ byWorkspace });
   });
-  await page.locator('[data-design-sidebar-panel] [role="tree"]:visible').first().waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator('[data-design-card-page] [role="tree"]:visible').first().waitFor({ state: "visible", timeout: 15_000 });
 }
 
 /** Open the home fixture's disclosure when a page card starts folded. */
