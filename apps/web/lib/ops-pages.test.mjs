@@ -8,7 +8,7 @@ const developer = {
   user: { id: "u1", displayName: "Alex Morgan", email: "alex@example.com", role: "developer" },
   deploymentChannel: "alpha",
 };
-const owner = { ...developer, user: { ...developer.user, role: "platform_owner" } };
+const owner = { ...developer, organizationPlans: { enabled: false, ids: ["free","lite","pro","max","ultra","internal"] }, user: { ...developer.user, role: "platform_owner" } };
 const console = (session, section = null) =>
   opsConsolePage({ session, section, signOutHref: "/auth/logout?return=https%3A%2F%2Fops.zeros.build%2F", nonce: "n0nce" });
 
@@ -98,4 +98,15 @@ test("console identity is escaped", () => {
   const page = console({ ...developer, user: { ...developer.user, email: "a<b>@example.com", displayName: "<x>" } });
   assert.match(page, /a&lt;b&gt;@example\.com/);
   assert.doesNotMatch(page, /a<b>@/);
+});
+
+test("the server offers plan changes only to eligible owners", () => {
+  assert.doesNotMatch(console(developer), /plan-find/);
+  assert.doesNotMatch(console({ ...owner, organizationPlans: undefined, deploymentChannel: "production" }), /plan-find/);
+  const page = console(owner);
+  assert.match(page, /Plans don't decide yet in this environment/);
+  assert.match(page, /No plan of its own/);
+  assert.match(page, /id="plan-find"/);
+  for (const plan of owner.organizationPlans.ids) assert.ok(page.includes(`value="${plan}"`));
+  assert.doesNotMatch(console({ ...owner, organizationPlans: { ...owner.organizationPlans, enabled: true } }), /Plans don't decide/);
 });

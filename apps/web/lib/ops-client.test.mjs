@@ -145,3 +145,69 @@ test("a completed purge does not leave the next request confirmation disabled", 
     "the exact-confirmation action must be usable for the newly loaded request",
   );
 });
+
+test("a new plan review requires fresh approval, even with identical counts", async () => {
+  const source = await readFile(new URL("../public/ops.js", import.meta.url), "utf8");
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, new ElementStub(id));
+    return elements.get(id);
+  };
+  const find = element("plan-find"), form = element("plan-change"), give = element("plan-give");
+  const plan = element("plan"), accept = element("accept"), until = element("until");
+  form.elements = { plan, accept, until, reason: element("reason") };
+  form.reset = () => {};
+  until.reportValidity = () => true;
+  find.values.query = "org";
+  const losses = { members: 6, rights: 38, held: 5, workspaces: 2, invitations: 1 };
+  const review = { losses, revision: 4, lossesDigest: "first", expiryLosses: null };
+  const writes = [];
+  vm.runInNewContext(source, {
+    document: {
+      querySelector: () => ({ dataset: { role: "platform_owner" } }),
+      getElementById: element,
+      createElement: () => new ElementStub(),
+    },
+    FormData: class {
+      constructor(input) { this.input = input; }
+      get(key) { return this.input.values[key]; }
+    },
+    fetch: async (path, options) => {
+      const ok = data => ({ ok: true, status: 200, json: async () => data });
+      if (path.endsWith("/session")) return { ok: false };
+      if (path.endsWith("/find")) return ok({ organizations: [{ id: "org", name: "Shared", members: 6, revision: 4 }] });
+      if (path.endsWith("/preview")) return ok(review);
+      writes.push({ path, method: options.method, ...JSON.parse(options.body) });
+      if (writes.length === 1) return {
+        ok: false, status: 409,
+        json: async () => ({ error: { code: "plan_change_loses_rights", details: { ...review, lossesDigest: "fresh" } } }),
+      };
+      return ok({ revision: 5 });
+    },
+  });
+  await find.dispatch("submit");
+  plan.value = "free";
+  await plan.dispatch("input");
+  form.elements.reason.value = "Review fixture";
+  await element("plan-look").dispatch("click");
+  assert.match(element("plan-losses").textContent, /5 newly on Hold/);
+  assert.equal(give.disabled, true);
+  const approve = async () => {
+    accept.checked = true;
+    await accept.dispatch("change");
+    assert.equal(give.disabled, false);
+  };
+  await approve();
+  await form.dispatch("submit");
+  assert.equal(accept.checked, false);
+  assert.equal(give.disabled, true);
+  await form.dispatch("submit");
+  assert.equal(writes.length, 1);
+  await approve();
+  await form.dispatch("submit");
+  assert.deepEqual(writes, ["first", "fresh"].map(lossesDigest => ({
+    path: "/api/v1/ops/organizations/org/plan", method: "PUT", plan: "free", validUntil: null,
+    reason: "Review fixture", expectedRevision: 4, lossesDigest,
+  })));
+  assert.equal(form.hidden, true);
+});

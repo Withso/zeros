@@ -2,6 +2,11 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0387_ops_organization_plans.sql": {
+    "privilege-tightening": [
+      `REVOKE ALL ON FUNCTION organization_plan_revision(uuid), organization_internal_issue(uuid), set_organization_plan(uuid,organization_plan_id,timestamptz,bigint,text) FROM PUBLIC;`,
+    ],
+  },
   "0386_organization_plan_access.sql": {},
   "0385_cloud_awake_periods.sql": {
     "awake-erasure": [
@@ -1504,6 +1509,8 @@ export function applyReviewedExpandExceptions(file: string, sql: string): string
     const rule = annotations[0]![1]!;
     const statement = text.replace(/\r\n/g, "\n").trim();
     const allowed = exact[rule]?.includes(statement) ||
+      (file === "0387_ops_organization_plans.sql" && rule === "plan-removal" &&
+        createHash("sha256").update(statement).digest("hex") === "9379491d6897ac7e2249351eda39dc65addad60167fc6f83b992582fc1b9213f") ||
       (file === "0386_organization_plan_access.sql" && organizationAccessDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
       (file === "0252_cloud_chat_cache.sql" && rule === "cache-count-transition" &&
         createHash("sha256").update(statement).digest("hex") === cloudHistoryCountTransitionDigest) ||
