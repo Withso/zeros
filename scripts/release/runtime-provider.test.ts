@@ -432,9 +432,9 @@ async function promotion(manual = false, kept = false) {
     if (path.startsWith("/commits/")) return Response.json({ sha: config.workflowSha });
     if (path.startsWith("/compare/")) return Response.json({ status: "ahead", merge_base_commit: { sha: alpha.producer.head_sha } });
     if (path.startsWith("/actions/runs/123/")) {
-      if (path.includes("/jobs?")) return Response.json({ total_count: 1, jobs: [{ name: "Cloud runtime / Approve runtime promotion",
+      if (path.includes("/jobs?")) return Response.json({ total_count: 1, jobs: [{ name: workflow === "release.yml" ? "Approve Production release" : "Cloud runtime / Approve runtime promotion",
         run_id: 123, run_attempt: 1, head_sha: config.workflowSha, status: "completed", conclusion: "success",
-        steps: [{ name: "Record runtime approval", status: "completed", conclusion: "success" }] }] });
+        steps: [{ name: workflow === "release.yml" ? "Record the approved release" : "Record runtime approval", status: "completed", conclusion: "success" }] }] });
       return Response.json({ ...alpha.run, id: 123, run_attempt: 1, head_branch: config.branch, path: ".github/workflows/" + workflow,
         event: "workflow_dispatch", status: "in_progress" });
     }

@@ -53,9 +53,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Hosted promotion and signing share this approval; the runtime transaction
-  # also keeps its own protected approval after resolving the exact pin, since
-  # no workspace ever goes back from a newer runtime.
+  # The one approval of a release: signing, hosted promotion, the cloud runtime
+  # and publication all wait for it. It comes first because the first change to
+  # Production already has no way back. To stop later, cancel the run.
   # `production-approval` holds the required reviewer and no secrets; the
   # `production` environment keeps the secrets, restricted to release/**.
   approve:

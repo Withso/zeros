@@ -45,7 +45,11 @@ env:
 jobs:
   approve:
     name: Approve runtime promotion
-    if: github.event.repository.fork == false && inputs.channel == 'production' && startsWith(github.ref, 'refs/heads/release/')
+    # release.yml asked at its start. `workflow_ref` names the workflow that really
+    # runs, so no caller can claim that; the runner checks the approval job itself.
+    if: >-
+      github.event.repository.fork == false && inputs.channel == 'production' && startsWith(github.ref, 'refs/heads/release/') &&
+      !startsWith(github.workflow_ref, format('{0}/.github/workflows/release.yml@', github.repository))
     runs-on: ubuntu-latest
     environment: production-approval
     permissions: {}
@@ -118,7 +122,8 @@ jobs:
       !cancelled() && github.event.repository.fork == false &&
       ((inputs.channel == 'alpha' && github.ref == 'refs/heads/main' && needs.approve.result == 'skipped') ||
       (inputs.channel == 'production' && startsWith(github.ref, 'refs/heads/release/') &&
-      needs.approve.result == 'success')) &&
+      (needs.approve.result == 'success' || (needs.approve.result == 'skipped' &&
+      startsWith(github.workflow_ref, format('{0}/.github/workflows/release.yml@', github.repository)))))) &&
       ((inputs.action == 'publish' && needs.build.result == 'success') ||
       (inputs.action != 'publish' && needs.build.result == 'skipped'))
     runs-on: ubuntu-latest
