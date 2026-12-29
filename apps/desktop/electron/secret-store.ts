@@ -210,26 +210,35 @@ function withSecretsLock<T>(fn: () => T, file = filePath()): T {
   const waiter = new Int32Array(new SharedArrayBuffer(4));
   const start = Date.now();
   const STALE_MS = 5000;
-  let held = false;
-  while (!held) {
+  const isStale = (each: string) => Date.now() - fs.lstatSync(each).mtimeMs > STALE_MS;
+  let heldSince: number | undefined;
+  while (heldSince === undefined) {
+    const now = Date.now();
     try {
       fs.closeSync(fs.openSync(lock, "wx")); // O_CREAT|O_EXCL — fails if held
-      held = true;
+      heldSince = now;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      let stale = false;
+      if (failureCode(err) !== "EEXIST") throw err;
       try {
-        stale = Date.now() - fs.statSync(lock).mtimeMs > STALE_MS;
-      } catch {
-        stale = true; // lock vanished between open + stat → retry now
-      }
-      if (stale) {
-        try {
-          fs.rmSync(lock, { force: true });
+        if (isStale(lock)) {
+          // Several waiters can find the same stale lock. One at a time looks
+          // again and deletes it, so none deletes the new lock of a quicker one.
+          const turn = `${lock}.stale`;
+          try {
+            fs.closeSync(fs.openSync(turn, "wx"));
+          } catch (busy) {
+            if (failureCode(busy) === "EEXIST" && isStale(turn)) fs.rmSync(turn); // left by a crash
+            throw busy;
+          }
+          try { if (isStale(lock)) fs.rmSync(lock); } finally { fs.rmSync(turn); }
           continue;
-        } catch {
-          /* it can't be deleted: wait for it like for a held one */
         }
+      } catch (problem) {
+        // Unlocked since the open: another copy may take it at any moment, so
+        // delete nothing and try again.
+        if (failureCode(problem) === "ENOENT") continue;
+        // Another copy is deleting it, or it can't be looked at or deleted:
+        // wait like for a held one.
       }
       if (Date.now() - start > STALE_MS) {
         // Never perform a whole-file read/modify/write without the lock. With
@@ -245,7 +254,9 @@ function withSecretsLock<T>(fn: () => T, file = filePath()): T {
   try {
     return fn();
   } finally {
-    if (held) {
+    // A copy that slept past the bound may have lost the lock to another one.
+    // It leaves the file alone: if it is still its own, the next save takes it over.
+    if (Date.now() - heldSince <= STALE_MS) {
       try {
         fs.rmSync(lock, { force: true });
       } catch {
