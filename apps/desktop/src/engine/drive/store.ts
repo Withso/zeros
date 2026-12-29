@@ -562,7 +562,7 @@ export class DriveStore {
       () => this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(file, drive) as Entry | undefined,
     );
   }
-  restore(drive: string, id: string, writer: Writer, saveId: string) {
+  restore(drive: string, id: string, writer: Writer, saveId: string, expected?: string) {
     const req = { drive, base: id, writer, saveId, request: JSON.stringify(["restore", id]) };
     return this.attempt(
       drive,
@@ -571,6 +571,7 @@ export class DriveStore {
         if (replay) return replay;
         const original = this.version(id);
         const head = this.head(original.file_id, drive);
+        if (expected && head.id !== expected) return { result: "kept", saved: null, newest: head };
         if (original.kind === "added") await this.materialize(original);
         else await this.blobs.read(original);
         return this.commit(req, { operation: "restore", original }, head.path, head);

@@ -70,6 +70,8 @@ function absorb(db: Db, keep: string, other: string) {
     WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)`).run(counter, other);
   db.prepare("UPDATE drive_files SET change=change+? WHERE drive_id=?").run(counter, other);
   db.prepare("UPDATE drives SET counter=counter+(SELECT counter FROM drives WHERE id=?) WHERE id=?").run(other, keep);
+  db.prepare("UPDATE drive_turns SET first_change=first_change+?,last_change=last_change+? WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)")
+    .run(counter, counter, other);
   db.prepare("UPDATE drive_saves SET drive_id=? WHERE drive_id=?").run(keep, other);
   const move = db.prepare("UPDATE drive_files SET drive_id=?, path=?, path_key=? WHERE id=?");
   for (const file of files) {
