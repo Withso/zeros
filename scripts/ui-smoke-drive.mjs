@@ -75,6 +75,22 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await page.keyboard.type("launch");
   await press(tree("notes/launch-plan.md"));
   await expect(filter).toHaveValue("");
+  const rename = async (path, next) => {
+    await press(tree(path), "F2");
+    await name.fill(next);
+    await name.press("Enter");
+    await expect(name).toHaveCount(0);
+  };
+  await rename("notes/interview-questions.md", "interviews.md");
+  await expect(tree("notes/interviews.md")).toBeVisible();
+  await expect(crumbs).toContainText("launch-plan.md");
+  await rename("notes", "plans");
+  await expect(crumbs).toContainText("plans");
+  await expect(crumbs).toContainText("launch-plan.md");
+  await rename("plans", "notes");
+  await press(tree("notes/interviews.md"), "F2");
+  await filter.click();
+  await expect(name).toHaveCount(0);
   await press(tree("notes/launch-plan.md"), "F2");
   await expect(name).toBeFocused();
   await name.fill("keys.md");

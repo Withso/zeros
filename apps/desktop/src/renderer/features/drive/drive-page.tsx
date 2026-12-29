@@ -144,13 +144,38 @@ function LocalDrives({
       return;
     }
     refreshDrive();
-    const file =
-      "file" in result
-        ? result.file
-        : selection?.file && selection.file.fileId === fileId
-          ? { ...selection.file, path: result.path }
-          : undefined;
-    go({ id, folder: kind === "folder" ? result.path : driveFileFolder(result.path), file, edit: !!create && !!file });
+    if (create) {
+      const file = "file" in result ? result.file : undefined;
+      go({ id, folder: kind === "folder" ? result.path : driveFileFolder(result.path), file, edit: !!file });
+      return;
+    }
+    setNaming((current) => (current === naming ? null : current));
+    const moved = (p: string) => (p === path || p.startsWith(path + "/") ? result.path + p.slice(path.length) : p);
+    select((current) => {
+      if (!current || current.id !== id) return current;
+      if (kind === "file")
+        return current.file && current.file.fileId === fileId
+          ? { ...current, file: { ...current.file, path: result.path } }
+          : current;
+      const folder = moved(current.folder);
+      return folder === current.folder
+        ? current
+        : { ...current, folder, file: current.file && { ...current.file, path: moved(current.file.path) } };
+    });
+    if (kind === "folder")
+      setOpened(
+        (current) =>
+          new Set(
+            [...current].map((key) => {
+              try {
+                const [owner, folder] = JSON.parse(key);
+                return owner === id ? folderKey(id, moved(folder)) : key;
+              } catch {
+                return key;
+              }
+            }),
+          ),
+      );
   };
   const actions: Actions = {
     open: ({ id, path, file }, history) => go({ id, folder: file ? driveFileFolder(path) : path, file, history }),
