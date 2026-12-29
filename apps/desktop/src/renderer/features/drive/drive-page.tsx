@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
-import { HardDrive } from "lucide-react";
+import { HardDrive, Plus } from "lucide-react";
 import { drive, type DriveSource, type DriveUpload } from "../../platform/drive";
 import { useProjects } from "../../state/use-projects";
 import { useAddProject } from "../../shell/add-project-provider";
@@ -270,6 +270,7 @@ function LocalDrives({
               title="No drives yet"
               action={
                 <Button variant="secondary" onClick={() => void openProject()}>
+                  <Plus />
                   Add project
                 </Button>
               }

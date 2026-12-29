@@ -249,15 +249,57 @@ function remove(selected: DriveFile[], groupFolder?: string) {
 let cancel = params.has("cancel");
 const driveAnswers: Answers = {
   "drive.drives": () => ({
-    drives: (scene === "none" ? [] : projects).map(({ id, name }) => ({
-      id,
-      name,
-      owner: name,
-      kind: "project",
-      files: id === main ? all.length : 0,
-      bytes: id === main ? all.reduce((n, f) => n + f.bytes, 0) : 0,
-      changed: id === main ? now - 24 * MIN : null,
-    })),
+    drives:
+      scene === "all"
+        ? [
+            {
+              id: main,
+              kind: "project",
+              name: "Lantern",
+              owner: "Lantern",
+              files: 15,
+              bytes: 7_600_000,
+              changed: now - 24 * MIN,
+            },
+            {
+              id: "private",
+              kind: "private",
+              name: "Your drive",
+              owner: "",
+              files: 1,
+              bytes: 6_300,
+              changed: now - 3 * DAY,
+            },
+            {
+              id: "mine",
+              kind: "project-private",
+              name: "Your drive in Lantern",
+              owner: "Lantern",
+              files: 0,
+              bytes: 0,
+              changed: null,
+            },
+            { id: "bot", kind: "bot", name: "Pip", owner: "Pip", files: 2, bytes: 82_900, changed: now - HOUR },
+            {
+              id: "org",
+              kind: "organization",
+              name: "Northwind",
+              owner: "Northwind",
+              files: 2,
+              bytes: 2_904_000,
+              changed: now - 9 * DAY,
+              limit: 10_000_000_000,
+            },
+          ]
+        : (scene === "none" ? [] : projects).map(({ id, name }) => ({
+            id,
+            name,
+            owner: name,
+            kind: "project",
+            files: id === main ? all.length : 0,
+            bytes: id === main ? all.reduce((n, f) => n + f.bytes, 0) : 0,
+            changed: id === main ? now - 24 * MIN : null,
+          })),
   }),
   "drive.folder": ({ id, folder }) => ({
     folders:

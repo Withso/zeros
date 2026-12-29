@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from "react";
 import {
-  Bot,
   Building2,
   ChevronRight,
   CircleUser,
@@ -17,6 +16,7 @@ import { warmFolder } from "./drive-data";
 import { useDriveScroll } from "./drive-navigation";
 import { formatCompactAge } from "../agent/format-age";
 import { driveSize, fileCount } from "./drive-model";
+import { BotAvatar } from "../bots/avatar/bot-avatar";
 import { RepositoryIcon } from "../repositories/repository-icon";
 import { cn } from "../../shared/ui/cn";
 import {
@@ -65,7 +65,7 @@ export function DriveIcon({ entry }: { entry: DriveEntry }) {
           <RepositoryIcon project={entry.project} className="size-full rounded-sm" />
         </span>
       ) : entry.kind === "bot" ? (
-        <Bot strokeWidth={1.5} />
+        <BotAvatar avatar={{ version: 1, type: "", color: "", shading: "" }} size={16} />
       ) : entry.kind === "organization" ? (
         <Building2 strokeWidth={1.5} />
       ) : entry.kind === "project" ? (
@@ -174,10 +174,8 @@ export const ROW =
 
 export function DriveList({ entries, onOpen }: { entries: DriveEntry[]; onOpen: (item: Item) => void }) {
   const scroll = useDriveScroll("list");
-  const limited = entries.find((e) => e.limit);
-  const limit = limited?.limit
-    ? { used: limited.bytes, bytes: limited.limit, label: driveSize(limited.bytes) + " of " + driveSize(limited.limit) }
-    : null;
+  const capacity = entries.find((e) => e.limit)?.limit;
+  const used = capacity ? entries.reduce((sum, entry) => sum + entry.bytes, 0) : 0;
   return (
     <div className="@container/drive min-h-0 flex-1 overflow-y-auto p-2" data-drive-list="" ref={scroll}>
       <div>
@@ -212,14 +210,10 @@ export function DriveList({ entries, onOpen }: { entries: DriveEntry[]; onOpen: 
           );
         })}
       </div>
-      {limit ? (
+      {capacity ? (
         <div className="text-fg3 flex h-9 items-center justify-end gap-3 px-3 text-xs tabular-nums" data-drive-limit="">
-          <ProgressBar
-            value={Math.max(1, (limit.used / limit.bytes) * 100)}
-            aria-label="Storage used"
-            className="w-24"
-          />
-          {limit.label}
+          <ProgressBar value={Math.max(1, (used / capacity) * 100)} aria-label="Storage used" className="w-24" />
+          {driveSize(used)} of {driveSize(capacity)}
         </div>
       ) : null}
     </div>
