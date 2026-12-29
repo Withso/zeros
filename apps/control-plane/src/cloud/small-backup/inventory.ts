@@ -25,7 +25,7 @@ async function changes(root: string, head: string, signal: AbortSignal) {
     if ((flag === "S" || flag === "s") ? existsSync(join(root, path)) : flag !== flag.toUpperCase()) names.add(path);
     index.get(path)?.push({ mode, oid: hash, stage: Number(stage) });
   }
-  return [...names].sort().filter(path => !drive(path)).map(path => {
+  return [...names].sort().filter(path => !path.endsWith("/") && !drive(path)).map(path => {
     signal.throwIfAborted();
     return { path, index: index.get(path), file: inspectFile(root, path) };
   });

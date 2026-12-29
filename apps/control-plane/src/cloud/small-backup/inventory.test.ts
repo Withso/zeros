@@ -29,3 +29,13 @@ it("refuses a linked checkout outside the workspace or with an active index lock
   writeFileSync(join(git(second, "rev-parse", "--absolute-git-dir"), "index.lock"), "");
   await expect(inventory(source, signal)).rejects.toThrow("backup_inconsistent");
 });
+
+it("keeps a nested linked tree separate and leaves an independent clone alone", async () => {
+  const { main, second, source } = fixture();
+  git(main, "worktree", "move", second, join(main, "nested"));
+  writeFileSync(join(main, "nested/.env"), "nested");
+  git(main, "init", "-q", "separate");
+  writeFileSync(join(main, "separate/note"), "elsewhere");
+  const { trees } = await inventory(source, new AbortController().signal);
+  expect(trees.map(t => [t.name, ...t.files.map(f => f.path)])).toEqual([["main"], ["topic", ".env"]]);
+});
