@@ -32,7 +32,7 @@ function setup(answers: ((piece: AttachmentPiece) => AttachmentProgress | Error 
   });
   const detach = vi.fn(async (_target: unknown, attachmentId: string) => { there.delete(attachmentId); });
   const has = vi.fn(async (_target: unknown, attachmentId: string) => there.has(attachmentId));
-  const files = new RemoteAttachments({ connected: () => at.connected, attach, detach, has });
+  const files = new RemoteAttachments({ connected: () => at.connected, name: hostId => hostId === target.hostId ? "studio" : undefined, attach, detach, has });
   const percents: number[] = [];
   return { there, at, asked, attach, detach, has, files, percents, send: (of: MessageFile, bytes?: Blob, to = target) => files.send(to, of, bytes, percent => { percents.push(percent); }) };
 }
@@ -87,6 +87,15 @@ it("says in words why a file isn't there", async () => {
   w.at.connected = false;
   await expect(w.send(file(2, 3), bytes)).rejects.toThrow("Connect to that computer first.");
   expect(w.attach).not.toHaveBeenCalled();
+});
+
+it("says that a computer has no space left, and sends the file once there is some again", async () => {
+  const w = setup([refused("no-space"), () => undefined, refused("no-space")]), bytes = new Blob([bytesOf(3)]);
+  // Asked before the first piece, and met on the way.
+  for (let i = 0; i < 2; i++) await expect(w.send(file(1, 3), bytes)).rejects.toThrow(/^There is no space left on studio\. Make some room there, then try again\.$/);
+  await w.send(file(1, 3));
+  expect(w.there.size).toBe(1);
+  await expect(setup([refused("no-space")]).send(file(1, 3), bytes, elsewhere)).rejects.toThrow("There is no space left on that computer.");
 });
 
 it("looks whether its computer has a file from before the app's start, and doesn't make one up", async () => {

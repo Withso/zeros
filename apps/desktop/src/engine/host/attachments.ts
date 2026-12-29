@@ -133,7 +133,7 @@ export class HostAttachments {
     for (const row of idle) {
       const full = this.files.full(controllerId, size);
       if (!full) return;
-      if (full === "all" || row.sender_controller === controllerId) await this.letGo(row);
+      if (full !== "theirs" || row.sender_controller === controllerId) await this.letGo(row);
     }
   }
 

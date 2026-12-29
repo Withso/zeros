@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { HostAttachments } from "../attachments";
 import { HostWorkspaceBindings } from "../bindings";
+import { UPLOAD_LIMITS } from "../checkout-uploads";
 import { diskFull, noSpaceLeft } from "../file-problem";
 import { ensureHostIdentity } from "../host-db";
 import { checkout } from "./host-checkout-fixture";
@@ -33,7 +34,11 @@ vi.mock("node:fs", async original => {
     if (disk.room !== undefined && Buffer.byteLength(args[1] as Buffer) > disk.room) throw full();
     return real.writeFileSync(...args);
   }) as typeof real.writeFileSync;
-  return { ...real, writeSync, statfsSync, writeFileSync };
+  const mkdirSync = ((...args: Parameters<typeof real.mkdirSync>) => {
+    if (disk.room === 0 && !real.existsSync(args[0])) throw full();
+    return real.mkdirSync(...args);
+  }) as typeof real.mkdirSync;
+  return { ...real, writeSync, statfsSync, writeFileSync, mkdirSync };
 });
 beforeEach(() => { disk.room = disk.free = undefined; });
 
@@ -62,26 +67,46 @@ it("leaves nothing of a new file that doesn't fit", async () => {
   expect(await create()).toMatchObject({ path: "new.txt" });
 });
 
-it("takes no file with a message, and none into the workspace, that the disk has no room for", async () => {
-  const c = await checkout(), { hostDb: db } = c.host, bytes = Buffer.alloc(3000, 7);
+/** A workspace whose person sends files with messages, by hand and piece by piece, and can also put them among the work. */
+async function sender() {
+  const c = await checkout(), { hostDb: db } = c.host, clock = { now: Date.now() }, bytes = Buffer.alloc(3000, 7);
   const binding = new HostWorkspaceBindings(db).create({ ...ensureHostIdentity(db), workspaceId: c.workspaceId, repositoryId: "web", nativeWorkspaceId: c.nativeWorkspaceId });
   const at = { workspaceId: c.workspaceId, bindingGeneration: binding.generation, repositoryId: "web", nativeWorkspaceId: c.nativeWorkspaceId };
-  const files = new HostAttachments(db, c.port.attachments, new HostWorkspaceBindings(db)), attachmentId = randomUUID();
-  const send = () => files.attach(at, { accountId: null, controllerId: c.scope.controllerId }, {
-    attachmentId, name: "plan.png", mimeType: "image/png", size: bytes.length, digest: sha256(bytes), offset: 0, encoding: "base64", base64: bytes.toString("base64"),
-  }, () => true);
-  const upload = () => c.change("checkout.upload", { uploadId: randomUUID(), path: "up.bin", size: bytes.length, digest: sha256(bytes), offset: 0, encoding: "base64", base64: bytes.toString("base64") });
-  const kept = () => [db.prepare("SELECT count(*) FROM host_attachments").pluck().get(), readdirSync(c.path).sort()];
-  const before = kept();
-  // The volume says so before the first piece, and a disk that fills up meanwhile after it.
-  for (const now of [{ free: 1000 }, { room: 1000 }]) {
+  const files = new HostAttachments(db, c.port.attachments, new HostWorkspaceBindings(db), () => clock.now);
+  const piece = (length = bytes.length) => ({ size: bytes.length, digest: sha256(bytes), offset: 0, encoding: "base64" as const, base64: bytes.subarray(0, length).toString("base64") });
+  return {
+    clock,
+    send: (attachmentId: string, length?: number, controllerId = c.scope.controllerId) => files.attach(at, { accountId: null, controllerId }, { attachmentId, name: "plan.png", mimeType: "image/png", ...piece(length) }, () => true),
+    upload: () => c.change("checkout.upload", { uploadId: randomUUID(), path: "up.bin", ...piece() }),
+    kept: () => [db.prepare("SELECT attachment_id FROM host_attachments ORDER BY attachment_id").pluck().all(), readdirSync(c.path).sort()],
+  };
+}
+
+it("takes no file with a message, and none into the workspace, that the disk has no room for", async () => {
+  const { send, upload, kept } = await sender(), attachmentId = randomUUID(), before = kept();
+  // The volume says so before the first piece, and a disk that fills up meanwhile after it. One without any room takes not even a folder.
+  for (const now of [{ room: 0 }, { free: 1000 }, { room: 1000 }]) {
     Object.assign(disk, { room: undefined, free: undefined }, now);
-    await expect(send()).rejects.toEqual(full);
-    await expect(upload()).rejects.toEqual(full);
+    await expect(send(attachmentId), JSON.stringify(now)).rejects.toEqual(full);
+    await expect(upload(), JSON.stringify(now)).rejects.toEqual(full);
     expect(kept()).toEqual(before);
   }
   disk.room = disk.free = undefined;
-  expect(await send()).toEqual({ attachmentId, state: "attached" });
+  expect(await send(attachmentId)).toEqual({ attachmentId, state: "attached" });
+});
+
+it("says that the disk is full also where a file would fit alone, but not beside those that are half there", async () => {
+  const { clock, send, upload, kept } = await sender(), [first, second] = [randomUUID(), randomUUID()];
+  expect(await send(first, 1000, randomUUID())).toEqual({ attachmentId: first, state: "receiving", received: 1000 });
+  disk.free = UPLOAD_LIMITS.reserveBytes + 4000;
+  const before = kept();
+  await expect(send(second)).rejects.toEqual(full);
+  await expect(upload()).rejects.toEqual(full);
+  expect(kept()).toEqual(before);
+  // The device it came from is gone: it gives its room to the next.
+  clock.now += 11 * 60_000;
+  expect(await send(second)).toEqual({ attachmentId: second, state: "attached" });
+  expect(kept()[0]).toEqual([second]);
 });
 
 it("knows whether a folder takes anything more, and leaves nothing there", async () => {

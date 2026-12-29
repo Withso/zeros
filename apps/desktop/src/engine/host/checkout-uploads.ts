@@ -6,6 +6,7 @@ import path from "node:path";
 import { z } from "zod";
 import { MAX_RESUMABLE_BYTES } from "../../../shared/remote-checkout-contract";
 import { digestAt, fileContent, type CheckoutContent } from "./checkout";
+import { noSpaceLeft } from "./file-problem";
 
 /** What an upload delivers and to whom. Its first chunk fixes it; every later chunk must name exactly the same. */
 export type UploadDeclaration = {
@@ -61,8 +62,9 @@ export class HostCheckoutUploads {
       if (JSON.stringify(Declared.parse(declared)) !== JSON.stringify(existing)) return null;
     } else {
       if (offset !== 0) return { state: "restart" };
-      if (!this.room(declared.size)) throw Object.assign(new Error("There is no space left for this upload."), { code: "ENOSPC" });
-      if (this.crowded(sessions, declared)) return null;
+      const crowded = this.room(declared.size) ? this.crowded(sessions, declared) : "disk";
+      if (crowded === "disk") throw Object.assign(new Error("There is no space left for this upload."), { code: "ENOSPC" });
+      if (crowded) return null;
       const temporary = meta + ".tmp";
       writeFileSync(temporary, JSON.stringify(Declared.parse(declared)), { flag: "wx", mode: 0o600 });
       renameSync(temporary, meta);
@@ -107,15 +109,16 @@ export class HostCheckoutUploads {
     }
   }
 
-  /** Whose uploads leave no room for this new one: its own device's, or everybody's together. */
-  full(upload: Pick<UploadDeclaration, "controllerId" | "size">): "theirs" | "all" | null {
+  /** Whose uploads leave no room for this new one: its own device's, or everybody's together. `disk`: they are few enough, but the disk can't hold them all. */
+  full(upload: Pick<UploadDeclaration, "controllerId" | "size">): "theirs" | "all" | "disk" | null {
     return this.ensureRoot() ? this.crowded(this.sweep(), upload) : null;
   }
 
-  private crowded(sessions: Map<string, z.infer<typeof Declared>>, { controllerId, size }: Pick<UploadDeclaration, "controllerId" | "size">): "theirs" | "all" | null {
+  private crowded(sessions: Map<string, z.infer<typeof Declared>>, { controllerId, size }: Pick<UploadDeclaration, "controllerId" | "size">): "theirs" | "all" | "disk" | null {
     const uploads = [...sessions.values()], staged = uploads.reduce((sum, entry) => sum + entry.size, size);
     if (uploads.filter(entry => entry.controllerId === controllerId).length >= UPLOAD_LIMITS.perController) return "theirs";
-    return uploads.length >= UPLOAD_LIMITS.total || staged > UPLOAD_LIMITS.stagedBytes || !this.room(staged) ? "all" : null;
+    if (uploads.length >= UPLOAD_LIMITS.total || staged > UPLOAD_LIMITS.stagedBytes) return "all";
+    return this.room(staged) ? null : "disk";
   }
 
   /** For an upload whose file nobody wants any more. */
@@ -171,6 +174,7 @@ export class HostCheckoutUploads {
     try {
       mkdirSync(this.root, { mode: 0o700 });
     } catch (error) {
+      if (noSpaceLeft(error)) throw error;
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
     }
     const stat = lstatSync(this.root, { throwIfNoEntry: false });

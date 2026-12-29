@@ -70,7 +70,7 @@ function computer() {
   const bridge = {
     takesFiles: () => files.takes, readTakesFiles: async () => files.takes, connected: () => files.connected,
     attachments: new RemoteAttachments({
-      connected: () => files.connected,
+      connected: () => files.connected, name: () => "studio",
       attach: async (_target, { attachmentId, offset, size, base64 }) => {
         await files.slow;
         if (files.refuses) throw new RemoteRefusedError(files.refuses);
