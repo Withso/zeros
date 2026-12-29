@@ -487,6 +487,7 @@ export async function cleanupSharedBaseBuilders(deps: Pick<SharedBaseBuildDeps, 
 const memorySightings = new Map<string, number>();
 
 export type SharedBaseSweepDeps = SharedBaseBuildDeps & {
+  checkPrivateBases?: () => Promise<void>;
   /** The missing-base sweep's first sightings of names with no row (a pinned override). */
   sightings?: Map<string, number>;
   pool: pg.Pool;
@@ -726,7 +727,7 @@ export async function dailySnapshotInventory(deps: Pick<SharedBaseSweepDeps, "po
  */
 export class CloudV2SharedBaseSweeper {
   private building: Promise<unknown> | null = null;
-  private readonly last = { claim: -Infinity, repoint: -Infinity, missing: -Infinity, deletion: -Infinity, inventory: -Infinity };
+  private readonly last = { privateCheck: -Infinity, claim: -Infinity, repoint: -Infinity, missing: -Infinity, deletion: -Infinity, inventory: -Infinity };
 
   constructor(private readonly deps: SharedBaseSweepDeps & { onRepointed?(organizationId: string): Promise<void>; now?: () => number }) {}
 
@@ -758,6 +759,11 @@ export class CloudV2SharedBaseSweeper {
    * unless a slower hook is due. `observedAt` is when the probe was read; its negative answer counts from then. */
   async tick(options: { due?: boolean; observedAt?: number } = {}): Promise<void> {
     const deps = this.deps, now = deps.now?.() ?? Date.now(), probed = options.due ?? true, observedAt = options.observedAt ?? now;
+    // An organization may have a private base even when shared images are disabled.
+    if (deps.checkPrivateBases && now - this.last.privateCheck >= SHARED_BASE_MISSING_SCAN_MS) {
+      this.last.privateCheck = now;
+      await deps.checkPrivateBases().catch(() => deps.logger?.warn("[cloud-v2] private base check will retry"));
+    }
     // Off (CLOUD_V2_SHARED_BASE_SNAPSHOT=off): none of the shared base's hooks run, its inventory included.
     if (deps.override?.kind === "off") return;
     const elapsed = (key: keyof typeof this.last, every: number) => now - this.last[key] >= every;

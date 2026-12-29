@@ -245,10 +245,14 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   };
   const largeMachines = !preview && v2.largeMachines;
   const deletions = preview ? undefined : new CloudV2DeletionReceipts(pool);
+  const checkPrivateBases = !preview && v2.readyCopies ? (name?: string): Promise<void> =>
+    computers.checkPrivateBases(compute, { channel: config.deploymentChannel, owner, repair: v2.repairMissingBases === true,
+      warn: line => console.warn(line) }, name) : undefined;
   const compute = new BoatCloudV2Compute(new BoatApiClient({
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, { channel: config.deploymentChannel, ...(previewScope ? { previewScope } : {}), cleanMachines: v2.cleanMachines ?? false,
     ...(largeMachines ? { largeMachines } : {}),
+    ...(checkPrivateBases ? { snapshotRefused: checkPrivateBases } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
     unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
   const machineSizes = roles.lifecycle && largeMachines ? new CloudMachineSizes(pool, compute, largeMachines) : undefined;
@@ -1189,6 +1193,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // The shared base: built for each pinned runtime, organizations re-pointed onto it, missing ones repaired, old ones
     // deleted once nothing refers to them, and Boat's named snapshots inventoried daily (shared-base.ts).
     sharedBases: new CloudV2SharedBaseSweeper({ bases: sharedBases, compute, pool, scope: sharedBaseScope, runtime, publicKeys: signer.publicKeys,
+      ...(checkPrivateBases ? { checkPrivateBases } : {}),
       workerWatchdog: v2.workerWatchdog === true, designPreview: v2.directDesign === true,
       ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}), override: v2.sharedBaseOverride ?? null, logger: console }),
     logger: console,

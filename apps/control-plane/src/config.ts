@@ -519,6 +519,8 @@ export type CloudV2Config = {
    * Unset uses 4 and 30 (computer.ts CLOUD_V2_AUTOMATIC_BASE_BUDGET). */
   automaticBasePerHour?: number;
   automaticBasePerDay?: number;
+  /** CLOUD_V2_REPAIR_MISSING_BASES_ENABLED. Otherwise only observe and report confirmed losses. */
+  repairMissingBases?: boolean;
   /** CLOUD_V2_SHARED_BASE_SNAPSHOT when it names a snapshot: the Boat named snapshot organizations
    * without an install script start from when ready copies are on. Unset (or off),
    * each organization builds its own base. */
@@ -702,6 +704,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (asyncCreate && !["true", "false"].includes(asyncCreate)) throw new Error("Invalid environment: CLOUD_V2_ASYNC_CREATE_ENABLED must be true or false");
   const bots = env.CLOUD_V2_BOTS_ENABLED?.trim().toLowerCase();
   if (bots && !["true", "false"].includes(bots)) throw new Error("Invalid environment: CLOUD_V2_BOTS_ENABLED must be true or false");
+  const repairMissingBases = env.CLOUD_V2_REPAIR_MISSING_BASES_ENABLED?.trim().toLowerCase();
+  if (repairMissingBases && !["true", "false"].includes(repairMissingBases)) throw new Error("Invalid environment: CLOUD_V2_REPAIR_MISSING_BASES_ENABLED must be true or false");
   const readyCopies = env.CLOUD_V2_READY_COPIES_ENABLED?.trim().toLowerCase();
   if (readyCopies && !["true", "false"].includes(readyCopies)) throw new Error("Invalid environment: CLOUD_V2_READY_COPIES_ENABLED must be true or false");
   const readyCopyVerifyFork = env.CLOUD_V2_READY_COPY_VERIFY_FORK?.trim().toLowerCase();
@@ -857,6 +861,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     wakeBreaker: wakeBreaker !== "false",
     silentWorkerStop: silentWorkerStop === "true",
     workerWatchdog: workerWatchdog === "true",
+    repairMissingBases: repairMissingBases === "true",
     readyCopies: readyCopies === "true",
     // Leased Dev previews support projectless parents only, with ready copies and shared bases off.
     botsEnabled: bots === "true" && (readyCopies === "true" || !!preview),

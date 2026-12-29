@@ -97,14 +97,15 @@ export interface CloudV2Compute {
   snapshotExists?(name: string): Promise<boolean>;
   /** Three ways: present (ready), absent (an explicit 404) or unknown (any other status). Only absent proves it gone. */
   snapshotState?(name: string): Promise<"present" | "absent" | "unknown">;
-  /** Every named snapshot this Boat account holds, with its billed allowance. Read by the daily inventory only. */
-  listNamedSnapshots?(): Promise<BoatNamedSnapshotList>;
+  /** Every named snapshot this Boat account holds, with its billed allowance. Used for inventory and to confirm missing private bases. */
+  listNamedSnapshots?(timeoutMs?: number): Promise<BoatNamedSnapshotList>;
   hostPort(sandboxId: string, input: { port: number; localhost: true; title: string; key?: string; signal?: AbortSignal }): Promise<{ url: string; token: string }>;
   /** A sandbox with exactly this name created at or after `since`, newest first. */
   findSandbox(name: string, since: Date): Promise<string | null>;
 }
 
 export type BoatNamedSnapshotList = {
+  partial?: true;
   snapshots: { name: string; status: string; createdAt: string | null }[];
   /** Named snapshots are billed beyond `included`; `extra` is how many are billed now. */
   allowance: { included: number; used: number; extra: number; pricePerExtraMonthlyDollars: number | null } | null;
@@ -172,6 +173,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     private readonly machineType = "default",
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
     private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy; largeMachines?: ReadonlySet<string>;
+      snapshotRefused?: (name: string) => Promise<void>;
       recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
   ) {}
 
@@ -243,7 +245,11 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     if (input.from !== undefined && !SNAPSHOT_NAME.test(input.from)) throw new Error("Invalid Boat snapshot name");
     const reply = await this.allocate("/sandboxes", input, {
       ...(input.from ? { from: input.from } : {}), name: input.name, ttlSeconds: CLOUD_V2_LEASE_SECONDS, env: input.env,
-    }, Boolean(input.from));
+    }, Boolean(input.from)).catch(error => {
+      // A refused create is a reason to check the inventory. It is never itself a sighting.
+      if (input.from && notFound(error)) void this.settings.snapshotRefused?.(input.from).catch(() => undefined);
+      throw error;
+    });
     return { sandboxId: Created.parse(reply).sandbox.id };
   }
 
@@ -457,9 +463,11 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     }
   }
 
-  async listNamedSnapshots(): Promise<BoatNamedSnapshotList> {
-    const listed = NamedSnapshots.parse(await this.client.request("/saved-snapshots", { method: "GET" }));
+  async listNamedSnapshots(timeoutMs?: number): Promise<BoatNamedSnapshotList> {
+    const listed = NamedSnapshots.parse(await this.client.request("/saved-snapshots", { method: "GET", ...(timeoutMs ? { timeoutMs } : {}) }));
     return {
+      ...(listed.partial || listed.hasMore || listed.nextCursor || listed.pageInfo || listed.truncated ||
+        listed.snapshots.some(s => !SNAPSHOT_NAME.test(s.name) || !s.status.trim()) ? { partial: true as const } : {}),
       snapshots: listed.snapshots.map(snapshot => ({ name: snapshot.name, status: snapshot.status, createdAt: snapshot.createdAt ?? null })),
       allowance: listed.allowance ? { included: listed.allowance.included, used: listed.allowance.used, extra: listed.allowance.extra,
         pricePerExtraMonthlyDollars: listed.allowance.pricePerExtraMonthlyDollars ?? null } : null,
