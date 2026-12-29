@@ -16,7 +16,9 @@ export class CheckoutLists {
       return previous.files;
     }
 
-    const entry = { version, files: scan(), bytes: 0 };
+    // A filename can be a slice of the entire Git output, including skipped
+    // records. Serialize once per scan so the shared strings own their storage.
+    const entry = { version, files: scan().then(names => structuredClone(names)), bytes: 0 };
     this.entries.set(root, entry);
     if (this.entries.size > MAX_WORKSPACES) this.entries.delete(this.entries.keys().next().value!);
     try {

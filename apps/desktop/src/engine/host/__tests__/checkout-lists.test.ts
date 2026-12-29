@@ -27,3 +27,16 @@ it("bounds the number and size of retained lists and retries failures", async ()
   await expect(lists.get("work", "index", async () => { throw new Error("busy"); })).rejects.toThrow("busy");
   expect(await lists.get("work", "index", scan)).toEqual(["file"]);
 });
+
+it("shares one independent snapshot of the names extracted from the scan", async () => {
+  const lists = new CheckoutLists();
+  const output = "100644 blob 0\tsrc/文件 with spaces.ts\0" + "120000 link 0\tignored\0".repeat(1000);
+  const names = [output.slice(output.indexOf("\t") + 1, output.indexOf("\0"))];
+  const scan = vi.fn(async () => names);
+  const first = await lists.get("work", "index", scan);
+  names.length = 0;
+  const next = await lists.get("work", "index", scan);
+  expect(next).toEqual(["src/文件 with spaces.ts"]);
+  expect(next).toBe(first);
+  expect(scan).toHaveBeenCalledOnce();
+});
