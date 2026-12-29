@@ -465,7 +465,7 @@ export function AgentChat(props: AgentChatProps) {
   const chat = useChatById(props.chatId);
   const cwd = chat?.folder ?? props.session.cwd;
   return <LocalLinksProvider cwd={cwd} active={props.surfaceActive ?? true}>
-    <ActivityScope.Provider value={cwd && !isCloudWorkspace(cwd) ? props.surfaceActive ?? true : undefined}>
+    <ActivityScope.Provider value={props.surfaceActive ?? true}>
       <WorkspaceLinkFolder.Provider value={chat?.folder || undefined}>
         <AgentChatBody {...props} />
       </WorkspaceLinkFolder.Provider>
@@ -664,8 +664,9 @@ function AgentChatBody({
       >();
       // Cloud queue acceptance and provider acceptance are different facts.
       // Keep every unaccepted cloud message in the composer queue, including
-      // a dispatched command whose provider turn has not started yet.
-      const cloud = isCloudWorkspace(session.cwd);
+      // a dispatched command whose provider turn has not started yet. One the
+      // outbox sent into its running turn stays in the chat, as in a Local one.
+      const cloud = isCloudWorkspace(session.cwd), runningId = session.cloudOutbox?.activeId;
       const queuedMessages: AgentTextMessage[] = [];
       // Tool calls present in THIS window. A child is only shadowed when its
       // parent SubagentCard is here to render it — the hydrate window (or a
@@ -682,7 +683,7 @@ function AgentChatBody({
       for (const m of session.messages) {
         const awaitingAgent = cloud && session.cloudPromptPending && m.id === session.foregroundTurnId;
         if (m.kind === "text" && (awaitingAgent || m.queued &&
-            (cloud || m.queuedPresentation !== "active-turn" && m.queuedDelivery !== "sending"))) {
+            (cloud ? !runningId || m.steeredTurnId !== runningId : m.queuedPresentation !== "active-turn" && m.queuedDelivery !== "sending"))) {
           // The original message and payload stay owned by the in-flight RPC.
           // This projection cannot edit, remove or resend an ambiguous command.
           queuedMessages.push(awaitingAgent ? { ...m, queued: true, queuedDelivery: "sending", queuedEditable: false } : m);
@@ -709,7 +710,7 @@ function AgentChatBody({
         editBaselines,
         queuedMessages,
       };
-    }, [session.messages, session.cwd, session.cloudPromptPending, session.foregroundTurnId]);
+    }, [session.messages, session.cwd, session.cloudOutbox?.activeId, session.cloudPromptPending, session.foregroundTurnId]);
   // Messages parked before their chat could run them dock as the first queue
   // rows, one per Send and in send order, ahead of anything the session itself
   // queued.

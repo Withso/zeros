@@ -189,6 +189,39 @@ connecting and requesting their first changes and list pages together
 added 48.34 MiB at peak. This is the increase in local workerd process
 RSS, including runtime overhead. It does not measure a hosted isolate.
 
+## Permanent removal
+
+Once per UTC day, one server worker checks the bin. It claims a project's
+Drive and current members' private Drives after 30 days. Private Drives of
+former members stay in the bin. Both paths that permanently delete an
+organization leave its Drive addresses in the same durable queue.
+
+The worker remembers which addresses were due last night, including
+those whose organization is gone. When more than a quarter of all Drives
+are newly due and there are at least 20 Drives, it logs the counts once
+and pauses for seven nights. Arrivals during the pause join the queue
+without extending it. The nightly limit is the larger of 20 and five
+percent rounded down, including retries. Each attempt goes to the back
+of the queue. A restore that wins the row lock cancels removal. After the
+claim commits, a restore is refused.
+
+The server signs each step separately for `POST /empty`. First the room
+persists a permanent closure marker and disconnects its machines. Then the
+front Worker clears only `<drive>/`. After checking the prefix again, it
+releases the organization's reservation. The room calls `deleteAll()` and
+writes the marker back before yielding. The server removes the Drive row
+and job together. Lost replies repeat the same step next night. If the
+worker finds an open room it goes back to closing it. A closed address
+rejects tickets even after restart.
+
+No bucket requests are added per version or for Drives outside that night's
+batch. Each selected Drive needs one LIST per page of up to 500 objects
+(at least one), one batch DELETE per nonempty page, and one final LIST.
+Retries start listing at the beginning of the remaining prefix. One day
+later every emptied Drive costs one more LIST for late uploads, merges or
+packs. A nonempty page needs a batch DELETE and any further pages need
+another pass. No content GET or PUT is needed.
+
 ## Storage limits
 
 The private `ORGANIZATIONS` binding selects an organization from the verified

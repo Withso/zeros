@@ -3,7 +3,7 @@ import type { DatabaseWireCensus } from "./database-wire-census.js";
 /** Static SQLCommenter dimensions only. Never use an owner, lock key, SQL
  * argument, provider name supplied by a caller, or raw URL as a dimension. */
 export const ADVISORY_LOCK_PURPOSES = [
-  "agent-credential-owner", "auth-email", "auth-identity", "workos-authentication",
+  "agent-credential-owner", "auth-email", "auth-identity", "staff-role-change", "workos-authentication",
   "workos-provider", "workos-user-event", "workos-organization-event", "browser-session-refresh",
   "security-event-publish", "schema-migration", "zeros-dev-auth-rate",
   "dev-connection-outbox", "dev-connection-generation", "dev-connection-bootstrap", "dev-connection-migration",

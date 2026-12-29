@@ -52,7 +52,7 @@ async function watch(probe, { button, reveal, stopAfter = null, ms = 4_500 }) {
     const arrivals = new Map(); // position → when it was laid out
     const shownAt = new Map(); // position → when it was first above the clip
     const clips = [];
-    let jumps = 0, dips = 0, linkChecks = 0, linkViolations = 0, frames = 0, revealingFrames = 0;
+    let jumps = 0, dips = 0, linkChecks = 0, linkViolations = 0, frames = 0, revealingFrames = 0, inheritedMasks = 0;
     const examples = [];
     const dipExamples = [];
     const stops = [];
@@ -67,6 +67,7 @@ async function watch(probe, { button, reveal, stopAfter = null, ms = 4_500 }) {
         const box = el.getBoundingClientRect();
         const clip = revealing && el.style.maxHeight ? parseFloat(el.style.maxHeight) : Infinity;
         const mask = revealing ? el.style.getPropertyValue("--reveal-mask") : "";
+        if (mask && getComputedStyle(el.firstElementChild).getPropertyValue("--reveal-mask")) inheritedMasks++;
         if (clips.at(-1) !== clip) clips.push(clip);
         const { out, total } = texts();
         for (let at = Math.ceil(baseline / 50) * 50; at < total; at += 50) if (!arrivals.has(at)) arrivals.set(at, now);
@@ -122,7 +123,7 @@ async function watch(probe, { button, reveal, stopAfter = null, ms = 4_500 }) {
     const steps = finite.length - 1;
     const lines = finite.length > 1 ? Math.round((finite.at(-1) - finite[0]) / lineHeight) : 0;
     return {
-      words: seen.size, jumps, examples, dips, dipExamples, linkChecks, linkViolations, stops, frames, revealingFrames, steps, lines,
+      words: seen.size, jumps, examples, dips, dipExamples, linkChecks, linkViolations, stops, frames, revealingFrames, inheritedMasks, steps, lines,
       overdue,
       meanLagMs: lags.length ? Math.round(lags.reduce((sum, lag) => sum + lag, 0) / lags.length) : null,
       maxLagMs: lags.length ? Math.round(Math.max(...lags)) : null,
@@ -147,6 +148,8 @@ export async function runTextRevealSmoke({ page, check }) {
       run.words > 200 && run.jumps === 0, JSON.stringify({ words: run.words, jumps: run.jumps, examples: run.examples }));
     check(`Reveal (${name}): each released unit's opacity rises once, never dipping`,
       run.dips === 0 && run.revealingFrames > 50, JSON.stringify({ dips: run.dips, frames: run.revealingFrames, examples: run.dipExamples }));
+    check(`Reveal (${name}): the fade's value stays on the answer's own box, off the text in it`,
+      run.revealingFrames > 50 && run.inheritedMasks === 0, JSON.stringify({ frames: run.revealingFrames, inherited: run.inheritedMasks }));
     check(`Reveal (${name}): layout steps are fewer than the lines they show`,
       run.steps > 2 && run.lines > run.steps, JSON.stringify({ steps: run.steps, lines: run.lines }));
     check(`Reveal (${name}): text is shown within about 1.5s of being laid out`,

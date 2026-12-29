@@ -16,12 +16,14 @@ export function runtimeGithub(config: RuntimeReleaseConfig, env: NodeJS.ProcessE
   const read = (path: string) => json(`https://api.github.com/repos/${config.repository}${path}`, { headers: {
     authorization: `Bearer ${env.GH_TOKEN}`, accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
   } });
+  const ciCandidate = (sourceSha: string) => ({ repository: config.repository, sourceSha,
+    ...(config.workflowFile === "release.yml" ? { releaseBranch: config.branch } : {}) });
   async function mainSource(sourceSha: string) {
     requireCheck(SHA.test(sourceSha), "Runtime source must be a full commit SHA");
     const comparison = await read(`/compare/${sourceSha}...main`);
     requireCheck(["ahead", "identical"].includes(comparison?.status) && comparison.merge_base_commit?.sha === sourceSha,
       "Runtime source must be an immutable commit on main");
-    const candidate = { repository: config.repository, sourceSha };
+    const candidate = ciCandidate(sourceSha);
     const evidence = await Promise.all(REQUIRED_CI.map(async workflow => requiredCIEvidence(candidate, workflow.file, workflow.name,
       await read(`/actions/workflows/${workflow.file}/runs?head_sha=${sourceSha}&per_page=100`))));
     assertRequiredCI(evidence);
@@ -75,7 +77,7 @@ export function runtimeGithub(config: RuntimeReleaseConfig, env: NodeJS.ProcessE
       if (config.channel === "alpha") await mainSource(config.workflowSha);
       else {
         requireCheck((await read(`/commits/${encodeURIComponent(config.branch)}`)).sha === config.workflowSha, "Release branch moved after dispatch");
-        const candidate = { repository: config.repository, sourceSha: config.workflowSha };
+        const candidate = ciCandidate(config.workflowSha);
         assertRequiredCI(await Promise.all(REQUIRED_CI.map(async workflow => requiredCIEvidence(candidate, workflow.file, workflow.name,
           await read(`/actions/workflows/${workflow.file}/runs?head_sha=${config.workflowSha}&per_page=100`)))));
       }

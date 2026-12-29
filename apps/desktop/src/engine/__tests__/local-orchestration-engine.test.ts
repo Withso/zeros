@@ -192,7 +192,8 @@ describe("Zeros Local CLI in the engine", () => {
     // provider got the labelled text.
     const rows = listChatMessagesAfterOrd("c", 0, 10).map((row) => JSON.parse(row.payload) as Record<string, unknown>);
     expect(rows).toEqual([expect.objectContaining({ id: "m-1", text: "use option B", localFrom })]);
-    expect(state.agents.steer).toHaveBeenCalledWith("claude", "exec-c", [{ type: "text", text: '[Zeros] From agent "Lead" (zeros-dev://chat/lead):\n\nuse option B' }], expect.any(Function));
+    // Another agent's message is not a Send now: it moves nothing to the background.
+    expect(state.agents.steer).toHaveBeenCalledWith("claude", "exec-c", [{ type: "text", text: '[Zeros] From agent "Lead" (zeros-dev://chat/lead):\n\nuse option B' }], expect.any(Function), false);
   });
 
   it("records a note that starts an idle chat's turn as a note row", async () => {

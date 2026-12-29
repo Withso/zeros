@@ -801,6 +801,13 @@
    supplies opaque coverage; a just-released unit's band fades in at partial
    alpha. After a natural turn end the box is not clipped and the rest fades
    in where it already is. */
+/* It changes on every frame of a fade and only the answer's own box reads it:
+   inherited, each step restyled everything in the answer. No initial value, so
+   the fallback below still applies. */
+@property --reveal-mask {
+  syntax: "*";
+  inherits: false;
+}
 [data-Zeros-root] .zeros-agent-md[data-revealing] {
   overflow: clip;
   mask-image: var(--reveal-mask, none);

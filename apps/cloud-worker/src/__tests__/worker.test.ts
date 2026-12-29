@@ -787,6 +787,16 @@ describe("worker bridge routing through a fake relay", () => {
     expect(drivers).toHaveLength(2);
   });
 
+  it.each([[{}, false], [{ sendNow: false }, false], [{ sendNow: "yes" }, false], [{ sendNow: true }, true]])("takes a steer with %o as Send now: %s", async (mark, sendNow) => {
+    const { relay, drivers, chat, prompt } = await setup();
+    const sessionId = await chat();
+    await relay.request(CLIENT_A, prompt(sessionId, "opening"));
+    await expect.poll(() => drivers[0].prompts.length).toBe(1);
+    await relay.request(CLIENT_A, browserFrame("AGENT_STEER", { agentId: "codex", sessionId, attemptId: "attempt", userMessageId: "user-steer", prompt: [{ type: "text", text: "Change course" }], ...mark }));
+    expect(drivers[0].steerOptions).toEqual([{ sendNow }]);
+    drivers[0].complete();
+  });
+
   it("retains exact steering receipts so retries never inject twice", async () => {
     let resolve!: (value: SteerOutcome) => void;
     const result = new Promise<SteerOutcome>((yes) => { resolve = yes; });

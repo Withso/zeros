@@ -44,9 +44,10 @@ try {
     ...globalThis.window.activityCounters(),
     running: globalThis.document.getAnimations().filter(animation => animation.playState === "running" || animation.playState === "pending").length,
   }));
+  const phrase = () => page.evaluate(() => globalThis.window.loaderActivityFixture.phrase());
   const report = {};
-  for (const mode of ["legacy", "local"]) {
-    await page.goto(`${server.resolvedUrls.local[0]}${entry}?legacy=${mode === "legacy" ? 1 : 0}`);
+  for (const mode of ["unowned", "owned"]) {
+    await page.goto(`${server.resolvedUrls.local[0]}${entry}?owner=${mode === "owned" ? 1 : 0}`);
     await settle();
     const visible = await state();
     assert.equal(visible.frames, 1, "all active tile/label work shares one frame");
@@ -62,11 +63,12 @@ try {
         if (kind === "retained") fixture.retain(false);
       }, scenario);
       await settle();
+      const { words } = await phrase();
       scenarios[scenario] = await state();
-      if (mode === "local") {
-        assert.equal(scenarios[scenario].frames, 0, `${scenario}: no Local RAF`);
-        assert.equal(scenarios[scenario].timers, 0, `${scenario}: no Local timers`);
-        assert.equal(scenarios[scenario].running, 0, `${scenario}: no running Local animations`);
+      if (mode === "owned") {
+        assert.equal(scenarios[scenario].frames, 0, `${scenario}: no RAF`);
+        assert.equal(scenarios[scenario].timers, 0, `${scenario}: no timers`);
+        assert.equal(scenarios[scenario].running, 0, `${scenario}: no running animations`);
         const ticks = scenarios[scenario].ticks;
         await page.evaluate(() => globalThis.window.activityFrames(10));
         assert.equal((await state()).ticks, ticks, `${scenario}: stays idle`);
@@ -78,19 +80,20 @@ try {
       });
       await settle();
       assert.equal((await state()).frames, 1, `${scenario}: visible work resumes`);
-      if (mode === "local") {
-        const gap = await page.evaluate(() => globalThis.window.loaderActivityFixture.shimmerPhaseGap());
-        assert.ok(gap >= 0 && gap < 0.08, `${scenario}: the phrase and shimmer resume together (phase gap ${gap})`);
+      if (mode === "owned") {
+        const back = await phrase();
+        assert.equal(back.words, words, `${scenario}: the phrase is the one that rested`);
+        assert.ok(back.sweptMs >= 0 && back.sweptMs < 300, `${scenario}: its light starts left of the words (${back.sweptMs} ms in)`);
       }
     }
     report[mode] = { visible, scenarios };
     await page.emulateMedia({ reducedMotion: "reduce" }); await settle();
     const reduced = await state();
-    // An already-started finite transition may finish under the legacy path.
+    // An already-started finite transition may finish without an owner.
     await page.waitForFunction(() => [...globalThis.document.querySelectorAll("[data-zeros-loader], [data-run-stream]")]
       .flatMap(element => element.getAnimations({ subtree: true }))
       .every(animation => animation.playState !== "running"));
-    if (mode === "local") assert.equal(reduced.frames, 0, "Local clocks need no RAF under reduced motion");
+    if (mode === "owned") assert.equal(reduced.frames, 0, "owned clocks need no RAF under reduced motion");
     await page.screenshot({ path: `.context/renderer-performance/loaders-${mode}.png` });
     await page.evaluate(() => globalThis.window.loaderActivityFixture.unmount()); await settle();
     assert.equal((await state()).frames, 0); assert.equal((await state()).timers, 0);
