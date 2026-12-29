@@ -22,6 +22,7 @@ import { WorkspaceRuntimeClient } from "@/renderer/platform/bridge/workspace-run
 import { relativeWorkspaceFilePath } from "@/renderer/platform/workspace-file-path";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cloudWorkspaceDocument } from "@/renderer/state/cloud-workspace-catalog";
+import { cloudWakeAllowed } from "@/renderer/state/cloud-wake-rules";
 import { canOpenCloudWorkspace } from "@/renderer/state/cloud-workspace-wake";
 
 import {
@@ -239,7 +240,7 @@ export function useOpenChatFileInWorkbench(): (
           const match = files ? pickFileMatch(files, path) : null;
           if (!match && !reference.includes("/")) return;
           openTab(cwd, match ?? path);
-          void bridge.openWorkspace(cloud, { reason: "interaction" }).catch(() => {});
+          if (cloudWakeAllowed(doc, "use", Date.now())) void bridge.openWorkspace(cloud, { reason: "interaction" }).catch(() => {});
           return;
         }
       }

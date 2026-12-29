@@ -179,6 +179,12 @@ describe("a first message waiting for its workspace", () => {
     expect(html).toMatch(/aria-label="Delete"(?![^>]*disabled)/);
     expect(html).toMatch(/aria-label="Waiting for workspace"[^>]*disabled/);
   });
+  it("names the memory that is missing, with the others to put to sleep, only while it waits for the workspace", () => {
+    const memoryFull = { usedGb: 128, limitGb: 128, running: [], onSleep: vi.fn() };
+    const html = render({ waitingForWorkspace: true, memoryFull });
+    expect(html).toContain("128 of 128 GB in use"); expect(html).toContain("Put to sleep");
+    for (const without of [render({ waitingForWorkspace: true }), render({ waiting: true, memoryFull })]) expect(without).not.toMatch(/GB in use|Put to sleep/);
+  });
   it("renders nothing without a row: the parked message is never left in the composer", () => {
     expect(render({ messages: [], waitingForWorkspace: true })).toBe("");
     expect(render({ messages: [] })).toBe("");
