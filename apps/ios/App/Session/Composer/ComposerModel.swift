@@ -48,7 +48,10 @@ final class ComposerModel {
 
     /// Keeps the words where Home looks for unsent messages, and says whether files wait beside them.
     @ObservationIgnored var mirrored: (String, Bool) -> Void = { _, _ in }
-    /// Starts the sleeping workspace. Adding a file never does; sending one does.
+    /// Called only from the file and paste pickers, never from restoring a draft.
+    @ObservationIgnored var inserted: () -> Void = {}
+    @ObservationIgnored private var wokeAt: Date?
+    /// The existing send can still start a sleeping workspace while waiting for an upload.
     @ObservationIgnored var wake: () async throws -> Void = {}
     /// For side chats and queued edits, the sender measures the complete request before saving it.
     @ObservationIgnored var usesExactRequestSize: () -> Bool = { false }
@@ -167,6 +170,14 @@ final class ComposerModel {
 
     // MARK: The saved copy
 
+    func claimDraftWake(at date: Date = .now) -> Bool {
+        guard isLoaded, !ended, !isChanging else { return false }
+        if let wokeAt, (0..<3600).contains(date.timeIntervalSince(wokeAt)) { return false }
+        wokeAt = date
+        changed()
+        return true
+    }
+
     /// Reads what you left here. What you wrote meanwhile stays.
     func load() async {
         let task = loading ?? Task {
@@ -174,6 +185,7 @@ final class ComposerModel {
             guard !ended else { return }
             isLoaded = true
             if var saved {
+                wokeAt = saved.wokeAt
                 // A crash between the queue commit and draft cleanup can leave the same tiles in both.
                 for entry in sender?.queue.entries ?? [] {
                     guard let upload = entry.upload else { continue }
@@ -644,6 +656,7 @@ final class ComposerModel {
     }
 
     private func clearSent(_ text: ComposerText, _ sentItems: [ComposerItem], changing: Bool) {
+        if !changing { wokeAt = nil }
         if isChanging == changing { takeAway(text) }
         // One that can't go stays for you to see.
         let gone = Set(sentItems.filter { !$0.staysBehind }.map(\.id))
@@ -674,9 +687,9 @@ final class ComposerModel {
         guard isLoaded else { return nil }
         if let aside, waiting != nil, let pending {
             let next = following(aside, pending)
-            return ComposerDraft(text: next.text, items: next.items, changedAt: now())
+            return ComposerDraft(text: next.text, items: next.items, changedAt: now(), wokeAt: wokeAt)
         }
-        return ComposerDraft(text: words, items: aside?.items ?? items, changedAt: now())
+        return ComposerDraft(text: words, items: aside?.items ?? items, changedAt: now(), wokeAt: wokeAt)
     }
 
     /// The opening has already been committed on disk. An edit keeps the ordinary draft aside.

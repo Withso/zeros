@@ -6,7 +6,8 @@ import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import type { HostIdentity } from "./host-db";
 import { RelayRetry } from "./relay-retry";
 
-export const MACHINE_REMOVED = "This computer was removed from your Zeros account. Run zeros host release --this-computer-only, then enroll it again.";
+export const REMOVAL_NOTICE = "This computer was removed from your Zeros account.";
+export const MACHINE_REMOVED = REMOVAL_NOTICE + " Run zeros host release --this-computer-only, then enroll it again.";
 /** Its owner removed this computer, so only they may add it again. */
 export class MachineRemovedError extends Error { constructor() { super(MACHINE_REMOVED); } }
 
@@ -48,8 +49,17 @@ export class NamedRoom {
   private asking?: Promise<RoomAnswer>;
   private timer?: NodeJS.Timeout;
   private retry = new RelayRetry();
+  private reportAfter = 0;
 
   constructor(private readonly deps: { name(): Promise<RoomAnswer>; removed(): void; signal: AbortSignal }) {}
+
+  /** An optional directory hint. Only another hint may retry it, never the access-check timer. */
+  async requested(): Promise<void> {
+    const now = performance.now();
+    if (this.kept || this.asking || this.deps.signal.aborted || now < this.reportAfter) return;
+    this.reportAfter = now + 10 * 60_000;
+    if (await this.deps.name() === "kept") this.kept = true;
+  }
 
   /** The next answer. Without one it asks again by itself. */
   tell(): Promise<RoomAnswer> {

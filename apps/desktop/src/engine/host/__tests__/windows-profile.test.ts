@@ -6,7 +6,20 @@ import { afterEach, describe, expect, test } from "vitest";
 import { readHostLedgerId } from "../host-db";
 import { hostProfileLayout } from "../profile";
 import { openHostProfile } from "../start";
-import { assertWindowsStorage, createPrivateWindowsProfile, localWindowsPath, windowsStorageCheck } from "../windows-profile";
+import { inspectWindowsFile, assertWindowsStorage, createPrivateWindowsProfile, localWindowsPath, windowsStorageCheck } from "../windows-profile";
+
+test("an asynchronous inspection covers only the same file in the same folder", async () => {
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "inspect-"))), file = path.join(root, "marker");
+  try {
+    writeFileSync(file, "old");
+    const checked = await inspectWindowsFile(root, file, new AbortController().signal, async () => {});
+    expect(() => checked(root, [file])).not.toThrow();
+    expect(() => checked(root, [file + ".other"])).toThrow();
+    rmSync(file);
+    writeFileSync(file, "new");
+    expect(() => checked(root, [file])).toThrow();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test("accepts only ordinary absolute drive paths for Windows profile storage", () => {
   expect(localWindowsPath("C:\\Users\\Test User\\O'Brien [a]")).toBe(true);

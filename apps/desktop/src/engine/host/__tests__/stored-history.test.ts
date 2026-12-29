@@ -219,3 +219,29 @@ it("cleans one invalid attachment label or location without losing the rest of t
     { title: "Edit", toolCallId, locations: [{ path: "readme" }] },
   ]);
 });
+
+it("shares one monthly slot between Mac readers and reports the latest change only when shown", async () => {
+  const { ChatSlots } = await import("../chat-slots");
+  vi.useFakeTimers();
+  const a = connect(), b = connect();
+  const slots = new ChatSlots({ count: 200, position: 10, server: 0 });
+  const selection = new Set([scope.workspaceId + "/" + chatId]);
+  for (const { history } of [a, b]) {
+    history.focus(selection);
+    history.pace(slots);
+    history.page(scope, ask, allowed);
+  }
+  write(row("first"));
+  vi.advanceTimersByTime(1000);
+  expect([a.events.length, b.events.length]).toEqual([1, 0]);
+  a.history.focus(new Set());
+  write(row("second"));
+  vi.advanceTimersByTime(20000);
+  expect([a.events.length, b.events.length]).toEqual([1, 1]);
+  expect(b.events[0]!.cursor).toBe(tail(b.history.page(scope, ask, allowed)).cursor);
+  vi.advanceTimersByTime(20000);
+  expect(a.events).toHaveLength(1);
+  a.history.focus(selection);
+  vi.advanceTimersByTime(1);
+  expect(a.events).toHaveLength(2);
+});

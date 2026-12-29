@@ -16,15 +16,18 @@ export type StreamInfo = z.infer<typeof streamInfo>;
 export const keyOf = (p: Route) => p.stream + ":" + p.generation;
 
 /** A request header naming what this peer can read; the room then says what it does. */
-export const RELAY_FEATURES = { "x-relay-features": "split-rates, slow" } as const;
+export const RELAY_FEATURES = { "x-relay-features": "split-rates, slow, many" } as const;
 /** What a host asks for on `/host`: also recovery passes, which only a host restores. */
-export const HOST_RELAY_FEATURES = { "x-relay-features": "split-rates, recovery, slow" } as const;
+export const HOST_RELAY_FEATURES = { "x-relay-features": "split-rates, recovery, slow, many" } as const;
 export const initialPace = { slow: z.literal(true).optional(), resetIn: z.int().positive().max(86_400_000).optional() };
 export const paceNotice = z.strictObject({ kind: z.literal("pace"), slow: z.boolean(), resetIn: initialPace.resetIn });
 /** The room charges each socket only for its own records. */
 const rates = z.literal("split").optional();
 /** The room keeps recovery passes and takes restores from this host socket. */
-const features = z.tuple([z.literal("recovery")]).optional();
+const features = z.array(z.enum(["recovery", "many"])).min(1).max(2).refine(items => new Set(items).size === items.length).optional();
+/** Sessions, concurrent handshakes and one pairing. Keep spare channels for control and closing links. */
+export const relayStreams = (many: boolean) => many ? 32 + 16 + 1 : 4 + 4 + 1;
+export const relayChannels = (many: boolean) => relayStreams(many) + 7;
 /** Why a room did not take a restored pass; the host keeps no pass it refused. */
 export const restoreRefusal = z.enum(["expired", "invalid", "conflict", "revoked", "limit"]);
 export type RestoreRefusal = z.infer<typeof restoreRefusal>;
