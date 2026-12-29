@@ -3,7 +3,7 @@ import { checkContent, checkPath, pathKey, Refusal } from "@zeros/protocol/drive
 import type { Entry, Writer } from "@zeros/protocol/drive/decide";
 import type { Operation } from "@zeros/protocol/drive/rules";
 import { Storage, limits, content, type Sweep, type Start } from "./storage";
-import { maxTicket, removal, spaceChange, verify, type Ticket } from "./ticket";
+import { maxTicket, removal, spaceChange, verify, verifyUpgrade, type Ticket } from "./ticket";
 
 import { deletePage, empty } from "./emptying";
 import { Cleaning } from "./cleaning";
@@ -23,12 +23,13 @@ const maxFrame = 1000000;
 const deny = () => new Response(null, { status: 403 });
 function authorize(request: Request, env: Env) {
   const drive = new URL(request.url).pathname.slice(1);
-  const ticket = verify(
+  const ticket = verifyUpgrade(
     env.TICKET_KEY,
     request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? null,
     drive,
     Date.now(),
   );
+  if (ticket === "expired") return new Response(null, { status: 401 });
   if (ticket && request.headers.get("Upgrade")?.toLowerCase() === "websocket") return { drive, ticket };
 }
 export default {
@@ -56,6 +57,7 @@ export default {
     }
     if (!request.headers.has("Upgrade")) return transfer(request, env);
     const grant = authorize(request, env);
+    if (grant instanceof Response) return grant;
     if (!grant) return deny();
     return env.ROOMS.getByName(grant.drive).fetch(request);
   },
@@ -291,6 +293,7 @@ export class Room extends DurableObject<Env> {
   }
   async fetch(request: Request) {
     const auth = authorize(request, this.env);
+    if (auth instanceof Response) return auth;
     if (!auth || !this.env.ROOMS.idFromName(auth.drive).equals(this.ctx.id)) return deny();
     const { ticket, drive } = auth;
     if (this.revoked(ticket)) return deny();

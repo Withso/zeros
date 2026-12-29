@@ -132,13 +132,15 @@ class Replica {
     this.socket?.close();
     this.options.report?.(this.drive, "expired");
   }
+  private remaining() {
+    return JSON.parse(Buffer.from(this.ticket.split(".")[0], "base64url").toString()).expires - Date.now();
+  }
   private watchExpiry() {
     clearTimeout(this.expiry);
-    const { expires } = JSON.parse(Buffer.from(this.ticket.split(".")[0], "base64url").toString());
-    // The server remains authoritative if the local wall clock is skewed.
-    if (expires > Date.now()) this.expiry = setTimeout(() => this.expire(), expires - Date.now()).unref();
+    this.expiry = setTimeout(() => this.expire(), this.remaining()).unref();
   }
   private async connect() {
+    if (this.remaining() <= 0) return this.expire();
     this.paused = true;
     const socket = new Connection(
       this.options.origin,
@@ -260,7 +262,7 @@ class Replica {
       }, 600000).unref();
     } catch (error) {
       socket.close();
-      if (!this.stopped) throw error;
+      if (!this.stopped && !this.expired) throw error;
     }
   }
   scan() {
@@ -351,6 +353,14 @@ class Replica {
         if (!this.full) this.options.report?.(this.drive, "full");
         this.full = true;
       } else this.folders.find((f) => f.place === s.place)?.refused.set(s.path, code);
+      if (code !== "unavailable") {
+        if (this.db.refused(s)) {
+          this.failures.delete(JSON.stringify([s.place, s.k]));
+          return;
+        }
+        // The file may have vanished while its sent marker prevented cancellation.
+        this.folders.find((f) => f.place === s.place)?.touch(s.k, s.path);
+      }
       this.defer(s, code === "full" ? 60000 : code === "unavailable" ? 5000 : 15000);
       return;
     }

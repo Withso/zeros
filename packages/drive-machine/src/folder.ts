@@ -328,7 +328,7 @@ export class Folder {
         else if (copy.size <= automatic && head?.id === copy.id) {
           const first = this.missing.get(key) ?? performance.now();
           if (!this.missing.has(key)) this.disappeared = first;
-          const left = 5000 - performance.now() + this.disappeared;
+          const left = Math.min(first + 30000, this.disappeared + 5000) - performance.now();
           if (left > 0) {
             this.missing.set(key, first);
             this.later(key, left + 10);

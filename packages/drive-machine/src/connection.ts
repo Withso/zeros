@@ -89,7 +89,7 @@ export class Connection {
         closed(
           code === 4001
             ? "replaced"
-            : code === 4003 && reason.toString() === "expired"
+            : expired || (code === 4003 && reason.toString() === "expired")
               ? "expired"
               : code === 4003 || denied
                 ? "removed"
@@ -97,9 +97,11 @@ export class Connection {
         );
       });
     });
-    let denied = false;
+    let denied = false,
+      expired = false;
     ws.on("error", (error) => {
-      denied = error.message.includes("403");
+      expired = error.message === "Unexpected server response: 401";
+      denied = error.message === "Unexpected server response: 403";
     });
     ws.on("message", (data) => {
       try {

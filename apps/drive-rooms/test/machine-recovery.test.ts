@@ -279,3 +279,89 @@ it.each(["removed", "replaced"])("reports %s and stops even after renewal", asyn
   await delay(1300);
   expect((await h.inspect(d).stats()).counter).toBe(0);
 });
+
+it("replaces or cancels a refused new file when space runs out", async () => {
+  const d = "fullfix",
+    f = root(d, "a"),
+    said: string[] = [];
+  const a = await open(d, "a", ticket(d, "a", { limit: 100, org: d }), undefined, (_, e) => said.push(e));
+  writeFileSync(join(f, "report"), "x".repeat(400));
+  writeFileSync(join(f, "gone"), "y".repeat(300));
+  await expect.poll(() => said).toEqual(["full"]);
+  writeFileSync(join(f, "report"), "short");
+  rmSync(join(f, "gone"));
+  await expect.poll(() => a.pending, { timeout: 5000 }).toBe(0);
+  await expect.poll(() => a.list(d)).toMatchObject([{ path: "report", bytes: 5 }]);
+});
+
+it("pauses before connecting with an expired ticket and resumes with a fresh one", async () => {
+  const d = "late",
+    said: string[] = [];
+  const a = await open(d, "a", ticket(d, "a", { expires: Date.now() - 60000 }), undefined, (_, e) => said.push(e));
+  expect(said).toEqual(["expired"]);
+  const c = await connect(h, d, "peer");
+  c.send("save", { entries: [entry("x", "1")] });
+  await c.next("answers");
+  c.close();
+  await a.renew(ticket(d, "a"));
+  await expect.poll(() => read(join(root(d, "a"), "x"))).toBe("1");
+});
+
+it("recognizes room expiry even with a slow local clock", async () => {
+  const d = "slowclock",
+    said: string[] = [];
+  const now = Date.now();
+  const token = ticket(d, "a", { expires: now - 60000 });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now - 90000);
+  const a = await open(d, "a", token, undefined, (_, e) => said.push(e));
+  clock.mockRestore();
+  expect(said).toEqual(["expired"]);
+  await a.renew(ticket(d, "a"));
+  expect(existsSync(join(root(d, "a"), ".zeros-drive"))).toBe(true);
+});
+
+it("bounds the quiet period for each deletion even when other files keep disappearing", async () => {
+  const d = "locks",
+    a = await open(d, "a"),
+    f = root(d, "a");
+  const c = await connect(h, d, "peer");
+  const paths = ["old", "lock", "keep"];
+  c.send("save", { entries: paths.map((path) => entry(path, "v")) });
+  await c.next("answers");
+  c.close();
+  await expect.poll(() => paths.every((p) => read(join(f, p)) === "v")).toBe(true);
+  // Advance the monotonic clock between events, as if the worker were
+  // suspended, without running the timer for the first disappearance.
+  let now = performance.now();
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  rmSync(join(f, "old"));
+  await delay(150);
+  now += 29000;
+  rmSync(join(f, "lock"));
+  await delay(150);
+  now += 1500;
+  await a.scan();
+  await expect.poll(() => a.list(d).some((r) => r.path === "old"), { timeout: 2500 }).toBe(false);
+  expect(a.list(d).some((r) => r.path === "lock")).toBe(true);
+});
+
+it("keeps the sent bytes through a restart until a definite refusal releases the next edit", async () => {
+  const { Journal } = await import("../../../packages/drive-machine/src/journal");
+  const state = join(dir, "in-flight");
+  let db = new Journal(state, "room");
+  try {
+    db.enqueue("a", "note", undefined, Buffer.from("first"), "old");
+    const [first] = db.batch();
+    db.sending([first]);
+    db.enqueue("a", "note", undefined, Buffer.from("second"), "new");
+    db.close();
+    db = new Journal(state, "room");
+    expect(db.batch()).toEqual([first]);
+    expect(db.pending).toBe(2);
+    expect(db.refused(first)).toBe(true);
+    expect(db.pending).toBe(1);
+    expect(db.bytes(db.batch()[0]).toString()).toBe("second");
+  } finally {
+    db.close();
+  }
+});

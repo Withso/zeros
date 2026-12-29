@@ -85,11 +85,12 @@ export class Journal {
     }
     return stmt;
   }
-  transaction(fn: () => void) {
+  transaction<T>(fn: () => T) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      fn();
+      const result = fn();
       this.db.exec("COMMIT");
+      return result;
     } catch (e) {
       this.db.exec("ROLLBACK");
       throw e;
@@ -256,6 +257,17 @@ export class Journal {
   sending(saves: Save[]) {
     this.transaction(() => {
       for (const s of saves) this.sql("INSERT OR IGNORE INTO sent VALUES(?)").run(s.uuid);
+    });
+  }
+  // A definite refusal leaves the base untouched. An edit made while
+  // awaiting that answer can already be waiting behind this save.
+  refused(s: Save) {
+    return this.transaction(() => {
+      this.sql("DELETE FROM sent WHERE uuid=?").run(s.uuid);
+      if (!this.sql("SELECT 1 FROM saves WHERE place=? AND k=? AND n>?").get(s.place, s.k, s.n)) return false;
+      this.sql("DELETE FROM detached WHERE uuid=?").run(s.uuid);
+      this.sql("DELETE FROM saves WHERE n=? AND uuid=?").run(s.n, s.uuid);
+      return true;
     });
   }
   cancelNew(place: string, key: string) {
