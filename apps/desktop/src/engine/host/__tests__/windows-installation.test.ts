@@ -108,7 +108,8 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     const minutesLater = () => {
       for (const file of ["install.lock", "run.lock", "update.lock"].map(name => join(root, name)).filter(file => fs.existsSync(file))) {
         const lock = JSON.parse(fs.readFileSync(file, "utf8"));
-        fs.writeFileSync(file, JSON.stringify({ ...lock, at: lock.at - 600_000 }));
+        // One that a test holds itself stays as it is.
+        if (lock.pid !== process.pid) fs.writeFileSync(file, JSON.stringify({ ...lock, at: lock.at - 600_000 }));
       }
     };
     const install = (from: string, more?: NodeJS.ProcessEnv) => {
@@ -300,7 +301,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     const left = JSON.parse(fs.readFileSync(lock, "utf8")), unfinished = [...pc.next.slice(0, -1), hash(join(pc.root, NAMES.at(-1)!))];
     expect(unfinished).not.toEqual(pc.next);
     // This one has run since before the lock was made, so nothing tells it from the owner.
-    fs.writeFileSync(lock, JSON.stringify({ ...left, pid: process.pid }));
+    fs.writeFileSync(lock, JSON.stringify({ ...left, pid: process.pid, at: Date.now() }));
     expect(pc.typed("cmd", ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
     expect([pc.digests(), pc.read("why")]).toEqual([unfinished, expect.stringContaining("Another update or roll-back")]);
     fs.writeFileSync(lock, JSON.stringify(left));
