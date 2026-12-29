@@ -1,5 +1,4 @@
 import { MacRemoteAccess, useMacAccess } from "./mac-remote-access";
-import { REMOTE_AUTHORITY_REFUSALS, type RemoteAuthorityRefusal } from "@zeros/protocol/remote-authority";
 import { ChevronDown, Ellipsis, Laptop, Server } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { Button } from "../../shared/ui/primitives/button";
@@ -21,7 +20,7 @@ import { MachineAgents } from "./machine-agents";
 import { MachineUpdate } from "./machine-update";
 import { MachinePeoplePage } from "./machine-people-page";
 import { useAdministeredMachines, useOwnMachines } from "./machine-people-store";
-import { PAUSED_BY_ZEROS } from "../remote-hosts/remote-chat-words";
+import { connectRefusal, NOT_ADDED, useConnectionLine } from "../remote-hosts/connection-line";
 import { OfflineChats } from "./offline-chats";
 import { PairedMachines } from "./paired-machines";
 import { askedForMachine, askForMachine, askForMachineAgent, subscribeAskedMachine } from "./settings-navigation";
@@ -32,18 +31,6 @@ type ListedMachine = ComponentProps<typeof MachinePeoplePage>["machine"];
 export type OpenMachine = { machine: ListedMachine | null; hostId: string; name: string };
 
 const choices = { ask: "Ask", keep: "Keep in background", stop: "Quit completely" };
-
-const REFUSED: Record<string, string> = {
-  "ssh-key-changed": "This computer’s SSH key changed. Check that it’s the same computer, then add it again.",
-  "device-key-changed": "This computer no longer has the identity you added. Check that it’s the same computer, then add it again.",
-  "relay-full": "This computer has as many devices connected as it can take. Try again when one has left.",
-  "relay-allowance-used": "This computer used its connection allowance for today. Zeros connects again after midnight UTC.",
-};
-
-const ENDED = "This Mac’s access to that computer has ended. Add it again.";
-const connectRefusal = (reason = "", own = false) => own && reason === "not-a-member" ? ENDED : Object.hasOwn(REMOTE_AUTHORITY_REFUSALS, reason) ? REMOTE_AUTHORITY_REFUSALS[reason as RemoteAuthorityRefusal]
-  : reason === "access-revoked" || reason === "access-expired" ? ENDED
-    : Object.hasOwn(REFUSED, reason) ? REFUSED[reason]! : "Couldn’t connect to this machine.";
 
 /** What each way of ending it does, in the menu and on the computer's own page. */
 const ENDINGS = {
@@ -88,8 +75,6 @@ function MachineEndings({ machine, onForget, onRemove }: { machine: RemoteMachin
   </SettingsGroup>;
 }
 
-const NOT_ADDED = "Not added on this Mac";
-
 const machineIcon = <Server className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden />;
 
 const AddButton = ({ name, onAdd }: { name: string; onAdd(): void }) => <Button variant="secondary" aria-label={`Add ${name}`} onClick={onAdd}>Add</Button>;
@@ -112,10 +97,11 @@ function UnaddedRow({ machine, onAdd, onRemove }: { machine: ListedMachine; onAd
   );
 }
 
-function MachineRow({ machine, onAdd, onForget, onRemove, onOpen }: { machine: RemoteMachine; onAdd?(): void; onForget(): void; onRemove?(): void; onOpen?(): void }) {
+function MachineRow({ machine, active, onAdd, onForget, onRemove, onOpen }: { active: boolean; machine: RemoteMachine; onAdd?(): void; onForget(): void; onRemove?(): void; onOpen?(): void }) {
   const [busy, setBusy] = useState(false);
   const name = machineName(machine.name);
-  const state = machine.takenOff ? NOT_ADDED : machine.noAccess ? "No access" : machine.connected ? "Online" : machine.paused ? PAUSED_BY_ZEROS : "Offline";
+  const explanation = useConnectionLine(machine, active);
+  const state = explanation ?? (machine.connected || machine.recovering ? "Online" : "Offline");
   const row = { leading: machineIcon, label: <bdi>{name}</bdi>, hint: machine.local ? `This Mac · ${state}` : state };
   const menu = (
     <DropdownMenu>
@@ -127,7 +113,7 @@ function MachineRow({ machine, onAdd, onForget, onRemove, onOpen }: { machine: R
       <DropdownMenuContent align="end">
         {!machine.connected && !machine.takenOff && <DropdownMenuItem onSelect={() => {
           setBusy(true);
-          void connectMachine(machine).then(result => { if (result && !result.ok) toast.error(connectRefusal(result.reason, machine.organizationId === null)); }, () => toast.error(connectRefusal()))
+          void connectMachine(machine).then(result => { if (result && !result.ok && result.reason !== "relay-allowance-used") toast.error(connectRefusal(result.reason, machine.organizationId === null)); }, () => toast.error(connectRefusal()))
             .finally(() => setBusy(false));
         }}>Connect</DropdownMenuItem>}
         {mayDisconnect(machine) && <EndingItem what="disconnect" onSelect={() => void disconnect(machine, setBusy)} />}
@@ -317,7 +303,7 @@ export function MachinesPanel({ surfaceActive = true, openMachine = null, onOpen
       <SettingsGroup title="Machines" aria-label="Machines">
         {machines.map(row => {
           const machine = administered.get(row.hostId);
-          return <MachineRow key={row.pairing} machine={row} onAdd={addition(row)} onForget={() => setDialog(row)}
+          return <MachineRow key={row.pairing} active={surfaceActive} machine={row} onAdd={addition(row)} onForget={() => setDialog(row)}
             onRemove={removal(row)}
             onOpen={onOpenMachine && mayOpen(row) && (machine || !row.takenOff) ? () => onOpenMachine({ machine: machine ?? null, hostId: row.hostId, name: machineName(row.name) }) : undefined} />;
         })}

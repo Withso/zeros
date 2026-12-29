@@ -6,7 +6,7 @@ import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
 import { setRemoteChatsKnown } from "../../../state/remote-workspace-catalog";
-import { RemoteComputerExpired, useRemoteChatsOffline, useRemoteComputerExpired, useRemoteComputerOffline, useRemoteComputerPaused } from "../remote-computer-expired";
+import { RemoteChatOffline, RemoteComputerExpired, useRemoteChatsOffline, useRemoteComputerExpired, useRemoteComputerOffline, useRemoteComputerPaused } from "../remote-computer-expired";
 import type { RemoteHostsMessage } from "../../../platform/bridge/remote-host-bridge";
 
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -47,6 +47,24 @@ it("takes the place of that computer's workspace until it answers, and of no oth
   report({ connected: true });
   expect(parent.textContent).toBe("private workprivate work");
   act(() => setRemoteChatsKnown(key, true));
+  act(() => root.render([key, "/local", "cloud://org/workspace"].map(folder =>
+    createElement(RemoteChatOffline, { key: folder, chat: { id: "chat", folder } }))));
+  report({ state: "unreachable", recovering: true });
+  expect(parent.textContent).toBe("");
+  report({ state: "unreachable", cause: "relay-host-offline" });
+  expect(parent.textContent).toBe("Can’t be reached. It may be off or asleep.");
+  report({ state: "unreachable", cause: "relay-unavailable" });
+  expect(parent.textContent).toBe("Zeros can’t be reached.");
+  report({ connected: true, cause: "offline" });
+  expect(parent.textContent).toBe("This computer is offline.");
+  report({ state: "relay-full" });
+  expect(parent.textContent).toContain("as many devices");
+  act(() => root.render(createElement(RemoteChatOffline, { chat: { id: "chat", folder: key } }, "Loading conversation…")));
+  expect(parent.textContent).toContain("as many devices");
+  report({ connected: true });
+  expect(parent.textContent).toBe("Loading conversation…");
+  report({ state: "unreachable", cause: "relay-unavailable" });
+  expect(parent.textContent).toBe("Zeros can’t be reached.");
 });
 
 it("says right after a start that it is connecting, and Offline once nobody answered", async () => {

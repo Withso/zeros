@@ -7,7 +7,7 @@ import { getOrganizationStoreGeneration } from "../team/team-store";
 /** A computer that takes longer to come back may not be updating at all. */
 const LONGEST_MS = 3 * 60_000;
 
-interface Seen { pairing: string; account: number; ended?: { at: number; timer: ReturnType<typeof setTimeout> } }
+interface Seen { version: string; pairing: string; account: number; ended?: { at: number; timer: ReturnType<typeof setTimeout> } }
 /** Computers whose last answer to this app was that an update waits or runs. */
 const seen = new Map<string, Seen>();
 const listeners = new Set<() => void>();
@@ -41,19 +41,23 @@ export function heardOfUpdate(hostId: string, pairing: string, account: number, 
   // At night a computer only looks for a newer version, which ends no connection.
   const moving = said && said !== "none" && said.available && (said.state === "waiting" || said.state === "updating");
   if (account !== getOrganizationStoreGeneration()) return;
-  if (!moving) return forget(hostId);
+  if (!moving || !said.available) return forget(hostId);
   const known = seen.get(hostId);
-  if (known?.pairing === pairing && known.account === account) return;
+  if (known?.pairing === pairing && known.account === account && known.version === said.available) return;
   forget(hostId);
-  seen.set(hostId, { pairing, account });
+  seen.set(hostId, { pairing, account, version: said.available });
   stopFollowing ??= onRemoteRouterChange(follow);
 }
 
 /** Whether this computer is away for an update, as far as this app knows. */
 export function useAwayForUpdate(hostId: string): boolean {
+  return !!useUpdatingVersion(hostId);
+}
+
+export function useUpdatingVersion(hostId: string): string | null {
   return useSyncExternalStore(subscribe, () => {
     const known = seen.get(hostId);
-    return !!known?.ended && known.account === getOrganizationStoreGeneration() && Date.now() - known.ended.at < LONGEST_MS;
-  }, () => false);
+    return !!known?.ended && known.account === getOrganizationStoreGeneration() && Date.now() - known.ended.at < LONGEST_MS ? known.version : null;
+  }, () => null);
 }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };

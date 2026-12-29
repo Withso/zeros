@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { type ReactNode, useSyncExternalStore } from "react";
 import { ServerOff } from "lucide-react";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import { isRemoteDestinationValue, remoteTargetForValue } from "@zeros/protocol/remote-host";
@@ -7,6 +7,7 @@ import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { useRemoteChatsKnown } from "../../state/remote-workspace-catalog";
 import { useIsNewRemoteChat } from "../../state/remote-new-chats";
 import { TRANSCRIPT_STATUS_ROW_CLS } from "../agent/composer-shell";
+import { useConnectionLine } from "./connection-line";
 import { CHAT_OFFLINE, CONNECTING, offlineLine } from "./remote-chat-words";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 
@@ -88,10 +89,23 @@ export function useRemoteChatsOffline(folder: string | null | undefined): boolea
   return !useRemoteChatsKnown(folder) && offline;
 }
 
-/** In a chat of which nothing is on this device, while its computer isn't connected. One that is only here has nothing to wait for. */
-export function RemoteChatOffline({ chat }: { chat: { id: string; folder: string } }) {
+export function RemoteChatOffline({ chat, empty = true, active = true, children }: {
+  chat: { id: string; folder: string }; empty?: boolean; active?: boolean; children?: ReactNode;
+}) {
+  const host = useSyncExternalStore(onRemoteRouterChange, () => {
+    try {
+      const target = remoteTargetForValue(chat.folder);
+      return target ? activeRemoteHostBridge()?.host(target.hostId) : undefined;
+    } catch {
+      return undefined;
+    }
+  }, () => undefined);
   const offline = useRemoteComputerOffline(chat.folder), isNew = useIsNewRemoteChat(chat.id), line = useRemoteOfflineLine(chat.folder);
-  return offline && !isNew ? <p role="status" className={TRANSCRIPT_STATUS_ROW_CLS}>{line(CHAT_OFFLINE)}</p> : null;
+  const explanation = useConnectionLine(host, active);
+  if ((!offline && host?.cause !== "offline") || isNew || host?.recovering || host?.expired) return children;
+  if (children && !explanation) return children;
+  const text = host?.paused ? line(CHAT_OFFLINE) : explanation ?? (empty ? line(CHAT_OFFLINE) : null);
+  return text ? <p role="status" className={TRANSCRIPT_STATUS_ROW_CLS}>{text}</p> : null;
 }
 
 /** In place of the workspace's chats and tools. */
