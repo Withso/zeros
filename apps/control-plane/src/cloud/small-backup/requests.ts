@@ -1,0 +1,77 @@
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { z } from "zod";
+import type { CloudAgentCredentialKeys } from "../../agent-credentials/agent-credential-envelope.js";
+import { cloudStorageClient, presignCloudStorage, type StaticCloudStorage } from "../storage-credentials.js";
+import { check } from "./git.js";
+import { issueKey, unlockKey, type Envelope } from "./keys.js";
+import type { Address } from "./object.js";
+import { GRANT_SECONDS, type SmallBackupStops } from "./stop-store.js";
+import { validate, type Pointer } from "./storage.js";
+
+export function signedObjects(storage: StaticCloudStorage) {
+  const client = cloudStorageClient(storage, 1), Bucket = storage.bucket;
+  return {
+    put: (Key: string) => presignCloudStorage(client, new PutObjectCommand({ Bucket, Key, IfNoneMatch: "*" }), GRANT_SECONDS, storage),
+    range: (Key: string, size: number) => presignCloudStorage(client,
+      new GetObjectCommand({ Bucket, Key, Range: `bytes=0-${size - 1}` }), GRANT_SECONDS, storage),
+    async head(Key: string, signal: AbortSignal) {
+      return (await client.send(new HeadObjectCommand({ Bucket, Key }), { abortSignal: signal })).ContentLength;
+    },
+  };
+}
+
+const bytes = (count: number) => z.base64url().max(64).transform(s => Buffer.from(s, "base64url")).refine(b => b.length === count);
+const receipt = z.strictObject({ size: z.int(), listBytes: z.int(), digest: z.string().regex(/^[a-f0-9]{64}$/),
+  keep: z.enum(["latest", "older"]).optional(),
+  envelope: z.strictObject({ keyVersion: z.int().positive(), ciphertext: bytes(32), nonce: bytes(12), authTag: bytes(16) }) });
+const request = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("ticket"), id: z.uuid() }),
+  z.strictObject({ op: z.literal("finish"), id: z.uuid(), lastUse: z.int(), upload: receipt.optional() }),
+]);
+
+// The helper can ask any replica. Only the database selects objects and checks
+// the current boot. Never put a URL, key or machine output in the command.
+export function smallBackupRequests(store: Pick<SmallBackupStops, "ticket" | "finish">, storage: ReturnType<typeof signedObjects>,
+  keys: CloudAgentCredentialKeys) {
+  function encoded(address: Address, envelope: Envelope) {
+    const key = unlockKey(address, envelope, keys);
+    try { return key.toString("base64url"); } finally { key.fill(0); }
+  }
+  async function prior(slot?: Pointer) {
+    if (!slot) return;
+    try {
+      validate(slot);
+      const { object, version, workspace, madeAt, size, listBytes } = slot;
+      return { address: { object, version, workspace, madeAt }, size, listBytes,
+        url: await storage.range(object, listBytes), key: encoded(slot, slot.envelope) };
+    } catch { return; } // An unreadable list cannot prevent the next save.
+  }
+  return async (token: string, body: unknown, signal: AbortSignal) => {
+    const input = request.parse(body);
+    const auth = { token, id: input.id };
+    const { address, snapshot, latest, older } = await store.ticket(auth);
+    signal.throwIfAborted();
+    if (input.op === "ticket") {
+      const [url, first, second] = await Promise.all([storage.put(address.object), prior(latest), prior(older)]);
+      const envelope = issueKey(address, keys);
+      signal.throwIfAborted();
+      return { address, snapshot, url, latest: first, older: second, key: encoded(address, envelope),
+        envelope: { keyVersion: envelope.keyVersion, ciphertext: envelope.ciphertext.toString("base64url"),
+          nonce: envelope.nonce.toString("base64url"), authTag: envelope.authTag.toString("base64url") } };
+    }
+    check(snapshot.lastUse === input.lastUse);
+    if (input.upload) {
+      const { keep, ...receipt } = input.upload;
+      validate(receipt);
+      check(!keep || snapshot[keep]);
+      // Reopen the server-issued envelope against this exact object before
+      // accepting a receipt. R2 confirms length, recovery checks all bytes.
+      unlockKey(address, receipt.envelope, keys).fill(0);
+      check(await storage.head(address.object, signal) === receipt.size);
+      signal.throwIfAborted();
+      await store.finish(auth, snapshot, { ...address, ...receipt }, keep && snapshot[keep]);
+    } else await store.finish(auth, snapshot);
+    return { ok: true as const };
+  };
+}
+export type MachineTicket = Exclude<Awaited<ReturnType<ReturnType<typeof smallBackupRequests>>>, { ok: true }>;
