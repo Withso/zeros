@@ -360,6 +360,8 @@ class QueueFlowTest : AboveFlow() {
         waitFor(hasText(reason))
         // First the card of the workspace, then the one of the message.
         compose.mainClock.advanceTimeBy(3_000)
+        compose.waitForIdle()
+        Screenshots.save(compose.pictureWithDialogs(), "session-125-reason")
         press("Try again")
         app.waitUntil { asleep.state == WorkspaceState.Starting }
         compose.runOnIdle { app.cloud.wake(asleep) }

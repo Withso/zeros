@@ -522,6 +522,18 @@ class ChangesAppTest {
     }
 
     @Test
+    fun aWorkspaceThatFailedWithTheSleepRules() {
+        asleep.fields["wakesOnUseUntil"] = kotlinx.serialization.json.JsonNull
+        app.cloud.fail(asleep)
+        open(asleep)
+        openChanges(row = "Changes")
+        val reason = compose.activity.getString(SessionR.string.workspace_details_failed_execution_first_boot_failed)
+        waitFor(reason.replace("Start it", "Wake it"))
+        text("Wake workspace").assertIsDisplayed()
+        save("failed-rules")
+    }
+
+    @Test
     fun withoutANetworkWhatWasReadStaysAndTheRestComesLater() {
         open()
         openChanges()
