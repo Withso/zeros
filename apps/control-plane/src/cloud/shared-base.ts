@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { withSystemTx, type Tx } from "../db.js";
 import type { CloudV2SharedBaseOverride } from "../config.js";
-import type { CloudV2Compute } from "./boat.js";
+import { deleteBoatMachine, type CloudV2Compute } from "./boat.js";
 import { installBase } from "./computer.js";
 import { cloudV2BoatSnapshotName, cloudV2ResourcePrefix, cloudV2SandboxName, cloudV2SharedBaseName, cloudV2SharedSnapshotReference, cloudV2SnapshotName, type CloudV2ResourceOwner } from "./resource-names.js";
 import { buildClaimAllowed } from "./runtime-build-drain.js";
@@ -422,7 +422,7 @@ export async function buildSharedBase(deps: SharedBaseBuildDeps, input: SharedBa
     return { code, name, runtime12, nextAttemptAt: nextAttemptAt?.toISOString() ?? null };
   } finally {
     clearInterval(beat);
-    if (sandboxId) await compute.delete(sandboxId).then(() => bases.builderGone(name)).catch(() => {});
+    if (sandboxId) await deleteBoatMachine(compute, sandboxId, { kind: "base-build" }).then(() => bases.builderGone(name)).catch(() => {});
   }
 }
 
@@ -476,7 +476,7 @@ export async function cleanupSharedBaseBuilders(deps: Pick<SharedBaseBuildDeps, 
         try { ({ sandboxId } = await compute.create(sharedBaseBuilderInput(scope, row.build_id, row.created_at))); }
         catch (error) { if (!notFound(error)) throw error; }
       }
-      if (sandboxId && !row.builder_deleted_at) await compute.delete(sandboxId);
+      if (sandboxId && !row.builder_deleted_at) await deleteBoatMachine(compute, sandboxId, { kind: "base-build" });
       if (sandboxId || row.builder_create_pending) await bases.builderGone(row.name);
       if (row.state === "failed" && row.save_requested_at && !row.deleted_at) await removeSnapshot(deps, row.name);
     } catch { /* Tried again at the next pass. */ }

@@ -2036,6 +2036,25 @@ describe("cloud v2 checkpoint retries", () => {
     expect(old.store.checkpointForkGone).toHaveBeenCalledWith(WS, PENDING);
   });
 
+  it("records separate deletion receipts for the backup fork, kept machine and workspace", async () => {
+    const checkpointRetryFork = { attempt: PENDING, name: "zeros-alpha-backup", source: "bx_abc1", requestedAt: new Date(NOW - 60_000).toISOString(), sandboxId: "bx_fork1" };
+    const f = setup([workspace("deleting", { boatSandboxId: "bx_abc1", checkpointRetryFork })], { checkpoints: checkpointsFake() });
+    vi.mocked(f.store.keptMachinesForDeletion).mockResolvedValueOnce(["bx_kept1"]);
+    const record = vi.fn();
+    f.compute.recordDeletion = record;
+    vi.mocked(f.compute.delete).mockImplementation(async targetId => ({
+      id: `bdop_${targetId === "bx_fork1" ? "a".repeat(32) : targetId === "bx_kept1" ? "c".repeat(32) : "b".repeat(32)}`, targetId, kind: "sandbox" as const,
+      requestedAt: new Date(NOW).toISOString(), status: "pending" as const, completedAt: null,
+    }));
+    await f.lifecycle.tick();
+    expect(record.mock.calls).toEqual([
+      [expect.objectContaining({ targetId: "bx_fork1" }), { kind: "backup-copy", workspaceId: WS, organizationId: "org" }],
+      [expect.objectContaining({ targetId: "bx_kept1" }), { kind: "workspace", workspaceId: WS, organizationId: "org" }],
+      [expect.objectContaining({ targetId: "bx_abc1" }), { kind: "workspace", workspaceId: WS, organizationId: "org" }],
+    ]);
+    expect(f.store.transition).toHaveBeenCalledWith(WS, ["deleting"], "deleted", { expectedSandboxId: "bx_abc1" });
+  });
+
   it("removes a recorded fork when the workspace is deleted, finding it by its request when needed", async () => {
     const checkpoints = checkpointsFake();
     const lost = { attempt: PENDING, name: "zeros-alpha-6f2b7c1e fork", source: "bx_abc1", requestedAt: new Date(NOW - 60_000).toISOString(), sandboxId: null };
