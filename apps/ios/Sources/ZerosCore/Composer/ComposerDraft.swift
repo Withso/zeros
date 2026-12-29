@@ -9,11 +9,14 @@ public struct ComposerDraft: Codable, Sendable, Equatable {
     public var items: [ComposerItem]
     /// When it last changed.
     public var changedAt: Date
+    /// A wake belongs to this field until a send, even when all the words have been removed.
+    public var wokeAt: Date?
 
-    public init(text: ComposerText = ComposerText(), items: [ComposerItem] = [], changedAt: Date) {
+    public init(text: ComposerText = ComposerText(), items: [ComposerItem] = [], changedAt: Date, wokeAt: Date? = nil) {
         self.text = text
         self.items = items
         self.changedAt = changedAt
+        self.wokeAt = wokeAt
     }
 
     /// Nothing worth keeping: spaces and line breaks alone are no message, as on the Mac.
@@ -35,13 +38,14 @@ public struct ComposerDraft: Codable, Sendable, Equatable {
         }
     }
 
-    private enum CodingKeys: String, CodingKey { case version, text, items, changedAt }
+    private enum CodingKeys: String, CodingKey { case version, text, items, changedAt, wokeAt }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         text = try container.decode(SavedText.self, forKey: .text).text
         items = try container.decodeIfPresent([Known<ComposerItem>].self, forKey: .items)?.compactMap(\.value) ?? []
         changedAt = try container.decode(Date.self, forKey: .changedAt)
+        wokeAt = try container.decodeIfPresent(Date.self, forKey: .wokeAt)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -50,6 +54,7 @@ public struct ComposerDraft: Codable, Sendable, Equatable {
         try container.encode(text, forKey: .text)
         try container.encode(items, forKey: .items)
         try container.encode(changedAt, forKey: .changedAt)
+        try container.encodeIfPresent(wokeAt, forKey: .wokeAt)
     }
 
     /// Nil for a kind another version of the app knows and this one doesn't: it is left out, and the rest stays.
@@ -120,7 +125,7 @@ extension AttachmentFiles: ComposerDraftJournal {
     }
 
     public func save(_ draft: ComposerDraft, for chat: ChatCacheKey) throws {
-        guard !draft.isEmpty else {
+        guard !draft.isEmpty || draft.wokeAt != nil else {
             try admit(chat.workspace)
             return try Self.remove(folder(chat).appending(path: Self.draftName))
         }
@@ -134,7 +139,7 @@ extension AttachmentFiles: ComposerDraftJournal {
             // One that can't be read never hides the others.
             guard var saved = try? savedDraft(in: folder), let files = try? names(in: saved.chat) else { continue }
             saved.draft.restored(files: files)
-            drafts[saved.chat] = saved.draft
+            if !saved.draft.isEmpty { drafts[saved.chat] = saved.draft }
         }
         return drafts
     }
