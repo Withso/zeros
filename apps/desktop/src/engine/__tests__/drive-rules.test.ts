@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
+import { historyPage } from "@zeros/protocol/drive/rules";
+import type { Version } from "@zeros/protocol/drive/decide";
 import { mergeLines } from "@zeros/protocol/drive/merge";
 import { checkContent, checkPath, pathKey } from "@zeros/protocol/drive/names";
 
@@ -128,4 +130,15 @@ it("combines additions to 2,000 lines independently of wall time", () => {
     clock.mockRestore();
     timer.mockRestore();
   }
+});
+
+it("keeps restores, authors, chats and gaps in version numbers separate from personal typing", () => {
+  const page = historyPage(50);
+  const saved = (number: number, changes: Partial<Version> = {}) =>
+    ({ number, created_at: number * 1000, kind: "saved", who: "person", author: "A", ...changes }) as Version;
+  for (const row of [
+    saved(11), saved(10), saved(9, { author: "B" }), saved(8),
+    saved(7, { kind: "restored" }), saved(6), saved(5, { chat_id: "chat" }), saved(4), saved(2), saved(1),
+  ]) expect(page.accept(row)).toBe(true);
+  expect(page.rows.map(v => v.number)).toEqual([11, 9, 8, 7, 6, 5, 4, 2]);
 });

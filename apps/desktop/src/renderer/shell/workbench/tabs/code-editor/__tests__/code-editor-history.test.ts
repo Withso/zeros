@@ -53,6 +53,28 @@ function insert(view: EditorView, text: string) {
 async function settle() { await act(async () => { await vi.advanceTimersByTimeAsync(210); }); }
 
 describe("CodeEditor history and controlled values", () => {
+  it.each([
+    ["end", "", "above\n", ""],
+    ["middle", " here\ntail", "", "\nmore"],
+    ["selection", " here\ntail", "above\n", "\nmore"],
+  ])("maps live edits around the %s and preserves personal undo", async (where, tail, above, below) => {
+    const props = { value: "first\nwrite" + tail, liveUpdates: true, onChange: vi.fn() };
+    const view = await renderCode(props);
+    act(() => {
+      view.dispatch({ selection: { anchor: 11 } });
+      view.dispatch(view.state.replaceSelection(" mine"));
+      if (where === "selection") view.dispatch({ selection: { anchor: 16, head: 12 } });
+    });
+    await renderCode({ ...props, value: above + "first\nwrite mine" + tail + below });
+    expect(view.state.selection.main.anchor).toBe(16 + above.length);
+    expect(view.state.selection.main.head).toBe((where === "selection" ? 12 : 16) + above.length);
+    const mapped = view.state.selection;
+    act(() => { expect(undo(view)).toBe(true); });
+    expect(view.state.doc.toString()).toBe(above + props.value + below);
+    act(() => { expect(redo(view)).toBe(true); view.dispatch({ selection: mapped }); view.dispatch(view.state.replaceSelection("more")); });
+    expect(view.state.doc.toString()).toBe(above + "first\nwrite " + (where === "selection" ? "" : "mine") + "more" + tail + below);
+  });
+
   it("opens CRLF content without an invisible initial undo step", async () => {
     const view = await renderCode({ value: "x\r\ny\r\nz", onChange: vi.fn() });
     expect(view.state.doc.toString()).toBe("x\ny\nz");
