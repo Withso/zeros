@@ -23,12 +23,13 @@ export function designWrapInFlow(parent: DesignRuntimeNodeDetails, nodes: readon
     (!canInsertDesignFrame(parent) && parent.tag !== "body") || nodes.some(n => n.layout?.parentId !== parent.oid ||
       !n.layout || !Number.isFinite(n.layout.x) || !Number.isFinite(n.layout.y) || designComponentPartOf(n.oid) || n.shadow))
     throw new Error("Select editable layers with the same parent to wrap in flow.");
-  const pos = nodes.map(n => ({ n, x: n.layout!.x, y: n.layout!.y, w: borderSize(n, "x"), h: borderSize(n, "y") }));
+  const pos = nodes.map(n => ({ n, x: n.layout!.x, y: n.layout!.y, w: n.box?.width ?? n.rect.width, h: borderSize(n, "y") }));
   const left = Math.min(...pos.map(n => n.x)), top = Math.min(...pos.map(n => n.y));
   const column = Math.max(...pos.map(n => n.y)) - top > Math.max(...pos.map(n => n.x)) - left;
   pos.sort((a, b) => column ? a.y - b.y : a.x - b.x);
   const gaps = pos.slice(1).map((v, i) => column ? v.y - pos[i]!.y - pos[i]!.h : v.x - pos[i]!.x - pos[i]!.w);
-  const gap = gaps.length ? Math.max(0, Math.round(gaps.reduce((a,b) => a+b, 0) / gaps.length)) : 0;
+  const space = gaps.length ? Math.round(gaps.reduce((a,b) => a+b, 0) / gaps.length) : 0;
+  const gap = Math.max(0, space);
   // Layers that still reserve their space (block or flex flow alike) hand
   // that slot to the wrapper; only an all-free selection stays free.
   const inFlow = !nodes.every(n => n.styles.position === "absolute" || n.styles.position === "fixed");
@@ -50,17 +51,22 @@ export function designWrapInFlow(parent: DesignRuntimeNodeDetails, nodes: readon
   const reanchors = staticParent && (dx === null || dy === null);
   const placement = inFlow ? "position:relative;"
     : `position:absolute;left:${Math.round(left + (reanchors ? 0 : dx ?? 0))}px;top:${Math.round(top + (reanchors ? 0 : dy ?? 0))}px;`;
-  const style = `${placement}display:flex;flex-direction:${column ? "column" : "row"};gap:${gap}px;align-items:flex-start;width:max-content;height:max-content;`;
+  const style = `${placement}display:flex;flex-direction:${column ? "column" : "row"};gap:${gap}px;align-items:flex-start;width:max-content;height:max-content;box-sizing:border-box;`;
   const ops: DesignOperation[] = [];
   const update = (nodeId: string, styles: Record<string, string>) => ops.push({ type: "node.set-styles", operationId: crypto.randomUUID(),
     nodeId, styles, scope: "inline", responsiveContext: "base", stateContext: "default" });
   if (reanchors) update(parent.oid, { position: "relative" });
   ops.push({ type: "node.set-html", operationId: crypto.randomUUID(), nodeId: parent.oid, mode: "append", html: `<div data-oid="${id}" style="${style}"></div>` },
     { type: "node.move", operationId: crypto.randomUUID(), nodeId: id, parentId: parent.oid, beforeId: slot.oid });
-  for (const { n, w, h } of pos) {
+  // The gap already holds the margins between two layers. Layers that overlap
+  // have no gap, there the margins stay.
+  const counted = (n: DesignRuntimeNodeDetails, at: number): Record<string, string> => Object.fromEntries(space < 0 ? [] : [
+    ...at > 0 ? [column ? "Top" : "Left"] : [], ...at < pos.length - 1 ? [column ? "Bottom" : "Right"] : [],
+  ].flatMap((side) => Number.parseFloat(n.styles[`margin${side}`] ?? "") ? [[`margin-${side.toLowerCase()}`, "0px"]] : []));
+  for (const [at, { n, w, h }] of pos.entries()) {
     ops.push({ type: "node.move", operationId: crypto.randomUUID(), nodeId: n.oid, parentId: id, beforeId: null });
     update(n.oid, { position: "relative", left: "auto", top: "auto", right: "auto", bottom: "auto", order: "0", flex: "0 0 auto",
-      width: cssSize(n, "x", w), height: cssSize(n, "y", h), ...designIntrinsicPlacementStyles(designIntrinsicSizing(n)) });
+      width: cssSize(n, "x", w, true), height: cssSize(n, "y", h), ...counted(n, at), ...designIntrinsicPlacementStyles(designIntrinsicSizing(n)) });
   }
   return ops;
 }
