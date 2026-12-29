@@ -335,7 +335,7 @@ export class HybridTransport implements Transport {
     if (response.ok !== true) throw new Error("Bot delivery not confirmed.");
   }
 
-  reportAgentProgress?: (deliveryId: string, at: number) => void;
+  reportAgentProgress?: (deliveryId: string) => void;
   firstWordsUntil?: number;
   reportFirstWords(deliveryId: string): void {
     if (this.firstWordsUntil === undefined) return;
@@ -677,8 +677,8 @@ export class HybridTransport implements Transport {
       if (!this.registered) {
         this.helloSequence++; this.mark("worker_hello_sent");
         const reply = await this.request("hello", helloBody(this.options.runtimeSha256, this.bootId), undefined, 30_000);
-        if (reply.agentProgress === true) this.reportAgentProgress = (deliveryId, at) => {
-          void this.request("agent-progress", { deliveryId, at }, undefined, 3000).catch(() => {});
+        if (reply.agentProgress === true) this.reportAgentProgress = (deliveryId) => {
+          void this.request("agent-progress", { deliveryId }, undefined, 3000).catch(() => {});
         };
         if (typeof reply.firstWordsUntil === "number" && Number.isSafeInteger(reply.firstWordsUntil)) this.firstWordsUntil = reply.firstWordsUntil;
         this.mark("worker_hello_acked");

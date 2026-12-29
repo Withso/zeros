@@ -23,7 +23,7 @@ database("progress on a live agent turn", () => {
     const { userMessageId, deliveryId, dispatchId } = turn.begin;
     expect((await f.worker("prompts/outcome", { userMessageId, dispatchId, state: "accepted" }, { features })).status).toBe(200);
     await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '13 hours',machine_person_activity_at=NULL WHERE id=$1", [f.workspace.id]);
-    const report = { deliveryId, at: Date.now() };
+    const report = { deliveryId };
     return { ...turn, features, report, mark: (body = report) => f.worker("agent-progress", body),
       renew: async () => (await (await f.worker("execution-leases/renew", { contextIds: [turn.begun.contextId] })).json()).leases };
   }
@@ -72,20 +72,29 @@ database("progress on a live agent turn", () => {
     expect((await poll())[0]).toMatchObject({ contextId });
   });
 
-  it("ignores stale reports and old boots, then drops the mark with its turn", async () => {
+  it.each([10, -40])("protects a turn with a machine clock %i minutes off", async minutes => {
     const turn = await running();
-    const now = Date.now();
-    await turn.mark({ ...turn.report, at: now - 31 * 60_000 });
-    await turn.mark({ ...turn.report, at: now + 60_000 });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + minutes * 60_000);
+    try { expect((await turn.mark()).status).toBe(200); } finally { clock.mockRestore(); }
+    const [{ progress_at: recorded }] = await marks();
+    expect(Math.abs(Date.now() - recorded.getTime())).toBeLessThan(5000);
+    await f.cp.store.stopIdle(f.workspace.id, before());
+    expect((await state()).state).toBe("running");
+  });
+
+  it("ignores old boots and close repeats, accepts a slightly early sample and drops it with the turn", async () => {
+    const turn = await running();
     expect((await f.worker("agent-progress", turn.report, { boot: randomUUID() })).ok).toBe(false);
     expect(await marks()).toEqual([]);
-    await turn.mark({ ...turn.report, at: now - 120_000 });
+    await turn.mark();
     const first = await marks();
     expect(first).toHaveLength(1);
-    await turn.mark({ ...turn.report, at: now - 119_000 });
-    expect(await marks()).toEqual(first);
     await turn.mark();
-    expect(await marks()).not.toEqual(first);
+    expect(await marks()).toEqual(first);
+    await pool.query("UPDATE cloud_v2_agent_progress SET progress_at=now()-interval '48 seconds'");
+    const early = await marks();
+    await turn.mark();
+    expect(await marks()).not.toEqual(early);
     await pool.query("DELETE FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [f.workspace.id]);
     expect(await marks()).toEqual([]);
   });

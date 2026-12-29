@@ -897,8 +897,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       await withSystemTx(pool, tx => notifyCloudV2WorkerBoot(tx, id, boot, "applied"));
     },
     ...(v2.fastWake === true ? { wakeSamples: starts } : {}),
-    ...(v2.agentProgress ? { agentProgress: (workspace, boot, delivery, at) =>
-      recordAgentProgress(pool, workspace, boot, delivery, at) } : {}),
+    ...(v2.agentProgress ? { agentProgress: (workspace, boot, delivery) =>
+      recordAgentProgress(pool, workspace, boot, delivery) } : {}),
     recovery: recoveryStore,
     outboundProof: binding => { connections?.workerActive(binding.workspaceId); return liveSignals.worker(binding); },
     ...(providerStop ? { providerStop } : {}),

@@ -1446,11 +1446,12 @@ describe("plan-usage-v1", () => {
   });
 });
 
-it("offers agent progress only when invited, without transmitting content", async () => {
+it.each([10, -40])("sends progress without the machine clock when it is %i minutes off", async minutes => {
   expect((await fixture()).transport.reportAgentProgress).toBeUndefined();
   const { transport, requests } = await fixture({ agentProgress: true });
-  const deliveryId = randomUUID(), at = Date.now();
-  transport.reportAgentProgress!(deliveryId, at);
+  const deliveryId = randomUUID();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + minutes * 60_000);
+  try { transport.reportAgentProgress!(deliveryId); } finally { clock.mockRestore(); }
   await expect.poll(() => requests.filter(r => r.path === "agent-progress"))
-    .toEqual([{ path: "agent-progress", body: { deliveryId, at }, authorized: true }]);
+    .toEqual([{ path: "agent-progress", body: { deliveryId }, authorized: true }]);
 });

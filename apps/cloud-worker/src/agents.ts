@@ -168,7 +168,7 @@ export class Agents {
   /** Set by the worker: the workspace's first-turn instructions for a driver that opens. */
   instructions?: () => Promise<string | undefined>;
   firstWords?: (deliveryId: string) => void;
-  reportAgentProgress?: (deliveryId: string, at: number) => void;
+  reportAgentProgress?: (deliveryId: string) => void;
   setupNotice?: (previous: readonly string[]) => Promise<import("./workspace/setup-notices").SetupNotice | undefined>;
   reportPlanUsage?: (reading: import("@zeros/protocol/cloud-v2-relay").CloudPlanObservation) => void;
   private outboxDispatch?: OutboxDispatch;
@@ -1147,10 +1147,10 @@ export class Agents {
           const tool = (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
             && update.kind !== "question" && !route.tools?.get(update.toolCallId)?.question;
           if (words || tool) {
-            const deliveryId = active.outbox.deliveryId, at = Date.now();
+            const deliveryId = active.outbox.deliveryId, at = performance.now();
             if (route.lastProgress?.deliveryId !== deliveryId || at - route.lastProgress.at >= 60_000) {
               route.lastProgress = { deliveryId, at };
-              try { this.reportAgentProgress(deliveryId, at); } catch { /* Reporting never blocks the turn. */ }
+              try { this.reportAgentProgress(deliveryId); } catch { /* Reporting never blocks the turn. */ }
             }
           }
         }
