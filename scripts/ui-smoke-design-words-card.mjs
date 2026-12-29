@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): words marked in a text
+// The new Design tab: words marked in a text
 // get a small card and the keys for bold, italic and underline, and nothing
 // outside of them changes. DESIGN_WORDS_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
@@ -388,6 +388,6 @@ export async function runDesignWordsCardSmoke({ page, check }) {
   await open("");
   await type("home-season");
   await press("ControlOrMeta+a");
-  await page.waitForTimeout(150);
-  check("without the switch there is no card", await card.count() === 0 && await field.getAttribute("data-design-word-styles") === null);
+  await expect(card).toBeVisible();
+  check("Marking words opens their controls without an opt-in", await field.getAttribute("data-design-word-styles") !== null);
 }

@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "../../__tests__/drive-platform";
 // gateway newSession/loadSession — NATIVE system-instruction routing. An
 // adapter declaring `nativeSystemInstruction` (Codex) receives Zeros'
 // first-turn orientation as the UNWRAPPED `systemInstruction` opt at session
@@ -821,9 +822,9 @@ it.each(["codex", "claude", "cursor"])(
     const regular = buildFirstTurnInstructionBody({ workspaceDir: CWD });
     const unchanged = agentId === "cursor" ? wrapSystemInstruction(regular) : regular;
     try {
-      vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+      setDrivePlatform("linux");
       expect(await instruction()).toBe(unchanged);
-      vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+      setDrivePlatform("darwin");
       expect(await instruction(false)).toBe(unchanged);
       vi.stubEnv("ZEROS_HOST_PROFILE", "host");
       expect(await instruction()).toBe(unchanged);

@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): layers selected in
+// The new Design tab: layers selected in
 // different frames have one card for the look they share. A change reaches all
 // of them and is one step back.
 // DESIGN_ACROSS_SHOTS=<dir> saves pictures for review.

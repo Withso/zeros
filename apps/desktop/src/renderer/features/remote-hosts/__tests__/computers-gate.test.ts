@@ -10,7 +10,6 @@ vi.mock("../../team/team-store", async original => ({
 vi.mock("../../../platform/runtime", async original => ({
   ...await original<typeof import("../../../platform/runtime")>(), isLocalDevelopment: () => state.source,
 }));
-import { setInternalFeatureEnabled } from "../../settings/internal-features";
 import { computersActive, useComputersActive, useComputersRefused } from "../computers-gate";
 
 const account = (staffRole: string | null, remoteMachines?: boolean) => ({ user: { id: "member", staffRole }, capabilities: { createOrganization: false, remoteMachines } });
@@ -24,22 +23,24 @@ function answers(me: object | null) {
   return seen;
 }
 
-afterEach(() => { state.source = false; setInternalFeatureEnabled("remoteWorkspaces", false); });
+afterEach(() => { state.source = false; localStorage.removeItem("zeros.internalFeatures"); });
 
 it("goes by what Zeros says about the account, and takes no answer for a no", () => {
   const yes = { now: true, active: true, refused: false }, no = { now: false, active: false, refused: true };
   expect(answers(account(null, true))).toEqual(yes);
-  setInternalFeatureEnabled("remoteWorkspaces", true);
+  localStorage.setItem("zeros.internalFeatures", JSON.stringify({ remoteWorkspaces: true }));
+  window.dispatchEvent(new StorageEvent("storage", { key: "zeros.internalFeatures" }));
   expect(answers(account("owner", false))).toEqual(no);
   expect(answers(account("owner"))).toEqual(no);
   expect(answers({ user: { id: "member", staffRole: "owner" } })).toEqual(no);
   expect(answers(null)).toEqual({ now: false, active: false, refused: false });
 });
 
-it("has a switch of its own only in a build from source", () => {
+it("ignores a retired opt-in even in a build from source", () => {
   state.source = true;
   expect(answers(null)).toEqual({ now: false, active: false, refused: false });
-  setInternalFeatureEnabled("remoteWorkspaces", true);
-  expect(answers(null)).toEqual({ now: true, active: true, refused: false });
-  expect(answers(account(null))).toEqual({ now: true, active: true, refused: false });
+  localStorage.setItem("zeros.internalFeatures", JSON.stringify({ remoteWorkspaces: true }));
+  window.dispatchEvent(new StorageEvent("storage", { key: "zeros.internalFeatures" }));
+  expect(answers(null)).toEqual({ now: false, active: false, refused: false });
+  expect(answers(account(null))).toEqual({ now: false, active: false, refused: true });
 });

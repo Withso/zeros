@@ -12,6 +12,7 @@ export const LOCAL_ORCHESTRATION_ENV = {
   url: "ZEROS_LOCAL_URL",
   token: "ZEROS_LOCAL_TOKEN",
   cli: "ZEROS_LOCAL_CLI",
+  /** Engine-issued CLI discovery hint. Authority stays with the engine on every call. */
   drive: "ZEROS_LOCAL_DRIVE",
   waitMs: "ZEROS_LOCAL_WAIT_MS",
   skill: "ZEROS_LOCAL_SKILL",

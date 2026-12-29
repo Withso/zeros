@@ -1,3 +1,4 @@
+import { setDrivePlatform } from "../../__tests__/drive-platform";
 import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
 // Policy tests for the Zeros Local CLI service over fake engine ports and a
 // real temporary database: visibility, Local-only ownership, inheritance,
@@ -2560,7 +2561,7 @@ describe("project Drive through Local chat admission", () => {
     fs.mkdirSync(workspace);
     fs.mkdirSync(path.join(root, "data/.appdata"), { recursive: true });
     setStateRootForTesting(path.join(root, "data"));
-    vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+    setDrivePlatform("darwin");
     upsertRepoByRoot({ repoRoot: workspace });
     ports.projects = [project("one", workspace, "one")];
     ports.upsertChat(chat("p", workspace));
@@ -2628,7 +2629,7 @@ describe("project Drive through Local chat admission", () => {
     expect(code(await call({ ...parent, chatId: "x" }, "drive.list"))).toBeTruthy();
     expect(code(await call(parent, "drive.list", { workspace: "ws_b" }))).toBe("USAGE");
     expect(code(await call({ ...parent, chatId: "o" }, "drive.list"))).toBe("NOT_LOCAL");
-    vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+    setDrivePlatform("linux");
     expect(code(await call(parent, "drive.list"))).toBe("USAGE");
   });
   it("keeps refused content out of results and never follows an outside source", async () => {

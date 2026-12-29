@@ -1,3 +1,4 @@
+import { localDriveEnabled } from "./availability";
 import { deletionTargets, undoTargets } from "@zeros/protocol/drive/batch";
 import { setImmediate } from "node:timers/promises";
 import { driveChanged } from "./events";
@@ -45,7 +46,7 @@ export const changesQuery = `SELECT v.*,f.path,f.deleted_at,f.change AS path_cha
 const stores = new WeakMap<Db, DriveStore>();
 
 export function openDriveStore() {
-  if (process.env.ZEROS_DRIVE_ENABLED !== "1" || process.env.ZEROS_HOST_PROFILE !== undefined) return null;
+  if (!localDriveEnabled()) return null;
   const db = openZerosDb();
   let store = stores.get(db);
   if (!store) {

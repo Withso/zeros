@@ -9,7 +9,6 @@ import { Button, Input } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
-import { useInternalFeatureActive } from "../settings/internal-features";
 import { localWorkShowsEverywhere } from "../team/organization-capabilities";
 import { LOCAL_ORGANIZATION_LABEL } from "../team/organization-switcher";
 
@@ -23,20 +22,18 @@ import { DriveNameDialog } from "./drive-name-dialog";
 import { FilePanel } from "./drive-file-page";
 
 export function useDriveTab(active: boolean, personal: boolean | undefined) {
-  const enabled = useInternalFeatureActive("drive");
-
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const [selection, select] = useState<Selection | null>(() => readTree().selected);
   // These drives are this Mac's, so they show wherever its projects do.
   const shown = localWorkShowsEverywhere() || personal;
   const note = shown ? null : `Drives for organizations come later. Your own are under ${LOCAL_ORGANIZATION_LABEL}.`;
   const known = shown !== undefined;
-  const open = active && enabled && known && !note && !!selection;
+  const open = active && known && !note && !!selection;
   return {
     open,
     sidebar: open ? <div ref={setSlot} className="absolute inset-0 flex min-w-0" /> : null,
     page:
-      active && enabled && known ? (
+      active && known ? (
         <div className="bg-bg1 @container/drive-file flex min-h-0 min-w-0 flex-1 flex-col">
           {note ? (
             <>

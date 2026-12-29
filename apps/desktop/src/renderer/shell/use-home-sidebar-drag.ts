@@ -134,7 +134,7 @@ export function useHomeSidebarResizeDrag(
         // window resizes.
         railEl.style.width = widthCssRef.current;
         if (segment) segment.style.minWidth = `calc(${railPx}px + ${widthCssRef.current})`;
-        if (moved && lastWidth != null) setHomeSidebarWidth(lastWidth);
+        if (moved && lastWidth != null && bounds.min < bounds.max) setHomeSidebarWidth(lastWidth);
         // Back to easing once the committed width has painted.
         if (segment) {
           requestAnimationFrame(() => requestAnimationFrame(() => {

@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// "Show the code" in the new Design tab (a staff switch, off by default): the
+// "Show the code" in the new Design tab: the
 // file of a layer or of a value opens in Files at its line, and the panel,
 // which has no code any more, still shows every value a file sets.
 // DESIGN_CODE_SHOTS=<dir> saves pictures for review.

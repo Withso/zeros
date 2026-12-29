@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExtern
 import { getActiveBridge } from "../../../platform/bridge/active-bridge";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { bridgeDesignRecordingsRead, bridgeDesignRecordingsRender } from "../../../platform/bridge/design-bridge";
-import { useInternalFeatureActive } from "../../settings/internal-features";
+
 import { DesignGpuScene, type DesignGpuSceneFrame } from "./design-gpu-scene";
 import { createDesignGpuRuntime, type DesignGpuRuntime } from "./design-gpu-runtime";
 import type { DesignGpuSnapshot } from "./design-gpu-stats";
@@ -36,13 +36,12 @@ export function forgetDesignGpuWorkspaces(workspaceIds: readonly string[]): void
   appRuntime?.recordings.forgetWorkspaces(workspaceIds);
 }
 
-/** Staff with the internal flag, a Local workspace, an engine that records
+/** A Local workspace, an engine that records
  * frames, and a session where the recorded canvas can draw. Cloud workspaces
  * never offer Design recordings. */
 export function useDesignGpuCanvasEnabled(workspaceId: string | null | undefined, runtime = designGpuRuntime()): boolean {
-  const flag = useInternalFeatureActive("designGpuCanvas");
   const available = useDesignGpuAvailable(runtime);
-  return flag && available && !!workspaceId && !isCloudWorkspace(workspaceId) &&
+  return available && !!workspaceId && !isCloudWorkspace(workspaceId) &&
     getActiveBridge()?.supportsEngineCapability?.(DESIGN_RECORDINGS_CAPABILITY, workspaceId) === true;
 }
 
