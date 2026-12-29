@@ -138,7 +138,8 @@ export const CloudV2PromptPullReplySchema = z.object({ prompts: z.array(CloudV2P
   commands: z.literal(true).optional() }).strict();
 export type CloudV2PromptPullReply = z.infer<typeof CloudV2PromptPullReplySchema>;
 const promptDelivery = z.object({ userMessageId: CloudV2PromptIdSchema, deliveryId: z.string().uuid() }).strict();
-/** declinedDispatchId: this steer's running turn did not take it, so the message waits in the worker's inbox again. */
+/** declinedDispatchId: this steer's running turn did not take it, so the message waits in the worker's inbox again. An
+ * "inboxed" answer to it also makes that id the message's deliveryId, and the declined dispatch is refused from then on. */
 export const CloudV2PromptAckSchema = promptDelivery.extend({ declinedDispatchId: z.string().uuid().optional() });
 export const CloudV2PromptBeginSchema = promptDelivery.extend({ dispatchId: z.string().uuid() });
 export const CloudV2PromptOutcomeSchema = z.object({ userMessageId: CloudV2PromptIdSchema, dispatchId: z.string().uuid().optional(),

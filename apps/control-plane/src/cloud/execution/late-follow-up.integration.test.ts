@@ -307,6 +307,24 @@ database("a follow-up that comes too late for the running turn, with the real wo
     await goesOn(f.viewer, ["first"]);
   });
 
+  it("runs once when its first hand-over arrives after the turn, but before its report", async () => {
+    const answer = Promise.withResolvers<void>();
+    await f.login(); await start();
+    const first = await send(message("first", "claude"), f.creator);
+    await until(() => texts("prompts")).toEqual(["first"]);
+    current().steerResult = "queued";
+    beforeReport = () => answer.promise;
+    const second = late(); delayed = second.userMessageId;
+    await send(second, f.creator);
+    await until(() => texts("steers")).toEqual(["late image"]);
+    current().complete();
+    await until(async () => (await pool.query("SELECT c.state FROM cloud_v2_execution_contexts c WHERE c.workspace_id=$1 AND c.user_message_id=$2", [f.workspace.id, first])).rows[0].state).toBe("retired");
+    expect((await arrive()).status).toBe(200);
+    answer.resolve();
+    await runsNext(second.userMessageId);
+    await goesOn();
+  });
+
   const leave = async () => {
     await withSystemTx(pool, tx => tx.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.viewer.id]));
     await f.cp.execution.maintenance.workspace(f.workspace.id);
