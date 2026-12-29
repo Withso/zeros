@@ -859,7 +859,7 @@ export class ZerosEngine {
   private settingsWatcher: SettingsWatcher | null = null;
   private stopSettingsCommits: (() => void) | null = null;
   private pendingSettingsCommit: SettingsLayerRef[] | null = null;
-  private readonly driveRuntime = new DriveRuntime();
+  private readonly driveRuntime = new DriveRuntime(line => this.writeHostControl(line));
   private gitWatcher: GitWatcher | null = null;
   /** Native worktree watching for a packaged Local engine (watch-host.cjs). */
   private watchHost: WatchHostClient | null = null;
@@ -2736,6 +2736,7 @@ export class ZerosEngine {
         const detach = () => {
           if (this.desktopWrite !== write) return;
           this.desktopWrite = undefined;
+          this.driveRuntime.detach();
           this.desktopAdmission?.abort();
           this.localToken = randomBytes(32).toString("hex");
           this.local.replaceDesktopAuthority(this.localToken, []);
@@ -8755,7 +8756,7 @@ export class ZerosEngine {
         if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
           ...(op === "drive.configure" && client.kind === "local" && !hostRelay
-            ? { configureDrive: (enabled: boolean) => this.driveRuntime.configure(enabled) }
+            ? { configureDrive: (enabled: boolean, account?: string) => this.driveRuntime.configure(enabled, account) }
             : {}),
           ...(metadata ? { transcriptWriter: writer } : {}),
           ...(STOPS_AGENTS_OF_CHATS.has(op)
@@ -10796,6 +10797,7 @@ export class ZerosEngine {
     } catch {
       return;
     }
+    if (this.driveRuntime.accept(msg)) return;
     if (this.mcpHost.accept(msg) || this.handoverLine.accept(msg) || this.vaultConfirmation.accept(msg)) return;
     if (msg.type === "host.mcp.accountChanged") {
       this.mcpHost.reset();

@@ -34,7 +34,8 @@ import { secretsFilePath, getSecret, hasSecret, setSecret } from "./secret-store
 import { agentGitCredentials, githubCredentialStore, hostedDevGithubReferencesEnabled } from "./github-auth-runtime";
 import type { AgentGitCredentials } from "./github-agent-credentials";
 import { requestCloudGithub } from "./cloud-github-client";
-import { getProductAccountIdForMain, getValidSessionForMain, onMainAuthSessionChanged } from "./ipc/commands/auth-session";
+import { DriveControl } from "./drive-control";
+import { getProductAccountIdForMain, getValidSessionForMain, onMainAuthSessionChanged, getSessionUserForMain, onMainAuthSessionRetired, onBeforeMainSignOut, onMainSignOutFailed } from "./ipc/commands/auth-session";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { controlPlaneFetch } from "./control-plane-fetch";
 import { McpControlClient, MCP_CONTROL_MAX_BYTES, mcpResolveFeatures, persistMcpVaultControl } from "./mcp-control-client";
@@ -1407,6 +1408,17 @@ async function doSpawnEngine(
     write: writeMcpControl,
     resolveFeatures: () => mcpResolveFeatures(channel()),
   });
+  const driveControl = new DriveControl({
+    user: getSessionUserForMain, session: getValidSessionForMain, base: controlPlaneBaseUrl,
+    fetch: controlPlaneFetch, write: writeMcpControl,
+  });
+  const driveListeners = [
+    onMainAuthSessionChanged(() => { driveControl.changed(); driveControl.resume(); }),
+    onMainAuthSessionRetired(owner => driveControl.retire(owner)),
+    onBeforeMainSignOut(async () => driveControl.beforeSignOut()),
+    onMainSignOutFailed(() => driveControl.resume()),
+  ];
+  child.once("close", () => { for (const remove of driveListeners) remove(); driveControl.reset(); });
   mcpControlClient = mcpControl;
   handoverWrite = writeMcpControl;
   child.once("close", () => { mcpControl.dispose(); if (mcpControlClient === mcpControl) mcpControlClient = null; });
@@ -1510,6 +1522,10 @@ async function doSpawnEngine(
       if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === DATA_PROBLEM_MESSAGE) {
         dataProblem = parseDataProblem(controlValue);
         emitEvent("data-problem", dataProblem);
+        return;
+      }
+      if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === "drive.request") {
+        if (currentMcpChild()) void driveControl.receive(controlValue);
         return;
       }
       if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === "mcp.request") {

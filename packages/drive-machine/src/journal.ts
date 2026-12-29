@@ -12,9 +12,16 @@ interface Statement {
   all(...values: Value[]): unknown[];
   run(...values: Value[]): void;
 }
-const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
-  DatabaseSync: new (path: string) => { exec(sql: string): void; prepare(sql: string): Statement; close(): void };
-};
+// The desktop development bundle is CommonJS. Load SQLite only when
+// the host actually opens a machine journal.
+function sqlite() {
+  return createRequire(typeof __filename === "string" ? __filename : import.meta.url)("node:sqlite") as {
+    DatabaseSync: new (
+      path: string,
+      options?: { readOnly: boolean },
+    ) => { exec(sql: string): void; prepare(sql: string): Statement; close(): void };
+  };
+}
 export const inline = 65536;
 export type Head = Entry & { packed?: boolean; text?: string; base64?: string };
 export type Copy = { path: string; id: string; file: string; hash: string; size: number; original: Uint8Array | null };
@@ -39,6 +46,32 @@ export function verify(head: Head, data: Buffer) {
     throw Error("Invalid Drive content");
 }
 
+// Read only the totals of sleeping Drives. Never open a new journal for them.
+export function journalUsage(directory: string, drive: string) {
+  try {
+    const held = openBoundedDirectorySync(directory);
+    try {
+      const path = join(held.path, createHash("sha256").update(drive).digest("hex") + ".sqlite");
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.nlink !== 1) return;
+      const db = new (sqlite().DatabaseSync)(path, { readOnly: true });
+      try {
+        return db
+          .prepare(
+            "SELECT EXISTS(SELECT 1 FROM saves) AS pending, coalesce(sum(size),0) AS bytes FROM copies WHERE place='finder'",
+          )
+          .get() as { pending: number; bytes: number };
+      } finally {
+        db.close();
+      }
+    } finally {
+      held.close();
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+}
+
 // One private database per room. A head is an obligation to reconcile, never
 // proof that a particular directory has received the file.
 export class Journal {
@@ -55,7 +88,7 @@ export class Journal {
       const path = join(held.path, createHash("sha256").update(drive).digest("hex") + ".sqlite");
       const info = lstatSync(path, { throwIfNoEntry: false });
       if (info && (!info.isFile() || info.nlink !== 1)) throw Error("Invalid Drive state");
-      this.db = new DatabaseSync(path);
+      this.db = new (sqlite().DatabaseSync)(path);
     } finally {
       held.close();
     }

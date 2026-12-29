@@ -1,4 +1,4 @@
-import { lstatSync, renameSync, watch, type Stats, type FSWatcher } from "node:fs";
+import { readdirSync, lstatSync, renameSync, watch, type Stats, type FSWatcher } from "node:fs";
 import { dirname, join } from "node:path";
 import { checkPath, pathKey, DriveError } from "@zeros/protocol/drive/names";
 import { digest, readSource } from "./blobs";
@@ -20,6 +20,7 @@ import { inline, payload, type Head, type Journal } from "./journal";
 
 export const automatic = 1_000_000;
 type Host = {
+  requireEmpty?: boolean;
   finder?: import("./finder").FinderSpace;
   drive: string;
   db: Journal;
@@ -130,6 +131,15 @@ export class Folder {
     const owner = await readMark(this.root);
     if (owner && owner.id !== drive) throw new DriveError("Another Drive owns this folder.");
     if (!owner && active()) {
+      if (this.host.requireEmpty) {
+        const dir = openBoundedDirectorySync(this.root);
+        try {
+          if (readdirSync(dir.path).some((name) => name !== ".DS_Store"))
+            throw new DriveError("This folder has unowned files.");
+        } finally {
+          dir.close();
+        }
+      }
       db.lost(this.place);
       this.host.finder?.load(this.root, []);
       this.missing.clear();
@@ -262,6 +272,7 @@ export class Folder {
       if (current()) db.stage(place, key, staged, target);
     });
     if (!installed) return false;
+    this.host.finder?.record(this.root, key, data.length);
     db.remember(place, key, target.path, target.id, file, hash, data.length, null);
     db.confirmed(place, key, target, installed);
     this.watchParents(target.path);

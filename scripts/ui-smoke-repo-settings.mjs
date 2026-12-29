@@ -292,7 +292,8 @@ export async function runRepoSettingsSmoke({ page, check }) {
   await expect(page.getByRole("switch", { name: "Stream visible remote chats", exact: true })).not.toBeChecked();
   await expect(page.getByRole("switch", { name: "Remote update details", exact: true })).not.toBeChecked();
   await expect(page.getByRole("switch", { name: "Enable Drive", exact: true })).not.toBeChecked();
-  await expect(page.getByRole("switch")).toHaveCount(8);
+  await expect(page.getByRole("switch", { name: "Enable cloud Drive", exact: true })).not.toBeChecked();
+  await expect(page.getByRole("switch")).toHaveCount(9);
   await resourceSummary.click();
   await expect(resourceSummary).not.toBeChecked();
   await page.getByRole("tab", { name: "General", exact: true }).click();

@@ -16,16 +16,16 @@ export type Place = {
   retiring?: boolean;
 };
 
-export async function prepare(place: Place) {
+export async function prepare(place: Place, relative: typeof relativeDrive | ".context/drive-private" = relativeDrive) {
   if (place.workspace) {
     const workspace = dirname(dirname(place.root));
     const held = openBoundedDirectorySync(workspace);
     try {
-      if (!place.exclusion?.() || !lstatSync(join(held.path, relativeDrive, mark), { throwIfNoEntry: false })) {
-        place.exclusion = excludeLocalGitPath(workspace, relativeDrive, true) || undefined;
+      if (!place.exclusion?.() || !lstatSync(join(held.path, relative, mark), { throwIfNoEntry: false })) {
+        place.exclusion = excludeLocalGitPath(workspace, relative, true) || undefined;
         if (!place.exclusion) return false;
       }
-      for (const name of [".context", relativeDrive]) {
+      for (const name of [".context", relative]) {
         const path = join(held.path, name);
         await mkdir(path, { mode: 0o700 }).catch((error) => {
           if (error.code !== "EEXIST") throw error;

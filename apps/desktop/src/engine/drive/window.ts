@@ -304,6 +304,11 @@ async function runDrive(op: string, p: Record<string, unknown>, local: boolean):
         if (op === "drive.create")
           validPath(z.string().parse(p.path), z.enum(["file", "folder"]).parse(p.kind) === "folder");
         else z.array(source).min(1).max(maxFiles).parse(p.sources);
+        const mac = driveFolders()?.mac;
+        if (mac) {
+          const root = db.prepare("SELECT root_path FROM repos WHERE canonical_id=?").pluck().get(localDrive.entry.id);
+          if (typeof root !== "string" || !(await mac.canBindLocal(root))) return unavailable("organization");
+        }
         drive = await store.project(localDrive.entry.id);
       } else return unavailable("gone");
     } else if (["drive.search", "drive.get", "drive.list", "drive.bin", "drive.changes", "drive.upload"].includes(op)) {
@@ -323,6 +328,8 @@ async function runDrive(op: string, p: Record<string, unknown>, local: boolean):
           .get(project.canonicalId)
       )
         return unavailable("organization");
+      const mac = driveFolders()?.mac;
+      if (mac && !(await mac.canBindLocal(root))) return unavailable("organization");
       drive = await store.project(project.canonicalId);
     } else {
       if (op === "drive.delete")

@@ -1,3 +1,4 @@
+import type { MacDrives } from "./mac";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { openZerosDb } from "../db/database";
@@ -51,7 +52,9 @@ function local(id?: string | null, cwd?: string | null): Target | undefined {
 
 export class DriveFolders {
   private db = openZerosDb();
+  mac?: MacDrives;
   private syncer: Reconciler;
+  private owners = new WeakMap<Turn, MacDrives>();
   private turns = new Map<string, Set<Turn>>();
   private closing = new Map<string, Promise<void>>();
   private pending = new Map<string, Set<Turn>>();
@@ -103,6 +106,15 @@ export class DriveFolders {
     if (ws.placement === "cloud" || ws.organizationId || ws.archivedAt != null) return;
     const project = projectForRoot(ws.repoRoot);
     if (!project) return;
+    // A switched-off or signed-out Mac still owns its files. Never
+    // convert that folder into a new local project on the next turn.
+    if (!this.places.has(ws.id)) {
+      try {
+        if ((await readMark(join(ws.path, relativeDrive)))?.id.startsWith("mac:")) return;
+      } catch (error) {
+        if (!absent(error)) throw error;
+      }
+    }
     const drive = await this.store.project(project.canonicalId, ws.organizationId ?? null);
     const place = { drive, key: ws.id, root: join(ws.path, relativeDrive), workspace: ws.id };
     const previous = this.places.get(ws.id);
@@ -114,6 +126,8 @@ export class DriveFolders {
     return this.safely(async () => {
       const ws = local(id, cwd);
       if (!ws || getWorkspaceLifecycle(ws.id)) return;
+      const mac = this.mac;
+      if (mac && (this.turns.has(ws.id) ? mac.handles(ws) : await mac.open(ws))) return mac.guide(ws.id);
       const place = await this.bind(ws);
       if (!place || !(await prepare(place))) return;
       const mark = await readMark(place.root);
@@ -276,6 +290,7 @@ export class DriveFolders {
     return this.safely(async () => {
       const ws = local(id, cwd);
       if (!ws || (!options.archive && !options.removing && !options.restore && getWorkspaceLifecycle(ws.id))) return;
+      if (await this.mac?.open(ws, options.end || options.removing)) return;
       const place = await this.bind(ws);
       if (place) {
         // Reopening also checks whether the repository now tracks this folder.
@@ -296,6 +311,23 @@ export class DriveFolders {
     requestId?: string,
   ) {
     const ws = local(id, root);
+    const mac = this.mac;
+    if (ws && ws.path === root && (!id || id === ws.id) && mac?.has(ws.id)) {
+      const check = () => {
+        active();
+        if (![...(this.turns.get(ws.id) ?? [])].some((t) => t.chatId === chatId && this.owners.get(t) === mac))
+          throw new LocalOrchestrationError("NO_CAPABILITY", "The active chat no longer owns this folder.");
+      };
+      try {
+        return await mac.command(ws, chatId, author, command, args, check, signal, requestId);
+      } catch (error) {
+        if (error instanceof LocalOrchestrationError) throw error;
+        throw new LocalOrchestrationError(
+          "UNAVAILABLE",
+          error instanceof DriveError ? error.message : "Could not complete the Drive command.",
+        );
+      }
+    }
     const place = ws && this.places.get(ws.id);
     if (!ws || !place || ws.path !== root || ws.organizationId || (id && id !== ws.id))
       throw new LocalOrchestrationError("NOT_LOCAL", "This chat has no project Drive.");
@@ -355,6 +387,7 @@ export class DriveFolders {
     }
   }
   async release(id: string) {
+    this.mac?.release(id);
     this.places.delete(id);
     await this.tails.get(id);
     this.pending.delete(id);
@@ -369,11 +402,18 @@ export class DriveFolders {
     const ws = local(id, cwd);
     if (!ws) return;
     let boundary: { drive: string; counter: number } | undefined;
+    const mac = this.mac;
+    const budget = mac ? 3000 : 1500;
+    const deadline = AbortSignal.timeout(budget);
     let started = false;
     let timeout: NodeJS.Timeout | undefined;
     await Promise.race([
       this.safely(async () => {
         await this.closing.get(ws.id);
+        if (mac && (await mac.open(ws))) {
+          await mac.ready(ws.id, deadline);
+          return;
+        }
         const place = await this.bind(ws);
         if (!place) return;
         const result = await this.scan(place);
@@ -381,24 +421,30 @@ export class DriveFolders {
         if (result.changed || !this.places.has("finder:" + place.drive)) this.deliver(place.drive, place.key);
       }),
       new Promise<void>((done) => {
-        timeout = setTimeout(done, 1500);
+        timeout = setTimeout(done, budget);
       }),
     ]);
     clearTimeout(timeout);
     started = true;
     const key = ws.id;
     const turns = this.turns.get(key) ?? new Set<Turn>();
+    if (mac && !boundary && mac.handles(ws)) this.owners.set(turn, mac);
+    else {
+      // Only a Local scan consumes delayed author attribution.
+      const pending = this.pending.get(key) ?? new Set<Turn>();
+      pending.add(turn);
+      this.pending.set(key, pending);
+    }
     turns.add(turn);
     this.turns.set(key, turns);
-    const pending = this.pending.get(key) ?? new Set<Turn>();
-    pending.add(turn);
-    this.pending.set(key, pending);
     return async () => {
+      this.owners.delete(turn);
       turns.delete(turn);
       if (!turns.size) this.turns.delete(key);
       // The next queued prompt can start before the provider's completion
       // callback drains. Close this interval before opening its successor.
       const closing = this.safely(async () => {
+        if (mac && mac !== this.mac && !boundary) return;
         await this.open(key, ws.path, { end: true });
         if (!boundary || !turn.chatId || !turn.turnId) return;
         const last = this.store.details(boundary.drive)?.counter;

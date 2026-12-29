@@ -273,8 +273,13 @@ it("starts Drive off and only activates an opt-in for staff", async () => {
   signedInAs("developer");
   const store = await freshStore();
   expect(store.isInternalFeatureActive("drive")).toBe(false);
+  expect(store.isInternalFeatureActive("driveCloud")).toBe(false);
+  store.setInternalFeatureEnabled("driveCloud",true);
+  expect(store.isInternalFeatureActive("driveCloud")).toBe(true);
+  expect(store.isInternalFeatureActive("drive")).toBe(false);
   store.setInternalFeatureEnabled("drive", true);
   expect(store.isInternalFeatureActive("drive")).toBe(true);
   signedInAs(null);
+  expect(store.isInternalFeatureActive("driveCloud")).toBe(false);
   expect(store.isInternalFeatureActive("drive")).toBe(false);
 });

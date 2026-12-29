@@ -2906,7 +2906,7 @@ export class WorkspaceService {
        * decides whether history changes; the engine retires its live context. */
       withConversationMutation?: ConversationBarrier;
       previewAdmission?: DesignCatalogAdmission;
-      configureDrive?: (enabled: boolean) => Promise<unknown>;
+      configureDrive?: (enabled: boolean, cloudAccount?: string) => Promise<unknown>;
     } = {},
   ): Promise<unknown> {
     if (designReplyCarriesFrames(op) && !opts.designReplyShaped) {
@@ -2919,7 +2919,7 @@ export class WorkspaceService {
     if (op.startsWith("drive.")) {
       const local = !remote && hostLocalResources;
       if (local && op === "drive.configure" && typeof params.enabled === "boolean" && opts.configureDrive)
-        return opts.configureDrive(params.enabled);
+        return opts.configureDrive(params.enabled, typeof params.cloudAccount === "string" ? params.cloudAccount : undefined);
       return handleDrive(op, params, local);
     }
     const lifecycleMutationWorkspaceId = this.lifecycleMutationWorkspaceId(

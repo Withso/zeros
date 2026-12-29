@@ -135,5 +135,5 @@ export interface DriveOperations {
   ];
   undoDelete: [{ groupId: string }, { count: number; besideCount: number; beside: string[] }];
   restore: [{ versionId: string }, { file: DriveFile }];
-  configure: [{ enabled: boolean }, { enabled: boolean }];
+  configure: [{ enabled: boolean; cloudAccount?: string }, { enabled: boolean }];
 }

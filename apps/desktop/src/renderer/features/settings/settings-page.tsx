@@ -1955,6 +1955,7 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const [newDesignTab, setNewDesignTab] = useInternalFeature("newDesignTab");
   const [releaseCandidates, setReleaseCandidates] = useInternalFeature("releaseCandidates");
   const [drive, setDrive] = useInternalFeature("drive");
+  const [driveCloud, setDriveCloud] = useInternalFeature("driveCloud");
   const [bots, setBots] = useInternalFeature("bots");
   const [remoteChatFocus, setRemoteChatFocus] = useInternalFeature("remoteChatFocus");
   const [remoteUpdateDetails, setRemoteUpdateDetails] = useInternalFeature("remoteUpdateDetails");
@@ -2038,6 +2039,9 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
         <RemoteAccessPauseRow surfaceActive={surfaceActive} />
         <SettingsRow label="Drive" hint="Share project files across Local workspaces on this Mac.">
           <Switch checked={drive} onCheckedChange={setDrive} aria-label="Enable Drive" />
+        </SettingsRow>
+        <SettingsRow label="Cloud Drive" hint="Sync Drive with Cloud workspaces.">
+          <Switch checked={driveCloud} onCheckedChange={setDriveCloud} aria-label="Enable cloud Drive" />
         </SettingsRow>
         <SettingsRow
           label="Bots"

@@ -13,8 +13,11 @@ export interface Ticket {
 }
 // The issuer fixes the machine prefix. A tab edit is a history label only.
 // Protected paths still require their own write authority.
+export function desktopTicket(ticket: Ticket) {
+  return !!ticket.account && ticket.machine.startsWith("desktop-");
+}
 export function canLabelPerson(ticket: Ticket) {
-  return ticket.person || (!!ticket.account && ticket.machine.startsWith("desktop-"));
+  return ticket.person || desktopTicket(ticket);
 }
 export function encode(input: Uint8Array) {
   return btoa(String.fromCharCode(...input))

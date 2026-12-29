@@ -143,8 +143,12 @@ export function resolveDrive(
       name,
       (key) =>
         !!db
-          .prepare("SELECT 1 FROM drives WHERE finder_key=? UNION ALL SELECT 1 FROM drive_redirects WHERE finder_key=?")
-          .get(key, key),
+          // Organization directories can hold private siblings. A new Local
+          // Drive must never take them over, even with sync switched off.
+          .prepare(`SELECT 1 FROM drives WHERE finder_key=? UNION ALL
+            SELECT 1 FROM drive_redirects WHERE finder_key=? UNION ALL
+            SELECT 1 FROM drive_rooms WHERE parent_key=? LIMIT 1`)
+          .get(key, key, key),
     );
     db.prepare(
       `INSERT INTO drives(id, organization_id, github_id, repository, name, finder_name, finder_key, created_at)

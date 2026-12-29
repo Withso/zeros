@@ -3,6 +3,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { checkPath, pathKey } from "@zeros/protocol/drive/names";
 import { Connection, batch, body, type Answer } from "./connection";
 import type { FinderSpace } from "./finder";
+export { journalUsage } from "./journal";
 export { FinderSpace } from "./finder";
 import { Folder } from "./folder";
 import { Journal, payload, type Head, type Save } from "./journal";
@@ -17,11 +18,14 @@ interface Options {
     key?: string;
     finder?: FinderSpace;
     shared?: boolean;
+    owner?: string;
     active?: () => boolean;
   }[];
   keepOffline?: boolean;
   report?: (drive: string, error: string) => void;
 }
+
+export type Placement = Options["folders"][number];
 
 class Replica {
   readonly db: Journal;
@@ -68,21 +72,25 @@ class Replica {
     if (!/^[\w-]{1,128}$/.test(drive)) throw Error("Invalid Drive");
     this.db = new Journal(options.directory, drive, options.folders.filter((f) => f.drive === drive).length);
     this.ticket = options.ticket;
+    this.include(options.folders.filter((x) => x.drive === drive));
+  }
+  private include(places: Placement[]) {
+    const { drive } = this;
     // This hint only chooses whether to restore AGENTS.md locally. The
     // room verifies the signed grant for every write.
     const grant = this.ticket
       ? JSON.parse(Buffer.from(this.ticket.split(".")[0], "base64url").toString())
       : { access: {} };
     const shared = grant.access[drive]?.[2] === true && !grant.person;
-    const places = options.folders.filter((x) => x.drive === drive);
-    for (const { root, key, finder, active, shared: protectedFiles } of places) {
+    for (const { root, key, finder, active, owner, shared: protectedFiles } of places) {
       const place = key ?? (places.length === 1 ? "0" : root);
       if (this.folders.some((f) => f.place === place)) throw Error("Duplicate Drive folder");
       finder?.load(root, this.db.sizes(place));
       this.folders.push(
         new Folder(place, root, {
           finder,
-          drive,
+          drive: owner ?? drive,
+          requireEmpty: !!owner,
           db: this.db,
           shared: shared || !!protectedFiles,
           current: (k) => !!this.socket && !this.expired && !this.waiting.has(k),
@@ -114,6 +122,30 @@ class Replica {
         }),
       );
     }
+  }
+  async attach(placement: Placement) {
+    if (this.stopped || !placement.key) throw Error("Unavailable Drive folder");
+    const known = this.folders.find((f) => f.place === placement.key);
+    if (known) {
+      if (known.root !== placement.root) throw Error("Drive folder moved");
+      return;
+    }
+    this.include([placement]);
+    const folder = this.placement(placement.key);
+    try {
+      await this.serial(() => folder.scan());
+      this.pump();
+    } catch (error) {
+      this.detach(folder.place);
+      throw error;
+    }
+  }
+  detach(place: string) {
+    const folder = this.folders.find((f) => f.place === place);
+    if (!folder) return;
+    folder.stop();
+    this.folders = this.folders.filter((f) => f !== folder);
+    for (const readers of this.readers.values()) readers.delete(place);
   }
   private serial(fn: () => Promise<void>) {
     const next = this.work.then(() => (this.stopped ? undefined : fn()));
@@ -626,6 +658,12 @@ export class DriveMachine {
   }
   scanPlace(drive: string, place: string) {
     return this.replicas.get(drive)!.scanPlace(place);
+  }
+  attach(placement: Placement) {
+    return this.replicas.get(placement.drive)!.attach(placement);
+  }
+  detach(drive: string, place: string) {
+    this.replicas.get(drive)?.detach(place);
   }
   openingKnown(drive: string) {
     return !!this.replicas.get(drive)?.openingKnown;
