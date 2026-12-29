@@ -49,7 +49,7 @@ describe("a wake's one command", () => {
     const f = machine();
     expect(await f.exec(wake("a", 3))).toEqual({ exitCode: 0, stdout: "zeros-wake-started-pin\n" });
     expect(f.startedWith()).toBe(token("a"));
-    expect(f.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PIN}\nZEROS_WORKSPACE_ID=fixture\n`);
+    expect(f.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PIN}\nZEROS_WORKSPACE_ID=fixture\nCLOUD_V2_FAST_WAKE_ENABLED=true\n`);
     expect(f.calls().slice(0, 2)).toEqual(["reset-failed zeros-worker.service", "restart zeros-worker.service"]);
     await f.settled();
     expect([f.has("active"), f.has("enabled")]).toEqual([true, true]);
@@ -58,10 +58,10 @@ describe("a wake's one command", () => {
   it("starts the previous release with its own settings, never one version with the other's", async () => {
     const f = machine({ runtime: "previous" });
     expect((await f.exec(wake("a", 1, { keep: true }))).stdout).toBe("zeros-wake-started-kept\n");
-    expect(f.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PREVIOUS}\nZEROS_WORKSPACE_ID=fixture\n`);
+    expect(f.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PREVIOUS}\nZEROS_WORKSPACE_ID=fixture\nCLOUD_V2_FAST_WAKE_ENABLED=true\n`);
     const current = machine();
     expect((await current.exec(wake("a", 1, { keep: true }))).stdout).toBe("zeros-wake-started-pin\n");
-    expect(current.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PIN}\nZEROS_WORKSPACE_ID=fixture\n`);
+    expect(current.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PIN}\nZEROS_WORKSPACE_ID=fixture\nCLOUD_V2_FAST_WAKE_ENABLED=true\n`);
   });
 
   it.each([

@@ -406,12 +406,12 @@ export const CHECKOUT_WARMUP_SCRIPT = `${READ_ONLY_GIT} ls-tree -r -z HEAD >/dev
 
 const SIGN_IN_DIRECTORY = CLOUD_V2_WORKER_TOKEN_PATH.slice(0, CLOUD_V2_WORKER_TOKEN_PATH.lastIndexOf("/"));
 /** The credential and the boot settings as base64, checked before either can reach a shell. */
-function signInFiles(token: string, bootEnv: Readonly<Record<string, string>>): { credential: string; settings: string } {
+function signInFiles(token: string, bootEnv: Readonly<Record<string, string>>, fastWake: boolean): { credential: string; settings: string } {
   if (!/^zw2w_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("Invalid worker token");
   for (const [name, value] of Object.entries(bootEnv))
     if (!["CLOUD_V2_API_URL", "CLOUD_V2_RUNTIME_SHA256", "ZEROS_WORKSPACE_ID", "CLOUD_V2_LINK_SCHEME"].includes(name) || !/^[\x21-\x7e]{1,2048}$/.test(value)) throw new Error("Invalid worker boot setting");
   const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
-  return { credential: b64(token), settings: b64(Object.entries(bootEnv).map(([name, value]) => `${name}=${value}\n`).join("")) };
+  return { credential: b64(token), settings: b64(Object.entries(bootEnv).map(([name, value]) => `${name}=${value}\n`).join("") + (fastWake ? "CLOUD_V2_FAST_WAKE_ENABLED=true\n" : "")) };
 }
 /** A start's number is how many stops came before it: higher for every start of a workspace. */
 const signInNumber = (workspace: { stopGeneration: string }, twoCommands = false) => String(BigInt(workspace.stopGeneration) * 2n + (twoCommands ? 1n : 0n));
@@ -427,8 +427,8 @@ function writeSignInNumber(number: string, started = ""): string {
  * the credential. With `later` (a plain wake, CLOUD_V2_FAST_WAKE_ENABLED) the
  * worker starts first; its unit and the watchdog are switched on behind it.
  * It never looks at the number it writes: no number may block a start. */
-export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Record<string, string>> = {}, later?: { watchdog: boolean; number: string }): string {
-  const dir = SIGN_IN_DIRECTORY, { credential, settings } = signInFiles(token, bootEnv);
+export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Record<string, string>> = {}, later?: { watchdog: boolean; number: string; wake?: boolean }): string {
+  const dir = SIGN_IN_DIRECTORY, { credential, settings } = signInFiles(token, bootEnv, later?.wake === true);
   return `(exec 9</opt/zeros/runtime/.install.lock && flock -x 9 && umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && ` +
     `sudo -n rm -f /opt/zeros/worker-runtime.env && ` +
     (later ? `${writeSignInNumber(later.number)} && ` : "") +
@@ -452,7 +452,7 @@ export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Recor
  * - `zeros-wake-late`: a later delivery was here first, nothing written. */
 export function wakeWorkerCommand(input: { token: string; number: string; sha256: string; bootEnv: Readonly<Record<string, string>>;
   kept?: { sha256: string; bootEnv: Readonly<Record<string, string>> }; publicKeys?: readonly string[]; watchdog: boolean }): string {
-  const { number } = input, { credential, settings } = signInFiles(input.token, input.bootEnv);
+  const { number } = input, { credential, settings } = signInFiles(input.token, input.bootEnv, true);
   const runtime = runtimeVersionSteps({ sha256: input.sha256, ...(input.kept ? { keep: input.kept.sha256 } : {}), ...(input.publicKeys ? { publicKeys: input.publicKeys } : {}) },
     "echo zeros-wake-install; exit 0");
   const script = [
@@ -470,7 +470,7 @@ export function wakeWorkerCommand(input: { token: string; number: string; sha256
     '  echo "zeros-wake-running-$version"; exit 0',
     "fi",
     `settings='${settings}'`,
-    ...(input.kept ? [`if [ "$version" = kept ]; then settings='${signInFiles(input.token, input.kept.bootEnv).settings}'; fi`] : []),
+    ...(input.kept ? [`if [ "$version" = kept ]; then settings='${signInFiles(input.token, input.kept.bootEnv, true).settings}'; fi`] : []),
     `umask 077; mkdir -p ${SIGN_IN_DIRECTORY}; chmod 700 ${SIGN_IN_DIRECTORY}`,
     // Each write its own command, never part of an `&&` list: under set -e, bash goes on past a failure there.
     ...writeSignInNumber(number).split(" && "),
@@ -2232,7 +2232,7 @@ export class CloudV2Lifecycle {
     await this.deps.assertExecution?.(workspace);
     const { version } = await this.measure(workspace, "token_delivery", async () => {
       const result = await this.firstCommand(sandboxId, wakeWorkerCommand({ token, number: signInNumber(workspace), sha256: boot.runtime.sha256, bootEnv: boot.env,
-        ...(kept ? { kept } : {}), publicKeys: this.deps.publicKeys, watchdog: this.deps.workerWatchdog === true }), 120);
+        ...(kept ? { kept } : {}), publicKeys: this.deps.publicKeys, watchdog: this.deps.workerWatchdog === true }), 120, workspace);
       await this.deps.assertExecution?.(workspace);
       if (result.exitCode !== 0 || result.timedOut) return { version: null, waited: result.waited };
       this.reportUnfinishedServices(workspace, result.stdout);
@@ -2264,7 +2264,7 @@ export class CloudV2Lifecycle {
     if (!token) return false;
     await this.deps.assertExecution?.(workspace);
     const result = await this.execWhenReady(sandboxId, deliverWorkerTokenCommand(token, bootEnv,
-      later ? { watchdog: this.deps.workerWatchdog === true, number: signInNumber(workspace, true) } : undefined), 30);
+      later ? { watchdog: this.deps.workerWatchdog === true, number: signInNumber(workspace, true), wake: workspace.state === "starting" } : undefined), 30);
     await this.deps.assertExecution?.(workspace);
     if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("token delivery failed"), { code: "worker_token_delivery_failed" });
     if (later) this.reportUnfinishedServices(workspace, result.stdout);
@@ -2356,10 +2356,11 @@ export class CloudV2Lifecycle {
 
   /** The provider holds a start's first command until the machine is ready. The command tells how long it ran there; the
    * rest of the call, with tries that got no answer and the pauses between them, was waiting for the machine. */
-  private async firstCommand(sandboxId: string, command: string, timeoutSeconds: number): Promise<CloudV2CommandResult & { waited?: number | undefined }> {
+  private async firstCommand(sandboxId: string, command: string, timeoutSeconds: number, wake?: CloudV2LifecycleWorkspace): Promise<CloudV2CommandResult & { waited?: number | undefined }> {
     const clock = () => this.deps.now?.() ?? Date.now(), started = clock();
     try {
-      const result = await this.execWhenReady(sandboxId, timedCommand(command), timeoutSeconds);
+      const result = await this.execWhenReady(sandboxId, timedCommand(command, !!wake), timeoutSeconds);
+      if (wake) this.deps.starts?.commandPressure(wake, result.stdout);
       return { ...result, waited: result.timedOut ? undefined : waitedMs(result.stdout, clock() - started) };
     } catch (error) {
       // Only a measurement: an error that comes again or cannot be marked still tells its own reason.
