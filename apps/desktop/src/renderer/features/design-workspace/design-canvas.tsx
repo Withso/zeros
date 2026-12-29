@@ -7161,7 +7161,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   const pendingGroupRef = useRef<PendingGroup | null>(null);
   /** The last paste, and the selection it leads to. */
-  const pasteAheadRef = useRef<{ selectionEvent: number | undefined; led: Promise<DesignWorkspaceViewState | null> } | null>(null);
+  const pasteAheadRef = useRef<{ token: string; led: Promise<DesignWorkspaceViewState | null> } | null>(null);
   const clipboardRef = useRef<{
     group?: PendingGroup;
     token: string; frame: DesignCanvasFrameWire; nodeId: string | null;
@@ -7372,15 +7372,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const followGroup = copied.group?.ownsSelection();
       const lifetime = canvasLifetimeRef.current;
       const current = () => lifetime === canvasLifetimeRef.current && isCurrentDesignPageOwner(owner);
-      const ahead = pasteAheadRef.current?.selectionEvent === atPaste.selectionEvent ? pasteAheadRef.current : null;
+      const ahead = pasteAheadRef.current?.token === copied.token ? pasteAheadRef.current : null;
       const save = (async (): Promise<DesignWorkspaceViewState | null> => {
-        // A paste pressed while the one before it is saved goes where that one led.
+        // The copy becomes selected before its editor and clipboard are ready.
+        // Follow the previous paste only if its selection still holds.
         const before = await ahead?.led;
         const latest = clipboardRef.current;
         if (latest?.token !== copied.token) return null;
         const group = latest.group ? await latest.group.ready : null;
         if (latest.group && !group) return null;
-        const destinationView = before ?? (group && followGroup ? group.view : atPaste);
+        const destinationView = before && designSelectionUnchangedSince(workspaceId, before)
+          ? before : group && followGroup ? group.view : atPaste;
         const ownsPaste = () => current() && clipboardRef.current === latest && designSelectionUnchangedSince(workspaceId, destinationView);
         if (!ownsPaste()) return null;
         let clip = group ? { ...latest, group: undefined, frame: group.frame } : latest;
@@ -7455,7 +7457,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (ownsPaste()) throw new Error("The destination frame is still loading.");
           return null;
         }
-        if (!pasted && current()) throw new Error("The paste destination changed.");
+        if (!pasted && ownsPaste()) throw new Error("The paste destination changed.");
         const advanced = designClipboardFollowedFrame({ frame: clip.frame.file, nodeId: clip.nodeId, cut: !!clip.cut || kept !== undefined }, destination.file, pasted,
           designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data));
         if (advanced && isPreparedDesignFrame(advanced) && clipboardRef.current === latest) {
@@ -7468,7 +7470,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const led = designWorkspaceView(workspaceId);
         return led.selectedNodeId === duplicateNodeId ? led : null;
       })();
-      pasteAheadRef.current = { selectionEvent: atPaste.selectionEvent, led: save.catch(() => null) };
+      pasteAheadRef.current = { token: copied.token, led: save.catch(() => null) };
       savedEditingSession?.retain(save);
       void save.catch(error => { if (current()) toast.error(copied.cut && !copied.nodeId ? "Couldn’t paste the frame" : "Couldn’t paste the selection", { description: errorMessage(error) }); });
     };
