@@ -263,7 +263,7 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
 
   it("keeps queued messages when adding the sign-in template", async () => {
     await reset();
-    const file = "0382_sign_in_notice.sql";
+    const file = "0388_sign_in_notice.sql";
     const boundary = LADDER.indexOf(file);
     expect(boundary).toBeGreaterThan(0);
     await applyThrough(boundary);
