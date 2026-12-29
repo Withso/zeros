@@ -34,6 +34,7 @@ export const BOAT_FAKE_ASSUMPTIONS = [
   { verified: "2026-11-21", assumption: "a fork accepts commands within seconds, as user with sudo -n systemctl" },
   { verified: false, assumption: "which calls count against Boat's creation-request limits: create and fork are assumed to, resume is assumed to as well" },
   { verified: false, assumption: "execLong input reaches only the last simple command, through a private file removed before it runs" },
+  { verified: false, assumption: "PUT /files writes as the machine's user, into a folder that user made" },
   { verified: "2026-11-21", assumption: "delete succeeds when the machine is already gone and inspect then answers 404 not_found" },
   { verified: false, assumption: "findSandbox returns the newest machine with that exact name" },
   { verified: false, assumption: "GET /saved-snapshots/<name> answers status \"ready\" for a snapshot that can start a machine and 404 for none, also for the shared Zeros base saved under another Boat organization" },
@@ -89,6 +90,8 @@ export class FakeBoat implements CloudV2Compute {
   script: Exec | null = null;
   /** A command the test makes fail at Boat before the machine runs any of it. */
   failCommand: ((machine: Machine, command: string) => boolean) | null = null;
+  /** How a fetch of a fork's one command ends (fork-start.ts): 0 unless the test says otherwise. */
+  forkFetch: ((dir: string, branch: string, token: string) => number) | null = null;
   /** Routes asked for before their machine accepted a command since its create, fork or resume: such a route answers
    * the gateway's 502 until it is asked for again (measured on real machines). */
   earlyRoutes: string[] = [];
@@ -275,6 +278,13 @@ export class FakeBoat implements CloudV2Compute {
     return this.run(sandboxId, command, input);
   }
 
+  async writeFile(sandboxId: string, path: string, content: string): Promise<void> {
+    this.record("writeFile", sandboxId, path);
+    const machine = this.live(sandboxId), folder = path.slice(0, path.lastIndexOf("/"));
+    if (!this.commands.some(({ machineId, command }) => machineId === sandboxId && command.includes(`mkdir -m 700 -- ${folder} `))) throw lost();
+    machine.files.set(path, content);
+  }
+
   private async run(sandboxId: string, command: string, input?: string): Promise<CloudV2CommandResult> {
     const machine = this.live(sandboxId);
     if (machine.state !== "running") throw new CloudProviderError("provider_request_failed", "Boat API request did not succeed", true, { httpStatus: 409 });
@@ -332,11 +342,28 @@ export class FakeBoat implements CloudV2Compute {
       }
       return { exitCode: 0, stdout: "zeros-baseline recorded\n", timedOut: false };
     }
+    if (/^rm -rf -- \/tmp\/zeros-command-input-[0-9a-f-]+$/.test(command))
+      for (const path of [...machine.files.keys()]) if (path.startsWith(`${command.slice("rm -rf -- ".length)}/`)) machine.files.delete(path);
+    // A fork's one command (fork-start.ts): the token file read and gone, each fetch with its own line, then the look.
+    let fetches = "";
+    if (command.includes("zeros_fetch() {")) {
+      const plain = command.replace(/'\\''/g, "'"), file = /mapfile -t zeros_headers < (\S+)/.exec(plain)![1]!, lines = machine.files.get(file)?.split("\n");
+      machine.files.delete(file);
+      if (!lines) return { exitCode: 1, stdout: "", timedOut: false };
+      fetches = [...plain.matchAll(/^zeros_fetch (\d+) '([^']+)' '([^']+)' &$/gm)].map(([, index, dir, branch]) =>
+        `zeros-base ${index} ${this.forkFetch?.(dir!, branch!, Buffer.from(lines[Number(index)]!.slice("Authorization: Basic ".length), "base64").toString().slice("x-access-token:".length)) ?? 0}\n`).join("");
+    }
+    // A fork's first command (fork-start.ts) made its folder, and tells each base as the machine has it.
+    const plain = command.replace(/'\\''/g, "'").replace(/'\\''/g, "'");
+    const folder = command.includes("echo zeros-fork-folder-ready") ? "zeros-fork-folder-ready\n" : "";
+    const bases = [...plain.matchAll(/echo "zeros-base-at (\d+) \$\(git -C '([^']+)' rev-parse --verify -q 'refs\/remotes\/origin\/([^'^]+)\^\{commit\}'/g)]
+      .map(([, index, dir, branch]) => `zeros-base-at ${index} ${machine.files.get(`${dir}/.git/refs/remotes/origin/${branch}`) ?? "none"}\n`).join("");
     // Which checkouts a machine holds (ready-copies.ts readyCopyCheckoutsCommand): each one's HEAD, or missing.
     if (command.includes("zeros-checkouts-read")) {
-      const dirs = [...command.replace(/'\\''/g, "'").matchAll(/zeros-checkout-at '([^']+)'/g)].map(match => match[1]!);
-      return { exitCode: 0, stdout: `${dirs.map((dir, index) => `zeros-checkout ${index} ${machine.files.get(`${dir}/.git/HEAD`) ?? "missing"}`).join("\n")}\nzeros-checkouts-read\n`, timedOut: false };
+      const dirs = [...plain.matchAll(/zeros-checkout-at '([^']+)'/g)].map(match => match[1]!);
+      return { exitCode: 0, stdout: `${folder}${bases}${fetches}${dirs.map((dir, index) => `zeros-checkout ${index} ${machine.files.get(`${dir}/.git/HEAD`) ?? "missing"}`).join("\n")}\nzeros-checkouts-read\n`, timedOut: false };
     }
+    if (folder) return { exitCode: 0, stdout: folder, timedOut: false };
     if (command.includes("rev-parse HEAD")) {
       // A clone (computer.ts checkoutScript) leaves its checkout on the disk.
       const target = /clone (?:--no-checkout )?(?:--branch '[^']*' )?'https:\/\/github\.com\/[^']+\.git' '([^']+)'/.exec(command.replace(/'\\''/g, "'"))?.[1];

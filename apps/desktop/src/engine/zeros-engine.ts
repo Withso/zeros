@@ -1916,6 +1916,8 @@ export class ZerosEngine {
           this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["chats"] }))),
         resolveWorkspace: (id) => this.workspace.designAgentWorkspace(id),
         workspaceIdForCwd: (cwd) => this.workspace.workspaceIdForCwd(cwd),
+        // Not finished: agents keep the long list of tools without this switch.
+        ...(process.env.ZEROS_DESIGN_AGENT_TOOLS === "1" ? { agents: this.workspace.designAgents } : {}),
         onChanged: (workspaceId) =>
           this.router.broadcast(
             createMessage({

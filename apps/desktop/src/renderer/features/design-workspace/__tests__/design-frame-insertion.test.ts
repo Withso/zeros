@@ -242,6 +242,36 @@ describe("child frame insertion", () => {
     expect(ops.flatMap(op => op.type === "node.move" && op.parentId === "wrap" ? [op.nodeId] : [])).toEqual(["left", "right"]);
     expect(ops.find(op => op.type === "node.set-styles" && op.nodeId === "right")).toMatchObject({ styles: { width: "max-content", height: "auto" } });
   });
+  describe("Shift+A on layers with margins and broken widths", () => {
+    const item = (oid: string, x: number, width: number, styles: Record<string, string> = {}) => ({ ...parent, oid,
+      styles: { ...parent.styles, boxSizing: "border-box", ...styles },
+      layout: { parentId: parent.oid, x, y: 20 }, rect: { x, y: 20, width, height: 19 },
+    }) as unknown as DesignRuntimeNodeDetails;
+    const wrapped = (...nodes: DesignRuntimeNodeDetails[]) => {
+      const ops = designWrapInFlow(parent, nodes, "wrap");
+      return { html: ops.find(op => op.type === "node.set-html")?.html,
+        styles: ops.flatMap(op => op.type === "node.set-styles" ? [op.styles] : []) };
+    };
+    it("counts the margins between two layers once, in the gap", () => {
+      const margins = { marginLeft: "6px", marginRight: "10px" };
+      const { html, styles } = wrapped(item("a", 6, 60, margins), item("b", 82, 60, margins), item("c", 158, 60));
+      expect(html).toContain("gap:16px;");
+      expect(styles[0]).toMatchObject({ "margin-right": "0px" });
+      expect(styles[0]).not.toHaveProperty("margin-left");
+      expect(styles[1]).toMatchObject({ "margin-left": "0px", "margin-right": "0px" });
+      expect(styles[2]).not.toHaveProperty("margin-left");
+    });
+    it("leaves layers that overlap through their margins overlapping", () => {
+      const { html, styles } = wrapped(item("a", 0, 32), item("b", 24, 32, { marginLeft: "-8px" }));
+      expect(html).toContain("gap:0px;");
+      expect(styles[1]).not.toHaveProperty("margin-left");
+    });
+    it("never makes a layer narrower, so that no label breaks", () => {
+      const { html, styles } = wrapped(item("a", 20, 64.59375), item("b", 92.59375, 70), item("c", 170.59375, 70.03125));
+      expect(html).toContain("gap:8px;");
+      expect(styles.map(({ width }) => width)).toEqual(["64.6px", "70px", "70.04px"]);
+    });
+  });
   it("creates an opaque white frame with no auto layout", () => {
     const operation = designFrameInsertionOperations(parent, "child", {
       x: 10,

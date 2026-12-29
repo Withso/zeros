@@ -1,3 +1,5 @@
+import { isMacPlatform } from "../platform/mac";
+
 // ──────────────────────────────────────────────────────────
 // Editable-target predicate for global keyboard shortcuts
 // ──────────────────────────────────────────────────────────
@@ -31,4 +33,12 @@ export function isEditableHotkeyTarget(target: EventTarget | null): boolean {
   if (target.closest(".xterm")) return false;
   const tag = target.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+}
+
+/** A `when` for standard keys that also listen to Control. On a Mac, Control with a
+ * letter moves the cursor, selects or deletes in every text field, so there the key
+ * stays with the text. Keys a person chose have their own rule (state/shortcuts.ts). */
+export function leavesMacCursorKeys(event: KeyboardEvent, chosen: boolean): boolean {
+  // The window sees only the host of an editor in a shadow root.
+  return chosen || !event.ctrlKey || event.metaKey || !isMacPlatform() || !isEditableHotkeyTarget(event.composedPath()[0] ?? event.target);
 }

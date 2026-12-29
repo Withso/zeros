@@ -1,35 +1,49 @@
 import SwiftUI
 import ZerosCore
 
-/// Right above the message field while the workspace sleeps: the button that wakes it, and then that it wakes.
+/// Right above the message field while the workspace sleeps: the button that wakes it, then that it wakes, or why it didn't.
 struct SessionWakeLine: SessionDockCard {
     let model: SessionModel
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    /// The list of "@", "/" and "#" has the button itself, and a message that waits says what it waits for.
+    /// The list of "@", "/" and "#" has the button itself.
     static func isShown(_ model: SessionModel) -> Bool {
-        model.wakeStage != nil && model.field.picking?.isOpen != true && model.desk.queue?.wait != .workspace
+        model.wakeStage != nil && model.field.picking?.isOpen != true && !isSaid(by: model.desk.queue)
+    }
+
+    /// A message that waits for the workspace says so itself, and its button wakes the workspace and sends it. So there is
+    /// only ever one button, and one place that says what went wrong.
+    private static func isSaid(by queue: SendQueueFace?) -> Bool {
+        guard let wait = queue?.wait else { return false }
+        return wait == .workspace || wait == .refused(ChatSendQueue.startFailed) || wait == .refused("workspace_unavailable")
     }
 
     var body: some View {
         VStack(spacing: 0) {
             switch model.wakeStage {
             case .asleep: button
-            case .waiting: words("Waiting for workspace")
+            case .waiting: words(waiting, ZerosColor.secondary)
             case .failed:
-                words("The workspace didn’t start")
+                SessionLargeWords { words(failure, ZerosColor.deletionText) }.padding(.bottom, 8)
                 button
+            case .closed: SessionLargeWords { words(failure, ZerosColor.deletionText) }
             case nil: EmptyView()
             }
         }
         .frame(maxWidth: .infinity)
-        .onChange(of: model.wakeStage, initial: true) { _, stage in
-            let spoken: String? = switch stage {
-            case .waiting: String(localized: "Waiting for workspace")
-            case .failed: String(localized: "The workspace didn’t start")
-            case .asleep, nil: nil
-            }
+        .onChange(of: spoken, initial: true) { _, spoken in
             if let spoken { AccessibilityNotification.Announcement(spoken).post() }
+        }
+    }
+
+    private var waiting: String { String(localized: "Waiting for workspace") }
+    private var failure: String { model.startFailure ?? String(localized: "The workspace didn’t start") }
+
+    private var spoken: String? {
+        switch model.wakeStage {
+        case .waiting: waiting
+        case .failed, .closed: failure
+        case .asleep, nil: nil
         }
     }
 
@@ -45,19 +59,27 @@ struct SessionWakeLine: SessionDockCard {
     }
 
     /// As high as the button, so that nothing moves from the tap until the workspace runs.
-    private func words(_ words: LocalizedStringKey) -> some View {
-        Text(words).font(.callout).foregroundStyle(ZerosColor.secondary)
+    private func words(_ words: String, _ color: Color) -> some View {
+        Text(verbatim: words).font(.callout).foregroundStyle(color)
             .multilineTextAlignment(.center)
-            .frame(minHeight: 44)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .accessibilityIdentifier("session-wake-words")
     }
 }
 
-enum SessionWakeStage: Equatable { case asleep, waiting, failed }
+enum SessionWakeStage: Equatable {
+    case asleep, waiting, failed
+    /// It failed, and starting it again can't help.
+    case closed
+}
 
 extension SessionModel {
     var wakeTitle: LocalizedStringKey { row?.wakesOnUseUntil == nil ? "Start" : "Wake workspace" }
     var wakingLine: LocalizedStringResource { row?.wakesOnUseUntil == nil ? "Starting the workspace" : "Waiting for workspace" }
+
+    /// Why it didn't start the last time, for a place with the button that tries again.
+    var startFailure: String? { work.starting ? nil : SessionStartFailure.words(row) }
 
     /// What stands above the message field. Nil without the sleep rules, while the workspace runs, and while using the
     /// field still wakes it.
@@ -66,9 +88,9 @@ extension SessionModel {
         if work.starting { return .waiting }
         switch row.state {
         case .known(.creating), .known(.starting): return .waiting
-        case .known(.failed): return row.recoverable == true ? .failed : nil
+        case .known(.failed): return row.recoverable == true ? .failed : startFailure == nil ? nil : .closed
         case .known(.stopped):
-            if work.failedStart == row.updatedAt { return .failed }
+            if work.failedStart == row.updatedAt || startFailure != nil { return .failed }
             if let usesUntil, usesUntil > Date(), work.useEnded != rule { return nil }
             return .asleep
         default: return nil

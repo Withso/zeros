@@ -83,6 +83,18 @@ describe("a frame's findings under the panel header", () => {
     act(() => root.unmount());
   });
 
+  it("is an icon with its number in the head of the full panel, and says the words to a screen reader", () => {
+    const badge = (violations: Parameters<typeof DesignFrameLintBadge>[0]["violations"]) => {
+      host = document.createElement("div");
+      host.innerHTML = markup(createElement(DesignFrameLintBadge, { title: "Home", icon: true, violations, onSelectLayer: () => {} }));
+      return host.querySelector("[data-design-frame-lint]");
+    };
+    const warnings = badge([at("contrast", 2), at("overflow", 5)]);
+    expect(warnings?.textContent).toBe("2");
+    expect(warnings?.getAttribute("aria-label")).toBe("2 warnings to review in Home");
+    expect(badge([])).toBeNull();
+  });
+
   it("keeps pointer, double-click, menu and drop events in the open list from reaching the frame underneath", () => {
     host = document.createElement("div");
     document.body.append(host);
@@ -105,8 +117,9 @@ describe("a frame's findings under the panel header", () => {
 
   it("is drawn in the panel header for the selection's frame, not on the canvas", () => {
     const read = (file: string) => readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace", file), "utf8");
+    expect(read("design-inspector.tsx")).toMatch(/const findings = [^;]*<DesignFrameLintBadge\s/);
     const header = read("design-inspector.tsx").match(/const inspectorSelectionHeader = \([\s\S]*?\n {2}\);/)?.[0];
-    expect(header).toMatch(/<DesignFrameLintBadge\s/);
+    expect(header).toContain("{panelForm ? null : findings}");
     expect(read("design-inspector.tsx")).toContain("designLintFindingsByFrame(lint?.violations");
     expect(read("design-canvas.tsx")).not.toContain("DesignFrameLintBadge");
   });

@@ -4,11 +4,10 @@ import { useSessionsStore } from "../features/agent/sessions-store";
 import { getActiveBridge, onActiveBridgeChange } from "../platform/bridge/active-bridge";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
-import type { CloudWorkspaceDocument } from "../platform/cloud-workspace-contract";
 import {
   canReadCloudWorkspace, cloudWorkspaceDocument, cloudWorkspaceLifecycleTask, subscribeCloudWorkspaceLifecycleRequests, subscribeCloudWorkspaces,
 } from "./cloud-workspace-catalog";
-import { cloudWakesOnUse } from "./cloud-wake-rules";
+import { cloudWakesOnUse, startError } from "./cloud-wake-rules";
 import { canOpenCloudWorkspace } from "./cloud-workspace-wake";
 
 /** `asleep`: only its button or a message wakes it. `dozing`: its message box and tabs still do. `waiting`: it wakes.
@@ -17,11 +16,6 @@ export type CloudWakeState = "asleep" | "dozing" | "waiting" | "failed";
 
 /** Timers stand still while a Mac sleeps, so a long wait looks at the clock again on the way. */
 const LONGEST_WAIT_MS = 30_000;
-
-/** Why its last start failed. An ordinary stop keeps an older reason on the server, so connection trouble from while it
- * ran is no failed start. */
-const startError = (doc: CloudWorkspaceDocument) =>
-  doc.status === "stopped" && doc.error?.code === "live_connection_unavailable" ? null : doc.error;
 
 /** What a cloud workspace that slept shows; null for one that runs, for Local folders and other computers, for a reader,
  * and from a server without the sleep rules. */

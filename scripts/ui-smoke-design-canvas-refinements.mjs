@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
+import { beginDesignSourceRefresh, designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 import { runDesignSavedEditingSmoke } from "./ui-smoke-design-saved-editing.mjs";
 import { runDesignNestingSmoke } from "./ui-smoke-design-nesting.mjs";
 import { runDesignCopySmoke } from "./ui-smoke-design-copy.mjs";
@@ -169,6 +169,21 @@ export async function runDesignNodeResizeCaptureSmoke({ page, check }) {
     "node resizing cancels on lost pointer capture and preserves authored dimensions",
     true,
   );
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 40, start.y);
+  await expect.poll(size).toBe("680px");
+  await beginDesignSourceRefresh(page);
+  await page.evaluate(() => window.__zerosHarnessWriteHome(source =>
+    source.replace("color:tomato", "color:purple")));
+  await expect(runtime.locator('[data-oid="home-copy"]')).toHaveCSS("color", "rgb(128, 0, 128)");
+  await expect.poll(size).toBe("680px");
+  await expect(label).toHaveText("680 × 300");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect.poll(size).toBe(baseline);
+  await expect(label).toHaveText("600 × 300");
+  check("a held resize follows the replacement outline and Escape restores it", true);
 }
 
 export async function runDesignGroupResizePointerOwnershipSmoke({

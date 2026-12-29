@@ -10,6 +10,7 @@ type Stop = NonNullable<SyncSnapshotReply["stopped"]>;
 interface Delta { seq: number; paths: Set<string> }
 interface Page { epoch: string; seq: number; entries: SyncEntry[]; skipped: Skip[]; expires: number }
 
+const FILE_SETTLE_MS = 2_000;
 const PAGE_LIFETIME_MS = 120_000, MAX_PAGES = 4, HASH_CONCURRENCY = 8;
 
 export interface SyncTrackerOptions {
@@ -193,6 +194,7 @@ export class SyncTracker {
   // A failed read (null) invalidates the scan, never the mirrored file.
   private async entry(path: string): Promise<SyncEntry | { reason: Skip["reason"] } | undefined | null> {
     const absolute = resolve(this.options.root, ...path.split("/"));
+    const started = this.now();
     let info;
     try { info = await lstat(absolute); } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -212,7 +214,10 @@ export class SyncTracker {
     let sha256 = cached?.key === key ? cached.sha256 : undefined;
     if (!sha256) {
       try { sha256 = await hashFile(absolute); } catch { return null; }
-      this.hashes.set(path, { key, sha256 });
+      // Same-size writes can share a filesystem clock tick. Even if the next scan is much later,
+      // only remember bytes read after that tick ended. Unlike mtime, ctime changes on a backdated write.
+      if (started - info.ctimeMs >= FILE_SETTLE_MS) this.hashes.set(path, { key, sha256 });
+      else this.hashes.delete(path);
     }
     return { path, size: info.size, mode, mtimeMs, sha256 };
   }

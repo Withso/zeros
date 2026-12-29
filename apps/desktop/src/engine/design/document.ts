@@ -2369,7 +2369,7 @@ async function lintFrame(
 async function lintDesignDocumentUnlocked(
   workspacePath: string,
   frame?: string | readonly string[],
-  options: { healOids?: boolean; includeRuntimeAudits?: boolean } = {},
+  options: { healOids?: boolean; includeRuntimeAudits?: boolean; signal?: AbortSignal; sources?: ReadonlyMap<string, string> } = {},
   context?: DesignCanvasReadContext,
 ): Promise<DesignLintReport> {
   const files = typeof frame === "string"
@@ -2380,6 +2380,7 @@ async function lintDesignDocumentUnlocked(
   const violations: DesignLintViolation[] = [];
   let healedOids = 0;
   for (const file of files) {
+    options.signal?.throwIfAborted();
     let result: Awaited<ReturnType<typeof lintFrame>>;
     try {
       result = await withSharedDesignParses(() => lintFrame(
@@ -2388,7 +2389,7 @@ async function lintDesignDocumentUnlocked(
         { healOids: options.healOids !== false },
         knownTokens.names(file),
         knownClasses,
-        undefined,
+        options.sources?.get(file),
         knownTokens.colors(file),
         context?.canvas,
       ));
@@ -2446,6 +2447,12 @@ export function lintDesignDocument(
         return lint();
       });
 }
+
+/** What the frames' sources say, without their canvas items and without
+ * anything that needs them drawn. `sources` are other texts than the files
+ * have. Nothing is written. */
+export const lintDesignFrames = (workspacePath: string, files: readonly string[], context: DesignCanvasReadContext, signal?: AbortSignal, sources?: ReadonlyMap<string, string>): Promise<DesignLintReport> =>
+  lintDesignDocumentUnlocked(workspacePath, files, { healOids: false, includeRuntimeAudits: false, signal, sources }, context);
 
 /** Source lint rows for frames a reply names, bounded per frame. Nothing is
  * written, runtime audits keep their own generation, and a lint that cannot
