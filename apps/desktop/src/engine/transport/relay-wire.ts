@@ -112,6 +112,8 @@ export class RelayPump {
   private readonly wires = new Map<string, RelayWire>();
   private scheduled = false;
   private refill?: { at: number; timer: NodeJS.Timeout };
+  /** Hears the size of every record in either direction, each of which the room counts. */
+  carried?: (bytes: number) => void;
 
   /** `null` sends without pacing, for a carrier no room meters. */
   constructor(private readonly pace: RelayPace | null = new RelayPace()) {}
@@ -188,6 +190,7 @@ export class RelayPump {
     }
     const view = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
     pace?.spend(view.getUint8(2) ? "control" : "bulk", packet.byteLength);
+    this.carried?.(packet.byteLength);
     const wire = this.wires.get(key({ streamId: view.getBigUint64(4), generation: view.getUint32(12) }))!;
     try {
       wire.sink.send(packet);
@@ -227,6 +230,9 @@ export class RelayWire extends EventEmitter {
     return this.pendingBytes + this.stream.queuedBytes("bulk") + this.stream.queuedBytes("control");
   }
 
+  /** What was handed to this and may not have arrived yet. */
+  get onTheWay() { return this.writableLength + this.stream.unconfirmed("bulk"); }
+
   pauseBulk(value: boolean) {
     this.paused = value;
     if (!value) this.pump.wake();
@@ -234,6 +240,7 @@ export class RelayWire extends EventEmitter {
 
   packet(bytes: Uint8Array) {
     if (this.destroyed) return;
+    this.pump.carried?.(bytes.byteLength);
     let frame: Uint8Array | null;
     try { frame = this.stream.receive(bytes); }
     catch { return this.destroy("damaged-record"); }

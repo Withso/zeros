@@ -93,6 +93,11 @@ export class RelayStream {
     return this.channels[lane].outgoing?.frame.length ?? 0;
   }
 
+  /** Bytes on their way that the other side hasn't confirmed. It does so in steps, so some of these may have arrived. */
+  unconfirmed(lane: Lane): number {
+    return WINDOW[lane] - this.channels[lane].send;
+  }
+
   queue(lane: Lane, frame: Uint8Array) {
     const c = this.channels[lane];
     check(
