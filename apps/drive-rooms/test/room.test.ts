@@ -619,3 +619,73 @@ it("lets the same account finish a deletion after sign-in, and refuses a differe
   expect((await next.next("answers")).answers[0].result).toBe("deleted");
   next.close();
 });
+
+it("charges every moved file to one durable hourly allowance across machines", async () => {
+  const drive = crypto.randomUUID(),
+    room = h.inspect(drive);
+  const c = await connect(h, drive, "first");
+  for (let i = 0; i < 4; i++) {
+    c.send("save", { entries: Array.from({ length: 200 }, (_, j) => entry("f0/" + (200 * i + j), "content")) });
+    await c.next("answers");
+  }
+  const rename = (n: number) => ({
+    operation: "rename",
+    folder: true,
+    path: "f" + n,
+    name: "f" + (n + 1),
+    saveId: crypto.randomUUID(),
+  });
+  const first = rename(0);
+  for (const move of [first, first, rename(1), rename(2)]) {
+    c.send("save", { entries: [move] });
+    expect((await c.next("answers")).answers[0].result).toBe("same");
+  }
+  c.close();
+  await room.crash().catch(() => {});
+  const next = await connect(h, drive, "second");
+  const retry = rename(3);
+  next.send("save", { entries: [retry] });
+  await expect.poll(() => next.queue.find((r) => r.type === "slow" || r.type === "answers")?.type).toBe("slow");
+  const slow = await next.next("slow");
+  expect(slow.retryMs).toBeGreaterThan(0);
+  expect(slow.retryMs).toBeLessThanOrEqual(3600000);
+  expect((await h.inspect(drive).stats()).counter).toBe(3200);
+  await h.inspect(drive).setTime(Date.now() + 3600001);
+  next.send("save", { entries: [retry] });
+  expect((await next.next("answers")).counter).toBe(4000);
+  next.close();
+});
+
+it("expires old rename hints in bounded nightly passes but keeps refreshed paths and version identity", async () => {
+  const drive = crypto.randomUUID(),
+    room = h.inspect(drive),
+    c = await connect(h, drive, "client");
+  const then = Date.now(),
+    day = 86400000;
+  await room.setTime(then);
+  c.send("save", { entries: Array.from({ length: 140 }, (_, i) => entry("a/" + i, "content")) });
+  const originals = (await c.next("answers")).answers.map((a) => a.newest);
+  const first = originals[0];
+  const move = async (path: string, name: string) => {
+    c.send("save", { entries: [{ operation: "rename", folder: true, path, name, saveId: crypto.randomUUID() }] });
+    await c.next("answers");
+  };
+  await move("a", "b");
+  await move("b", "a");
+  c.send("save", { entries: originals.slice(1).map((f, i) => entry("a/" + (i + 1), "between", f.id)) });
+  const between = (await c.next("answers")).answers.map((a) => a.newest);
+  await room.setTime(then + 20 * day);
+  await move("a", "c");
+  c.send("save", { entries: between.map((f, i) => entry("c/" + (i + 1), "edited", f.id)) });
+  await c.next("answers");
+  expect((await room.stats()).aliases).toBe(280);
+  c.close();
+  for (let i = 0; i < 12; i++) await room.fireAlarm(then + 31 * day + i * 1000);
+  expect((await room.stats()).aliases).toBe(141);
+  for (let i = 0; i < 12; i++) await room.fireAlarm(then + 51 * day + i * 1000);
+  expect((await room.stats()).aliases).toBe(2);
+  const again = await connect(h, drive, "other");
+  again.send("save", { entries: [entry("b/0", "updated", first.id)] });
+  expect((await again.next("answers")).answers[0].newest.path).toBe("c/0");
+  again.close();
+});

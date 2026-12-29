@@ -150,6 +150,7 @@ export class Room extends Real {
   async stats() {
     return {
       counter: this.store.counter,
+      aliases: this.ctx.storage.sql.exec("SELECT count(*) AS n FROM renames").one().n,
       keys: this.keys,
       reads: this.store.reads + this.uploads.reads,
       writes: this.writes + this.store.writes + this.uploads.writes,
