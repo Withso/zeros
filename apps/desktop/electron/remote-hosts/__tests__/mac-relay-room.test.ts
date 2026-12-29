@@ -631,7 +631,7 @@ function ownChat() {
 }
 const texts = (messages: AgentMessage[] | null) => messages?.map(message => (message as { text?: string }).text) ?? null;
 
-it.each(["restart", "access off and on"])("reports a Mac restart only after a new engine starts through the relay: %s", { timeout: 90_000 }, async how => {
+it.each(["restart", "access off and on", "access off across restart"])("reports a Mac restart through the relay only for a reply still under remote access: %s", { timeout: 90_000 }, async how => {
   const { workspaceId, say } = ownChat();
   let complete!: () => void;
   const { m, device: { service, window }, hostId } = await paired();
@@ -654,9 +654,13 @@ it.each(["restart", "access off and on"])("reports a Mac restart only after a ne
   if (how === "restart") await m.quit();
   else await m.off();
   await vi.waitFor(() => expect(window.host(hostId)?.connected).toBe(false), { timeout: 20_000 });
-  if (how === "access off and on") {
+  if (how !== "restart") {
     say("a1", "Finished");
     try { complete(); } catch { /* Local tolerates a host that has already closed its ledger. */ }
+    if (how === "access off across restart") {
+      await m.quit();
+      await m.start();
+    }
     expect(await m.on()).toBeNull();
     await vi.waitFor(async () => expect(texts(await latest())).toEqual(["Go", "Finished"]), { timeout: 60_000, interval: 500 });
     expect((await latest())[0]).not.toHaveProperty("turnSummary.remoteInterruption");

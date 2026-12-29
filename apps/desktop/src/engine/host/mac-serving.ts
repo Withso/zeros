@@ -16,6 +16,8 @@ import { MacRefusedError, type MacRefusal } from "../../../shared/mac-access";
 import type { ProjectSelection } from "./mac-workspaces";
 import { MachineRemovedError, nameRoom, NamedRoom } from "./named-room";
 import { hostProfileLayout } from "./profile";
+import { promptQueueKey } from "./prompt-queue";
+import { SqlitePromptStore } from "./prompt-store";
 import { issuerPost } from "./issuer-post";
 import { signedRequest } from "./relay-room";
 import { ACCOUNT_RELAY } from "../../cli-place";
@@ -63,6 +65,14 @@ export async function releaseMacRoom({ data, profileKey, accountId, request, sig
   const ledger = openMacLedger(data, accountId, profileKey);
   try {
     if (removed) new HostDirectoryStore(ledger.db).release(Date.now());
+    // Switching access off leaves running replies with Local. A plain
+    // shutdown keeps the room and the queue rows for restart recovery.
+    try {
+      const prompts = new SqlitePromptStore(ledger.db);
+      for (const chat of prompts.load()) {
+        if (chat.active) prompts.save(promptQueueKey(chat), chat.waiting.length ? { ...chat, active: undefined } : null, []);
+      }
+    } catch { /* An unavailable queue must not prevent releasing the room. */ }
     const room = ledger.room();
     if (!room || room.expired) return;
     const { roomId, slot, origin } = room;
