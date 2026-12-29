@@ -97,6 +97,8 @@ type HistoryInput = {
   messages?: { chatId: string; rows: readonly CloudV2MessageRow[]; replace?: true | undefined; historyState?: CloudV2HistoryState | undefined; digest?: string | undefined } | undefined;
 };
 export type CloudV2WorkerSession = CloudV2Workspace & {
+  /** Only returned to the hello handler for a server-clock measurement window. */
+  startRequestedAt?: number;
   /** Only for a running worker's hello. A delayed refusal may not replace another boot. */
   observedBootId?: string;
   /** Internal fence for the configuration read begun at hello. */
@@ -1897,7 +1899,7 @@ export class CloudV2Store {
 
   async acceptWorkerHello(token: string, bootId: string, proof?: { accessEpoch: string; loginRevision: string }, transaction?: Tx): Promise<CloudV2WorkerSession | null> {
     const accept = async (tx: Tx) => {
-      const result = await tx.query<Row & { execution_mode: "legacy" | "prepared" | "active"; access_epoch: string; login_revision: string; prior_state: "creating" | "starting" | "running"; hello_ms: number }>(
+      const result = await tx.query<Row & { execution_mode: "legacy" | "prepared" | "active"; access_epoch: string; login_revision: string; prior_state: "creating" | "starting" | "running"; start_requested_at: Date | null; hello_ms: number }>(
       `WITH prior AS MATERIALIZED (
          SELECT id AS prior_id, state AS prior_state, updated_at AS prior_updated_at,
            (CASE WHEN execution_mode='active' THEN EXISTS(SELECT 1 FROM cloud_v2_execution_boots b WHERE b.workspace_id=w.id AND b.boot_id=$2
@@ -1921,7 +1923,7 @@ export class CloudV2Store {
          running_at=CASE WHEN state='running' OR NOT prior.environment_ready THEN running_at ELSE clock_timestamp() END,
          updated_at=CASE WHEN state='running' OR (state='starting' AND NOT prior.environment_ready) THEN updated_at ELSE clock_timestamp() END
        FROM prior WHERE w.id=prior.prior_id
-       RETURNING ${COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, execution_mode, access_epoch::text, login_revision::text, prior.prior_state,
+       RETURNING ${COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, execution_mode, access_epoch::text, login_revision::text, prior.prior_state, w.start_requested_at,
          greatest(0, extract(epoch FROM (clock_timestamp()-prior.prior_updated_at))*1000)::float8 AS hello_ms`,
       [hashCloudV2Token(token), bootId, proof?.accessEpoch ?? null, proof?.loginRevision ?? null]);
       const ready = result.rows[0];
@@ -1931,6 +1933,7 @@ export class CloudV2Store {
     const { rows } = await (transaction ? accept(transaction) : withSystemTx(this.pool, accept));
     const row = rows[0];
     return row ? { ...workspace(row), accessEpoch: row.access_epoch, loginRevision: row.login_revision, executionMode: row.execution_mode,
+      ...(row.start_requested_at && { startRequestedAt: row.start_requested_at.getTime() }),
       ...(row.prior_state === "running" || row.state !== "running" ? {} : { helloTiming: { state: row.prior_state, durationMs: Math.round(row.hello_ms) } }) } : null;
   }
 

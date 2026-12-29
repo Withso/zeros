@@ -954,6 +954,10 @@ describe("enrolled hosts", () => {
     const relay = (REMOTE_RELAY_SECRET: string) => loadConfig({ ...alpha, REMOTE_RELAY_SECRET }).remoteMachines?.relaySecrets?.map(row => [row.sequence, row.secret.toString("hex")]);
     expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines?.secrets).toHaveLength(2);
     expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines).not.toHaveProperty("countUsage");
+    const counting = { ...alpha, REMOTE_RELAY_SECRET: secret, REMOTE_USAGE_ENABLED: "on" };
+    expect(loadConfig(counting).remoteMachines).not.toHaveProperty("slowUsage");
+    expect(loadConfig({ ...counting, REMOTE_USAGE_SLOW: "on" }).remoteMachines).toHaveProperty("slowUsage", true);
+    expect(loadConfig({ ...counting, REMOTE_USAGE_ENABLED: "off", REMOTE_USAGE_SLOW: "on" }).remoteMachines).not.toHaveProperty("slowUsage");
     expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret, REMOTE_USAGE_ENABLED: "on" }).remoteMachines).toHaveProperty("countUsage", true);
     expect(relay(secret)).toEqual([[1, secret]]);
     expect(relay(`1:${secret}`)).toEqual([[1, secret]]);

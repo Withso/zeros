@@ -14,8 +14,9 @@ const io = vi.hoisted(() => ({ local: [] as unknown[], badge: [] as number[], ac
   context: { organization: null as unknown, accountSnapshotConfirmed: true, accountSnapshotStatus: "ready" },
   engine: { status: "connected", executionIdentity: { kind: "local", sidecar: "active" }, on: () => () => {}, request: async () => ({ type: "WORKSPACE_RESPONSE", result: {} }) } }));
 vi.mock("../../platform/bridge/active-bridge", async original => ({ ...await original<object>(), getActiveBridge: () => io.engine }));
+vi.mock("../../features/remote-hosts/computers-gate", async original => ({ ...await original<object>(), computersActive: () => true }));
 vi.mock("../../platform/bridge/remote-host-bridge", async original => ({ ...await original<object>(),
-  activeRemoteHostBridge: () => ({ activity: (key: string) => io.activity.get(key) ?? null,
+  activeRemoteHostBridge: () => ({ connected: () => true, activity: (key: string) => io.activity.get(key) ?? null,
     waitingChats: (key: string) => ["approval", "input"].includes(io.activity.get(key) ?? "") ? [chatOf(key)] : [], supports: async () => false, mayChange: () => undefined, rows: { subscribe: () => () => {}, view: () => [], archived: () => [] } }),
   watchRemoteActivity: (watcher: () => void) => { io.watchers.add(watcher); return () => { io.watchers.delete(watcher); }; } }));
 vi.mock("../../features/remote-hosts/remote-workspaces-sync", async original => ({ ...await original<object>(), useRemoteMachines: () => io.machines, remoteMachines: () => io.machines }));
