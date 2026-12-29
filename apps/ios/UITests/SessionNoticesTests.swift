@@ -94,6 +94,34 @@ final class SessionNoticesTests: SessionCase {
         shoot(app, "session-wake-failed", settled: button)
     }
 
+    @MainActor func testTheReasonStandsInOnePlaceWithOneButton() {
+        let wake = "Wake workspace", again = "Try again"
+        let app = launch("asleep-failed")
+        let reason = app.staticTexts["session-wake-words"].firstMatch
+        XCTAssertTrue(app.buttons[wake].firstMatch.waitForExistence(timeout: 8) && reason.exists)
+        let words = reason.label
+        XCTAssertFalse(app.buttons[again].exists)
+        XCTAssertGreaterThanOrEqual(app.buttons[wake].firstMatch.frame.minY - reason.frame.maxY, 7)
+        shoot(app, "session-wake-reason", settled: reason)
+
+        let sent = launch("asleep-failed-message")
+        XCTAssertTrue(sent.buttons[again].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(sent.buttons[wake].exists)
+        XCTAssertFalse(sent.staticTexts["session-wake-words"].exists)
+        XCTAssertTrue(sent.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch.exists)
+        shoot(sent, "session-wake-reason-message", settled: sent.buttons[again].firstMatch)
+    }
+
+    @MainActor func testALongReasonLeavesTheButtonInSightAtTheLargestTextSize() {
+        let app = launch("asleep-failed", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        let button = app.buttons["Wake workspace"].firstMatch, field = app.buttons["composer-field"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 8))
+        shoot(app, "session-wake-reason-large", settled: button)
+        XCTAssertTrue(button.isHittable && field.isHittable)
+        XCTAssertGreaterThan(app.staticTexts["session-wake-words"].firstMatch.frame.maxY, 0)
+        XCTAssertLessThanOrEqual(button.frame.maxY, field.frame.minY)
+    }
+
     @MainActor func testTheSetupsLineOpensWhatItPrints() throws {
         let app = launch("setup-running")
         let line = app.buttons["session-setup"].firstMatch

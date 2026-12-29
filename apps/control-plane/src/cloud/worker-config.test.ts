@@ -205,6 +205,17 @@ it("keeps clean machines off until a deployment enables them, and refuses ambigu
   }
 });
 
+it("limits paid sizes to an explicit organization list, including an empty list for removals", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const policy = (value?: string) => loadConfig({ ...env, CLOUD_V2_WORKER_SIGNING_KEY: key, CLOUD_V2_LARGE_MACHINES_ENABLED: value }).cloudV2?.largeMachines;
+  expect(policy()).toBe(false);
+  expect(policy(" FALSE ")).toBe(false);
+  expect(policy(" [] ")).toEqual(new Set());
+  const a = randomUUID(), b = randomUUID();
+  expect(policy(` ${a.toUpperCase()}, ${b} `)).toEqual(new Set([a, b]));
+  for (const bad of ["*", "true", "invalid", `${a},`, `${a},invalid`]) expect(() => policy(bad)).toThrow("CLOUD_V2_LARGE_MACHINES_ENABLED");
+});
+
 it("keeps checkpoint retries off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

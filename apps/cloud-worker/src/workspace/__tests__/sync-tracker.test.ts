@@ -13,10 +13,9 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
-async function fixture(limits: ConstructorParameters<typeof SyncTracker>[0]["limits"] = {}) {
+async function fixture(limits: ConstructorParameters<typeof SyncTracker>[0]["limits"] = {}, now = Date.now()) {
   const root = await mkdtemp(join(tmpdir(), "sync-tracker-")); cleanups.push(() => rm(root, { recursive: true, force: true }));
   let listed: string[] = [];
-  let now = 1_000_000;
   const tracker = new SyncTracker({ root, list: async () => listed, now: () => now, limits });
   const put = async (path: string, text: string) => { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), text); if (!listed.includes(path)) listed.push(path); };
   const remove = async (path: string) => { await unlink(join(root, path)); listed = listed.filter(item => item !== path); };
@@ -40,6 +39,38 @@ describe("SyncTracker", () => {
     // Touching nothing records nothing.
     expect(await f.tracker.refresh()).toBe(false);
     expect(f.tracker.seq).toBe(1);
+  });
+
+  it("reads a fresh file again when two writes have the same size, timestamps and inode", async () => {
+    const f = await fixture({}, 1_000_000);
+    await f.put("a.txt", "old");
+    const path = join(f.root, "a.txt");
+    const original = fs.lstat;
+    const stamp = vi.spyOn(fs, "lstat").mockImplementation(async (name, options) => {
+      const info = await original(name, options);
+      return name === path ? Object.assign(info, { mtimeMs: 999_999, ctimeMs: 999_999 }) : info;
+    });
+    try {
+      const { epoch, seq } = await f.tracker.snapshot({});
+      await f.put("a.txt", "new");
+      // The next scan may be long after the two writes. Only the first scan saw a fresh file.
+      f.advance(60_000);
+      expect(await f.tracker.refresh()).toBe(true);
+      expect(await f.tracker.snapshot({ epoch, seq })).toMatchObject({ changes: [{ path: "a.txt", sha256: sha("new") }] });
+    } finally { stamp.mockRestore(); }
+  });
+
+  it("opens a settled file only once across repeated scans", async () => {
+    const f = await fixture();
+    await f.put("a.txt", "old");
+    f.advance(60_000);
+    const opened = vi.spyOn(fs, "open");
+    try {
+      await f.tracker.snapshot({});
+      await f.tracker.refresh();
+      await f.tracker.refresh();
+      expect(opened).toHaveBeenCalledOnce();
+    } finally { opened.mockRestore(); }
   });
 
   it("answers an unknown epoch, a future seq and a seq older than the retained deltas with a full inventory and its reason", async () => {

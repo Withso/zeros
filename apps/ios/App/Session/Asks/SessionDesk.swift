@@ -897,6 +897,7 @@ final class SessionDesk {
         if reason == ChatSendQueue.missingModel, let model = request?.model {
             return String(localized: "\(AgentNames.model(id: model)) isn’t available")
         }
+        if reason == ChatSendQueue.startFailed || reason == "workspace_unavailable", let words = SessionStartFailure.words(row) { return words }
         let agent = request?.agentId.rawValue
         return SessionTrouble.refusal(reason, agent: agent.map(agentName), creator: creatorName,
                                       mine: row?.creatorUserId == key.account.accountID)

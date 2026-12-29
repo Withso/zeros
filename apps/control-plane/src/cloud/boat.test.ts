@@ -14,6 +14,7 @@ describe("cloud v2 Boat compute", () => {
     ["shared base", "stock", { kind: "base-build" }],
     ["Cloud Computer", "stock", { kind: "computer-build", organizationId: "org-1" }],
     ["new workspace", "snapshot", workspace],
+    ["workspace from a plain base", "stock", workspace],
     ["workspace from a ready copy", "fork", workspace],
     ["restore from a backup", "snapshot", workspace],
     ["restore from a ready copy", "fork", workspace],
@@ -59,6 +60,108 @@ describe("cloud v2 Boat compute", () => {
     }
   });
 
+  it.each(machines)("resizes only a listed workspace for %s", async (_purpose, source, machine) => {
+    const boat = client();
+    boat.request.mockResolvedValue({ sandbox: { id: "bx_child123" } });
+    for (const organizations of [undefined, new Set(["other"]), new Set(["org-1"])]) {
+      const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", ...(organizations ? { largeMachines: organizations } : {}) });
+      if (source === "fork") await compute.fork("bx_source12", { ...machine, key: "key", ttlSeconds: 600 });
+      else await compute.create({ ...machine, key: "key", name: "machine", env: {}, ...(source === "snapshot" ? { from: "saved-one" } : {}) });
+    }
+    const [original, unlisted, listed] = boat.request.mock.calls;
+    expect(unlisted).toEqual(original);
+    const sized = machine.kind === "workspace" || machine.kind === "recovery";
+    expect(listed).toEqual([original![0], { ...original![1], body: { ...original![1].body, type: sized ? "large" : "default" } }]);
+  });
+
+  function sizes() {
+    const fetcher = vi.fn<typeof fetch>(), warn = vi.fn();
+    const client = new BoatApiClient({ apiKey: "synthetic-unused-key", timeoutMs: 1000, fetch: fetcher });
+    const compute = new BoatCloudV2Compute(client, undefined, undefined, { channel: "alpha", largeMachines: new Set(["org-1"]), warn });
+    const bodies = () => fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    return { compute, fetcher, warn, bodies };
+  }
+
+  it.each(["create", "fork", "resume"])("falls back once on a size refusal during %s and keeps the same labels", async action => {
+    const { compute, fetcher, warn, bodies } = sizes();
+    fetcher.mockResolvedValueOnce(Response.json({ ok: false, code: "machine_class_plan_required" }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ ok: true, sandbox: { id: "bx_child123" } }));
+    if (action === "resume") await compute.resume("bx_source12", 600, "large");
+    else if (action === "fork") await compute.fork("bx_source12", { ...workspace, key: "key", ttlSeconds: 600 });
+    else await compute.create({ ...workspace, key: "key", name: "machine", env: {} });
+    expect(bodies()[0].type).toBe("large");
+    expect(bodies()).toEqual([bodies()[0], { ...bodies()[0], type: "default" }]);
+    const key = new Headers(fetcher.mock.calls[1]![1]?.headers).get("idempotency-key");
+    if (action === "resume") expect(key).toBeNull();
+    else expect(key).toMatch(/^[a-f0-9]{64}$/);
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it.each(["create", "fork"])("recovers a refused %s when Boat holds the old body and the default reply is lost", async action => {
+    for (const next of ["same", "switch off", "new entitlement"]) {
+      const { compute, fetcher } = sizes();
+      const receipts = new Map<string, { body: string; id?: string }>();
+      const machines: { id: string; labels: Record<string, string>; ttlSeconds: number }[] = [];
+      let lose = true, allowed = false;
+      fetcher.mockImplementation(async (_url, init) => {
+        if (init?.method === "GET") return Response.json({ ok: true, sandboxes: machines, pageInfo: { hasMore: false } });
+        const key = new Headers(init?.headers).get("idempotency-key")!, body = String(init?.body);
+        const prior = receipts.get(key);
+        if (prior && prior.body !== body) return Response.json({ ok: false, code: "idempotency_key_reused" }, { status: 409 });
+        if (prior?.id) return Response.json({ ok: true, sandbox: { id: prior.id } });
+        const { type, labels, ttlSeconds } = JSON.parse(body);
+        if (type === "large" && !allowed) {
+          receipts.set(key, { body });
+          return Response.json({ ok: false, code: "machine_class_plan_required" }, { status: 403 });
+        }
+        const id = `bx_created${machines.length}`;
+        machines.push({ id, labels, ttlSeconds });
+        receipts.set(key, { body, id });
+        if (lose) { lose = false; throw new Error("reply lost"); }
+        return Response.json({ ok: true, sandbox: { id } });
+      });
+      const start = (boat: BoatCloudV2Compute) => action === "create"
+        ? boat.create({ ...workspace, name: "workspace", key: "initial", env: {} })
+        : boat.fork("bx_source12", { ...workspace, key: "initial", ttlSeconds: 600 });
+      await expect(start(compute)).rejects.toMatchObject({ retryable: true });
+      expect(machines).toHaveLength(1);
+      if (next === "new entitlement") { receipts.delete("initial"); allowed = true; }
+      const after = new BoatCloudV2Compute(new BoatApiClient({ apiKey: "synthetic-unused-key", timeoutMs: 1000, fetch: fetcher }),
+        undefined, undefined, { channel: "alpha", ...(next === "switch off" ? {} : { largeMachines: new Set(["org-1"]) }), warn: vi.fn() });
+      expect(await start(after)).toEqual({ sandboxId: machines.at(-1)!.id });
+      expect(machines).toHaveLength(next === "new entitlement" ? 2 : 1);
+      const first = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+      for (const machine of machines) expect(machine).toMatchObject({ labels: first.labels, ttlSeconds: action === "create" ? 86400 : 600 });
+    }
+  });
+
+  it.each([[429, "machine_class_plan_required"], [503, "machine_class_plan_required"], [403, "permission_denied"], [409, "sandbox_starting"]] as const)(
+    "never substitutes a machine on %i %s", async (status, code) => {
+      const { compute, fetcher, warn } = sizes();
+      fetcher.mockResolvedValueOnce(Response.json({ ok: false, code }, { status }));
+      await expect(compute.resume("bx_source12", 600, "large")).rejects.toMatchObject({ httpStatus: status });
+      expect(fetcher).toHaveBeenCalledOnce();
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+  it.each(["type_too_small", "sandbox_running_stop_first"])("resumes the same disk with no resize on %s", async code => {
+    const { compute, fetcher, bodies } = sizes();
+    fetcher.mockResolvedValueOnce(Response.json({ ok: false, code }, { status: 409 })).mockResolvedValueOnce(Response.json({ ok: true }));
+    await compute.resume("bx_source12", 600, "default");
+    expect(bodies()).toEqual([{ ttlSeconds: 600, type: "default" }, { ttlSeconds: 600 }]);
+    expect(fetcher.mock.calls.every(([url]) => String(url).endsWith("/bx_source12/resume"))).toBe(true);
+  });
+
+  it("only trusts the current machine’s reported size", async () => {
+    const boat = client(), compute = new BoatCloudV2Compute(boat);
+    for (const [reported, cpus] of [[{ type: "large", vcpu: 8 }, 8], [{ type: "default" }, 4], [{ vcpu: 8 }, 8],
+      [{}, undefined], [{ id: "bx_another", type: "large" }, undefined], [{ type: "large", vcpu: 4 }, undefined],
+      [{ type: "unknown" }, undefined], [{ vcpu: 5 }, undefined]] as const) {
+      boat.request.mockResolvedValueOnce({ sandbox: { id: "bx_source12", state: "running", ...reported } });
+      expect((await compute.inspect("bx_source12")).cpus).toBe(cpus);
+    }
+  });
+
   it("labels both actions by default and leaves the machine environment policy unchanged", async () => {
     const boat = client(), compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "production" });
     boat.request.mockResolvedValue({ sandbox: { id: "bx_child123" } });
@@ -74,7 +177,7 @@ describe("cloud v2 Boat compute", () => {
   it("leaves machine settings and labels to the preview gateway and still extends leases", async () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ ok: true, sandbox: { id: "bx_child123" } }));
     const client = new BoatApiClient({ preview: { id: "abcd1234", proof: "a".repeat(64) }, fetch: fetcher, timeoutMs: 1000 });
-    const compute = new BoatCloudV2Compute(client, undefined, undefined, { channel: "alpha", previewScope: "preview", cleanMachines: true });
+    const compute = new BoatCloudV2Compute(client, undefined, undefined, { channel: "alpha", previewScope: "preview", cleanMachines: true, largeMachines: new Set(["org-1"]) });
     await compute.create({ ...workspace, key: "ws", name: "machine", from: "saved-one", env: {} });
     await compute.label("bx_child123", workspace);
     await client.request("/sandboxes/bx_child123", { method: "PATCH", body: { labels: { "zeros-channel": "preview" } } });
@@ -96,6 +199,28 @@ describe("cloud v2 Boat compute", () => {
       labels: { "zeros-kind": "backup-copy" } });
     expect(boat.machine(fork.sandboxId)!.env).toEqual({});
     expect(boat.machine(fork.sandboxId)!.files.get("/home/user/.npmrc")).toBe("fixture");
+  });
+
+  it("wakes an old disk in place with its files on both size changes", async () => {
+    const boat = new FakeBoat();
+    const { sandboxId } = await boat.create({ ...workspace, key: "source", name: "old", env: {} });
+    const file = "/home/user/uncommitted.txt";
+    boat.write(sandboxId, file, "local edits");
+    const request = vi.fn(async (path: string, input?: { body?: unknown }) => {
+      expect(path).toBe(`/sandboxes/${sandboxId}/resume`);
+      const body = input?.body as { ttlSeconds: number };
+      await boat.resume(sandboxId, body.ttlSeconds);
+      return { ok: true };
+    });
+    const compute = new BoatCloudV2Compute({ request });
+    for (const size of ["large", "default"] as const) {
+      await boat.stop(sandboxId);
+      await boat.inspect(sandboxId);
+      await compute.resume(sandboxId, undefined, size);
+      expect(request.mock.lastCall![1]?.body).toEqual({ ttlSeconds: 86400, type: size });
+      expect(boat.machine(sandboxId)!.files.get(file)).toBe("local edits");
+    }
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it("labels a resumed machine separately without changing its environment", async () => {
@@ -290,6 +415,18 @@ describe("cloud v2 Boat compute", () => {
     expect(commands[0]).toContain("umask 077");
     expect(commands[1]).toMatch(/exec 3<.*rm -f.*<&3/s);
     expect(commands.at(-1)).toContain("rmdir");
+  });
+
+  it("writes a file in one request, and keeps its content out of the error when Boat did not take it", async () => {
+    const boat = client(), compute = new BoatCloudV2Compute(boat), content = "synthetic-file-canary\n";
+    boat.request.mockResolvedValueOnce({ ok: true, success: true, type: "file.written" });
+    await compute.writeFile("bx_abc12345", "/tmp/fixture/tokens", content);
+    expect(boat.request).toHaveBeenCalledExactlyOnceWith("/sandboxes/bx_abc12345/files", { method: "PUT", body: { path: "/tmp/fixture/tokens", content, encoding: "utf8" } });
+    for (const reply of [{ success: false, content }, null]) {
+      boat.request.mockResolvedValueOnce(reply);
+      const error = await compute.writeFile("bx_abc12345", "/tmp/fixture/tokens", content).catch((failure: Error) => failure) as Error;
+      expect(error).toBeInstanceOf(Error); expect(`${error.message}${error.stack}${JSON.stringify(error)}`).not.toContain("synthetic-file-canary");
+    }
   });
 
   it("renews the existing sandbox lease with a bounded TTL and never allocates another VM", async () => {

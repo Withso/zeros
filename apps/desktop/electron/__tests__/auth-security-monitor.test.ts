@@ -1093,3 +1093,19 @@ describe("the security topic on the account stream (AUTH_EVENTS_TOPIC)", () => {
     });
   });
 });
+
+it("delivers a sign-in once, ignores unknown events and leaves the account alone", () => {
+  const signInNotice = vi.fn(), emit = vi.fn(), clearSession = vi.fn();
+  const monitor = new WorkOSDesktopSecurityMonitor({ baseUrl: "https://example.test", connectStreams: false,
+    getSession: async () => null, clearSession, emit, signInNotice });
+  const binding = { accountId: "a", sessionId: "s" };
+  const payload = { title: "Zeros", body: "Studio" };
+  for (const kind of ["account.future", "account.signed_in", "account.signed_in"]) {
+    const data = JSON.stringify({ sequence: 1, kind, payload, createdAt: new Date().toISOString(),
+      organizationId: null, workspaceId: null, accountRevision: null, authorizationRevision: null, dataRevision: null });
+    monitor["securityFrame"]({ event: kind, data, id: "1" }, binding, 0);
+  }
+  expect(signInNotice).toHaveBeenCalledExactlyOnceWith(binding, payload);
+  expect(emit).not.toHaveBeenCalled();
+  expect(clearSession).not.toHaveBeenCalled();
+});

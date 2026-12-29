@@ -374,6 +374,8 @@ export async function runDesignSourceSurfacesSmoke({ page: parent, check, vector
   }
   await runDesignSourceAlphaSmoke({ page: parent, check });
   await runDesignDrawnInPictureSmoke({ page: parent, check });
+  await runDesignPasteInPictureSmoke({ page: parent, check });
+  await runDesignQuickPasteSmoke({ page: parent, check });
 }
 
 /** Compare real compositor pixels through passive -> editor -> passive. A
@@ -499,6 +501,117 @@ export async function openDesignFramesAtRest(parent, query = "layoutGestures") {
     };
     return { page, home, editor, picture, hold, release, close };
   } catch (error) { await close(); throw error; }
+}
+
+export async function runDesignQuickPasteSmoke({ page: parent, check }) {
+  const { page, home, editor, close } = await openDesignFramesAtRest(parent, "layoutGestures&measureManipulation&engineDelayMs=0");
+  const select = nodeId => page.evaluate(nodeId => window.__zerosHarnessDesignSurface.ui.getState().setSelectedTargets(
+    "ws_design_harness", nodeId ? [{ frame: "home.html", nodeId }] : [], { activeFrame: "home.html" }), nodeId);
+  const copies = () => page.evaluate(() => {
+    const doc = new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html");
+    return [...doc.querySelectorAll('[data-oid^="copy-"]')].map(layer => [layer.parentElement.dataset.oid, layer.style.background]);
+  });
+  let release;
+  try {
+    // Serve the saved HTML for each generation, holding the first copy's
+    // editor while its selection is already on the canvas.
+    let gate;
+    await page.route("**/__design-drawn/**", async route => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.has("surface")) return route.fallback();
+      const source = await page.evaluate(version => {
+        const { documents, documentKey } = window.__zerosHarnessDesignSurface;
+        return documents.peekSnapshot(documentKey("ws_design_harness", "home.html", version)).data?.srcDoc;
+      }, url.searchParams.get("v"));
+      if (!source) return route.fallback();
+      if (source.includes('data-oid="copy-')) await gate;
+      await route.fulfill({ contentType: "text/html", body: source });
+    });
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    const press = async key => {
+      await page.locator("[data-design-canvas-viewport]").focus();
+      await page.keyboard.press("ControlOrMeta+" + key);
+    };
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+    for (const resting of [false, true]) {
+      for (const gap of [60, 120, 200, 300]) {
+        await select("home-heading");
+        await expect(editor).toBeVisible();
+        await expect(page.locator('[data-design-selected-element][data-design-element-overlay="home-heading"]')).toBeVisible();
+        const previous = await clipboard();
+        await press("c");
+        await expect.poll(clipboard).not.toBe(previous);
+        if (resting) {
+          await select(null);
+          await expect(home.locator("iframe[data-design-document-buffer]")).toHaveCount(0);
+          await expect(home.locator("iframe[data-design-source-ready]")).toHaveCount(1);
+        }
+        gate = new Promise(resolve => { release = resolve; });
+        // Put a third press between the first selection and the second save.
+        const triple = gap === 200;
+        if (triple) await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.hold("design.node.transfer"));
+        await press("v");
+        await page.waitForTimeout(gap);
+        await press("v");
+        if (triple) {
+          await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.release("design.node.transfer"));
+          await page.waitForFunction(() => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace.ws_design_harness.selectedNodeId?.startsWith("copy-"));
+          await press("v");
+        }
+        release();
+        const count = triple ? 3 : 2;
+        await expect.poll(copies, { message: `resting=${resting}, gap=${gap}` }).toHaveLength(count);
+        const rendered = editor.contentFrame().locator('[data-oid^="copy-"]');
+        await expect(rendered).toHaveCount(count);
+        const layers = await copies();
+        expect(layers).toEqual(Array(count).fill([layers[0][0], "red"]));
+        for (let left = count - 1; left >= 0; left--) {
+          await press("z");
+          await expect.poll(copies).toHaveLength(left);
+          await expect(rendered).toHaveCount(left);
+        }
+      }
+      check(`each quick paste into a ${resting ? "resting" : "live"} frame makes a sibling with its own undo`, true);
+    }
+  } finally {
+    release?.();
+    await close();
+  }
+}
+
+export async function runDesignPasteInPictureSmoke({ page: parent, check }) {
+  const { page, home, editor, picture, hold, release, close } = await openDesignFramesAtRest(parent);
+  try {
+    await picture();
+    const redLayer = () => page.evaluate(() => {
+      const doc = new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html");
+      return [...doc.querySelectorAll("[data-oid]")].find(layer => layer.style.background === "red")?.dataset.oid ?? null;
+    });
+    expect(await redLayer()).toBe("home-heading");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setSelectedTargets(
+      "ws_design_harness", [{ frame: "home.html", nodeId: "home-heading" }], { activeFrame: "home.html" }));
+    await expect(editor).toBeVisible();
+    await expect(page.locator('[data-design-selected-element][data-design-element-overlay="home-heading"]')).toBeVisible();
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect.poll(redLayer).toBeNull();
+    const buffers = home.locator("iframe[data-design-document-buffer]");
+    await expect(buffers).toHaveCount(0);
+    await expect(home.locator("iframe[data-design-source-ready]")).toHaveCount(1);
+
+    // If the editor cannot load, the cut must still be available on retry.
+    hold();
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(page.getByText("The frames didn’t open in time.")).toBeVisible({ timeout: 15_000 });
+    await expect(buffers).toHaveCount(0);
+    release();
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect.poll(redLayer).toMatch(/^copy-/);
+    check("a cut layer can be pasted into a frame showing its picture, even after a failed load", true);
+  } finally {
+    await close();
+  }
 }
 
 /** A layer drawn in a frame that shows its picture waits for the editor

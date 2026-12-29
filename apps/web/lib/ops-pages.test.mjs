@@ -103,6 +103,8 @@ test("console identity is escaped", () => {
 test("the server offers plan changes only to eligible owners", () => {
   assert.doesNotMatch(console(developer), /plan-find/);
   assert.doesNotMatch(console({ ...owner, organizationPlans: undefined, deploymentChannel: "production" }), /plan-find/);
+  assert.match(console({ ...owner, deploymentChannel: "production" }), /id="plan-find"/);
+  assert.doesNotMatch(console({ ...owner, deploymentChannel: "alpha", organizationPlans: undefined }), /plan-find/);
   const page = console(owner);
   assert.match(page, /Plans don't decide yet in this environment/);
   assert.match(page, /No plan of its own/);
