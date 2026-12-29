@@ -22,6 +22,7 @@ type Dependencies = {
 type Watch = {
   workspaceId: string; generation: number; localId: string; current(): boolean;
   cursor: string; changes: { before: string; msgId: string }[];
+  quiet?: boolean;
   /** When the last notice went out. */
   told: number; timer?: ReturnType<typeof setTimeout>; stop(): void;
 };
@@ -36,7 +37,15 @@ const fields = "SELECT msg_id AS msgId, ord, kind, payload, created_at AS create
 /** One per connection. Only an opened chat retains ids, never payloads or database-wide revision numbers. */
 export class StoredChatHistory {
   private readonly watches = new Map<string, Watch>();
+  private focused?: ReadonlySet<string>;
   constructor(private readonly deps: Dependencies) {}
+
+  focus(selection?: ReadonlySet<string>): void {
+    this.focused = selection;
+    for (const [chatId, watch] of this.watches) {
+      if (!selection || selection.has(watch.workspaceId + "/" + chatId)) watch.quiet = false;
+    }
+  }
 
   private watch(scope: Scope, chatId: string, localId: string, allowed: () => boolean): Watch {
     const known = this.watches.get(chatId);
@@ -64,12 +73,14 @@ export class StoredChatHistory {
         watch.changes.push({ before: watch.cursor, msgId });
         watch.cursor = next();
       }
-      if (!watch.timer) {
+      // Keep advancing the change log for an unseen chat, even after its one notice.
+      if (!watch.quiet && !watch.timer) {
         watch.timer = setTimeout(() => {
           watch.told = performance.now();
           try {
             if (!watch.current()) return watch.stop();
             flushStreamingChatMessages(localId);
+            watch.quiet = this.focused?.has(scope.workspaceId + "/" + chatId) === false;
             this.deps.notify({ kind: "history", workspaceId: scope.workspaceId, chatId, cursor: watch.cursor });
           } catch { watch.stop(); } finally { watch.timer = undefined; }
         }, Math.max(0, watch.told + NOTICE_MS - performance.now()));

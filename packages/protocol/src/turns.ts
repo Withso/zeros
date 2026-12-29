@@ -4,6 +4,7 @@ export type TurnFileStatus = "added" | "modified" | "deleted" | "renamed";
 
 export interface TurnFile {
   path: string;
+  tooLarge?: boolean;
   oldPath?: string;
   status: TurnFileStatus;
   additions: number;
@@ -97,4 +98,14 @@ export function isTurnCommitSha(value: unknown): value is string {
 export type TurnSummary = Omit<TurnInfo,
   "chatId" | "turnId" | "workspaceId" | "folder" | "preSnapshot" | "postSnapshot">;
 
-export { applyTurnReset, applyTurnSpanReset, undoTurnReset, type TurnResetHost, type ResetFileOutcome, type TurnResetResult, type TurnResetStep } from "./turn-reset";
+export { regularTurnBlob, applyTurnReset, applyTurnSpanReset, undoTurnReset, type TurnResetHost, type ResetFileOutcome, type TurnResetResult, type TurnResetStep } from "./turn-reset";
+
+/** Only the two path-specific failures that allow a turn to retain its other changes.
+ * Git quotes unusual names. Never guess at an escaped path, or skip a parent directory. */
+export function snapshotObstacle(stderr: string): string | undefined {
+  const path = /^error: '([^\0]+)\/' does not have a commit checked out$/m.exec(stderr)?.[1]
+    ?? /^error: open\("([^"\r\n]+)"\): (?:Permission denied|Operation not permitted)$/m.exec(stderr)?.[1];
+  if (!path || /[\\\0\uFFFD]/.test(path) || path.split("/").some(part => !part || part === ".." || part === "." || part.toLowerCase() === ".git")) return;
+  return path;
+}
+export { turnListing, savedUntracked, newlyTracked, turnAdd, checkTurnFiles, observedFiles, resettableSpan, skippedIdentities, resetCount, TURN_FILE_LIMIT, type SkippedFile } from "./turn-copies";

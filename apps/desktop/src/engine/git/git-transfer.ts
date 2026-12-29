@@ -12,9 +12,9 @@ export async function stopGitTransfers() {
   }));
 }
 
-/** Git handles slow HTTP connections. Only the overall deadline runs here. */
+/** Fetch and clone supply their own cancellation signals. */
 export function runGitTransfer(command: string, args: string[], cwd: string | undefined,
-  env: NodeJS.ProcessEnv | undefined, signal: AbortSignal,
+  env: NodeJS.ProcessEnv | undefined, signal: AbortSignal, onProgress?: (chunk: string) => void,
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
@@ -30,7 +30,10 @@ export function runGitTransfer(command: string, args: string[], cwd: string | un
     if (!active.size) process.once("exit", forceExit);
     active.set(child, stop);
     signal.addEventListener("abort", stop, { once: true });
-    child.stderr.setEncoding("utf8").on("data", chunk => { stderr = (stderr + chunk).slice(-64 * 1024); }).on("error", stop);
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(-64 * 1024);
+      onProgress?.(chunk);
+    }).on("error", stop);
     function finish(code: number | null) {
       active.delete(child);
       if (!active.size) process.removeListener("exit", forceExit);

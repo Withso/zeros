@@ -21,7 +21,7 @@ import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zero
 import { isWorkspaceNumber } from "@zeros/protocol/local-orchestration";
 import { MCP_SERVER_OUTPUT_OP, mcpServerOutputSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
 import { requestCloudGithubPr, cloudGithubPrAuthority, cloudGithubPrRoute } from "../cloud-github-pr";
-import { cloudRepositoryRoute } from "./cloud-repository-routing";
+import { cloudRepositoryRoute, missingCloudRepositoryLayout, type CloudRepositoryRoute } from "./cloud-repository-routing";
 import { prepareCloudPromptErasure } from "../cloud-prompt-erasure";
 import { WorkspaceRuntimeClient, type ChatSnapshotRefresh } from "./workspace-runtime-client";
 import type {
@@ -152,8 +152,20 @@ export async function workspaceOp(
       return requestCloudGithubPr(scope.target, op, params, ...named);
     }
   }
-  // A workspace of several repositories: name the repository a request is for.
-  const route = cloudRepositoryRoute(op, params);
+  let route: CloudRepositoryRoute;
+  try {
+    const missing = missingCloudRepositoryLayout(op, params);
+    if (missing) {
+      const { refreshCloudWorkspace } = await import("../../state/cloud-workspace-catalog");
+      const loaded = await refreshCloudWorkspace(missing, "access_confirm").catch(() => null);
+      if (!loaded || missingCloudRepositoryLayout(op, params)) throw new Error("Couldn’t load this workspace’s repositories. Try again.");
+    }
+    route = cloudRepositoryRoute(op, params);
+  } catch (error) {
+    // Editors retry a lost connection. A routing refusal needs attention and keeps the draft.
+    if (op !== "file.write" || !isCloudWorkspace(params.workspaceId) || !(error instanceof Error)) throw error;
+    return { kind: "error", path: params.path, bytes: 0, error: error.message };
+  }
   if (route.kind === "one") params = route.params;
   else if (route.kind === "each")
     return route.merge(await Promise.all(route.requests.map(request => workspaceOp(bridge, op, request.params, timeoutMs, connectedOnly))));
@@ -350,6 +362,7 @@ export async function requestProjectList(
 // clients; a local desktop client is not prompted.
 
 interface ProjectPush {
+  canonicalId?: string;
   repoRoot: string;
   repoSlug?: string;
   name?: string;
@@ -388,8 +401,9 @@ export async function bridgeProjectRename(
 export async function bridgeProjectBulkUpsert(
   bridge: RuntimeClient,
   projects: ProjectPush[],
-): Promise<void> {
-  await workspaceOp(bridge, "project.bulkUpsert", { projects });
+): Promise<string[]> {
+  const result = await workspaceOp(bridge, "project.bulkUpsert", { projects }) as { skippedRoots?: string[] };
+  return result?.skippedRoots ?? [];
 }
 
 // Only the Local owner can change relay visibility; a restricted workspace hides its chats as well.
@@ -560,6 +574,11 @@ export async function bridgeListDir(
 
 export async function bridgeWorkspaceBaseRefresh(bridge: RuntimeClient, workspaceId: string, receipt: string, retry: boolean, shown: boolean) {
   return await workspaceOp(bridge, "workspace.baseRefresh", { workspaceId, receipt, retry, shown }, 15_000) as import("../../../../shared/workspace-base-refresh").BaseRefreshResult;
+}
+
+export async function bridgeLfsFileState(bridge: RuntimeClient, workspaceId: string, path: string, retry: boolean) {
+  const answer = await workspaceOp(bridge, "file.lfsState", { workspaceId, path, retry }, 15_000) as { state: import("../../../../shared/lfs-file-state").LfsFileState };
+  return answer.state;
 }
 
 export async function bridgeWorkspaceCreate(
@@ -1014,17 +1033,20 @@ export interface MessageSearchHit {
 }
 
 /** Cross-chat and cross-agent full-text search over transcripts. A cloud
- *  workspace is searched by its folder, from the history mirror. */
+ *  workspace is searched by its folder, from the history mirror. `chatIds`
+ *  searches those chats on this computer, for the best message of each. */
 export async function bridgeMessageSearch(
   bridge: RuntimeClient,
   query: string,
   limit?: number,
   folder?: string,
+  chatIds?: readonly string[],
 ): Promise<MessageSearchHit[]> {
   const r = (await workspaceOp(bridge, "messages.search", {
     query,
     ...(limit !== undefined ? { limit } : {}),
     ...(folder !== undefined ? { folder } : {}),
+    ...(chatIds !== undefined ? { chatIds } : {}),
   })) as { hits?: MessageSearchHit[] } | undefined;
   return r?.hits ?? [];
 }
@@ -2142,9 +2164,10 @@ export async function bridgeGitRepoBranchCatalog(
 export async function bridgeWorkspaceGet(
   bridge: RuntimeClient,
   workspaceId: string,
+  check?: WorkspaceArchiveArgs,
 ): Promise<Workspace> {
   return (await workspaceOp(bridge, "workspace.get", {
-    workspaceId,
+    workspaceId, ...(check && { ...check, archiveCheck: true }),
   })) as Workspace;
 }
 
@@ -2203,14 +2226,21 @@ export async function bridgeWorkspaceCreateFromBranchStatus(
 
 export async function bridgeWorkspaceDelete(
   bridge: RuntimeClient,
-  { workspaceId, includeBranch, missingOnly }: { workspaceId: string; includeBranch: boolean; missingOnly?: boolean },
+  { workspaceId, includeBranch, missingOnly, expectedRepoRoot, registeredRoot, expectedUncommitted }: {
+    workspaceId: string; includeBranch: boolean; missingOnly?: boolean; expectedRepoRoot?: string;
+    registeredRoot?: string; expectedUncommitted?: number | null;
+  },
 ): Promise<void> {
   if (missingOnly) {
     // Older engines must reject this intent rather than run unrestricted deletion.
     await workspaceOp(bridge, "workspace.deleteMissing", { workspaceId }, 60_000);
     return;
   }
-  // Allow extra time for process and worktree cleanup; repository removal may proceed after a client timeout.
+  if (expectedRepoRoot !== undefined) {
+    // An older engine must reject the request instead of ignoring the owner.
+    await workspaceOp(bridge, "workspace.deleteFromRepository", { workspaceId, expectedRepoRoot, registeredRoot, expectedUncommitted }, 60_000);
+    return;
+  }
   await workspaceOp(bridge, "workspace.delete", { workspaceId, includeBranch }, 60_000);
 }
 
@@ -2271,9 +2301,19 @@ export async function bridgeWorkspaceSetMode(
   };
 }
 
+export interface WorkspaceArchiveArgs {
+  workspaceId: string;
+  keepBranch?: boolean;
+  confirmedUnpushedHead?: string;
+  confirmedSubmodules?: string[];
+  confirmedLoss?: import("@zeros/protocol/remote-archive").ArchiveLoss;
+  mergedPullRequest?: { number: number; head: string; branch?: string };
+  stashUncommitted?: boolean;
+}
+
 export async function bridgeWorkspaceArchive(
   bridge: RuntimeClient,
-  args: { workspaceId: string; keepBranch?: boolean; confirmedUnpushedHead?: string; confirmedSubmodules?: string[]; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean },
+  args: WorkspaceArchiveArgs,
 ): Promise<{
   archivedAt: number;
   stashRef: string | null;

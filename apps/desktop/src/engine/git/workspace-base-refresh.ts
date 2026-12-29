@@ -4,6 +4,7 @@ import { type BaseDownload, claimBaseWarning, detectRemoteDefaultBranch, fetchBa
 import { prepareDesignSafeIntegration } from "./design-draft-guard";
 import { GitError } from "./errors";
 import { runGit } from "./git-exec";
+import { fetchLfsFiles } from "./lfs-files";
 import { withWorkspaceGitMutation } from "./mutation-lock";
 import { branchDisplayName } from "./branch-naming";
 import { getInProgressState } from "./repo";
@@ -86,7 +87,9 @@ async function retryBase(receipt: Receipt, failure: Outcome): Promise<Outcome> {
         await read(path, "merge-base", start, target) !== start) return finish("has-work");
     if (!current(receipt)) return quiet;
     if (target === start) return finish("updated");
+    const since = Date.now();
     await runGit(path, ["merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", target], { retryLock: false });
+    fetchLfsFiles(path, { since });
     return await read(path, "rev-parse", branch) === target ? finish("updated") : failure;
   }).catch((error): Outcome => error instanceof GitError && error.code === "VALIDATION_FAILED"
     ? { state: "has-work" } : failure);

@@ -20,6 +20,7 @@ public enum CloudReadRoute: String, Sendable {
     case agentOptions = "/v1/cloud-v2/workspaces/:id/agent-options"
     case connect = "/v1/cloud-v2/workspaces/:id/connect"
     case github = "/v1/cloud-v2/workspaces/:id/github"
+    case chatTools = "/v1/cloud-v2/workspaces/:id/chats/:chat/tools"
     case editChat = "/v1/cloud-v2/workspaces/:id/chats/:chat/edit"
     case sentMessages = "/v1/cloud-v2/workspaces/:id/history [messages.prompts]"
     case archive = "/v1/cloud-v2/workspaces/:id/archive"
@@ -51,7 +52,7 @@ public final class RequestDiagnostics: @unchecked Sendable {
         let screen = switch route {
         case .me, .list, .repositoryIcons: "Home"
         case .detail, .sessions, .github, .editChat, .archive, .repositoryPrompts, .members: "Workspace"
-        case .since, .range, .prompts, .senders, .sentMessages: "Chat"
+        case .since, .range, .prompts, .senders, .sentMessages, .chatTools: "Chat"
         case .send, .stop, .agentOptions, .connect, .start, .recover, .dismissLostWork, .tools, .toolSignIn,
              .pullRequests: "Send"
         case .repositories, .branches, .create: "New workspace"

@@ -17,6 +17,7 @@ import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { cloudWorkspaceChannelEnabled } from "./cloud/channel-policy.js";
 import { previewStorageCredentials, type CloudStorage, type PreviewCloudStorage } from "./cloud/storage-credentials.js";
 import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-auth-config.js";
+import type { CleanMachinePolicy } from "./cloud/boat.js";
 import type { BoatCredentials } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
 import { loadWorkerEventScheduling, loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
@@ -438,6 +439,9 @@ export type CloudV2Config = {
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. Enable
    * only once forking a stopped VM is qualified on the deployment's Boat account. */
   checkpointRetry?: boolean;
+  /** CLOUD_V2_CLEAN_MACHINES_ENABLED accepts true, false (default), or comma-separated organization UUIDs.
+   * The shared base has no organization. Existing machines keep their environment on resume. */
+  cleanMachines?: CleanMachinePolicy;
   /** CLOUD_V2_FAILED_HEAL_ENABLED, on unless "false": recoverable failed workspaces are moved to stopped without a start. */
   failedHeal?: boolean;
   /** CLOUD_V2_WAKE_BREAKER_ENABLED, on unless "false": creates and wakes failing the same way across workspaces are
@@ -471,6 +475,8 @@ export type CloudV2Config = {
    * found work or could not tell. Every retention clock starts when it first
    * applies to a workspace, never from history. */
   retention?: boolean;
+  /** CLOUD_V2_SLEEP_RULES_ENABLED. Keep off until the shorter idle timeout and wake controls ship together. */
+  sleepRules?: boolean;
   /** Cloud in each user's Personal organization, for Pro (cloud_organization_enabled, 0262),
    * CLOUD_V2_PERSONAL_CLOUD_ENABLED=true. Every transaction sets app.cloud_personal to match
    * (db-context.ts); nothing is written. Default off: no Personal organization has cloud, as
@@ -564,6 +570,15 @@ export type CloudV2Config = {
   runtimeCanary?: RuntimeCanaryPolicy;
 };
 
+function cleanMachinePolicy(raw: string | undefined): CleanMachinePolicy {
+  const value = raw?.trim().toLowerCase();
+  if (!value || value === "false") return false;
+  if (value === "true") return true;
+  const organizations = z.array(z.uuid()).safeParse(value.split(",").map(id => id.trim()));
+  if (!organizations.success) throw new Error("Invalid environment: CLOUD_V2_CLEAN_MACHINES_ENABLED must be true, false or a comma-separated list of organization UUIDs");
+  return new Set(organizations.data);
+}
+
 function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development: DevelopmentIdentity | undefined, routerProof?: string): CloudV2Config | null {
   const enabled = env.CLOUD_V2_ENABLED?.trim().toLowerCase();
   if (enabled !== "true") {
@@ -634,6 +649,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (checkoutUpstream && !["true", "false"].includes(checkoutUpstream)) throw new Error("Invalid environment: CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
   if (messageAuthority && !["true", "false"].includes(messageAuthority)) throw new Error("Invalid environment: CLOUD_V2_MESSAGE_AUTHORITY_ENABLED must be true or false");
+  const cleanMachines = cleanMachinePolicy(env.CLOUD_V2_CLEAN_MACHINES_ENABLED);
   const checkpointRetry = env.CLOUD_V2_CHECKPOINT_RETRY_ENABLED?.trim().toLowerCase();
   if (checkpointRetry && !["true", "false"].includes(checkpointRetry)) throw new Error("Invalid environment: CLOUD_V2_CHECKPOINT_RETRY_ENABLED must be true or false");
   const failedHeal = env.CLOUD_V2_FAILED_HEAL_ENABLED?.trim().toLowerCase();
@@ -656,6 +672,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (readyCopyVerifyFork && !["true", "false"].includes(readyCopyVerifyFork)) throw new Error("Invalid environment: CLOUD_V2_READY_COPY_VERIFY_FORK must be true or false");
   const personalCloud = env.CLOUD_V2_PERSONAL_CLOUD_ENABLED?.trim().toLowerCase();
   if (personalCloud && !["true", "false"].includes(personalCloud)) throw new Error("Invalid environment: CLOUD_V2_PERSONAL_CLOUD_ENABLED must be true or false");
+  const sleepRules = env.CLOUD_V2_SLEEP_RULES_ENABLED?.trim().toLowerCase();
+  if (sleepRules && !["true", "false"].includes(sleepRules)) throw new Error("Invalid environment: CLOUD_V2_SLEEP_RULES_ENABLED must be true or false");
   const retention = env.CLOUD_V2_RETENTION_ENABLED?.trim().toLowerCase();
   if (retention && !["true", "false"].includes(retention)) throw new Error("Invalid environment: CLOUD_V2_RETENTION_ENABLED must be true or false");
   const maintenanceLimit = (name: string, max: number): number | undefined => {
@@ -790,6 +808,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     checkoutUpstream: checkoutUpstream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
+    cleanMachines,
     failedHeal: failedHeal !== "false",
     wakeBreaker: wakeBreaker !== "false",
     silentWorkerStop: silentWorkerStop === "true",
@@ -799,6 +818,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     botsEnabled: bots === "true" && (readyCopies === "true" || !!preview),
     ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
     retention: retention === "true",
+    sleepRules: sleepRules === "true",
     personalCloud: personalCloud === "true",
     ...(backupForks ? { backupForksPerHour: Number(backupForks) } : {}),
     ...(maintenancePerHour ? { maintenancePerHour } : {}), ...(maintenancePerDay ? { maintenancePerDay } : {}),

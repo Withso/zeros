@@ -1664,11 +1664,12 @@ describe("host session activity and the credential tripwire", () => {
     expect(h.updates(turnId)).toHaveLength(20);
   });
 
-  it("doesn't send or keep a tool's output again when it hasn't changed, and fails a turn that floods it", async () => {
+  it.each([undefined, "hidden"] as const)("doesn't repeat a tool's output and fails a turn that floods it (%s)", async view => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     onTestFinished(() => logged.mockRestore());
     const h = harness();
-    const { turnId } = h.start();
+    let flooding = false;
+    const { turnId } = h.start(view ? { streamView: () => flooding ? view : "standard" } : {});
     const sessionId = await h.session();
     const output = [{ type: "content", content: { type: "text", text: "3 passed" } }];
     h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: "t", title: "Run tests", kind: "execute", status: "in_progress", content: output } as SessionUpdate);
@@ -1689,6 +1690,7 @@ describe("host session activity and the credential tripwire", () => {
     h.gateway.update(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "r", status: "completed", content: long } as SessionUpdate);
     await vi.waitFor(() => expect(h.updates(turnId)).toHaveLength(5));
     expect((h.updates(turnId)[4] as { content: Array<{ text: string }> }).content[0]!.text).toBe("z".repeat(10_000));
+    flooding = true;
     // 300 finished tools with 39 KB of output each: about 12 MB, past the bytes a turn may have waiting.
     const big = (index: number) => [0, 1, 2].map(part => ({ type: "content", content: { type: "text", text: `${index}:${part}`.padEnd(13_000, "y") } }));
     for (let index = 0; index < 300; index++)
@@ -1708,7 +1710,7 @@ describe("host session activity and the credential tripwire", () => {
 
     // Many small updates are bounded by their number, so the host's turns can't soon fill a connection's queue.
     const small = harness();
-    const next = small.start();
+    const next = small.start(view ? { streamView: () => view } : {});
     const nextSession = await small.session();
     for (let index = 0; index < 1_000; index++)
       small.gateway.update(nextSession, { sessionUpdate: "tool_call", toolCallId: `small-${index}`, title: "x", kind: "other" } as SessionUpdate);
@@ -3018,4 +3020,135 @@ describe("commands on an observed provider session", () => {
     expect(stopBackgroundTask).toHaveBeenCalledExactlyOnceWith("claude", sessionId, "one");
     await h.sessions.stop();
   });
+});
+
+describe("a computer streaming to focused windows", () => {
+  async function writing(view: "visible" | "hidden" | "standard") {
+    const h = harness(), { turnId } = h.start({ streamView: () => view });
+    const id = await h.session();
+    vi.useFakeTimers();
+    return { h, id, text: (value: string, messageId = "one") => h.gateway.text(id, value, { messageId }),
+      sent: () => h.texts(turnId), switchTo: (next: typeof view) => { view = next; } };
+  }
+
+  it("keeps the first piece, a new message and the first after a pause fast, then gathers steady writing", async () => {
+    const { text, sent, switchTo } = await writing("visible");
+    text("a");
+    vi.advanceTimersByTime(100);
+    expect(sent()).toEqual(["a"]);
+    text("b");
+    vi.advanceTimersByTime(150);
+    text("c");
+    vi.advanceTimersByTime(99);
+    expect(sent()).toEqual(["a"]);
+    vi.advanceTimersByTime(1);
+    expect(sent()).toEqual(["a", "bc"]);
+    text("new", "two");
+    vi.advanceTimersByTime(100);
+    expect(sent().at(-1)).toBe("new");
+    vi.advanceTimersByTime(1000);
+    text("back", "two");
+    vi.advanceTimersByTime(100);
+    expect(sent().at(-1)).toBe("back");
+    switchTo("standard");
+    text("older", "two");
+    vi.advanceTimersByTime(100);
+    expect(sent().at(-1)).toBe("older");
+  });
+
+  it("gathers unseen writing for one second and flushes it before a question", async () => {
+    const { h, id, text, sent } = await writing("hidden");
+    text("a");
+    vi.advanceTimersByTime(800);
+    text("b");
+    vi.advanceTimersByTime(199);
+    expect(sent()).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(sent()).toEqual(["ab"]);
+    text("wait");
+    h.gateway.question(id);
+    expect(sent()).toEqual(["ab", "wait"]);
+    expect(h.events.at(-1)?.kind).toBe("question");
+  });
+});
+
+it("lets a new viewer and a foreground chat overtake an unseen chat's timer", async () => {
+  const h = harness();
+  let visible = false;
+  const first = h.start({ streamView: () => visible ? "visible" : "hidden" });
+  const second = h.start({ chatId: "next", streamView: () => "visible" });
+  const a = await h.session(), b = await h.session(1);
+  vi.useFakeTimers();
+  h.gateway.text(a, "unseen");
+  h.gateway.text(b, "first");
+  vi.advanceTimersByTime(100);
+  expect(h.texts(second.turnId)).toEqual(["first"]);
+  expect(h.texts(first.turnId)).toEqual([]);
+  visible = true;
+  h.sessions.viewsChanged();
+  vi.advanceTimersByTime(100);
+  expect(h.texts(first.turnId)).toEqual(["unseen"]);
+  expect(h.events.find(e => e.kind === "update" && e.turnId === first.turnId)).toMatchObject({ replayUnits: 2 });
+});
+
+it.each(["finish", "permission", "stop", "failure"])("flushes unseen output before %s", async how => {
+  const h = harness(), { turnId } = h.start({ streamView: () => "hidden" });
+  const session = await h.session();
+  vi.useFakeTimers();
+  h.gateway.text(session, "waiting");
+  if (how === "permission") h.gateway.permission(session);
+  else if (how === "failure") h.gateway.fail(session);
+  else {
+    if (how === "stop") h.sessions.cancel("chat-1", turnId);
+    h.gateway.finish(session);
+  }
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.texts(turnId)[0]).toBe("waiting");
+  expect(h.events.at(-1)?.kind).toBe(how === "permission" ? "permission" : "done");
+});
+
+it.each(["standard", "visible", "hidden"] as const)("drains a burst without failing the turn when %s", async view => {
+  const h = harness(), { turnId } = h.start({ streamView: () => view });
+  const sessionId = await h.session();
+  vi.useFakeTimers();
+  // Over 4 MiB of tool output spread across the first second, while the host can still keep up.
+  const content = [0, 1, 2].map(() => ({ type: "content", content: { type: "text", text: "x".repeat(15_000) } }));
+  for (let i = 0; i < 104; i++) {
+    h.gateway.update(sessionId, { sessionUpdate: "tool_call", toolCallId: String(i), title: "Build", kind: "other", status: "completed", content } as SessionUpdate);
+    vi.advanceTimersByTime(9);
+  }
+  h.gateway.finish(sessionId);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.events.at(-1)).toMatchObject({ kind: "done", stopReason: "end_turn" });
+  expect(h.updates(turnId)).toHaveLength(104);
+});
+
+it("starts draining small updates on count alone while hidden", async () => {
+  const h = harness(), { turnId } = h.start({ streamView: () => "hidden" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  for (let i = 0; i < HOST_OUTBOX_MAX.updates + 10; i++) {
+    h.gateway.update(id, { sessionUpdate: "tool_call", toolCallId: String(i), title: "Step", kind: "other" } as SessionUpdate);
+    vi.advanceTimersByTime(2);
+  }
+  h.gateway.finish(id);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.events.at(-1)).toMatchObject({ kind: "done", stopReason: "end_turn" });
+  expect(h.updates(turnId)).toHaveLength(HOST_OUTBOX_MAX.updates + 10);
+  const updates = h.events.filter(e => e.kind === "update");
+  expect(updates[0]?.replayUnits).toBe(2);
+  expect(updates[1]?.replayUnits).toBeUndefined();
+});
+
+it("accounts for only the unattended gathering time before a prompt cuts it short", async () => {
+  const h = harness();
+  h.start({ streamView: () => "hidden" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.gateway.text(id, "first");
+  vi.advanceTimersByTime(1000);
+  h.gateway.text(id, "short");
+  vi.advanceTimersByTime(225);
+  h.gateway.question(id);
+  expect(h.events.filter(e => e.kind === "update").map(e => e.replayUnits)).toEqual([10, 3]);
 });

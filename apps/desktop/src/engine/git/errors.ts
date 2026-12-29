@@ -7,6 +7,9 @@ export type GitErrorCode =
   | "BRANCH_IN_USE"
   | "NOT_AUTHENTICATED"
   | "NETWORK_ERROR"
+  | "CLONE_TIMEOUT"
+  | "CLONE_DISK_FULL"
+  | "CLONE_PERMISSION"
   | "NOT_A_REPO"
   | "WORKTREE_NOT_FOUND"
   // The workspace row exists but its worktree FOLDER is gone from disk. Distinct

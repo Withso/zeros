@@ -65,7 +65,7 @@ export interface GitCredentialInvocation {
   credentialFingerprint: string | null;
   /** Releases an invocation-scoped credential grant. */
   release?(): void;
-  /** Restarts a source-backed grant's lifetime before an authentication retry. */
+  /** Extends a live grant during a clone or before an authentication retry. */
   renew?(): void;
 }
 
@@ -706,6 +706,10 @@ class GitCredentialBroker {
       credentialFingerprint,
       ...(grant
         ? {
+            renew: () => {
+              const current = this.ambientGrants.get(grant);
+              if (current) current.expiresAt = Date.now() + GRANT_LIFETIME_MS;
+            },
             release: () => {
               this.ambientGrants.delete(grant);
             },
@@ -739,13 +743,7 @@ class GitCredentialBroker {
     credentialFingerprint: string | null,
   ): GitCredentialInvocation {
     const grant = this.issueGrant(request);
-    return {
-      ...this.invocation(request, credentialFingerprint, grant),
-      renew: () => {
-        const current = this.ambientGrants.get(grant);
-        if (current) current.expiresAt = Date.now() + GRANT_LIFETIME_MS;
-      },
-    };
+    return this.invocation(request, credentialFingerprint, grant);
   }
 
   grantInvocation(

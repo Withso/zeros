@@ -23,6 +23,7 @@ vi.mock("@pierre/diffs/react", async () => {
     const records = React.useRef(new Map<string, any>());
     React.useImperativeHandle(ref, () => ({
       scrollTo: () => {},
+      getInstance: () => undefined,
       setSelectedLines: () => {},
     }));
     const items = props.items.map((next: any) => {

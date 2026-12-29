@@ -19,6 +19,7 @@ export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object
   "repository.prepare": 2,
   "git.target": 3,
   "workspace.list": 2,
+  "workspace.archive": 2,
   "git.merge": 2, "git.abort": 2, "git.continue": 2, "git.fetch": 2, "git.push": 2,
   "git.branches": 2, "git.tagList": 2, "git.diff": 2, "git.status": 3, "git.clean": 2, "workspace.access": 2, "agent.handover": 3, "agent.handoverApart": 3, AGENT_SET_MODEL: 2, AGENT_CANCEL: 2,
   "chats.queue": 5,

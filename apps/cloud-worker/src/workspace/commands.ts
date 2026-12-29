@@ -1,7 +1,9 @@
+import { snapshotObstacle } from "@zeros/protocol/turns";
 import { execFile, spawn } from "node:child_process";
 import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/agent-environment";
 import { WorkspaceError } from "./scope";
 import { operationEnvironment } from "../sharing/operation-environment";
+import { gitReadSettings } from "@zeros/protocol/git-read-settings";
 import type { CloudGithubUnavailableReason } from "@zeros/protocol/cloud-github-connection";
 import { githubAuthenticationError, githubAuthenticationMessage, githubFailureReasonIn } from "../credentials/github-failure";
 
@@ -11,6 +13,7 @@ export interface CommandOptions {
   maxBuffer?: number;
   timeout?: number;
   allowExitCodes?: number[];
+  onSnapshotObstacle?: (path: string) => void;
   /** Keep stdout as bytes (`bytes`), for a blob that is not text. */
   binary?: boolean;
   signal?: AbortSignal;
@@ -64,10 +67,15 @@ export function gitCommandError(stderr: string, error: { killed?: boolean; signa
 export function commandRunner(cwd: string, wiring: NodeJS.ProcessEnv = {}): CommandRunner {
   return (program, args, options = {}) => new Promise((resolve, reject) => {
     const env = commandEnvironment(wiring, options.readOnly);
-    const child = execFile(program, args, { cwd, env, encoding: "buffer", timeout: options.timeout ?? 30_000, signal: options.signal,
+    const settings = program === "git" ? gitReadSettings(args).flatMap(([key, value]) => ["-c", `${key}=${value}`]) : [];
+    const child = execFile(program, [...settings, ...args], { cwd, env, encoding: "buffer", timeout: options.timeout ?? 30_000, signal: options.signal,
       maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024 }, (error, output, errorOutput) => {
       const code = error && typeof error.code === "number" ? error.code : error ? -1 : 0;
       const stdout = options.binary ? "" : output.toString("utf8"), stderr = errorOutput.toString("utf8");
+      if (error && options.onSnapshotObstacle && program === "git" && code > 0 && !error.killed) {
+        const path = snapshotObstacle(stderr);
+        if (path) options.onSnapshotObstacle(path);
+      }
       if (!error || options.allowExitCodes?.includes(code)) resolve({ stdout, code, ...(options.binary ? { bytes: output } : {}) });
       else if (program === "git" && /^(?:Author|Committer) identity unknown$|^fatal: (?:empty ident name|no email was given|unable to auto-detect email address)/m.test(stderr))
         reject(new WorkspaceError("GIT_IDENTITY_REQUIRED", "Reconnect GitHub in Zeros to configure your commit identity, or set a repository-local Git identity."));

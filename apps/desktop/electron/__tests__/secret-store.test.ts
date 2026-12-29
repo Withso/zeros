@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -177,16 +177,17 @@ describe("encrypted secret store whole-file safety", () => {
     expect(getSecret("cloud_replica_device:test")).toBe("winner");
   });
 
-  it("never rewrites a malformed whole store during a secret mutation", async () => {
+  it("never loses the content of a malformed whole store during a secret mutation", async () => {
     const directory = await secretDirectory();
     const file = path.join(directory, "secrets.json");
     const malformed = "{not json";
     await writeFile(file, malformed, "utf8");
 
-    expect(() => setSecret("cloud_replica_device:test", "new-value")).toThrow(
-      /malformed|unreadable/u,
-    );
-    expect(await readFile(file, "utf8")).toBe(malformed);
+    setSecret("cloud_replica_device:test", "new-value");
+    expect(getSecret("cloud_replica_device:test")).toBe("new-value");
+    const kept = (await readdir(directory)).filter(name => name.startsWith("secrets.json.damaged-"));
+    expect(kept).toHaveLength(1);
+    expect(await readFile(path.join(directory, kept[0]!), "utf8")).toBe(malformed);
   });
 
   it("fails closed when the whole store cannot be read", async () => {

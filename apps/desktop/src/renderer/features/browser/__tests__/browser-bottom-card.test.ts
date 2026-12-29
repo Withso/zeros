@@ -105,6 +105,17 @@ describe("BrowserBottomCard", () => {
     expect(card.textContent?.toLowerCase()).not.toContain("esc");
   });
 
+  it("gives a question its whole line in a narrow pane, with the buttons under it", () => {
+    const question = mount({ tone: "warn", title: "This page may have changes that aren’t saved", actions: [{ label: "Leave", onClick: () => {} }, { label: "Stay", onClick: () => {} }] });
+    expect(classes(question)).toContain("flex-wrap");
+    const text = question.querySelector("span")!.parentElement!;
+    expect(classes(text)).toContain("basis-45");
+    expect(classes(question.querySelector("button")!.parentElement)).toContain("ml-auto");
+    act(() => root?.unmount());
+    const notice = mount({ title: "This page crashed", description: "You can reload it.", actions: [{ label: "Reload", onClick: () => {} }] });
+    expect(classes(notice)).not.toContain("flex-wrap");
+  });
+
   it("shows a busy action without losing its label, and omits the close button without onClose", () => {
     const card = mount({ title: "Retrying", actions: [{ label: "Try again", onClick: () => {}, loading: true }] });
     const button = card.querySelector("button")!;

@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 /** A host that records each entry in the step that publishes it, as the real one does, and pages its history the same way. `files`: what each message came with, on one that takes files. */
-function setup({ goesBack = false, files }: { goesBack?: boolean; files?: Record<string, MessageFile[]> } = {}) {
+function setup({ goesBack = false, files, agentId = "claude" }: { agentId?: string; goesBack?: boolean; files?: Record<string, MessageFile[]> } = {}) {
   const chats = new Map<string, Entry[]>();
   /** What somebody took back, in order. */
   const taken = new Map<string, { from: number; to: number; by?: object }[]>();
@@ -88,7 +88,8 @@ function setup({ goesBack = false, files }: { goesBack?: boolean; files?: Record
     stream += 1;
     sent = 0;
     bridge.apply({ kind: "sync", hostId: HOST, stream: STREAM(stream), seq: 0, mode, requests: [], snapshot: mode === "replayed" ? null : {
-      order: { bootId: BOOT, sequence: 1 }, workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
+      order: { bootId: BOOT, sequence: 1 }, workspaces: [{ workspaceId: WS, title: "Project", branch: "main", status: "active",
+        repository: { repositoryId: "web", name: "web" }, chats: [{ chatId: CHAT, title: "Test", updatedAt: 1, agentId }] }], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
     } });
   };
   sync();
@@ -133,7 +134,7 @@ function setup({ goesBack = false, files }: { goesBack?: boolean; files?: Record
     sync();
     return show(chatId);
   };
-  return { bridge, client, read, resync, sync, record, say, message, paused, rewind, slow, show, afresh, operate, checkStatus };
+  return { bridge, client, read, resync, sync, deliver, record, say, message, paused, rewind, slow, show, afresh, operate, checkStatus };
 }
 const text = (value: string) => ({ kind: "text", text: value });
 /** A person's message, by the operation that sent it. */
@@ -321,6 +322,29 @@ it("places a message that starts while the history is being read", async () => {
   expect(content(live)).toEqual(content(await host.afresh()));
 });
 
+it("keeps a placeholder title without inventing a command", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "a", title: "Running shell command", kind: "execute", status: "in_progress" } });
+  host.say(1, { kind: "done", stopReason: "cancelled" });
+  const row = (await host.show())[1];
+  expect(row).toMatchObject({ title: "Running shell command", rawOutput: { _zerosToolCompletion: "stopped" } });
+  expect(row).not.toHaveProperty("rawInput.command");
+});
+
+it("keeps the host's command and earlier failures after cancellation, live and on replay", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  host.say(1, tool("a", "pending")); host.say(1, tool("a", "failed"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "b", title: "Running pnpm test", kind: "execute", status: "in_progress" } });
+  await host.show();
+  host.say(1, { kind: "done", stopReason: "cancelled" });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows.slice(1)).toMatchObject([{ status: "failed" }, { status: "completed",
+      rawInput: { command: "pnpm test" }, rawOutput: { _zerosToolCompletion: "stopped" }, content: [] }]);
+  }
+});
+
 it.each(["plain", "open code block"])("keeps the notice separate after 4 MiB of unkeyed text, live and reopened (%s)", async kind => {
   const host = setup(), notice = "Nothing came from the agent for an hour, so this turn was stopped.";
   host.record(1, prompt("List the results"));
@@ -352,7 +376,8 @@ it("says how a turn ended and how long it took, and ends what Stop cut off", asy
   expect(summary(await host.show())).toBeUndefined();
   host.say(1, { kind: "done", stopReason: "cancelled" });
   for (const rows of [await host.show(), await host.afresh()]) {
-    expect(rows.map(row => row.status)).toEqual([undefined, "failed", "completed"]);
+    expect(rows.map(row => row.status)).toEqual([undefined, "completed", "completed"]);
+    expect(rows[1]).toMatchObject({ title: "Run", rawOutput: { _zerosToolCompletion: "stopped" } });
     expect(summary(rows)).toMatchObject({ status: "cancelled", stopReason: "cancelled", startedAt: rows[0]!.createdAt, endedAt: expect.any(Number) });
   }
   // A step in the background goes on after an ordinary end.
@@ -360,7 +385,8 @@ it("says how a turn ended and how long it took, and ends what Stop cut off", asy
   host.record(3, prompt("and again")); host.say(3, tool("d", "pending")); host.say(3, { kind: "done", stopReason: "interrupted" });
   const rows = await host.afresh();
   expect(rows.slice(3).map(row => [row.status, summary([row])])).toEqual([[undefined, expect.objectContaining({ status: "completed", stopReason: "end_turn" })], ["pending", undefined],
-    [undefined, expect.objectContaining({ status: "failed", stopReason: null })], ["failed", undefined]]);
+    [undefined, expect.objectContaining({ status: "cancelled", stopReason: "interrupted" })], ["completed", undefined]]);
+  expect(rows.at(-1)).toMatchObject({ rawOutput: { _zerosToolCompletion: "stopped" } });
 });
 
 it("reads the history when a turn ended without saying so", async () => {
@@ -776,4 +802,93 @@ it("shows older messages with their files too", async () => {
     found = rows.map(({ payload }) => JSON.parse(payload) as { text?: string }).find(row => row.text === "Look");
   }
   expect(found).toMatchObject({ attachments: [{ name: "plan.png" }] });
+});
+
+it("keeps the last real number across omitted chunks and shares the history read on a quick return", async () => {
+  const host = setup();
+  host.record(1, prompt("first"));
+  await host.show();
+  host.say(1, text("A"));
+  host.record(1, text("B"));
+  host.deliver({ kind: "deferred", turnId: TURN(1) });
+  host.record(1, text("C"));
+  host.say(1, text("D"));
+  const release = host.slow();
+  const first = host.show(), back = host.show();
+  await vi.waitFor(() => expect(host.read).toHaveBeenCalledTimes(2));
+  host.say(1, text("E"));
+  release();
+  const [one, two] = await Promise.all([first, back]);
+  expect(one).toEqual(two);
+  expect(one.at(-1)?.text).toBe("ABCDE");
+  host.say(1, done);
+  host.message(2, "next", "running");
+  host.say(2, text("F"));
+  const live = await host.show();
+  expect(host.read).toHaveBeenCalledTimes(2);
+  expect(host.resync).not.toHaveBeenCalled();
+  expect(content(live)).toEqual(content(await host.afresh()));
+});
+
+it("does not count an early read of a hidden turn as the end of the omission", async () => {
+  const host = setup();
+  host.record(1, prompt("first"));
+  await host.show();
+  const focus = (visible: boolean) => host.bridge.apply({
+    kind: "focus", hostId: HOST, stream: STREAM(2), chats: visible ? [{ workspaceId: WS, chatId: CHAT }] : [],
+  });
+  focus(false);
+  host.record(1, text("a"));
+  host.deliver({ kind: "deferred", turnId: TURN(1) });
+  await host.show();
+  host.record(1, text("b"));
+  focus(true);
+  host.say(1, text("c"));
+  expect((await host.show()).at(-1)?.text).toBe("abc");
+  host.say(1, done);
+  expect(content(await host.show())).toEqual(content(await host.afresh()));
+});
+
+it.each(["claude", "codex", "cursor"])("limits interrupted command rows to Claude chats (%s)", async agentId => {
+  const host = setup({ agentId });
+  host.record(1, prompt("go"));
+  host.say(1, tool("cmd", "pending"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "file", title: "Read", kind: "read", status: "in_progress" } });
+  await host.show();
+  host.say(1, { kind: "done", stopReason: "cancelled" });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows.slice(1).map(row => row.status)).toEqual([agentId === "claude" ? "completed" : "failed", "failed"]);
+  }
+});
+
+it("continues from the exact entry after a deferred replay without rereading the prompt", async () => {
+  const h = setup();
+  h.record(1, prompt("p"));
+  await h.show();
+  h.say(1, text("before"));
+  h.sync("replayed");
+  h.record(1, text(" away"));
+  h.deliver({ kind: "deferred", turnId: TURN(1) });
+  expect((await h.show()).at(-1)?.text).toBe("before away");
+  h.say(1, text(" back"));
+  h.say(1, done);
+  expect((await h.show()).at(-1)?.text).toBe("before away back");
+  expect(h.read).toHaveBeenCalledTimes(2);
+});
+
+it("shows a Claude command interrupted while hidden as stopped on return", async () => {
+  const host = setup({ agentId: "claude" });
+  host.record(1, prompt("go"));
+  await host.show();
+  const focus = (visible: boolean) => host.bridge.apply({
+    kind: "focus", hostId: HOST, stream: STREAM(2), chats: visible ? [{ workspaceId: WS, chatId: CHAT }] : [],
+  });
+  focus(false);
+  host.record(1, tool("cmd", "pending"));
+  host.deliver({ kind: "deferred", turnId: TURN(1) });
+  host.say(1, { kind: "done", stopReason: "interrupted" });
+  focus(true);
+  const back = await host.show();
+  expect(back[1]).toMatchObject({ status: "completed", rawOutput: { _zerosToolCompletion: "stopped" } });
+  expect(back[1]).toEqual((await host.afresh())[1]);
 });

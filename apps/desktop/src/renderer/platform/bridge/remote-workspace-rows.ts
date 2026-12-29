@@ -47,7 +47,7 @@ type Archived = Listed & { archivedAt: number };
 export type RemoteArchivedRow = Pick<RemoteWorkspaceListRow, "key" | "hostId" | "workspaceId" | "title" | "branch" | "repository" | "access" | "pairing" | "github" | "organizationId" | "updatedAt"> & { archivedAt: number };
 /** `asked`: what it offers, on this connection. A name that moves reads the rows again, not that. */
 interface Host {
-  pairing: string; offers?: ReadonlySet<string>; asked?: boolean; rows?: Listed[]; archived?: Archived[]; reading?: Promise<void>; again?: boolean;
+  pairing: string; offers?: ReadonlySet<string>; archiveDetails?: boolean; asked?: boolean; rows?: Listed[]; archived?: Archived[]; reading?: Promise<void>; again?: boolean;
   /** A message can precede the first list that includes its workspace, or arrive while that list is being read. */
   pendingWork: Map<string, number>;
   /** Something was taken since this read began: it may still say what was before. */
@@ -85,7 +85,7 @@ export class RemoteWorkspaceRows {
     /** `archived`: those too. Only asked of a computer that can archive. */
     list(hostId: string, archived: boolean): Promise<RemoteWorkspaceListing>;
     /** The operations it announces. */
-    offers(hostId: string): Promise<ReadonlySet<string>>;
+    offers(hostId: string): Promise<{ operations: ReadonlySet<string>; archiveDetails: boolean }>;
     source(row: RemoteWorkspaceView): Promise<RemoteRepositorySource>;
     updatedAt(hostId: string, workspaceId: string): number;
     saved(): Promise<unknown>;
@@ -124,7 +124,10 @@ export class RemoteWorkspaceRows {
     if (!this.listeners.size) return;
     for (const hostId of changed) {
       const host = this.hosts.get(hostId);
-      if (host) host.asked = false;
+      if (host) {
+        host.asked = false;
+        delete host.archiveDetails;
+      }
       void this.refresh(hostId);
     }
     void this.refreshSaved();
@@ -151,6 +154,12 @@ export class RemoteWorkspaceRows {
     const row = operation === "workspace.restore" ? host.archived?.find(row => row.workspaceId === workspaceId)
       : host.rows?.find(row => row.workspaceId === workspaceId && (operation !== "workspace.archive" || row.mayArchive));
     return row?.repository.repositoryId ?? null;
+  }
+
+  /** Known for this connection only. A caller without a current catalogue must check again. */
+  archiveDetails(hostId: string): boolean | undefined {
+    const host = this.hosts.get(hostId);
+    return host?.asked ? host.archiveDetails : undefined;
   }
 
   /** The computer took this name. */
@@ -246,7 +255,10 @@ export class RemoteWorkspaceRows {
   private async read(hostId: string, host: Host): Promise<void> {
     // Kept by itself: its list may fail where this came, and it is asked only once.
     const archives = () => !!host.offers?.has("workspace.archive"), archived = !!host.asked && archives();
-    const offering = host.asked ? undefined : this.deps.offers(hostId).then(offers => { host.offers = offers; }, () => { host.asked = false; });
+    const offering = host.asked ? undefined : this.deps.offers(hostId).then(({ operations, archiveDetails }) => {
+      host.offers = operations;
+      host.archiveDetails = archiveDetails;
+    }, () => { host.asked = false; });
     host.asked = true;
     const [{ workspaces: listed, archived: away }] = await Promise.all([this.deps.list(hostId, archived), offering]);
     // Its rows show at once. That it also has archived ones is known only now.
