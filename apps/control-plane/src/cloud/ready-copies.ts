@@ -23,7 +23,7 @@ import { diskSettled, stopKeepingWrites, type BoatStop } from "./boat-disk.js";
 import { BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { asZeros, checkoutScript, shellQuote } from "./computer.js";
-import { FETCHABLE_BRANCH, FORK_FETCH_SECONDS, forkFetchCommand, forkTokenFile, forkTokenPath, readForkFetches, type ForkFetch } from "./fork-start.js";
+import { FETCHABLE_BRANCH, FORK_FETCH_SECONDS, forkBasesCommand, forkFetchCommand, forkTokenFile, forkTokenPath, readForkBases, readForkFetches, type ForkFetch } from "./fork-start.js";
 import { z } from "zod";
 import { SUBMODULE_FETCHED, composeSubmodulePlan, readSubmoduleLevel, rememberedSubmoduleLevel, submoduleFetchLines, type SubmoduleLevel, type SubmodulePlan } from "./submodules.js";
 import { copySubmodulesReadable } from "./workspace-submodules.js";
@@ -745,9 +745,9 @@ export function readyCopySetupCommand(dir: string, setup: string, withSecrets: b
 export const READY_COPY_BASELINE_SECONDS = 60;
 export const READY_COPY_SCRUB_COMMAND = "rm -rf /tmp/zeros-command-input-* /tmp/zeros-job-* 2>/dev/null; sync";
 
-/** Reads each checkout's HEAD (in order), after a sync. */
-export function readyCopyCheckoutsCommand(dirs: readonly string[]): string[] {
-  return ["sync", ...dirs.map((dir, index) => {
+/** Reads each checkout's HEAD (in order), after a sync. A fork that no stop follows needs none. */
+export function readyCopyCheckoutsCommand(dirs: readonly string[], sync = true): string[] {
+  return [...(sync ? ["sync"] : []), ...dirs.map((dir, index) => {
     const at = `zeros-checkout-at ${shellQuote(dir)}`;
     const git = `git -C ${shellQuote(dir)}`;
     return `h=missing; if [ -d ${shellQuote(`${dir}/.git`)} ]; then if sha=$(${git} rev-parse --verify -q HEAD); then h=$sha; elif ${git} symbolic-ref --quiet HEAD >/dev/null; then h=unborn; fi; fi; echo "zeros-checkout ${index} $h" # ${at}`;
@@ -1274,6 +1274,8 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
     queueFirst?(organizationId: string, projectId: string): Promise<unknown>;
     /** A repository token for the creator, to fetch the base branch: the first repository's, or the one named. */
     githubToken?(workspace: W, repository?: string): Promise<{ token: string }>;
+    /** The newest commit of a branch at GitHub, of the first repository or the one named. */
+    newestCommit?(workspace: W, repository: string | undefined, branch: string): Promise<string | null>;
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
     logger?: Pick<Console, "warn">;
@@ -1415,34 +1417,48 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
     this.deps.logger?.warn("[cloud-v2] ready copy fork could not update a repository's base branch; it opens on the copy's commit");
   }
 
-  /** CLOUD_V2_FAST_WAKE_ENABLED: what `bring` needs, asked for while the provider still copies. Never rejects; null leaves
-   * everything to `fetchBase` and `verify`. */
-  async needs(workspace: W): Promise<ReadyCopyForkNeeds | null> {
+  /** CLOUD_V2_FAST_WAKE_ENABLED: what `bring` needs. Its tokens and the newest commit of each base are asked for while the
+   * provider still copies, and come in by themselves; `newest` is the first repository's, when somebody already asks.
+   * Never rejects; null leaves everything to `fetchBase` and `verify`. */
+  async needs(workspace: W, newest?: Promise<string | null>): Promise<ReadyCopyForkNeeds | null> {
     if (!this.deps.githubToken || !this.deps.compute.writeFile) return null;
     try {
       const fork = await this.deps.copies.forkOf(workspace.id);
       const [copy, all] = await Promise.all([fork ? this.deps.copies.get(fork.copyId) : null, this.bases(workspace)]);
-      const bases = all.filter(base => FETCHABLE_BRANCH.test(base.branch)).map(base => ({ ...base, token: null as string | null }));
-      const next = bases.values();
-      await Promise.all(Array.from({ length: 4 }, async () => {
-        for (const base of next) base.token = await this.repositoryToken(workspace, base).catch(() => null);
-      }));
-      return { copy, bases };
+      const bases: ForkNeed[] = all.filter(base => FETCHABLE_BRANCH.test(base.branch)).map(base => ({ ...base, token: null, newest: null }));
+      const tokens = fourAtOnce(bases, async base => { base.token = await this.repositoryToken(workspace, base); });
+      void fourAtOnce(bases, async base => {
+        base.newest = await (base.repository === undefined && newest || this.deps.newestCommit?.(workspace, base.repository, base.branch)) ?? null;
+      });
+      // As in `readBack`: a copy recorded before its folders were is taken as it is.
+      return { copy, bases, tokens, recorded: copy?.result?.length && copy.result.every(entry => entry.checkoutFolder) ? copy.result : [] };
     } catch { return null; }
   }
 
-  /** `fetchBase` and `verify` for all repositories at once, in one command (fork-start.ts): the tokens reach the machine in
-   * one file in `folder`, gone before git runs. A fetch that failed is tried once more on its own with a new token; one
-   * that took its whole time is not. Null when nothing is known: the caller takes today's way from here. */
-  async bring(workspace: W, sandboxId: string, folder: string, needs: ReadyCopyForkNeeds): Promise<{ intact: boolean } | null> {
-    const { compute } = this.deps, { copy } = needs, asked = needs.bases.filter(base => base.token !== null);
-    // As in `readBack`: a copy recorded before its folders were is taken as it is.
-    const recorded = copy?.result?.length && copy.result.every(entry => entry.checkoutFolder) ? copy.result : [];
-    let read: { stdout: string; fetches: ForkFetch[] } | null = null;
-    try {
+  /** For the fork's first command: what the machine has. */
+  look(needs: ReadyCopyForkNeeds): string { return forkBasesCommand(needs.bases, this.checkouts(needs)); }
+
+  private checkouts({ recorded }: ReadyCopyForkNeeds): string[] {
+    return readyCopyCheckoutsCommand(recorded.map(entry => homePath(entry.checkoutFolder!)), false);
+  }
+
+  /** `fetchBase` and `verify` for all repositories at once. `first` is what the fork's first command printed: a base that
+   * the machine has at its newest commit needs no fetch, and when all are, nothing more is sent. The others are fetched in
+   * one command (fork-start.ts): their tokens reach the machine in one file in `folder`, gone before git runs. A fetch
+   * that failed is tried once more on its own with a new token; one that took its whole time is not. Null when nothing is
+   * known: the caller takes today's way from here. */
+  async bring(workspace: W, sandboxId: string, folder: string, needs: ReadyCopyForkNeeds, first: string): Promise<{ intact: boolean } | null> {
+    const { compute } = this.deps, { copy, recorded } = needs, has = readForkBases(first, needs.bases.length);
+    if (has && recorded.length && !checkoutsMatch(first, recorded)) return { intact: await this.lacksCheckout(copy!) };
+    const behind = needs.bases.filter((base, index) => !base.newest || has?.[index] !== base.newest);
+    if (has && !behind.length) return { intact: true };
+    await needs.tokens;
+    const asked = behind.filter(base => base.token !== null);
+    let read: { stdout: string; fetches: ForkFetch[] } | null = has && !asked.length ? { stdout: "", fetches: [] } : null;
+    if (!read) try {
       if (asked.length) await compute.writeFile!(sandboxId, forkTokenPath(folder), forkTokenFile(asked.map(base => base.token!)));
       const { exitCode, timedOut, stdout } = await compute.exec(sandboxId,
-        forkFetchCommand(folder, asked, readyCopyCheckoutsCommand(recorded.map(entry => homePath(entry.checkoutFolder!)))), FORK_FETCH_SECONDS);
+        forkFetchCommand(folder, asked, has ? readyCopyCheckoutsCommand([], false) : this.checkouts(needs)), FORK_FETCH_SECONDS);
       const fetches = exitCode === 0 && !timedOut ? readForkFetches(stdout, asked.length) : null;
       if (fetches) read = { stdout, fetches };
     } catch { /* Today's way. */ }
@@ -1451,8 +1467,8 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
       this.deps.logger?.warn("[cloud-v2] ready copy fork gave no answer about its fetches; asking one by one");
       return null;
     }
-    if (recorded.length && !checkoutsMatch(read.stdout, recorded)) return { intact: await this.lacksCheckout(copy!) };
-    for (const base of needs.bases) {
+    if (!has && recorded.length && !checkoutsMatch(read.stdout, recorded)) return { intact: await this.lacksCheckout(copy!) };
+    for (const base of behind) {
       const fetched = read.fetches[asked.indexOf(base)];
       if (fetched === "failed") await this.fetchOne(workspace, sandboxId, base);
       else if (fetched !== "done") this.staysBehind();
@@ -1461,9 +1477,16 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
   }
 }
 
+/** One that fails leaves its item as it was. */
+async function fourAtOnce<T>(items: readonly T[], work: (item: T) => Promise<void>): Promise<void> {
+  const next = items.values();
+  await Promise.all(Array.from({ length: 4 }, async () => { for (const item of next) await work(item).catch(() => {}); }));
+}
+
 /** One checkout of a workspace and its base branch; no `repository` for the first, whose token is the workspace's own. */
 type ForkBase = { repository?: string; dir: string; branch: string };
-export type ReadyCopyForkNeeds = { copy: CloudV2ReadyCopy | null; bases: (ForkBase & { token: string | null })[] };
+type ForkNeed = ForkBase & { token: string | null; newest: string | null };
+export type ReadyCopyForkNeeds = { copy: CloudV2ReadyCopy | null; recorded: readonly ReadyCopyRepositoryResult[]; bases: ForkNeed[]; tokens: Promise<void> };
 
 export type ReadyCopyWorkspace = { id: string; organizationId: string; repository: string; baseBranch: string; createdAt: string; boatSandboxId: string | null;
   /** workspace-layout.ts: the first checkout under /home/user. */

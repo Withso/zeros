@@ -353,19 +353,23 @@ export class FakeBoat implements CloudV2Compute {
       fetches = [...plain.matchAll(/^zeros_fetch (\d+) '([^']+)' '([^']+)' &$/gm)].map(([, index, dir, branch]) =>
         `zeros-base ${index} ${this.forkFetch?.(dir!, branch!, Buffer.from(lines[Number(index)]!.slice("Authorization: Basic ".length), "base64").toString().slice("x-access-token:".length)) ?? 0}\n`).join("");
     }
+    // A fork's first command (fork-start.ts) made its folder, and tells each base as the machine has it.
+    const plain = command.replace(/'\\''/g, "'").replace(/'\\''/g, "'");
+    const folder = command.includes("echo zeros-fork-folder-ready") ? "zeros-fork-folder-ready\n" : "";
+    const bases = [...plain.matchAll(/echo "zeros-base-at (\d+) \$\(git -C '([^']+)' rev-parse --verify -q 'refs\/remotes\/origin\/([^'^]+)\^\{commit\}'/g)]
+      .map(([, index, dir, branch]) => `zeros-base-at ${index} ${machine.files.get(`${dir}/.git/refs/remotes/origin/${branch}`) ?? "none"}\n`).join("");
     // Which checkouts a machine holds (ready-copies.ts readyCopyCheckoutsCommand): each one's HEAD, or missing.
     if (command.includes("zeros-checkouts-read")) {
-      const dirs = [...command.replace(/'\\''/g, "'").matchAll(/zeros-checkout-at '([^']+)'/g)].map(match => match[1]!);
-      return { exitCode: 0, stdout: `${fetches}${dirs.map((dir, index) => `zeros-checkout ${index} ${machine.files.get(`${dir}/.git/HEAD`) ?? "missing"}`).join("\n")}\nzeros-checkouts-read\n`, timedOut: false };
+      const dirs = [...plain.matchAll(/zeros-checkout-at '([^']+)'/g)].map(match => match[1]!);
+      return { exitCode: 0, stdout: `${folder}${bases}${fetches}${dirs.map((dir, index) => `zeros-checkout ${index} ${machine.files.get(`${dir}/.git/HEAD`) ?? "missing"}`).join("\n")}\nzeros-checkouts-read\n`, timedOut: false };
     }
+    if (folder) return { exitCode: 0, stdout: folder, timedOut: false };
     if (command.includes("rev-parse HEAD")) {
       // A clone (computer.ts checkoutScript) leaves its checkout on the disk.
       const target = /clone (?:--no-checkout )?(?:--branch '[^']*' )?'https:\/\/github\.com\/[^']+\.git' '([^']+)'/.exec(command.replace(/'\\''/g, "'"))?.[1];
       if (target) machine.files.set(`${target}/.git/HEAD`, "c".repeat(40));
       return { exitCode: 0, stdout: `Cloning\nzeros-build-branch=main\n${"c".repeat(40)}\n`, timedOut: false };
     }
-    // A fork's first command (fork-start.ts) made its folder.
-    if (command.includes("echo zeros-fork-folder-ready")) return { exitCode: 0, stdout: "zeros-fork-folder-ready\n", timedOut: false };
     return { exitCode: 0, stdout: "", timedOut: false };
   }
 

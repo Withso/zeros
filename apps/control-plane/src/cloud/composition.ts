@@ -1207,6 +1207,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(readyCopyBuilder ? { queueFirst: (organizationId: string, projectId: string) => readyCopyBuilder.queueFirst(organizationId, projectId) } : {}),
     githubToken: async (workspace: CloudV2LifecycleWorkspace, repository?: string) => repository ? otherRepositoryToken(workspace, repository)
       : (await lifecycleSource(workspace, "computer"))?.credential ?? creatorCheckout(workspace),
+    // Only for a create of the creator's own (the lifecycle asks for no other). A Dev fixture's branch is not at GitHub.
+    newestCommit: async (workspace: CloudV2LifecycleWorkspace, repository: string | undefined, branch: string) => {
+      const target = isDevFixture(workspace) || !workspace.creatorUserId ? null : await withSystemTx(pool, tx => workspaceTokenSource(tx, workspace.id, repository ?? null));
+      return target && remoteHeads(workspace.organizationId, workspace.creatorUserId!, target.repository, branch, target.repositoryId);
+    },
     logger: console,
   }) : null;
   if (roles.lifecycle) void prepareProjects(pool, v2.readyCopies === true, console);
