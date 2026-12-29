@@ -753,3 +753,26 @@ it("holds startup output until the opening window can ask for its first page, fo
   vi.advanceTimersByTime(1);
   expect(resumed).toHaveBeenCalledOnce();
 });
+
+it.skipIf(process.platform !== "linux")("reports a real Linux shell's exit within two seconds while its output is paused", async () => {
+  const { spawnPty } = await import("../host-pty");
+  const { readyShell } = await import("../workspace-shell");
+  let paused = false;
+  const pool = new HostTerminals((cwd, size) => {
+    const shell = readyShell(spawnPty("/bin/bash", ["--noprofile", "--norc", "-c",
+      "stty -echo -onlcr; printf ZEROS_READY; read -r line; head -c 131072 /dev/zero; read -r line; exit"],
+    { cwd, ...size, env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } }));
+    return { ...shell, pause() { shell.pause!(); paused = true; }, resume() { shell.resume!(); paused = false; } };
+  });
+  onTestFinished(() => pool.stop());
+  const user = scope();
+  pool.connectionChanged(user.controllerId, true);
+  const shell = await pool.open(user, tmpdir(), { cols: 80, rows: 24 }, () => true);
+  pool.list(user, { ...shell, after: 0 });
+  pool.control(user, terminalChange({ ...shell, data: "start\r" }));
+  await expect.poll(() => paused).toBe(true);
+  pool.control(user, terminalChange({ ...shell, data: "end\r" }));
+  await expect.poll(() => pool.has(shell.terminalId), { timeout: 2_000 }).toBe(false);
+  expect(paused).toBe(false);
+  expect(pool.usesDirectory(tmpdir())).toBe(false);
+});
