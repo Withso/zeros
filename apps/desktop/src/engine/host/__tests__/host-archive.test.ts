@@ -410,6 +410,39 @@ it("runs the archive script only once when it creates work requiring an answer",
   expect(readFileSync(log, "utf8")).toBe("run\n");
 }, 60_000);
 
+it.each(["restart", "dismissal", "more work"])("handles the archive script after %s on the host", async change => {
+  const w = await world(), log = join(w.parent, "count");
+  await w.permit();
+  w.settings(`[scripts]\narchive="echo run >> ${inScript(log)}; git init -q backend; echo work > backend/new"\n`);
+  const first = asked(await w.archive("arun", { details: true }));
+  expect(first).toMatchObject({ kind: "submodules", loss: { files: 1 } });
+  let host = w.running;
+  if (change === "restart") {
+    await host.stop();
+    vi.resetModules();
+    host = await w.boot(await import("../serve"));
+    cleanups.push(() => host.stop());
+  }
+  const archive = (confirmed: string[], checkOnly = false) => {
+    const principal = w.principals.arun;
+    const sent = operation(principal, "workspace.archive", { kind: "workspace", hostId: w.hostId, workspaceId: w.id },
+      { details: true, ...(confirmed.length && { confirmed }), ...(checkOnly && { checkOnly }) });
+    return host.services.adapter.operate(principal, sent.request, sent.params);
+  };
+  let confirm = first.confirm;
+  if (change === "dismissal") expect(asked(await archive([], true))).toMatchObject({ confirm });
+  if (change === "more work") {
+    writeFileSync(join(w.folder, "backend", "more"), "also mine");
+    const second = asked(await archive([confirm], true));
+    expect(second).toMatchObject({ kind: "submodules", loss: { files: 2 } });
+    expect(second.confirm).not.toBe(confirm);
+    confirm = second.confirm;
+  }
+  expect(await archive([confirm], true)).toMatchObject({ ok: true, result: { checked: true } });
+  expect(await archive([confirm])).toMatchObject({ ok: true, result: { archivedAt: expect.any(Number) } });
+  expect(readFileSync(log, "utf8")).toBe(change === "dismissal" ? "run\nrun\n" : "run\n");
+}, 60_000);
+
 it("checks a remote workspace while it stays open", async () => {
   const w = await world();
   expect(await w.archive("arun", { details: true, checkOnly: true })).toMatchObject({ ok: true, result: { checked: true } });
