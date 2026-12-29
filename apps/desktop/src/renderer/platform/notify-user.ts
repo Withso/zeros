@@ -20,6 +20,7 @@ import { useWorkspaceStore } from "../state/workspace-store";
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "./bridge/cloud-workspace-key";
 import { openLocalLink, resolveLocalLinkScheme, type NavigationLink } from "./local-links";
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
+import { isMacPlatform } from "./mac";
 import { myUserId } from "./team-sharing-state";
 
 interface TurnAlert {
@@ -239,7 +240,22 @@ export function setWorkspaceInView(workspaceId: string | null): void {
   for (const listener of workspaceViewListeners) listener();
 }
 
-export function startNotifyUser(): () => void {
+// A selected chat suppresses banners immediately, even before its transcript mounts.
+const readableChats = new Map<symbol, string>();
+const readableListeners = new Set<() => void>();
+
+export function registerReadableChat(chatId: string): () => void {
+  if (!isMacPlatform()) return () => {};
+  const view = Symbol();
+  readableChats.set(view, chatId);
+  for (const listener of readableListeners) listener();
+  return () => {
+    readableChats.delete(view);
+    for (const listener of readableListeners) listener();
+  };
+}
+
+export function startNotifyUser(accountId: string | null = null): () => void {
   if (!isElectron()) return () => {};
   let stopped = false, lastView = "", clickRevision = 0;
   const stops: Array<() => void> = [];
@@ -258,18 +274,33 @@ export function startNotifyUser(): () => void {
       void openNotifiedChat(target, link => { if (!stopped && revision === clickRevision) openLocalLink(link); });
     }, () => {});
   };
+  const mac = isMacPlatform() && typeof document !== "undefined";
   const publishView = (chats: ReadonlySet<string>) => {
-    const keys = [...(workspaceInView ? [notifyUserViewKey({ localWorkspaceId: workspaceInView })] : []),
-      ...[...chats].map(id => notifyUserViewKey(notificationTarget(id)))].slice(0, 64);
-    const view = JSON.stringify(keys);
+    const nothing = stopped || (mac && document.visibilityState === "hidden");
+    const workspace = nothing || !workspaceInView ? [] : [notifyUserViewKey({ localWorkspaceId: workspaceInView })];
+    const ids = nothing ? [] : [...chats].slice(0, 64 - workspace.length);
+    const keys = ids.map(id => notifyUserViewKey(notificationTarget(id)));
+    const readable = mac ? new Set(readableChats.values()) : null;
+    const args = { chats: [...workspace, ...keys], ...(readable ? { accountId, ready: keys.filter((_, i) => readable.has(ids[i]!)) } : {}) };
+    const view = JSON.stringify(args);
     if (view === lastView) return;
     lastView = view;
-    void nativeInvoke("notify_user_view", { chats: keys }).catch(() => {});
+    void nativeInvoke("notify_user_view", args).catch(() => {});
   };
   stops.push(subscribeChatsInView(publishView));
   const onWorkspace = () => publishView(chatsInView());
   workspaceViewListeners.add(onWorkspace);
   stops.push(() => { workspaceViewListeners.delete(onWorkspace); });
+  if (mac) {
+    const onVisibility = () => publishView(chatsInView());
+    readableListeners.add(onVisibility);
+    document.addEventListener("visibilitychange", onVisibility);
+    stops.push(() => {
+      readableListeners.delete(onVisibility);
+      document.removeEventListener("visibilitychange", onVisibility);
+      publishView(new Set());
+    });
+  }
   stops.push(subscribeAgentNotifications());
   void Promise.all([
     nativeListen<NotifyUserChat>(NOTIFY_USER_ATTENTION_EVENT, target => { void markUnread(target); }),

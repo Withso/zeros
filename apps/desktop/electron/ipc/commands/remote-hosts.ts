@@ -151,7 +151,7 @@ const follow = new ComputersFollow({
 let noticeSink: RemoteNoticeSink | null = null;
 /** Where alerts are shown, once the app has a notification center. */
 export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
-const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: prefix => noticeSink?.close(prefix) });
+const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: (prefix, about) => noticeSink?.close(prefix, about) });
 
 service = new RemoteHostsService({
   online: () => net.isOnline(),

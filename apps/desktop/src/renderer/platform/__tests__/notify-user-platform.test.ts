@@ -28,13 +28,13 @@ vi.mock("../../state/projects-store", async original => ({
 }));
 vi.mock("../local-links", () => ({ openLocalLink: state.open, resolveLocalLinkScheme: async () => "zeros" }));
 vi.mock("../team-sharing-state", () => ({ myUserId: () => "my-user" }));
-import { chatUnread, resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
+import { chatUnread, registerChatInView, resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
 import { useSessionsStore } from "../../features/agent/sessions-store";
 import { cloudScopedId } from "../bridge/cloud-workspace-key";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { isNamedChatTitle } from "../../shared/lib/workspace-name";
 import { notifyUserBody } from "../../../../shared/notify-user";
-import { backgroundChatToast, noteAttention, openNotifiedChat, setWorkspaceInView, startNotifyUser } from "../notify-user";
+import { backgroundChatToast, noteAttention, openNotifiedChat, registerReadableChat, setWorkspaceInView, startNotifyUser } from "../notify-user";
 
 const update = { sessionUpdate: "attention", notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", kind: "review", title: "Ready for review", message: "Done." };
 const scoped = (chatId: string) => cloudScopedId({ organizationId: org, workspaceId: ws }, chatId);
@@ -365,4 +365,76 @@ describe("NotifyUser in the renderer", () => {
       stop();
     }
   });
+});
+
+it("withdraws the Mac view while hidden and republishes the current deck and side chat when visible", () => {
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  vi.stubGlobal("document", page);
+  setChatsInView(["a"]);
+  const stop = startNotifyUser("account-a");
+  try {
+    page.visibilityState = "hidden";
+    page.dispatchEvent(new Event("visibilitychange"));
+    setChatsInView([scoped("b")]);
+    const collapse = registerChatInView("c");
+    page.visibilityState = "visible";
+    page.dispatchEvent(new Event("visibilitychange"));
+    collapse();
+    stop();
+    page.dispatchEvent(new Event("visibilitychange"));
+    expect(state.invokes.filter(call => call.cmd === "notify_user_view").map(call => call.args)).toEqual(
+      [["local:a"], [], [ws + "/b", "local:c"], [ws + "/b"], []].map(chats => ({ chats, accountId: "account-a", ready: [] })),
+    );
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("reports selection immediately but only counts mounted readable transcripts towards dismissal", () => {
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  const chat = scoped("waiting");
+  setChatsInView([chat, "local"]);
+  const stop = startNotifyUser("account-a");
+  const views = () => state.invokes.filter(call => call.cmd === "notify_user_view").map(call => call.args);
+  const base = { accountId: "account-a", chats: [ws + "/waiting", "local:local"] };
+  try {
+    expect(views()).toEqual([{ ...base, ready: [] }]);
+    const leave = registerReadableChat(chat);
+    expect(views().at(-1)).toEqual({ ...base, ready: [ws + "/waiting"] });
+    leave();
+    expect(views().at(-1)).toEqual({ ...base, ready: [] });
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("on a Mac, a workspace in front of the person is in view but isn't a chat that was read", () => {
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  vi.stubGlobal("document", page);
+  setChatsInView(["local"]);
+  setWorkspaceInView("ws_a");
+  const stop = startNotifyUser("account-a");
+  const views = () => state.invokes.filter(call => call.cmd === "notify_user_view").map(call => call.args);
+  try {
+    const leave = registerReadableChat("local");
+    expect(views().at(-1)).toEqual({ accountId: "account-a", chats: ["workspace:ws_a", "local:local"], ready: ["local:local"] });
+    page.visibilityState = "hidden";
+    page.dispatchEvent(new Event("visibilitychange"));
+    expect(views().at(-1)).toEqual({ accountId: "account-a", chats: [], ready: [] });
+    page.visibilityState = "visible";
+    page.dispatchEvent(new Event("visibilitychange"));
+    expect(views().at(-1)).toMatchObject({ chats: ["workspace:ws_a", "local:local"] });
+    leave();
+    stop();
+    expect(views().at(-1)).toEqual({ accountId: "account-a", chats: [], ready: [] });
+  } finally {
+    stop();
+    setWorkspaceInView(null);
+    vi.unstubAllGlobals();
+  }
 });
