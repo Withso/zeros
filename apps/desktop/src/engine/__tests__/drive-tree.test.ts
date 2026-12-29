@@ -402,3 +402,47 @@ it.each([22, 31])(
   },
   30000,
 );
+
+it("keeps both writers over 100 interleavings of typing, agent edits and delayed replies", async () => {
+  const { DriveDraft } = await import("../../renderer/features/drive/drive-draft");
+  const [{ id }] = await list();
+  const { file } = await ask("create", { id, path: "shared.md", kind: "file" });
+  const lines = ["person", "unchanged", "agent", ""];
+  let head = (await ask("save", { id, base: file!.versionId, text: lines.join("\n") })).file;
+  const store = openDriveStore()!;
+  const drive = await store.project(projectForRoot(a)!.canonicalId);
+  const read = (versionId: string) => ask("read", { versionId });
+  const draft = new DriveDraft(head.fileId, async (input) => {
+    const answer = await ask("save", { id, ...input });
+    expect(answer.beside).toBeUndefined();
+    head = answer.file;
+    return read(head.versionId);
+  });
+  draft.receive(await read(head.versionId));
+  let seed = 42;
+  for (let i = 0; i < 100; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const agent = [...lines];
+    agent[2] += "-" + i;
+    lines[0] += "a";
+    draft.type(lines.join("\n"));
+    const result = await store.save(
+      drive,
+      head.path,
+      Buffer.from(agent.join("\n")),
+      head.versionId,
+      { who: "agent" },
+      randomUUID(),
+    );
+    if (seed % 3 === 0) draft.receive(await read(result.newest!.id));
+    const saving = draft.flush();
+    lines[0] += "b";
+    draft.type(draft.snapshot().text.replace("\n", "b\n"));
+    if (seed % 2 === 0) draft.receive(await read(result.newest!.id));
+    await saving;
+    lines[2] = agent[2];
+    expect(draft.snapshot().text).toBe(lines.join("\n"));
+    await draft.flush();
+    expect((await read(head.versionId)).content).toBe(lines.join("\n"));
+  }
+}, 30000);

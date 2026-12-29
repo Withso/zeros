@@ -40,36 +40,54 @@ export function remember(selected: Selection | null, opened: Set<string>) {
   }
 }
 
+// Durable across reloads as well as ordinary navigation. A cold folder
+// is initially empty, so wait for its rows before accepting a clamped offset.
+const offsets = key + ".scroll";
+function positions(): [string, number][] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(offsets) ?? "[]");
+    return Array.isArray(saved)
+      ? saved
+          .filter((v): v is [string, number] => Array.isArray(v) && typeof v[0] === "string" && Number.isFinite(v[1]))
+          .slice(-100)
+      : [];
+  } catch {
+    return [];
+  }
+}
 export function useDriveScroll(location: string) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
-    const storage = key + ".scroll." + location;
-    let top = 0;
-    try {
-      top = Number(localStorage.getItem(storage)) || 0;
-    } catch {
-      /* Optional. */
-    }
-    const apply = () => {
-      node.scrollTop = top;
+    let target = new Map(positions()).get(location) ?? 0;
+    const restore = () => {
+      node.scrollTop = target;
+      if (node.scrollTop === target) observer.disconnect();
     };
-    apply();
-    const observer = new ResizeObserver(apply);
+    const observer = new ResizeObserver(restore);
     if (node.firstElementChild) observer.observe(node.firstElementChild);
+    restore();
     const changed = () => {
-      top = node.scrollTop;
+      target = node.scrollTop;
+      observer.disconnect();
+    };
+    const save = () => {
+      try {
+        const saved = positions().filter(([id]) => id !== location);
+        if (node.scrollTop) saved.push([location, node.scrollTop]);
+        localStorage.setItem(offsets, JSON.stringify(saved.slice(-100)));
+      } catch {
+        /* Optional preference. */
+      }
     };
     node.addEventListener("scroll", changed);
+    window.addEventListener("pagehide", save);
     return () => {
       observer.disconnect();
       node.removeEventListener("scroll", changed);
-      try {
-        localStorage.setItem(storage, String(top));
-      } catch {
-        /* Optional. */
-      }
+      window.removeEventListener("pagehide", save);
+      save();
     };
   }, [location]);
   return ref;

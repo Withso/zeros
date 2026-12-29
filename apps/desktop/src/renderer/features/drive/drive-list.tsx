@@ -189,36 +189,38 @@ export function DriveList({ entries, onOpen }: { entries: DriveEntry[]; onOpen: 
     : null;
   return (
     <div className="@container/drive min-h-0 flex-1 overflow-y-auto p-2" data-drive-list="" ref={scroll}>
-      {entries.map((entry) => {
-        const bytes = entry.bytes;
-        const changed = entry.files ? entry.changed : null;
-        return (
-          <ListRow
-            variant="panel"
-            key={entry.id}
-            onPointerEnter={() => warmFolder(entry.id, "")}
-            onFocus={() => warmFolder(entry.id, "")}
-            className={ROW}
-            data-drive-entry={entry.id}
-            onClick={() => onOpen({ id: entry.id, path: "" })}
-          >
-            <DriveIcon entry={entry} />
-            <span className="flex min-w-0 items-baseline gap-3">
-              <span className="text-fg1 min-w-0 truncate text-sm font-medium">{entry.name}</span>
-              <span className="text-fg3 min-w-0 shrink-2 truncate text-xs @max-md/drive:hidden">
-                {belongsTo(entry)}
+      <div>
+        {entries.map((entry) => {
+          const bytes = entry.bytes;
+          const changed = entry.files ? entry.changed : null;
+          return (
+            <ListRow
+              variant="panel"
+              key={entry.id}
+              onPointerEnter={() => warmFolder(entry.id, "")}
+              onFocus={() => warmFolder(entry.id, "")}
+              className={ROW}
+              data-drive-entry={entry.id}
+              onClick={() => onOpen({ id: entry.id, path: "" })}
+            >
+              <DriveIcon entry={entry} />
+              <span className="flex min-w-0 items-baseline gap-3">
+                <span className="text-fg1 min-w-0 truncate text-sm font-medium">{entry.name}</span>
+                <span className="text-fg3 min-w-0 shrink-2 truncate text-xs @max-md/drive:hidden">
+                  {belongsTo(entry)}
+                </span>
               </span>
-            </span>
-            <span className="text-fg2 ml-auto flex shrink-0 items-center gap-4 text-xs tabular-nums">
-              <span className={cn("text-right", !entry.files && "text-fg3")}>
-                {entry.files ? fileCount(entry.files) : "No files"}
+              <span className="text-fg2 ml-auto flex shrink-0 items-center gap-4 text-xs tabular-nums">
+                <span className={cn("text-right", !entry.files && "text-fg3")}>
+                  {entry.files ? fileCount(entry.files) : "No files"}
+                </span>
+                <span className="w-14 text-right">{entry.files ? driveSize(bytes) : null}</span>
+                <span className="w-8 text-right">{changed ? formatCompactAge(changed) : null}</span>
               </span>
-              <span className="w-14 text-right">{entry.files ? driveSize(bytes) : null}</span>
-              <span className="w-8 text-right">{changed ? formatCompactAge(changed) : null}</span>
-            </span>
-          </ListRow>
-        );
-      })}
+            </ListRow>
+          );
+        })}
+      </div>
       {limit ? (
         <div className="text-fg3 flex h-9 items-center justify-end gap-3 px-3 text-xs tabular-nums" data-drive-limit="">
           <ProgressBar

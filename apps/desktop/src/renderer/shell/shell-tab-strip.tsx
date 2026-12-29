@@ -26,6 +26,7 @@ import { Bot, HardDrive, Check, ChevronDown, FolderGit2, House, Plus, Server, Se
 import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
+import { useInternalFeatureActive } from "../features/settings/internal-features";
 import { BotAvatar } from "../features/bots/avatar";
 import { useShownBot } from "../features/bots/use-shown-bot";
 import { useAnyChatUnread, useRemoteWorkspaceUnread } from "../features/agent/chat-unread";
@@ -203,7 +204,14 @@ function tabRepositoryProjectId(tab: ShellTab): string | null {
 export function ShellTabStrip() {
   const newTabAriaKeys = useShortcutAriaKeys("create-workspace");
   useShellTabHotkeys();
-  const { tabs, activeId } = useShellTabs();
+  const { tabs: savedTabs, activeId } = useShellTabs();
+  const driveEnabled = useInternalFeatureActive("drive");
+  // Mirror the shell's Home fallback during staff verification or after
+  // the switch goes off. Preserve saved destinations through a cold start.
+  const tabs = useMemo(() => driveEnabled || !savedTabs.some(tab => tab.destination.kind === "drive")
+    ? savedTabs
+    : savedTabs.map(tab => tab.destination.kind === "drive" ? { ...tab, destination: { kind: "dashboard" as const } } : tab),
+  [savedTabs, driveEnabled]);
   const workspaces = useShellTabsWorkspaces();
   const { projects } = useProjects();
   const bot = useShownBot(tabs.some((tab) => tab.destination.kind === "bots"));

@@ -101,3 +101,6 @@ export function useDrivePreview(versionId: string | null) {
     maxAgeMs: Infinity,
   });
 }
+export async function readSavedVersion(versionId: string) {
+  return previews.load(versionId, async () => confirmed(await drive.read({ versionId })), { maxAgeMs: Infinity });
+}

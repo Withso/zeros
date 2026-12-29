@@ -67,6 +67,7 @@ import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync
 import { RemoteAttention } from "./features/remote-hosts/remote-attention";
 import { RemoteWorkspacesSync } from "./features/remote-hosts/remote-workspaces-sync";
 import { CloudHandoutHost } from "./features/remote-hosts/cloud-handouts";
+import { useActiveOrganization } from "./features/team/team-store";
 import { useDriveTab } from "./features/drive/drive-page";
 import { useInternalFeatureActive } from "./features/settings/internal-features";
 import { useDriveSwitch } from "./shell/use-drive-switch";
@@ -1021,7 +1022,11 @@ function MainShellBody({
   const settingsActive = activeHomePageId === "settings";
   // Bots shows its own list in the sidebar column, in its own slot.
   const botsActive = activeHomePageId === "bots";
-  const driveTab = useDriveTab(activeHomePageId === "drive", isRemoteDestinationValue(activeWorkspaceFolder));
+  const driveTab = useDriveTab(
+    activeHomePageId === "drive",
+    isRemoteDestinationValue(activeWorkspaceFolder),
+    useActiveOrganization()?.isPersonal === true,
+  );
   // Home and Customize have no sidebar (Shell-Icon-Rail, 16 Dec): the island
   // takes the width from the rail.
   const sidebarAvailable = activeHomePageId === "drive" ? driveTab.open : activeHomePageId !== "dashboard" && activeHomePageId !== "customize";

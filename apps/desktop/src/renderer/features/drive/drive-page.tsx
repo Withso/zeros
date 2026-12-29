@@ -9,7 +9,7 @@ import { Button, Input } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { useInternalFeatureActive } from "../settings/internal-features";
-import { useActiveOrganization } from "../team/team-store";
+
 import { DriveList, ItemMenu, PathHeader, itemActions, type Item, type Actions } from "./drive-list";
 import { folderKey, refreshDrive, useDrives } from "./drive-data";
 import { answeredUploads, driveFileFolder, driveFileName, refusalText, uploadFailureText } from "./drive-model";
@@ -19,14 +19,14 @@ import { DriveBin, FolderContents, undo } from "./drive-folder";
 import { DriveNameDialog } from "./drive-name-dialog";
 import { FilePanel } from "./drive-file-page";
 
-export function useDriveTab(active: boolean, remote: boolean) {
+export function useDriveTab(active: boolean, remote: boolean, personal: boolean) {
   const enabled = useInternalFeatureActive("drive");
-  const organization = useActiveOrganization();
+
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const [selection, select] = useState<Selection | null>(() => readTree().selected);
   const note = remote
     ? "Drives on other computers come later."
-    : organization && !organization.isPersonal
+    : !personal
       ? "Drives for organizations come later."
       : null;
   const open = active && enabled && !note && !!selection;

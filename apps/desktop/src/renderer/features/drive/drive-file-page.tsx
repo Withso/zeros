@@ -24,6 +24,9 @@ import { DiffHoverPreview } from "../agent/renderers/diff-hover-preview";
 import { buildUnifiedDiffPatch } from "../agent/renderers/tool-edit";
 import { loadOlderDriveVersions, refreshDrive, useDriveHistory, useDrivePreview } from "./drive-data";
 import { driveFileName, driveSize, writerName } from "./drive-model";
+import { ItemMenu, PathHeader, itemActions, type Actions, type Item } from "./drive-list";
+import { useDriveEditor } from "./drive-editor";
+import { historyRows } from "./drive-draft";
 export function DriveHistory({
   listRef,
   fileId,
@@ -259,13 +262,12 @@ export function DriveWriterLabel({ who, className }: { who: string; className?: 
   );
 }
 
-import { ItemMenu, PathHeader, itemActions, type Actions, type Item } from "./drive-list";
-
 export function FilePanel({
   id,
   file,
   parts,
   showHistory,
+  edit,
   actions,
   onClose,
   onSaved,
@@ -281,7 +283,7 @@ export function FilePanel({
 }) {
   const history = useDriveHistory(file);
   const chats = useChats();
-  const versions = history.data?.versions ?? [];
+  const versions = historyRows(history.data?.versions ?? []);
   const [picked, setPicked] = useState<string | null>(null);
   const [view, setView] = useState<"file" | "changes">("file");
   const [media, setMedia] = useState<HTMLElement | null>(null);
@@ -294,6 +296,7 @@ export function FilePanel({
   const version = versions[index];
   const versionId = version?.versionId ?? file.versionId;
   const preview = useDrivePreview(versionId);
+  const { button, editor, preview: shown } = useDriveEditor(id, file, preview.data, index === 0, edit);
   const before = versions[index + 1];
   const comparing = index > 0 && view === "changes" && !!before;
   const previous = useDrivePreview(comparing ? before.versionId : null);
@@ -336,46 +339,47 @@ export function FilePanel({
           </>
         ) : (
           <>
-            {" "}
             <span className="text-fg3 flex items-center gap-1.5 text-xs tabular-nums @max-lg/drive-file:hidden">
               <DriveWriterLabel who={version?.who ?? file.who} /> · {formatCompactAge(version?.when ?? file.when)}
             </span>
+            {button}
           </>
         )}
         <ItemMenu name={driveFileName(file.path)} items={itemActions(item, actions)} />
       </PathHeader>
       <div className="flex min-h-0 flex-1">
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-          {preview.data ? (
-            comparing ? (
-              previous.data ? (
-                <DiffHoverPreview
-                  embedded
-                  path={file.path}
-                  patch={buildUnifiedDiffPatch(file.path, previous.data.content ?? "", preview.data.content ?? "")}
-                />
-              ) : previous.error ? (
-                <Button onClick={previous.refresh}>Retry</Button>
+          {editor ??
+            (shown ? (
+              comparing ? (
+                previous.data ? (
+                  <DiffHoverPreview
+                    embedded
+                    path={file.path}
+                    patch={buildUnifiedDiffPatch(file.path, previous.data.content ?? "", shown.content ?? "")}
+                  />
+                ) : previous.error ? (
+                  <Button onClick={previous.refresh}>Retry</Button>
+                ) : (
+                  <PreviewSkeleton />
+                )
               ) : (
-                <PreviewSkeleton />
+                <DrivePreviewBody key={versionId} preview={shown} active actions={media} />
               )
+            ) : preview.error ? (
+              <MessageRow
+                tone="error"
+                actions={
+                  <Button variant="ghost" size="compact" onClick={preview.refresh}>
+                    Retry
+                  </Button>
+                }
+              >
+                Couldn’t open this version.
+              </MessageRow>
             ) : (
-              <DrivePreviewBody key={versionId} preview={preview.data} active actions={media} />
-            )
-          ) : preview.error ? (
-            <MessageRow
-              tone="error"
-              actions={
-                <Button variant="ghost" size="compact" onClick={preview.refresh}>
-                  Retry
-                </Button>
-              }
-            >
-              Couldn’t open this version.
-            </MessageRow>
-          ) : (
-            <PreviewSkeleton />
-          )}
+              <PreviewSkeleton />
+            ))}
         </div>
         {showHistory ? (
           <DriveHistory

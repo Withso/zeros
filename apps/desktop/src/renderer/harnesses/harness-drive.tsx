@@ -14,7 +14,7 @@ import type { Project } from "../state/projects-store";
 
 const params = new URLSearchParams(location.search);
 const scene = params.get("scene") ?? "list";
-localStorage.clear();
+if (scene !== "restart") localStorage.clear();
 const MIN = 60_000,
   HOUR = 60 * MIN,
   DAY = 24 * HOUR;
@@ -100,6 +100,8 @@ let bin = [
   deleted("results/sign-up-test-draft.csv", 44_900, 8 * DAY, "codex", "two"),
 ];
 let all = [...pinned, ...files];
+if (scene === "restart")
+  all.push(...Array.from({ length: 75 }, (_, i) => file("notes/test-" + i + ".txt", 1, HOUR, "person")));
 const refusal = ["cloud", "organization", "remote"].find((reason) => reason === scene);
 
 const memory = (lines: string[]) =>
@@ -364,9 +366,13 @@ const { RuntimeClient: Client } = await import("../platform/bridge/ws-client");
 const { setActiveBridge } = await import("../platform/bridge/active-bridge");
 const requests: { op: string; params: unknown }[] = [];
 Object.assign(window, { __drive: { requests: () => requests } });
+let failNextSave = params.has("fail-save");
 const request = async (message: { op: string; params?: Record<string, unknown> }) => {
   if (message.op?.startsWith("drive.")) requests.push({ op: message.op, params: message.params });
-  if (scene === "loading" && message.op === "drive.list") await new Promise(() => {});
+  if (failNextSave && message.op === "drive.save") {
+    failNextSave = false;
+    return { type: "WORKSPACE_RESPONSE", result: { available: false, reason: "io", message: "Drive unavailable." } };
+  }
   return { type: "WORKSPACE_RESPONSE", result: answers[message.op]?.(message.params ?? {}) ?? {} };
 };
 Client.prototype.connect = async function () {
@@ -404,7 +410,9 @@ useWorkspaceStore.setState({
   ),
 });
 
-useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+useWorkspaceStore
+  .getState()
+  .dispatch({ type: "SET_ACTIVE_PAGE", page: params.has("today") || scene === "restart" ? "drive" : "dashboard" });
 const { useDriveTab } = await import("../features/drive/drive-page");
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { ShellFrame } = await import("../shell/shell-frame");
@@ -445,7 +453,7 @@ const auth = {
 function Window() {
   const page = useWorkspaceStore((value) => value.activePage);
 
-  const tab = useDriveTab(page === "drive", scene === "remote");
+  const tab = useDriveTab(page === "drive", scene === "remote", scene !== "organization");
   return (
     <div
       data-zeros-root=""
