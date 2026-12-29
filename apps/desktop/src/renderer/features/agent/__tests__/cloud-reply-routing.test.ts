@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import * as wire from "../../../platform/bridge/cloud-runtime-wire";
 import { readParkedCloudPlan } from "../cloud-plan-review";
+import { deliverOptionalAnswer } from "../optional-answer-delivery";
 import { externalUrlsForQuestionResponse } from "../question-external-actions";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { remoteGuardGlobals } from "./remote-guard-harness";
@@ -28,7 +29,8 @@ function harness(cloud = true, receipts = true) {
     options: [{ optionId: "approve-plan", kind: "allow_once" }] };
   const slot = { cwd: cloud ? cloudWorkspaceKey(target) : "/local/organization/repo", agentId: "claude", sessionId: request.sessionId,
     status: "streaming", messages: [], pendingPermission: { permissionId: "permission", request }, pendingPermissions: [], pendingQuestions: [{ questionId: "question", request }] };
-  const send = vi.fn(), cancel = vi.fn(async () => {}), prompt = vi.fn(async () => {});
+  const queued: { bubbleId: string }[] = [], steer = vi.fn(async () => true);
+  const send = vi.fn(), cancel = vi.fn(async () => {}), prompt = vi.fn(async () => { queued.push({ bubbleId: "answer" }); });
   const requestAnswer = vi.fn(async (reply: { type: string }, _timeout: number) => ({
     type: "WORKSPACE_RESPONSE", op: reply.type, result: { accepted: true },
   }));
@@ -42,14 +44,23 @@ function harness(cloud = true, receipts = true) {
     cloudCatalogGeneration: () => 1, cloudAnswersRef: { current: new Set() }, readParkedCloudPlan,
     Date, setTimeout, clearTimeout, ANSWER_ACK_TIMEOUT_MS: 10_000, answerAcksRef: { current: new Map() }, retriedAnswersRef: { current: new Set() },
     promptActivityRef: { current: new Map() }, trackAgentPermissionDecided: vi.fn(), trackAgentQuestionAnswered, externalUrlsForQuestionResponse, shellOpenUrl,
-    toast: { error, warning: vi.fn() }, cancel, sendPromptRef: { current: prompt }, questionFallbackPrompt: () => "answer", buildQuestionStamp: () => ({}) };
+    toast: { error, warning: vi.fn() }, cancel, sendPromptRef: { current: prompt }, deliverOptionalAnswer, drainNextQueued: vi.fn(),
+    steerQueuedRef: { current: steer }, sendQueueRef: { current: { get: () => queued } }, questionFallbackPrompt: () => "answer", buildQuestionStamp: () => ({}) };
   Object.assign(context, remoteGuardGlobals(context, (id: string) => error(wire.REMOTE_UNAVAILABLE_MESSAGE, { id })));
   for (const [name, callback] of Object.entries(callbacks)) vm.runInNewContext(ts.transpileModule(`globalThis.${name} = ${callback}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
-  return { store, slot, send, requestAnswer, error, cancel, prompt, trackAgentQuestionAnswered, shellOpenUrl,
+  return { store, slot, send, steer, requestAnswer, error, cancel, prompt, trackAgentQuestionAnswered, shellOpenUrl,
     permission: context.respondToPermission as (id: string, answer: unknown, onAccepted?: () => void) => void,
     question: context.respondToQuestion as (id: string, answer: unknown) => void };
 }
 afterEach(() => vi.useRealTimers());
+it.each([true, false])("sends an answer to an optional question into the turn without Send now (cloud %s)", async cloud => {
+  const f = harness(cloud);
+  f.slot.pendingQuestions[0]!.request.blocking = false;
+  f.question(chatId, { outcome: { outcome: "answered", answers: [] } });
+  await vi.waitFor(() => expect(cloud ? f.requestAnswer : f.steer).toHaveBeenCalled());
+  if (cloud) expect(f.steer).not.toHaveBeenCalled();
+  else expect(f.steer).toHaveBeenCalledExactlyOnceWith(chatId, "answer", false, undefined, false);
+});
 describe("production cloud decision replies", () => {
   it("settles a permission for the owning chat and execution only after a durable receipt", async () => {
     const f = harness();

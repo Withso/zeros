@@ -28,6 +28,11 @@ describe("cloud send queue presentation", () => {
     expect(result.queuedMessages.map(row => row.id)).toEqual([prompt.id]);
   });
 
+  it("keeps a message that only the bridge sent into the turn in the queue", () => {
+    const result = project({ ...prompt, queued: true, queuedDelivery: "sending", steeredTurnId: "running" }, { cwd: cloud });
+    expect(result.queuedMessages.map(row => row.id)).toEqual([prompt.id]);
+  });
+
   it.each(["/personal/project", "/organization/project"])("retains Local optimistic bubbles in %s", cwd => {
     const result = project({ ...prompt, queued: true, queuedPresentation: "active-turn" }, { cwd });
     expect(result.visibleMessages).toEqual([confirmed, expect.objectContaining({ id: prompt.id })]);

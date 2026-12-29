@@ -63,9 +63,9 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
     if (active) activeId ??= payload.userMessageId;
     if (pending) pendingCount++;
     if (pending && entry.cancelRequested) stopping = true;
-    // A second dispatched prompt can still be waiting inside Codex. Its own
-    // acceptance or native row ends that wait, including after a reload.
-    const steering = payload.agentId === "codex" && payload.mode === "steer" &&
+    // A second dispatched prompt can still be waiting inside Codex or Claude.
+    // Its own acceptance or native row ends that wait, including after a reload.
+    const steering = (payload.agentId === "codex" || payload.agentId === "claude") && payload.mode === "steer" &&
       activeId !== undefined && activeId !== payload.userMessageId && state !== "accepted";
     const queued = pending && presentation?.endedAt === undefined && (unavailable && !active || steering);
     const failure = state === "interrupted" ? { kind: "transport-closed", message: "The worker restarted before this turn finished" }
@@ -88,11 +88,13 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
       ...(bubble?.segments?.length ? { segments: bubble.segments } : {}),
       ...(bubble?.autoAction ? { autoAction: bubble.autoAction } : {}),
       ...(queued ? { queued: true, queuedEditable: false, queuedDelivery: "sending" as const } : {}),
+      // Like a Local Send now, Claude's stays in the chat, dimmed, as part of the turn that will read it.
+      ...(queued && steering && !unavailable && payload.agentId === "claude" ? { steeredTurnId: activeId } : {}),
       ...(failure ? { recoveryFailure: failure } : {}),
     };
     const old = prior.get(row.id);
     return old && old.text === row.text && old.retryText === row.retryText && old.createdAt === row.createdAt &&
-      old.autoAction === row.autoAction && old.queued === row.queued && old.queuedDelivery === row.queuedDelivery &&
+      old.autoAction === row.autoAction && old.queued === row.queued && old.queuedDelivery === row.queuedDelivery && old.steeredTurnId === row.steeredTurnId &&
       equal(old.recoveryFailure, row.recoveryFailure) && equal(old.attachments, row.attachments) && equal(old.segments, row.segments) ? old : row;
   });
   const cancelled = ordered.find(entry => entry.cancelRequested && !promptTerminal(entry.state));
@@ -259,7 +261,8 @@ export function cloudPromptTurnActivity(slot: AgentSessionState, turns: Turn[], 
     const active = !presentation && isTailProviderTurnSegment(turns, index);
     return { active, activityTail: index === turns.length - 1, current: index === turns.length - 1, durable: false, presentation };
   }
-  const id = turn?.userPrompt?.id ?? turn?.recordedTurnId, state = id ? view.states[id] : undefined;
+  // A message that waits inside the running turn shows that turn's state and clock, not its own.
+  const id = turn?.isSteer && turn.userPrompt?.queued ? turn.recordedTurnId : turn?.userPrompt?.id ?? turn?.recordedTurnId, state = id ? view.states[id] : undefined;
   const current = !!turn?.recordedTurnId && (turn.recordedTurnId === slot.foregroundTurnId || turn.recordedTurnId === view.pendingId);
   const active = !presentation && current && (slot.status === "streaming" || turn.recordedTurnId === view.pendingId && turn.recordedTurnId !== view.activeId) && !promptTerminal(view.states[turn.recordedTurnId!]);
   // pendingId is set only while the workspace is ready or busy (cloudPromptView). A queued or inboxed receipt is not

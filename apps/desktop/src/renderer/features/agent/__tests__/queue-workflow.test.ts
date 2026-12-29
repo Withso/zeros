@@ -364,6 +364,21 @@ describe("ACP follow-up policy", () => {
   });
 });
 
+it("marks Send now for the engine, but not an answer to an optional question", async () => {
+  const h = setup("claude");
+  const sent = h.actions.steerQueued("chat", "B", true);
+  await vi.waitFor(() => expect(h.requests).toHaveLength(1));
+  expect(h.requests[0].message).toMatchObject({ type: "AGENT_STEER", userMessageId: "B", sendNow: true });
+  h.requests[0].resolve({ type: "AGENT_STEERED", outcome: "delivered", turnId: "A" });
+  await sent;
+  const answered = h.actions.steerQueued("chat", "C", false, undefined, false);
+  await vi.waitFor(() => expect(h.requests).toHaveLength(2));
+  expect(h.requests[1].message).toMatchObject({ type: "AGENT_STEER", userMessageId: "C" });
+  expect(h.requests[1].message).not.toHaveProperty("sendNow");
+  h.requests[1].resolve({ type: "AGENT_STEERED", outcome: "delivered", turnId: "A" });
+  await answered;
+});
+
 describe.each(["claude", "codex", "cursor"])("%s follow-up submission", agentId => {
   it.each(["/personal/project", "/organization/project", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])(
     "keeps Steer visible in the correct surface for %s while native consumption is pending", async folder => {
@@ -427,6 +442,7 @@ describe.each(["claude", "codex", "cursor"])("%s follow-up submission", agentId 
         expect(h.requests[0]!.message).toMatchObject({
           type: "AGENT_STEER",
           prompt: [{ type: "text", text: "Enter follow-up" }],
+          sendNow: true,
         });
         h.requests[0]!.resolve({ type: "AGENT_STEERED", outcome: "delivered", turnId: "A" });
       } else {

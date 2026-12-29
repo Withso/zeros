@@ -6229,6 +6229,7 @@ export class ZerosEngine {
                             this.activeTurnSnapshots.get(msg.sessionId) ===
                               acceptingTurn &&
                             !this.cancelRequested.has(msg.sessionId),
+                          msg.sendNow === true,
                         )) ?? "delivered";
                     } catch {
                       outcome = "interrupted";
