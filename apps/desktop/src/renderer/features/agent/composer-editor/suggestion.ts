@@ -269,6 +269,24 @@ export class SuggestionStore {
   }
 }
 
+const mentionPrefixes = [" ", "\t", "\n", "(", "[", "{", '"', "'", "“", "‘"];
+
+/** The suggestion plugin starts again at " @". Extend its replacement only
+ * when the earlier text is part of the chosen path, leaving other prose alone. */
+function mentionRange(editor: Editor, range: Range, item: MentionItem): Range {
+  if (item.kind !== "file" && item.kind !== "folder") return range;
+  const before = editor.state.doc.resolve(range.from).nodeBefore?.text;
+  if (!before || !/\s$/.test(before)) return range;
+  const path = item.query.toLowerCase();
+  const suffix = editor.state.doc.textBetween(range.from, range.to);
+  for (let start = Math.max(0, before.length - item.query.length); start < before.length; start++) {
+    if (before[start] !== "@" || (start && !mentionPrefixes.includes(before[start - 1]!))) continue;
+    const query = before.slice(start + 1) + suffix;
+    if (path.includes(query.toLowerCase())) return { from: range.from - before.length + start, to: range.to };
+  }
+  return range;
+}
+
 function makeRender(
   store: SuggestionStore,
   trigger: SuggestionTrigger,
@@ -414,14 +432,14 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
         editor: this.editor,
         char: "@",
         allowSpaces: true,
-        allowedPrefixes: [" ", "\t", "\n", "(", "[", "{", '"', "'", "“", "‘"],
+        allowedPrefixes: mentionPrefixes,
         shouldShow: ({ query }) => !/^\s/.test(query),
         shouldResetDismissed: ({ match, transaction }) => transaction.docChanged && o.store.shouldReopenMention(match.query),
         pluginKey: mentionKey,
         allow: ({ state }) => o.store.opensIn(state.doc) && o.mentionsEnabled(),
         items: ({ query }) => o.getMentionItems(query),
         command: ({ editor, range, props }) =>
-          o.onPickMention(editor, range, props),
+          o.onPickMention(editor, mentionRange(editor, range, props), props),
         render: makeRender(o.store, "@", mentionKey, o.getStatus, o.onMentionOpen) as never,
       }),
       Suggestion<AvailableCommand, AvailableCommand>({

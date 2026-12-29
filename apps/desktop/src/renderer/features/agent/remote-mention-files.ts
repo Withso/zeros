@@ -1,6 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { WorkspacePathIndex } from "@zeros/protocol/workspace-paths";
+import { myUserId } from "../../platform/team-sharing-state";
 import { onRemoteRouterChange, remoteRouter } from "../../platform/bridge/remote-router";
 import { loadWorkspaceFileListing, peekWorkspaceFileListing, type WorkspaceFileListing } from "../../shell/workspace-files-cache";
 import { buildPathMentions, deriveWorkspaceEntries, type MentionItem } from "./mentions";
@@ -19,7 +20,7 @@ function indexFor(files: string[]) {
 
 /** One snapshot per open menu. Git refreshes during a turn must not restart pagination. */
 export class RemoteMentionFiles {
-  private open?: { folder: string; listing: WorkspaceFileListing | null; stop: () => void };
+  private open?: { folder: string; listing: WorkspaceFileListing | null; refreshing: boolean; stop: () => void };
   status: SuggestionStatus = "unavailable";
 
   constructor(private readonly refresh: () => void, private readonly dismiss: () => void) {}
@@ -32,7 +33,9 @@ export class RemoteMentionFiles {
   private start(folder: string) {
     this.clear();
     const router = remoteRouter(), key = router?.fileListKey?.(folder);
+    const connected = !!key && !!router?.connected(folder);
     const menu = this.open = {
+      refreshing: connected,
       folder,
       listing: peekWorkspaceFileListing(folder),
       stop: onRemoteRouterChange(frame => {
@@ -41,15 +44,13 @@ export class RemoteMentionFiles {
         if (current?.fileListKey?.(folder) !== key || (!menu.listing && !current?.connected(folder))) this.dismiss();
       }),
     };
-    const connected = key && router?.connected(folder);
-    const ready = (): SuggestionStatus => menu.listing?.truncated ? "truncated" : "remote-ready";
-    this.status = menu.listing ? ready() : connected ? "loading-files" : "unavailable";
+    this.status = connected ? "loading-files" : "unavailable";
     if (!connected) return;
     const show = (listing: WorkspaceFileListing | null) => {
       if (this.open !== menu) return;
       if (remoteRouter()?.fileListKey?.(folder) !== key || !listing) return this.dismiss();
       menu.listing = listing;
-      this.status = ready();
+      menu.refreshing = false;
       this.refresh();
     };
     void loadWorkspaceFileListing(folder, { refresh: true }).then(show, () => show(menu.listing));
@@ -60,6 +61,8 @@ export class RemoteMentionFiles {
     const files = this.open?.listing?.files;
     if (!files) return [];
     const matches = buildPathMentions(indexFor(files).search(query), query);
+    this.status = !matches.length && this.open?.refreshing ? "loading-files"
+      : this.open?.listing?.truncated ? "truncated" : "remote-ready";
     // A refresh may push the chosen file below the visible results. Keep it in
     // its row until the query changes, unless it was removed on the computer.
     const selected = state.items[state.selectedIndex];
@@ -85,11 +88,15 @@ export class RemoteMentionFiles {
 }
 
 // The remote queue and transcript carry only text. Rebuild pills for paths actually
-// picked under this grant, never interpret arbitrary inline code as a file to open.
+// picked by this account in this workspace, even after a reconnect.
 const picked = new Map<string, Map<string, JSONContent>>();
+function pickedKey(folder: string) {
+  const account = myUserId();
+  return account && JSON.stringify([account, folder]);
+}
 
 export function rememberRemoteMention(folder: string, item: MentionItem) {
-  const key = remoteRouter()?.fileListKey?.(folder);
+  const key = pickedKey(folder);
   if (!key) return;
   const names = picked.get(key) ?? new Map<string, JSONContent>();
   picked.delete(key);
@@ -102,7 +109,7 @@ export function rememberRemoteMention(folder: string, item: MentionItem) {
 
 export function restoreRemoteMentions(folder: string | null, doc: JSONContent | null | undefined) {
   if (!picked.size || !doc?.content || !folder || !isRemoteDestinationValue(folder)) return doc ?? "";
-  const key = remoteRouter()?.fileListKey?.(folder);
+  const key = pickedKey(folder);
   const names = key && picked.get(key);
   if (!names) return doc;
   const split = (node: JSONContent): JSONContent[] => {

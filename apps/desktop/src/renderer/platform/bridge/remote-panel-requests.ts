@@ -143,19 +143,21 @@ export function remoteWorkspaceRow(target: RemoteWorkspaceTarget, row: Pick<Remo
 
 async function listedFiles(host: PanelHost, limit: number) {
   const [tracked, untracked] = await Promise.all([trackedFiles(host, limit), untrackedFiles(host)]);
-  const files = [...new Set([...tracked.files, ...untracked])];
-  return { files: files.slice(0, limit), ...((tracked.truncated || files.length > limit) && { truncated: true }) };
+  const files = [...new Set([...tracked.files, ...untracked.files])];
+  return { files: files.slice(0, limit), ...((tracked.truncated || untracked.truncated || files.length > limit) && { truncated: true }) };
 }
 
 /** None where the host doesn't name them to this person. */
-async function untrackedFiles(host: PanelHost): Promise<string[]> {
-  if (!await host.supports("git.status", 3)) return [];
-  const current = await changedFiles(host, { includeUntracked: true }).catch((error: unknown) => {
-    // Too many, or never the same between two pages while an agent makes hundreds: the files Git tracks are still worth showing.
-    if ((error as { code?: unknown } | null)?.code === "REMOTE_TOO_LARGE" || (error instanceof RemoteRefusedError && error.reason === "failed")) return null;
+async function untrackedFiles(host: PanelHost) {
+  if (!await host.supports("git.status", 3)) return { files: [], truncated: false };
+  try {
+    const current = await changedFiles(host, { includeUntracked: true });
+    return { files: current.untracked ?? [], truncated: false };
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === "REMOTE_TOO_LARGE") return { files: [], truncated: true };
+    if (error instanceof RemoteRefusedError && error.reason === "failed") return { files: [], truncated: false };
     throw error;
-  });
-  return current?.untracked ?? [];
+  }
 }
 
 async function trackedFiles(host: PanelHost, limit: number) {

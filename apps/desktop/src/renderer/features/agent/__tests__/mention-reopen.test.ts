@@ -33,3 +33,23 @@ it("opens a file match again after deleting the unmatched suffix of the same men
     editor.destroy();
   }
 });
+
+it.each([
+  ["Check @one @two", "one @two.md", "Check "],
+  ["Check @one @two", "two.md", "Check @one "],
+])("replaces only the matching range in %s for %s", async (typed, name, prefix) => {
+  const store = new SuggestionStore();
+  const pick = vi.fn();
+  const file: MentionItem = { id: name, label: name, kind: "file", query: name, token: name, expansion: name };
+  const editor = new Editor({ extensions: [Document, Paragraph, Text, ComposerSuggestions.configure({
+    store, getMentionItems: () => [file], onPickMention: pick,
+  })] });
+  try {
+    editor.view.dispatch(editor.state.tr.insertText(typed));
+    await vi.waitFor(() => expect(store.getSnapshot().items).toEqual([file]));
+    store.choose();
+    expect(pick.mock.calls[0]?.[1]).toEqual({ from: prefix.length + 1, to: typed.length + 1 });
+  } finally {
+    editor.destroy();
+  }
+});

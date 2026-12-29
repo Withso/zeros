@@ -166,8 +166,8 @@ describe("Files", () => {
     });
 
     it("still lists the others when there are too many of them, but never without access", async () => {
-      setup(made(Array.from({ length: 20_001 }, (_, n) => `build/${n}.o`)), undefined, NAMES);
-      expect(await files()).toEqual(["a.ts", "staged.ts"]);
+      setup(made(Array.from({ length: 20_000 }, (_, n) => `build/${n}.o`)), undefined, NAMES);
+      expect(await bridgeWorkspaceFileListing(runtime, key)).toEqual({ files: ["a.ts", "staged.ts"], truncated: true });
       runtime.dispose();
       setRemoteRouter(null);
       setup((operation, params) => operation === "git.status" ? { ok: false, reason: "revoked" } : made([])(operation, params), undefined, NAMES);

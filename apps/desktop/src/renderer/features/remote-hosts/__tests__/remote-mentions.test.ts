@@ -3,16 +3,18 @@ import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Editor } from "@tiptap/core";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { myUserId } from "../../../platform/team-sharing-state";
 import { useSessionsStore } from "../../agent/sessions-store";
 import { listWorkspaceFileListing } from "../../../platform/git";
 import { invalidateWorkspaceFiles, loadWorkspaceFileListing, peekWorkspaceFiles, resetWorkspaceFilesCacheForTests } from "../../../shell/workspace-files-cache";
 import { DOCK_CHAT, openDock } from "./dock-fixtures";
 
 vi.mock("../../../platform/git", async original => ({ ...await original<object>(), listWorkspaceFileListing: vi.fn() }));
+vi.mock("../../../platform/team-sharing-state", async original => ({ ...await original<object>(), myUserId: vi.fn(() => "acct_me") }));
 const list = vi.mocked(listWorkspaceFileListing);
 const target = parseRemoteScopedId(DOCK_CHAT)!, folder = remoteWorkspaceKey(target);
 let dock: Awaited<ReturnType<typeof openDock>>;
-afterEach(() => { dock?.close(); resetWorkspaceFilesCacheForTests(); list.mockReset(); });
+afterEach(() => { dock?.close(); resetWorkspaceFilesCacheForTests(); list.mockReset(); vi.mocked(myUserId).mockReset(); });
 const box = () => dock.parent.querySelector<HTMLElement & { editor: Editor }>("[role=textbox]")!;
 const key = async (key: string) => {
   await act(async () => { box().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
@@ -190,4 +192,48 @@ it("preserves the draft during a queued edit and keeps the pick after a refused 
   await key("Enter");
   expect(dock.box()).toBe("Later `total.ts` ");
   expect(box().querySelectorAll("[data-mention-pill]")).toHaveLength(1);
+});
+
+it("replaces the whole filename when a space precedes another @", async () => {
+  list.mockResolvedValue({ files: ["one @two.md"] });
+  dock = await openDock({});
+  await dock.type("See @one @two");
+  await key("Enter");
+  await dock.press("Send message");
+  expect(dock.sent).toHaveBeenCalledExactlyOnceWith(DOCK_CHAT, expect.objectContaining({ text: "See `one @two.md` " }));
+});
+
+it("keeps picked names for the same account after reconnecting", async () => {
+  list.mockResolvedValue({ files: ["mine.md"] });
+  dock = await openDock({});
+  await dock.type("@mine");
+  await key("Enter");
+  const text = dock.box();
+  await dock.press("Send message");
+  await dock.connection(false, true);
+  await dock.connection(true);
+  dock.queue({ messages: [{ operationId: "mine", state: "unsent", cut: false, sender: null, text }] });
+  await dock.draw();
+  await dock.press("Edit");
+  expect(box().querySelectorAll("[data-mention-pill]")).toHaveLength(1);
+  await key("Escape");
+  vi.mocked(myUserId).mockReturnValue("acct_other");
+  await dock.press("Edit");
+  expect(box().querySelectorAll("[data-mention-pill]")).toHaveLength(0);
+  expect(dock.box()).toBe(text);
+});
+
+it("waits for a fresh spaced name even when the saved list has no matches", async () => {
+  let finish!: () => void;
+  list.mockResolvedValueOnce({ files: ["old.ts"] }).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ files: ["new file.ts"] });
+  }));
+  dock = await openDock({});
+  await loadWorkspaceFileListing(folder);
+  await dock.type("@new");
+  await dock.type(" file");
+  await act(async () => finish());
+  await dock.settle();
+  expect(selected()).toContain("new file.ts");
+  expect(list).toHaveBeenCalledTimes(2);
 });
