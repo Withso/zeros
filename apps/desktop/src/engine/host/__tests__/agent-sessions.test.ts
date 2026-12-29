@@ -3152,3 +3152,157 @@ it("accounts for only the unattended gathering time before a prompt cuts it shor
   h.gateway.question(id);
   expect(h.events.filter(e => e.kind === "update").map(e => e.replayUnits)).toEqual([10, 3]);
 });
+
+it("slows visible writing to one second while letting a permission through immediately", async () => {
+  const h = harness(), { turnId } = h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  h.gateway.text(id, "first");
+  vi.advanceTimersByTime(999);
+  expect(h.texts(turnId)).toEqual([]);
+  vi.advanceTimersByTime(1);
+  expect(h.texts(turnId)).toEqual(["first"]);
+  h.gateway.text(id, "next");
+  const request = h.gateway.permission(id);
+  expect(h.events.at(-1)?.kind).toBe("permission");
+  expect(h.texts(turnId)).toEqual(["first", "next"]);
+  h.sessions.answer(request, "permission", { decision: "allow" });
+  h.gateway.text(id, "back");
+  h.sessions.relaySlow(false);
+  // The permission just pushed an extra update through the normal shared budget.
+  vi.advanceTimersByTime(150);
+  expect(h.texts(turnId).at(-1)).toBe("back");
+});
+
+it("records an hour of writing faster than slow delivery without ending the turn", async () => {
+  const h = harness(), { turnId } = h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  const piece = "x".repeat(125);
+  for (let tick = 0; tick < 28800; tick++) {
+    h.gateway.text(id, piece);
+    h.gateway.update(id, { sessionUpdate: "tool_call", toolCallId: String(tick), title: "Step", kind: "other" } as SessionUpdate);
+    vi.advanceTimersByTime(125);
+  }
+  h.gateway.finish(id);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.events.at(-1)).toMatchObject({ kind: "done", stopReason: "end_turn" });
+  expect(h.texts(turnId).join("") === piece.repeat(28800)).toBe(true);
+  const updates = h.events.filter(e => e.kind === "update");
+  expect(updates).toHaveLength(57600);
+  expect(updates.filter(e => e.delivery === "deferred")).toHaveLength(3600);
+  expect(updates.filter(e => !e.delivery)).toHaveLength(0);
+});
+
+it("records a slow burst before it fills the outbox and signals it before a question", async () => {
+  const h = harness();
+  h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  for (let i = 0; i < 500; i++) {
+    h.gateway.update(id, { sessionUpdate: "tool_call", toolCallId: String(i), title: "Build", kind: "other" } as SessionUpdate);
+  }
+  expect(h.events.length).toBeGreaterThan(0);
+  expect(h.events.every(e => e.kind === "update" && e.delivery === "history")).toBe(true);
+  h.gateway.question(id);
+  expect(h.events.at(-1)?.kind).toBe("question");
+  expect(h.events.at(-2)).toMatchObject({ kind: "update", delivery: "deferred" });
+  expect(h.events.filter(e => e.kind === "update")).toHaveLength(500);
+});
+
+it("shares ten slow updates per second fairly among thirty visible chats", async () => {
+  const h = harness();
+  const turns = Array.from({ length: 30 }, (_, i) => h.start({ chatId: "chat-" + i, streamView: () => "visible" }));
+  await Promise.all(turns.map(t => t.started));
+  const ids = await Promise.all(turns.map((_, i) => h.session(i)));
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  for (const id of ids) h.gateway.text(id, "hello");
+  vi.advanceTimersByTime(999);
+  for (let i = 1; i <= 3; i++) {
+    vi.advanceTimersByTime(1000);
+    expect(h.events.filter(e => e.kind === "update")).toHaveLength(10 * i);
+  }
+  for (const { turnId } of turns) expect(h.texts(turnId)).toEqual(["hello"]);
+});
+
+it.each([false, true])("keeps one visible chat at its own pace beside 29 hidden ones, slow %s", async slow => {
+  const h = harness();
+  let visible = 29;
+  const turns = Array.from({ length: 30 }, (_, i) => h.start({ chatId: "chat-" + i, streamView: () => visible === i ? "visible" : "hidden" }));
+  await Promise.all(turns.map(t => t.started));
+  const ids = await Promise.all(turns.map((_, i) => h.session(i)));
+  vi.useFakeTimers();
+  h.sessions.relaySlow(slow);
+  for (let tick = 0; tick < 80; tick++) {
+    for (const id of ids) h.gateway.text(id, "a");
+    vi.advanceTimersByTime(50);
+  }
+  expect(h.texts(turns[29]!.turnId)).toHaveLength(slow ? 4 : 16);
+  visible = 0;
+  h.sessions.viewsChanged();
+  h.gateway.question(ids[29]!);
+  expect(h.events.at(-1)?.kind).toBe("question");
+  for (const id of ids) h.gateway.text(id, "x");
+  vi.advanceTimersByTime(slow ? 1000 : 250);
+  expect(h.texts(turns[0]!.turnId).at(-1)).toContain("x");
+});
+
+it("sends small slow batches directly, keeping their original order", async () => {
+  const h = harness();
+  h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  h.gateway.text(id, "first");
+  h.gateway.update(id, { sessionUpdate: "tool_call", toolCallId: "step", title: "Step", kind: "other" } as SessionUpdate);
+  h.gateway.text(id, "last");
+  vi.advanceTimersByTime(1400);
+  const updates = h.events.filter(e => e.kind === "update");
+  expect(updates.map(e => e.update.sessionUpdate)).toEqual(["agent_message_chunk", "tool_call", "agent_message_chunk"]);
+  expect(updates.every(e => !e.delivery)).toBe(true);
+});
+
+it("keeps a batch live when padding the history reply would cost more bytes", async () => {
+  const h = harness();
+  h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  for (let i = 0; i < 6; i++) h.gateway.update(id, { sessionUpdate: "tool_call", toolCallId: String(i), title: "Report",
+    kind: "other", status: "completed", content: [{ type: "content", content: { type: "text", text: "x".repeat(6500) } }] } as SessionUpdate);
+  vi.advanceTimersByTime(2000);
+  const updates = h.events.filter(e => e.kind === "update");
+  expect(updates).toHaveLength(6);
+  expect(updates.every(e => !e.delivery)).toBe(true);
+});
+
+it("gathers a closing notice with a large slow batch before done", async () => {
+  const h = harness();
+  const { turnId } = h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  h.sessions.relaySlow(true);
+  for (let i = 0; i < 20; i++) {
+    h.gateway.update(id, { sessionUpdate: "tool_call", toolCallId: String(i), title: "Build", kind: "other" } as SessionUpdate);
+  }
+  h.gateway.fail(id);
+  expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+  const updates = h.events.filter(event => event.kind === "update");
+  expect(updates).toHaveLength(21);
+  expect(updates.slice(0, -1).every(event => event.delivery === "history")).toBe(true);
+  expect(h.events.at(-2)).toEqual({ ...closingNotice(turnId, HOST_FAILED_TURN_TEXT), delivery: "deferred" });
+});
+
+it.each(["hidden", "visible"] as const)("counts a slow closing notice according to the %s view", async view => {
+  const h = harness();
+  const { turnId } = h.start({ streamView: () => view });
+  const id = await h.session();
+  h.sessions.relaySlow(true);
+  h.gateway.fail(id);
+  await h.done(turnId);
+  expect(h.events.at(-2)).toEqual(closingNotice(turnId, HOST_FAILED_TURN_TEXT));
+  expect(h.sessions["pace"].messages).toBe(view === "visible" ? 0 : 1);
+});

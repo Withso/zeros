@@ -113,7 +113,7 @@ export async function inspect(roomId: string) {
       passCount: number;
       deadline: number;
       connections: number;
-      usage?: { messages: number; bytes: number };
+      usage?: { messages: number; reservedMessages: number; bytes: number };
       /** The `X-Relay-Features` the room last received on each path, or `none`. */
       features: Record<string, string>;
       sizes: number[];

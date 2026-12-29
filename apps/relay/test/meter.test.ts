@@ -1,6 +1,7 @@
 import { it, expect } from "vitest";
 import {
   charge,
+  reachedDaily, initialLedger,
   settle,
   openMeter,
   type Ledger,
@@ -84,4 +85,18 @@ it("bounds overcharging even when pairs of clean disconnects separate every cras
       1.875 * 2 ** 20 + 65536 * i,
     );
   }
+});
+
+it("counts past the byte boundary only for an opted-in host and resets at midnight", () => {
+  let row = { ...initialLedger(0), bytes: 2 ** 32 - 100 };
+  const save = (next: Ledger) => { row = next; };
+  const progress = openMeter(row, 0, save);
+  expect(charge(row, progress, 1, 101, save)).toBe(false);
+  expect(charge(row, progress, 2, 99, save, true)).toBe(true);
+  expect(reachedDaily(row, progress, 2)).toBe(false);
+  expect(charge(row, progress, 3, 12, save, true)).toBe(true);
+  expect(reachedDaily(row, progress, 3)).toBe(true);
+  settle(row, progress, save);
+  expect(row.bytes).toBe(2 ** 32 + 11);
+  expect(reachedDaily(row, progress, 86_400_000)).toBe(false);
 });

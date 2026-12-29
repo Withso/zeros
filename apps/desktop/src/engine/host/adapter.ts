@@ -288,6 +288,7 @@ export interface HostEnginePort {
   /** The chat's next turn starts a new session of its agent. False while one works. */
   forgetSession?(chatId: string): boolean;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
+  relaySlow?(slow: boolean): void;
   viewsChanged?(): void;
   /**
    * Starts the provider only when `authorize`, which must not run Git, still
@@ -433,7 +434,7 @@ export type HostAgentEvent =
   /** The provider asks for its one controlled edit; the adapter decides through writeFixtureFile. */
   | { kind: "edit"; turnId: string; providerRequestId: string; path: string }
   /** A provider session's activity, as a version 4 controller sees it. */
-  | { kind: "update"; turnId: string; update: RemoteAgentUpdate; replayUnits?: number }
+  | { kind: "update"; turnId: string; update: RemoteAgentUpdate; replayUnits?: number; delivery?: HostEventRouting["delivery"] }
   /** Its person lets it act without asking from here on, so what it asked before is allowed. */
   | { kind: "freed"; turnId: string }
   /** The host itself saved another mode, model or setting for the turn's chat. */
@@ -465,6 +466,8 @@ export type RemoteHostEvent =
 export interface HostEventRouting {
   /** Host-only replay accounting. Never part of the transcript or the wire event. */
   replayUnits?: number;
+  /** A slow batch is recorded in full. Its last entry tells a live viewer to read the batch. */
+  delivery?: "history" | "deferred";
   workspaceId: string;
   bindingGeneration: number;
   turnGrantEpoch: number;
@@ -1057,6 +1060,8 @@ export class HostAdapter {
     return binding && this.permits(session, binding.repositoryId, "read", binding) ? binding : undefined;
   }
 
+  relaySlow(slow: boolean): void { this.deps.port.relaySlow?.(slow); }
+
   viewsChanged(): void {
     this.deps.port.viewsChanged?.();
   }
@@ -1619,6 +1624,7 @@ export class HostAdapter {
       hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: turn.repositoryId, kind, turnOwnerId: turn.sender.controllerId,
     });
     const routing: HostEventRouting = {
+      ...(event.kind === "update" && event.delivery && { delivery: event.delivery }),
       ...(event.kind === "update" && event.replayUnits && { replayUnits: event.replayUnits }),
       workspaceId: turn.workspaceId, bindingGeneration: turn.bindingGeneration, turnGrantEpoch: turn.grantEpoch,
     };

@@ -876,6 +876,20 @@ it("continues from the exact entry after a deferred replay without rereading the
   expect(h.read).toHaveBeenCalledTimes(2);
 });
 
+it("bounds a warm read to a small tail and the exact remaining gap", async () => {
+  const h = setup();
+  h.record(1, prompt("go"));
+  for (let i = 0; i < 150; i++) h.record(1, text("a"));
+  await h.show();
+  h.read.mockClear();
+  for (let i = 0; i < 12; i++) h.record(1, text("b"));
+  h.deliver({ kind: "deferred", turnId: TURN(1) });
+  expect((await h.show()).at(-1)?.text).toBe("a".repeat(150) + "b".repeat(12));
+  const pages = h.read.mock.calls.map(call => call[3] as { limit: number });
+  expect(pages[0]!.limit).toBeLessThanOrEqual(6);
+  expect(pages.reduce((n, page) => n + page.limit, 0)).toBe(12);
+});
+
 it("shows a Claude command interrupted while hidden as stopped on return", async () => {
   const host = setup({ agentId: "claude" });
   host.record(1, prompt("go"));

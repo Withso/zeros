@@ -702,3 +702,24 @@ it.each([
   h.port.emit({ kind: "text", turnId, text: "live" });
   await expect.poll(() => events.at(-1)?.kind).toBe("text");
 });
+
+it.each([true, false])("keeps slow output in history and sends markers only to capable viewers (%s)", async capable => {
+  const { h, connect } = await setup();
+  const events: RemoteHostEventView[] = [];
+  const chatId = crypto.randomUUID();
+  const session = await connect({ announce: capable ? APP_SESSION_CAPABILITIES : undefined, onEvent: e => events.push(e) });
+  const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const dest = workspaceDestination(workspaceId);
+  if (capable) await session.focus([{ workspaceId, chatId }]);
+  await session.operate("chats.upsert", dest, { chat: { chatId } });
+  const { turnId } = (await session.operate("AGENT_PROMPT", dest, { chatId, prompt: "go" })).result as { turnId: string };
+  for (const text of ["a", "b", "c", "d"]) h.port.emit({ kind: "update", turnId,
+    delivery: "ac".includes(text) ? "history" : "deferred", update: { sessionUpdate: "agent_message_chunk", text } });
+  h.port.emit({ kind: "done", turnId, stopReason: "end_turn" });
+  await expect.poll(() => events.at(-1)?.kind).toBe("done");
+  expect(events.filter(e => e.kind !== "message").map(e => e.kind)).toEqual(capable
+    ? ["deferred", "deferred", "done"] : ["text", "text", "text", "text", "done"]);
+  const win = await session.read("messages.window", dest, { chatId });
+  const { entries } = win.result as { entries: { kind: string; text?: string; update?: { text: string } }[] };
+  expect(entries.filter(e => e.kind !== "user").map(e => e.update?.text ?? e.text).join("")).toBe("abcd");
+});
