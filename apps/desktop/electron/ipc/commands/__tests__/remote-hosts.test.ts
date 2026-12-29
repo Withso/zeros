@@ -246,6 +246,8 @@ describe("remote_hosts_* arguments", () => {
       [remoteHostsRead, { hostId: HOST, operation: "handout.press", destination: { kind: "host", hostId: HOST }, params: { askId: CHAT, yes: true } }],
       [remoteHostsRead, { hostId: HOST, operation: "agent.handoverState", destination: { kind: "host", hostId: HOST }, params: { handoverId: CHAT, from: HOST, known: null, waitMs: 0 } }],
       [remoteHostsRead, { hostId: HOST, operation: "agent.handoverStop", destination: { kind: "host", hostId: HOST }, params: { handoverId: CHAT, from: HOST } }],
+      // And only main opens pages there.
+      [remoteHostsRead, { hostId: HOST, operation: "previews.open", destination: { kind: "host", hostId: HOST }, params: { version: 1 } }],
       // A prompt with a file is refused whole, never sent without it.
       [remoteHostsPrompts, { hostId: HOST, workspaceId: destination.workspaceId, chatId: CHAT, action: { do: "save", operationId: CHAT, text: "look", attachments: [{ path: "a.png" }] } }],
       [remoteHostsOperate, { hostId: HOST, operation: "AGENT_PROMPT", destination, params: { chatId: CHAT, prompt: "look", attachments: [{ path: "a.png" }] } }],

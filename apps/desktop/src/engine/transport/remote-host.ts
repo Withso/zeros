@@ -65,6 +65,7 @@ import {
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
 import { REMOTE_OPERATION_CATALOG_READ } from "@zeros/protocol/remote-operation-catalog";
+import { PreviewAppFrameSchema, type PreviewHostFrame } from "@zeros/protocol/remote-previews";
 import type { HostAdapter, HostEventRouting, HostResult, RemoteHostEvent } from "../host/adapter";
 import { groupWriteIsPrivate } from "../host/private-group";
 import { principalOf, type ControllerAuthority } from "../host/controllers";
@@ -96,6 +97,8 @@ const MAX_IN_FLIGHT = 32;
 const CONTROL_RESERVE = 2;
 /** A controller that stops reading is dropped rather than buffered without bound. */
 const MAX_QUEUED_WRITE_BYTES = 2 * MAX_BRIDGE_FRAME_BYTES;
+/** With more than this on its way, pages wait: what a chat says stands behind little of them. */
+const PREVIEW_QUEUED_BYTES = 256 * 1024;
 /** How many times a snapshot is prepared again when membership moved before its capture. */
 const SNAPSHOT_ATTEMPTS = 4;
 /** How long an ended session's last frame may take to flush before its socket is destroyed. */
@@ -145,6 +148,7 @@ const ControllerFrameSchema = z.discriminatedUnion("type", [
    * delivered twice.
    */
   z.object({ type: z.literal("snapshot"), id: requestId }).strict(),
+  PreviewAppFrameSchema,
 ]);
 type ControllerFrame = z.infer<typeof ControllerFrameSchema>;
 
@@ -266,7 +270,7 @@ export interface RemoteHostTransportDeps {
   /** First admitted session and last disconnect of each device. */
   connectionChanged?(controllerId: string, connected: boolean): void;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "relaySlow" | "viewsChanged" | "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "relaySlow" | "viewsChanged" | "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts" | "openPreviews">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -361,6 +365,8 @@ type Session = {
   history?: StoredChatHistory;
   /** Set while this app carries work for agents here. */
   handouts?: ReturnType<NonNullable<HostAdapter["openHandouts"]>>;
+  /** Set once this app asked to open pages that run here. */
+  previews?: ReturnType<NonNullable<HostAdapter["openPreviews"]>>;
   socket: Endpoint;
   principal: RemotePrincipal;
   /** The version this connection negotiated: the fixture hello's, or the signed device-key challenge's. */
@@ -908,6 +914,8 @@ export class RemoteHostTransport {
     session.history = undefined;
     session.handouts?.close();
     session.handouts = undefined;
+    session.previews?.close();
+    session.previews = undefined;
     if (session.expiryTimer) clearTimeout(session.expiryTimer);
     session.expiryTimer = null;
     const set = this.sessions.get(session.principal.controllerId);
@@ -930,7 +938,9 @@ export class RemoteHostTransport {
     // A frame outside the protocol, an administration request included, ends the connection.
     const urgent = parsed.success && (parsed.data.type === "answer" ||
       (parsed.data.type === "operate" && (parsed.data.request as { operation?: string } | null)?.operation === "AGENT_CANCEL"));
-    if (!this.admitting || !parsed.success || session.inFlight >= MAX_IN_FLIGHT + (urgent ? CONTROL_RESERVE : 0)) {
+    // Bytes of pages are no requests: they take no request's place and wait for none.
+    const pages = parsed.success && parsed.data.type === "preview";
+    if (!this.admitting || !parsed.success || (!pages && session.inFlight >= MAX_IN_FLIGHT + (urgent ? CONTROL_RESERVE : 0))) {
       session.socket.destroy();
       return;
     }
@@ -939,6 +949,12 @@ export class RemoteHostTransport {
       return;
     }
     const request = parsed.data;
+    if (request.type === "preview") {
+      // An app that never asked to open any says nothing of them.
+      if (session.previews) session.previews.take(request.parts);
+      else session.socket.destroy();
+      return;
+    }
     if (performance.now() < this.pausedUntil) {
       this.send(session, { type: "result", id: request.id, result: { ok: false, reason: "not-available" } });
       return;
@@ -1007,7 +1023,7 @@ export class RemoteHostTransport {
   }
 
   /** Every request reaches the host adapter, which authorizes it again; the session's principal is the authenticated one. */
-  private async route(session: Session, request: Exclude<ControllerFrame, { type: "resume" | "snapshot" | "chat-focus" }>): Promise<HostResult> {
+  private async route(session: Session, request: Exclude<ControllerFrame, { type: "resume" | "snapshot" | "chat-focus" | "preview" }>): Promise<HostResult> {
     if (this.transfers && "writeControl" in session.socket && (request.type === "operate" || request.type === "read")) {
       const call = request.request as { operation?: string; params?: { maxBytes?: number; encoding?: string } } | null;
       const upload = request.type === "operate" && (call?.operation === "checkout.upload" || call?.operation === "chats.attach");
@@ -1068,6 +1084,14 @@ export class RemoteHostTransport {
             if (!session.ended && session.live && this.standing(session)) this.send(session, frame);
           });
           return Promise.resolve(session.handouts?.read(request.request) ?? { ok: false, reason: "not-available" });
+        }
+        if (!refused && session.live && name === "previews.open") {
+          // As with handouts, only an app that asks hears of them.
+          session.previews ??= this.deps.adapter.openPreviews?.(session.principal, {
+            send: part => { if (session.live && this.standing(session)) this.send(session, { type: "preview", parts: [part] } satisfies PreviewHostFrame); },
+            room: () => session.socket.writableLength < PREVIEW_QUEUED_BYTES,
+          });
+          return Promise.resolve(session.previews?.read(request.request) ?? { ok: false, reason: "not-available" });
         }
         if (refused) return refused;
         const pace = name === "PTY_LIST" && "writeControl" in session.socket ? this.transfers : undefined;

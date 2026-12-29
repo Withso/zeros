@@ -15,7 +15,7 @@ const START_FILES = ["ZDOTDIR", "BASH_ENV"] as const;
 const FIRST = "ZEROS_AGENT_FIRST_SHELL";
 const MARK = new RegExp(`(?:^|[\\0 ])${SESSION_MARK}=([0-9a-f]{32}\\.[0-9a-f]{32})(?=[\\0 ]|$)`);
 /** Zeros itself, where it runs or manages a host. Not a shell that was only given such a line. */
-const HOST = /^(?:(?! -\w*c ).)*[\\/](?:zeros\.cjs|src[\\/]cli\.ts) (?:host|setup|update|uninstall|engine|serve)(?: |$)/;
+export const ZEROS_HOST = /^(?:(?! -\w*c ).)*[\\/](?:zeros\.cjs|src[\\/]cli\.ts) (?:host|setup|update|uninstall|engine|serve)(?: |$)/;
 
 /** `shown`: the programs that show their variables. Missing where all do. */
 export interface MarkedLook { processes: Processes; marks: ReadonlyMap<number, string>; shown?: ReadonlySet<number> }
@@ -96,7 +96,7 @@ async function reaper(): Promise<number> {
  */
 function sparedBy({ processes, marks, shown }: MarkedLook, takesOver: number): Set<number> {
   const hosts = new Set([process.pid]), spared = new Set<number>();
-  for (const id of marks.keys()) if (HOST.test(processes.get(id)!.command!)) hosts.add(id);
+  for (const id of marks.keys()) if (ZEROS_HOST.test(processes.get(id)!.command!)) hosts.add(id);
   for (const host of hosts) for (let at: number | undefined = host; at && !spared.has(at); at = processes.get(at)?.parent) spared.add(at);
   const leads = new Set(spared);
   for (const id of processes.keys()) {

@@ -2,6 +2,8 @@ import { getWorkspaceMeta, listWorkspaces, setWorkspaceMeta } from "../git/state
 import { HostArchives } from "./archives";
 import { HostAttachments } from "./attachments";
 import { HostScripts } from "./scripts";
+import { HostPreviews } from "./previews";
+import { portSystem } from "./port-listeners";
 import { SpaceUnavailable } from "./spaces";
 import { HostCredentialTripwire } from "./credential-sources";
 import type Database from "better-sqlite3";
@@ -414,6 +416,8 @@ export function composeHostServices(
     installation, idle: () => !!sink.adapter?.idleForUpdate(), own: () => access?.machine?.kind === "personal", quiet: async () => await sink.adapter?.quietForUpdate() ?? false, managed: updaterManages(installation.root, profile.layout.root), start: () => startUpdater(installation.root),
   }) : undefined;
   const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
+  // Not on Windows yet.
+  const previews = scripts && portSystem() ? new HostPreviews() : undefined;
   const fromServer = directory && signer && options.handovers ? { directory, signer, options: options.handovers } : null;
   const archives: HostArchives | undefined = port instanceof RealHostEnginePort ? new HostArchives({
     identity: { hostId: options.hostId, profileId: options.profileId }, bindings, checkouts: port.checkouts,
@@ -431,7 +435,7 @@ export function composeHostServices(
     update, archives,
     attachments: port instanceof RealHostEnginePort ? new HostAttachments(db, port.attachments, bindings, now) : undefined,
     hostId: options.hostId, profileId: options.profileId, ledger, bindings, port,
-    scripts,
+    scripts, previews,
     ...(access ? { access } : {}),
     github: directory && signer ? new HostGithubAccess({
       signer, deviceKey: id => controllers.deviceKey(id), project: id => repositories.github(id), ask: askGithubAt(directory.origin),

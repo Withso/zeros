@@ -1,0 +1,108 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { listensOnMac, PortListeners, type PortSystem } from "../port-listeners";
+
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
+const folder = () => { const made = realpathSync(mkdtempSync(join(tmpdir(), "zpl-"))); cleanups.push(() => rmSync(made, { recursive: true, force: true })); return made; };
+const SERVER = "const s=require('net').createServer().listen({port:+process.env.AT||0,host:process.env.ON},()=>console.log(s.address().port))";
+
+/** A server of its own, as somebody's `pnpm dev` is. */
+async function serve(on: string, { program = process.execPath, args = ["-e", SERVER], at = 0 } = {}): Promise<{ port: number; end(): Promise<void> }> {
+  const child: ChildProcess = spawn(program, args, { env: { PATH: process.env.PATH, ON: on, AT: String(at) }, stdio: ["ignore", "pipe", "inherit"] });
+  const over = new Promise<void>(resolve => child.once("exit", () => resolve()));
+  const end = async () => { child.kill("SIGKILL"); await over; };
+  cleanups.push(end);
+  const port = await new Promise<number>((resolve, reject) => { child.stdout!.once("data", (line: Buffer) => resolve(Number(line))); child.once("error", reject); child.once("exit", () => reject(new Error("the server ended"))); });
+  return { port, end };
+}
+
+// A Windows computer offers no pages yet.
+describe.runIf(process.platform === "linux" || process.platform === "darwin")("who listens on a port of this computer", () => {
+  it("says on which loopback somebody's own server answers", async () => {
+    const ports = new PortListeners(), owner = async (port: number) => [(await ports.look(port, 4))?.owner, (await ports.look(port, 6))?.owner];
+    const [four, six, all, wild] = await Promise.all(["127.0.0.1", "::1", "::", "0.0.0.0"].map(on => serve(on)));
+    expect(await owner(four!.port)).toEqual(["theirs", undefined]);
+    expect(await owner(six!.port)).toEqual([undefined, "theirs"]);
+    expect(await owner(all!.port)).toEqual(["theirs", "theirs"]);
+    expect(await owner(wild!.port)).toEqual(["theirs", undefined]);
+    await four!.end();
+    expect(await owner(four!.port)).toEqual([undefined, undefined]);
+  }, 30_000);
+
+  it("knows a server again, and another one on the same port as another", async () => {
+    const ports = new PortListeners(), first = await serve("127.0.0.1");
+    const look = await ports.look(first.port, 4);
+    expect(ports.known(first.port, 4)).toEqual(look);
+    expect(await ports.look(first.port, 4)).toEqual(look);
+    await first.end();
+    await serve("127.0.0.1", { at: first.port });
+    const next = await ports.look(first.port, 4);
+    expect([next?.owner, next?.id === look?.id]).toEqual(["theirs", false]);
+  }, 30_000);
+
+  it("tells two programs apart that share a port on 127.0.0.1 and ::1", async () => {
+    const ports = new PortListeners(), theirs = await serve("127.0.0.1"), own = createServer();
+    cleanups.push(() => own.close());
+    await new Promise<void>((resolve, reject) => own.once("error", reject).listen(theirs.port, "::1", resolve));
+    expect([(await ports.look(theirs.port, 4))?.owner, (await ports.look(theirs.port, 6))?.owner]).toEqual(["theirs", "zeros"]);
+  }, 30_000);
+
+  it("knows Zeros in every form in which it runs", async () => {
+    const dir = folder(), ports = new PortListeners();
+    const own = createServer().listen(0, "127.0.0.1");
+    cleanups.push(() => own.close());
+    await vi.waitFor(() => expect(own.address()).toBeTruthy());
+    expect((await ports.look((own.address() as AddressInfo).port, 4))?.owner).toBe("zeros");
+    const script = join(dir, "build-7", "zeros.cjs");
+    mkdirSync(dirname(script)); writeFileSync(script, SERVER);
+    // Node reads the script behind the link, and shows the name it was started under.
+    const app = join(dir, "Zeros Alpha.app", "Contents", "MacOS", "Zeros Alpha"), engine = join(dir, "zeros-engine-aarch64-apple-darwin");
+    mkdirSync(dirname(app), { recursive: true }); symlinkSync(process.execPath, app); symlinkSync(process.execPath, engine);
+    for (const how of [{ args: [script, "host", "run"] }, { program: app }, { program: engine }]) {
+      const { port } = await serve("127.0.0.1", how);
+      expect((await ports.look(port, 4))?.owner, JSON.stringify(how)).toBe("zeros");
+    }
+    // Somebody's own server that only has such a name in what it is given.
+    const theirs = await serve("127.0.0.1", { args: ["-e", SERVER, join(dir, "Zeros.app", "Contents", "notes"), "zeros-engine"] });
+    expect((await ports.look(theirs.port, 4))?.owner).toBe("theirs");
+  }, 30_000);
+});
+
+it("looks once for everybody who asks before it begins, and never answers with an earlier look", async () => {
+  let looks = 0, listening = [{ id: "a", port: 5173, families: [4 as const] }];
+  const system: PortSystem = { look: async () => { looks++; const now = listening; await new Promise(resolve => setTimeout(resolve, 20)); return now; }, owner: async () => "theirs" };
+  const ports = new PortListeners(system);
+  const first = ports.look(5173, 4), same = ports.look(3000, 4);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  // The first look has begun, so this one can't say what listens from now on.
+  listening = [{ id: "b", port: 5173, families: [4] }];
+  const later = ports.look(5173, 4);
+  expect([(await first)?.id, await same, (await later)?.id, looks]).toEqual(["a", null, "b", 2]);
+});
+
+it("takes several at one port for the worst of them, and asks again about one it couldn't tell", async () => {
+  const owners: Record<string, "theirs" | "zeros" | "unknown"> = { a: "theirs", b: "unknown", c: "zeros" };
+  let listening = [{ id: "a", port: 1, families: [4 as const] }, { id: "b", port: 1, families: [4 as const] }];
+  const ports = new PortListeners({ look: async () => listening, owner: async ({ id }) => owners[id]! });
+  expect((await ports.look(1, 4))?.owner).toBe("unknown");
+  owners.b = "theirs";
+  expect((await ports.look(1, 4))?.owner).toBe("theirs");
+  listening = [...listening, { id: "c", port: 1, families: [4] }];
+  expect((await ports.look(1, 4))?.owner).toBe("zeros");
+});
+
+it("reads what a Mac says of its listeners", () => {
+  const said = ["p412", "f23", "tIPv4", "d0x1a2b", "n127.0.0.1:5173", "f24", "tIPv6", "d0x1a2c", "n[::1]:5173", "p500", "f9", "tIPv6", "d0x9", "n*:3000", "f10", "tIPv4", "d0xa", "n192.168.1.4:3001",
+    "f11", "tIPv4", "d0xb", "n*:8080", "f12", "tIPv6", "d0xc", "n[fe80::1]:9000", ""].join("\n");
+  expect(listensOnMac(said)).toEqual([
+    { id: "412:23:0x1a2b", pid: 412, port: 5173, families: [4] },
+    { id: "412:24:0x1a2c", pid: 412, port: 5173, families: [6] },
+    { id: "500:9:0x9", pid: 500, port: 3000, families: [4, 6] },
+    { id: "500:11:0xb", pid: 500, port: 8080, families: [4] },
+  ]);
+});
