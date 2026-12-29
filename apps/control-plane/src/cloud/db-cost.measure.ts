@@ -357,7 +357,7 @@ suite("database cost measurement", () => {
         helloed.push(scope.run(`${name}.hello`, async () => { await delay(3_000); await f.store.acceptWorkerHello(await f.store.rotateWorkerToken(workspace.id), randomUUID()); }));
       });
       ambient = `${name}.warmup`;
-      stops.push(lifecycle.start(), f.cp.startLocalCommands(), f.cp.startAuthority());
+      stops.push(lifecycle.start(), f.cp.startLocalCommands(), f.cp.startAuthority(), f.cp.startOrganizationLimits());
       await delay(15_000);
       ambient = name;
       const started = Date.now();

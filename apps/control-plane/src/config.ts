@@ -66,6 +66,11 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "shadow", "on"]).default("off"),
   ),
+  /** note counts Cloud minutes and notes where a plan's limit would stop work (organization-limits.ts). Nothing is refused. */
+  ORGANIZATION_LIMITS: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "note"]).default("off"),
+  ),
   /** MCP resolve v2 (mcp/store.ts): a member's own server and an organization server of the same name both run.
    * Cloud turns follow this alone; a desktop also has to ask with both-run-v1. Default off. */
   MCP_BOTH_RUN: z.preprocess(
@@ -280,6 +285,7 @@ export type Config = {
   databasePoolMax?: number;
   organizationPlans?: boolean;
   organizationPlanOps?: boolean;
+  organizationLimits?: "off" | "note";
   /** Combined preserves existing deployments; dedicated workers and realtime
    * replicas scale independently. */
   processRole?: "api" | "worker" | "realtime" | "combined";
@@ -1635,6 +1641,7 @@ export function loadConfig(
     organizationPlanOps: e.ORGANIZATION_PLAN_OPS_ENABLED === undefined
       ? deploymentChannel !== "production" : e.ORGANIZATION_PLAN_OPS_ENABLED === "true",
     organizationPlans: readOrganizationPlans(env.ORGANIZATION_PLANS_ENABLED),
+    organizationLimits: e.ORGANIZATION_LIMITS,
     processRole: e.CONTROL_PLANE_PROCESS_ROLE,
     shutdownDrainMs: e.CONTROL_PLANE_DRAIN_SECONDS * 1_000,
     workerPollIntervalsMs: loadWorkerPollIntervals(env),

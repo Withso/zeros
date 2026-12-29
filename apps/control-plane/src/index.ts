@@ -134,6 +134,7 @@ const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
 const stopCloudV2Lifecycle = cloudV2?.lifecycle?.start() ?? (async () => {});
 const stopLocalCommands = cloudV2?.startLocalCommands(workerWakes) ?? (async () => {});
 const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});
+const stopOrganizationLimits = cloudV2?.startOrganizationLimits() ?? (async () => {});
 const remoteMachineSignals = runtimeReady && servesHttpApi && config.remoteMachines ? new RemoteMachineSignals(listenerPool, [ADDING_CHANNEL]) : null;
 // Without it a host still hears of a change when its question ends, within 25 seconds.
 void remoteMachineSignals?.start().catch(() => console.error("[remote-machines] notifications_unavailable"));
@@ -216,7 +217,7 @@ function stop(deadline: ReturnType<typeof setTimeout>): void {
     remoteMachineSignals?.stop() ?? Promise.resolve(),
     stopRevocations?.() ?? Promise.resolve(), stopUsage?.() ?? Promise.resolve(), stopRemovedPurge(), stopUnlinkedCredentials(),
     stopLocalCommands(),
-    stopAuthority(),
+    stopAuthority(), stopOrganizationLimits(),
     stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),
     cloudV2?.promptChanges?.stop() ?? Promise.resolve(), cloudV2?.receiptChanges?.stop() ?? Promise.resolve(), cloudV2?.accountStreamChanges?.stop() ?? Promise.resolve(), cloudV2?.lifecycleChanges?.stop() ?? Promise.resolve(),
     workosSync?.stop() ?? Promise.resolve(), securityEventBroker.stop(), stopSecurityEventPublisher(),
