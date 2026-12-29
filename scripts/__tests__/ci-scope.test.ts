@@ -77,6 +77,14 @@ const jobs = (
   }).jobs;
 
 describe("CI scope job mapping", () => {
+  it("builds and starts the engine and tests both Drive clients on folder changes", () => {
+    const decision = decide([change("packages/drive-machine/src/machine.ts")]);
+    expect(decision.full).toBe(false);
+    expect(selectChecks(POLICY, decision)).toEqual(
+      expect.arrayContaining(["root-vitest", "desktop-static", "engine-and-electron-build", "cloud-v2-worker"]),
+    );
+  });
+
   it("runs relay tests and typechecks for Worker-only changes", () => {
     const decision = decide([change("apps/relay/src/index.ts")]);
     expect(decision.full).toBe(false);

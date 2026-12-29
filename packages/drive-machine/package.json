@@ -5,6 +5,7 @@
   "license": "MIT",
   "type": "module",
   "description": "Drive folder operations and room synchronization for Node hosts.",
+  "scripts": { "typecheck": "tsc --noEmit" },
   "exports": {
     ".": "./src/machine.ts",
     "./folder-io": "./src/folder-io.ts",

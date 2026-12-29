@@ -126,7 +126,7 @@
     "typecheck": "pnpm typecheck:app && pnpm typecheck:electron && pnpm typecheck:packages",
     "typecheck:app": "tsgo --noEmit -p tsconfig.typecheck.json",
     "typecheck:electron": "tsgo --noEmit -p apps/desktop/electron/tsconfig.typecheck.json",
-    "typecheck:packages": "pnpm --filter @zeros/design-core run typecheck && pnpm --filter @zeros/design-web run typecheck && pnpm --filter @zeros/design-runtime run typecheck && pnpm --filter @zeros/protocol run typecheck && pnpm --filter @zeros/marketing run typecheck && pnpm --filter @zeros/relay run typecheck && pnpm --filter @zeros/drive-rooms run typecheck",
+    "typecheck:packages": "pnpm --filter @zeros/design-core run typecheck && pnpm --filter @zeros/design-web run typecheck && pnpm --filter @zeros/design-runtime run typecheck && pnpm --filter @zeros/protocol run typecheck && pnpm --filter @zeros/marketing run typecheck && pnpm --filter @zeros/relay run typecheck && pnpm --filter @zeros/drive-machine run typecheck && pnpm --filter @zeros/drive-rooms run typecheck",
     "schemas:build": "tsx scripts/build-settings-schemas.ts",
     "test:ui-smoke": "node scripts/ui-smoke-composer.mjs",
     "test:control-plane": "pnpm --dir apps/control-plane test"
