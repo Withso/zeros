@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -5,10 +6,10 @@ import { createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { setImmediate } from "node:timers/promises";
 import { projectFiles, readFile } from "./files.js";
-import { blobId, WORKSPACE_LIMIT, type Source, type SmallBackup, type Repository, type Tree, type Omission } from "./format.js";
-import { check, git } from "./git.js";
+import { blobId, drive, WORKSPACE_LIMIT, type Source, type SmallBackup, type Repository, type Tree, type Omission } from "./format.js";
+import { check, escapeBytes, git } from "./git.js";
 import { changes, discover, scanTree, type Checkout } from "./inventory.js";
-import { Contents } from "./objects.js";
+import { changesIn, Contents } from "./objects.js";
 
 type Inventory = Awaited<ReturnType<typeof discover>>;
 type Scan = Awaited<ReturnType<typeof scanTree>>;
@@ -91,6 +92,27 @@ async function captureTree(repo: Repository, tree: Scan, part: ReturnType<typeof
   }
   if (base !== head) check(isDeepStrictEqual(files, await changes(tree.root, base, signal, skip)));
   return saved;
+}
+
+async function branchFiles(repo: Repository, name: string, head: string, part: ReturnType<typeof attempt>) {
+  const { run, contents, objects, skip } = part;
+  skip("", "history");
+  if (!repo.bases.length) return;
+  const base = (await run(["merge-base", head, ...repo.bases])).toString().trim();
+  const tree: Tree = { name, head: base, edits: [] };
+  const changes = await run(["diff-tree", "--raw", "--no-abbrev", "--no-renames", "-r", "-z", base, head]);
+  for (const { path: raw, mode, oid } of changesIn(changes)) {
+    if (!isUtf8(raw)) { skip(escapeBytes(raw), "encoding"); continue; }
+    const path = raw.toString();
+    if (drive(path)) continue;
+    if (mode === "000000") { tree.edits.push({ path, file: null, index: [] }); continue; }
+    const index = [{ mode, oid, stage: 0 }];
+    if (mode === "160000") { tree.edits.push({ path, file: null, index }); continue; }
+    if (!await contents.importObjects(run, [oid], (_, reason) => skip(path, reason))) continue;
+    objects.add(oid);
+    tree.edits.push({ path, index, file: { oid, mode: parseInt(mode, 8) & 0o777, kind: mode === "120000" ? "link" : "file" } });
+  }
+  return tree;
 }
 
 function captureProject(root: string, head: string, signal: AbortSignal, contents: Contents) {
@@ -176,20 +198,22 @@ async function collect(sources: Source[], projectRoot: string | undefined, signa
     const { inventory, repo, objects } = context;
     const checked = await discover(inventory.source, signal).catch(() => undefined);
     if (!checked || !isDeepStrictEqual(checked, inventory)) miss(repo.id, "refs", "unstable");
-    async function include(name: string, hash: string) {
+    async function include(name: string, hash: string, branch = false) {
       if (context.included.has(hash)) return true;
       if (signal.aborted) { miss(repo.id, name, "timeout"); return false; }
       const part = attempt(context, contents.fork(), name, signal);
       try {
         const ok = await part.include(hash);
+        const tree = !ok && branch ? await branchFiles(repo, name, hash, part) : undefined;
         omitted.push(...part.accept());
-        if (ok) contents = part.contents;
+        if (tree) repo.trees.push(tree);
+        if (ok || tree) contents = part.contents;
         return ok;
       } catch { miss(repo.id, name, "unreadable"); return false; }
     }
     for (const [name, hash] of inventory.branches) {
       if (repo.trees.some(tree => tree.name === name && tree.head !== hash)) continue;
-      if (await include(name, hash)) repo.branches.push([name, hash]);
+      if (await include(name, hash, true)) repo.branches.push([name, hash]);
     }
     for (const [i, hash] of inventory.stashes.entries()) if (await include("stash@{" + i + "}", hash)) repo.stashes.push(hash);
     repo.objects = [...objects];

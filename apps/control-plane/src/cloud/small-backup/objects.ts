@@ -90,12 +90,16 @@ async function inspectPaths(run: Git, commits: string[], inspect: (path: Buffer,
   if (commits.length < 2) return;
   const delta = await run(["diff-tree", "--stdin", "--no-commit-id", "-r", "-m", "--root", "--raw", "-z",
     "--no-abbrev", "--no-renames"], commits.slice(1).join("\n") + "\n");
+  for (const { path, oid, mode } of changesIn(delta)) if (mode !== "000000") inspect(path, oid);
+}
+
+export function* changesIn(delta: Buffer) {
   for (let start = 0; start < delta.length;) {
     const separator = delta.indexOf(0, start), end = delta.indexOf(0, separator + 1);
     check(separator > start && end > separator && delta[start] === 58);
     const fields = delta.toString("ascii", start, separator).split(" ");
     check(fields.length === 5);
-    if (fields[4] !== "D") inspect(delta.subarray(separator + 1, end), fields[3]!);
+    yield { path: delta.subarray(separator + 1, end), oid: fields[3]!, mode: fields[1]! };
     start = end + 1;
   }
 }

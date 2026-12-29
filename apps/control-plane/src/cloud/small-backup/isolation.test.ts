@@ -162,3 +162,29 @@ it("keeps 500 local commits without a full tree walk per commit", async () => {
   expect([...save.data.values()].filter(p => p.type === "commit")).toHaveLength(500);
   expect(save.repositories[0]?.branches).toContainEqual(["history", git(main, "rev-parse", "history")]);
 });
+
+it("keeps edits from an oversized branch even when no checkout points to it", async () => {
+  const { main, source, recover } = edited();
+  git(main, "switch", "-qc", "other");
+  writeFileSync(join(main, "large"), Buffer.alloc(6_000_000));
+  writeFileSync(join(main, "small"), "from the branch");
+  git(main, "add", "large", "small");
+  git(main, "commit", "-qm", "both");
+  git(main, "switch", "-q", "main");
+  const save = await captureSmallBackup([source]);
+  await recover(save);
+  const target = await recover(save, "other");
+  expect(readFileSync(join(target, "small"), "utf8")).toBe("from the branch");
+  expect(git(target, "ls-files", "large")).toBe("");
+});
+
+it("preserves good project files around a name that cannot be represented", async () => {
+  const { source, recover, root } = edited();
+  mkdirSync(join(root, ".context"));
+  writeFileSync(join(root, ".context", "good"), "project");
+  writeFileSync(Buffer.concat([Buffer.from(root + "/.context/"), Buffer.from([0xfe])]), "excluded");
+  const save = await captureSmallBackup([source], { projectRoot: root });
+  expect(save.project.map(item => item.path)).toEqual([".context/good"]);
+  expect(save.omitted.map(o => o.path)).toEqual([".context/\\xfe"]);
+  await recover(save);
+});

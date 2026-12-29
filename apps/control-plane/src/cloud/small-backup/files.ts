@@ -1,5 +1,6 @@
+import { isUtf8 } from "node:buffer";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync } from "node:fs";
-import { check } from "./git.js";
+import { check, escapeBytes } from "./git.js";
 import { drive, privateFile, FILE_LIMIT } from "./format.js";
 
 const directory = constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY;
@@ -68,22 +69,31 @@ export function readFile(root: string, path: string, info: Exclude<ReturnType<ty
 // The shared project directory is not itself a checkout. Never descend into
 // sibling repositories, even when a checkout has been placed inside .context.
 export function projectFiles(root: string, signal: AbortSignal) {
-  const files: { path: string; file: ReturnType<typeof inspectFile> }[] = [];
+  const files: { path: string; file: ReturnType<typeof inspectFile> | "encoding" | "unreadable" }[] = [];
   function walk(directoryPath: string, prefix: string) {
     const fd = openSync(directoryPath, directory);
     try {
       const base = "/proc/self/fd/" + fd;
-      const names = readdirSync(base, { encoding: "buffer" }).map(name =>
-        new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(name)).sort();
-      if (names.includes(".git")) return;
-      for (const name of names) {
+      const names = readdirSync(base, { encoding: "buffer" }).sort(Buffer.compare);
+      if (names.some(name => name.toString() === ".git")) return;
+      for (const raw of names) {
         signal.throwIfAborted();
+        if (!isUtf8(raw)) {
+          if (prefix) files.push({ path: prefix + escapeBytes(raw), file: "encoding" });
+          continue;
+        }
+        const name = raw.toString();
         const path = prefix + name;
         if (drive(path) || (!prefix && name !== ".context" && !privateFile(name))) continue;
         const next = base + "/" + name;
-        if (lstatSync(next).isDirectory()) {
-          if (prefix || name === ".context") walk(next, path + "/");
-        } else files.push({ path, file: inspectFile(root, path) });
+        try {
+          if (lstatSync(next).isDirectory()) {
+            if (prefix || name === ".context") walk(next, path + "/");
+          } else files.push({ path, file: inspectFile(root, path) });
+        } catch {
+          signal.throwIfAborted();
+          files.push({ path, file: "unreadable" });
+        }
       }
     } finally { closeSync(fd); }
   }
