@@ -24,6 +24,7 @@ const COUNT_TABLES = [
   "organization_members",
   "organization_plans",
   "organization_plan_changes",
+  "organization_usage",
   "teams",
   "team_members",
   "invitations",
