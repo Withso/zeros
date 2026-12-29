@@ -16,6 +16,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL }); });
   beforeEach(async () => {
     f = await executionFixture(pool, { personal: true, readyCopies: true, botsEnabled: true, lifecycle: true });
+    // A real developer role also grants staff Pro. Exercise the expiring
+    // account entitlement on its own, while retaining the real Bot role.
+    await pool.query("DELETE FROM staff_pro_benefits WHERE user_id=$1", [f.creator.id]);
+    f.creator.accountRevision = Number((await pool.query("SELECT auth_revision FROM users WHERE id=$1", [f.creator.id])).rows[0].auth_revision);
     await f.login(f.creator, "cursor");
     base = `/v1/cloud-v2/organizations/${f.organizationId}/bots`;
   });
