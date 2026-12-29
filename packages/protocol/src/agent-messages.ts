@@ -156,11 +156,12 @@ export interface LocalMessageChatRef {
 }
 
 export interface LocalMessageNote extends LocalMessageChatRef {
-  /** `continue`: the person let the agent go on after Zeros had held it back. The chat it names is where they said so. */
-  event: "done" | "question" | "permission" | "continue";
+  /** `continue`: the person let the agent go on after Zeros had held it back. The chat it names is where they said so.
+   *  `check`: a check failed on the pull request while Auto-fix is on. It names its own chat. */
+  event: "done" | "question" | "permission" | "continue" | "check";
   /** `done`: how the turn ended (`completed`, `failed`, `cancelled`, …). */
   status?: string;
-  /** `question`/`permission`: the waiting card. */
+  /** `question`/`permission`: the waiting card. `check`: the title says which checks, on which pull request. */
   cardId?: string;
   cardKind?: string;
   cardTitle?: string;

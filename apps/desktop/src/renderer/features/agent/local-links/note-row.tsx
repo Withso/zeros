@@ -1,5 +1,6 @@
-import { Terminal } from "lucide-react";
+import { GitPullRequest, Terminal } from "lucide-react";
 import type { LocalMessageNote } from "@zeros/protocol/agent-messages";
+import { AUTO_FIX_WORDS } from "../../../../../shared/auto-fix";
 import { LocalLinkPill } from "./pill";
 import { useLocalLinks } from "./context";
 import { localLinkSpans } from "./model";
@@ -10,6 +11,7 @@ const LABELS = {
   permission: "Permission requested",
   question: "Question asked",
   continue: "You said continue",
+  check: AUTO_FIX_WORDS.note,
 } as const;
 
 export function LocalNoteRow({ note }: { note: LocalMessageNote }) {
@@ -19,7 +21,9 @@ export function LocalNoteRow({ note }: { note: LocalMessageNote }) {
 function NoteRow({ note }: { note: LocalMessageNote }) {
   const links = useLocalLinks();
   const detail = note.event === "done" ? note.status : note.cardTitle;
-  const related = links.enabled && detail
+  // A check's name is text from GitHub: it never becomes a link.
+  const check = note.event === "check";
+  const related = links.enabled && detail && !check
     ? [...new Set(localLinkSpans(detail, links.scheme).map((span) => span.href))].filter((href) => href !== note.link)
     : [];
   return (
@@ -27,9 +31,11 @@ function NoteRow({ note }: { note: LocalMessageNote }) {
       data-local-note={note.event}
       className="text-fg3 -ml-2 flex min-w-0 flex-wrap items-center gap-2 px-2 py-1 text-xs"
     >
-      <Terminal className="text-fg2 size-3 shrink-0" aria-hidden="true" />
+      {check
+        ? <GitPullRequest className="text-fg2 size-3 shrink-0" aria-hidden="true" />
+        : <Terminal className="text-fg2 size-3 shrink-0" aria-hidden="true" />}
       <span className="text-fg1 text-reading leading-5">{LABELS[note.event]}</span>
-      <LocalLinkPill href={note.link} fallback={note} />
+      {!check && <LocalLinkPill href={note.link} fallback={note} />}
       {related.map((href) => <LocalLinkPill key={href} href={href} />)}
       {detail && (
         <span data-tool-preview="" className="text-fg3 min-w-0 truncate">

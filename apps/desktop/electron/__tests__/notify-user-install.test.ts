@@ -437,6 +437,27 @@ it("says once for a commit that a check failed, and a click opens the workspace"
   notify.dispose();
 });
 
+it("says once that Auto-fix paused, also when the same commit's failure was already said", async () => {
+  const notify = installNotifyUser();
+  notify.failedChecks(failedChecks());
+  await vi.waitFor(() => expect(h.open).toHaveLength(1));
+  notify.failedChecks(failedChecks({ paused: true }));
+  await vi.waitFor(() => expect(h.open).toHaveLength(2));
+  expect(h.open[1]).toMatchObject({ title: "Zeros · Fix the login", body: "Auto-fix paused on #42" });
+  notify.failedChecks(failedChecks({ paused: true }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(h.open).toHaveLength(2);
+  h.open[1]!.click?.();
+  expect(takeOpen()).toEqual({ localWorkspaceId: "ws_a" });
+  // In front of the person it stays quiet, as a failed check does.
+  invoke("notify_user_view", { chats: ["workspace:ws_a"] });
+  h.focused = true;
+  notify.failedChecks(failedChecks({ commit: "o/r#42@def", paused: true }));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(h.open).toHaveLength(2);
+  notify.dispose();
+});
+
 it("stays quiet about failed checks while the focused window shows any workspace with that pull request", async () => {
   const notify = installNotifyUser();
   const two = failedChecks({ workspaces: [{ id: "ws_a", name: "A" }, { id: "ws_b", name: "B" }] });

@@ -245,6 +245,8 @@ import {
 import { getAuthStatus, setPullRequestReadObserver, setTokenStore } from "./git/github";
 import { PullRequestWatch } from "./git/pull-request-watch";
 import { pullRequestWatchPorts } from "./git/pull-request-watch-ports";
+import { AutoFix } from "./git/auto-fix";
+import { autoFixPorts } from "./git/auto-fix-ports";
 import { clearDesktopCredentials, seedProviderCredentials } from "./agents/provider-credentials";
 import {
   agentGitCredentialsMode,
@@ -302,7 +304,7 @@ import { canonicalResourceUri } from "./agents/gateway/oauth-url";
 import { providerLoginCommand } from "./pty/provider-login";
 import { applyUserProviderConfig } from "./settings/provider-env";
 import { resolveClaudeBinary } from "./agents/claude-binary";
-import { AgentFailureError, type AgentGatewayOptions, type McpServerRegistration } from "./agents/types";
+import { AgentFailureError, type AgentFailureKind, type AgentGatewayOptions, type McpServerRegistration } from "./agents/types";
 import { providerBinaryOverrideInfo } from "./agents/provider-binary-override";
 import { bundledRuntimeVersion } from "./agents/registry";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -461,6 +463,8 @@ interface ActivePromptContext {
   turnRowSettled?: boolean;
   /** Watchdog publication ends re-adoption/concurrency eligibility and suppresses a second terminal event. */
   terminalPublished?: boolean;
+  /** Why the turn failed, for whoever hears that it is over. */
+  failureKind?: AgentFailureKind;
   cancelSettleTimer?: ReturnType<typeof setTimeout>;
   settledPlanRequests?: Map<string, PendingLocalPermission>;
   /** Captured at dispatch: a crash retires the execution before its failure is published. */
@@ -2755,10 +2759,10 @@ export class ZerosEngine {
           clearDesktopCredentials();
           detachGithubCredential();
           setAgentControlAvailability({ zerosBrowser: false, computerUse: false, simulators: false, localOrchestration: false });
-          this.pullRequests?.watch.stop();
+          this.pullRequests?.stop();
           this.reportState();
         };
-        this.pullRequests?.watch.start();
+        this.pullRequests?.start();
         this.reportState();
         try { write(engineLocalAuthorityControlLine(this.localToken)); }
         catch (error) { detach(); throw error; }
@@ -2817,7 +2821,21 @@ export class ZerosEngine {
       // Not printed: an engine that outlives the desktop has no output anyone keeps.
       log: (text) => this.publishPrivateHostControl(`${JSON.stringify({ type: ENGINE_DEBUG_MESSAGE, text })}\n`),
     };
-    return { host, watch: new PullRequestWatch(pullRequestWatchPorts(host)) };
+    const autoFix: AutoFix = new AutoFix(autoFixPorts({
+      chats: () => this.localOrchestration?.ports ?? null,
+      worksInBackground: (executionId) => this.activeAgentExecutions().has(executionId),
+      workspaceOfFolder: (folder) => this.workspace.workspaceIdForCwd(folder),
+      look: (pullRequest) => watch.lookNow(pullRequest),
+      want: (pullRequest) => watch.want(pullRequest),
+      changed: () => this.router.broadcastLocal(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["autoFix"] })),
+      log: host.log,
+    }));
+    const watch: PullRequestWatch = new PullRequestWatch(pullRequestWatchPorts(host, autoFix));
+    return {
+      host, watch, autoFix,
+      start: () => { autoFix.start(); watch.start(); },
+      stop: () => { watch.stop(); autoFix.stop(); },
+    };
   }
 
   private publishPrivateHostControl(line: string): void {
@@ -3377,7 +3395,11 @@ export class ZerosEngine {
             targets,
             change.gitRefsChanged ? "git-refs" : "recognition",
           );
-          if (change.gitRefsChanged) this.pullRequests?.watch.branchMoved(targets.map((workspace) => workspace.id));
+          if (change.gitRefsChanged) {
+            const ids = targets.map((workspace) => workspace.id);
+            this.pullRequests?.autoFix.branchMoved(ids);
+            this.pullRequests?.watch.branchMoved(ids);
+          }
         }
       },
       // Bun's macOS --compile runtime deadlocks its main event loop after
@@ -3405,7 +3427,7 @@ export class ZerosEngine {
 
     this.running = true;
     setPullRequestReadObserver((read) => this.pullRequests?.watch.observeWindowRead(read));
-    if (!this.independent) this.pullRequests?.watch.start();
+    if (!this.independent) this.pullRequests?.start();
     const elapsed = Date.now() - startTime;
     console.log(
       `[Zeros] Engine ready on port ${this.actualPort} (${elapsed}ms)`,
@@ -3498,7 +3520,7 @@ export class ZerosEngine {
     const failures: unknown[] = [];
     this.activityHeartbeat?.stop();
     setPullRequestReadObserver(null);
-    this.pullRequests?.watch.stop();
+    this.pullRequests?.stop();
     const settle = async (operation: () => unknown) => {
       try {
         await operation();
@@ -6077,6 +6099,7 @@ export class ZerosEngine {
                 wasCancelled ? "cancelled" : null,
               );
             }
+            if (err instanceof AgentFailureError) activePrompt.failureKind = err.failure.kind;
             if (!activePrompt.terminalPublished) {
               this.emitTurnState(
                 activePrompt,
@@ -8794,6 +8817,7 @@ export class ZerosEngine {
           ...(op === "gh.prObserved" && client.kind === "local" && !hostRelay
             ? { pullRequestReadings: () => this.pullRequests.watch.observations() }
             : {}),
+          ...((op === "gh.autoFix" || op === "gh.setAutoFix") && client.kind === "local" && !hostRelay ? { autoFix: this.pullRequests.autoFix } : {}),
           ...(metadata ? { transcriptWriter: writer } : {}),
           ...(STOPS_AGENTS_OF_CHATS.has(op)
             ? { withConversationMutation: this.withConversationMutation.bind(this) }
@@ -9419,6 +9443,7 @@ export class ZerosEngine {
     this.routeSessionScoped(prompt.sessionId, this.turnStateMessage(prompt, state, stopReason));
     this.localTurnState(prompt, state);
     if (state === "running" || !this.pullRequests) return;
+    if (prompt.chatId) this.pullRequests.autoFix.turnEnded({ chatId: prompt.chatId, turnId: prompt.turnId, failureKind: prompt.failureKind ?? null });
     const workspaceId = this.sessionWorkspace.get(prompt.sessionId);
     if (workspaceId) this.pullRequests.watch.turnEnded(workspaceId);
   }
@@ -9504,7 +9529,7 @@ export class ZerosEngine {
         this.sessionLoadResponses.get(executionId)?.modes?.currentModeId ?? null,
       chatForExecution: (executionId) => this.sessionChat.get(executionId) ?? null,
       activeChatIds: () => Array.from(this.activePromptContexts.values()).flatMap(prompt => prompt.chatId ? [prompt.chatId] : []),
-      ownerStopped: chatId => this.localOrchestration?.service.onHumanStop(chatId),
+      ownerStopped: chatId => { this.localOrchestration?.service.onHumanStop(chatId); this.pullRequests?.autoFix.stopped(chatId); },
       pendingPermissions: () => this.pendingPermissionRequests.entries(),
       pendingQuestions: () => this.pendingQuestionRequests.entries(),
       // Same bookkeeping as AGENT_PERMISSION_RESPONSE / AGENT_QUESTION_RESPONSE
@@ -9640,6 +9665,8 @@ export class ZerosEngine {
     const chatId = this.sessionChat.get(executionId);
     if (!local || !chatId) return;
     const owner = localOwnerClaim(client);
+    const human = !isLocalOrchestrationReceiver(client) || !!owner;
+    if (human) this.pullRequests?.autoFix.personWrote(chatId);
     if (!isLocalOrchestrationReceiver(client)) local.ports.ownerQueue?.(chatId, "send");
     local.service.onUserMessagePersisted({
       chatId,
@@ -9647,7 +9674,7 @@ export class ZerosEngine {
       // Replay and attachment expansion are provider context, not a share
       // written by the human. Match the displayed message we just persisted.
       text: bubble?.displayText ?? prompt.map((block) => (block.type === "text" ? block.text : "")).join("\n"),
-      human: !isLocalOrchestrationReceiver(client) || !!owner,
+      human,
       allowsLink: owner ? owner.claim.allowsLink ?? (() => false) : undefined,
     });
   }
@@ -9660,6 +9687,7 @@ export class ZerosEngine {
   private localStopChat(chatId: string) {
     this.localOrchestration?.ports.ownerQueue?.(chatId, "stop");
     this.localOrchestration?.service.onHumanStop(chatId);
+    this.pullRequests?.autoFix.stopped(chatId);
   }
 
   /** The settle event's answerer when a Local CLI agent answered the card. */

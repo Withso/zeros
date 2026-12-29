@@ -15,11 +15,16 @@ export const AUTO_FIX_WORDS = {
   couldNotTurnOn: "Couldn't turn on Auto-fix",
   couldNotTurnOff: "Couldn't turn off Auto-fix",
   noChat: "Open or start a chat in this workspace first.",
+  noPullRequest: "This workspace's pull request isn't open.",
+  noBranch: "Check out a branch in this workspace first.",
   note: "Check failed",
   noteDetail: (checks: readonly string[], prNumber: number): string =>
     `${oneLine(checks[0] ?? "", NAME_CHARS)}${checks.length > 1 ? ` and ${checks.length - 1} more` : ""} on #${prNumber}`,
   pausedNotification: (prNumber: number): string => `Auto-fix paused on #${prNumber}`,
 } as const;
+
+/** Where Auto-fix is on, as the engine tells its own Mac's window. */
+export interface AutoFixState { workspaceId: string; prNumber: number; chatId: string; paused: boolean }
 
 const NAME_CHARS = 120;
 const LINK_CHARS = 300;

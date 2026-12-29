@@ -15,6 +15,13 @@ import { REPO_READD_HIDDEN_META } from "./worktree";
 
 const TOLD_COMMIT = "pr_checks_told";
 
+/** What the sidebar lists, without looking at the disk. */
+export function watchedWorkspaces(): WatchedWorkspace[] {
+  const removed = listRemovedRepoRoots(), hidden = listWorkspaceIdsWithMeta(REPO_READD_HIDDEN_META, "1");
+  return listWorkspaces({ archived: false }).filter((workspace) =>
+    workspace.placement !== "cloud" && !removed.has(workspace.repoRoot) && !hidden.has(workspace.id));
+}
+
 /** `PullRequestWatch` over this engine's database, Git and GitHub. */
 export function pullRequestWatchPorts(host: {
   changed(workspaceIds: string[]): void;
@@ -22,14 +29,10 @@ export function pullRequestWatchPorts(host: {
   notify(notice: FailedChecks): void;
   /** Kept at debug level by the desktop. */
   log(line: string): void;
-}): PullRequestWatchDependencies {
+}, autoFix?: PullRequestWatchDependencies["autoFix"]): PullRequestWatchDependencies {
   return {
-    // What the sidebar lists, without looking at the disk.
-    workspaces: () => {
-      const removed = listRemovedRepoRoots(), hidden = listWorkspaceIdsWithMeta(REPO_READD_HIDDEN_META, "1");
-      return listWorkspaces({ archived: false }).filter((workspace) =>
-        workspace.placement !== "cloud" && !removed.has(workspace.repoRoot) && !hidden.has(workspace.id));
-    },
+    autoFix,
+    workspaces: watchedWorkspaces,
     connection: () => getSeededGithubCredential() ? engineGithubTokenStore.generation?.() ?? 0 : null,
     read: readPullRequestBatch,
     requiredNames: readRequiredCheckNames,
@@ -59,7 +62,7 @@ export function pullRequestWatchPorts(host: {
   };
 }
 
-async function pushedHead(workspace: WatchedWorkspace): Promise<string | null> {
+export async function pushedHead(workspace: WatchedWorkspace): Promise<string | null> {
   const target = await workspacePushTarget(workspace.repoRoot, workspace.branch);
   if (target?.fork) return null;
   const remote = assertSafeGitRef(target?.remote ?? resolveRepoGit(workspace.repoRoot, workspace).remote, "push.remote");

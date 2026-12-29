@@ -67,6 +67,7 @@ function deleteChatRows(chatId: string): void {
     "DELETE FROM local_orchestration_requests WHERE requester_chat_id = @chatId",
     "DELETE FROM local_orchestration_message_origins WHERE chat_id = @chatId",
     "DELETE FROM local_orchestration_human_stops WHERE chat_id = @chatId",
+    "DELETE FROM pr_auto_fix WHERE chat_id = @chatId",
   ]) db.prepare(sql).run({ chatId });
   deleteMcpChatNotices(chatId);
   db.prepare("DELETE FROM settings WHERE key = ? AND scope = 'local'").run(CHAT_BINDING_PREFIX + chatId);

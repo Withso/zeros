@@ -11,6 +11,7 @@ import {
 } from "../db/chat-deletion";
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
 import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
+import type { AutoFix } from "../git/auto-fix";
 import type { WorkspacePullRequest } from "../git/pull-request-watch";
 import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
@@ -2929,6 +2930,8 @@ export class WorkspaceService {
       configureDrive?: (enabled: boolean) => Promise<unknown>;
       /** What the engine last read about each open pull request; this Mac's window only. */
       pullRequestReadings?: () => WorkspacePullRequest[];
+      /** The Auto-fix switches; this Mac's window only. */
+      autoFix?: Pick<AutoFix, "list" | "set">;
     } = {},
   ): Promise<unknown> {
     if (designReplyCarriesFrames(op) && !opts.designReplyShaped) {
@@ -5770,6 +5773,13 @@ export class WorkspaceService {
           throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
         return opts.pullRequestReadings().filter((reading) =>
           !Array.isArray(params.workspaceIds) || params.workspaceIds.includes(reading.workspaceId));
+
+      case "gh.autoFix":
+      case "gh.setAutoFix":
+        if (remote || !opts.autoFix) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Auto-fix stays on its own computer." });
+        if (op === "gh.setAutoFix")
+          await opts.autoFix.set({ workspaceId: reqStr(params, "workspaceId"), prNumber: Number(params.prNumber), chatId: optStr(params, "chatId") ?? null, on: params.on === true });
+        return opts.autoFix.list();
 
       // ── The remaining database-touching operations moved off
       //    in-process Electron IPC onto the bridge. Their DB-touching handlers

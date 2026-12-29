@@ -8,6 +8,7 @@ import { setCommand } from "../ipc/router";
 import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
 import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat, type NotifyUserTarget } from "../../shared/notify-user";
+import { AUTO_FIX_WORDS } from "../../shared/auto-fix";
 import { failedChecksText, parseFailedChecks } from "../../shared/failed-checks";
 import type { RemoteNoticeSink } from "../remote-hosts/notices";
 import { macNotificationPermission } from "./mac-permission";
@@ -318,7 +319,8 @@ export function installNotifyUser(): {
       const failed = parseFailedChecks(message);
       if (!failed || failed.workspaces.some(({ id }) => center.isInFocusedView({ localWorkspaceId: id }))) return;
       const { id, name } = failed.workspaces[0]!;
-      void show({ localWorkspaceId: id }, name.slice(0, 120), failedChecksText(failed), hash(failed.commit)).catch(() => {});
+      const [text, once] = failed.paused ? [AUTO_FIX_WORDS.pausedNotification(failed.prNumber), `${failed.commit} paused`] : [failedChecksText(failed), failed.commit];
+      void show({ localWorkspaceId: id }, name.slice(0, 120), text, hash(once)).catch(() => {});
     },
     remote,
     dispose: () => {

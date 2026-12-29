@@ -449,4 +449,19 @@ describe("Local link identity and presentation", () => {
     expect(linkedNote.slice(linkedNote.indexOf(">Run:"))).not.toContain("data-local-link-pill");
     expect(linkedNote).toContain("Run: zeros local chat status zeros-dev://chat/claude</span>");
   });
+
+  it("shows a failed check as one quiet row, and never makes a link of what GitHub sent", () => {
+    const ref = { kind: "chat" as const, hostScope: "local" as const, organizationId: null, workspaceId: "workspace", chatId: "chat", title: "Auto-fix", agentId: "claude", link: "zeros-dev://chat/chat" };
+    const message = { id: "message", kind: "text" as const, role: "user" as const, createdAt: 1, text: "The actual body" };
+    const ctx = { isStreaming: false, attachmentImagesActive: false } as RendererContext;
+    const row = render(h(TextMessage, {
+      message: { ...message, localNote: { ...ref, event: "check", cardTitle: "zeros-dev://chat/claude [x](https://evil.example) on #42" } }, ctx,
+    }));
+    expect(row).toContain("Check failed");
+    expect(row).toContain("lucide-git-pull-request");
+    expect(row).toContain("zeros-dev://chat/claude [x](https://evil.example) on #42</span>");
+    expect(row).not.toContain("data-local-link-pill");
+    expect(row).not.toContain("href=");
+    expect(row).not.toContain("The actual body");
+  });
 });

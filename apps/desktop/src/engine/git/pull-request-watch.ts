@@ -5,7 +5,7 @@ import { isGitError } from "./errors";
 import type { PullRequestRead } from "./github";
 import type { GithubRateLimits, GithubRequestCounter } from "./github-rate-limit";
 import type { ObservedPullRequest, PullRequestReading } from "./pull-request-batch";
-import type { PrChecksResult } from "./github";
+import type { PrCheck, PrChecksResult } from "./github";
 import type { Workspace } from "./types";
 
 const MINUTE = 60_000;
@@ -42,6 +42,22 @@ export interface FailedChecksNotice {
   prNumber: number;
   workspaceIds: string[];
   checks: string[];
+  /** Auto-fix used its last try on this. */
+  paused?: true;
+}
+
+/** One reading, for Auto-fix. */
+export interface PullRequestSeen {
+  key: string;
+  owner: string;
+  repo: string;
+  number: number;
+  headSha: string;
+  open: boolean;
+  /** Failed checks that block merging. */
+  failed: { name: string; detailsUrl: string | null }[];
+  /** Everything has reported, and nothing that blocks merging failed. */
+  passed: boolean;
 }
 
 export interface WorkspacePullRequest {
@@ -77,6 +93,11 @@ export interface PullRequestWatchDependencies {
   notify(notice: FailedChecksNotice): void;
   changed(workspaceIds: string[]): void;
   log(line: string): void;
+  autoFix?: {
+    isOn(pullRequest: string): boolean;
+    observed(seen: PullRequestSeen): "paused" | null;
+    sweep(): void;
+  };
 }
 
 interface Target { key: string; owner: string; repo: string; number: number; workspaces: WatchedWorkspace[] }
@@ -167,6 +188,37 @@ export class PullRequestWatch {
       .catch(() => { this.due.add(target.key); });
   }
 
+  /** Looks at this pull request in the next round. */
+  want(key: string): void {
+    if (this.startedAt === null) return;
+    this.due.add(key);
+    this.wake(0);
+  }
+
+  /** Asks about one pull request now, for somebody about to act on it. False without an answer. */
+  async lookNow(key: string): Promise<boolean> {
+    const target = this.startedAt === null ? undefined : this.targets().get(key);
+    if (!target || this.connection === null || this.connection !== this.deps.connection() || this.rejected ||
+      Date.now() < Math.max(this.stoppedUntil, this.retryAt)) return false;
+    let answered = false;
+    const changed: string[] = [];
+    this.askedWith = this.connection;
+    try {
+      await this.counted(async (session) => {
+        const readAt = Date.now();
+        const reading = (await this.deps.read({ owner: target.owner, repo: target.repo, numbers: [target.number] })).get(target.number);
+        if (!reading || session !== this.session) return;
+        await this.take(session, target, reading, readAt, "engine", changed);
+        answered = session === this.session;
+      });
+    } catch (error) {
+      if (this.startedAt !== null) this.goesOnAfter(error, `${target.owner}/${target.repo}`.toLowerCase());
+    } finally {
+      this.tellChanged(changed);
+    }
+    return answered;
+  }
+
   observations(): WorkspacePullRequest[] {
     if (this.startedAt === null) return [];
     return [...this.targets().values()].flatMap((target) => {
@@ -232,6 +284,7 @@ export class PullRequestWatch {
 
   /** One pass over everything that needs a look. Returns how many pull requests were read. */
   private async look(session: number): Promise<number> {
+    this.deps.autoFix?.sweep();
     if (!await this.followPushes(session)) return 0;
     const targets = this.targets();
     for (const key of [...this.observed.keys()]) if (!targets.has(key)) this.observed.delete(key);
@@ -306,7 +359,7 @@ export class PullRequestWatch {
       const head = await this.deps.pushedHead(workspace).catch(() => null);
       if (session !== this.session) return false;
       if (!head) continue;
-      const target = targetOf(workspace);
+      const target = pullRequestTarget(workspace);
       if (target) {
         const seen = this.observed.get(target.key);
         if (this.pushed.get(workspace.id) !== head && seen && seen.pr.headSha !== head) {
@@ -343,7 +396,8 @@ export class PullRequestWatch {
   }
 
   private expectsMore(target: Target, seen: Observation): boolean {
-    if (seen.pr.state !== "ready" && seen.pr.state !== "draft") return false;
+    if (!isOpen(seen.pr)) return false;
+    if (this.deps.autoFix?.isOn(target.key)) return true;
     const checks = seen.checks;
     if (checks && (checks.pending > 0 || (checks.expected?.length ?? 0) > 0 ||
       checks.checks.some((check) => check.status === "waiting" || check.conclusion === "action_required"))) return true;
@@ -389,32 +443,36 @@ export class PullRequestWatch {
     if (workspaces.length === 0) return;
     const ids = workspaces.map((workspace) => workspace.id);
     if (previous?.signature !== signature) changed.push(...ids);
-    this.judge(target, pr, checks, required, reading.failedAt, previous !== undefined, ids);
+    const failed = (checks?.checks ?? []).filter((check) => FAILED.has(check.conclusion ?? "") && (required.size === 0 || required.has(check.name)));
+    const paused = pr.headSha !== undefined && this.deps.autoFix?.observed({
+      key: target.key, owner: target.owner, repo: target.repo, number: target.number, headSha: pr.headSha, open: isOpen(pr),
+      failed: failed.map(({ name, detailsUrl }) => ({ name, detailsUrl })), passed: failed.length === 0 && hasReported(checks),
+    }) === "paused";
+    this.judge(target, pr, failed, paused, reading.failedAt, previous !== undefined, ids);
   }
 
   private judge(
-    target: Target, pr: ObservedPullRequest, checks: PrChecksResult | null, required: ReadonlySet<string>,
+    target: Target, pr: ObservedPullRequest, failed: readonly PrCheck[], paused: boolean,
     failedAt: ReadonlyMap<string, number>, seenBefore: boolean, workspaceIds: string[],
   ): void {
-    if (pr.state !== "ready" && pr.state !== "draft") return;
-    const failed = (checks?.checks ?? []).filter((check) => FAILED.has(check.conclusion ?? "") &&
-      (required.size === 0 || required.has(check.name)));
-    if (failed.length === 0) return;
+    if (!isOpen(pr) || failed.length === 0) return;
     const commit = `${target.key}@${pr.headSha}`;
     const known = this.told.has(commit) || workspaceIds.some((id) => this.deps.toldCommit(id) === commit);
     this.told.add(commit);
     for (const id of workspaceIds) if (this.deps.toldCommit(id) !== commit) this.deps.tellCommit(id, commit);
+    const notice = { commit, prNumber: target.number, workspaceIds, checks: failed.map((check) => check.name) };
+    if (paused) { this.deps.notify({ ...notice, paused }); return; }
     if (known) return;
     const times = failed.flatMap((check) => failedAt.get(check.name) ?? []);
     const isNew = times.length > 0 ? Math.min(...times) >= this.startedAt! + this.deps.clockOffset() : seenBefore;
-    if (isNew) this.deps.notify({ commit, prNumber: target.number, workspaceIds, checks: failed.map((check) => check.name) });
+    if (isNew) this.deps.notify(notice);
   }
 
   /** Empty when nothing is required or GitHub doesn't say: then every failed check counts. */
   private async requiredNames(target: Target, { pr, checks, requiredNames }: PullRequestReading): Promise<ReadonlySet<string>> {
     const names = new Set(requiredNames);
     for (const check of checks?.checks ?? []) if (check.required) names.add(check.name);
-    if (requiredNames || !checks || (pr.state !== "ready" && pr.state !== "draft") || !pr.baseBranch) return names;
+    if (requiredNames || !checks || !isOpen(pr) || !pr.baseBranch) return names;
     const failedWithoutRule = names.size === 0 && checks.checks.some((check) => FAILED.has(check.conclusion ?? ""));
     // Everything reported has passed and GitHub still blocks: a required check may not have reported yet.
     const blockedWithoutReason = pr.mergeableState === "blocked" && checks.total > 0 && checks.pending === 0 && checks.failed === 0;
@@ -431,7 +489,7 @@ export class PullRequestWatch {
   private targets(): Map<string, Target> {
     const targets = new Map<string, Target>();
     for (const workspace of this.deps.workspaces()) {
-      const target = targetOf(workspace);
+      const target = pullRequestTarget(workspace);
       if (!target) continue;
       const shared = targets.get(target.key);
       if (shared) shared.workspaces.push(workspace);
@@ -477,6 +535,12 @@ export class PullRequestWatch {
   }
 }
 
+const isOpen = (pr: ObservedPullRequest): boolean => pr.state === "ready" || pr.state === "draft";
+
+/** Every check has an answer, and none is missing. */
+const hasReported = (checks: PrChecksResult | null): boolean => !!checks && checks.total > 0 && checks.pending === 0 && !checks.partial &&
+  !checks.expected?.length && !checks.checks.some((check) => check.status === "waiting" || check.conclusion === "action_required");
+
 const keyOf = (owner: string, repo: string, number: number): string => `${owner}/${repo}#${number}`.toLowerCase();
 
 function pullRequestPlace(url: string | null, number: number | null): { owner: string; repo: string } | null {
@@ -484,7 +548,8 @@ function pullRequestPlace(url: string | null, number: number | null): { owner: s
   return match && Number(match[3]) === number ? { owner: match[1]!, repo: match[2]! } : null;
 }
 
-function targetOf(workspace: WatchedWorkspace): Target | null {
+/** Its open pull request, by the address GitHub gave. */
+export function pullRequestTarget(workspace: WatchedWorkspace): Target | null {
   if (workspace.prNumber === null || workspace.prState === "merged" || workspace.prState === "closed") return null;
   const place = pullRequestPlace(workspace.prUrl, workspace.prNumber);
   return place && { ...place, key: keyOf(place.owner, place.repo, workspace.prNumber), number: workspace.prNumber, workspaces: [workspace] };
