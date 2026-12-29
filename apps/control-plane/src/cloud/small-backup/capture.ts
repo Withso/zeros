@@ -28,7 +28,7 @@ async function collect({ items, shared, omitted: misses }: Survey, signal: Abort
       }
       const bytes = readFile(shared.root, path, file);
       const oid = blobId(bytes, items.find(item => item.trees.length)!.trees[0]!.head);
-      if (contents.add(oid, { type: "blob", bytes })) project.push({ path, oid });
+      if (contents.add(oid, { type: "blob", bytes })) project.push({ path, oid, kind: file.kind });
       else omitted.push({ repository: "", tree: "project", path, reason: "workspace_limit" });
     }
   }
@@ -84,15 +84,15 @@ async function collect({ items, shared, omitted: misses }: Survey, signal: Abort
         const bytes = file && readFile(tree.root, path, file);
         const oid = bytes && blobId(bytes, head);
         if (!bytes || !oid || contents.add(oid, { type: "blob", bytes })) {
-          saved.edits.push({ path, ...(staged && { index: staged }), file: file && oid ? { oid, mode: file.mode } : null });
+          saved.edits.push({ path, ...(staged && { index: staged }), file: file && oid ? { oid, mode: file.mode, kind: file.kind } : null });
           continue;
         }
         skip(path, "workspace_limit");
       } else skip(path, file);
       // Even if the working copy won't fit, keep its independent staged version.
       if (staged) {
-        const entry = staged.find(e => e.stage === 0 && e.mode.startsWith("100"));
-        saved.edits.push({ path, index: staged, file: entry ? { oid: entry.oid, mode: parseInt(entry.mode, 8) & 0o777 } : null });
+        const entry = staged.find(e => e.stage === 0 && e.mode !== "160000");
+        saved.edits.push({ path, index: staged, file: entry ? { oid: entry.oid, kind: entry.mode === "120000" ? "link" : "file", mode: parseInt(entry.mode, 8) & 0o777 } : null });
       }
     }
   }

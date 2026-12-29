@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync } from "node:fs";
 import { check } from "./git.js";
 import { drive, privateFile, FILE_LIMIT } from "./format.js";
 
@@ -30,15 +30,22 @@ export function inspectFile(root: string, path: string) {
   return withParent(root, path, false, file => {
     const info = lstatSync(file, { throwIfNoEntry: false, bigint: true });
     if (!info || info.isDirectory()) return;
-    if (!info.isFile() || info.nlink !== 1n) return "unsafe" as const;
+    if (!info.isSymbolicLink() && (!info.isFile() || info.nlink !== 1n)) return "unsafe" as const;
     if (info.size > FILE_LIMIT) return "file_limit" as const;
-    return { ino: info.ino, dev: info.dev, size: info.size, mode: Number(info.mode & 0o777n),
+    const kind = info.isSymbolicLink() ? "link" as const : "file" as const;
+    return { kind, ino: info.ino, dev: info.dev, size: info.size, mode: Number(info.mode & 0o777n),
       changed: info.mtimeNs, ctime: info.ctimeNs };
   });
 }
 
 export function readFile(root: string, path: string, info: Exclude<ReturnType<typeof inspectFile>, string | undefined>) {
   const bytes = withParent(root, path, false, file => {
+    if (info.kind === "link") {
+      const text = readlinkSync(file, { encoding: "buffer" });
+      const end = lstatSync(file, { bigint: true });
+      check(end.isSymbolicLink() && info.ino === end.ino && info.dev === end.dev && info.ctime === end.ctimeNs && info.size === BigInt(text.length));
+      return text;
+    }
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const buffer = Buffer.alloc(Number(info.size) + 1);

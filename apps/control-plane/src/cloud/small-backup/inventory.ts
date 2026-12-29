@@ -81,7 +81,7 @@ export async function inventory(source: Source, signal: AbortSignal) {
       for (const marker of ["rebase-merge/orig-head", "rebase-apply/orig-head"]) {
         const info = inspectFile(dir, marker);
         if (!info) continue;
-        check(typeof info === "object" && info.size <= 65n);
+        check(typeof info === "object" && info.kind === "file" && info.size <= 65n);
         original = readFile(dir, marker, info).toString().trim();
         check(oid.test(original));
       }

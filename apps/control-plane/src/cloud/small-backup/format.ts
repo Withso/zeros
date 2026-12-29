@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 
 export type Source = { id: string; root: string; workspaceRoot: string; bases: string[] };
 export type IndexEntry = { mode: string; oid: string; stage: number };
-export type Edit = { path: string; index?: IndexEntry[]; file: { oid: string; mode: number } | null };
+export type Edit = { path: string; index?: IndexEntry[]; file: { oid: string; mode: number; kind: "file" | "link" } | null };
 export type Tree = { name: string; head: string; edits: Edit[]; original?: string };
 export type Repository = { id: string; bases: string[]; branches: [string, string][]; stashes: string[]; trees: Tree[];
   objects: string[] };
 export type Omission = { repository: string; tree: string; path: string; reason: "file_limit" | "workspace_limit" | "unsafe" | "drive" | "dependency" | "unreadable" | "missing" | "encoding" | "outside" };
 export type Payload = { type: string; bytes: Buffer };
-export type SmallBackup = { version: 2; project: { path: string; oid: string }[]; repositories: Repository[]; omitted: Omission[]; data: Map<string, Payload>; fingerprint: string; packed: Buffer };
+export type SmallBackup = { version: 2; project: { path: string; oid: string; kind: "file" | "link" }[]; repositories: Repository[]; omitted: Omission[]; data: Map<string, Payload>; fingerprint: string; packed: Buffer };
 
 export const FILE_LIMIT = 5_000_000, WORKSPACE_LIMIT = 20_000_000;
 export const drive = (path: string) => /(?:^|\/)\.context\/drive(?:-private)?(?:\/|$)/.test(path);

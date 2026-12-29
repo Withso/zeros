@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { captureSmallBackup } from "./capture.js";
@@ -53,4 +53,21 @@ it("keeps the readable repository of a project if another checkout is gone", asy
   expect(save.omitted.some(o => o.repository === "other")).toBe(true);
   await recover(save);
   await expect(captureSmallBackup([missing])).rejects.toThrow("backup_inconsistent");
+});
+
+it("keeps symbolic link text even for an external or missing target, without capturing target bytes", async () => {
+  const { main, second, source, root, recover } = edited();
+  writeFileSync(join(root, "external"), "never include this content");
+  symlinkSync("../external", join(main, ".env"));
+  symlinkSync("../main/.env", join(second, ".env"));
+  symlinkSync("missing", join(second, "broken"));
+  const save = await captureSmallBackup([source]);
+  expect(save.omitted).toEqual([]);
+  expect(save.repositories[0]?.trees[0]?.edits.find(e => e.path === ".env")?.file?.kind).toBe("link");
+  expect([...save.data.values()].some(p => p.bytes.includes("never include this content"))).toBe(false);
+  const first = await recover(save);
+  const linked = await recover(save, "topic");
+  expect(readlinkSync(join(first, ".env"))).toBe("../external");
+  expect(readlinkSync(join(linked, ".env"))).toBe("../main/.env");
+  expect(readlinkSync(join(linked, "broken"))).toBe("missing");
 });

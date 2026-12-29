@@ -1,4 +1,4 @@
-import { chmodSync, lstatSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { withParent } from "./files.js";
 import { drive, privateFile, type Repository, type SmallBackup, type Tree } from "./format.js";
 import { olderParts } from "./retention.js";
@@ -80,17 +80,18 @@ export async function restoreEdits({ root, trees }: Restored, branch: string) {
     for (const { mode, oid, stage } of entries) index.push(mode + " " + oid + " " + stage + "\t" + path + "\0");
   }
   if (index.length) await run(["update-index", "-z", "--index-info"], index.join(""));
-  for (const { path, file } of tree.edits) {
+  for (const { path, file } of linksLast(tree.edits, e => e.file?.kind)) {
     check(!drive(path));
     withParent(root, path, !!file, target => {
       const prior = lstatSync(target, { throwIfNoEntry: false });
       if (prior) {
-        check(prior.isFile() && prior.nlink === 1);
+        check(prior.isSymbolicLink() || (prior.isFile() && prior.nlink === 1));
         unlinkSync(target);
       }
       if (!file) return;
       const payload = save.data.get(file.oid);
       check(payload && payload.type === "blob");
+      if (file.kind === "link") return symlinkSync(payload.bytes, target);
       const mode = privateFile(path) ? 0o600 : file.mode;
       writeFileSync(target, payload.bytes, { mode, flag: "wx" });
       chmodSync(target, mode);
@@ -98,10 +99,14 @@ export async function restoreEdits({ root, trees }: Restored, branch: string) {
   }
 }
 
+function linksLast<T>(entries: T[], kind: (entry: T) => string | undefined) {
+  return [...entries.filter(e => kind(e) !== "link"), ...entries.filter(e => kind(e) === "link")];
+}
+
 export async function restoreProjectFiles(save: SmallBackup, root: string) {
-  for (const { path, oid } of save.project) {
+  for (const { path, oid, kind } of linksLast(save.project, p => p.kind)) {
     const payload = save.data.get(oid);
     check(payload?.type === "blob" && privateFile(path) && !drive(path));
-    withParent(root, path, true, target => writeFileSync(target, payload.bytes, { mode: 0o600, flag: "wx" }));
+    withParent(root, path, true, target => kind === "link" ? symlinkSync(payload.bytes, target) : writeFileSync(target, payload.bytes, { mode: 0o600, flag: "wx" }));
   }
 }

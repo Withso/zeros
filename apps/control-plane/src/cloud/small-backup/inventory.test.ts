@@ -15,7 +15,7 @@ it("includes hidden edits and ignored private files, excludes Drive and doesn't 
   symlinkSync("file", join(second, ".env"));
   const { trees } = await inventory(source, new AbortController().signal);
   expect(trees.map(t => [t.name, ...t.files.map(f => f.path)])).toEqual([["main", "file"], ["topic", ".context/note", ".env"]]);
-  expect(trees[1]!.files[1]!.file).toBe("unsafe");
+  expect(trees[1]!.files[1]!.file).toMatchObject({ kind: "link" });
   const file = trees[0]!.files[0]!.file;
   if (typeof file !== "object") throw new Error("missing edit");
   writeFileSync(join(main, "file"), "same");
