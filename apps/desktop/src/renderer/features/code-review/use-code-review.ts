@@ -19,6 +19,8 @@ import {
   setCodeReviewThreadResolved,
 } from "@/renderer/platform/bridge/code-review-bridge";
 import { useCloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
+import { namesRemote } from "@/renderer/platform/bridge/cloud-runtime-wire";
+import { remoteUnsupportedError } from "@/renderer/platform/bridge/remote-unavailable";
 import { codeReviewAvailable, codeReviewTarget, githubReviewAvailable, useCodeReviewAvailable } from "@/renderer/platform/bridge/code-review-availability";
 import {
   getActiveBridge,
@@ -186,6 +188,7 @@ export async function loadCodeReview(
   const { cwd, workspaceId } = codeReviewTargetFromKey(key);
   const assertOwner = () => { if (codeReviewCacheKey(cwd, workspaceId) !== key) throw new Error("The review owner changed. Open the workspace again."); };
   assertOwner();
+  if (namesRemote(cwd) || namesRemote(workspaceId)) throw remoteUnsupportedError("codeReview.list");
   if (!codeReviewAvailable({ cwd, workspaceId }))
     throw new Error("Review comments are unavailable for cloud workspaces.");
   const request = beginReviewCacheRequest(cwd);

@@ -23,12 +23,15 @@ import { useWorkspaceDispatch } from "../../state/workspace-store";
 import { useMyUserId } from "../../platform/team-sharing-state";
 import { askPillAgentName } from "../agent/ask-pill-label";
 import { ChatBox, type ChatBoxPlace } from "../agent/chat-box";
+import type { ComposerAttachment } from "../agent/composer-attachments";
 import { useComposerEditor } from "../agent/composer-editor";
+import { textFileAttachment } from "../agent/composer-editor/attachment-io";
 import { composerCardDock, composerOwnsFocus } from "../agent/composer-focus";
 import { ModelPill, PermissionToggle } from "../agent/composer-pills";
 import { FOLLOW_UP_COMPOSER_PLACEHOLDER } from "../agent/composer-placeholder";
 import { composerSendButton, composerSubmitState } from "../agent/composer-submit-action";
 import { permissionModeShowsFrame } from "../agent/model-catalog";
+import { chatAttachmentName, replyMessage, replySendBlocker } from "../agent/chat-selection";
 import { canSwitchPristineChat } from "../agent/pristine-chat";
 import { ownPrompts, usePromptRecall, type PromptRecall } from "../agent/prompt-recall";
 import { QueuedMessagesCard, type QueuedRowAction } from "../agent/queued-messages-card";
@@ -40,10 +43,12 @@ import { useAttachFilesShortcut } from "../agent/use-attach-files-shortcut";
 import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyboard";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
 import { useSendKeyNames } from "../settings/send-key";
+import { useMayRunAgents } from "./adds-to-chat";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
 import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useAgentsAskedAgain, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
 import { RemoteApprovals, useAskedPlan, useRemoteAsk } from "./remote-approvals";
+import { useRemoteBoxDeliveries } from "./remote-box-deliveries";
 import { boxContent, boxFiles, sentFiles, takeAway } from "./remote-box-files";
 import { AGENT_WROTE, CONNECTING, firstWaits, NOT_CONNECTED, pausedLabel, refusalText, senderLabel, TOO_LONG, waitingHere } from "./remote-chat-words";
 import { remoteBox } from "./letters-only";
@@ -108,16 +113,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     .map(message => message.operationId).join());
   const view = useMemo(() => landed ? { ...queued, messages: queued.messages.filter(message => !landed.split(",").includes(message.operationId)) } : queued, [landed, queued]);
   const host = bridge?.host(hostId)?.name ?? "that computer";
-  /** By their rights in this repository now, from where Create reads them. */
-  const mayRun = useSyncExternalStore(useCallback(listener => {
-    const stops = [onRemoteRouterChange(listener), bridge?.rows.subscribe(listener)];
-    return () => { for (const stop of stops) stop?.(); };
-  }, [bridge]), () => {
-    const workspaceId = parseRemoteWorkspaceKey(chat.folder)?.workspaceId, grant = bridge?.host(hostId)?.grant.repositories;
-    const repositoryId = bridge?.rows.view().find(row => row.hostId === hostId && row.workspaceId === workspaceId)?.repository.repositoryId;
-    const rights = repositoryId === undefined ? undefined : grant?.[repositoryId];
-    return !rights || rights.includes("run-agent");
-  }, () => true);
+  const mayRun = useMayRunAgents(bridge, parseRemoteWorkspaceKey(chat.folder));
 
   const [returnedCollapsed, setReturnedCollapsed] = useState(false);
   const starting = useSyncExternalStore(subscribeSends, () => sendingFrom(chatId) ?? false, () => false);
@@ -244,9 +240,14 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     if (!remotePromptFits(text)) return void toast.error(TOO_LONG);
     if (isNew && !connected) return void toast.info(firstWaits(host, machine));
     if (isNew && !agent) return;
-    await sendFromBox(queues.drafts, chatId, isNew || !!typed.attachments.length, async () => {
+    await dispatchMessage(text, typed.attachments, decision);
+  };
+  /** `beside`: what stands in the box isn't what goes. */
+  const dispatchMessage = async (text: string, attachments: readonly ComposerAttachment[], decision: "allow" | "deny", beside = false): Promise<boolean> => {
+    if (!queues) return false;
+    return sendFromBox(queues.drafts, chatId, isNew || !!attachments.length, async () => {
       // First its files, so that a plan is only answered once the message can go.
-      const files = await sentFiles(chat.folder, typed.attachments);
+      const files = await sentFiles(chat.folder, attachments);
       const answered = !!files && (plan === null || !ask.prompt || await ask.answer(ask.prompt, { decision }));
       return answered && attempt(async () => {
         if (agent && isNewRemoteChat(chatId)) {
@@ -259,8 +260,18 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
         await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...(files.length && { files }), ...rest, ...(modeId !== undefined && !left && { modeId }) });
         workspaceWork(chat.folder);
       });
-    });
+    }, beside);
   };
+  /** "Send immediately" of a reply to words in the chat. It waits for what the agent asked first, as on this Mac. */
+  const reply = async (quote: string, words: string): Promise<boolean> => {
+    if (!queues) return toast.info(CONNECTING), false;
+    const blocker = replySendBlocker({ sendInFlight: sendingFrom(chatId) !== undefined, provisioning: false, permission: ask.prompt && plan === null ? "hold" : "send" });
+    if (blocker) return toast.info(blocker.title, { description: blocker.description }), false;
+    const { text, attachQuote } = replyMessage(quote, words);
+    if (!remotePromptFits(text)) return toast.error(TOO_LONG), false;
+    return dispatchMessage(text, attachQuote ? [textFileAttachment(chatAttachmentName("selection"), quote, undefined, true)] : [], "deny", true);
+  };
+  useRemoteBoxDeliveries({ chatId, composer, open: surfaceActive && mayRun, takesFiles, connected, reply });
   /** The message that its computer keeps back while it's changed here, all of it. */
   const kept = useRef<({ id: string } & WholeMessage) | null>(null);
   const queue: QueueActions = {

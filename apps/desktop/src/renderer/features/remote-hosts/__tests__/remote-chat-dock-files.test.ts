@@ -5,10 +5,10 @@ import type { Editor } from "@tiptap/react";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
-const h = vi.hoisted(() => ({ bridge: null as unknown, listeners: new Set<() => void>(), said: [] as string[] }));
+const h = vi.hoisted(() => ({ bridge: null as unknown, listeners: new Set<() => void>(), said: [] as string[], asks: { prompt: null as object | null, plan: null as string | null, answered: [] as unknown[] } }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => h.bridge }));
 vi.mock("../../../platform/bridge/remote-router", () => ({ onRemoteRouterChange: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); } }));
-vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useAskedPlan: () => null, useRemoteAsk: () => ({ prompt: null }) }));
+vi.mock("../remote-approvals", () => ({ RemoteApprovals: () => null, useAskedPlan: () => h.asks.plan, useRemoteAsk: () => ({ prompt: h.asks.prompt, answer: async (_prompt: unknown, answer: unknown) => { h.asks.answered.push(answer); return true; } }) }));
 vi.mock("../handout-approval", () => ({ useHandoutAsks: () => false }));
 vi.mock("../../../shared/ui/primitives/elements", async original => {
   const say = (text: string) => { h.said.push(text); };
@@ -22,11 +22,15 @@ import { RemoteChatDrafts, type RemoteDraft } from "../../../platform/bridge/rem
 import type { RemotePromptAction, RemoteQueueView } from "../../../platform/bridge/remote-chat-queues";
 import { blobBase64 } from "../../../shared/lib/blob-base64";
 import { newRemoteChat } from "../../../state/remote-new-chats";
+import { useWorkspaceStore } from "../../../state/store";
 import { resetFileAttachmentTransfersForTests } from "../../agent/file-attachment-transfer";
 import { retainedAttachmentSourceIds } from "../../agent/attachment-source-retention";
 import { useSessionsStore } from "../../agent/sessions-store";
+import { clearPendingFileDeliveriesForTesting, deliverFilesToChat } from "../../agent/composer-file-attachment-delivery";
+import { clearPendingTextAttachmentsForTesting, deliverTextAttachmentToChat } from "../../agent/composer-text-attachment-delivery";
 import { setSendKey } from "../../settings/send-key";
 import { RemoteChatDock } from "../remote-chat-dock";
+import { useRemoteBox, type RemoteBox } from "../remote-box-deliveries";
 import { createDrafts } from "../remote-create-drafts";
 import { storeBytes } from "./stored-bytes";
 
@@ -45,7 +49,11 @@ beforeEach(() => {
   // jsdom reads a file only this way.
   Object.assign(Blob.prototype, { arrayBuffer(this: Blob) { return blobBase64(this).then(base64 => Uint8Array.from(Buffer.from(base64, "base64")).buffer); } });
   resetFileAttachmentTransfersForTests();
+  clearPendingTextAttachmentsForTesting();
+  clearPendingFileDeliveriesForTesting();
+  useWorkspaceStore.setState({ pendingComposerAppend: null });
   h.said.length = 0;
+  h.asks = { prompt: null, plan: null, answered: [] };
 });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -378,4 +386,132 @@ it("brings the person's own prompts back with ↑, with the files that are still
   await at.send();
   expect(w.acted).toEqual([{ do: "save", operationId: expect.any(String), text: "Look at this again", files: [plan] }]);
   expect(w.did).toEqual([]);
+});
+
+/** What a terminal's "Add to chat" hands over. */
+const log = (label = "npm test", text = "$ npm test\n1 failed") => ({ sourceKey: `terminal:${crypto.randomUUID()}`, name: "terminal-output.txt", text, label });
+const append = (text: string, chat = chatId) => act(async () => useWorkspaceStore.setState({ pendingComposerAppend: { id: crypto.randomUUID(), text, chatId: chat, source: "manual", preserveFocus: true } }));
+
+it("takes a terminal's text as a file that looks as in a Local chat, and sends it with the message", async () => {
+  const w = world(), at = await open(w);
+  await act(async () => deliverTextAttachmentToChat(chatId, log()));
+  await at.settle();
+  expect([at.pills(), w.did]).toEqual([["npm test"], ["attach terminal-output.txt"]]);
+  // Back from another chat it is still called what it was.
+  await at.leave();
+  const back = await at.again();
+  expect(back.pills()).toEqual(["npm test"]);
+  await back.quit();
+
+  const after = await open(w), [[id]] = [...w.there] as [[string, string]];
+  expect(after.pills()).toHaveLength(1);
+  await after.type("Why does this fail?");
+  await after.send();
+  expect(w.acted).toEqual([{ do: "save", operationId: expect.any(String), text: "Why does this fail?", files: [{ attachmentId: id, name: "terminal-output.txt", mimeType: "text/plain", size: 19 }] }]);
+});
+
+it("lets the person take such a text out again", async () => {
+  const w = world(), at = await open(w);
+  await act(async () => deliverTextAttachmentToChat(chatId, log()));
+  await at.settle();
+  vi.useFakeTimers();
+  await act(async () => at.named("Remove terminal-output.txt")!.click());
+  await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+  expect([at.pills(), at.drafts.get(chatId), w.did]).toEqual([[], undefined, ["attach terminal-output.txt", "detach terminal-output.txt"]]);
+});
+
+it("keeps what comes for another chat until that one is open, and gives it to that one once", async () => {
+  const w = world(), elsewhere = remoteScopedId(target, WORKSPACE), at = await open(w);
+  await act(async () => {
+    deliverTextAttachmentToChat(elsewhere, log());
+    deliverFilesToChat(elsewhere, { id: "frames", files: [file("frame 1.jpg", "image/jpeg"), file("frame 2.jpg", "image/jpeg")] });
+  });
+  await append("src/cart/total.ts:L20-22", elsewhere);
+  await at.settle();
+  expect([at.pills(), at.box().getText()]).toEqual([[], ""]);
+  await at.leave();
+  const other = await show(w, at.drafts, { id: elsewhere, folder, agentId: "claude", title: "Other" });
+  expect([other.pills(), other.box().getText()]).toEqual([["npm test", "frame 1.jpg+1"], expect.stringContaining("src/cart/total.ts:L20-22")]);
+  await other.leave();
+  const again = await show(w, at.drafts, { id: elsewhere, folder, agentId: "claude", title: "Other" });
+  expect(again.pills()).toEqual(["npm test", "frame 1.jpg", "frame 2.jpg"]);
+});
+
+it("gives a text to the box once its computer is there again", async () => {
+  const w = { ...world(), connected: false }, at = await open(w);
+  await act(async () => deliverTextAttachmentToChat(chatId, log()));
+  await at.settle();
+  expect([at.pills(), w.did]).toEqual([[], []]);
+  await at.change({ connected: true });
+  expect([at.pills(), w.did]).toEqual([["npm test"], ["attach terminal-output.txt"]]);
+  await at.change({ connected: false });
+  await at.change({ connected: true });
+  expect(at.pills()).toEqual(["npm test"]);
+});
+
+it("takes lines of a file as text, also away from its computer and where that takes no files", async () => {
+  const w = { ...world(), connected: false, takesFiles: false }, at = await open(w);
+  await append("src/cart/total.ts:L20-22");
+  expect(useWorkspaceStore.getState().pendingComposerAppend).toBeNull();
+  await at.settle();
+  await at.send();
+  await at.type("Look at");
+  await append("src/<p>a.ts:L1");
+  await at.settle();
+  await at.send();
+  expect([w.acted, h.said]).toMatchObject([[{ do: "save", text: "src/cart/total.ts:L20-22" }, { do: "save", text: expect.stringMatching(/^Look at\n+src\/<p>a\.ts:L1$/) }], []]);
+});
+
+/** What the popup over selected words in the chat gets. */
+async function popup() {
+  let box: RemoteBox | undefined;
+  const root = createRoot(document.createElement("div")), Probe = () => { box = useRemoteBox(chatId); return null; };
+  onTestFinished(() => act(() => root.unmount()));
+  await act(async () => root.render(createElement(Probe)));
+  return () => box;
+}
+
+it("adds words of the chat to the box, and only while that shows and its computer takes files", async () => {
+  const w = world(), at = await open(w), box = await popup();
+  let added = false;
+  await act(async () => { added = box()!.add("selection", "It's called withRetry now.", "It's called withRetry now."); });
+  await at.settle();
+  expect([added, at.pills(), [...w.there.values()]]).toMatchObject([true, ["It's called withRetry now."], [expect.stringMatching(/\.txt$/)]]);
+  await at.change({ connected: false });
+  await act(async () => { added = box()!.add("selection", "Another", "Another"); });
+  expect([added, at.pills().length, h.said]).toEqual([false, 1, ["Connect to that computer first."]]);
+  await at.leave();
+  expect(box()).toBeUndefined();
+  const older = await open({ ...world(), takesFiles: false });
+  expect(box()).toBeUndefined();
+  await older.leave();
+});
+
+it("sends a reply at once beside what stands in the box, and a long quote as a file", async () => {
+  const w = world(), at = await open(w), box = await popup();
+  await at.type("Not done yet");
+  let went = false;
+  await act(async () => { went = await box()!.reply("Three tries", "Make it five"); });
+  expect([went, w.acted, at.box().getText(), at.drafts.get(chatId)?.text]).toEqual([true, [{ do: "save", operationId: expect.any(String), text: "> Three tries\n\nMake it five" }], "Not done yet", "Not done yet"]);
+  await act(async () => { went = await box()!.reply("a line of words ".repeat(2_000), "Shorter"); });
+  expect([went, w.acted[1], at.pills()]).toMatchObject([true, { text: expect.stringMatching(/Shorter$/), files: [{ mimeType: "text/plain", size: 32_000 }] }, []]);
+  // Away the short one waits here, and one with a file doesn't go without it.
+  await at.change({ connected: false });
+  await act(async () => { went = await box()!.reply("a line of words ".repeat(2_000), "Shorter"); });
+  expect([went, w.acted.length, h.said.length]).toEqual([false, 2, 1]);
+  await act(async () => { went = await box()!.reply("Three tries", "Make it six"); });
+  expect([went, w.acted.length, at.box().getText()]).toEqual([true, 3, "Not done yet"]);
+});
+
+it("holds a reply back while the agent asks something, and answers a waiting plan with it", async () => {
+  h.asks.prompt = { requestId: "1" };
+  const w = world(), at = await open(w), box = await popup();
+  let went = true;
+  await act(async () => { went = await box()!.reply("Three tries", "Make it five"); });
+  expect([went, w.acted, h.asks.answered, h.said.length]).toEqual([false, [], [], 1]);
+  await at.leave();
+  h.asks.plan = "# Stop after a minute";
+  await at.again();
+  await act(async () => { went = await box()!.reply("Three tries", "Make it five"); });
+  expect([went, w.acted.length, h.asks.answered]).toEqual([true, 1, [{ decision: "deny" }]]);
 });

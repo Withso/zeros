@@ -67,6 +67,7 @@ import { Button } from "../../../shared/ui";
 import { Badge, Tooltip } from "../../../shared/ui/primitives";
 import { RunStream } from "../../../shared/ui/loading";
 import { resolveIcon } from "../../../shared/ui/icon-registry";
+import { useAddsToChat } from "../../../features/remote-hosts/adds-to-chat";
 import { useWorkspaceStore } from "../../../state/store";
 import { useShortcut } from "../../../state/shortcuts";
 import { useActiveWorkspace } from "../../../state/use-active-workspace";
@@ -963,15 +964,7 @@ export function TerminalPanel({
                   />
                 )}
               {surfaceActive && expanded && panelEntry?.kind === "run" && (
-                <Tooltip label="Attach output">
-                  <IconButton
-                    size="standard"
-                    label={`Attach ${panelEntry.title} output to chat`}
-                    onClick={() => addTerminalOutputToChat(panelEntry.id)}
-                  >
-                    <MessageSquarePlus className="text-fg2 size-3.5" />
-                  </IconButton>
-                </Tooltip>
+                <AttachRunOutput sessionId={panelEntry.id} title={panelEntry.title} />
               )}
               <Tooltip label="Undock terminal">
                 <IconButton
@@ -1187,6 +1180,22 @@ export function TerminalPanel({
         );
       })}
     </>
+  );
+}
+
+/** Hands what a run wrote to the open chat, where that chat can take it. */
+export function AttachRunOutput({ sessionId, title }: { sessionId: string; title: string }) {
+  const offered = useAddsToChat(useWorkspaceStore((state) => state.activeChatId), "file", true);
+  return offered && (
+    <Tooltip label="Attach output">
+      <IconButton
+        size="standard"
+        label={`Attach ${title} output to chat`}
+        onClick={() => addTerminalOutputToChat(sessionId)}
+      >
+        <MessageSquarePlus className="text-fg2 size-3.5" />
+      </IconButton>
+    </Tooltip>
   );
 }
 

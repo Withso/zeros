@@ -636,17 +636,17 @@ class AccessChanged extends HostFailure {
 }
 
 /** What nobody foresaw. A full disk can be behind any of it, and somebody can do something about that. */
-const unnamed = (error: unknown): "no-space" | "host-operation-failed" => noSpaceLeft(error) ? "no-space" : "host-operation-failed";
+const unnamed = (error: unknown, look?: () => boolean): "no-space" | "host-operation-failed" => noSpaceLeft(error, look) ? "no-space" : "host-operation-failed";
 
-const failureOutcome = (error: unknown): RemoteOperationOutcome => {
+const failureOutcome = (error: unknown, look?: () => boolean): RemoteOperationOutcome => {
   if (error instanceof TerminalLimitError) return { error: { code: error.code, message: error.message } };
   const code: FailureCode = error instanceof HostFailure ? error.failure 
-    : error instanceof ScriptFailure || error instanceof ArchiveFailure || error instanceof CheckoutRefused || error instanceof AttachmentRefused || error instanceof RepositoryPrepareRefused ? error.code : unnamed(error);
+    : error instanceof ScriptFailure || error instanceof ArchiveFailure || error instanceof CheckoutRefused || error instanceof AttachmentRefused || error instanceof RepositoryPrepareRefused ? error.code : unnamed(error, look);
   return { error: { code, message: FAILURES[code] } };
 };
 
 const fixedError = (code: FailureCode) => ({ code, message: FAILURES[code] });
-const hostFailed = (error?: unknown): HostResult => ({ ok: false, reason: "failed", error: fixedError(unnamed(error)) });
+const hostFailed = (error?: unknown, look?: () => boolean): HostResult => ({ ok: false, reason: "failed", error: fixedError(unnamed(error, look)) });
 
 type Allowed = { ok: true } | { ok: false; reason: HostRefusal };
 
@@ -1208,7 +1208,7 @@ export class HostAdapter {
       digest: this.digest,
       now: this.now,
     }).catch((error: unknown) => {
-      if (noSpaceLeft(error)) return null;
+      if (noSpaceLeft(error, this.deps.diskFull)) return null;
       throw error;
     });
     // Nothing begins that can't be written down first.
@@ -1265,7 +1265,7 @@ export class HostAdapter {
         return refuse("outcome-unknown");
       }
       if (error instanceof AccessChanged) changed = error.reason;
-      outcome = failureOutcome(error);
+      outcome = failureOutcome(error, this.deps.diskFull);
     }
     await this.settle(request.operationId, outcome.error ? "failed" : "succeeded", outcome);
     if (changed) return refuse(changed);
@@ -1279,7 +1279,7 @@ export class HostAdapter {
   /** Without room for how it ended the answer still says so. Its receipt stays open, so the same id never runs again. */
   private async settle(operationId: string, state: "succeeded" | "failed" | "unknown", outcome?: RemoteOperationOutcome): Promise<void> {
     try { await this.deps.ledger.settle(operationId, state, this.now(), outcome); }
-    catch (error) { if (!noSpaceLeft(error)) throw error; }
+    catch (error) { if (!noSpaceLeft(error, this.deps.diskFull)) throw error; }
   }
 
   /**
@@ -1360,7 +1360,7 @@ export class HostAdapter {
     try {
       return await this.readChecked(session, operation, destination, checked.data, includeTranscriptBinding, history, rewinds, answer);
     } catch (error) {
-      return hostFailed(error);
+      return hostFailed(error, this.deps.diskFull);
     }
   }
 
@@ -4011,7 +4011,7 @@ export class HostAdapter {
         try {
           this.deps.transcript.openTurn({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId }, provider ?? undefined);
         } catch (error) {
-          throw new HostFailure(unnamed(error));
+          throw new HostFailure(unnamed(error, this.deps.diskFull));
         }
       }
       // Recording the turn can outlast the grant: both capabilities are checked
@@ -4249,7 +4249,7 @@ export class HostAdapter {
     if (!agents) throw new HostFailure("sign-in-unavailable");
     let result: unknown;
     try { result = await agents.change(session, { operation, params } as HostAgentCommand, allowed); }
-    catch (error) { throw new HostFailure(noSpaceLeft(error) ? "no-space" : ["hostAgents.allow", "hostAgents.install"].includes(operation) ? "host-operation-failed" : "sign-in-unavailable"); }
+    catch (error) { throw new HostFailure(noSpaceLeft(error, this.deps.diskFull) ? "no-space" : ["hostAgents.allow", "hostAgents.install"].includes(operation) ? "host-operation-failed" : "sign-in-unavailable"); }
     if (typeof result === "string") throw new HostFailure(result as HostAgentRefusal);
     if (result === null) throw new AccessChanged("capability-not-granted");
     const verified = HOST_AGENT_CHANGES[operation].result.safeParse(result);
@@ -4371,7 +4371,7 @@ export class HostAdapter {
         if (state !== "complete") this.diagnose(operationId, "engine-create", error, state === "absent" ? "failed" : "unknown");
         if (state === "absent") {
           this.deps.bindings.abandonReservation(operationId);
-          throw new HostFailure(unnamed(error));
+          throw new HostFailure(unnamed(error, this.deps.diskFull));
         }
         // Only a workspace the engine proves is this reservation's own is bound:
         // an "already exists" refusal names someone else's workspace.

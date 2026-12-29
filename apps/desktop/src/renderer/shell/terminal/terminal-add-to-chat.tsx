@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Terminal } from "@xterm/xterm";
+import { useAddsToChat } from "../../features/remote-hosts/adds-to-chat";
 import { useShortcut } from "../../state/shortcuts";
+import { useWorkspaceStore } from "../../state/store";
 import { offerTerminalSelection } from "../file-search/selected-words";
 import { AddToChatPopover, offScreenRect } from "../workbench/tabs/add-to-chat-popup";
 import { addTerminalSelectionToChat } from "./terminal-chat-attach";
@@ -31,11 +33,12 @@ export function TerminalAddToChat({ term, sessionId, active, finding }: {
 }) {
   const [shown, setShown] = useState(false);
   const content = useRef<HTMLDivElement | null>(null);
+  const offered = useAddsToChat(useWorkspaceStore(state => state.activeChatId), "file", active) && active;
 
   useEffect(() => {
     setShown(false);
     const host = term?.element;
-    if (!active || finding || !term || !host) return;
+    if (!offered || finding || !term || !host) return;
     // The popup waits for the drag to finish instead of chasing the pointer.
     let pointerDown = false;
     const update = () => setShown(!pointerDown && term.hasSelection());
@@ -57,7 +60,7 @@ export function TerminalAddToChat({ term, sessionId, active, finding }: {
       host.removeEventListener("pointerdown", down, true);
       document.removeEventListener("pointerup", up, true);
     };
-  }, [term, active, finding]);
+  }, [term, offered, finding]);
 
   useEffect(() => {
     if (term?.element) return offerTerminalSelection(term.element, () => term.getSelection());
@@ -68,14 +71,14 @@ export function TerminalAddToChat({ term, sessionId, active, finding }: {
     if (term && addTerminalSelectionToChat(sessionId, term)) setShown(false);
   }, [sessionId, term]);
   useShortcut("add-selection-to-chat", () => add(), {
-    enabled: active && !!term,
+    enabled: offered && !!term,
     capture: true,
     when: ({ target }) => !!term?.hasSelection() && target instanceof Node && !!term.element?.contains(target),
   });
 
   return (
     <AddToChatPopover
-      open={shown && active && !finding}
+      open={shown && offered && !finding}
       anchorRect={anchorRect}
       contentRef={content}
       onAdd={add}
