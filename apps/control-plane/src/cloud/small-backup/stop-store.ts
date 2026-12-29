@@ -1,6 +1,9 @@
 import type pg from "pg";
 import { withSystemTx, type Tx } from "../../db.js";
 import { hashCloudV2Token } from "../tokens.js";
+import { workspaceCheckouts } from "../workspace-repositories.js";
+import { workspaceCheckoutPath, workspaceRootPath } from "../workspace-layout.js";
+import type { Source } from "./format.js";
 import { CLOUD_V2_LIVE_ACCESS } from "../workspace-access.js";
 import { type Budget } from "./deadline.js";
 import { check } from "./git.js";
@@ -16,7 +19,7 @@ type Entry = { id: string; workspace_id: string; made_at: Date; state: "pending"
 
 const lastUseSql = "greatest(w.created_at,w.machine_person_activity_at)";
 const eligible = `w.state='stopping' AND NOT w.restore_pending AND w.checkpoint_retry_fork IS NULL
-  AND w.recovery_attempt_id IS NULL AND w.execution_transition_id IS NULL
+  AND w.maintenance_attempt IS NULL AND w.recovery_attempt_id IS NULL AND w.execution_transition_id IS NULL
   AND w.worker_token_hash IS NOT NULL AND w.worker_runtime_sha256 IS NOT NULL
   AND w.worker_boot_id=w.worker_small_backup_boot_id AND w.worker_runtime_boot_id=w.worker_boot_id
   AND w.restart_stop_generation IS DISTINCT FROM w.stop_generation
@@ -86,7 +89,7 @@ export class SmallBackupStops {
         ON CONFLICT DO NOTHING RETURNING id`,
         [...params, live.boot, live.epoch, GRANT_SECONDS + (budget.end - performance.now()) / 1000, new Date(expiresAfterUse(live.last_use.getTime()))]);
       budget.check();
-      return result.rows[0] ?? null;
+      return result.rows[0] ? { id: result.rows[0].id, pin: live.pin } : null;
     });
   }
 
@@ -97,6 +100,34 @@ export class SmallBackupStops {
         count(*) FILTER (WHERE state='pending' AND upload_until<=now())::int AS pending,
         count(*) FILTER (WHERE state='retired' AND upload_until<=now())::int AS retired
       FROM cloud_v2_small_backups`)).rows[0]!);
+  }
+
+  // Use the same authorized layout as the checkpoint. The only bases a
+  // recovery may need from GitHub are those pinned at creation.
+  open(auth: Claim) {
+    return withSystemTx(this.pool, async tx => {
+      const ticket = await locked(tx, auth);
+      const id = ticket.address.workspace;
+      const layout = (await tx.query<{ repository: string; folder: string | null; checkout_path: string | null;
+        base_commit: string | null }>("SELECT repository,folder,checkout_path,base_commit FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0]!;
+      const first = { id, repository: layout.repository, folder: layout.folder, checkoutFolder: layout.checkout_path };
+      const workspaceRoot = workspaceRootPath(first);
+      const source = (id: string, root: string, base: string | null): Source => ({ id, root, workspaceRoot, bases: base ? [base] : [] });
+      const sources = [source("0", workspaceCheckoutPath(first), layout.base_commit)];
+      const { repositories, submodules } = await workspaceCheckouts(tx, first);
+      if (layout.folder) {
+        const { rows } = await tx.query<{ position: number; folder: string; base_commit: string | null }>(`SELECT position,folder,base_commit
+          FROM cloud_v2_workspace_repositories WHERE workspace_id=$1 AND position>0 ORDER BY position`, [id]);
+        check(rows.length === repositories.length && rows.length > 0);
+        rows.forEach((row, index) => {
+          const root = "/home/user/" + repositories[index]!.checkoutFolder;
+          check(root === workspaceRoot + "/" + row.folder);
+          sources.push(source(String(row.position), root, row.base_commit));
+        });
+      }
+      for (const sub of submodules) sources.push(source(sub.position + "/" + sub.gitDir, "/home/user/" + sub.checkoutFolder, sub.baseCommit));
+      return { ...ticket, plan: { sources, ...(layout.folder && { projectRoot: workspaceRoot }) } };
+    });
   }
 
   ticket(auth: Claim) {

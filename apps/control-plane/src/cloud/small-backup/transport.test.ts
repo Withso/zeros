@@ -16,6 +16,7 @@ function setup() {
   const objects = new Map<string, Buffer>();
   const key = randomBytes(32).toString("base64url");
   const store = {
+    async open() { return { ...await this.ticket(), plan: { sources: [f.source] } }; },
     async ticket() {
       return { address, latest, older: undefined, snapshot: { lastUse: address.madeAt, latest: latest?.object, older: undefined } };
     },
@@ -55,7 +56,7 @@ function setup() {
     return new Response(new Uint8Array(data.subarray(0, count)), { status: 206,
       headers: { "content-range": `bytes 0-${count-1}/${data.length}`, "content-length": String(count) } });
   };
-  const run = () => withinBudget(undefined, budget => runOnMachine({ url: "https://cloud.invalid", id, sources: [f.source] }, "fixture", budget, request));
+  const run = () => withinBudget(undefined, budget => runOnMachine({ url: "https://cloud.invalid", id }, "fixture", budget, request));
   return { ...f, run, posts, reads, objects, storage, store, key, handle,
     next: () => { address = { ...address, object: objectFor(workspace, randomUUID()) }; } };
 }

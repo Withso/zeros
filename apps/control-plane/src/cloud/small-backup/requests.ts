@@ -32,7 +32,7 @@ const request = z.discriminatedUnion("op", [
 
 // The helper can ask any replica. Only the database selects objects and checks
 // the current boot. Never put a URL, key or machine output in the command.
-export function smallBackupRequests(store: Pick<SmallBackupStops, "ticket" | "finish">, storage: ReturnType<typeof signedObjects>,
+export function smallBackupRequests(store: Pick<SmallBackupStops, "open" | "ticket" | "finish">, storage: ReturnType<typeof signedObjects>,
   keys: CloudAgentCredentialKeys) {
   function encoded(address: Address, envelope: Envelope) {
     const key = unlockKey(address, envelope, keys);
@@ -50,16 +50,19 @@ export function smallBackupRequests(store: Pick<SmallBackupStops, "ticket" | "fi
   return async (token: string, body: unknown, signal: AbortSignal): Promise<MachineTicket | { ok: true }> => {
     const input = request.parse(body);
     const auth = { token, id: input.id };
-    const { address, snapshot, latest, older } = await store.ticket(auth);
+
     signal.throwIfAborted();
     if (input.op === "ticket") {
+      const { address, snapshot, latest, older, plan } = await store.open(auth);
+      signal.throwIfAborted();
       const [url, first, second] = await Promise.all([storage.put(address.object), prior(latest), prior(older)]);
       const envelope = issueKey(address, keys);
       signal.throwIfAborted();
-      return { address, snapshot, url, latest: first, older: second, key: encoded(address, envelope),
+      return { address, snapshot, plan, url, latest: first, older: second, key: encoded(address, envelope),
         envelope: { keyVersion: envelope.keyVersion, ciphertext: envelope.ciphertext.toString("base64url"),
           nonce: envelope.nonce.toString("base64url"), authTag: envelope.authTag.toString("base64url") } };
     }
+    const { address, snapshot } = await store.ticket(auth);
     check(snapshot.lastUse === input.lastUse);
     if (input.upload) {
       const { keep, ...receipt } = input.upload;

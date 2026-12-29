@@ -57,6 +57,20 @@ database("small saves on the stopping machine", () => {
     } finally { await client.query("ROLLBACK"); client.release(); }
   });
 
+  it("offers only recorded bases for a project and never infers a base from a machine ref", async () => {
+    await pool.query(`UPDATE cloud_v2_workspaces SET folder='project',checkout_path='project/app',base_commit=repeat('b',40) WHERE id=$1`, [id]);
+    await pool.query("UPDATE cloud_v2_workspace_repositories SET folder='app' WHERE workspace_id=$1", [id]);
+    await pool.query(`INSERT INTO cloud_v2_workspace_repositories(workspace_id,position,repository,folder,branch,base_branch,base_commit)
+      VALUES($1,1,'fixture/lib','lib','topic','main',repeat('c',40))`, [id]);
+    await pool.query("INSERT INTO cloud_v2_github_sources(workspace_id,source_repository,repository_id) VALUES($1,'fixture/lib',43)", [id]);
+    const claim = await reserve();
+    const { plan } = await new SmallBackupStops(pool).open({ token: "fixture", id: claim!.id });
+    expect(plan).toEqual({ projectRoot: "/home/user/project", sources: [
+      { id: "0", root: "/home/user/project/app", workspaceRoot: "/home/user/project", bases: ["b".repeat(40)] },
+      { id: "1", root: "/home/user/project/lib", workspaceRoot: "/home/user/project", bases: ["c".repeat(40)] },
+    ] });
+  });
+
   const stop = { id, boatSandboxId: "bx_fixture", stopGeneration: "3" };
   const reserve = (supports = true) => withinBudget(undefined, budget =>
     new SmallBackupStops(pool).reserve(stop, async pin => supports && pin === "a".repeat(64), budget));

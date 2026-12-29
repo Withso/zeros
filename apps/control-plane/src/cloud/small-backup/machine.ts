@@ -7,10 +7,11 @@ import { writeOnMachine } from "./transfer.js";
 
 type ListGrant = { address: Address; size: number; listBytes: number; url: string; key: string };
 export type MachineTicket = {
+  plan: { sources: Source[]; projectRoot?: string };
   address: Address; snapshot: Snapshot; url: string; latest: ListGrant | undefined; older: ListGrant | undefined;
   key: string; envelope: { keyVersion: number; ciphertext: string; nonce: string; authTag: string };
 };
-export type MachineInput = { url: string; id: string; sources: Source[]; projectRoot?: string };
+export type MachineInput = { url: string; id: string };
 
 // Runs on the stopped worker's machine. The stock credential is sent only to
 // the configured control plane. Storage gets single-object, short-lived URLs.
@@ -68,6 +69,6 @@ export async function runOnMachine(input: MachineInput, token: string, budget: B
         };
       } };
     },
-  }), input, budget, count => { omitted = count; });
+  }), ticket.plan, budget, count => { omitted = count; });
   return { result, bytes, omitted };
 }
