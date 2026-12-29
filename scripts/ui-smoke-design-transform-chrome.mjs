@@ -159,7 +159,7 @@ export async function runDesignFrameResizeLayoutToolsSmoke({ page, check }) {
   );
   // Pointing at a padding or gap field in the Style panel shows that space on
   // the canvas, as hovering it there would; leaving or blurring clears it.
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const activeSpaces = () =>
     page.evaluate(() =>
       [...document.querySelectorAll('[data-design-frame="home.html"] [data-design-frame-layout-owner] [data-active]')]
@@ -468,7 +468,7 @@ const savedFrameGeneration = (page, file = "home.html") =>
 
 async function typeSize(page, width, height) {
   await showPropertiesTab(page);
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   for (const [label, value] of [["W", width], ["H", height]]) {
     const input = layout.locator(`input[aria-label="${label}"]`);
     await input.click();
@@ -537,7 +537,7 @@ export async function runDesignTinySelectionSmoke({ page, check }) {
   }));
   const before = await geometry();
   const generationBeforeMove = await savedFrameGeneration(page);
-  const widthField = page.locator('[data-design-layout-section] input[aria-label="W"]');
+  const widthField = page.locator('[data-design-size-section] input[aria-label="W"]');
   await widthField.evaluate((node) => { node.dataset.smokeBeforeMove = ""; });
   const box = await canvasFrame.boundingBox();
   const handles = await canvasFrame.locator(".zd-design-selection-handle").count();
@@ -569,7 +569,7 @@ export async function runDesignTinySelectionSmoke({ page, check }) {
   try {
     await expect.poll(() => savedFrameSize(page), { timeout: 10_000 }).toBe("110 × 110");
   } catch (error) {
-    const width = page.locator('[data-design-layout-section] input[aria-label="W"]');
+    const width = page.locator('[data-design-size-section] input[aria-label="W"]');
     const state = await page.evaluate(async () => {
       const { designWorkspaceSnapshotCache } =
         await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");

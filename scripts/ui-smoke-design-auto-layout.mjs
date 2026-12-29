@@ -14,7 +14,7 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
   );
   await openLayersDrawer(page);
   const layers = page.locator("[data-design-sidebar-panel]");
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const editor = page.locator("[data-design-style-editor]");
   const runtime = page.frameLocator(
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
@@ -26,13 +26,11 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
     await waitForDesignInspectorSelection(page);
     await expect(editor).toBeVisible();
   };
-  // W and H end in their sizing word (px, %, Hug, Fill), which opens the
-  // axis's sizing menu; its accessible name carries the current mode.
   const sizingButton = (dimension) =>
-    layout.getByRole("button", { name: new RegExp(`^${dimension} sizing: `) });
+    layout.getByRole("combobox", { name: `${dimension} sizing`, exact: true });
   const sizing = async (dimension, name) => {
     await sizingButton(dimension).click();
-    await page.getByRole("menuitemradio", { name, exact: true }).click();
+    await page.getByRole("option", { name, exact: true }).click();
   };
   // Seed both the saved fixture and iframe from the same source. Patching only
   // the live DOM let a later save/revalidation restore unrelated fixture CSS.
@@ -43,12 +41,11 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
     layout.getByRole("button", { name: "Auto layout: None", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
   check(
-    "None keeps geometry and its fixed sizing word visible and hides automatic padding, gap and sizing limits",
+    "None keeps geometry and its fixed sizing word visible and has no gap or added sizing limits",
     (await layout.getByLabel("W", { exact: true }).count()) === 1 &&
       (await layout.getByLabel("Gap", { exact: true }).count()) === 0 &&
-      (await sizingButton("Width").getAttribute("aria-label")) ===
-        "Width sizing: Fixed" &&
-      (await layout.getByText("Sizing limits", { exact: true }).count()) === 0,
+      (await sizingButton("Width").innerText()) === "Fixed" &&
+      (await layout.locator("[data-design-layout-limits]").count()) === 0,
   );
   await layout
     .getByRole("button", { name: "Auto layout: Vertical", exact: true })
@@ -61,7 +58,7 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
       heading.evaluate((element) => getComputedStyle(element).position),
     )
     .toBe("relative");
-  await expect(layout.getByLabel("Horizontal", { exact: true })).toBeVisible();
+  await expect(layout.getByLabel("Horizontal padding", { exact: true })).toBeVisible();
   check(
     "enabling auto layout includes previously drawn children in flow",
     true,
@@ -75,16 +72,15 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
   await sizingButton("Width").click();
   check(
     "parent resizing exposes Hug and optional limits without Fill",
-    (await page.getByRole("menuitemradio", { name: "Hug", exact: true }).count()) ===
+    (await page.getByRole("option", { name: "Hug", exact: true }).count()) ===
       1 &&
       (await page
-        .getByRole("menuitemradio", { name: "Fill", exact: true })
+        .getByRole("option", { name: "Fill", exact: true })
         .count()) === 0,
   );
-  await page
-    .getByRole("menuitem", { name: "Add min width…", exact: true })
-    .click();
-  const minimum = layout.getByLabel("Min W", { exact: true });
+  await page.keyboard.press("Escape");
+  await layout.getByRole("button", { name: "Add smallest", exact: true }).click();
+  const minimum = layout.getByLabel("Smallest width", { exact: true });
   await minimum.fill("120");
   await expect
     .poll(() =>
@@ -102,13 +98,13 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
     true,
   );
   await layout
-    .getByRole("button", { name: "Remove min width", exact: true })
+    .getByRole("button", { name: "Remove smallest", exact: true })
     .click();
   await sizing("Width", "Fixed");
   await layout.getByLabel("W", { exact: true }).fill("300");
   await layout.getByLabel("W", { exact: true }).press("Enter");
-  await layout.getByLabel("Horizontal", { exact: true }).fill("16");
-  await layout.getByLabel("Horizontal", { exact: true }).press("Enter");
+  await layout.getByLabel("Horizontal padding", { exact: true }).fill("16");
+  await layout.getByLabel("Horizontal padding", { exact: true }).press("Enter");
   await expect
     .poll(() =>
       hero.evaluate((element) => [
@@ -120,8 +116,8 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
   await layout
     .getByRole("button", { name: "Independent padding", exact: true })
     .click();
-  await layout.getByLabel("Right", { exact: true }).fill("24");
-  await layout.getByLabel("Right", { exact: true }).press("Enter");
+  await layout.getByLabel("Right padding", { exact: true }).fill("24");
+  await layout.getByLabel("Right padding", { exact: true }).press("Enter");
   await expect
     .poll(() =>
       hero.evaluate((element) => [
@@ -133,7 +129,7 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
   check("padding supports paired axes and independent sides", true);
   await select("home-heading");
   check(
-    "text keeps its own Fill and cannot be converted to a layout container",
+    "text keeps its own color and cannot be converted to a layout container",
     (await layout
       .getByRole("group", { name: "Auto layout", exact: true })
       .count()) === 0 &&
@@ -143,7 +139,7 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
         .locator('[data-design-style-property="background-color"]')
         .count()) === 0,
   );
-  const fill = editor.getByLabel("Fill", { exact: true });
+  const fill = editor.getByLabel("Color", { exact: true });
   await fill.fill("#112233");
   await fill.press("Enter");
   await expect
@@ -164,15 +160,17 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
         getComputedStyle(element).backgroundColor === "rgba(0, 0, 0, 0)",
     ),
   );
-  await sizingButton("Height").click();
+  await sizingButton("Height").press("Enter");
+  await expect(page.getByRole("listbox")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(sizingButton("Height")).toBeFocused();
   await select("home-hero");
   await layout.getByLabel("Gap", { exact: true }).fill("12");
   await layout.getByLabel("Gap", { exact: true }).press("Enter");
-  await layout
-    .getByRole("button", { name: "Align children bottom right", exact: true })
-    .click();
+  const align = (place) => layout.getByRole("button", { name: `Align children ${place}`, exact: true });
+  await align("right").click();
+  await expect.poll(() => hero.evaluate((el) => el.style.alignItems)).toBe("flex-end");
+  await align("bottom").click();
   await expect
     .poll(() =>
       hero.evaluate((element) => [
@@ -181,22 +179,16 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
       ]),
     )
     .toEqual(["flex-end", "flex-end"]);
-  await layout
-    .getByRole("button", { name: "Align children bottom right", exact: true })
-    .press("ArrowLeft");
-  await expect
-    .poll(() => hero.evaluate((element) => element.style.alignItems))
-    .toBe("center");
-  await expect(
-    layout.locator('[aria-label="Align children"] button[tabindex="0"]'),
-  ).toHaveCount(1);
-  check(
-    "the alignment pad supports pointer and arrow-key changes with one tab stop",
-    true,
-  );
-  await layout
-    .getByRole("button", { name: "Auto spacing", exact: true })
-    .click();
+  // A keyboard entry into the group gives its arrows to the buttons.
+  await align("center").press("Tab");
+  await expect(align("right")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(align("center")).toBeFocused();
+  await expect(align("center")).toHaveAttribute("aria-pressed", "true");
+  await expect(align("bottom")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => hero.evaluate((el) => el.style.alignItems)).toBe("center");
+  check("each alignment axis keeps its own selection when an arrow moves focus", true);
+  await layout.getByRole("switch", { name: "Spread evenly", exact: true }).click();
   await expect
     .poll(() =>
       hero.evaluate((element) => [
@@ -206,21 +198,19 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
     )
     .toEqual(["space-between", "0px"]);
   await expect(
-    layout.getByRole("button", { name: "Use fixed gap", exact: true }).first(),
+    layout.getByRole("button", { name: "Gap: Auto", exact: true }).first(),
   ).toBeVisible();
-  const autoAlignment = layout.getByRole("button", {
-    name: "Align children middle center",
-    exact: true,
-  });
-  await autoAlignment.focus();
-  await autoAlignment.press("ArrowUp");
-  await expect(autoAlignment).toBeFocused();
+  await expect(align("middle")).toBeDisabled();
+  await align("center").press("ArrowRight");
+  await expect(align("right")).toBeFocused();
+  await align("right").press("ArrowLeft");
+  await expect(align("center")).toBeFocused();
   check(
     "Auto spacing releases the numeric gap and keeps keyboard focus on available alignment points",
     true,
   );
   await layout
-    .getByRole("button", { name: "Use fixed gap", exact: true })
+    .getByRole("button", { name: "Gap: Auto", exact: true })
     .first()
     .click();
 
@@ -267,11 +257,11 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
   );
   check(
     "the narrow inspector has consistent type and no horizontal overflow",
-    await editor.evaluate((element) => {
-      const input = element.querySelector("input");
+    await layout.evaluate((element) => {
+      const input = element.querySelector('input[aria-label="Opacity"]');
       return (
-        element.scrollWidth <= element.clientWidth &&
-        getComputedStyle(input).fontSize === "12px" &&
+        element.clientWidth > 0 && element.scrollWidth <= element.clientWidth &&
+        getComputedStyle(input).fontSize === "13px" &&
         !getComputedStyle(input).fontFamily.toLowerCase().includes("mono")
       );
     }),
@@ -304,8 +294,8 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
   await expect
     .poll(() => canvas.evaluate((el) => parseFloat(el.style.width)))
     .toBe(200);
-  await layout.getByLabel("Horizontal", { exact: true }).fill("20");
-  await layout.getByLabel("Horizontal", { exact: true }).press("Enter");
+  await layout.getByLabel("Horizontal padding", { exact: true }).fill("20");
+  await layout.getByLabel("Horizontal padding", { exact: true }).press("Enter");
   await expect
     .poll(() => root.evaluate((el) => el.style.paddingLeft))
     .toBe("20px");
@@ -330,16 +320,13 @@ export async function runDesignAutoLayoutSmoke({ page, check }) {
     true,
   );
   await layout
-    .getByRole("button", { name: "Wrap children", exact: true })
+    .getByRole("switch", { name: "Wrap", exact: true })
     .click();
   const crossGap = layout.getByLabel("Column gap", { exact: true });
   await expect(crossGap).toBeVisible();
-  const fixedGap = layout
-    .getByRole("button", { name: "Use fixed gap", exact: true })
-    .first();
-  if (await fixedGap.count()) await fixedGap.click();
-  await layout.getByLabel("Gap", { exact: true }).fill("12");
-  await layout.getByLabel("Gap", { exact: true }).press("Enter");
+  const rowGap = layout.getByLabel("Row gap", { exact: true });
+  await rowGap.fill("12");
+  await rowGap.press("Enter");
   await crossGap.fill("8");
   await crossGap.press("Enter");
   await expect
@@ -370,7 +357,7 @@ export async function runDesignNestedOffsetsSmoke({ page, check }) {
   );
   await openLayersDrawer(page);
   const layers = page.locator("[data-design-sidebar-panel]");
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const position = page.locator("[data-design-position-section]");
   const editor = page.locator("[data-design-style-editor]");
   const runtime = page.frameLocator(
@@ -417,14 +404,15 @@ export async function runDesignNestedOffsetsSmoke({ page, check }) {
     })
     .toBe(true);
   await select("home-heading");
-  await expect(position.getByLabel("X", { exact: true })).toHaveValue("0");
-  await expect(position.getByLabel("Y", { exact: true })).toHaveValue("0");
+  await expect(position.getByRole("switch", { name: "Free in its frame" })).toHaveAttribute("aria-checked", "false");
+  await expect(position.getByLabel("X", { exact: true })).toHaveCount(0);
+  await expect(position.getByLabel("Y", { exact: true })).toHaveCount(0);
   check("vertical auto layout stacks nested frames from the parent's top-left, without their old offsets", true);
 
   // The frame itself is a document: nothing past its edges is drawn on the
   // canvas. Its Clip content stays its own overflow and says so.
   await page.locator('[data-design-frame="home.html"] [data-design-frame-label]').click();
-  const clip = layout.getByRole("checkbox", { name: "Clip content", exact: true });
+  const clip = layout.getByRole("switch", { name: "Clip content", exact: true });
   await expect(clip).toBeEnabled();
   await expect(layout.locator('[title^="The canvas always clips a frame"]')).toHaveCount(1);
   // A layer inside it has no such note.

@@ -186,18 +186,19 @@ const themeVariablesHarness = new URLSearchParams(window.location.search).has(
 const numberTokenHarness = new URLSearchParams(window.location.search).has(
   "numberToken",
 );
-const DESIGN_TOKENS_HOME_SOURCE = `<!doctype html>
-<html>
-  <head>
-    <style data-zeros-layer-order="">@layer reset;</style>
-    <style data-zeros-style-source="app">
+const DESIGN_TOKENS_APP_STYLES = `
       @layer theme, utilities;
       @layer theme { :root { --primary-button-bg: darkslategray; --primary-button-fg: white; } }
       @layer utilities {
         .bg-primary-button-bg { background-color: var(--primary-button-bg); }
         .text-primary-button-fg { color: var(--primary-button-fg); }
       }
-    </style>
+`;
+const DESIGN_TOKENS_HOME_SOURCE = `<!doctype html>
+<html>
+  <head>
+    <style data-zeros-layer-order="">@layer reset;</style>
+    <style data-zeros-style-source="app">${DESIGN_TOKENS_APP_STYLES}</style>
     <style data-zeros-source="tokens.css">
       :root { --brand: rebeccapurple;${numberTokenHarness ? " --tracking: -1px;" : ""} }
       .title { color: var(--brand);${numberTokenHarness ? " letter-spacing: var(--tracking);" : ""} }
@@ -688,6 +689,7 @@ const pricingSource = componentOptionsHarness ? COMPONENT_OPTIONS_SOURCE : `<!do
 async function main() {
   const workbenchHarness = new URLSearchParams(location.search).has("workbench");
   const selectionReferencesHarness = new URLSearchParams(location.search).has("selectionReferences");
+  if (selectionReferencesHarness) delayedOperations.add("design.frame.delete");
   // Saved frame pictures are keyed by their Design directory.
   const picturesHarness = new URLSearchParams(location.search).has("pictures");
   const pagesHarness = new URLSearchParams(location.search).has("pages");
@@ -1619,6 +1621,10 @@ async function main() {
         }
       }
       if (message.op === "file.read") {
+        if (designTokensHarness && message.params?.path === HARNESS_STYLE_SOURCES[0]!.path) {
+          return { type: "WORKSPACE_RESPONSE", result: { kind: "text", path: message.params.path,
+            bytes: DESIGN_TOKENS_APP_STYLES.length, content: DESIGN_TOKENS_APP_STYLES } };
+        }
         if (String(message.params?.path ?? "").startsWith("North One - Design/design-system/")) await harnessDesignSystemReadGate();
         const read = harnessDesignSystemRead(message.params?.path, harnessDesignSystemServed());
         if (read) return { type: "WORKSPACE_RESPONSE", result: read };
@@ -3275,7 +3281,7 @@ async function main() {
         documentKey: designFrameDocumentKey,
         resources: designRendererResources,
         previews: designFramePreviews,
-        measurement: measureContinuityHarness || layoutGestureHarness ? {
+        measurement: measureContinuityHarness || layoutGestureHarness || selectionReferencesHarness ? {
           engineDelayMs, retained: retainedContinuityHarness, requests: delayedRequests, runtime: useDesignRuntimeStore, commits: profilerCommits,
           snapshot: () => currentWorkspaceSnapshot,
           refresh: (id: string) => designWorkspaceSnapshotCache.invalidate(id),

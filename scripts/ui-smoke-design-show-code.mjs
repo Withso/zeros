@@ -1,3 +1,4 @@
+import { expectOpenedDesignSource } from "./ui-smoke-design-helpers.mjs";
 import { expect } from "@playwright/test";
 
 // "Show the code" in the new Design tab: the
@@ -23,14 +24,6 @@ export async function runDesignShowCodeSmoke({ page, check }) {
       ui.setPanels("ws_design_harness", { propertiesOpen: false, layersDrawerOpen: false });
     });
   };
-  /** The words at the place that opened last, read from the file itself. */
-  const opened = (words) => expect.poll(() => page.evaluate(async () => {
-    const [, path, line, column] = /^(.*):(\d+):(\d*)$/.exec(window.__zerosHarnessOpenedFiles.at(-1) ?? "") ?? [];
-    if (!path) return null;
-    const { readWorkspaceFile } = await import("/apps/desktop/src/renderer/platform/files.ts");
-    const { content } = await readWorkspaceFile("/tmp/north-one", path);
-    return `${path} ${content.split("\n")[line - 1].slice((column || 1) - 1).trim()}`;
-  }), { timeout: 15_000 }).toMatch(words);
   const point = async (id) => {
     const frame = page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]').first();
     const box = await frame.boundingBox();
@@ -53,7 +46,7 @@ export async function runDesignShowCodeSmoke({ page, check }) {
 
   await open("styleOrigins&componentOptions&palette");
   await menu("home-calc");
-  await opened(/^North One - Design\/home\.html <div data-oid="home-calc"/);
+  await expectOpenedDesignSource(page, /^North One - Design\/home\.html <div data-oid="home-calc"/);
   check("a right-click opens the file at the layer", true);
 
   await select("home-legacy");
@@ -61,7 +54,7 @@ export async function runDesignShowCodeSmoke({ page, check }) {
   await page.keyboard.type("code");
   await expect(page.getByRole("option").first()).toContainText("Show the code");
   await page.keyboard.press("Enter");
-  await opened(/<div data-oid="home-legacy"/);
+  await expectOpenedDesignSource(page, /<div data-oid="home-legacy"/);
   check("⌘K opens the file of what is selected", true);
 
   await select("home-calc");
@@ -73,7 +66,7 @@ export async function runDesignShowCodeSmoke({ page, check }) {
   await expect(page.locator("[data-design-style-card]")).toBeVisible();
   await shot("1-value");
   await page.locator('[data-design-card-action="code"]').click();
-  await opened(/home\.html width: calc\(100% - 48px\)/);
+  await expectOpenedDesignSource(page, /home\.html width: calc\(100% - 48px\)/);
   check("a value opens its rule, at the line that says it", await page.locator("[data-design-style-card]").count() === 0);
 
   const written = (property) => more.locator(`[data-design-advanced-property="${property}"] input`);
@@ -89,7 +82,7 @@ export async function runDesignShowCodeSmoke({ page, check }) {
   await written("width").hover();
   await expect(page.locator("[data-design-style-card]")).toBeVisible();
   await page.locator('[data-design-card-action="code"]').click();
-  await opened(/home\.html width: calc\(100% - 48px\)/);
+  await expectOpenedDesignSource(page, /home\.html width: calc\(100% - 48px\)/);
   check("a value the browser works out stands below as written, with the way to its line", true);
 
   // The browser reports a value and a selector in its own spelling.

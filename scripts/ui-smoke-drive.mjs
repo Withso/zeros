@@ -23,7 +23,7 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await rail.click();
   await expect(entry).toBeVisible();
   const place = folder => page.evaluate(async lastWorkspaceFolder => {
-    const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/store.ts");
+    const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/store.tsx");
     useWorkspaceStore.setState({ lastWorkspaceFolder });
   }, folder);
   await place("remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222");
@@ -223,6 +223,14 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
     await row(path).click();
   const original = page.viewportSize();
   await page.setViewportSize({ width: 800, height: 640 });
+  // The sidebar gives space back on small windows. Exercise both sides of
+  // the 32rem Drive file breakpoint using the width of the file itself.
+  const filePane = page.locator('[class~="@container/drive-file"]');
+  const paneWidth = () => filePane.evaluate((element) => element.clientWidth);
+  await expect.poll(paneWidth).toBeGreaterThanOrEqual(512);
+  await expect(button(crumbs, "planning")).toBeVisible();
+  await page.setViewportSize({ width: 720, height: 640 });
+  await expect.poll(paneWidth).toBeLessThan(512);
   await expect(crumbs.getByText("…", { exact: true })).toBeVisible();
   await expect(button(crumbs, "planning")).toHaveCount(0);
   await expect(button(crumbs, "quarterly")).toBeVisible();

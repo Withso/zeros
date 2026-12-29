@@ -1,7 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The signs of components in the new Design tab (a staff switch, off by
-// default): the main component, a variant and an instance carry their own
+// In Design, the main component, a variant and an instance carry their own
 // sign at the name, in Layers and on the card, and the sign of a selected
 // instance leads to its main.
 // DESIGN_COMPONENT_SIGNS_SHOTS=<dir> saves pictures for review.

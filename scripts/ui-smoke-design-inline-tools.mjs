@@ -24,7 +24,7 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
       .first();
   const input = () => page.locator("input[data-design-inline-spacing-input]");
   const guide = (side) => frame.locator(`[data-design-parent-guide="${side}"]`);
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const children = ["home-heading", "home-copy", "home-action"];
   const sides = ["top", "right", "bottom", "left"];
   const assert = (ok, detail) => {
@@ -179,7 +179,7 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
     await painted();
   }
 
-  async function camera(zoom, panX = 40, panY = 50) {
+  async function camera(zoom, panX = 270, panY = 68) {
     await page.evaluate(
       async (viewport) => {
         const { useDesignWorkspaceUiStore } =
@@ -212,60 +212,19 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
 
   async function css(patch, id = "home-hero") {
     const before = await saved(id);
-    // Every tab panel stays mounted; only the selected tab is showing.
-    const cssTab = page.getByRole("tab", { name: "Code", exact: true });
-    if ((await cssTab.getAttribute("aria-selected")) !== "true") await cssTab.click();
-    const editor = page.locator(
-      '.cm-content[aria-label="Computed CSS declarations"]',
-    );
-    await editor.waitFor({ timeout: 3_000 });
-    // Preserve shorthand text. Expanding it through CSSStyleDeclaration would
-    // introduce deletions that mask the longhand-preservation regression.
-    const declarations = new Map(
-      (await editor.innerText())
-        .split(";")
-        .filter((line) => line.includes(":"))
-        .map((line) => {
-          const colon = line.indexOf(":");
-          return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()];
-        }),
-    );
-    let changed = false;
-    for (const [key, value] of Object.entries(patch)) {
-      changed ||=
-        value === null
-          ? declarations.has(key)
-          : declarations.get(key) !== value;
-      if (value === null) declarations.delete(key);
-      else declarations.set(key, value);
-    }
-    if (changed) {
-      const replacement = [...declarations]
-        .map(([key, value]) => `${key}: ${value};`)
-        .join("\n");
-      // fill() selects through the DOM, racing CodeMirror's own selection, and
-      // can insert before the old text; the parser then keeps the old values.
-      // Select through CodeMirror's key binding and require an exact replacement.
-      await editor.focus();
-      await editor.press("ControlOrMeta+A");
-      await page.keyboard.insertText(replacement);
-      await verify(
-        () => editor.innerText(),
-        (value) => value === replacement,
-        "CSS editor contains exactly the requested replacement",
-      );
-      await committed(before, id);
-      await verify(
-        () =>
-          page
-            .locator("[data-design-computed-css-editor]")
-            .getAttribute("aria-busy"),
-        (value) => value === "false",
-        "CSS inspector finished saving",
-      );
-    }
-    await page.locator("[data-design-inspector]").getByRole("tab", { name: "Design", exact: true }).click();
-    await painted();
+    // Seed the same authored declarations through the normal edit lane.
+    // In particular, do not expand shorthand into longhands in the fixture.
+    await page.evaluate(async ({ nodeId, styles }) => {
+      const { updateDesignNodeStylesCached, designWorkspaceSnapshotCache } =
+        await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+      const workspace = "ws_design_harness";
+      const home = designWorkspaceSnapshotCache.peekSnapshot(workspace).data.frames
+        .find(({ file }) => file === "home.html");
+      await updateDesignNodeStylesCached(workspace, {
+        frame: home.file, sourceVersion: home.sourceVersion, nodeId, styles,
+      });
+    }, { nodeId: id, styles: patch });
+    await committed(before, id);
   }
 
   async function beginDrag(control, dx, dy, modifiers = []) {
@@ -1264,10 +1223,10 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
           await css({ height: "260px" }, "home-heading");
           await select("home-hero");
           await layout
-            .getByRole("button", { name: /^Height sizing: / })
+            .getByRole("combobox", { name: "Height sizing", exact: true })
             .click();
           await page
-            .getByRole("menuitemradio", { name: "Hug", exact: true })
+            .getByRole("option", { name: "Hug", exact: true })
             .click();
           await pixels("width", 600);
           await pixels("height", 300);
@@ -2267,10 +2226,10 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
     );
     const hero = await geometry("home-hero");
     await layout
-      .getByRole("button", { name: /^Height sizing: / })
+      .getByRole("combobox", { name: "Height sizing", exact: true })
       .click();
     await page
-      .getByRole("menuitemradio", { name: "Hug", exact: true })
+      .getByRole("option", { name: "Hug", exact: true })
       .click();
     const hugged = await verify(
       frameSnapshot,
@@ -2587,7 +2546,7 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
     ],
   ]);
 
-  await run(41, "a radius dot sits at the corner radius and shows only near it", [
+  await run(41, "a corner point keeps its inset while the displayed radius follows the drag", [
     [
       "hover, drag label and inset",
       async () => {
@@ -2596,15 +2555,15 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
         await page.mouse.move(1, 1);
         const dot = frame.locator('[data-design-radius-handle="top-left"]');
         await dot.waitFor({ state: "attached", timeout: 3_000 });
-        const opacity = () => dot.evaluate((element) => getComputedStyle(element).opacity);
+        const opacity = () => dot.evaluate((element) => getComputedStyle(element.parentElement).opacity);
         await verify(opacity, (value) => value === "0", "The dot is hidden with the pointer away");
         const hero = await screenBox();
         const offset = async () => {
           const rect = await dot.boundingBox();
           return Math.round(rect.x + rect.width / 2 - hero.x);
         };
-        const radius = parseFloat(await style("border-top-left-radius"));
-        await verify(offset, (value) => near(value, Math.max(12, radius)), "The dot starts at the radius inset");
+        await pixels("border-top-left-radius", 20);
+        await verify(offset, (value) => near(value, 16), "The point starts at the 16 px inset");
         const start = center(await dot.boundingBox());
         await page.mouse.move(start.x + 14, start.y + 10, { steps: 3 });
         await verify(opacity, (value) => value === "1", "The dot shows with the pointer near it");
@@ -2612,11 +2571,13 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
         await page.mouse.down();
         await page.mouse.move(start.x + 16, start.y + 16, { steps: 6 });
         const label = await verify(
-          () => dot.getAttribute("data-value"),
+          () => dot.locator(".zd-design-corner-value").textContent(),
           (value) => /^\d+$/.test(value ?? ""),
           "The drag label is the radius number only",
         );
-        await verify(offset, (value) => near(value, Math.max(12, Number(label)), 2), "The dot follows the dragged radius");
+        await verify(offset, (value) => near(value, 16), "The point stays in place");
+        assert(Number(label) === 36 && (await dot.getAttribute("aria-valuenow")) === label,
+          "The visible and accessible values both track the radius");
         await page.mouse.up();
         await verify(
           async () => (await saved()).text?.match(/border-radius:\s*(\d+)px/)?.[1] ?? null,
