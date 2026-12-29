@@ -73,6 +73,41 @@ describe("worktree recovery seed (app-data; .zeros retired)", () => {
     expect(getWorkspaceById(ws.id)?.path).toBe(ws.path);
   });
 
+  it.each(["app-data", "legacy"])("recovers the same branch in both folders from %s", source => {
+    const base = makeWs(root);
+    for (const [id, folder, branch] of [["one", "a", "topic"], ["two", "b", "topic"],
+      ["three", "a", "extra"]]) {
+      const ws = { ...base, id, branch, repoRoot: path.join(root, folder), path: path.join(worktreesRoot(), "repo", id) };
+      mkdirSync(ws.repoRoot, { recursive: true });
+      mkdirSync(ws.path, { recursive: true });
+      const file = source === "legacy" ? path.join(ws.path, ".zeros", "workspace.json") : worktreeSeedPath(ws.path);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify(ws));
+    }
+    expect(seedFromDisk()).toMatchObject({ inserted: 3, skipped: 0 });
+    const first = getWorkspaceById("one")!.repoSlug;
+    expect(getWorkspaceById("two")!.repoSlug).not.toBe(first);
+    expect(getWorkspaceById("three")!.repoSlug).toBe(first);
+
+    expect(seedFromDisk().inserted).toBe(0);
+  });
+
+  it.each(["app-data", "legacy"])("continues the %s scan after a failed insert", source => {
+    const ws = makeWs(root);
+    const directory = source === "legacy" ? path.dirname(ws.path) : path.dirname(path.dirname(worktreeSeedPath(ws.path)));
+    for (const id of ["a", "b", "c"]) {
+      const folder = path.join(directory, id);
+      const home = source === "legacy" ? path.join(folder, ".zeros") : folder;
+      mkdirSync(home, { recursive: true });
+      writeFileSync(path.join(home, "workspace.json"), JSON.stringify({
+        ...ws, id, path: folder, branch: id === "b" ? {} : id,
+      }));
+    }
+    expect(seedFromDisk()).toMatchObject({ inserted: 2, skipped: 1 });
+    expect(getWorkspaceById("a")).not.toBeNull();
+    expect(getWorkspaceById("c")).not.toBeNull();
+  });
+
   it.each(["../outside", "repo.*", "a".repeat(10_000)])("refuses an invalid recovered repository slug without deleting the checkout", repoSlug => {
     const ws = makeWs(root);
     mkdirSync(path.dirname(worktreeSeedPath(ws.path)), { recursive: true });

@@ -39,6 +39,7 @@ export interface EngineProject {
 
 /** Minimal slice of a workspace needed to seed a repo row. */
 interface WorkspaceSeed {
+  placement?: string;
   repoSlug: string;
   repoRoot: string;
 }
@@ -49,12 +50,12 @@ interface WorkspaceSeed {
  *  `realpathSync.native` folds symlinks when the folder exists. Missing paths
  *  are tolerated for tests and stale DB rows, which still need stable handling.
  */
-export function canonicalRepoRoot(repoRoot: string): string {
+export function canonicalRepoRoot(repoRoot: string, requirePresent = false): string {
   const resolved = path.resolve(repoRoot);
   try {
     return realpathSync.native(resolved);
   } catch {
-    return resolved;
+    return requirePresent ? "" : resolved;
   }
 }
 
@@ -104,6 +105,7 @@ function toProject(r: RepoRow): EngineProject {
 export function ensureReposFromWorkspaces(workspaces: WorkspaceSeed[]): void {
   const db = openZerosDb();
   const seen = new Set<string>();
+  const added = new Set<string>();
   const exists = db.prepare("SELECT 1 FROM repos WHERE root_path = ?");
   const insert = db.prepare(
     `INSERT INTO repos
@@ -113,10 +115,12 @@ export function ensureReposFromWorkspaces(workspaces: WorkspaceSeed[]): void {
   const now = Date.now();
   const tx = db.transaction((rows: WorkspaceSeed[]) => {
     for (const w of rows) {
+      if ((w.placement && w.placement !== "local") || !path.isAbsolute(w.repoRoot)) continue;
       const root = canonicalRepoRoot(w.repoRoot);
       if (!root || seen.has(root)) continue;
       seen.add(root);
       if (exists.get(root)) continue;
+      added.add(root);
       insert.run({
         id: projectIdForRoot(root),
         canonical_id: randomUUID(),
@@ -126,8 +130,116 @@ export function ensureReposFromWorkspaces(workspaces: WorkspaceSeed[]): void {
         added_at: now,
       });
     }
+    separateRepoSlugs(added);
   });
-  tx(workspaces);
+  tx.immediate(workspaces);
+}
+
+const checkedSlugs = new WeakMap<ReturnType<typeof openZerosDb>, string[]>();
+
+function slugTaken(slug: string): boolean {
+  return !!openZerosDb().prepare(`SELECT 1 FROM repos WHERE repo_slug = ?
+    UNION ALL SELECT 1 FROM workspaces WHERE repo_slug = ? LIMIT 1`).get(slug, slug);
+}
+
+export function freeRepoSlug(base: string): string {
+  for (let i = 2; ; i++) {
+    const slug = base.slice(0, 254 - String(i).length) + "-" + i;
+    if (!slugTaken(slug)) return slug;
+  }
+}
+
+// Older windows can send the original slug again. Resolve collisions in
+// registration order, keeping the existing index readable by those windows.
+function separateRepoSlugs(added: Set<string>): void {
+  const db = openZerosDb();
+  if (added.size) checkedSlugs.delete(db);
+  const missing = checkedSlugs.get(db);
+  if (missing && !missing.some(root => canonicalRepoRoot(root, true))) return;
+  try {
+    const offline = db.transaction(() => {
+      // A missing folder keeps its registration-time identity. If it returns
+      // through a link, the next list read can join the two aliases again.
+      const unavailable = new Set<string>();
+      const roots = new Map<string, string>();
+      const rootOf = (saved: string) => {
+        if (!roots.has(saved)) {
+          const real = canonicalRepoRoot(saved, true);
+          if (!real) unavailable.add(saved);
+          roots.set(saved, real || saved);
+        }
+        return roots.get(saved)!;
+      };
+      const registrations = db.prepare(`SELECT id, COALESCE(root_path, '') AS root_path, repo_slug FROM repos
+        WHERE repo_slug <> '' ORDER BY added_at, id`)
+        .all() as { id: string; root_path: string; repo_slug: string }[];
+      const projects = registrations.filter(p => path.isAbsolute(p.root_path));
+      const workspaces = db.prepare("SELECT DISTINCT repo_root, repo_slug, placement FROM workspaces")
+        .all() as { repo_root: string; repo_slug: string; placement: string }[];
+      const registered = new Set(registrations.map(p => p.repo_slug));
+      const owner = (w: typeof workspaces[number]) => w.placement === "local" && path.isAbsolute(w.repo_root)
+        ? rootOf(w.repo_root) : null;
+      // Only local registrations compete on restart, including hidden and
+      // offline folders. Other reservations affect newly assigned slugs only.
+      const first = new Map<string, string>();
+      const reserved = new Set<string>();
+      if (added.size) {
+        for (const p of registrations) if (!path.isAbsolute(p.root_path)) reserved.add(p.repo_slug);
+        for (const row of workspaces) {
+          const root = owner(row);
+          if (!projects.some(p => p.repo_slug === row.repo_slug && rootOf(p.root_path) === root))
+            reserved.add(row.repo_slug);
+        }
+      }
+      const assigned = new Map<string, string>();
+      const overlaps = db.prepare(`SELECT 1 FROM workspaces a JOIN workspaces b ON lower(a.branch) = lower(b.branch)
+        WHERE a.repo_root = ? AND a.repo_slug = ? AND b.repo_slug = ? LIMIT 1`);
+      for (const project of projects) {
+        const slug = project.repo_slug;
+        const root = rootOf(project.root_path);
+        if (!first.has(slug)) first.set(slug, root);
+        // An earlier offline root reserves its slug. A later offline root
+        // could be a dangling link to it, so wait to rename that one.
+        if (unavailable.has(project.root_path)) continue;
+        const taken = first.get(slug) !== root || (added.has(project.root_path) && reserved.has(slug));
+        const preferred = assigned.get(root) ?? (taken ? null : slug);
+        if (preferred === slug) { assigned.set(root, slug); continue; }
+        const rows = workspaces.filter(w => owner(w) === root && w.repo_slug === slug);
+        const collides = (candidate: string) => rows.some(row => overlaps.get(row.repo_root, slug, candidate));
+        const previous = workspaces.find(w => owner(w) === root && !registered.has(w.repo_slug) &&
+          !workspaces.some(other => other.repo_slug === w.repo_slug && owner(other) !== root) &&
+          !collides(w.repo_slug));
+        const next = preferred || previous?.repo_slug || freeRepoSlug(slug);
+        assigned.set(root, next);
+        db.prepare("UPDATE repos SET repo_slug = ? WHERE id = ?").run(next, project.id);
+        for (const row of rows) {
+          // A returning alias can already hold the same branch under both
+          // slugs. Retain that reservation instead of dropping either row.
+          db.prepare(`UPDATE workspaces SET repo_slug = ?
+            WHERE repo_root = ? AND repo_slug = ? AND placement = 'local'
+            AND NOT EXISTS (SELECT 1 FROM workspaces b WHERE b.repo_slug = ?
+              AND lower(b.branch) = lower(workspaces.branch))`).run(next, row.repo_root, slug, next);
+        }
+      }
+      return [...unavailable];
+    })();
+    checkedSlugs.set(db, offline);
+  } catch {
+    console.warn("[projects] Could not separate duplicate repository names");
+  }
+}
+
+/** A branch can be opened before the renderer registers the second clone. */
+export function workspaceRepoSlug(root: string, proposed: string): string {
+  const project = projectForRoot(root);
+  if (project?.repoSlug) return project.repoSlug;
+  const db = openZerosDb();
+  const real = canonicalRepoRoot(root);
+  const rows = db.prepare("SELECT repo_root, repo_slug FROM workspaces WHERE placement = 'local' ORDER BY archived_at IS NOT NULL")
+    .all() as { repo_root: string; repo_slug: string }[];
+  const own = rows.find(row => canonicalRepoRoot(row.repo_root) === real);
+  if (own) return own.repo_slug;
+  return slugTaken(proposed) ? freeRepoSlug(proposed) : proposed;
 }
 
 /** All projects, seeded from the given workspaces first. The shape the
@@ -162,11 +274,16 @@ interface ProjectInput {
 }
 
 /** Insert or update a repo by root. Preserves the existing id + added_at on
- *  update; refreshes the curated fields (name / slug / origin). New rows retain
+ *  update; refreshes the name and origin while retaining the registered slug. New rows retain
  *  the cached Origin revision so rebuilding the registry does not reset CAS. */
 export function upsertRepoByRoot(p: ProjectInput): void {
+  bulkUpsertRepos([p]);
+}
+
+function writeProject(p: ProjectInput, added: Set<string>): void {
   if (!p.repoRoot) return;
   const root = canonicalRepoRoot(p.repoRoot);
+  if (!openZerosDb().prepare("SELECT repo_slug FROM repos WHERE root_path = ?").pluck().get(root)) added.add(root);
   openZerosDb()
     .prepare(
       `INSERT INTO repos
@@ -174,7 +291,7 @@ export function upsertRepoByRoot(p: ProjectInput): void {
        VALUES (@id, @canonical_id, @name, @repo_slug, @remote_url, @origin_revision, @root_path, @added_at)
        ON CONFLICT(root_path) DO UPDATE SET
          name       = excluded.name,
-         repo_slug  = COALESCE(NULLIF(excluded.repo_slug, ''), repos.repo_slug),
+         repo_slug  = COALESCE(NULLIF(repos.repo_slug, ''), excluded.repo_slug),
          remote_url = CASE WHEN @origin_provided = 1 AND (repos.hidden = 1 OR repos.origin_revision = @origin_revision)
            THEN excluded.remote_url ELSE repos.remote_url END,
          origin_revision = repos.origin_revision + CASE
@@ -411,7 +528,9 @@ export function renameRepoByRoot(repoRoot: string, name: string): void {
 export function bulkUpsertRepos(projects: ProjectInput[]): void {
   const db = openZerosDb();
   const tx = db.transaction((rows: ProjectInput[]) => {
-    for (const p of rows) upsertRepoByRoot(p);
+    const added = new Set<string>();
+    for (const p of rows) writeProject(p, added);
+    separateRepoSlugs(added);
   });
   tx(projects);
 }
