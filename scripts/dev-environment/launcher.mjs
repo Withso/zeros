@@ -173,10 +173,13 @@ async function start(workspace, profile) {
     const tunnel = await ensureTunnel(workspace, profile.cloudflare); signal.throwIfAborted();
     await configureTunnel(workspace, profile.cloudflare, ports); signal.throwIfAborted();
     await ensureWorkosWebhook(workspace, profile); signal.throwIfAborted();
-    // The switches this start runs with: recorded, so --doctor can say what the running stack has.
-    workspace.state.cloudSwitches = cloudV2Switches(process.env); saveWorkspace(workspace);
-    const apiEnv = { ...env, ...backendEnvironment(workspace, profile, ports, runId, { ZEROS_CLOUD_V2_RUNTIME_SHA256: runtime, ...cloudV2Switches(process.env),
-      ...(process.env.ZEROS_CLOUD_ACTING_USER_DEFAULT === undefined ? {} : { ZEROS_CLOUD_ACTING_USER_DEFAULT: process.env.ZEROS_CLOUD_ACTING_USER_DEFAULT }) }),
+    // Keep the local rehearsal's saved capability names readable across launcher versions.
+    // The full retention rehearsal also requires Keep and age-based removal.
+    workspace.state.cloudSwitches = { ...cloudV2Switches(process.env), CLOUD_V2_READY_COPIES_ENABLED: "true",
+      CLOUD_V2_PERSONAL_CLOUD_ENABLED: "true", CLOUD_V2_RETENTION_ENABLED: "false" };
+    saveWorkspace(workspace);
+    const apiEnv = { ...env, ...backendEnvironment(workspace, profile, ports, runId,
+      { ZEROS_CLOUD_V2_RUNTIME_SHA256: runtime, ...cloudV2Switches(process.env) }),
       ...(process.env.ZEROS_CLOUD_V2_RUNTIME_PREVIOUS_SHA256 ? { CLOUD_V2_RUNTIME_PREVIOUS_SHA256: process.env.ZEROS_CLOUD_V2_RUNTIME_PREVIOUS_SHA256 } : {}) };
     const apiCwd = path.join(root, "apps/control-plane"), logs = privateDirectory(workspace.directory, "logs");
     processes.start("Control plane", process.execPath, watch

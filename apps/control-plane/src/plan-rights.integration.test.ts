@@ -123,7 +123,8 @@ database("organization plan comparison", () => {
       writeWorkspace: await allowed(store.rename(id, userId, "Changed")),
       createWorkspace: await allowed(store.createWorkspace({ id: randomUUID(), organizationId: orgId, creatorUserId: userId,
         name: "New", repository: "example/repo", branch: `new-${id}`, baseBranch: "main", computerBuildId: null })),
-      cloudBots: await allowed(withSystemTx(pool, tx => authorizeCloudBotOwner(tx, orgId, userId, true))),
+      // Compare the plan's right alone. The staff rule is tested separately.
+      cloudBots: await allowed(withSystemTx(pool, tx => authorizeCloudBotOwner(tx, orgId, userId, true, "active", true))),
       connectAgentLogin: await allowed(logins.put({ ownerUserId: userId, organizationId: orgId, credentialId: randomUUID(),
         operationId: randomUUID(), expectedRevision: 0, displayName: "Fixture", material: { kind: "cursor-api-key", apiKey: "synthetic-fixture" } })),
       handover: places.some(place => place.id === orgId),
@@ -207,6 +208,21 @@ database("organization plan comparison", () => {
       await withSystemTx(pool, tx => assertJoinCapacity(tx, org, guest));
       const lines = (await read(true)).filter(line => line.orgId === org);
       for (const line of lines) await checkGates(line, "pro");
+    } finally { configureOrganizationPlans(pool, false); }
+  });
+
+  it("requires both a Bot plan and a staff role for the same person", async () => {
+    const user = await person("free");
+    const paid = await group([user]), free = await group([user]);
+    await give(paid, "lite");
+    await give(free, "free");
+    const canUseBots = (org: string) => allowed(withSystemTx(pool, tx => authorizeCloudBotOwner(tx, org, user, true)));
+    configureOrganizationPlans(pool, true);
+    try {
+      expect(await canUseBots(paid)).toBe(false);
+      await pool.query("UPDATE users SET staff_role='developer' WHERE id=$1", [user]);
+      expect(await canUseBots(paid)).toBe(true);
+      expect(await canUseBots(free)).toBe(false);
     } finally { configureOrganizationPlans(pool, false); }
   });
 
