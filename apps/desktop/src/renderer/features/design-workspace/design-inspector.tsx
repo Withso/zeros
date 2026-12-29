@@ -4155,8 +4155,11 @@ export const DesignInspector = React.memo(function DesignInspector({
                   if (written) showCode({ frame: frame.file, nodeId: written.nodeId, style: written });
                 } : undefined}
                 onAskAgent={askAgentToChange}
-                onOpenControls={controlsAbove ? () => inspectorRef.current?.querySelector("[data-design-panel-controls]")?.scrollIntoView({ block: "start" })
-                  : selectionKind === "main-root" ? () => selectInspectorTab("options") : undefined}
+                onOpenControls={controlsAbove ? () => {
+                  // The two controls wrappers use display: contents. Only the
+                  // rows inside them have a box to scroll to.
+                  inspectorRef.current?.querySelector("[data-design-panel-controls] [data-option-row]")?.scrollIntoView({ block: "start" });
+                } : selectionKind === "main-root" ? () => selectInspectorTab("options") : undefined}
               >
                 <DesignColorRevalidatingContext.Provider value={!elementDetails && !editsDisabled && styleActive}>
                 <DesignStyleEditor
