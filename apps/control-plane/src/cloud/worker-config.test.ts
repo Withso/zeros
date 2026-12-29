@@ -73,6 +73,14 @@ it("requires explicit opt-in for agent progress and rejects ambiguous values", (
   expect(loadConfig({ ...base, CLOUD_V2_AGENT_PROGRESS_ENABLED: "false" }).cloudV2?.agentProgress).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_AGENT_PROGRESS_ENABLED: "1" })).toThrow("CLOUD_V2_AGENT_PROGRESS_ENABLED");
 });
+it("requires explicit opt-in for program activity and rejects ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.programActivity).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_PROGRAM_ACTIVITY_ENABLED: " TRUE " }).cloudV2?.programActivity).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_PROGRAM_ACTIVITY_ENABLED: "false" }).cloudV2?.programActivity).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_PROGRAM_ACTIVITY_ENABLED: "1" })).toThrow("CLOUD_V2_PROGRAM_ACTIVITY_ENABLED");
+});
 it("keeps the worker watchdog off until a deployment opts in, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
