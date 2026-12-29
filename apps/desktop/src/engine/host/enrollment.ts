@@ -226,14 +226,14 @@ export class EnrolledHost {
       this.deps.say(DIRECTORY_PROBLEM_TEXT[reason]);
       if (reason === "refused") void this.tell();
     },
-    ask: (...[question, signal]: Parameters<AskDirectory>) => {
+    ask: (...args: Parameters<AskDirectory>) => {
       // The answer before this one is saved by now.
       const before = this.letIn;
       this.letIn = this.listed();
       if (this.letIn === false && before !== false) void this.tell();
       return (this.send ??= askDirectoryAt(this.people!.read()!.origin, {
         reportRoom: () => { void this.named?.requested().catch(() => {}); },
-      }))(question, signal);
+      }))(...args);
     },
   };
 

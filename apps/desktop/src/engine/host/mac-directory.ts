@@ -6,13 +6,13 @@ import { DirectoryNotAnswered, type AskDirectory } from "./directory-requests";
 
 const channel = "mac-directory";
 const envelope = z.strictObject({ channel: z.literal(channel), id: z.uuid() });
-const request = envelope.extend({ signed: RemoteSignedTextSchema.nullable() });
+const request = envelope.extend({ signed: RemoteSignedTextSchema.nullable(), showing: z.boolean().optional() });
 /** `refused`: Zeros' own status, which decides when it is asked again. `paused`: it paused connections for everyone. */
 const reply = envelope.extend({ result: z.unknown(), refused: z.int().optional(), paused: z.boolean().optional() });
 type Send = (value: object) => void;
 
 export function askThroughConnector(child: EventEmitter, send: Send): AskDirectory {
-  return async (signed, signal) => {
+  return async (signed, signal, showing) => {
     signal.throwIfAborted();
     const id = randomUUID();
     return new Promise((resolve, reject) => {
@@ -38,7 +38,7 @@ export function askThroughConnector(child: EventEmitter, send: Send): AskDirecto
       child.once("exit", cancel);
       child.on("message", receive);
       signal.addEventListener("abort", cancel, { once: true });
-      send({ channel, id, signed });
+      send({ channel, id, signed, ...(showing !== undefined && { showing }) });
     });
   };
 }
@@ -59,7 +59,7 @@ export function serveDirectory(parent: EventEmitter, send: Send, ask: AskDirecto
     pending?.stop.abort();
     const stop = new AbortController();
     pending = { id, stop };
-    void ask(signed, stop.signal).then(result => ({ result }), (error: unknown) =>
+    void ask(signed, stop.signal, message.data.showing).then(result => ({ result }), (error: unknown) =>
       ({ result: null, ...(error instanceof DirectoryNotAnswered && { refused: error.status, paused: error.paused }) })).then(answer => {
       if (stop.signal.aborted) return;
       pending = undefined;
