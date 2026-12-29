@@ -241,6 +241,7 @@ async function collect(sources: Source[], projectRoot: string | undefined, signa
 async function pack({ project, repositories, omitted, contents }: Awaited<ReturnType<typeof collect>>, signal: AbortSignal) {
   const manifest = { version: 2 as const, project, repositories, omitted };
   const header = Buffer.from(JSON.stringify({ ...manifest, parts: [...contents.data].map(([id, p]) => [id, p.type, p.bytes.length]) }) + "\n");
+  check(header.length <= WORKSPACE_LIMIT);
   const digest = createHash("sha256");
   const packed: Buffer[] = [];
   await pipeline(function* () {
