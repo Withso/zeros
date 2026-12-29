@@ -45,7 +45,8 @@ function pointer(row: Entry): Pointer {
 
 async function locked(tx: Tx, { id, token }: Claim) {
   await tx.query("SET LOCAL lock_timeout = '100ms'; SET LOCAL statement_timeout = '1s'");
-  const current = (await tx.query<{ workspace: string; last_use: Date }>(`SELECT w.id AS workspace, ${lastUseSql} AS last_use
+  const current = (await tx.query<{ workspace: string; last_use: Date; remaining: number }>(`SELECT w.id AS workspace, ${lastUseSql} AS last_use,
+      floor(extract(epoch FROM (b.upload_until-clock_timestamp()))*1000)::int - ${GRANT_SECONDS * 1000} AS remaining
     FROM cloud_v2_workspaces w JOIN cloud_v2_small_backups b ON b.live_workspace_id=w.id
     WHERE b.id=$1 AND b.state='pending' AND b.boat_sandbox_id=w.boat_sandbox_id AND b.stop_generation=w.stop_generation
       AND b.access_epoch=w.access_epoch AND b.attempt_id=w.worker_boot_id AND w.worker_token_hash=$2
@@ -59,7 +60,7 @@ async function locked(tx: Tx, { id, token }: Claim) {
   const slot = (state: string) => rows.find(row => row.state === state && row.expires_at.getTime() > lastUse);
   const latest = slot("latest"), older = latest && slot("older");
   const snapshot: Snapshot = { latest: latest && address(latest).object, older: older && address(older).object, lastUse };
-  return { address: address(pending), snapshot, latest: latest && pointer(latest), older: older && pointer(older) };
+  return { remainingMs: current.remaining, address: address(pending), snapshot, latest: latest && pointer(latest), older: older && pointer(older) };
 }
 
 export class SmallBackupStops {

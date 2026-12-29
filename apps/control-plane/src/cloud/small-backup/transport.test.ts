@@ -18,7 +18,7 @@ function setup() {
   const store = {
     async open() { return { ...await this.ticket(), plan: { sources: [f.source] } }; },
     async ticket() {
-      return { address, latest, older: undefined, snapshot: { lastUse: address.madeAt, latest: latest?.object, older: undefined } };
+      return { remainingMs: 4900, address, latest, older: undefined, snapshot: { lastUse: address.madeAt, latest: latest?.object, older: undefined } };
     },
     finish: vi.fn(async (_auth, _snapshot, save?: Pointer) => {
       if (save) latest = save;
@@ -84,6 +84,17 @@ it("refuses a size mismatch and an envelope from a different object", async () =
   await f.run();
   await expect(f.handle("fixture", f.posts[1], new AbortController().signal)).rejects.toThrow();
   expect(f.store.finish).toHaveBeenCalledTimes(1);
+});
+
+it("refuses confirmation before HEAD when the shared stop budget is exhausted", async () => {
+  const f = setup();
+  const ticket = f.store.ticket.bind(f.store);
+  vi.spyOn(f.store, "ticket").mockImplementationOnce(ticket).mockImplementationOnce(async () => ({
+    ...await ticket(), remainingMs: 0,
+  }));
+  await expect(f.run()).rejects.toThrow();
+  expect(f.storage.head).not.toHaveBeenCalled();
+  expect(f.store.finish).not.toHaveBeenCalled();
 });
 
 it("binds a create-only PUT and exact GET range in the storage signatures without contacting storage", async () => {

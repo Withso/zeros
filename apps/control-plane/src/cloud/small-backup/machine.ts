@@ -1,4 +1,4 @@
-import type { Budget } from "./deadline.js";
+import { withinBudget, type Budget } from "./deadline.js";
 import type { Source } from "./format.js";
 import { check } from "./git.js";
 import type { Address } from "./object.js";
@@ -7,6 +7,7 @@ import { writeOnMachine } from "./transfer.js";
 
 type ListGrant = { address: Address; size: number; listBytes: number; url: string; key: string };
 export type MachineTicket = {
+  remainingMs: number;
   plan: { sources: Source[]; projectRoot?: string };
   address: Address; snapshot: Snapshot; url: string; latest: ListGrant | undefined; older: ListGrant | undefined;
   key: string; envelope: { keyVersion: number; ciphertext: string; nonce: string; authTag: string };
@@ -18,21 +19,27 @@ export type MachineInput = { url: string; id: string };
 export async function runOnMachine(input: MachineInput, token: string, budget: Budget, request = fetch) {
   const endpoint = new URL(input.url);
   check(endpoint.protocol === "https:");
-  async function call(op: string, fields = {}) {
+  async function call(op: string, fields = {}, signal = budget.signal) {
     budget.check();
-    const result = await request(endpoint, { method: "POST", redirect: "error", signal: budget.signal,
+    const result = await request(endpoint, { method: "POST", redirect: "error", signal,
       headers: { authorization: "Bearer " + token, "content-type": "application/json" },
       body: JSON.stringify({ op, id: input.id, ...fields }) });
     check(result.ok);
     return result.json();
   }
+  const started = performance.now();
   const ticket = await call("ticket") as MachineTicket;
+  const remaining = Math.floor(Math.min(budget.end, started + ticket.remainingMs) - performance.now());
+  check(remaining > 0);
+  return withinBudget(budget.signal, scoped => writeTicket(ticket, request, scoped, async upload => {
+    const answer = await call("finish", { lastUse: ticket.snapshot.lastUse, upload }, scoped.signal);
+    check(answer && typeof answer === "object" && "ok" in answer && answer.ok === true);
+  }), remaining);
+}
+
+async function writeTicket(ticket: MachineTicket, request: typeof fetch, budget: Budget, finish: (upload?: unknown) => Promise<void>) {
   const { snapshot, address, envelope } = ticket;
   let bytes = 0, omitted = 0;
-  const finish = async (upload?: unknown) => {
-    const answer = await call("finish", { lastUse: snapshot.lastUse, upload });
-    check(answer && typeof answer === "object" && "ok" in answer && answer.ok === true);
-  };
   const result = await writeOnMachine(read => ({
     snapshot: async () => snapshot,
     recheck: async () => { budget.check(); }, // finish rechecks the database under the lock

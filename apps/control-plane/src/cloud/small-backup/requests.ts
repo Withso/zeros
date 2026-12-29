@@ -2,6 +2,7 @@ import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from 
 import { z } from "zod";
 import type { CloudAgentCredentialKeys } from "../../agent-credentials/agent-credential-envelope.js";
 import { presignCloudStorage, type StaticCloudStorage } from "../storage-credentials.js";
+import { withinBudget } from "./deadline.js";
 import { check } from "./git.js";
 import { issueKey, unlockKey, type Envelope } from "./keys.js";
 import type { MachineTicket } from "./machine.js";
@@ -52,21 +53,25 @@ export function smallBackupRequests(store: Pick<SmallBackupStops, "open" | "tick
     } catch { return; } // An unreadable list cannot prevent the next save.
   }
   return async (token: string, body: unknown, signal: AbortSignal): Promise<MachineTicket | { ok: true }> => {
+    const started = performance.now();
+    // Include time already spent reaching and waiting for the database.
+    const left = (ms: number) => Math.max(0, Math.floor(ms - (performance.now() - started)));
     const input = request.parse(body);
     const auth = { token, id: input.id };
 
     signal.throwIfAborted();
     if (input.op === "ticket") {
-      const { address, snapshot, latest, older, plan } = await store.open(auth);
+      const { address, snapshot, latest, older, plan, remainingMs } = await store.open(auth);
+      check(left(remainingMs) > 0);
       signal.throwIfAborted();
       const [url, first, second] = await Promise.all([storage.put(address.object), prior(latest), prior(older)]);
       const envelope = issueKey(address, keys);
       signal.throwIfAborted();
-      return { address, snapshot, plan, url, latest: first, older: second, key: encoded(address, envelope),
+      return { remainingMs: left(remainingMs), address, snapshot, plan, url, latest: first, older: second, key: encoded(address, envelope),
         envelope: { keyVersion: envelope.keyVersion, ciphertext: envelope.ciphertext.toString("base64url"),
           nonce: envelope.nonce.toString("base64url"), authTag: envelope.authTag.toString("base64url") } };
     }
-    const { address, snapshot } = await store.ticket(auth);
+    const { address, snapshot, remainingMs } = await store.ticket(auth);
     check(snapshot.lastUse === input.lastUse);
     if (input.upload) {
       const { keep, ...receipt } = input.upload;
@@ -75,7 +80,8 @@ export function smallBackupRequests(store: Pick<SmallBackupStops, "open" | "tick
       // Reopen the server-issued envelope against this exact object before
       // accepting a receipt. R2 confirms length, recovery checks all bytes.
       unlockKey(address, receipt.envelope, keys).fill(0);
-      check(await storage.head(address.object, signal) === receipt.size);
+      const size = await withinBudget(signal, budget => storage.head(address.object, budget.signal), left(remainingMs));
+      check(size === receipt.size);
       signal.throwIfAborted();
       await store.finish(auth, snapshot, { ...address, ...receipt }, keep && snapshot[keep]);
     } else await store.finish(auth, snapshot);
