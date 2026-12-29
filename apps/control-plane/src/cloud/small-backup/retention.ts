@@ -1,11 +1,19 @@
 import type { Repository, SmallBackup } from "./format.js";
 
-export type Saves = { latest: SmallBackup; older?: SmallBackup };
+export type Saves = { latest: SmallBackup; older?: SmallBackup; expiresAt: number };
 
-export function remember(previous: Saves | undefined, latest: SmallBackup, policy: "single" | "beside"): Saves {
-  const complete = previous?.latest.omitted.length ? previous.older : previous?.latest;
-  if (policy === "beside" && latest.omitted.length && complete) return { latest, older: complete };
-  return { latest };
+export function available(saves: Saves | undefined, now: number) {
+  return saves && now < saves.expiresAt ? saves : undefined;
+}
+
+// Both slots follow the workspace's real use. Capturing or reading a save
+// never starts a new fourteen-day period.
+export function remember(previous: Saves | undefined, latest: SmallBackup, lastUse: number): Saves {
+  const current = available(previous, lastUse);
+  const complete = current?.latest.omitted.length ? current.older : current?.latest;
+  const expiresAt = lastUse + 14 * 86_400_000;
+  if (latest.omitted.length && complete) return { latest, older: complete, expiresAt };
+  return { latest, expiresAt };
 }
 
 // Absence alone can mean a deliberate deletion. Recover older edits only

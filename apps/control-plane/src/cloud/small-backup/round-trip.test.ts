@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { fixture, git } from "./fixture.test-helper.js";
 import { captureSmallBackup } from "./capture.js";
-import { remember } from "./retention.js";
+import { available, remember } from "./retention.js";
 import { restoreBranches, restoreEdits, restoreProjectFiles } from "./restore.js";
 
 // Decode only this fixture's compressed bytes, so a missing manifest field
@@ -117,10 +117,15 @@ it("can keep the newest partial beside a complete save without reviving intentio
   const partial = await captureSmallBackup([source]);
   writeFileSync(join(main, "new"), "latest");
   const latest = await captureSmallBackup([source]);
-  const prior = remember(undefined, complete, "beside");
-  const pair = remember(remember(prior, partial, "beside"), latest, "beside");
+  const lastUse = Date.UTC(2026, 5, 1);
+  const prior = remember(undefined, complete, lastUse);
+  const pair = remember(remember(prior, partial, lastUse), latest, lastUse);
   expect(pair.older === complete && pair.latest === latest).toBe(true);
-  expect(remember(prior, latest, "single").older).toBeUndefined();
+  const end = lastUse + 14 * 86_400_000;
+  expect(available(pair, end - 1) === pair).toBe(true);
+  expect(available(pair, end)).toBeUndefined();
+  expect(remember(pair, latest, end).older).toBeUndefined();
+  expect(remember(undefined, latest, lastUse).older).toBeUndefined();
   const target = fresh();
   const restored = await restoreBranches(pair.latest, "repo", target, pair.older);
   expect([...restored.trees.keys()]).toEqual(["recovered/main", "recovered/topic", "recovered/older-main"]);
@@ -133,7 +138,7 @@ it("can keep the newest partial beside a complete save without reviving intentio
   expect(existsSync(join(other, "drop"))).toBe(false);
   rmSync(join(main, ".env"));
   rmSync(join(main, "new"));
-  const empty = remember(pair, await captureSmallBackup([source]), "beside");
+  const empty = remember(pair, await captureSmallBackup([source]), lastUse);
   expect(empty.older).toBeUndefined();
   expect(empty.latest.data.size).toBe(0);
 });
