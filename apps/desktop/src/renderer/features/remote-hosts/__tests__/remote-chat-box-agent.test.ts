@@ -48,7 +48,7 @@ it("offers with / what the chat's agent there takes, and nothing that only this 
   expect(dock!.sent).toHaveBeenCalledExactlyOnceWith(DOCK_CHAT, expect.objectContaining({ do: "save", text: "/deploy staging" }));
 });
 
-it("leaves @ and # as they are typed", async () => {
+it("leaves @ and # as typed when the computer cannot list files", async () => {
   const { type, box } = await open(SAID);
   await type("@");
   expect([listed(), document.querySelector("[data-composer-suggestions]")]).toEqual([[], null]);
@@ -105,4 +105,14 @@ it("has no ring with a computer from before, and offers what every such agent ta
   await type("/");
   expect(listed().join("\n")).toContain("/init");
   expect(listed().join("\n")).not.toContain("/restart");
+});
+
+it("offers the chat's skills but no compact action in a queued edit", async () => {
+  const { queue, draw, press, type } = await open(SAID);
+  queue({ messages: [{ operationId: TURN, text: "Update", state: "unsent", cut: false, sender: null }] });
+  await draw();
+  await press("Edit");
+  await type(" /");
+  expect(listed().join()).toContain("/house-style");
+  expect(listed().join()).not.toContain("/compact");
 });
