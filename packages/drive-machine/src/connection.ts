@@ -1,7 +1,7 @@
 import WebSocket from "ws";
 import { isUtf8 } from "node:buffer";
 import type { Entry } from "@zeros/protocol/drive/decide";
-import { inline, verify, type Head, type Journal, type Save } from "./journal";
+import { inline, payload, verify, type Head, type Journal, type Save } from "./journal";
 
 export type Answer = { result: string; code?: string; saved?: string | null; newest?: Entry | null; upload?: string };
 interface Reply {
@@ -62,19 +62,39 @@ export class Connection {
     drive: string,
     private ticket: string,
     stream: (msg: Reply) => void,
-    closed: (removed: boolean) => void,
+    closed: (reason: "expired" | "removed" | "replaced" | "offline") => void,
   ) {
     this.url = new URL("/" + drive, origin);
     this.socket = new WebSocket(this.url, { headers: this.headers(), handshakeTimeout: 15000, maxPayload: 2_000_000 });
     const ws = this.socket;
+    let heartbeat: NodeJS.Timeout | undefined, deadline: NodeJS.Timeout | undefined;
+    ws.on("pong", () => clearTimeout(deadline));
     this.opened = new Promise((resolve, reject) => {
-      ws.once("open", resolve);
-      ws.once("close", (code) => {
+      ws.once("open", () => {
+        // Control frames are answered by the endpoint without a room request.
+        heartbeat = setInterval(() => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          deadline = setTimeout(() => this.close(), 10000).unref();
+          ws.ping();
+        }, 30000).unref();
+        resolve();
+      });
+      ws.once("close", (code, reason) => {
+        clearInterval(heartbeat);
+        clearTimeout(deadline);
         this.abort.abort();
         const error = Error("Drive disconnected");
         reject(error);
         this.waiter?.reject(error);
-        closed(code === 4003 || code === 4001 || denied);
+        closed(
+          code === 4001
+            ? "replaced"
+            : code === 4003 && reason.toString() === "expired"
+              ? "expired"
+              : code === 4003 || denied
+                ? "removed"
+                : "offline",
+        );
       });
     });
     let denied = false;
@@ -146,7 +166,16 @@ export class Connection {
     if (!response.ok && response.status !== 422) throw Error("Retry upload");
     return response.json();
   }
-  async download(files: Head[]) {
+  async download(files: Head[]): Promise<Buffer[]> {
+    if (!files[0].packed && files[0].bytes <= inline) {
+      const r = await this.request("read", { versionId: files[0].id });
+      if (r.type !== "read") throw Error("Retry inline read");
+      if (r.packed) return this.download([{ ...files[0], packed: true }]);
+      const bytes = payload({ ...files[0], text: r.text, base64: r.base64 });
+      if (!bytes) throw Error("Missing inline bytes");
+      verify(files[0], bytes);
+      return [bytes];
+    }
     const response = files[0].packed
       ? await this.transfer("texts", { method: "POST", body: JSON.stringify(files.map((f) => f.id)) })
       : await this.transfer("content/" + files[0].id);

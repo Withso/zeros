@@ -43,7 +43,11 @@ export function verify(head: Head, data: Buffer) {
 export class Journal {
   private readonly db;
   private readonly statements = new Map<string, Statement>();
-  constructor(directory: string, drive: string) {
+  constructor(
+    directory: string,
+    drive: string,
+    private places = 1,
+  ) {
     const held = openBoundedDirectorySync(directory, true, 0o700);
     try {
       if (fstatSync(held.fd).mode & 0o077) throw Error("Drive state needs a private directory");
@@ -55,6 +59,7 @@ export class Journal {
       held.close();
     }
     this.db.exec(`
+      PRAGMA auto_vacuum=FULL;
       PRAGMA journal_mode=WAL;
       PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS cursor(sign TEXT,counter INTEGER);
@@ -62,7 +67,10 @@ export class Journal {
       CREATE TABLE IF NOT EXISTS copies(place TEXT,k TEXT,path TEXT,id TEXT,file TEXT,hash TEXT,size INTEGER,original BLOB,PRIMARY KEY(place,k)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS saves(n INTEGER PRIMARY KEY,place TEXT,k TEXT,path TEXT,uuid TEXT,hash TEXT,size INTEGER,base TEXT,file TEXT,data BLOB);
       CREATE TABLE IF NOT EXISTS installing(place TEXT,k TEXT,device INTEGER,inode INTEGER,id TEXT,file TEXT,hash TEXT,PRIMARY KEY(place,k)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS sent(uuid TEXT PRIMARY KEY) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS stamps(place TEXT,k TEXT,id TEXT,stamp TEXT,PRIMARY KEY(place,k)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS detached(uuid TEXT PRIMARY KEY) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS matching ON copies(k,id);
       CREATE INDEX IF NOT EXISTS pending ON saves(place,k,n);
     `);
   }
@@ -172,6 +180,34 @@ export class Journal {
       return this.copy(place, key);
     }
   }
+  stable(place: string, key: string, id: string, stat: Stats) {
+    return !!this.sql("SELECT 1 FROM stamps WHERE place=? AND k=? AND id=? AND stamp=?").get(
+      place,
+      key,
+      id,
+      stamp(stat),
+    );
+  }
+  confirmed(place: string, key: string, head: Head, stat: Stats) {
+    if (Date.now() - Math.max(stat.mtimeMs, stat.ctimeMs) >= 2000)
+      this.sql("INSERT OR REPLACE INTO stamps VALUES(?,?,?,?)").run(place, key, head.id, stamp(stat));
+    if (
+      (head.text !== undefined || head.base64 !== undefined) &&
+      (this.sql("SELECT count(*) n FROM copies WHERE k=? AND id=?").get(key, head.id) as { n: number }).n >= this.places
+    ) {
+      this.sql("UPDATE heads SET value=json_remove(value,'$.text','$.base64') WHERE k=? AND change=?").run(
+        key,
+        head.change,
+      );
+    }
+  }
+  cached(key: string, id: string) {
+    const row = this.sql("SELECT original FROM copies WHERE k=? AND id=? AND original IS NOT NULL LIMIT 1").get(
+      key,
+      id,
+    ) as { original: Uint8Array } | undefined;
+    if (row) return Buffer.from(row.original);
+  }
   remember(
     place: string,
     key: string,
@@ -195,11 +231,14 @@ export class Journal {
     this.sql("DELETE FROM installing WHERE place=? AND k=?").run(place, key);
   }
   forget(place: string, k: string) {
+    this.sql("DELETE FROM stamps WHERE place=? AND k=?").run(place, k);
     this.sql("DELETE FROM copies WHERE place=? AND k=?").run(place, k);
   }
   lost(place: string) {
     this.transaction(() => {
       this.sql("DELETE FROM installing WHERE place=?").run(place);
+      this.sql("DELETE FROM stamps WHERE place=?").run(place);
+      this.sql("DELETE FROM sent WHERE uuid IN (SELECT uuid FROM saves WHERE place=? AND hash IS NULL)").run(place);
       this.sql("DELETE FROM copies WHERE place=?").run(place);
       this.sql("DELETE FROM saves WHERE place=? AND hash IS NULL").run(place);
       // Receipts for saves from the previous root must never create
@@ -212,18 +251,36 @@ export class Journal {
       | { hash: string | null }
       | undefined;
   }
+  // Persist the send boundary before handing a frame to the socket. Even
+  // a crash before the reply must leave the same UUID bound to the same bytes.
+  sending(saves: Save[]) {
+    this.transaction(() => {
+      for (const s of saves) this.sql("INSERT OR IGNORE INTO sent VALUES(?)").run(s.uuid);
+    });
+  }
+  cancelNew(place: string, key: string) {
+    this.sql(
+      "DELETE FROM saves WHERE place=? AND k=? AND base IS NULL AND uuid NOT IN sent AND uuid NOT IN detached",
+    ).run(place, key);
+  }
   enqueue(place: string, path: string, copy: Copy | undefined, data: Buffer | null, hash: string | null) {
-    this.sql("INSERT INTO saves(place,k,path,uuid,hash,size,base,file,data) VALUES(?,?,?,?,?,?,?,?,?)").run(
-      place,
-      pathKey(path),
-      path,
-      randomUUID(),
-      hash,
-      data?.length ?? 0,
-      copy?.id ?? null,
-      copy?.file ?? null,
-      data,
-    );
+    this.transaction(() => {
+      this.sql(
+        "DELETE FROM detached WHERE uuid IN (SELECT uuid FROM saves WHERE place=? AND k=? AND uuid NOT IN sent)",
+      ).run(place, pathKey(path));
+      this.sql("DELETE FROM saves WHERE place=? AND k=? AND uuid NOT IN sent").run(place, pathKey(path));
+      this.sql("INSERT INTO saves(place,k,path,uuid,hash,size,base,file,data) VALUES(?,?,?,?,?,?,?,?,?)").run(
+        place,
+        pathKey(path),
+        path,
+        randomUUID(),
+        hash,
+        data?.length ?? 0,
+        copy?.id ?? null,
+        copy?.file ?? null,
+        data,
+      );
+    });
   }
   get pending() {
     return (this.sql("SELECT count(*) n FROM saves").get() as { n: number }).n;
@@ -247,6 +304,7 @@ export class Journal {
       const detached = this.sql("SELECT 1 FROM detached WHERE uuid=?").get(s.uuid);
       if (detached) this.sql("DELETE FROM detached WHERE uuid=?").run(s.uuid);
       const original = s.hash && s.size <= inline ? this.bytes(s) : null;
+      this.sql("DELETE FROM sent WHERE uuid=?").run(s.uuid);
       this.sql("DELETE FROM saves WHERE n=?").run(s.n);
       if (id && s.hash) {
         const file = id.split(":")[0];
@@ -257,5 +315,9 @@ export class Journal {
         this.sql("UPDATE saves SET base=NULL,file=NULL WHERE place=? AND k=?").run(place, k);
       }
     });
+    if (!this.pending) this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
+}
+function stamp(s: Stats) {
+  return [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join(":");
 }

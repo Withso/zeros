@@ -1,4 +1,4 @@
-import { lstatSync, renameSync, watch, type FSWatcher } from "node:fs";
+import { lstatSync, renameSync, watch, type Stats, type FSWatcher } from "node:fs";
 import { dirname, join } from "node:path";
 import { checkPath, pathKey, DriveError } from "@zeros/protocol/drive/names";
 import { digest, readSource } from "./blobs";
@@ -14,13 +14,17 @@ type Host = {
   active: () => boolean;
   current: (key: string) => boolean;
   changed: () => void;
-  send: () => void;
+  send: (place: string, key: string) => void;
+  fallback: () => void;
   download: (file: Head) => void;
 };
 
 export class Folder {
   private watchers = new Map<string, FSWatcher>();
   private spelling = new Map<string, string>();
+  private settling = new Map<string, { first: number; since: number; stat: Stats }>();
+  private disappeared = 0;
+  degraded = false;
   private empty = new Map<string, number>();
   private missing = new Map<string, number>();
   private timers = new Map<string, NodeJS.Timeout>();
@@ -96,9 +100,13 @@ export class Folder {
       watcher.on("error", () => {
         watcher.close();
         this.watchers.delete(prefix);
-        this.refused.set(prefix, "Folder watcher unavailable.");
+        this.degraded = true;
+        this.host.fallback();
       });
       this.watchers.set(prefix, watcher);
+    } catch {
+      this.degraded = true;
+      this.host.fallback();
     } finally {
       held.close();
     }
@@ -132,8 +140,21 @@ export class Folder {
       this.touch(k, undefined, true);
     }
   }
+  async cancelMissing() {
+    const { db, drive } = this.host;
+    for (const s of db.batch()) {
+      if (s.place !== this.place || s.base || this.hints.has(s.k)) continue;
+      try {
+        if (!(await localStat(this.root, s.path)) && (await readMark(this.root))?.id === drive)
+          db.cancelNew(this.place, s.k);
+      } catch (e) {
+        this.refused.set(s.path, reason(e));
+      }
+    }
+  }
   async scan() {
     this.reset = false;
+    this.degraded = false;
     this.stop();
     this.spelling.clear();
     await this.prepare();
@@ -222,12 +243,39 @@ export class Folder {
         path = head.path;
       }
       const stat = await localStat(this.root, path);
+      if (!stat && !copy && pending && (await readMark(this.root))?.id === drive && active()) db.cancelNew(place, key);
+      if (
+        stat &&
+        copy &&
+        copy.id === head?.id &&
+        copy.path === path &&
+        !pending &&
+        db.stable(place, key, head.id, stat)
+      ) {
+        this.missing.delete(key);
+        return;
+      }
+      if (stat && stat.size > inline && !explicit && !downloaded) {
+        const now = performance.now(),
+          previous = this.settling.get(key);
+        const since = previous && same(previous.stat, stat) ? previous.since : now;
+        const first = previous?.first ?? now;
+        const left = Math.min(first + 30000, since + 1000) - now;
+        if (left > 0) {
+          this.hints.set(key, path);
+          this.settling.set(key, { stat, since, first });
+          this.later(key, left + 5);
+          return;
+        }
+      }
+      this.settling.delete(key);
       // A truncating write produces a real zero-length file before its
       // first write. Confirm an empty edit separately, like a removal.
       if (stat?.size === 0 && copy?.size !== 0) {
         const since = this.empty.get(key) ?? performance.now();
         const left = since + 125 - performance.now();
         if (left > 0) {
+          this.hints.set(key, path);
           this.empty.set(key, since);
           this.later(key, left + 5);
           return;
@@ -257,6 +305,7 @@ export class Folder {
               data.length,
               data.length <= inline ? data : null,
             );
+          db.confirmed(place, key, head, stat);
           if (this.refused.get(path) !== "rights") this.refused.delete(path);
           return;
         }
@@ -265,8 +314,8 @@ export class Folder {
           else {
             this.refused.delete(path);
             checkFolders(this.root, path);
-            db.enqueue(place, path, copy, data, hash);
-            this.host.send();
+            db.enqueue(place, path, pending ? db.copy(place, key) : copy, data, hash);
+            this.host.send(place, key);
             return;
           }
         }
@@ -278,7 +327,8 @@ export class Folder {
         if (protectedFile) this.refused.set(path, "rights");
         else if (copy.size <= automatic && head?.id === copy.id) {
           const first = this.missing.get(key) ?? performance.now();
-          const left = 5000 - performance.now() + first;
+          if (!this.missing.has(key)) this.disappeared = first;
+          const left = 5000 - performance.now() + this.disappeared;
           if (left > 0) {
             this.missing.set(key, first);
             this.later(key, left + 10);
@@ -291,17 +341,17 @@ export class Folder {
           if (!allowed() || (await localStat(this.root, path))) return;
           db.enqueue(place, path, copy, null, null);
           this.missing.delete(key);
-          this.host.send();
+          this.host.send(place, key);
           return;
         }
         db.forget(place, key);
       }
-      if (!head || (!explicit && head.bytes > automatic)) {
+      if (!head || (!explicit && head.bytes > automatic && !(stat && copy && copy.size > automatic))) {
         if (stat) await publish(this.root, path, null, stat, allowed);
         if (allowed()) db.forget(place, key);
         return;
       }
-      const data = downloaded?.id === head.id ? downloaded.data : payload(head);
+      const data = downloaded?.id === head.id ? downloaded.data : (payload(head) ?? db.cached(key, head.id));
       if (!data) {
         this.host.download(head);
         return;
@@ -320,6 +370,7 @@ export class Folder {
         data.length,
         data.length <= inline ? data : null,
       );
+      db.confirmed(place, key, head, installed);
       let prefix = "";
       for (const name of path.split("/").slice(0, -1)) {
         prefix += name + "/";

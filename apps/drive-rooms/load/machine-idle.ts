@@ -22,6 +22,13 @@ try {
     t = performance.now();
   const send = WebSocket.prototype.send;
   let messages = 0;
+  let pings = 0;
+  WebSocket.prototype.ping = new Proxy(WebSocket.prototype.ping, {
+    apply(target, self, args) {
+      pings++;
+      return Reflect.apply(target, self, args);
+    },
+  });
   WebSocket.prototype.send = new Proxy(send, {
     apply(target, self, args) {
       messages++;
@@ -37,6 +44,7 @@ try {
     rss,
     after: process.memoryUsage().rss,
     messages,
+    pings,
   });
   assert.equal(messages, 0);
 } finally {

@@ -386,7 +386,7 @@ it("recovers a publication interrupted between the rename and recording the copy
   try {
     const a = await open(d, "a");
     await expect.poll(() => read(join(folder, "note"))).toBe("initial");
-    expect(block).toHaveBeenCalled();
+    await expect.poll(() => block.mock.calls.length).toBeGreaterThan(0);
     await a.stop();
   } finally {
     block.mockRestore();
@@ -430,7 +430,7 @@ it("keeps sending small edits during a stalled upload", async () => {
   }
   await expect.poll(() => a.list(d).length).toBe(2);
 });
-it("journals edits while disconnected and delivers both on the next connection", async () => {
+it("coalesces unsent edits while disconnected and delivers the latest on reconnect", async () => {
   const d = "disconnected",
     folder = root(d, "a"),
     a = await open(d, "a");
@@ -439,7 +439,41 @@ it("journals edits while disconnected and delivers both on the next connection",
   writeFileSync(join(folder, "note"), "offline-1");
   await expect.poll(() => a.pending, { timeout: 650 }).toBe(1);
   writeFileSync(join(folder, "note"), "offline-2");
-  await expect.poll(() => a.pending, { timeout: 650 }).toBe(2);
+  await delay(100);
+  expect(a.pending).toBe(1);
   await expect.poll(() => a.pending).toBe(0);
-  expect((await h.inspect(d).audit()).map((line) => line.split(" ")[1])).toEqual(["offline-1", "offline-2"]);
+  expect((await h.inspect(d).audit()).map((line) => line.split(" ")[1])).toEqual(["offline-2"]);
+});
+it("skips unchanged old copies after a stable comparison", async () => {
+  const blobs = await import("@zeros/drive-machine/blobs");
+  const d = "stable",
+    a = await open(d, "a"),
+    path = join(root(d, "a"), "file");
+  writeFileSync(path, "test");
+  await expect.poll(() => a.list(d).length).toBe(1);
+  await delay(2100);
+  await a.scan();
+  await delay(300);
+  const spy = vi.spyOn(blobs, "readSource");
+  try {
+    await a.scan();
+    await delay(300);
+    expect(spy).not.toHaveBeenCalled();
+    writeFileSync(path, "edit");
+    await expect.poll(() => spy.mock.calls.length).toBeGreaterThan(0);
+  } finally {
+    spy.mockRestore();
+  }
+});
+it("waits for large writes to settle before journaling", async () => {
+  const d = "steady",
+    a = await open(d, "a"),
+    path = join(root(d, "a"), "file");
+  for (let i = 0; i < 4; i++) {
+    writeFileSync(path, Buffer.alloc(75000, i));
+    await delay(300);
+  }
+  expect(a.pending).toBe(0);
+  await expect.poll(() => a.list(d).length).toBe(1);
+  expect((await h.inspect(d).stats()).counter).toBe(1);
 });

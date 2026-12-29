@@ -24,9 +24,13 @@ class Replica {
   private stopped = false;
   private closed = false;
   private retry?: NodeJS.Timeout;
+  private fallback?: NodeJS.Timeout;
   private periodic?: NodeJS.Timeout;
   private gather?: NodeJS.Timeout;
-  private downloadRetry?: NodeJS.Timeout;
+  private split: Head[][] = [];
+  private failedReads = new Map<string, { timer?: NodeJS.Timeout; delay: number }>();
+  private expiry?: NodeJS.Timeout;
+  private expired = false;
   private work = Promise.resolve();
   private pumping = false;
   private sending = false;
@@ -35,8 +39,9 @@ class Replica {
   private uploads = new Set<string>();
   private transferring = Promise.resolve();
   private brake = 0;
-  private failures = new Map<string, number>();
+  private failures = new Map<string, { until: number; delay: number }>();
   private full = false;
+  private resumed = false;
   private connecting?: Promise<void>;
   constructor(
     private options: Options,
@@ -44,7 +49,7 @@ class Replica {
     private activity: number[],
   ) {
     if (!/^[\w-]{1,128}$/.test(drive)) throw Error("Invalid Drive");
-    this.db = new Journal(options.directory, drive);
+    this.db = new Journal(options.directory, drive, options.folders.filter((f) => f.drive === drive).length);
     this.ticket = options.ticket;
     // This hint only chooses whether to restore AGENTS.md locally. The
     // room verifies the signed grant for every write.
@@ -62,9 +67,22 @@ class Replica {
           db: this.db,
           shared,
           current: (k) => !!this.socket && !this.waiting.has(k),
-          active: () => !this.stopped,
+          active: () => !this.stopped && !this.expired,
           changed: () => this.pump(),
-          send: () => this.schedule(),
+          fallback: () => {
+            if (this.fallback) return;
+            this.options.report?.(drive, "watch");
+            this.fallback = setInterval(() => {
+              if (!this.paused)
+                void this.serial(async () => {
+                  for (const f of this.folders) if (f.degraded) await f.scan();
+                }).catch(() => {});
+            }, 30000).unref();
+          },
+          send: (p, k) => {
+            this.failures.delete(JSON.stringify([p, k]));
+            this.schedule();
+          },
           download: (f) => {
             this.downloads.set(pathKey(f.path), f);
             this.pull();
@@ -94,16 +112,31 @@ class Replica {
         this.pumping = false;
         if (this.folders.some((f) => f.busy)) setImmediate(() => this.pump());
       }
-    });
+    }).catch(() => {});
   }
   private touch(path: string) {
     for (const folder of this.folders) folder.touch(pathKey(path));
   }
   start() {
-    if (!this.ticket || this.stopped || (this.socket && !this.connecting)) return Promise.resolve();
+    if (!this.ticket || this.stopped || this.expired || (this.socket && !this.connecting)) return Promise.resolve();
     return (this.connecting ??= this.connect().finally(() => {
       this.connecting = undefined;
     }));
+  }
+  private expire() {
+    if (this.expired || this.stopped) return;
+    this.expired = true;
+    this.intake = false;
+    this.paused = true;
+    clearTimeout(this.retry);
+    this.socket?.close();
+    this.options.report?.(this.drive, "expired");
+  }
+  private watchExpiry() {
+    clearTimeout(this.expiry);
+    const { expires } = JSON.parse(Buffer.from(this.ticket.split(".")[0], "base64url").toString());
+    // The server remains authoritative if the local wall clock is skewed.
+    if (expires > Date.now()) this.expiry = setTimeout(() => this.expire(), expires - Date.now()).unref();
   }
   private async connect() {
     this.paused = true;
@@ -127,12 +160,21 @@ class Replica {
         socket.got(msg.counter);
         this.caughtUp?.();
       },
-      (removed) => {
+      (reason) => {
         if (socket !== this.socket) return;
         this.socket = undefined;
         this.caughtUp?.();
         this.paused = true;
-        if (removed) this.halt();
+        if (this.expired || this.stopped) return;
+        if (reason === "expired") {
+          this.expire();
+          return;
+        }
+        if (reason !== "offline") {
+          this.halt();
+          this.options.report?.(this.drive, reason);
+          return;
+        }
         // A network break suspends publication, not the durable intake
         // of changes from a folder we already opened.
         if (!this.stopped && this.db.cursor()) {
@@ -151,6 +193,7 @@ class Replica {
       const old = this.db.cursor();
       const welcome = await socket.request("hello", old ?? { counter: 0, sign: "" });
       if (welcome.type !== "welcome") throw Error("Drive unavailable");
+      this.watchExpiry();
       this.sign = welcome.sign;
       let target = welcome.counter;
       this.waiting.clear();
@@ -197,6 +240,15 @@ class Replica {
       if (this.stopped || this.socket !== socket) return;
       await this.scan();
       if (this.stopped || this.socket !== socket) return;
+      // A VM snapshot can resume twice. Replay the persisted batch before
+      // observing divergent edits so both machines use the same save IDs.
+      if (!this.resumed && this.db.pending) {
+        for (const f of this.folders) await f.cancelMissing();
+        if (this.stopped || this.socket !== socket) return;
+        this.paused = false;
+        void this.send();
+      }
+      this.resumed = true;
       this.intake = true;
       this.paused = false;
       this.pump();
@@ -232,9 +284,14 @@ class Replica {
     this.sending = true;
     try {
       const now = performance.now();
-      const saves = this.db.batch().filter((s) => !this.uploads.has(s.uuid) && (this.failures.get(s.uuid) ?? 0) <= now);
+      const saves = this.db
+        .batch()
+        .filter(
+          (s) => !this.uploads.has(s.uuid) && (this.failures.get(JSON.stringify([s.place, s.k]))?.until ?? 0) <= now,
+        );
       const entries = batch(this.db, saves);
       if (!entries.length) return;
+      this.db.sending(saves.slice(0, entries.length));
       const reply = await socket.request("save", { entries });
       if (reply.type === "slow") {
         this.brake = now + reply.retryMs;
@@ -275,12 +332,17 @@ class Replica {
         const answer = await socket.upload(token, this.db.bytes(s));
         if (!this.stopped && this.socket === socket) this.answer(s, answer);
       } catch {
-        this.failures.set(s.uuid, performance.now() + 5000);
+        this.defer(s, 5000);
       } finally {
         this.uploads.delete(s.uuid);
         this.schedule();
       }
     });
+  }
+  private defer(s: Save, initial: number) {
+    const key = JSON.stringify([s.place, s.k]);
+    const delay = Math.min(300000, Math.max(initial, (this.failures.get(key)?.delay ?? 0) * 2));
+    this.failures.set(key, { until: performance.now() + delay, delay });
   }
   private answer(s: Save, a: Answer) {
     if (a.result === "refused") {
@@ -289,12 +351,12 @@ class Replica {
         if (!this.full) this.options.report?.(this.drive, "full");
         this.full = true;
       } else this.folders.find((f) => f.place === s.place)?.refused.set(s.path, code);
-      this.failures.set(s.uuid, performance.now() + (code === "full" ? 60000 : 5000));
+      this.defer(s, code === "full" ? 60000 : code === "unavailable" ? 5000 : 15000);
       return;
     }
     if (!["saved", "same", "kept", "both", "deleted", "merged"].includes(a.result)) return;
     this.activity.push(performance.now());
-    this.failures.delete(s.uuid);
+    this.failures.delete(JSON.stringify([s.place, s.k]));
     if (!this.failures.size) this.full = false;
     this.db.finish(s, a.saved ?? null);
     // A receipt can beat the broadcast. The old list cannot authorize
@@ -303,34 +365,60 @@ class Replica {
     else this.touch(s.path);
   }
   private pull() {
-    if (this.downloading || !this.downloads.size || this.downloadRetry || !this.socket || this.stopped) return;
+    if (
+      this.downloading ||
+      (!this.downloads.size && !this.split.length) ||
+      !this.socket ||
+      this.stopped ||
+      this.expired
+    )
+      return;
     this.downloading = true;
     const socket = this.socket;
     setImmediate(async () => {
+      const part = this.split.pop();
       const group: Head[] = [];
       let bytes = 0;
       try {
-        for (const [key, file] of this.downloads) {
-          if (group.length && (!file.packed || !group[0].packed || group.length >= 256 || bytes + file.bytes > 2097152))
-            break;
-          this.downloads.delete(key);
-          if (this.db.head(key)?.id !== file.id) continue;
-          group.push(file);
-          bytes += file.bytes;
-        }
+        if (part) group.push(...part.filter((f) => this.db.head(pathKey(f.path))?.id === f.id));
+        else
+          for (const [key, file] of this.downloads) {
+            if (
+              group.length &&
+              (!file.packed || !group[0].packed || group.length >= 256 || bytes + file.bytes > 2097152)
+            )
+              break;
+            this.downloads.delete(key);
+            if (this.failedReads.get(file.id)?.timer || this.db.head(key)?.id !== file.id) continue;
+            group.push(file);
+            bytes += file.bytes;
+          }
         if (!group.length) return;
         const data = await socket.download(group);
+        for (const f of group) this.failedReads.delete(f.id);
         await this.serial(async () => {
           for (const [i, file] of group.entries())
             for (const f of this.folders) await f.apply(pathKey(file.path), { id: file.id, data: data[i] });
         });
       } catch {
-        if (!this.stopped) {
-          for (const file of group) this.downloads.set(pathKey(file.path), file);
-          this.downloadRetry = setTimeout(() => {
-            this.downloadRetry = undefined;
+        if (this.stopped || !group.length) return;
+        if (group.length > 1) {
+          const mid = Math.floor(group.length / 2);
+          this.split.push(group.slice(mid), group.slice(0, mid));
+        } else {
+          const file = group[0],
+            key = pathKey(file.path);
+          const delay = Math.min(300000, (this.failedReads.get(file.id)?.delay ?? 1000) * 2);
+          const timer = setTimeout(() => {
+            if (this.stopped || this.db.head(key)?.id !== file.id) {
+              this.failedReads.delete(file.id);
+              return;
+            }
+            this.failedReads.set(file.id, { delay });
+            this.downloads.set(key, file);
             this.pull();
-          }, 2000).unref();
+          }, delay).unref();
+          this.failedReads.set(file.id, { timer, delay });
         }
       } finally {
         this.downloading = false;
@@ -357,16 +445,29 @@ class Replica {
     }
     if (this.stopped) return;
     this.ticket = ticket;
+    this.failures.clear();
+    if (this.expired) {
+      this.expired = false;
+      this.socket = undefined;
+      this.caughtUp?.();
+      await this.connecting?.catch(() => {});
+      return this.start();
+    }
     await this.socket?.renew(ticket);
+    this.watchExpiry();
+    this.schedule();
   }
   private halt() {
     this.stopped = true;
     this.socket?.close();
     for (const f of this.folders) f.stop();
     clearInterval(this.periodic);
+    clearInterval(this.fallback);
     clearTimeout(this.gather);
     clearTimeout(this.retry);
-    clearTimeout(this.downloadRetry);
+    clearTimeout(this.expiry);
+    for (const { timer } of this.failedReads.values()) clearTimeout(timer);
+    this.failedReads.clear();
   }
   async stop() {
     this.halt();
