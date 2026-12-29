@@ -6427,7 +6427,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         event.stopPropagation();
         return;
       }
-      const overlay = event.currentTarget.closest<HTMLElement>(
+      const pressedOverlay = event.currentTarget.closest<HTMLElement>(
         "[data-design-element-overlay]",
       );
       const finishClickSelection = () => {
@@ -6449,7 +6449,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           }).catch(() => {});
           return;
         }
-        const bounds = overlay
+        const bounds = pressedOverlay
           ?.closest<HTMLElement>("[data-design-frame]")
           ?.getBoundingClientRect();
         if (!bounds) return;
@@ -6510,7 +6510,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (startNodeGroupMove(event, frame, group, details)) return;
         }
       }
-      if (!overlay) return;
+      if (!pressedOverlay) return;
+      // Preparing an outside edit removes the outline, even when the same
+      // layer stays selected and the window still owns the pointer.
+      const currentOverlay = () => pressedOverlay.isConnected ? pressedOverlay :
+        frameElementsRef.current.get(frame.file)?.querySelector<HTMLElement>(
+          `[data-design-element-overlay="${CSS.escape(details.oid)}"]`,
+        );
+      const guidesFor = (element: HTMLElement) => element.parentElement?.querySelector<HTMLElement>(
+        `[data-design-parent-guides="${CSS.escape(details.oid)}"]`,
+      ) ?? null;
       if (
         gestureMode === "move" &&
         view.selectedNodeIds.length <= 1 &&
@@ -6547,17 +6556,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             isCurrent: () => nudgeLifetimeRef.current === lifetime,
             makeRoom: newDesignTab,
             paint: (geometry, parent) => {
+              const overlay = currentOverlay();
+              if (!overlay) return;
               const box = designSelectionBox(geometry);
               paintDesignNodeOverlayGeometry(
                 overlay,
                 designSelectionOverlayFrame(box),
               );
-              const guides =
-                overlay.parentElement?.querySelector<HTMLElement>(
-                  `[data-design-parent-guides="${CSS.escape(details.oid)}"]`,
-                ) ?? null;
               paintDesignConstraintGuides(
-                guides,
+                guidesFor(overlay),
                 designSelectionBoxBounds(box),
                 box,
                 parent,
@@ -6647,15 +6654,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         sourceVersion: frame.sourceVersion,
         nodeId: details.oid,
       };
-      const spacingRoot = overlay.querySelector<HTMLElement>(
-        "[data-design-inline-spacing-root]",
-      );
-      // Constraint guides live in frame space beside the overlay, because they
-      // stay screen-aligned while the element itself may be turned.
-      const constraintGuides =
-        overlay.parentElement?.querySelector<HTMLElement>(
-          `[data-design-parent-guides="${CSS.escape(details.oid)}"]`,
-        ) ?? null;
+      let overlay = pressedOverlay;
+      let spacingRoot = overlay.querySelector<HTMLElement>("[data-design-inline-spacing-root]");
+      let constraintGuides = guidesFor(overlay);
       const layoutContainer = [
         "flex",
         "inline-flex",
@@ -6956,7 +6957,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const current = designWorkspaceView(workspaceId);
         if (!isCurrentDesignPageOwner(owner) || current.activeTheme !== selection.activeTheme ||
           current.selectionEvent !== selection.selectionEvent || next.tag !== details.tag ||
-          next.layout?.parentId !== details.layout?.parentId || !overlay.isConnected) return;
+          next.layout?.parentId !== details.layout?.parentId) return;
+        if (!overlay.isConnected) {
+          const replacement = currentOverlay();
+          if (!replacement) return;
+          overlay = replacement;
+          spacingRoot = overlay.querySelector<HTMLElement>("[data-design-inline-spacing-root]");
+          constraintGuides = guidesFor(overlay);
+        }
         previewInput.sourceVersion = next.sourceVersion;
         loop.author(latestStyles);
       });
