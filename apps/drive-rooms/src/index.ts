@@ -1,17 +1,21 @@
 import { DurableObject } from "cloudflare:workers";
-import { checkPath, pathKey, Refusal } from "@zeros/protocol/drive/names";
+import { checkContent, checkPath, pathKey, Refusal } from "@zeros/protocol/drive/names";
 import type { Entry, Writer } from "@zeros/protocol/drive/decide";
 import type { Operation } from "@zeros/protocol/drive/rules";
 import { Storage, limits, content, type Sweep, type Start } from "./storage";
 import { maxTicket, removal, spaceChange, verify, type Ticket } from "./ticket";
 
+import { Cleaning } from "./cleaning";
 import { Organization } from "./organization";
+import { inline, NeedObject, Objects, type Slice, transfer } from "./objects";
+import { Uploads, type Upload } from "./uploads";
 import { NeedSpace, Quota } from "./quota";
 export { Organization };
 interface Env {
   ORGANIZATIONS: DurableObjectNamespace<Organization>;
   ROOMS: DurableObjectNamespace<Room>;
   TICKET_KEY?: string;
+  FILES?: R2Bucket;
 }
 const encoder = new TextEncoder();
 const maxFrame = 1000000;
@@ -48,6 +52,7 @@ export default {
       await env.ROOMS.getByName(r.drive).revoke(r.machine, r.revision);
       return new Response(null, { status: 204 });
     }
+    if (!request.headers.has("Upgrade")) return transfer(request, env);
     const grant = authorize(request, env);
     if (!grant) return deny();
     return env.ROOMS.getByName(grant.drive).fetch(request);
@@ -97,10 +102,21 @@ function refused(code: string) {
 export class Room extends DurableObject<Env> {
   protected store: Storage;
   protected quota: Quota;
+  protected uploads: Uploads;
+  protected cleaning: Cleaning;
+  protected get bucket() {
+    return this.env.FILES;
+  }
+  protected get pressure() {
+    return this.ctx.storage.sql.databaseSize > 5_000_000_000;
+  }
+
   protected wake?: ReturnType<typeof setTimeout>;
   private total = 0;
+  private fetching = 0;
   private since = 0;
   private cleanupAt = Infinity;
+  private objects = { at: Infinity, delay: 0, pressureAt: 0 };
   private page: Sweep | null | undefined;
   private receipts: string | null = "";
   private cleanupNext = Infinity;
@@ -108,6 +124,9 @@ export class Room extends DurableObject<Env> {
     super(ctx, env);
     this.store = new Storage(ctx.storage.sql);
     this.quota = new Quota(ctx.storage, env.ORGANIZATIONS);
+    this.cleaning = new Cleaning(ctx.storage);
+    this.objects = ctx.storage.kv.get<typeof this.objects>("objects") ?? this.objects;
+    this.uploads = new Uploads(ctx.storage.sql, this.quota);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
       const state = await ctx.storage.get<{
@@ -124,10 +143,59 @@ export class Room extends DurableObject<Env> {
       }
     });
   }
-  // Only a trusted binding can call these. The public Worker forwards
-  // WebSocket upgrades and separately signed removal instructions. Restore orchestration must rotate the
-  // sign before reopening admission, even if the counter still looks valid.
+  // Only the front Worker can call these methods. It checks the ticket,
+  // while this room owns revocation and the set of readable versions.
+  download(ticket: Ticket, id: string) {
+    if (this.revoked(ticket) || ticket.expires <= Date.now()) return;
+    const v = this.store.version(id);
+    if (v && v.bytes > inline) return { sha256: v.sha256, bytes: v.bytes };
+  }
+  locateTexts(ticket: Ticket, ids: string[]) {
+    if (this.revoked(ticket) || ticket.expires <= Date.now()) return;
+    const slices: Slice[] = [];
+    for (const id of ids) {
+      const slice = this.store.locate(id);
+      if (!slice) return;
+      slices.push(slice);
+    }
+    return slices;
+  }
+  private permitted(ticket: Ticket, id: string) {
+    if (this.revoked(ticket) || ticket.expires <= Date.now()) return;
+    const u = this.uploads.get(ticket, id);
+    if (
+      u &&
+      !this.revoked({ ...ticket, revision: u.revision }) &&
+      !(ticket.organization && !ticket.person && pathKey(u.op.path) === "agents.md")
+    )
+      return u;
+  }
+  async claim(ticket: Ticket, id: string) {
+    const u = this.permitted(ticket, id);
+    if (!u) return;
+    const grant = await this.uploads.claim(u);
+    return this.permitted(ticket, id) === u ? grant : undefined;
+  }
+  release(attempt: string, sha: string) {
+    this.uploads.release(attempt, sha);
+  }
+  async finish(ticket: Ticket, id: string, attempt: string) {
+    const u = this.permitted(ticket, id);
+    if (!u || !this.uploads.current(u, attempt)) return;
+    const { answers } = await this.batch({ ...ticket, drive: u.op.drive }, [{}], false, undefined, u, attempt);
+    return answers[0];
+  }
+  // Rotate before reopening admission, even when the old counter still looks valid.
   resetAfterRestore() {
+    this.cleaning.reset();
+    this.objects = { at: Infinity, delay: 0, pressureAt: 0 };
+    this.ctx.storage.kv.delete("objects");
+    this.page = undefined;
+    this.receipts = "";
+    this.cleanupNext = Infinity;
+    this.plan(Date.now() + 86400000);
+    this.ctx.waitUntil(this.schedule());
+    this.uploads.expire(Infinity);
     this.pages.clear();
     this.store.rotate();
     for (const ws of this.ctx.getWebSockets()) ws.close(1012, "compare");
@@ -139,11 +207,14 @@ export class Room extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets(machine)) if (session(ws).revision <= revision) ws.close(4003, "removed");
   }
   forget(org: string) {
-    if (this.quota.forget(org)) for (const ws of this.ctx.getWebSockets()) ws.close(4003, "removed");
+    if (!this.quota.forget(org)) return;
+    this.uploads.expire(Infinity);
+    for (const ws of this.ctx.getWebSockets()) ws.close(4003, "removed");
   }
   async space(org: string, revision: number, binned: boolean) {
     return this.ctx.blockConcurrencyWhile(async () => {
       if (!this.quota.fence(org, revision)) return true;
+      this.uploads.expire(Infinity);
       for (const ws of this.ctx.getWebSockets()) ws.close(4003, "removed");
       try {
         return await this.quota.transition(this.store, binned);
@@ -180,7 +251,7 @@ export class Room extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
   private async schedule() {
-    let at = Math.min(this.quota.next, this.cleanupAt);
+    let at = Math.min(this.quota.next, this.cleanupAt, this.objects.at, this.uploads.next);
     for (const ws of this.ctx.getWebSockets()) if (ws.readyState === 1) at = Math.min(at, session(ws).expires);
     const current = await this.ctx.storage.getAlarm();
     if (at === Infinity) {
@@ -196,6 +267,10 @@ export class Room extends DurableObject<Env> {
   }
   protected async runAlarm(now: number) {
     for (const ws of this.ctx.getWebSockets()) if (session(ws).expires <= now) ws.close(4003, "expired");
+    if (this.uploads.next <= now) {
+      this.uploads.expire(now);
+      this.quota.release(now);
+    }
     if (this.quota.next <= now) await this.ctx.blockConcurrencyWhile(() => this.quota.settle(this.store, now));
     if (this.cleanupAt <= now) {
       const files =
@@ -215,16 +290,38 @@ export class Room extends DurableObject<Env> {
         if (this.page === null && this.receipts === null) {
           this.page = undefined;
           this.receipts = "";
-          // A growing room has an expiry every few milliseconds. Coalesce
-          // deadlines to a daily sweep, including saves behind the cursor.
           const next = Math.max(now + 86400000, this.cleanupNext);
           this.cleanupNext = Infinity;
           if (next === Infinity) {
             this.cleanupAt = Infinity;
             this.ctx.storage.kv.delete("cleanup");
           } else this.plan(next);
+          if (this.bucket && this.quota.drive && !this.objects.delay) {
+            this.objects.at = now;
+            this.ctx.storage.kv.put("objects", this.objects);
+          }
         } else this.plan(now + 100);
       });
+    }
+    // Bucket outages must never pause local expiry, billing or compaction.
+    if (this.objects.at <= now) {
+      const job = this.objects;
+      job.at = Infinity;
+      if (this.bucket && this.quota.drive) {
+        try {
+          const pressure = this.pressure;
+          if (pressure) job.pressureAt = now + 6 * 3600000;
+          const next = await this.cleaning.step(this.store, this.uploads, this.bucket, this.quota.drive, now, pressure);
+          if (next === null) job.at = now + 100;
+          else if (next < this.cleanupAt) this.plan(next);
+          job.delay = 0;
+        } catch {
+          if (!job.delay) console.warn("Drive object cleanup failed. Retrying with backoff.");
+          job.delay = Math.min(3600000, Math.max(60000, job.delay * 2));
+          job.at = now + job.delay;
+        }
+      }
+      this.ctx.storage.kv.put("objects", job);
     }
     await this.schedule();
   }
@@ -253,12 +350,21 @@ export class Room extends DurableObject<Env> {
       }
     }, 200);
   }
-  private pageOf(rows: Entry[]) {
+  private cachedRevision = 0;
+  private lastList?: { key: string; message: string };
+  private checkFrames() {
+    if (this.cachedRevision !== this.store.listRevision) {
+      this.pages.clear();
+      this.lastList = undefined;
+      this.cachedRevision = this.store.listRevision;
+    }
+  }
+  private pageOf(rows: (Entry & { packed?: true })[]) {
     const files = [];
     let size = 1000;
     for (const row of rows) {
       const text =
-        row.deleted_at === null
+        !row.packed && row.deleted_at === null && row.bytes <= inline
           ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.store.read(row.id))
           : undefined;
       const file = { ...row, text };
@@ -283,6 +389,7 @@ export class Room extends DurableObject<Env> {
       send(ws, "compare", { sign: this.store.sign });
       return;
     }
+    this.checkFrames();
     let packet = this.pages.get(s.cursor);
     if (!packet) {
       const files = this.pageOf(this.store.changes(s.cursor));
@@ -295,7 +402,14 @@ export class Room extends DurableObject<Env> {
     ws.serializeAttachment(s);
     ws.send(packet.message);
   }
-  private apply(s: Session, input: Fields, now: number, bulk: boolean, start?: Fields | null) {
+  private apply(
+    s: Ticket & { drive: string },
+    input: Fields,
+    now: number,
+    bulk: boolean,
+    objects: Objects | undefined,
+    start?: Fields | null,
+  ) {
     if (!s.write) return refused("rights");
     const saveId = str(input.saveId),
       operation = input.operation;
@@ -311,12 +425,21 @@ export class Room extends DurableObject<Env> {
     let bytes: Uint8Array = new Uint8Array();
     let base: Start | undefined;
     if (operation === "save" || operation === "add") {
-      bytes = body(input.text);
-      if (bytes.length > 65536) return refused("large");
       const path = checkPath(str(input.path, 1024));
       if (s.organization && !s.person && pathKey(path) === "agents.md") return refused("rights");
-      const info = content(bytes);
-      if (info.sha256 !== input.sha256) return refused("hash");
+      const upload = operation === "save" && input.text === undefined && !!this.env.FILES;
+      let info;
+      if (upload) {
+        const size = number(input.bytes),
+          sha256 = str(input.sha256);
+        if (size <= inline || !/^[0-9a-f]{64}$/.test(sha256)) return refused("invalid");
+        info = { sha256, bytes: size };
+      } else {
+        bytes = body(input.text);
+        if (bytes.length > inline) return refused("large");
+        info = content(bytes);
+        if (info.sha256 !== input.sha256) return refused("hash");
+      }
       if (operation === "add") op = { ...common, operation, path, content: info };
       else {
         const id = input.base === null ? null : str(input.base);
@@ -332,7 +455,8 @@ export class Room extends DurableObject<Env> {
           if (start === undefined) return { result: "need", id, saveId };
           if (start) {
             const original = body(start.text);
-            if (original.length > 65536) return refused("base");
+            if (original.length > inline) return refused("base");
+            if (upload) checkContent(original);
             const digest = content(original);
             const current = this.store.fileAt(pathKey(path));
             if (
@@ -345,6 +469,7 @@ export class Room extends DurableObject<Env> {
             base = { version: { ...current, id, kind: "saved", ...digest }, data: original };
           }
         }
+        if (upload) return this.uploads.ask(this.store, this.cleaning, op, s, now, base);
       }
     } else if (operation === "delete") op = { ...common, operation, file: str(input.fileId), base: str(input.base) };
     else if (operation === "restore") op = { ...common, operation, id: str(input.versionId) };
@@ -355,9 +480,23 @@ export class Room extends DurableObject<Env> {
       )?.path;
       if (path && pathKey(path) === "agents.md") return refused("rights");
     }
-    const answer = this.store.apply(op, bytes, now, base, bulk, (delta, create, text) =>
-      this.quota.charge(delta, create, text),
-    );
+    if (this.uploads.has(saveId)) return refused("reused");
+    return this.publish(op, bytes, now, bulk, objects, base);
+  }
+  private publish(
+    op: Operation,
+    bytes: Uint8Array,
+    now: number,
+    bulk: boolean,
+    objects?: Objects,
+    base?: Start,
+    upload?: Upload,
+  ) {
+    const answer = this.store.apply(op, bytes, now, base, bulk, this.quota, objects, upload?.held);
+    if (upload) {
+      this.uploads.remove(upload);
+      this.quota.changed(now);
+    }
     if (answer.result === "refused") return refused(answer.code);
     return { result: answer.result, newest: answer.newest, saved: answer.saved?.id ?? null };
   }
@@ -401,7 +540,12 @@ export class Room extends DurableObject<Env> {
           cursor < this.store.forgotten ||
           cursor > this.store.counter ||
           (msg.sign !== this.store.sign && (cursor !== 0 || msg.sign != null));
-        send(ws, "welcome", { counter: this.store.counter, sign: this.store.sign, compare, limits });
+        send(ws, "welcome", {
+          counter: this.store.counter,
+          sign: this.store.sign,
+          compare,
+          limits: this.env.FILES ? limits : { ...limits, bytes: inline, textBytes: inline },
+        });
         if (!compare) {
           s.ready = true;
           s.cursor = cursor;
@@ -421,8 +565,17 @@ export class Room extends DurableObject<Env> {
         ws.serializeAttachment(s);
       }
       if (msg.type === "list") {
-        const files = this.pageOf(this.store.list(msg.bin === true, number(msg.after ?? 0)));
-        return send(ws, "list", { files, counter: this.store.counter, next: files.at(-1)?.change ?? null });
+        const after = number(msg.after ?? 0),
+          bin = msg.bin === true;
+        this.checkFrames();
+        const { sign, counter, forgotten } = this.store;
+        const key = [sign, counter, forgotten, bin, after].join(":");
+        if (this.lastList?.key !== key) {
+          const files = this.pageOf(this.store.list(bin, after));
+          const message = JSON.stringify({ v: 1, type: "list", files, counter, next: files.at(-1)?.change ?? null });
+          this.lastList = { key, message };
+        }
+        return ws.send(this.lastList.message);
       }
       if (msg.type === "history") {
         const versions = this.store.history(str(msg.fileId), number(msg.before ?? Number.MAX_SAFE_INTEGER));
@@ -433,10 +586,14 @@ export class Room extends DurableObject<Env> {
           ? this.store.fileAt(pathKey(str(msg.path, 1024)))
           : this.store.version(str(msg.versionId));
         if (!version) return send(ws, "error", { code: "gone" });
-        return send(ws, "read", {
-          version,
-          text: new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.store.read(version.id)),
-        });
+        if (version.bytes > inline) return send(ws, "read", { version });
+        try {
+          const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.store.read(version.id));
+          return send(ws, "read", { version, text });
+        } catch (e) {
+          if (e instanceof NeedObject && e.packed) return send(ws, "read", { version, packed: true });
+          return send(ws, "error", { code: "unavailable" });
+        }
       }
       if (!s.ready) return send(ws, "error", { code: "hello" });
       if (msg.type === "got") {
@@ -460,83 +617,132 @@ export class Room extends DurableObject<Env> {
       s.count += entries.length;
       this.total += entries.length;
       ws.serializeAttachment(s);
-      const counter = this.store.counter;
-      const answers: unknown[] = [];
-      const bulk = entries.filter((item) => item?.operation === "delete").length > 20;
-      this.quota.start(this.store);
-      const previousAlarm = this.quota.next;
-      while (answers.length < entries.length) {
-        let more: NeedSpace | undefined;
-        try {
-          this.ctx.storage.transactionSync(() => {
-            while (answers.length < entries.length) {
-              const item = entries[answers.length];
-              try {
-                answers.push(
-                  this.apply(
-                    s,
-                    item,
-                    this.writeTime(now),
-                    bulk,
-                    msg.type === "start" ? (item.start ?? null) : undefined,
-                  ),
-                );
-              } catch (e) {
-                if (e instanceof NeedSpace) {
-                  more = e;
-                  break;
-                }
-                if (e instanceof Refusal) answers.push(refused(e.code));
-                else if (e instanceof TypeError || (e instanceof Error && e.message === "invalid"))
-                  answers.push(refused("invalid"));
-                else throw e;
+      const { answers } = await this.batch(s, entries, msg.type === "start", ws);
+      const gatherMs = this.total > gatherAt ? 10000 : 1000;
+      if (ws.readyState === 1 && s.expires > Date.now() && !this.revoked(s))
+        send(ws, "answers", { answers, counter: this.store.counter, gatherMs });
+    } catch {
+      send(ws, "error", { code: "invalid" });
+    }
+  }
+  protected async fetchObject(objects: Objects, drive: string, request: NeedObject) {
+    // A merge may retain several one-megabyte inputs until publication.
+    if (!this.bucket || this.fetching >= 6) throw Error("retry");
+    if (request.output && !this.cleaning.use(request.info.sha256)) throw Error("retry");
+    this.fetching++;
+    try {
+      await objects.fetch(this.bucket, drive, request);
+    } finally {
+      this.fetching--;
+    }
+  }
+  private async batch(
+    s: Ticket & { drive: string },
+    entries: Fields[],
+    starting: boolean,
+    ws?: WebSocket,
+    upload?: Upload,
+    attempt?: string,
+  ) {
+    let now = Date.now();
+    const counter = this.store.counter;
+    const answers: unknown[] = [];
+    const bulk = entries.filter((item) => item?.operation === "delete").length > 20;
+    this.quota.start(this.store);
+    const previousAlarm = Math.min(this.quota.next, this.uploads.next);
+    let external: { index: number; objects: Objects } | undefined;
+    while (answers.length < entries.length) {
+      let more: NeedSpace | NeedObject | undefined;
+      try {
+        this.ctx.storage.transactionSync(() => {
+          while (answers.length < entries.length) {
+            const item = entries[answers.length];
+            try {
+              const objects = external?.index === answers.length ? external.objects : undefined;
+              answers.push(
+                upload
+                  ? this.publish(upload.op, new Uint8Array(), this.writeTime(now), false, objects, upload.start, upload)
+                  : this.apply(
+                      s,
+                      item,
+                      this.writeTime(now),
+                      bulk,
+                      objects,
+                      starting ? ((item.start as Fields) ?? null) : undefined,
+                    ),
+              );
+            } catch (e) {
+              if (e instanceof NeedSpace || e instanceof NeedObject) {
+                more = e;
+                break;
               }
+              if (e instanceof Refusal) answers.push(refused(e.code));
+              else if (e instanceof TypeError || (e instanceof Error && e.message === "invalid"))
+                answers.push(refused("invalid"));
+              else throw e;
             }
-            this.store.flush();
-            if (this.store.counter !== counter) this.quota.changed(now);
-          });
-        } catch {
-          this.ctx.abort("Room write rolled back");
-          return;
-        }
-        if (more) {
-          const request = more;
+          }
+          this.store.flush();
+          if (this.store.counter !== counter) this.quota.changed(now);
+        });
+      } catch {
+        this.ctx.abort("Room write rolled back");
+        throw Error("rollback");
+      }
+      if (more) {
+        const request = more;
+        if (request instanceof NeedObject) {
+          if (this.store.counter !== counter) this.notify();
+          if (external?.index !== answers.length) external = { index: answers.length, objects: new Objects() };
+          try {
+            await this.fetchObject(external.objects, s.drive, request);
+          } catch {
+            answers.push(refused("unavailable"));
+          }
+        } else
           await this.ctx.blockConcurrencyWhile(async () => {
             try {
+              if (entries[answers.length]?.bytes !== undefined) {
+                // Even a lost reservation response needs an alarm to return space.
+                this.quota.changed(now);
+                await this.schedule();
+              }
               await this.quota.reserve(request);
             } catch {
               answers.push(refused("unavailable"));
             }
           });
-          // Any prefix already committed still needs fan-out and maintenance,
-          // even if this writer disconnected during the reservation.
-          if (ws.readyState !== 1 || s.expires <= Date.now() || this.revoked(s)) break;
-        }
+        now = Date.now();
+        // Any prefix already committed still needs fan-out and maintenance,
+        // even if this writer disconnected during the reservation.
+        if (
+          (ws && ws.readyState !== 1) ||
+          s.expires <= Date.now() ||
+          this.revoked(s) ||
+          (upload && (this.permitted(s, upload.token) !== upload || !this.uploads.current(upload, attempt!)))
+        )
+          break;
       }
-      if (this.quota.returning) {
-        // Release shrinkage once for the batch. A missing acknowledgement
-        // leaves the dirty alarm in place and the old ceiling invalidated.
-        await this.ctx.blockConcurrencyWhile(async () => {
-          try {
-            await this.quota.settle(this.store, now);
-          } catch {
-            /* retry on alarm */
-          }
-        });
-      }
-      if (previousAlarm !== this.quota.next) await this.schedule();
-      const gatherMs = this.total > gatherAt ? 10000 : 1000;
-      if (ws.readyState === 1 && s.expires > Date.now() && !this.revoked(s))
-        send(ws, "answers", { answers, counter: this.store.counter, gatherMs });
-      if (this.store.counter !== counter) this.notify();
-      if (this.page !== undefined || this.receipts !== "")
-        this.cleanupNext = Math.min(this.cleanupNext, now + 86400001);
-      if (this.cleanupAt > now + 86400001) {
-        this.plan(now + 86400001);
-        await this.schedule();
-      }
-    } catch {
-      send(ws, "error", { code: "invalid" });
     }
+    if (this.quota.returning) {
+      // Release shrinkage once for the batch. A missing acknowledgement
+      // leaves the dirty alarm in place and the old ceiling invalidated.
+      await this.ctx.blockConcurrencyWhile(async () => {
+        try {
+          await this.quota.settle(this.store, now);
+        } catch {
+          /* retry on alarm */
+        }
+      });
+    }
+    if (previousAlarm !== Math.min(this.quota.next, this.uploads.next)) await this.schedule();
+    if (this.store.counter !== counter) this.notify();
+    if (this.page !== undefined || this.receipts !== "") this.cleanupNext = Math.min(this.cleanupNext, now + 86400001);
+    const due = this.bucket && this.pressure ? Math.max(now + 60000, this.objects.pressureAt) : now + 86400001;
+    if (this.cleanupAt > due) {
+      this.plan(due);
+      await this.schedule();
+    }
+    return { answers };
   }
 }

@@ -339,3 +339,30 @@ export function planRename(
   });
   return { path: to, moves, counter };
 }
+
+// Consume newest-first batches. A page boundary must never split a stretch
+// of typing. The cursor is the oldest raw version included in the last row.
+export function historyPage(limit: number) {
+  const rows: Version[] = [];
+  let previous: Version | undefined;
+  const typing = (v: Version) => v.kind === "saved" && v.who === "person" && !v.chat_id;
+  function accept(version: Version) {
+    const newest = rows.at(-1);
+    const continuing =
+      previous &&
+      newest &&
+      typing(previous) &&
+      typing(version) &&
+      previous.author === version.author &&
+      previous.number === version.number + 1 &&
+      previous.created_at - version.created_at < 600_000 &&
+      newest.created_at - version.created_at < 3_600_000;
+    if (!continuing) {
+      if (rows.length === limit) return false;
+      rows.push(version);
+    }
+    previous = version;
+    return true;
+  }
+  return { rows, accept };
+}

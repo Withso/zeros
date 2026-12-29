@@ -33,6 +33,21 @@ export function entry(path: string, text: string, base: string | null = null, sa
   return { path, operation: "save", saveId, text, base, sha256: createHash("sha256").update(text).digest("hex") };
 }
 export type Inspector = {
+  crash(): Promise<void>;
+  inject(kind: string): Promise<void>;
+  waiting(): Promise<boolean>;
+  unblock(): Promise<void>;
+  nextPage(now: number): Promise<number | null>;
+  checkAll(): Promise<number>;
+  getCount(): Promise<number>;
+  setPressure(value: boolean): Promise<void>;
+  packed(): Promise<number>;
+  night(now: number): Promise<void>;
+  claimed(): Promise<boolean>;
+  reloadUploads(): Promise<void>;
+  pauseOutput(): Promise<void>;
+  outputWaiting(): Promise<boolean>;
+  resumeOutput(): Promise<void>;
   example: (name: string) => Promise<void>;
   stats: () => Promise<{
     counter: number;
@@ -51,12 +66,12 @@ export type Inspector = {
   cleanup: (when: number) => Promise<void>;
   rotate: () => Promise<void>;
   restart: () => Promise<void>;
-  seed: (n: number) => Promise<void>;
+  seed: (n: number, distinct?: boolean) => Promise<void>;
   many: (path: string, count: number) => Promise<void>;
   growHistory: (from: number, count: number) => Promise<void>;
   growReceipts: (from: number, to: number, total: number) => Promise<void>;
   maintenance: (trim: boolean) => Promise<void>;
-  audit: (after?: number) => Promise<string[]>;
+  audit: (after?: number, drive?: string) => Promise<string[]>;
   snapshot: (restore: boolean) => Promise<void>;
 };
 export type Harness = Awaited<ReturnType<typeof start>>;
@@ -88,6 +103,7 @@ export async function start(configured = true) {
               modules: { "worker.mjs": { type: "esm", contents: bundle.outputFiles[0].text } },
             },
             env: {
+              FILES: { type: "r2", name: "files" },
               ORGANIZATIONS: { type: "durable-object", worker: "drive-rooms", exportName: "Organization" },
               ROOMS: { type: "durable-object", worker: "drive-rooms", exportName: "Room" },
               ...(configured ? { TICKET_KEY: { type: "text" as const, value: encode(key.publicKey) } } : {}),
@@ -105,6 +121,7 @@ export async function start(configured = true) {
   let groups = await mf.getDurableObjectNamespace("ORGANIZATIONS");
   let ns = await mf.getDurableObjectNamespace("ROOMS");
   return {
+    bucket: () => mf.getR2Bucket("FILES"),
     url: async () => (await mf.ready).href,
     replace: async () => {
       await mf.dispose();
@@ -140,8 +157,15 @@ export interface Reply {
   sign: string;
   compare: boolean;
   code: string;
-  files: (Entry & { text?: string })[];
-  answers: { result: string; code?: string; newest: Entry; saved?: string }[];
+  packed?: boolean;
+  files: (Entry & { text?: string; packed?: boolean })[];
+  answers: {
+    upload?: string;
+    result: string;
+    code?: string;
+    newest: Entry;
+    saved?: string;
+  }[];
   next: number | null;
   versions: Version[];
   text: string;
@@ -159,7 +183,7 @@ export async function connect(
 ) {
   const response = await h.upgrade(drive, token);
   if (!response.webSocket) throw Error("Connection refused " + response.status);
-  return bind(response.webSocket, counter, sign, onChanges);
+  return { ...(await bind(response.webSocket, counter, sign, onChanges)), drive, token };
 }
 export async function bind(
   socket: NonNullable<Awaited<ReturnType<Harness["upgrade"]>>["webSocket"]>,

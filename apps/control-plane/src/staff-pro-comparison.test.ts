@@ -41,14 +41,17 @@ describe("removing only the staff benefit", () => {
     expect(compareStaffPro(data).together).toEqual({ losses: [], workspaces: [], turns: [] });
   });
 
-  it("keeps preview sign-in in the loss list even with Internal in every space", () => {
+  it("keeps preview sign-in with Internal and reports no losses when it covers every space", () => {
     const data = group(1, 0);
     data.members.push({ ...data.members[0]!, orgId: "private", personal: true, ownPersonal: true });
     const before = structuredClone(data);
     const rights = (...ids: string[]) => compareStaffPro(data, ids).together.losses;
     expect(rights()).toContainEqual({ userId: "staff0", right: "createOrganization" });
     expect(rights("shared")).toContainEqual({ userId: "staff0", orgId: "private", right: "openWorkspace" });
-    expect(rights("shared", "private")).toEqual([{ userId: "staff0", right: "previewSignIn" }]);
+    const preview = { userId: "staff0", right: "previewSignIn" };
+    expect(rights()).toContainEqual(preview);
+    expect(rights("shared")).not.toContainEqual(preview);
+    expect(rights("shared", "private")).toEqual([]);
     expect(data).toEqual(before);
   });
 
