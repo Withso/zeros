@@ -31,12 +31,12 @@ function NoteRow({ note }: { note: LocalMessageNote }) {
   return (
     <div
       data-local-note={note.event}
-      className={cn("text-fg3 -ml-2 flex min-w-0 items-center gap-2 px-2 py-1 text-xs", !check && "flex-wrap")}
+      className={cn("text-fg3 -ml-2 flex min-w-0 items-center gap-2 px-2 py-1 text-xs", check ? "whitespace-nowrap" : "flex-wrap")}
     >
       {check
         ? <GitPullRequest className="text-fg2 size-3 shrink-0" aria-hidden="true" />
         : <Terminal className="text-fg2 size-3 shrink-0" aria-hidden="true" />}
-      <span className={cn("text-fg1 text-reading leading-5", check && "shrink-0")}>{LABELS[note.event]}</span>
+      <span className="text-fg1 text-reading leading-5">{LABELS[note.event]}</span>
       {!check && <LocalLinkPill href={note.link} fallback={note} />}
       {related.map((href) => <LocalLinkPill key={href} href={href} />)}
       {name && (

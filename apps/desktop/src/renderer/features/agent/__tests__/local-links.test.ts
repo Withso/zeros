@@ -474,7 +474,7 @@ describe("Local link identity and presentation", () => {
     const row = render(h(LocalNoteRow, { note: { ...own, event: "check", cardTitle } }));
     expect(row).toMatch(new RegExp(`<span[^>]*truncate[^>]*>${name}</span>`));
     if (rest) expect(row).toMatch(new RegExp(`<span[^>]*shrink-0[^>]*>${rest}</span>`));
-    expect(row).toMatch(/<span[^>]*shrink-0[^>]*>Check failed<\/span>/);
+    expect(row).toMatch(/^<div[^>]*whitespace-nowrap[^>]*>.*>Check failed<\/span>/);
     expect(row).not.toContain("flex-wrap");
   });
 });
