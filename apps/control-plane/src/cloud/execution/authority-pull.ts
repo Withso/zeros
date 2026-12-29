@@ -9,7 +9,7 @@ const MAX_WIRE_MS = 86_400_000;
 
 /** R2 worker pull. The barrier supplies freshness, scanning at most once per AUTHORITY_BARRIER_MS when known boots pull. Query the database on authority changes or worker-requested context checks. */
 export class AuthorityPull {
-  constructor(private readonly pool: pg.Pool, readonly barrier: AuthorityBarrier) {}
+  constructor(private readonly pool: pg.Pool, readonly barrier: AuthorityBarrier, private readonly agentProgress = false) {}
 
   async reply(token: string, bootId: string, input: { acked: string; contextIds: readonly string[]; check?: true | undefined }, sharedFollowUps = false): Promise<CloudV2AuthorityReply | null> {
     const arrived = this.barrier.mark();
@@ -48,7 +48,7 @@ export class AuthorityPull {
   private async ended(token: string, bootId: string, ids: readonly string[], checkDeadlines: boolean, sharedFollowUps: boolean): Promise<{ ended: Array<{ contextId: string; reason: CloudV2ContextReason }>; persistedMs: number }> {
     const rows = await withSystemTx(this.pool, async tx => {
       const tokenHash = hashCloudV2Token(token);
-      if (checkDeadlines) await revokeStaleBackgroundTurns(tx, tokenHash, bootId, ids, sharedFollowUps);
+      if (checkDeadlines) await revokeStaleBackgroundTurns(tx, tokenHash, bootId, ids, sharedFollowUps, this.agentProgress);
       return (await tx.query<{ id: string; state: string; reason: CloudV2ContextReason | null; worker_boot_id: string; left_ms: number }>(
         `SELECT c.id,c.state,c.reason,c.worker_boot_id,extract(epoch FROM (c.expires_at-clock_timestamp()))*1000 AS left_ms
          FROM cloud_v2_execution_contexts c JOIN cloud_v2_workspaces w ON w.id=c.workspace_id
