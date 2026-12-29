@@ -36,7 +36,7 @@ export function assertExecutionIntent(expected: ExecutionIntentAuthority | null 
 /** Workspace execution follows the person's membership. GitHub authority is
  * checked separately when that person performs a network operation. */
 export class CloudExecutionAuthority {
-  constructor(readonly pool: pg.Pool, readonly source: CloudV2SourceAuthority, readonly connections: CloudGithubConnectionStore) {}
+  constructor(readonly pool: pg.Pool, readonly source: CloudV2SourceAuthority, readonly connections: CloudGithubConnectionStore, readonly agentProgress = false) {}
 
   async snapshot(tx: Tx, workspaceId: string, userId: string, fingerprint?: string | null, contextId?: string): Promise<ExecutionPerson> {
     type Row = { id: string; org_id: string; creator_user_id: string | null; repository: string; state: string; execution_mode: string;
@@ -74,7 +74,7 @@ export class CloudExecutionAuthority {
         AND (c.kind<>'turn' OR EXISTS(SELECT 1 FROM cloud_v2_prompt_chats chat JOIN cloud_v2_prompt_outbox p
           ON p.workspace_id=chat.workspace_id AND p.user_message_id=c.user_message_id WHERE chat.workspace_id=w.id
           AND chat.chat_id=c.chat_id AND chat.active_context_id=c.id AND chat.epoch=c.chat_epoch
-          AND p.dispatch_id=c.dispatch_id AND NOT p.cancel_requested AND NOT ${acceptedTurnExpiredSql("c")}
+          AND p.dispatch_id=c.dispatch_id AND NOT p.cancel_requested AND NOT ${acceptedTurnExpiredSql("c", this.agentProgress)}
           AND (p.state IN ('dispatching','accepted')
             OR (p.state='completed' AND p.execution_context_id=c.id AND c.material IS NOT NULL AND c.sender_ended_at IS NULL
               AND (${backgroundTurnHasForegroundSql("c")} OR ${backgroundTurnBeforeDeadlineSql("c", "p")}))))))) AS context_current,

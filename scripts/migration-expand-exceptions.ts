@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
-  "0398_cloud_sweep_plans.sql": {
+  "0399_cloud_sweep_plans.sql": {
     "organization-cloud": [`CREATE OR REPLACE FUNCTION cloud_organization_enabled(o public.organizations) RETURNS boolean
 LANGUAGE sql STABLE AS $$
   SELECT public.cloud_organization_enabled_with_rules(o,
