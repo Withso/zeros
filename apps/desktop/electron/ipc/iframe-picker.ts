@@ -50,6 +50,7 @@ import {
   pickerAllowedForUrl,
 } from "../iframe-picker-policy";
 import { PendingIframeNavigations } from "../iframe-navigation-state";
+import { keepElsewhereTabsAway } from "./iframe-elsewhere";
 import { previewFrameAuthorizations } from "../preview-frame-authorizations";
 import {
   declaredIframeFaviconUrls,
@@ -374,7 +375,7 @@ function attachAutoInject(win: BrowserWindow): void {
   // this observer never cancels or redirects the navigation.
   win.webContents.on("will-frame-navigate", (event) => {
     const frame = event.frame;
-    if (!frame || !isBrowserTabFrame(frame, win.webContents.mainFrame)) return;
+    if (event.defaultPrevented || !frame || !isBrowserTabFrame(frame, win.webContents.mainFrame)) return;
     const frameName = browserFrameName(frame);
     if (!frameName) return;
     // The renderer must authorize a volatile provider origin before it mounts
@@ -682,6 +683,17 @@ export function registerIframePickerCommands(opts: {
   iframeFaviconGenerationByName.clear();
   iframeFaviconUrlByName.clear();
   mainWindowRef = opts.mainWindow;
+  keepElsewhereTabsAway(opts.mainWindow, {
+    name: (frame) => browserTabFrameName(frame, opts.mainWindow.webContents.mainFrame),
+    allows: (frameName, url) => previewFrameAuthorizations.allows(frameName, url),
+    stays: (frame, frameName) => {
+      const frameId = frame.frameTreeNodeId;
+      if (pendingBrowserNavigations.completeFrame(frameName, frameId, frame.url)) return void emitFinishedBrowserNavigation(frame);
+      const overtaken = pendingBrowserNavigations.current(frameName);
+      if (overtaken?.frameTreeNodeId === frameId && pendingBrowserNavigations.complete(frameName, overtaken))
+        emitCancelledBrowserNavigation(frame, overtaken.requestedUrl, overtaken.previousUrl);
+    },
+  });
   attachAutoInject(opts.mainWindow);
   const leaveAsks = attachIframeLeaveAsks(opts.mainWindow, {
     frame: (frameName) => currentBrowserFrame(opts.mainWindow, frameName),

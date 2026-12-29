@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppWindow, Bell, Camera, MapPin, Mic } from "lucide-react";
 
 import { nativeInvoke, nativeListen } from "../../platform/runtime";
-import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
+import { previewUnavailable, workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { defaultScopeFor } from "../../shell/workbench/tab-model";
 import { planServerPreviewOpen } from "../../shell/workbench/tabs/browser-start-page";
 import { useWorkspaceStore } from "../../state/store";
@@ -29,6 +29,7 @@ import {
   useBrowserNotice,
 } from "./browser-notice-store";
 import { useBrowserTabNoticeHost } from "./browser-frame-notices";
+import { BROWSER_ACTION_FAILED_NOTICE } from "./browser-tab-notices";
 
 const MAX_FRAME_NAMES = 64;
 const MAX_TEXT = 2_048;
@@ -276,6 +277,10 @@ export function useIframeFrameAsks(input: {
           ...copy,
           icon,
         });
+      }),
+      listen<{ frameName?: unknown }>("browser-frame-elsewhere", (payload) => {
+        const title = previewUnavailable(latest.current.scope ?? "");
+        if (payload?.frameName === frameName && title) showBrowserNotice(host, { id: BROWSER_ACTION_FAILED_NOTICE, tone: "error", title });
       }),
       listen<unknown>("browser-frame-popup", (payload) => {
         const popup = parseFramePopup(payload);
