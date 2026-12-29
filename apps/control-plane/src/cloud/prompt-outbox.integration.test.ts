@@ -348,6 +348,19 @@ suite("durable cloud prompt delivery", () => {
     expect((await pull()).prompts[0]?.receipt.sequence).toBe("2");
   });
 
+  it("delivers an edit during an answer, keeping an ordinary follow-up behind it", async () => {
+    expect((await submit()).status).toBe(201);
+    const first = await inbox();
+    const { userMessageId } = first.receipt;
+    const dispatchId = randomUUID();
+    expect((await worker("begin", { userMessageId, deliveryId: first.deliveryId, dispatchId })).status).toBe(200);
+    expect((await worker("outcome", { userMessageId, dispatchId, state: "accepted" })).status).toBe(200);
+    const edit = prompt(undefined, { userMessageId: "edit-v1-" + randomUUID() });
+    expect((await submit(edit)).status).toBe(201);
+    expect((await submit()).status).toBe(201);
+    expect((await pull()).prompts.map(item => item.payload)).toEqual([edit]);
+  });
+
   it("separates inbox ACK from provider dispatch and never replays an ambiguous old-boot dispatch", async () => {
     const input = prompt(); expect((await submit(input)).status).toBe(201);
     const first = await inbox();

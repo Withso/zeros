@@ -437,6 +437,7 @@ import {
   clearChatMessages,
   truncateChatMessagesFrom,
   getChatMessagesFrom,
+  listChatMessagesAfterOrd,
   maxChatMessageOrd,
   reinsertChatMessages,
   listChatMessagesSince,
@@ -6282,6 +6283,39 @@ export class WorkspaceService {
           | "transcriptOnly";
         const apply = async (retire: () => Promise<void>) => {
           const turn = getTurn(chatId, turnId);
+          const editing = params.edit === true && mode !== "filesOnly";
+          const replacement = editing && params.replacement ? params.replacement as Record<string, unknown> : undefined;
+          const checkEdit = () => {
+            if (!editing) return;
+            const rows = getChatMessagesFrom(chatId, turnId)?.rows;
+            const anchor = rows?.findIndex(row => row.msgId === params.lastMsgId) ?? -1;
+            if (!rows || replacement && (anchor < 0 || rows.slice(anchor + 1).some(row =>
+              row.kind === "text" && JSON.parse(row.payload).role === "user")))
+              throw new GitError({ code: "VALIDATION_FAILED", message: "This conversation changed. Reload it before editing." });
+          };
+          checkEdit();
+          const replacementId = replacement ? reqStr(replacement, "id") : editing ? crypto.randomUUID() : undefined;
+          const saveReplacement = () => {
+            if (!replacement || !replacementId) return;
+            const createdAt = Date.now();
+            upsertChatMessagesBulk(chatId, [{ msgId: replacementId, kind: "text", createdAt,
+              payload: JSON.stringify({ id: replacementId, kind: "text", role: "user", text: replacement.text,
+                attachments: replacement.attachments, segments: replacement.segments, createdAt }) }]);
+          };
+          if (!turn && editing) {
+            await retire();
+            const truncated = openZerosDb().transaction(() => {
+              checkEdit();
+              const rows = getChatMessagesFrom(chatId, turnId)?.rows ?? [];
+              const first = rows.find(row => getTurn(chatId, row.msgId));
+              if (first) deleteTurnsFrom(chatId, first.msgId);
+              const count = truncateChatMessagesFrom(chatId, turnId);
+              if (count) resetConversationContext(chatId);
+              saveReplacement();
+              return count;
+            })();
+            return { truncated, resetId: "", replacementId, applied: [], conflicts: [], skipped: [], resetPaths: [], preResetSnapshot: null };
+          }
           if (!turn) {
             throw new GitError({
               code: "VALIDATION_FAILED",
@@ -6290,6 +6324,7 @@ export class WorkspaceService {
           }
           const willTruncate = mode !== "filesOnly";
           if (willTruncate) await retire();
+          checkEdit();
           const folder = turn.folder ?? "";
           // Authored union across THIS chat's turns from this one onward (confirmed
           // reset scope: "this turn + all later turns of this chat").
@@ -6335,15 +6370,17 @@ export class WorkspaceService {
             );
           }
           // Stash everything undo needs under a fresh id, then cap per chat.
-          const resetId = `reset-${Date.now()}-${Math.random()
-            .toString(36)
-            .slice(2, 8)}`;
+          const resetId = replacementId
+            ? `edit:${(getConversationContext(chatId)?.generation ?? 0) + 1}:${replacementId}`
+            : `reset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           let truncated = 0;
           let turnIds: string[] = [];
-          const expiredTurns = openZerosDb().transaction(() => {
+          const commit = openZerosDb().transaction(() => {
             if (willTruncate) {
+              checkEdit();
               truncated = truncateChatMessagesFrom(chatId, turnId);
               turnIds = deleteTurnsFrom(chatId, turnId).turnIds;
+              saveReplacement();
               resetConversationContext(chatId);
             }
             saveResetUndo({
@@ -6359,7 +6396,16 @@ export class WorkspaceService {
               createdAt: Date.now(),
             });
             return pruneResetUndo(chatId, RESET_UNDO_KEEP);
-          })();
+          });
+          let expiredTurns;
+          try { expiredTurns = commit(); }
+          catch (error) {
+            if (editing && fileResult.preResetSnapshot) {
+              const results = await undoTurnReset(folder, fileResult.preResetSnapshot, fileResult.undoPaths ?? [], fileResult.postResetSnapshot, skippedIdentities(span)).catch(() => null);
+              if (!results || results.some(row => row.result === "conflict" || row.result === "skipped")) throw new Error("Couldn’t undo the reset");
+            }
+            throw error;
+          }
           // Keep both checkpoints reachable while Undo can restore an observed turn.
           const retained = new Set(capturedTurns.filter(row => row.observation).map(row => row.turn_id));
           if (folder && turnIds.length) {
@@ -6378,6 +6424,7 @@ export class WorkspaceService {
             resetPaths: authored,
             truncated,
             resetId,
+            ...(replacementId && { replacementId }),
           };
         };
         return mode !== "filesOnly" && opts.withConversationMutation
@@ -6400,6 +6447,21 @@ export class WorkspaceService {
               transcriptRestored: false,
               messagesRestored: 0,
             };
+          }
+          // Only the replacement issued for this cut may occupy the old prompt's slot.
+          // Check before stopping a live session, then again after late events drain.
+          const [, generation, replacementId] = /^edit:(\d+):(.+)$/.exec(resetId) ?? [];
+          const pending = () => {
+            if (rec.cutOrd == null || getConversationContext(rec.chatId)?.generation !== Number(generation)) return false;
+            const tail = listChatMessagesAfterOrd(rec.chatId, rec.cutOrd - 1, 3);
+            return !tail.length || tail[0].msgId === replacementId && (tail.length === 1 ||
+              tail.length === 2 && tail[1].kind === "error_notice" && JSON.parse(tail[1].payload).turnFailure?.turnId === replacementId);
+          };
+          const refused = { restored: [], transcriptRestored: false, messagesRestored: 0 };
+          if (replacementId) {
+            if (!pending()) return refused;
+            await retire();
+            if (!pending()) return refused;
           }
           // 1) Files — restore the working tree from the pre-reset snapshot.
           // rec.postSnapshot (the tree the reset left) is the 3-way merge base:
@@ -6425,10 +6487,14 @@ export class WorkspaceService {
           if (
             rec.cutOrd != null &&
             rec.messages.length > 0 &&
-            maxChatMessageOrd(rec.chatId) < rec.cutOrd
+            (replacementId ? pending() : maxChatMessageOrd(rec.chatId) < rec.cutOrd)
           ) {
-            await retire();
+            if (!replacementId) await retire();
             openZerosDb().transaction(() => {
+              if (replacementId) {
+                truncateChatMessagesFrom(rec.chatId, replacementId);
+                deleteTurnsFrom(rec.chatId, replacementId);
+              }
               reinsertChatMessages(rec.chatId, rec.messages);
               reinsertTurns(rec.turns);
               resetConversationContext(rec.chatId);
@@ -6450,6 +6516,7 @@ export class WorkspaceService {
             restored,
             transcriptRestored,
             messagesRestored,
+            ...(replacementId && { undoneEditId: replacementId }),
             chatId: rec.chatId,
           };
         };

@@ -220,6 +220,8 @@ export interface WorkspaceResourcesMessage extends BaseMessage {
 export interface DbChangedMessage extends BaseMessage {
   type: "DB_CHANGED";
   kinds: string[];
+  /** A queued edit being undone. Leave all other waiting prompts in place. */
+  undoneEditId?: string;
   reviewDeletion?: import("./code-review-contract").CodeReviewDeletion;
   /** For a "workspaces" change: opaque engine workspace ids whose Git/file
    * state changed. Omitted when the producer cannot identify an exact row

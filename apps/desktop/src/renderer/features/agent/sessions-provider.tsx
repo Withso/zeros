@@ -1435,6 +1435,7 @@ export function AgentSessionsProvider({
    * editable follow-up queue. */
   const sendQueueRef = useRef(
     new SendQueue<{
+      sendWhilePaused?: boolean;
       steerRequest?: SteeringAttempt;
       steerBatch?: symbol;
       receiptOnly?: boolean;
@@ -1927,7 +1928,7 @@ export function AgentSessionsProvider({
           !ownsEntry() ||
           !send ||
           stopped() ||
-          sendQueueRef.current.isPaused(chatId) ||
+          !sendQueueRef.current.canDispatch(chatId, entry.bubbleId) ||
           queueHeldRef.current.waits(chatId, entry.bubbleId) ||
           sendingChatsRef.current.has(chatId) ||
           !status ||
@@ -2714,6 +2715,7 @@ export function AgentSessionsProvider({
       wakeIntent,
       preferredFollowUp = "queue",
       onCommitted,
+      admitEdit,
     ) => {
       // First, before queue admission, the optimistic bubble, credential
       // preparation or any bridge dispatch. Throwing keeps the composer draft.
@@ -2739,16 +2741,21 @@ export function AgentSessionsProvider({
       if (cloudTarget && !hasCloudWorkspaceAccountAccess(cloudTarget.organizationId))
         throw new Error("Cloud workspace run access is required to send a message");
       const cloudSend = cloudComputerV2 && cloudTarget !== null;
+      if (admitEdit) {
+        if (!bridge || !original?.agentId || cloudSend && !cloudPrompts.available(chatId)) throw new Error("Edited message wasn't sent");
+        await prepareForSend(chatId, wakeIntent);
+      }
       // Behind a message that is being changed it waits here, or it would overtake it.
       const behindEdit = sendQueueRef.current.get(chatId)?.some(entry => queueHeldRef.current.waits(chatId, entry.bubbleId));
-      if (cloudSend && cloudPrompts.available(chatId) && !dispatch && !behindEdit) {
+      if (cloudSend && cloudPrompts.available(chatId) && !dispatch && (admitEdit || !behindEdit)) {
         const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
         await migrateCloudSends(chatId);
         if (cancelledSince(cancelGenerationsRef.current, chatId, generation)) throw new Error("Stopped before sending. Your draft has been kept.");
-        // An edit that started meanwhile keeps messages here, and this one waits behind them too.
-        if (!sendQueueRef.current.get(chatId)?.length) {
+        // Replacing a sent message must never become a queued follow-up. Other sends wait behind a queued edit.
+        if (admitEdit || !sendQueueRef.current.get(chatId)?.length) {
+          const replacementId = admitEdit ? await admitEdit() : undefined;
           await cloudPrompts.send(chatId, { text, displayText, attachments, bubbleAttachments, segments, cloudQueue }, {
-            autoAction, mode: followUpBehavior === "steer" ? "steer" : "prompt", accepted: onAccepted, committed: onCommitted,
+            ...(replacementId && { id: replacementId }), autoAction, mode: !replacementId && followUpBehavior === "steer" ? "steer" : "prompt", accepted: onAccepted, committed: onCommitted,
           });
           return;
         }
@@ -2786,8 +2793,20 @@ export function AgentSessionsProvider({
         return;
       }
       if (!bridge) return;
+      const replacementId = admitEdit ? await admitEdit() : undefined;
+      // Admission broadcasts the cut before returning. Undo during the resulting
+      // reload advances this generation before there is a queue entry to remove.
+      const editGeneration = replacementId ? cancelGeneration(cancelGenerationsRef.current, chatId) : undefined;
       const preparation = cloudSend && dispatch ? null : prepareForSend(chatId, wakeIntent);
       if (preparation) await preparation;
+      if (editGeneration !== undefined && cancelledSince(cancelGenerationsRef.current, chatId, editGeneration)) {
+        onAccepted?.(); // The replacement was saved, then deliberately cancelled.
+        return;
+      }
+      // A reset notification can already have hydrated the accepted bubble.
+      const append = replacementId
+        ? (rows: AgentMessage[], message: AgentTextMessage, expanded?: boolean) => promoteToEnd(rows, replacementId, message, expanded)
+        : capUserAppend;
       const entrySlot = getStore().sessions[chatId];
       const registryAgent = getAgentsSnapshot()?.find(
         (agent) => agent.id === entrySlot?.agentId,
@@ -2804,7 +2823,7 @@ export function AgentSessionsProvider({
         entrySlot.status !== "streaming"
       ) {
         const message: AgentTextMessage = {
-          id: flushBubbleId ?? `user-${crypto.randomUUID()}`,
+          id: flushBubbleId ?? replacementId ?? `user-${crypto.randomUUID()}`,
           kind: "text",
           role: "user",
           text: displayText ?? text,
@@ -2842,7 +2861,7 @@ export function AgentSessionsProvider({
                 message,
                 entrySlot.historyExpanded,
               )
-            : capUserAppend(
+            : append(
                 entrySlot.messages,
                 message,
                 entrySlot.historyExpanded,
@@ -2855,7 +2874,7 @@ export function AgentSessionsProvider({
       }
       // Only an explicit send releases a Stop pause. Automatic FIFO flushes
       // and editing callbacks cannot restart stopped work.
-      const resumingQueue = !flushBubbleId && resumeQueue(chatId);
+      const resumingQueue = !replacementId && !flushBubbleId && resumeQueue(chatId);
       const entryStatus = getStore().sessions[chatId]?.status ?? "idle";
       // A cold Local chat paints its cached window before the engine answers.
       // A send made over it shows now as the active turn and waits for the
@@ -2865,7 +2884,7 @@ export function AgentSessionsProvider({
         acceptsProvisionalLocalSend(chatId, getStore().sessions[chatId]);
       const queueFacts = {
         hasLocalSend: sendingChatsRef.current.has(chatId),
-        hasQueuedSends: !resumingQueue && (sendQueueRef.current.get(chatId)?.length ?? 0) > 0,
+        hasQueuedSends: !replacementId && !resumingQueue && (sendQueueRef.current.get(chatId)?.length ?? 0) > 0,
         queueHeld: queueHeldRef.current.has(chatId),
         flushing: !!flushBubbleId,
       };
@@ -2880,10 +2899,10 @@ export function AgentSessionsProvider({
           ...queueFacts,
         })
       ) {
-        const bubbleId = `queued-${Date.now()}-${Math.random()
+        const bubbleId = replacementId ?? `queued-${Date.now()}-${Math.random()
           .toString(36)
           .slice(2, 8)}`;
-        const presentation = cloudSend ? "follow-up" : queuedPromptPresentation({
+        const presentation = replacementId ? "active-turn" : cloudSend ? "follow-up" : queuedPromptPresentation({
           reason: entryStatus === "warming" || awaitingTranscript && entryStatus !== "streaming" ? "admission" : "busy-turn",
           ...queueFacts,
         });
@@ -2911,7 +2930,7 @@ export function AgentSessionsProvider({
         const slot = getStore().sessions[chatId];
         if (slot) {
           getStore().patchSession(chatId, {
-            messages: capUserAppend(
+            messages: append(
               slot.messages,
               queuedMsg,
               slot.historyExpanded,
@@ -2925,7 +2944,7 @@ export function AgentSessionsProvider({
           }
         }
         const q = sendQueueRef.current.get(chatId) ?? [];
-        q[resumingQueue ? "unshift" : "push"]({
+        q[replacementId || resumingQueue ? "unshift" : "push"]({
           args: [
             chatId,
             text,
@@ -2936,6 +2955,7 @@ export function AgentSessionsProvider({
             autoAction,
           ],
           bubbleId,
+          ...(replacementId && { sendWhilePaused: true }),
           ...(awaitingTranscript ? { awaitingTranscript: true } : {}),
         });
         sendQueueRef.current.set(chatId, q);
@@ -2943,7 +2963,7 @@ export function AgentSessionsProvider({
         // The queue may be parked in an IDLE chat (nothing in flight to
         // trigger the turn-completion drain) — kick it so this send isn't
         // stranded. No-op while held/in-flight/non-ready.
-        if (followUpBehavior === "steer" && (slot?.status === "streaming" || hasBackgroundAgentWork(slot))) {
+        if (!replacementId && followUpBehavior === "steer" && (slot?.status === "streaming" || hasBackgroundAgentWork(slot))) {
           steerSubmission(bubbleId);
         } else drainNextQueued(chatId);
         return;
@@ -2971,10 +2991,10 @@ export function AgentSessionsProvider({
           : null;
         if (slot?.agentId && park && ensureSessionRef.current) {
           const bubbleId =
-            flushBubbleId ??
+            flushBubbleId ?? replacementId ??
             `queued-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           if (!flushBubbleId) {
-            const presentation = cloudSend ? "follow-up" : queuedPromptPresentation({
+            const presentation = replacementId ? "active-turn" : cloudSend ? "follow-up" : queuedPromptPresentation({
               reason: "admission",
               hasLocalSend: sendingChatsRef.current.has(chatId),
               hasQueuedSends:
@@ -3004,7 +3024,7 @@ export function AgentSessionsProvider({
               ...(autoAction ? { autoAction } : {}),
             };
             getStore().patchSession(chatId, {
-              messages: capUserAppend(
+              messages: append(
                 slot.messages,
                 queuedMsg,
                 slot.historyExpanded,
@@ -3033,12 +3053,13 @@ export function AgentSessionsProvider({
               autoAction,
             ],
             bubbleId,
+            ...(replacementId && { sendWhilePaused: true }),
             ...(cloudSend ? { cloud: true } : {}),
           };
           // A re-parked flush was popped from the head and must return there;
           // a fresh send appends, so two rapid sends into a sessionless chat
           // keep their order even when the second also lands here.
-          if (flushBubbleId) q.unshift(entry);
+          if (flushBubbleId || replacementId) q.unshift(entry);
           else q.push(entry);
           sendQueueRef.current.set(chatId, q);
           onAccepted?.();
@@ -3227,7 +3248,7 @@ export function AgentSessionsProvider({
           : undefined;
         const userMessage: AgentTextMessage = {
           id: flushedCloud?.retryAdmission ? `user-${crypto.randomUUID()}`
-            : admissionPlaceholder?.id ?? (cloudSend && flushBubbleId ? flushBubbleId : `user-${crypto.randomUUID()}`),
+            : replacementId ?? admissionPlaceholder?.id ?? (cloudSend && flushBubbleId ? flushBubbleId : `user-${crypto.randomUUID()}`),
           kind: "text",
           role: "user",
           text: displayText ?? text,
@@ -3329,7 +3350,7 @@ export function AgentSessionsProvider({
                 userMessage,
                 current.historyExpanded,
               )
-            : capUserAppend(
+            : append(
                 current.messages,
                 userMessage,
                 current.historyExpanded,
@@ -6449,7 +6470,7 @@ export function AgentSessionsProvider({
   );
   hydrateCloudSendRef.current = hydrateChat;
 
-  const resetConversationContext = useCallback((chatId: string): void => {
+  const resetConversationContext = useCallback((chatId: string, editing: boolean, undoneEditId?: string): void => {
     const slot = getStore().sessions[chatId];
     if (!slot) return;
     const cloud = parseCloudScopedId(chatId);
@@ -6470,9 +6491,15 @@ export function AgentSessionsProvider({
     invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
     invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
     transcriptRereadsRef.current.forget(chatId);
-    sendQueueRef.current.delete(chatId);
-    discardLocalQueueRef.current(chatId);
-    queueHeldRef.current.delete(chatId);
+    if (!editing) {
+      sendQueueRef.current.delete(chatId);
+      discardLocalQueueRef.current(chatId);
+      queueHeldRef.current.delete(chatId);
+    } else if (undoneEditId) {
+      const queue = sendQueueRef.current, entries = queue.get(chatId);
+      if (entries?.some(entry => entry.bubbleId === undoneEditId))
+        queue.set(chatId, entries.filter(entry => entry.bubbleId !== undoneEditId));
+    }
     flushBubbleRef.current.delete(chatId);
     authPromptsRef.current.delete(chatId);
     turnProducedOutputRef.current.delete(chatId);
@@ -6494,6 +6521,7 @@ export function AgentSessionsProvider({
       initialize: slot.initialize,
       currentModeId: slot.currentModeId,
       availableModes: slot.availableModes,
+      ...(editing && { queuePaused: slot.queuePaused, queuePauseReason: slot.queuePauseReason }),
       messages: slot.messages,
       leadingPrompt: slot.leadingPrompt,
       hasTranscript: slot.hasTranscript,
@@ -6538,7 +6566,7 @@ export function AgentSessionsProvider({
         const cloud = parseCloudScopedId(id);
         if (cloud && !canBackgroundSyncCloudWorkspace(cloud)) continue;
         if (raw.type === "DB_CHANGED" && raw.kinds.includes("conversationContext")) {
-          resetConversationContext(id);
+          resetConversationContext(id, raw.kinds.includes("edit"), raw.undoneEditId);
           continue;
         }
         if (parseCloudScopedId(id) || remoteFolderForChatId(id)) pendingHydratesRef.current.nudge(id);

@@ -9031,7 +9031,10 @@ export class ZerosEngine {
       }
       const elapsedMs = Date.now() - startedAt;
       this.slowWorkspaceOperations.observe(op, elapsedMs, finishLoopObservation?.());
-      client.send(
+      // A resend can be queued as soon as the edit resolves. Retire the renderer's
+      // previous route first so the reset notice cannot cancel that new send.
+      const editing = op === "turns.reset" && params.edit === true;
+      const respond = () => client.send(
         createMessage({
           type: "WORKSPACE_RESPONSE",
           source: "engine",
@@ -9040,6 +9043,7 @@ export class ZerosEngine {
           result: reply,
         }),
       );
+      if (!editing) respond();
       // Kick off BACKGROUND setup for a freshly-created workspace: the
       // worktree already exists (create returned), so a slow `pnpm install` runs
       // in a PTY surfaced by the Setup tab — never on the create RPC. Local and
@@ -9142,7 +9146,9 @@ export class ZerosEngine {
         const notification = createMessage({
             type: "DB_CHANGED",
             source: "engine",
-            kinds: contextReset ? ["messages", "chats", "conversationContext"] : ["messages"],
+            kinds: contextReset ? ["messages", "chats", "conversationContext",
+              ...(editing || op === "turns.undoReset" && String(params.resetId).startsWith("edit:") ? ["edit"] : [])] : ["messages"],
+            ...(op === "turns.undoReset" && { undoneEditId: (result as { undoneEditId?: string }).undoneEditId }),
             chatIds: [transcriptChat],
           });
         // Every surface, including the caller, must discard its live route and
@@ -9150,6 +9156,7 @@ export class ZerosEngine {
         if (contextReset) this.router.broadcast(notification);
         else this.router.broadcastExcept(client.id, notification);
       }
+      if (editing) respond();
     } catch (err) {
       const code = isGitError(err) || err instanceof CodeReviewError ? err.code : "WORKSPACE_OP_FAILED";
       const archive = (op === "workspace.archive" || (op === "workspace.get" && params.archiveCheck === true)) && isGitError(err) ? err.context : undefined;

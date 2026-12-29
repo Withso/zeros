@@ -151,8 +151,16 @@ export function projectCloudPromptSession(slot: AgentSessionState): AgentSession
   const windowStart = slot.messages.reduce((first, row) => Math.min(first, row.createdAt), Infinity);
   // Until the history is here, only what waits or runs: an ended message would stand there alone, without its chat.
   const historyMissing = slot.transcriptState === "loading" && !slot.transcriptPresentation;
-  const pending = new Map(view.rows.filter(row => nativeIds.has(row.id) || (historyMissing ? view.pending?.[row.id] !== undefined : view.states[row.id] !== "completed") ||
-    slot.transcriptState === "resident" && (windowStart === Infinity || row.createdAt >= windowStart)).map(row => [row.id,
+  // An edit keeps the queue's epoch. Older terminal receipts cannot put
+  // removed prompts back, and only the worker publishes an accepted edit.
+  const edit = slot.transcriptHistoryState?.revision
+    ? view.rows.reduce((last, row, index) => row.id.startsWith("edit-v1-") ? index : last, -1) : -1;
+  const pending = new Map(view.rows.filter((row, index) => {
+    if (nativeIds.has(row.id)) return true;
+    if (row.id.startsWith("edit-v1-") || index < edit && promptTerminal(view.states[row.id])) return false;
+    return (historyMissing ? view.pending?.[row.id] !== undefined : view.states[row.id] !== "completed") ||
+    slot.transcriptState === "resident" && (windowStart === Infinity || row.createdAt >= windowStart);
+  }).map(row => [row.id,
       row.queued && cloudTurnEnding(slot, row.id) ? { ...row, queued: false, queuedDelivery: undefined, queuedEditable: undefined } : row]));
   const position = new Map(view.rows.map((row, index) => [row.id, index]));
   let cursor = 0;
