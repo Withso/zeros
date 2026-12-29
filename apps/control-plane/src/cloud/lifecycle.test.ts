@@ -1214,6 +1214,29 @@ describe("cloud v2 lifecycle", () => {
       }
     });
 
+    it.each([[{}, ["runtime_install", "runtime_install"]], [on, ["token_delivery", "runtime_install"]]] as const)("keeps the reason of a start whose tries fail with one and the same error (%j)", async (options, phases) => {
+      for (const frozen of [false, true]) {
+        const error = Object.assign(new Error("synthetic refusal"), { code: "machine_refused" });
+        if (frozen) Object.freeze(error);
+        let clock = NOW, held = 1_000;
+        const steps: unknown[][] = [], starts = { begin: vi.fn(), kind: vi.fn(), runtime: vi.fn(), phase: vi.fn(),
+          step: (_workspace: unknown, name: string, ms: number, failure?: string, _detail?: unknown, waited?: number) => { steps.push([name, ms, waited, failure]); } };
+        const row = workspace("starting", woken);
+        const f = setup([row], { ...options, now: () => clock, sleep: async ms => { clock += ms; }, starts: starts as never });
+        vi.mocked(f.compute.exec).mockImplementation(async () => { clock += held; throw error; });
+        await f.lifecycle.tick();
+        expect(f.store.defer).toHaveBeenLastCalledWith(WS, "starting", expect.any(Number), { failure: true });
+        // The last try waits longer, so its number is another one.
+        held = 40_000; row.attempts = 8;
+        await f.lifecycle.tick();
+        const seen = steps.filter(([name]) => name === "runtime_install" || name === "token_delivery");
+        expect(seen.map(([name, , , failure]) => [name, failure])).toEqual(phases.map(phase => [phase, "machine_refused"]));
+        expect(seen[0]![1]).not.toBe(seen[1]![1]);
+        expect(seen.map(([, , waited]) => waited)).toEqual(frozen ? [undefined, undefined] : seen.map(([, ms]) => ms));
+        expect(f.store.transition).toHaveBeenLastCalledWith(WS, ["starting"], "failed", { errorCode: "machine_refused" });
+      }
+    });
+
     it("keeps the number of a command that failed on the machine", async () => {
       expect((await start(["starting", woken], [{ ...held, code: 1 }])).steps).toEqual([["runtime_install", 4_000, 3_000, "worker_runtime_install_failed"]]);
       expect((await start(["starting", woken], [{ ...held, code: 1 }, { holds: 200, works: 800 }], on)).steps.slice(0, 2))

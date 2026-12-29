@@ -2302,7 +2302,7 @@ export class CloudV2Lifecycle {
       this.deps.starts?.step(workspace, phase, (this.deps.now?.() ?? Date.now()) - start, errorCode(error), undefined,
         error && typeof error === "object" ? (error as Record<symbol, unknown>)[WAITED] as number | undefined : undefined);
       // When it failed: a phase run alongside slower work (the route, beside repository preparation) is awaited late.
-      if (error && typeof error === "object" && !(FAILED_AT in error)) Object.defineProperty(error, FAILED_AT, { value: this.deps.now?.() ?? Date.now() });
+      if (error && typeof error === "object" && !(FAILED_AT in error)) Reflect.defineProperty(error, FAILED_AT, { value: this.deps.now?.() ?? Date.now() });
       throw error;
     }
     const durationMs = Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), { phase: was = phase, waited, ...fields } = detail?.(value) ?? {};
@@ -2320,7 +2320,8 @@ export class CloudV2Lifecycle {
       const result = await this.execWhenReady(sandboxId, timedCommand(command), timeoutSeconds);
       return { ...result, waited: result.timedOut ? undefined : waitedMs(result.stdout, clock() - started) };
     } catch (error) {
-      if (error && typeof error === "object") Object.defineProperty(error, WAITED, { value: clock() - started });
+      // Only a measurement: an error that comes again or cannot be marked still tells its own reason.
+      if (error && typeof error === "object") Reflect.defineProperty(error, WAITED, { value: clock() - started, configurable: true });
       throw error;
     }
   }
