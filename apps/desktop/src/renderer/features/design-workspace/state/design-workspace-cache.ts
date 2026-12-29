@@ -1071,13 +1071,14 @@ export async function fetchDesignFoundation(
 
 function invalidateWorkspaceDesignFoundations(
   workspaceId: string,
-  currentSnapshot?: DesignWorkspaceSnapshotWire,
+  { currentSnapshot, files }: { currentSnapshot?: DesignWorkspaceSnapshotWire; files?: ReadonlySet<string> } = {},
 ): void {
   const prefix = `${workspaceId}${FOUNDATION_KEY_SEPARATOR}`;
   for (const key of designFoundationCache.keys()) {
     if (!key.startsWith(prefix)) continue;
+    const [, frame, sourceVersion] = key.split(FOUNDATION_KEY_SEPARATOR);
+    if (files && (!frame || !files.has(frame))) continue;
     if (currentSnapshot) {
-      const [, frame, sourceVersion] = key.split(FOUNDATION_KEY_SEPARATOR);
       const currentFrame = currentSnapshot.frames.find(
         (candidate) => candidate.file === frame,
       );
@@ -1120,7 +1121,7 @@ function settleFoundationMutation(
       markFoundationRevisionStale(workspaceId, candidate.file);
     }
   }
-  invalidateWorkspaceDesignFoundations(workspaceId, snapshot);
+  invalidateWorkspaceDesignFoundations(workspaceId, { currentSnapshot: snapshot });
 }
 
 async function resolveFoundationBaseRevision(
@@ -2722,7 +2723,14 @@ async function applyPreparedDesignTransactionCached(
       } catch (error) {
         // The document read can see an outside write before its notification.
         // A revision refusal wrote nothing. Retry only that same guarded move.
-        if (!guard || !String(error).includes(`Design document ${transaction.documentId} changed: expected `)) throw error;
+        if (!String(error).includes(`Design document ${transaction.documentId} changed: expected `)) throw error;
+        if (!guard) {
+          // The ordinary retry refreshes the canvas, which can return the
+          // same source key. Reopen the rejected document under that key.
+          assertOwner();
+          invalidateWorkspaceDesignFoundations(workspaceId, { files: new Set([frame]) });
+          throw error;
+        }
         const assertSameMove = () => {
           assertPreparedCurrent();
           if (currentFrameSourceVersion(workspaceId, frame) !== guard.sourceVersion) throw error;
@@ -3485,6 +3493,16 @@ export function applyDesignFramesChange(workspaceId: string, change: DesignFrame
     return;
   }
   const changed = new Set(change.frames);
+  // Opening a document reads the file on disk, even if the canvas still
+  // shows the previous version. Returning to that version must not reuse
+  // the intervening document stored under its key.
+  invalidateWorkspaceDesignFoundations(workspaceId, { files: changed });
+  // An outside restore can also undo a local save. Don't advance the
+  // restored revision to that save just because it used to follow it.
+  for (const file of changed) {
+    if (localFoundationRevisionByFrame.has(frameMutationKey(workspaceId, file)))
+      markFoundationRevisionStale(workspaceId, file);
+  }
   const preparation = snapshot.preparation;
   // A read under way may have seen a demanded frame before this change.
   const overtaken = (loading || refreshing) && designFramePreparation.demands(workspaceId, change.frames);
