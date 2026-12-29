@@ -82,7 +82,7 @@ describe("cloud v2 Boat compute", () => {
     return { compute, fetcher, warn, bodies };
   }
 
-  it.each(["create", "fork", "resume"])("falls back once on a size refusal during %s and keeps the same request identity", async action => {
+  it.each(["create", "fork", "resume"])("falls back once on a size refusal during %s and keeps the same labels", async action => {
     const { compute, fetcher, warn, bodies } = sizes();
     fetcher.mockResolvedValueOnce(Response.json({ ok: false, code: "machine_class_plan_required" }, { status: 403 }))
       .mockResolvedValueOnce(Response.json({ ok: true, sandbox: { id: "bx_child123" } }));
@@ -91,8 +91,48 @@ describe("cloud v2 Boat compute", () => {
     else await compute.create({ ...workspace, key: "key", name: "machine", env: {} });
     expect(bodies()[0].type).toBe("large");
     expect(bodies()).toEqual([bodies()[0], { ...bodies()[0], type: "default" }]);
-    expect(new Headers(fetcher.mock.calls[1]![1]?.headers).get("idempotency-key")).toBe(action === "resume" ? null : "key");
+    const key = new Headers(fetcher.mock.calls[1]![1]?.headers).get("idempotency-key");
+    if (action === "resume") expect(key).toBeNull();
+    else expect(key).toMatch(/^[a-f0-9]{64}$/);
     expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it.each(["create", "fork"])("recovers a refused %s when Boat holds the old body and the default reply is lost", async action => {
+    for (const next of ["same", "switch off", "new entitlement"]) {
+      const { compute, fetcher } = sizes();
+      const receipts = new Map<string, { body: string; id?: string }>();
+      const machines: { id: string; labels: Record<string, string>; ttlSeconds: number }[] = [];
+      let lose = true, allowed = false;
+      fetcher.mockImplementation(async (_url, init) => {
+        if (init?.method === "GET") return Response.json({ ok: true, sandboxes: machines, pageInfo: { hasMore: false } });
+        const key = new Headers(init?.headers).get("idempotency-key")!, body = String(init?.body);
+        const prior = receipts.get(key);
+        if (prior && prior.body !== body) return Response.json({ ok: false, code: "idempotency_key_reused" }, { status: 409 });
+        if (prior?.id) return Response.json({ ok: true, sandbox: { id: prior.id } });
+        const { type, labels, ttlSeconds } = JSON.parse(body);
+        if (type === "large" && !allowed) {
+          receipts.set(key, { body });
+          return Response.json({ ok: false, code: "machine_class_plan_required" }, { status: 403 });
+        }
+        const id = `bx_created${machines.length}`;
+        machines.push({ id, labels, ttlSeconds });
+        receipts.set(key, { body, id });
+        if (lose) { lose = false; throw new Error("reply lost"); }
+        return Response.json({ ok: true, sandbox: { id } });
+      });
+      const start = (boat: BoatCloudV2Compute) => action === "create"
+        ? boat.create({ ...workspace, name: "workspace", key: "initial", env: {} })
+        : boat.fork("bx_source12", { ...workspace, key: "initial", ttlSeconds: 600 });
+      await expect(start(compute)).rejects.toMatchObject({ retryable: true });
+      expect(machines).toHaveLength(1);
+      if (next === "new entitlement") { receipts.delete("initial"); allowed = true; }
+      const after = new BoatCloudV2Compute(new BoatApiClient({ apiKey: "synthetic-unused-key", timeoutMs: 1000, fetch: fetcher }),
+        undefined, undefined, { channel: "alpha", ...(next === "switch off" ? {} : { largeMachines: new Set(["org-1"]) }), warn: vi.fn() });
+      expect(await start(after)).toEqual({ sandboxId: machines.at(-1)!.id });
+      expect(machines).toHaveLength(next === "new entitlement" ? 2 : 1);
+      const first = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+      for (const machine of machines) expect(machine).toMatchObject({ labels: first.labels, ttlSeconds: action === "create" ? 86400 : 600 });
+    }
   });
 
   it.each([[429, "machine_class_plan_required"], [503, "machine_class_plan_required"], [403, "permission_denied"], [409, "sandbox_starting"]] as const)(
