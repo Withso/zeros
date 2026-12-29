@@ -1,6 +1,6 @@
 import { ChatSlots, type ChatShare } from "../host/chat-slots";
 import { DEFAULT_BINARY_READ_BYTES } from "../../../shared/remote-checkout-contract";
-import { TransferPacer, RELAY_TRANSFER_PACE, wireBytes } from "./transfer-pace";
+import { TransferPacer, RELAY_TRANSFER_PACE, wireBytes, fullTerminalBytes } from "./transfer-pace";
 import type { StoredChatHistory } from "../host/stored-history";
 // ──────────────────────────────────────────────────────────
 // Remote host controller transport: a private Unix socket
@@ -1069,8 +1069,21 @@ export class RemoteHostTransport {
           });
           return Promise.resolve(session.handouts?.read(request.request) ?? { ok: false, reason: "not-available" });
         }
-        return refused ? Promise.resolve(refused) : this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding, session.history, session.chatRewinds)
-          .then(result => readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority, session.agentModes));
+        if (refused) return refused;
+        const pace = name === "PTY_LIST" && "writeControl" in session.socket ? this.transfers : undefined;
+        let sent: (() => void) | undefined;
+        const answer = pace ? new Promise<void>(resolve => { sent = resolve; }) : undefined;
+        try {
+          const result = await this.deps.adapter.read(session.principal, request.request, request.includeTranscriptBinding, session.history, session.chatRewinds, answer);
+          if (pace && result.ok) {
+            const bytes = fullTerminalBytes(result.result);
+            if (bytes) {
+              await pace.take(bytes);
+              if (!this.admitting || session.ended || session.socket.destroyed || !this.standing(session)) return { ok: false, reason: "not-available" };
+            }
+          }
+          return readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority, session.agentModes);
+        } finally { sent?.(); }
       }
       case "answer":
         return this.deps.adapter.answer(session.principal, request.request);
