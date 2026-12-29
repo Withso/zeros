@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
-import { DriveDraft, pendingDraft, historyRows } from "../drive-draft";
+import { DriveDraft, pendingDraft } from "../drive-draft";
 import { deletionTitle, groupDriveBin } from "../drive-model";
-import type { DriveFile, DriveVersion } from "../../../platform/drive";
+import type { DriveFile } from "../../../platform/drive";
 
 const text = (content: string, n: number) => ({
   content,
@@ -35,22 +35,6 @@ it("keeps the old base when both changed the same line", async () => {
   await draft.flush();
   expect(base).toBe("1");
   expect(pendingDraft("overlap")).toBeUndefined();
-});
-it("groups uninterrupted stretches of person saves and preserves every stored version", () => {
-  const saved = (number: number, minutes: number, who = "person") =>
-    ({ number, when: minutes * 60000, kind: "saved", who }) as DriveVersion;
-  const raw = [
-    saved(8, 52),
-    saved(7, 44),
-    saved(6, 35),
-    saved(5, 24),
-    saved(4, 23, "claude"),
-    saved(3, 22),
-    { ...saved(2, 21), kind: "restored" as const },
-    saved(1, 20),
-  ];
-  expect(historyRows(raw).map((v) => v.number)).toEqual([8, 5, 4, 3, 2, 1]);
-  expect(raw).toHaveLength(8);
 });
 it("shows one folder name for a group across bin pages", () => {
   const group = groupDriveBin(

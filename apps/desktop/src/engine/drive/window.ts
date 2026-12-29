@@ -23,6 +23,7 @@ import { MAX_TEXT_BYTES } from "../files/read-file";
 import { readSource } from "./blobs";
 import { isUtf8 } from "node:buffer";
 import { ignored } from "./folder-io";
+import { historyPage } from "@zeros/protocol/drive/rules";
 import { maxTextBytes } from "@zeros/protocol/drive/merge";
 import { searchTerms } from "./commands";
 import { driveFolders } from "./folders";
@@ -446,10 +447,26 @@ async function runDrive(op: string, p: Record<string, unknown>, local: boolean):
         };
       }
       case "drive.history": {
-        const rows = db
-          .prepare("SELECT * FROM drive_versions WHERE file_id=? AND number<? ORDER BY number DESC LIMIT 51")
-          .all(id.parse(p.fileId), index.parse(p.before ?? Number.MAX_SAFE_INTEGER)) as Version[];
-        const versions = rows.slice(0, 50).map((v) => ({
+        const page = historyPage(50);
+        const fileId = id.parse(p.fileId);
+        const query = db.prepare(
+          "SELECT * FROM drive_versions WHERE file_id=? AND number<? ORDER BY number DESC LIMIT 128",
+        );
+        let cursor = index.parse(p.before ?? Number.MAX_SAFE_INTEGER);
+        let before = null;
+        while (true) {
+          const batch = query.all(fileId, cursor) as Version[];
+          for (const v of batch) {
+            if (!page.accept(v)) {
+              before = cursor;
+              break;
+            }
+            cursor = v.number;
+          }
+          if (before !== null || batch.length < 128) break;
+          await setImmediate();
+        }
+        const versions = page.rows.map((v) => ({
           ...change(v),
           kind: v.kind,
           number: v.number,
@@ -464,7 +481,7 @@ async function runDrive(op: string, p: Record<string, unknown>, local: boolean):
         return {
           available: true,
           versions,
-          before: rows.length > 50 ? rows[49].number : null,
+          before,
         };
       }
       case "drive.readRange":

@@ -1,21 +1,5 @@
 import { mergeLines } from "@zeros/protocol/drive/merge";
-import type { DrivePreview, DriveVersion } from "../../platform/drive";
-
-// Compare neighbours, including those across page breaks. Keep the last
-// save of the stretch as the version to show, compare and restore.
-export function historyRows(versions: DriveVersion[]) {
-  const typing = (v: DriveVersion) => v.kind === "saved" && v.who === "person" && !v.chatId;
-  return versions.filter((version, i) => {
-    const newer = versions[i - 1];
-    return (
-      !newer ||
-      !typing(newer) ||
-      !typing(version) ||
-      newer.number !== version.number + 1 ||
-      newer.when - version.when >= 600000
-    );
-  });
-}
+import type { DrivePreview } from "../../platform/drive";
 
 type Save = (value: { base: string; text: string; encoding?: string }) => Promise<DrivePreview>;
 type Snapshot = { base?: DrivePreview; text: string; error?: string };

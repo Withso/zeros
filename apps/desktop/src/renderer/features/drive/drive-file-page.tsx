@@ -26,7 +26,6 @@ import { loadOlderDriveVersions, refreshDrive, useDriveHistory, useDrivePreview 
 import { driveFileName, driveSize, writerName } from "./drive-model";
 import { ItemMenu, PathHeader, itemActions, type Actions, type Item } from "./drive-list";
 import { useDriveEditor } from "./drive-editor";
-import { historyRows } from "./drive-draft";
 export function DriveHistory({
   listRef,
   fileId,
@@ -283,7 +282,7 @@ export function FilePanel({
 }) {
   const history = useDriveHistory(file);
   const chats = useChats();
-  const versions = historyRows(history.data?.versions ?? []);
+  const versions = history.data?.versions ?? [];
   const [picked, setPicked] = useState<string | null>(null);
   const [view, setView] = useState<"file" | "changes">("file");
   const [media, setMedia] = useState<HTMLElement | null>(null);
