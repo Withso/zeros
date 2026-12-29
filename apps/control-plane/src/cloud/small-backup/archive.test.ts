@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
@@ -25,9 +25,9 @@ it("recovers private files, omissions and the original date from authenticated b
   writeFileSync(join(main, "private-omission"), Buffer.alloc(5_000_001));
   writeFileSync(join(second, "file"), "topic edit");
   const save = await captureSmallBackup([source]);
-  const sealed = sealArchive(save.packed, address, key);
+  const sealed = sealArchive(save, address, key);
   expect(sealed.includes("fixture value") || sealed.includes("private-omission")).toBe(false);
-  expect(sealArchive(save.packed, address, key).equals(sealed)).toBe(false);
+  expect(sealArchive(save, address, key).equals(sealed)).toBe(false);
   const rotated = { currentKeyVersion: 2, keys: { ...keys.keys, 2: randomBytes(32).toString("base64url") } };
   const opened = await openArchive(sealed, address, unlockKey(address, envelope, rotated));
   expect(opened.madeAt).toBe(address.madeAt);
@@ -42,7 +42,7 @@ it("recovers private files, omissions and the original date from authenticated b
 
 it("binds both encryption layers to the format, source workspace, object and original date", async () => {
   const { address, keys, envelope, key } = setup();
-  const bytes = sealArchive((await captureSmallBackup([fixture().source])).packed, address, key);
+  const bytes = sealArchive(await captureSmallBackup([fixture().source]), address, key);
   const other = randomUUID();
   for (const changed of [
     { ...address, workspace: other, object: objectFor(other, randomUUID()) },
@@ -76,12 +76,36 @@ it("refuses unsafe or malformed manifests and broken payloads without reflecting
       Buffer.concat([Buffer.from(header.replace("private-name", path)), bytes.subarray(start)])),
     Buffer.from(header.replace('"version":2', '"version":1')), Buffer.from("private-name"),
   ]) {
-    await expect(openArchive(sealArchive(gzipSync(raw), address, key), address, key)).rejects.toThrow(/^backup_invalid$/);
+    const end = raw.indexOf(10) + 1;
+    const head = gzipSync(raw.subarray(0, end));
+    const packed = Buffer.concat([head, gzipSync(raw.subarray(end))]);
+    const frame = { packed, headerBytes: head.length, fingerprint: createHash("sha256").update(raw).digest("hex") };
+    await expect(openArchive(sealArchive(frame, address, key), address, key)).rejects.toThrow(/^backup_invalid$/);
   }
 });
 
 it("includes the nonce, tag and sealed date in the workspace size limit", () => {
   const { address, key } = setup();
-  expect(sealArchive(Buffer.alloc(20_000_000 - 36), address, key).length).toBe(20_000_000);
-  expect(() => sealArchive(Buffer.alloc(20_000_000 - 35), address, key)).toThrow();
+  const packed = (size: number) => ({ packed: Buffer.alloc(size), headerBytes: 10, fingerprint: "0".repeat(64) });
+  expect(sealArchive(packed(20_000_000 - 100), address, key).length).toBe(20_000_000);
+  expect(() => sealArchive(packed(20_000_000 - 99), address, key)).toThrow();
+});
+
+it("authenticates the list alone and rejects swapping the remaining bytes", async () => {
+  const { address, key } = setup();
+  const { main, source } = fixture();
+  writeFileSync(join(main, "note"), randomBytes(1_000_000));
+  const save = await captureSmallBackup([source]);
+  const first = sealArchive(save, address, key);
+  const other = sealArchive(save, address, key);
+  const size = first.readUInt32BE(0);
+  expect(size).toBeLessThan(4096);
+  const { openList } = await import("./archive.js");
+  const list = await openList(first.subarray(0, size), address, key);
+  expect(list.madeAt).toBe(address.madeAt);
+  expect(list.fingerprint).toBe(save.fingerprint);
+  expect(list).not.toHaveProperty("data");
+  expect(list).not.toHaveProperty("packed");
+  await expect(openList(first.subarray(0, size - 1), address, key)).rejects.toThrow(/^backup_invalid$/);
+  await expect(openArchive(Buffer.concat([first.subarray(0, size), other.subarray(size)]), address, key)).rejects.toThrow(/^backup_invalid$/);
 });

@@ -30,29 +30,63 @@ const manifest = z.strictObject({
   parts: z.array(z.tuple([oid, z.enum(["commit", "tree", "blob"]), z.int().min(0).max(WORKSPACE_LIMIT)])),
 });
 
-// The date belongs to the sealed save, outside the fingerprint used to
-// recognize unchanged content. The outer frame is nonce | tag | ciphertext.
-export function sealArchive(packed: Buffer, address: Address, key: Buffer) {
-  check(packed.length <= PACKED_LIMIT && key.length === 32);
+type Packed = Pick<SmallBackup, "packed" | "headerBytes" | "fingerprint">;
+const listBinding = (address: Address) => Buffer.concat([binding(address), Buffer.from("list")]);
+const bodyBinding = (address: Address, prefix: Buffer) =>
+  Buffer.concat([binding(address), Buffer.from("body"), createHash("sha256").update(prefix).digest()]);
+
+function seal(bytes: Buffer, aad: Buffer, key: Buffer) {
+  const box = sealCredentialBytes(bytes, aad, key);
+  return Buffer.concat([box.nonce, box.authTag, box.ciphertext]);
+}
+
+function open(bytes: Buffer, aad: Buffer, key: Buffer) {
+  check(bytes.length > 28 && key.length === 32);
+  return openCredentialBytes({
+    nonce: bytes.subarray(0, 12), authTag: bytes.subarray(12, 28), ciphertext: bytes.subarray(28),
+  }, aad, key);
+}
+
+// One immutable object. A range read authenticates the list by itself.
+// The body is bound to this exact sealed prefix, including its nonce.
+export function sealArchive({ packed, headerBytes, fingerprint }: Packed, address: Address, key: Buffer) {
+  check(packed.length <= PACKED_LIMIT && headerBytes > 0 && headerBytes < packed.length && key.length === 32);
+  check(/^[a-f0-9]{64}$/.test(fingerprint));
   const stamp = Buffer.alloc(8);
   stamp.writeBigUInt64BE(BigInt(address.madeAt));
-  const box = sealCredentialBytes(Buffer.concat([stamp, packed]), binding(address), key);
-  return Buffer.concat([box.nonce, box.authTag, box.ciphertext]);
+  const list = seal(Buffer.concat([stamp, Buffer.from(fingerprint, "hex"), packed.subarray(0, headerBytes)]), listBinding(address), key);
+  const prefix = Buffer.concat([Buffer.alloc(4), list]);
+  prefix.writeUInt32BE(prefix.length);
+  return Buffer.concat([prefix, seal(packed.subarray(headerBytes), bodyBinding(address, prefix), key)]);
+}
+
+async function decodeList(prefix: Buffer, address: Address, key: Buffer) {
+  check(prefix.length < WORKSPACE_LIMIT && prefix.readUInt32BE() === prefix.length);
+  const plain = open(prefix.subarray(4), listBinding(address), key);
+  const madeAt = Number(plain.readBigUInt64BE());
+  check(madeAt === address.madeAt);
+  const compressed = plain.subarray(40);
+  const raw = await inflate(compressed, { maxOutputLength: WORKSPACE_LIMIT });
+  check(isUtf8(raw));
+  const { parts, ...header } = manifest.parse(JSON.parse(raw.toString("utf8")));
+  check(new Set(header.repositories.map(r => r.id)).size === header.repositories.length);
+  return { list: { ...header, madeAt, fingerprint: plain.toString("hex", 8, 40) }, parts, raw, compressed };
+}
+
+export async function openList(prefix: Buffer, address: Address, key: Buffer) {
+  try { return (await decodeList(prefix, address, key)).list; }
+  catch { throw new Error("backup_invalid"); }
 }
 
 export async function openArchive(bytes: Buffer, address: Address, key: Buffer): Promise<SmallBackup> {
   try {
-    check(bytes.length > FRAME_BYTES && bytes.length <= WORKSPACE_LIMIT && key.length === 32);
-    const plain = openCredentialBytes({
-      nonce: bytes.subarray(0, 12), authTag: bytes.subarray(12, 28), ciphertext: bytes.subarray(28),
-    }, binding(address), key);
-    const madeAt = Number(plain.readBigUInt64BE());
-    check(madeAt === address.madeAt);
-    const packed = plain.subarray(8);
-    const raw = await inflate(packed, { maxOutputLength: WORKSPACE_LIMIT * 2 });
-    let offset = raw.indexOf(10) + 1;
-    check(offset > 0 && offset <= WORKSPACE_LIMIT && raw.length - offset <= WORKSPACE_LIMIT && isUtf8(raw.subarray(0, offset)));
-    const { parts, ...header } = manifest.parse(JSON.parse(raw.toString("utf8", 0, offset)));
+    check(bytes.length > FRAME_BYTES && bytes.length <= WORKSPACE_LIMIT);
+    const prefix = bytes.subarray(0, bytes.readUInt32BE());
+    const { list, parts, raw: header, compressed } = await decodeList(prefix, address, key);
+    const body = open(bytes.subarray(prefix.length), bodyBinding(address, prefix), key);
+    const raw = await inflate(body, { maxOutputLength: WORKSPACE_LIMIT });
+    check(createHash("sha256").update(header).update(raw).digest("hex") === list.fingerprint);
+    let offset = 0;
     const data: SmallBackup["data"] = new Map();
     for (const [id, type, length] of parts) {
       check(!data.has(id) && offset + length <= raw.length && (type !== "blob" || length <= FILE_LIMIT));
@@ -62,9 +96,9 @@ export async function openArchive(bytes: Buffer, address: Address, key: Buffer):
       data.set(id, { type, bytes: content });
       offset += length;
     }
-    check(offset === raw.length && new Set(header.repositories.map(r => r.id)).size === header.repositories.length);
-    for (const file of header.project) check(data.get(file.oid)?.type === "blob");
-    for (const repo of header.repositories) {
+    check(offset === raw.length);
+    for (const file of list.project) check(data.get(file.oid)?.type === "blob");
+    for (const repo of list.repositories) {
       const objects = new Set(repo.objects);
       for (const id of objects) check(data.has(id));
       for (const tree of repo.trees) for (const edit of tree.edits) {
@@ -72,6 +106,6 @@ export async function openArchive(bytes: Buffer, address: Address, key: Buffer):
         for (const e of edit.index ?? []) if (e.mode !== "160000") check(objects.has(e.oid) && data.get(e.oid)?.type === "blob");
       }
     }
-    return { ...header, data, packed, madeAt, fingerprint: createHash("sha256").update(raw).digest("hex") };
+    return { ...list, data, packed: Buffer.concat([compressed, body]), headerBytes: compressed.length };
   } catch { throw new Error("backup_invalid"); }
 }

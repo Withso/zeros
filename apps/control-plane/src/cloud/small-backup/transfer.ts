@@ -68,7 +68,7 @@ export async function writeSmallBackup(service: BackupService, options: Options)
     }
     const ticket = await session.begin(snapshot);
     try {
-      const bytes = sealArchive(save.packed, ticket.address, ticket.key);
+      const bytes = sealArchive(save, ticket.address, ticket.key);
       // Verify the exact representation before the service confirms the
       // stored ciphertext. A writer/reader mismatch cannot displace a save.
       check((await openArchive(bytes, ticket.address, ticket.key)).fingerprint === save.fingerprint);

@@ -10,11 +10,11 @@ import { captureSmallBackup } from "./capture.js";
 import { available, remember } from "./retention.js";
 import { restoreBranches, restoreEdits, restoreProjectFiles } from "./restore.js";
 
-async function unpack({ packed, fingerprint, madeAt }: SmallBackup) {
+async function unpack(input: SmallBackup) {
   const workspace = randomUUID(), key = randomBytes(32);
-  const address = { version: 2 as const, workspace, object: objectFor(workspace, randomUUID()), madeAt };
-  const save = await openArchive(sealArchive(packed, address, key), address, key);
-  expect(save.fingerprint).toBe(fingerprint);
+  const address = { version: 2 as const, workspace, object: objectFor(workspace, randomUUID()), madeAt: input.madeAt };
+  const save = await openArchive(sealArchive(input, address, key), address, key);
+  expect(save.fingerprint).toBe(input.fingerprint);
   return save;
 }
 

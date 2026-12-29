@@ -1,8 +1,8 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { isDeepStrictEqual } from "node:util";
-import { createGzip } from "node:zlib";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { createGzip, gzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { setImmediate } from "node:timers/promises";
 import { withinBudget, type Budget } from "./deadline.js";
@@ -238,15 +238,15 @@ async function collect(sources: Source[], projectRoot: string | undefined, signa
   return { project, repositories, omitted: [...new Map(omitted.map(o => [JSON.stringify(o), o])).values()], contents };
 }
 
+const compress = promisify(gzip);
 async function pack({ project, repositories, omitted, contents }: Awaited<ReturnType<typeof collect>>, signal: AbortSignal) {
   const manifest = { version: 2 as const, project, repositories, omitted };
   const header = Buffer.from(JSON.stringify({ ...manifest, parts: [...contents.data].map(([id, p]) => [id, p.type, p.bytes.length]) }) + "\n");
   check(header.length <= WORKSPACE_LIMIT);
-  const digest = createHash("sha256");
-  const packed: Buffer[] = [];
+  const digest = createHash("sha256").update(header);
+  const list = await compress(header, { level: 1 });
+  const packed: Buffer[] = [list];
   await pipeline(function* () {
-    digest.update(header);
-    yield header;
     for (const part of contents.data.values()) {
       digest.update(part.bytes);
       yield part.bytes;
@@ -254,7 +254,7 @@ async function pack({ project, repositories, omitted, contents }: Awaited<Return
   }, createGzip({ level: 1 }), async chunks => {
     for await (const chunk of chunks) packed.push(chunk);
   }, { signal });
-  return { ...manifest, madeAt: Date.now(), data: contents.data, fingerprint: digest.digest("hex"), packed: Buffer.concat(packed) };
+  return { ...manifest, madeAt: Date.now(), data: contents.data, fingerprint: digest.digest("hex"), headerBytes: list.length, packed: Buffer.concat(packed) };
 }
 
 export async function captureSmallBackup(sources: Source[], { wake, projectRoot }: { wake?: AbortSignal; projectRoot?: string } = {}): Promise<SmallBackup> {
