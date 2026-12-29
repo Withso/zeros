@@ -13,24 +13,34 @@ export function remember(previous: Saves | undefined, latest: SmallBackup, lastU
   const current = available(previous, lastUse);
   const result: Saves = { latest, expiresAt: expiresAfterUse(lastUse) };
   if (!current || !latest.omitted.length) return result;
-  let best = 0;
-  for (const candidate of [current.latest, current.older]) {
+  const older = bestPrior(latest, current.latest, current.older);
+  if (older) result.older = older;
+  return result;
+}
+
+type Inventory = Pick<SmallBackup, "project" | "repositories" | "omitted">;
+
+export function bestPrior<T extends Inventory>(latest: Inventory, ...candidates: (T | undefined)[]) {
+  let best = 0, selected: T | undefined;
+  for (const candidate of candidates) {
     if (!candidate) continue;
     const score = coverage(latest, candidate).count;
     if (score > best) {
-      result.older = candidate;
+      selected = candidate;
       best = score;
     }
   }
-  return result;
+  return selected;
 }
+
+export const hasGaps = (save: Inventory) => save.omitted.some(o => o.reason !== "missing" && o.reason !== "drive");
 
 const key = (repository: string, tree: string, path: string) => JSON.stringify([repository, tree, path]);
 const gapKey = (o: Omission) => key(o.repository, o.tree, o.reason === "outside" ? "" : o.path);
 
 // Count each recoverable item once, even when both inventory and Git name
 // it. Absence alone can mean a deliberate deletion.
-function coverage(save: SmallBackup, older: SmallBackup) {
+function coverage(save: Inventory, older: Inventory) {
   const gaps = new Set(save.omitted.filter(o => o.reason !== "missing" && o.reason !== "drive").map(gapKey));
   // A staged fallback can still lack the working file. A flattened
   // history, on the other hand, can supply a whole missing worktree.

@@ -3,7 +3,7 @@ import { captureBefore } from "./capture.js";
 import { withinBudget } from "./deadline.js";
 import type { SmallBackup, Source } from "./format.js";
 import { check } from "./git.js";
-import { expiresAfterUse, remember, type Saves } from "./retention.js";
+import { bestPrior, expiresAfterUse, hasGaps, type Saves } from "./retention.js";
 import type { Access, BackupService, Stop } from "./storage.js";
 
 type Session = ReturnType<BackupService>;
@@ -43,18 +43,27 @@ export async function writeSmallBackup(service: BackupService, options: Options)
     const session = service(options.access, budget, options.stop);
     const snapshot = await session.snapshot();
     const save = await captureBefore(options.sources, options.projectRoot, budget);
+    async function compare(object: string) {
+      try { return await download(session, object); }
+      catch {
+        // A missing object or retired key must not poison later stops.
+        // The time limit, access and stop claim still apply to this write.
+        await session.recheck(snapshot);
+        return undefined;
+      }
+    }
     let keep: string | undefined;
     if (snapshot.latest) {
-      const latest = await download(session, snapshot.latest);
-      if (latest.fingerprint === save.fingerprint) {
+      const latest = await compare(snapshot.latest);
+      if (latest?.fingerprint === save.fingerprint) {
         await session.finish(snapshot);
         return "unchanged";
       }
-      if (save.omitted.length) {
-        const prior: Saves = { latest, expiresAt: expiresAfterUse(snapshot.lastUse) };
-        if (snapshot.older) prior.older = await download(session, snapshot.older);
-        const { older } = remember(prior, save, snapshot.lastUse);
-        if (older) keep = older === latest ? snapshot.latest : snapshot.older;
+      if (hasGaps(save)) {
+        const older = snapshot.older ? await compare(snapshot.older) : undefined;
+        const selected = bestPrior(save, latest, older);
+        if (selected) keep = selected === latest ? snapshot.latest : snapshot.older;
+        else if (!latest) keep = snapshot.latest;
       }
     }
     const ticket = await session.begin(snapshot);

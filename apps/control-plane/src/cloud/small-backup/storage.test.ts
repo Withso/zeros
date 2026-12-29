@@ -317,3 +317,51 @@ it("only removes retired objects and never reflects removal errors", async () =>
   await removeRetired(f.storage, f.workspace, [first, current]);
   expect([...f.objects.keys()]).toEqual([current]);
 });
+
+for (const partial of [false, true]) {
+  it.each(["latest missing", "latest damaged", "older missing", "retired key"] as const)(
+    "writes a " + (partial ? "partial" : "complete") + " save after %s and compares normally next time", async problem => {
+      const f = setup();
+      const path = join(f.main, "growing");
+      writeFileSync(path, "original");
+      await f.write();
+      if (problem === "older missing") {
+        f.next();
+        writeFileSync(path, Buffer.alloc(5_100_000));
+        await f.write();
+        f.objects.delete(f.row.slots!.older!.object);
+      }
+      const previous = f.row.slots!.latest;
+      if (problem === "latest missing") f.objects.delete(previous.object);
+      if (problem === "latest damaged") {
+        const bytes = f.objects.get(previous.object)!;
+        bytes[10] = bytes[10]! ^ 1;
+      }
+      if (problem === "retired key") previous.envelope.keyVersion++;
+      f.next();
+      writeFileSync(path, partial ? Buffer.alloc(5_100_000) : "replacement");
+      writeFileSync(join(f.main, "file"), "new work");
+      expect(await f.write()).toBe("saved");
+      expect(f.row.slots!.older?.object).toBe(partial && problem !== "older missing" ? previous.object : undefined);
+      const next = await f.read();
+      expect([...next.latest.data.values()].some(p => p.bytes.toString() === "new work")).toBe(true);
+      f.next();
+      expect(await f.write()).toBe("unchanged");
+    });
+}
+
+it("prefers an older readable save that fills a gap to an unreadable latest", async () => {
+  const f = setup();
+  writeFileSync(join(f.main, ".env"), "still useful");
+  await f.write();
+  const first = f.row.slots!.latest.object;
+  f.next();
+  writeFileSync(join(f.main, ".env"), Buffer.alloc(5_100_000));
+  await f.write();
+  f.objects.delete(f.row.slots!.latest.object);
+  f.next();
+  writeFileSync(join(f.main, "file"), "another change");
+  expect(await f.write()).toBe("saved");
+  expect(f.row.slots!.older?.object).toBe(first);
+  expect((await f.read()).olderUnavailable).toBe(false);
+});

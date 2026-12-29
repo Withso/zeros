@@ -125,6 +125,7 @@ export function backupService(storage: Storage, keys: CloudAgentCredentialKeys) 
         return { latest: slots?.latest.object, older: slots?.older?.object, lastUse: row.lastUse };
       }),
       load, begin,
+      recheck: (snapshot: Snapshot) => atomic(row => current(row, snapshot)),
       finish: (snapshot: Snapshot) => atomic(row => {
         current(row, snapshot);
         if (stop) {
