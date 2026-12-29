@@ -5,8 +5,8 @@ export const backgroundTurnHasForegroundSql = (context: string) => `EXISTS (SELE
   WHERE running.workspace_id=${context}.workspace_id AND running.chat_id=${context}.chat_id
     AND running.execution_context_id=${context}.id AND running.state IN ('dispatching','accepted'))`;
 
-// An accepted receipt can lose its terminal outcome. Its absolute ceiling starts
-// at acceptance, independently of lease renewals and the background window.
+// An accepted receipt can lose its terminal outcome. Only recent progress on
+// this delivery can excuse its age. Renewing a lease never resets the clock.
 export const acceptedTurnExpiredSql = (context: string, progress = false) => `EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p
   WHERE p.workspace_id=${context}.workspace_id AND p.chat_id=${context}.chat_id
     AND p.execution_context_id=${context}.id AND p.state='accepted'

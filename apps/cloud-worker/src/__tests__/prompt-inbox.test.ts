@@ -1786,3 +1786,25 @@ it("reports real progress for the current delivery without counting questions or
   expect(reportAgentProgress).toHaveBeenCalledExactlyOnceWith(item.deliveryId, expect.any(Number));
   driver.complete();
 });
+
+it("samples words, tool activity and command output at most once a minute", async () => {
+  const relay = new PullRelay(), item = delivery(), reportAgentProgress = vi.fn();
+  Object.assign(relay, { reportAgentProgress });
+  relay.enqueue({ prompts: [item], stops: [] });
+  const { driver } = await setup({ relay });
+  await until(() => driver.prompts.length).toBe(1);
+  const at = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(at);
+  try {
+    driver.emit(chunk);
+    clock.mockReturnValue(at + 59_999);
+    driver.emit(chunk);
+    expect(reportAgentProgress).toHaveBeenCalledExactlyOnceWith(item.deliveryId, at);
+    clock.mockReturnValue(at + 60_000);
+    driver.emit({ sessionUpdate: "tool_call", toolCallId: "run", title: "Test", status: "in_progress" });
+    clock.mockReturnValue(at + 120_000);
+    driver.emit({ sessionUpdate: "tool_call_update", toolCallId: "run", status: "in_progress", rawOutput: "test output" });
+    clock.mockReturnValue(at + 180_000);
+    driver.emit({ sessionUpdate: "tool_call_update", toolCallId: "run", status: "completed" });
+    expect(reportAgentProgress.mock.calls).toEqual([0, 1, 2, 3].map(i => [item.deliveryId, at + i * 60_000]));
+  } finally { clock.mockRestore(); driver.complete(); }
+});

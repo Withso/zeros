@@ -34,7 +34,7 @@ database("progress on a live agent turn", () => {
   it("keeps a progressing turn through both deadlines and a server restart, without touching the person's clock", async () => {
     const turn = await running();
     const id = f.workspace.id;
-    const store = new CloudV2Store(pool, undefined, undefined, true);
+    const store = f.cp.store;
     expect((await store.idleSince(before())).some(row => row.id === id)).toBe(true);
     expect((await turn.mark()).status).toBe(200);
     const rows = await marks();
@@ -46,7 +46,11 @@ database("progress on a live agent turn", () => {
     expect((await restarted.idleSince(before())).some(row => row.id === id)).toBe(false);
     await restarted.stopIdle(id, before());
     expect(await state()).toEqual({ state: "running", machine_person_activity_at: null });
+    await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '25 hours' WHERE id=$1", [id]);
     await pool.query("UPDATE cloud_v2_prompt_outbox SET updated_at=now()-interval '25 hours' WHERE workspace_id=$1", [id]);
+    await pool.query("UPDATE cloud_v2_agent_progress SET progress_at=now()-interval '29 minutes'");
+    await restarted.stopIdle(id, before());
+    expect((await state()).state).toBe("running");
     expect(await turn.renew()).toEqual([{ contextId: turn.begun.contextId, expiresAt: expect.any(Number) }]);
     await pool.query("UPDATE cloud_v2_agent_progress SET progress_at=now()-interval '31 minutes'");
     expect((await turn.renew())[0].refused).toBeTruthy();
