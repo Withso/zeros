@@ -129,6 +129,13 @@ export class BoatBootPendingError extends CloudProviderError {
   }
 }
 
+/** Boat says the machine is stopped or in error, not still booting. */
+export class BoatNotReadyError extends CloudProviderError {
+  constructor(options?: { retryAfterMs?: number }) {
+    super("provider_request_failed", "Boat API request did not succeed", false, { ...options, httpStatus: 409 });
+  }
+}
+
 /** Boat deleted the disk of a sandbox that stayed stopped for 14 days, so it
  * can never be resumed or forked. The public code is unchanged; a caller that
  * knows the allocation decides what the loss means. */
@@ -381,6 +388,7 @@ export class BoatApiClient {
           throw new BoatBootPendingError(retryOptions);
         // Commands wait for Boat to finish preparing a noEnv machine.
         if (response.status === 409 && value?.code === "sandbox_securing") throw new BoatBootPendingError(retryOptions);
+        if (response.status === 409 && value?.code === "sandbox_not_ready") throw new BoatNotReadyError(retryOptions);
         if (response.status === 409 && value?.code === "snapshot_data_expired") throw new BoatSnapshotExpiredError();
         if (response.status === 409 && value?.code === "fork_failed" && input.method === "POST" && /^\/sandboxes\/[A-Za-z0-9_-]+\/fork$/.test(path))
           throw new BoatForkRefusedError();
