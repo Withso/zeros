@@ -374,7 +374,7 @@ export type CloudV2Config = {
   /** Existing machines keep their environment on resume. */
   cleanMachines?: CleanMachinePolicy;
   /** The effective organization plan is read at allocation and resume. */
-  largeMachines?: false | "internal" | ReadonlySet<string>;
+  largeMachines?: false | "plan" | ReadonlySet<string>;
   /** Recoverable failed workspaces are moved to stopped without a start. */
   failedHeal?: boolean;
   /** Creates and wakes failing the same way across workspaces are
@@ -413,7 +413,7 @@ export type CloudV2Config = {
    * across the deployment (1-200). Unset uses the lifecycle's default of 20. */
   backupForksPerHour?: number;
   /** CLOUD_V2_RETENTION_MAINTENANCE_PER_HOUR / _PER_DAY: the shared budget of maintenance machine
-   * starts (10-day wakes and backup forks) against Boat's creation-request limits; unset uses 20 and 9. */
+   * starts (10-day wakes and backup forks). Defaults to 20 per hour and 30 per day in Production or 9 elsewhere. */
   maintenancePerHour?: number;
   maintenancePerDay?: number;
   /** CLOUD_V2_AUTOMATIC_BASE_PER_HOUR / _PER_DAY: automatic base builds that start a machine (ready copies, no shared
@@ -524,7 +524,7 @@ const cloudFeatures = {
   silentWorkerStop: true, workerWatchdog: true, retention: true, fastWake: true, installedRuntimes: true,
   sleepRules: true, asyncCreate: true, workerSessionCache: "on", authorityRevisionCache: "on",
   appAccessCache: "on", relayClientLease: true, botsEnabled: true,
-  largeMachines: "internal", readyCopies: true, freeStartsOnly: true,
+  largeMachines: "plan", readyCopies: true, freeStartsOnly: true,
 } as const satisfies Partial<CloudV2Config>;
 
 function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, hosted: boolean, development: DevelopmentIdentity | undefined, routerProof?: string): CloudV2Config | null {
@@ -602,7 +602,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, hosted: bool
       : { sharedBaseOverride: null }),
     ...(backupForks ? { backupForksPerHour: Number(backupForks) } : {}),
     ...(maintenancePerHour ? { maintenancePerHour } : {}),
-    maintenancePerDay: maintenancePerDay ?? CLOUD_V2_MAINTENANCE_PER_DAY,
+    maintenancePerDay: maintenancePerDay ?? (channel === "production" ? 30 : CLOUD_V2_MAINTENANCE_PER_DAY),
     automaticBasePerHour: automaticBasePerHour ?? 4,
     automaticBasePerDay: automaticBasePerDay ?? 30,
     workerSigningKey, ...(previous ? { workerSigningKeyPrevious: previous } : {}),
