@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { withoutSetupPromptNote } from "@zeros/protocol/workspace-read-tools";
 import type {
   AgentSessionConfigOption,
   AvailableCommand,
@@ -496,8 +495,7 @@ export class AcpSession {
     if (!this.nativeId) {
       // A load can replay history before confirming its binding. Publish the
       // complete replay only after admission, or leave the chat free to retry.
-      const update = record(params.update);
-      const type = update.sessionUpdate;
+      const type = record(params.update).sessionUpdate;
       if (
         this.replaying &&
         [
@@ -509,13 +507,6 @@ export class AcpSession {
         ].includes(String(type))
       )
         return;
-      if (type === "user_message_chunk") {
-        const content = record(update.content);
-        if (content.type === "text" && typeof content.text === "string" && content.text) {
-          content.text = withoutSetupPromptNote(content.text);
-          if (!content.text) return;
-        }
-      }
       if (this.earlyBytes <= MAX_REPLAY_BYTES) {
         const entry = JSON.stringify(params);
         this.earlyBytes += Buffer.byteLength(entry) + 1;

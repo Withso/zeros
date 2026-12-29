@@ -16,9 +16,9 @@ export async function setupDetails(setups: WorkspaceSetup[], several: boolean) {
   return { repositories: setups.map((setup, i) => ({ repository: setup.repository, ...reading(setup, setup.liveAgentStatus ?? states[i]) })) };
 }
 
-export type SetupNotice = { keys: string[]; text: string };
+export type SetupNotice = { keys: string[]; text: string; waiting?: string[] };
 export async function setupNotice(setups: WorkspaceSetup[], previous: readonly string[], several: boolean, first = false): Promise<SetupNotice | undefined> {
-  const initial: PromptSetup[] = [];
+  const initial: PromptSetup[] = [], waiting: string[] = [];
   const keys: string[] = [], running: string[] = [], finished: string[] = [];
   const states = await Promise.all(setups.map(setup => setup.agentStatus()));
   for (const [index, setup] of setups.entries()) {
@@ -31,6 +31,7 @@ export async function setupNotice(setups: WorkspaceSetup[], previous: readonly s
     if (!key) continue;
     keys.push(key);
     if (first) {
+      if (current.state === "starting" || current.state === "running") waiting.push(key);
       if (setup.agentCommand) initial.push({ ...current, command: setup.agentCommand, ...(several && { repository: name }) });
       continue;
     }
@@ -57,7 +58,8 @@ export async function setupNotice(setups: WorkspaceSetup[], previous: readonly s
     const subject = several ? `Setup for ${running.join(", ")}` : "The setup script of this workspace";
     finished.push(`${subject} is still running. Reading and editing files is fine. Wait for it before you run tests or install packages. Read its output with GetTerminalOutput using source \`setup\`.`);
   }
-  return keys.some(key => first || !previous.includes(key)) ? { text: first ? setupPromptNote(initial) : finished.join(" "), keys } : undefined;
+  if (first && keys.length) return { text: setupPromptNote(initial), keys, waiting };
+  return keys.some(key => !previous.includes(key)) ? { text: finished.join(" "), keys } : undefined;
 }
 
 export async function setupOutput(setups: WorkspaceSetup[], maxLines: number, several: boolean) {

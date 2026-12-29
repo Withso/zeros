@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  WORKSPACE_READ_TOOL_DEFINITIONS, WORKSPACE_READ_TOOL_LIMITS, callWorkspaceReadTool, isWorkspaceReadTool, setupPromptNote,
+  WORKSPACE_READ_TOOL_DEFINITIONS, WORKSPACE_READ_TOOL_LIMITS, callWorkspaceReadTool, isWorkspaceReadTool, setupPromptNote, isNativeCommand,
   type WorkspaceReadToolPorts,
 } from "../workspace-read-tools";
 
@@ -56,6 +56,15 @@ describe("shared workspace read tools", () => {
 });
 
 describe("setup at prompt delivery", () => {
+  it("distinguishes paths from slash commands even before discovery", () => {
+    const check = (text: string, agent = "opencode") => isNativeCommand([{ type: "text", text }], agent);
+    expect(check("/README.md needs updating")).toBe(false);
+    expect(check("/tmp/test")).toBe(false);
+    expect(check("/tmp is full", "codex")).toBe(false);
+    expect(check("/review", "codex")).toBe(true);
+    expect(check("/custom task")).toBe(true);
+  });
+
   it("shows only the first two plain command words, stopping at any other word", () => {
     const note = (command: string) => setupPromptNote([{ state: "running", command }]);
     for (const [command, label] of [

@@ -6803,6 +6803,32 @@ describe("WorkspaceService", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it("keeps the first rerun pending while its command lookup outlasts a second successful run", async () => {
+    commitSetupFixture();
+    await svc.handle("settings.write", { layer: "repo", repoRoot: dir, patch: { scripts: { setup: "make deps" } } });
+    const { workspaceId } = await createWorkspace({ repoRoot: dir, repoSlug: "svcrepo" });
+    const manager = new SetupManager({} as import("../../pty/service").PtyService, () => {});
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const lookup = vi.spyOn(git, "resolveSetupCommand").mockImplementationOnce(async () => { await held; return "make deps"; });
+    const start = vi.fn(() => { updateWorkspace(workspaceId, { setupState: "passed" }); });
+    svc.setSetupRunner(start);
+    const rerun = () => svc.handle("workspace.rerunSetup", { workspaceId });
+    const first = rerun();
+    try {
+      expect(lookup).toHaveBeenCalledOnce();
+      await rerun();
+      expect(start).toHaveBeenCalledOnce();
+      expect(manager.agentSetup(workspaceId, svc.pendingSetup.get(workspaceId))).toEqual({ state: "starting", command: "make deps" });
+    } finally {
+      release();
+      await first;
+      lookup.mockRestore();
+    }
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(manager.agentSetup(workspaceId, svc.pendingSetup.get(workspaceId))).toEqual({ state: "passed" });
+  });
+
   it.each(["passed", null] as const)("announces a setup request immediately during admission after %s", async setupState => {
     commitSetupFixture();
     await svc.handle("settings.write", { layer: "repo", repoRoot: dir, patch: { scripts: { setup: "make deps" } } });

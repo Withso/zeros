@@ -1558,7 +1558,6 @@ export class ZerosEngine {
       // revalidate every non-transient lifecycle/containment gate.
       await this.waitForGlobalDesignTerritoryTransition();
       this.assertWorkspaceProcessStartAllowed(workspaceId);
-      this.workspace.pendingSetup.delete(workspaceId);
       await this.trackRepositoryCodeAuthorityStart(
         workspaceId,
         this.setup.start({ workspaceId, command, target, setupRestoreId }),
@@ -9137,7 +9136,10 @@ export class ZerosEngine {
                 `[setup] failed to start for ${created.workspaceId}:`,
                 err,
               ),
-            ).finally(() => this.workspace.pendingSetup.delete(created.workspaceId));
+            ).finally(() => {
+              if (this.workspace.pendingSetup.get(created.workspaceId) === created.setupCommand)
+                this.workspace.pendingSetup.delete(created.workspaceId);
+            });
         }
       }
       // Cross-device live sync: tell the other clients a list changed

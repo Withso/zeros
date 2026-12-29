@@ -124,6 +124,7 @@ it("reports an interrupted setup and a fresh manual run separately, and stays qu
   empty.setup.start(true);
   await empty.setup.done();
   expect(await empty.setup.agentStatus()).toBeUndefined();
+  expect(await setupNotice([empty.setup], [], false, true)).toBeUndefined();
 });
 
 it("names the repository still running and shares the setup output limit without losing attribution", async () => {

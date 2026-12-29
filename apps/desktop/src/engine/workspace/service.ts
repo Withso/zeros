@@ -1901,7 +1901,7 @@ export class WorkspaceService {
     this.setupRunner = fn;
   }
   /** Creation command (null while a branch seeds), or a manual run awaiting resolution. */
-  readonly pendingSetup = new Map<string, string | null | { cwd: string }>();
+  readonly pendingSetup = new Map<string, string | null | { cwd: string; requests: number }>();
 
   /** The engine's post-create submodule step (never rejects). Injected like
    *  the setup runner so create-from-branch shares the workspace.create order:
@@ -3421,7 +3421,9 @@ export class WorkspaceService {
             message: "Workspace not found.",
           });
         }
-        const pending = { cwd: ws?.path ?? localRepoRoot! };
+        const current = this.pendingSetup.get(workspaceId);
+        const pending = current && typeof current === "object" ? current : { cwd: ws?.path ?? localRepoRoot!, requests: 0 };
+        pending.requests++;
         this.pendingSetup.set(workspaceId, pending);
         if (id !== undefined) this.restoreSetupStarts.add(workspaceId);
         try {
@@ -3431,7 +3433,7 @@ export class WorkspaceService {
           return { ok: started, hasCommand: started };
         } finally {
           if (id !== undefined) this.restoreSetupStarts.delete(workspaceId);
-          if (this.pendingSetup.get(workspaceId) === pending) this.pendingSetup.delete(workspaceId);
+          if (--pending.requests === 0 && this.pendingSetup.get(workspaceId) === pending) this.pendingSetup.delete(workspaceId);
         }
       }
       // ── Setup tab: stop a live setup run (records "stopped", not "failed").
@@ -6234,7 +6236,9 @@ export class WorkspaceService {
                   err instanceof Error ? err.message : String(err)
                 }`,
               );
-            }).finally(() => this.pendingSetup.delete(result.workspaceId));
+            }).finally(() => {
+              if (this.pendingSetup.get(result.workspaceId) === null) this.pendingSetup.delete(result.workspaceId);
+            });
         }
         return result;
       }

@@ -38,6 +38,7 @@ function makeGateway(setupNotice?: (sessionId: string, turnId: string) => string
 }
 
 type GwInternals = {
+  events: import("../types").AgentGatewayEvents;
   adapters: Map<string, AgentAdapter>;
   executionToAgent: Map<string, string>;
   executionToCwd: Map<string, string>;
@@ -390,6 +391,22 @@ it.each(["claude", "codex", "cursor", "opencode", "antigravity"])("reads the liv
   status = "";
   await gw.prompt(agent, "s", message, "first");
   expect(seen[2]).toEqual(message);
+});
+
+it("uses the session's commands and keeps a setup note for paths", async () => {
+  const gw = makeGateway(() => "still running");
+  const state = gw as unknown as GwInternals;
+  const seen: ContentBlock[][] = [];
+  bind(state, "opencode", "s", seen);
+  state.events.onSessionUpdate("opencode", { sessionId: "s", update: { sessionUpdate: "available_commands_update",
+    availableCommands: [{ name: "custom", description: "custom" }] } });
+  for (const path of ["/tmp is full. Run tests", "/README.md needs updating", "/usr/bin is missing"]) {
+    await gw.prompt("opencode", "s", [text(path)], "first");
+    expect(seen.at(-1)).toEqual([text("still running"), text(path)]);
+  }
+  state.events.onSessionUpdate("other", { sessionId: "s", update: { sessionUpdate: "available_commands_update", availableCommands: [] } });
+  await gw.prompt("opencode", "s", [text("/custom extra")], "first");
+  expect(seen.at(-1)).toEqual([text("/custom extra")]);
 });
 
 it("leaves the command and its extra content together for ACP command recognition", async () => {

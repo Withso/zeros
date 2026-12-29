@@ -283,7 +283,7 @@ it("sends the original first message if setup passes while the turn waits for it
   driver.complete();
 });
 
-it.each(["claude", "codex", "cursor"] as const)("sends setup only to %s once per chat and phase, outside message history", async agentId => {
+it.each([["claude", 7], ["codex", 7], ["cursor", 7], ["codex", 0]] as const)("sends setup only to %s once per chat and phase, outside message history (exit %i)", async (agentId, exit) => {
   const f = await repositoryFixture(), relay = new FakeRelay(), drivers: FakeDriver[] = [];
   let finish!: (code: number) => void;
   const result = new Promise<number>(resolve => { finish = resolve; });
@@ -311,6 +311,11 @@ it.each(["claude", "codex", "cursor"] as const)("sends setup only to %s once per
       return driver.prompts[count];
     };
   };
+  const custom = await open("custom");
+  drivers.at(-1)!.emit({ sessionUpdate: "available_commands_update", availableCommands: [{ name: "project", description: "project" }] });
+  expect(await custom("/project test")).toEqual([{ type: "text", text: "/project test" }]);
+  const path = await open("path");
+  expect(JSON.stringify(await path("/tmp is full. Run the tests"))).toContain("still running");
   const native = await open("native");
   const command = agentId === "codex" ? "/review" : "/compact";
   expect(await native(command)).toEqual([{ type: "text", text: command }]);
@@ -322,15 +327,20 @@ it.each(["claude", "codex", "cursor"] as const)("sends setup only to %s once per
   expect(initial).toContain("watcher");
   expect(await one("again")).toEqual([{ type: "text", text: "again" }]);
   expect(JSON.stringify(await two("second"))).toContain("still running");
-  finish(7);
+  finish(exit);
   await expect.poll(async () => {
     const read = browserFrame("WORKSPACE_REQUEST", { op: "workspace.setupInfo", params: {} });
     await relay.request(CLIENT_A, read);
     return (relay.response(read.id) as { result?: { state: string } })?.result?.state;
-  }).toBe("failed");
-  expect(JSON.stringify(await one("check"))).toMatch(/failed.*7.*install step failed/);
+  }).toBe(exit ? "failed" : "passed");
+  expect(await one(command)).toEqual([{ type: "text", text: command }]);
+  expect(JSON.stringify(await one("check"))).toMatch(exit ? /failed.*7.*install step failed/ : /Workspace setup finished/);
   expect(await one("retry")).toEqual([{ type: "text", text: "retry" }]);
-  expect(JSON.stringify(await two("also"))).toContain("install step failed");
+  expect(JSON.stringify(await two("also"))).toContain(exit ? "install step failed" : "Workspace setup finished");
+  const fresh = await open("failed");
+  expect(await fresh(command)).toEqual([{ type: "text", text: command }]);
+  if (exit) expect(JSON.stringify(await fresh("report"))).toContain("failed with exit code 7");
+  expect(await fresh("resume")).toEqual([{ type: "text", text: "resume" }]);
   const read = browserFrame("WORKSPACE_REQUEST", { op: "messages.window", params: { chatId: "one" } });
   await relay.request(CLIENT_A, read);
   expect(JSON.stringify(relay.response(read.id))).toContain("first");

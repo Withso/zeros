@@ -2,6 +2,7 @@
  * Local and cloud alike: one contract (names, inputs, limits, results), with
  * each runtime supplying its own terminals and Git. */
 
+import { getBuiltinCommands } from "./builtin-commands";
 import { redactLogSecrets } from "./scrub";
 import { SYSTEM_INSTRUCTION_CLOSE, SYSTEM_INSTRUCTION_OPEN } from "./system-instructions/templates";
 
@@ -20,9 +21,15 @@ function commandLabel(command: string): string {
   return quotedData(second && word.test(second) ? first + " " + second : first);
 }
 
-export function isNativeCommand(prompt: readonly { type: string; text?: unknown }[]): boolean {
+export function isNativeCommand(
+  prompt: readonly { type: string; text?: unknown }[], agentId: string, discovered?: readonly { name: string }[],
+): boolean {
   const block = prompt.find(part => part.type === "text");
-  return typeof block?.text === "string" && /^\/[^\s/]+(?:\s|$)/.test(block.text.trimStart());
+  const name = typeof block?.text === "string" && /^\s*\/([^\s/.]+)(?:\s|$)/.exec(block.text)?.[1];
+  if (!name) return false;
+  const builtins = getBuiltinCommands(agentId);
+  if (!builtins.length && !discovered) return true;
+  return builtins.some(command => command.name === name) || !!discovered?.some(command => command.name === name);
 }
 
 function quotedData(value: string): string {
@@ -34,14 +41,6 @@ function quotedData(value: string): string {
 
 const setupCheck = 'Before installing packages, building or testing, check GetTerminalOutput (source "setup").';
 const restoredSetup = "hasn't run since this workspace came back. Installed packages may be missing.";
-
-/** Native imports can replay the Local setup block alone or on its own line before the prompt. */
-export function withoutSetupPromptNote(text: string): string {
-  if (!text.startsWith(SYSTEM_INSTRUCTION_OPEN + " Setup ")) return text;
-  const [line] = text.split(/\r?\n/, 1);
-  if (!line.endsWith(" " + SYSTEM_INSTRUCTION_CLOSE) || !(line.includes(setupCheck) || line.includes(restoredSetup))) return text;
-  return text.slice(line.length).replace(/^\r?\n/, "");
-}
 
 export function setupPromptNote(setups: PromptSetup[]): string {
   const lines: string[] = [];
