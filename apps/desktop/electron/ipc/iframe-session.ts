@@ -11,7 +11,7 @@
 //
 // `browser:list-local-servers` backs the Browser start page's loopback
 // dev-server list for one workspace folder (`{ root, exclude }`, see
-// ../browser/local-dev-servers.ts). Re-registering on window re-creation
+// src/engine/local-dev-servers.ts). Re-registering on window re-creation
 // replaces the handler; the lister itself is shared.
 
 import { onWindowClosed } from "../window-closed";
@@ -23,7 +23,7 @@ import {
   defaultListDeps,
   resolveLocalDevServerScope,
   zerosListenerExclusions,
-} from "../browser/local-dev-servers";
+} from "../../src/engine/local-dev-servers";
 import { frameSitePermissions } from "../browser/frame-permissions";
 import { IS_DEV } from "../runtime-mode";
 import { currentPort, getEnginePid } from "../sidecar";

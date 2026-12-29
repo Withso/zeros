@@ -804,7 +804,7 @@ jobs:
 
       - name: Name who listens on a port of a Mac
         # A Mac answers this in its own way, and pages of other computers never reach Zeros itself by it.
-        run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/port-listeners.test.ts
+        run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/port-listeners.test.ts apps/desktop/src/engine/host/__tests__/preview-servers.test.ts
 
       - name: Check installed fixed-width fonts with AppKit
         run: pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts

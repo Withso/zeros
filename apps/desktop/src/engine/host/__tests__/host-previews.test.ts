@@ -14,9 +14,11 @@ const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
 const ECHO = "const s=require('net').createServer(c=>{c.on('error',()=>{});c.on('data',b=>c.write(`<${b}>`))}).listen(0,'127.0.0.1',()=>console.log(s.address().port))";
 
+const PAGE = "const s=require('http').createServer((q,r)=>{r.setHeader('content-type','text/html');r.end('<title>Storefront</title>')}).listen(0,'127.0.0.1',()=>console.log(s.address().port))";
+
 /** Somebody's own server, a program apart from the host. */
-async function serve() {
-  const child = spawn(process.execPath, ["-e", ECHO], { stdio: ["ignore", "pipe", "inherit"] });
+async function serve(script = ECHO, cwd?: string) {
+  const child = spawn(process.execPath, ["-e", script], { cwd, stdio: ["ignore", "pipe", "inherit"] });
   cleanups.push(() => child.kill("SIGKILL"));
   return new Promise<number>((resolve, reject) => { child.stdout.once("data", (line: Buffer) => resolve(Number(line))); child.once("error", reject); });
 }
@@ -108,6 +110,32 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("p
     await w.must(w.operate("arun", "workspace.archive", w.id, {}));
     expect(await owner.ended()).toBe("no-workspace");
     expect(await owner.reach()).toBe("no-workspace");
+  }, 90_000);
+
+  it("names the servers of a workspace to exactly those who may press Run there", async () => {
+    const w = await world(), servers = async (name: Name, workspaceId = w.id) => (await w.app(name)).client.call("read", { request: { principal: w.principals[name], operation: "previews.servers", destination: { kind: "workspace", hostId: w.hostId, workspaceId }, params: {} } }) as Promise<{ ok: boolean; reason?: string; result?: { servers: unknown[] } }>;
+    const shop = await serve(PAGE, w.checkout(w.id));
+    expect(await servers("priya")).toEqual({ ok: false, reason: "full-terminal-required" });
+    await w.publish();
+    w.accept("arun", "priya", "sam");
+    // What runs elsewhere on the computer is nobody's business here.
+    expect(await servers("priya")).toEqual({ ok: true, result: { servers: [{ port: shop, title: "Storefront", program: "node" }] } });
+    await w.publish({ priya: { fullTerminal: false } });
+    expect(await servers("priya")).toEqual({ ok: false, reason: "full-terminal-required" });
+    await w.publish({ sam: { trusted: false, fullTerminal: false } });
+    expect(await servers("arun")).toEqual({ ok: false, reason: "isolation-unavailable" });
+    await w.publish();
+    // The right goes while the computer still looks.
+    const previews = w.services.adapter["deps"].previews!, look = previews.servers.bind(previews);
+    const slow = vi.spyOn(previews, "servers").mockImplementationOnce(async folder => { const found = await look(folder); await w.publish({ priya: { fullTerminal: false } }); return found; });
+    expect(await servers("priya")).toEqual({ ok: false, reason: "full-terminal-required" });
+    expect(slow).toHaveBeenCalledOnce();
+    await w.publish();
+    await w.share("arun", w.id, "private");
+    expect(await servers("priya")).toEqual({ ok: false, reason: "unknown-workspace" });
+    expect(await servers("arun")).toMatchObject({ ok: true, result: { servers: [{ port: shop }] } });
+    await w.must(w.operate("arun", "workspace.archive", w.id, {}));
+    expect(await servers("arun")).toMatchObject({ ok: false });
   }, 90_000);
 
   it("closes everything with a device that is removed, and with a line that ends", async () => {

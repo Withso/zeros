@@ -375,6 +375,8 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'workspace.rerunSetup': 'terminal', 'workspace.startRun': 'terminal',
     'workspace.stopSetup': 'read', 'workspace.stopRun': 'read',
     'mcp.resolveComposed': 'run-agent', 'mcp.gateway.status': 'run-agent',
+    // The host tells it only to whoever may press Run there.
+    'previews.servers': 'read',
     // Changing who sees a workspace also needs its ownership, which only the host knows (remote-authority.ts).
     'workspace.access': 'read', 'workspace.share': 'read', 'workspace.reassign': 'read',
     'chats.attachments': 'read', 'chats.attachment': 'read',

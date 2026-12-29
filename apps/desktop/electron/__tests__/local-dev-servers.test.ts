@@ -22,7 +22,7 @@ import {
   type ExecRunner,
   type ListDeps,
   type LocalDevServerScope,
-} from "../browser/local-dev-servers";
+} from "../../src/engine/local-dev-servers";
 import { ENGINE_BASE_PORT_PROD } from "../../src/engine/runtime";
 
 const NO_EXCLUSIONS = { ports: new Set<number>(), pids: new Set<number>() };

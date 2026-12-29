@@ -1,4 +1,5 @@
-// Loopback dev-server discovery for the Browser tab's start page.
+// Loopback dev-server discovery for the Browser tab's start page. The app asks
+// for this Mac's servers; a host uses the same rules for its own (host/previews.ts).
 //
 // Discovery is scoped to one workspace folder: a listener is listed only when
 // its process's working directory is inside that folder and not inside a
@@ -13,13 +14,14 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import type { Socket } from "node:net";
 import path from "node:path";
 import {
   ENGINE_BASE_PORT_ALPHA,
   ENGINE_BASE_PORT_DEV,
   ENGINE_BASE_PORT_PROD,
   ENGINE_PORT_SPAN,
-} from "../../src/engine/runtime";
+} from "./runtime";
 
 export interface LocalDevServer {
   port: number;
@@ -182,11 +184,11 @@ export interface ExclusionRules {
 
 /** Zeros's own listeners are excluded by exact PID or port only. Processes
  * spawned from Zeros terminals descend from the engine and must stay listed. */
-export function filterCandidates(
-  sockets: readonly ListeningSocket[],
+export function filterCandidates<T extends Pick<ListeningSocket, "pid" | "command" | "port">>(
+  sockets: readonly T[],
   exclusions: ExclusionRules,
-): ListeningSocket[] {
-  const out: ListeningSocket[] = [];
+): T[] {
+  const out: T[] = [];
   for (const socket of sockets) {
     if (socket.port < 1024) continue;
     if (exclusions.ports.has(socket.port)) continue;
@@ -295,7 +297,7 @@ export function decodeHtmlEntities(text: string): string {
   });
 }
 
-function sanitizeText(text: string, max: number): string {
+export function sanitizeText(text: string, max: number): string {
   // eslint-disable-next-line no-control-regex
   const cleaned = text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ")
     .replace(/\s+/g, " ")
@@ -329,8 +331,9 @@ function assertLoopbackAddress(address: string): void {
 }
 
 /** One `GET /` without following redirects. Any HTTP status confirms the
- * listener speaks HTTP; the body is read only for an HTML title. */
-export const probeHttp: HttpProbe = (address, port, timeoutMs) => {
+ * listener speaks HTTP; the body is read only for an HTML title. It asks over
+ * `socket` when that is there already. */
+export const probeHttp = (address: string, port: number, timeoutMs: number, socket?: Socket): Promise<HttpProbeResult | null> => {
   assertLoopbackAddress(address);
   return new Promise((resolve) => {
     let settled = false;
@@ -354,7 +357,8 @@ export const probeHttp: HttpProbe = (address, port, timeoutMs) => {
       port,
       method: "GET",
       path: "/",
-      agent: false,
+      // With an agent, Node would open a connection of its own instead of this one.
+      ...(socket ? { createConnection: () => socket } : { agent: false }),
       headers: {
         host: `localhost:${port}`,
         accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
@@ -457,7 +461,7 @@ async function enumerateWithLsof(deps: ListDeps): Promise<ListeningSocket[]> {
   );
 }
 
-async function runPool<T>(
+export async function runPool<T>(
   items: readonly T[],
   limit: number,
   deadline: number,

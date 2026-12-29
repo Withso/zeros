@@ -106,7 +106,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("w
 
 it("looks once for everybody who asks before it begins, and never answers with an earlier look", async () => {
   let looks = 0, listening = [{ id: "a", port: 5173, families: [4 as const] }];
-  const system: PortSystem = { look: async () => { looks++; const now = listening; await new Promise(resolve => setTimeout(resolve, 20)); return now; }, owner: async () => "theirs" };
+  const system: PortSystem = { inside: async () => [], look: async () => { looks++; const now = listening; await new Promise(resolve => setTimeout(resolve, 20)); return now; }, owner: async () => "theirs" };
   const ports = new PortListeners(system);
   const first = ports.look(5173, 4), same = ports.look(3000, 4);
   await new Promise(resolve => setTimeout(resolve, 5));
@@ -119,7 +119,7 @@ it("looks once for everybody who asks before it begins, and never answers with a
 it("takes several at one port for the worst of them, and asks again about one it couldn't tell", async () => {
   const owners: Record<string, "theirs" | "zeros" | "unknown"> = { a: "theirs", b: "unknown", c: "zeros" };
   let listening = [{ id: "a", port: 1, families: [4 as const] }, { id: "b", port: 1, families: [4 as const] }];
-  const ports = new PortListeners({ look: async () => listening, owner: async ({ id }) => owners[id]! });
+  const ports = new PortListeners({ inside: async () => [], look: async () => listening, owner: async ({ id }) => owners[id]! });
   expect((await ports.look(1, 4))?.owner).toBe("unknown");
   owners.b = "theirs";
   expect((await ports.look(1, 4))?.owner).toBe("theirs");
@@ -137,11 +137,11 @@ it("lets nobody wait for a guess it made before", async () => {
 });
 
 it("reads what a Mac says of its listeners", () => {
-  const said = ["p412", "f23", "tIPv4", "d0x1a2b", "n127.0.0.1:5173", "f24", "tIPv6", "d0x1a2c", "n[::1]:5173", "p500", "f9", "tIPv6", "d0x9", "n*:3000", "f10", "tIPv4", "d0xa", "n192.168.1.4:3001",
+  const said = ["p412", "cnode", "f23", "tIPv4", "d0x1a2b", "n127.0.0.1:5173", "f24", "tIPv6", "d0x1a2c", "n[::1]:5173", "p500", "f9", "tIPv6", "d0x9", "n*:3000", "f10", "tIPv4", "d0xa", "n192.168.1.4:3001",
     "f11", "tIPv4", "d0xb", "n*:8080", "f12", "tIPv6", "d0xc", "n[fe80::1]:9000", ""].join("\n");
   expect(listensOnMac(said)).toEqual([
-    { id: "412:23:0x1a2b", pid: 412, port: 5173, families: [4] },
-    { id: "412:24:0x1a2c", pid: 412, port: 5173, families: [6] },
+    { id: "412:23:0x1a2b", pid: 412, program: "node", port: 5173, families: [4] },
+    { id: "412:24:0x1a2c", pid: 412, program: "node", port: 5173, families: [6] },
     { id: "500:9:0x9", pid: 500, port: 3000, families: [4, 6] },
     { id: "500:11:0xb", pid: 500, port: 8080, families: [4] },
   ]);
