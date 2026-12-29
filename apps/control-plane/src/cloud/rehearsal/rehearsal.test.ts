@@ -397,14 +397,14 @@ describe("rehearsal stages against a fake Alpha", () => {
     expect(() => localStack({ ...launcher, storage: () => ({}) })).toThrow(expect.objectContaining({ code: "profile_storage" }));
   });
 
-  it.each([["true", "false"], [undefined, "true"]])("--local changes Pro and staff with the plan switch the stack runs with (%s), not this shell's (%s)", async (stack, shell) => {
+  it.each([["false", "invalid"], [undefined, "false"]])("--local changes Pro and staff with plans regardless of old stack (%s) and shell (%s) settings", async (stack, shell) => {
     vi.stubEnv("ORGANIZATION_PLANS_ENABLED", shell);
     try {
       const pool = { query: async () => ({ rows: [{ owner: true }] }), end: async () => undefined, on: () => undefined } as unknown as pg.Pool;
       const { database } = targetPorts({ readUrl: "postgresql://r@127.0.0.1:1/d", ownerUrl: "postgresql://o@127.0.0.1:1/d",
         started: stack === undefined ? {} : { ORGANIZATION_PLANS_ENABLED: stack } } as never, () => { throw new Error("unused"); }, { pool: () => pool });
       const context = await database("run").asTableOwner("public.users", async held => operatorDatabaseContext(held));
-      expect(context.includes("set_config('app.organization_plans', '', true)")).toBe(stack === undefined);
+      expect(context).toContain('"pro":{"members":null,"cloud":true}');
     } finally { vi.unstubAllEnvs(); }
   });
 

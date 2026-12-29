@@ -857,7 +857,7 @@ describe("app assembly — request body limits", () => {
   });
 });
 
-it.each([false, true])("keeps remote agent sign-in out of every non-preview with plans %s", organizationPlans => {
+it("keeps remote agent sign-in out of every non-preview", () => {
   const local = { owner: "dev", runId: "local" };
   const hosted = { ...local, generation: "1", sourceSha256: "a".repeat(64), workerInputsSha256: "b".repeat(64) };
   const cloudAgentCredentials = { settingsSecretKeyV1: Buffer.alloc(32, 7).toString("base64url") };
@@ -867,7 +867,7 @@ it.each([false, true])("keeps remote agent sign-in out of every non-preview with
     { deploymentChannel: "development", development: local },
     { deploymentChannel: "development", development: hosted },
   ] as const) {
-    const app = createApp({ ...config(null), ...environment, organizationPlans, cloudAgentCredentials }, pool, emailConfig as never);
+    const app = createApp({ ...config(null), ...environment, cloudAgentCredentials }, pool, emailConfig as never);
     expect(app.routes.filter(route => route.path.startsWith("/v1/remote-agent/"))).toEqual([]);
   }
 });

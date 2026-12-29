@@ -10,7 +10,7 @@ import { authorizeCloudBotOwner } from "./cloud/bots.js";
 import { CloudV2PromptSignals } from "./cloud/prompt-signals.js";
 import { CloudApiCredentials } from "./cloud/api/credentials.js";
 import { CloudV2Store } from "./cloud/store.js";
-import { configureOrganizationPlans, configureCloudPersonal, configureRemoteAccessOpen } from "./db-context.js";
+import { configureCloudPersonal, configureRemoteAccessOpen } from "./db-context.js";
 import { withSystemTx } from "./db.js";
 import { assertJoinCapacity, memberOnHoldSql, organizationSeats } from "./organization-seats.js";
 import { withPlanOperator } from "./test-organization-plan.js";
@@ -164,33 +164,23 @@ database("organization plan comparison", () => {
   it.each(PLAN_IDS)("matches the real gates with %s, including the shared emergency stop", async plan => {
     const { org, stopped, personal, lines } = await comparisonCases();
     for (const id of new Set(lines.map(line => line.orgId))) await give(id, plan);
-    configureOrganizationPlans(pool, true);
-    try {
-      for (const line of lines) await checkGates(line, plan);
-      const disabled = lines.find(line => line.orgId === stopped)!;
-      expect(rightsByPlan(disabled, plan).createWorkspace).toBe(false);
-      const { usage } = await withSystemTx(pool, tx => organizationSeats(tx, org));
-      expect(usage).toMatchObject({ freeMembers: 0, freeMemberLimit: 0, members: 4,
-        memberLimit: ORGANIZATION_PLANS[plan].members ?? 10 });
-      expect(usage.unlimitedMembers === true).toBe(ORGANIZATION_PLANS[plan].members === null);
-      configureCloudPersonal(pool, false);
-      for (const line of personal) await checkGates(line, plan);
-    } finally { configureOrganizationPlans(pool, false); }
+    for (const line of lines) await checkGates(line, plan);
+    const disabled = lines.find(line => line.orgId === stopped)!;
+    expect(rightsByPlan(disabled, plan).createWorkspace).toBe(false);
+    const { usage } = await withSystemTx(pool, tx => organizationSeats(tx, org));
+    expect(usage).toMatchObject({ freeMembers: 0, freeMemberLimit: 0, members: 4,
+      memberLimit: ORGANIZATION_PLANS[plan].members ?? 10 });
+    expect(usage.unlimitedMembers === true).toBe(ORGANIZATION_PLANS[plan].members === null);
+    configureCloudPersonal(pool, false);
+    for (const line of personal) await checkGates(line, plan);
   }, 60_000);
 
-  it("keeps account gates with no row and rolls back to them with rows and the switch off", async () => {
+  it("keeps account gates with no row", async () => {
     const { personal, lines } = await comparisonCases();
-    const checkAccountGates = async () => {
-      configureCloudPersonal(pool, true);
-      for (const line of lines) await checkGates(line);
-      configureCloudPersonal(pool, false);
-      for (const line of personal) await checkGates(line);
-    };
-    configureOrganizationPlans(pool, true);
-    try { await checkAccountGates(); }
-    finally { configureOrganizationPlans(pool, false); }
-    for (const id of new Set(lines.map(line => line.orgId))) await give(id, "free");
-    await checkAccountGates();
+    configureCloudPersonal(pool, true);
+    for (const line of lines) await checkGates(line);
+    configureCloudPersonal(pool, false);
+    for (const line of personal) await checkGates(line);
   }, 60_000);
 
   it("keeps one more numeric place for old apps on unlimited plans and removes the free-seat cap", async () => {
@@ -199,20 +189,16 @@ database("organization plan comparison", () => {
       SELECT $1,'guest@example.test','member',gen_random_bytes(32),user_id FROM organization_members WHERE org_id=$1 AND role='owner'`, [org]);
     await give(org, "pro");
     const guest = await person("free");
-    configureOrganizationPlans(pool, true);
-    try {
-      const { usage } = await withSystemTx(pool, tx => organizationSeats(tx, org));
-      expect(usage).toEqual({ members: 11, pendingInvitations: 1, unlimitedMembers: true, memberLimit: 13,
-        freeMemberLimit: 0, freeMembers: 0, heldMembers: 0 });
-      await withSystemTx(pool, tx => assertJoinCapacity(tx, org, guest));
-      const lines = (await read(true)).filter(line => line.orgId === org);
-      for (const line of lines) await checkGates(line, "pro");
-    } finally { configureOrganizationPlans(pool, false); }
+    const { usage } = await withSystemTx(pool, tx => organizationSeats(tx, org));
+    expect(usage).toEqual({ members: 11, pendingInvitations: 1, unlimitedMembers: true, memberLimit: 13,
+      freeMemberLimit: 0, freeMembers: 0, heldMembers: 0 });
+    await withSystemTx(pool, tx => assertJoinCapacity(tx, org, guest));
+    const lines = (await read(true)).filter(line => line.orgId === org);
+    for (const line of lines) await checkGates(line, "pro");
   });
 
   it("applies the shared stop and the plan when issuing a Cloud API key", async () => {
     const credentials = new CloudApiCredentials(pool);
-    configureOrganizationPlans(pool, true);
     try {
       for (const [plan, enabled, expected] of [["free", true, false], ["pro", false, false], ["lite", true, true]] as const) {
         const org = await shared(["free"], enabled);
@@ -222,7 +208,7 @@ database("organization plan comparison", () => {
         if (expected) await expect(issue).resolves.toHaveProperty("apiKey");
         else await expect(issue).rejects.toMatchObject({ code: "cloud_workspaces_not_enabled" });
       }
-    } finally { configureOrganizationPlans(pool, false); await credentials.close(); }
+    } finally { await credentials.close(); }
   });
 
   it("allows an unscoped sign-in through a paid membership without extending that to a different organization", async () => {
@@ -230,14 +216,11 @@ database("organization plan comparison", () => {
     const line = (await read(true)).find(line => line.orgId === org)!;
     const put = (organizationId?: string) => allowed(logins.put({ organizationId, ownerUserId: line.userId, credentialId: randomUUID(),
       operationId: randomUUID(), expectedRevision: 0, displayName: "Fixture", material: { kind: "cursor-api-key", apiKey: "synthetic-fixture" } }));
-    await give(org, "lite");
     expect(await put()).toBe(false);
-    configureOrganizationPlans(pool, true);
-    try {
-      expect(await put()).toBe(true);
-      expect(await put(org)).toBe(true);
-      expect(await put((await read(true)).find(l => l.personal)!.orgId)).toBe(false);
-    } finally { configureOrganizationPlans(pool, false); }
+    await give(org, "lite");
+    expect(await put()).toBe(true);
+    expect(await put(org)).toBe(true);
+    expect(await put((await read(true)).find(l => l.personal)!.orgId)).toBe(false);
   });
 
   it.each([true, false])("matches the real gates for Personal Cloud with the switch %s", async enabled => {
@@ -305,12 +288,13 @@ database("organization plan comparison", () => {
     await pool.query("UPDATE organization_members SET created_at=now() WHERE org_id=$1 AND user_id=$2", [org, owner]);
     await pool.query(`INSERT INTO invitations(org_id,email,role,token_hash,invited_by,expires_at)
       SELECT $1,n||'@example.test','member',gen_random_bytes(32),$2,now()+n*interval '1 day' FROM generate_series(-1,1) n`, [org, owner]);
+    for (const line of (await read(true)).filter(line => line.orgId === org)) await checkGates(line);
     await give(org, "lite");
     const lines = (await read(true)).filter(line => line.orgId === org);
     expect(lines[0]).toMatchObject({ userId: owner, pendingInvitations: 1, plan: "lite", cloud: false });
     expect(rightsToday(lines[0]!)).toMatchObject({ remainingInvites: 7, invite: true });
     expect(rightsByPlan(lines[0]!, "lite")).toMatchObject({ remainingInvites: 0, invite: false });
-    for (const line of lines) await checkGates(line);
+    for (const line of lines) await checkGates(line, "lite");
   });
 
   it("does not recommend a plan for a partial or mixed report", async () => {

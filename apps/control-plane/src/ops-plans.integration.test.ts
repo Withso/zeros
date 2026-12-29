@@ -6,7 +6,6 @@ import { ensureUser, type AuthedUser } from "./auth.js";
 import { HttpError } from "./authz.js";
 import type { Config } from "./config.js";
 import { createServerPools } from "./server-pools.js";
-import { configureOrganizationPlans } from "./db-context.js";
 import { withSystemTx, withUserTx } from "./db.js";
 import { createOpsPlanRoutes } from "./ops-plans.js";
 import { createOpsRoutes, type OpsDeploymentChannel } from "./ops.js";
@@ -25,11 +24,11 @@ database("organization plan operations", () => {
     const id = randomUUID();
     return ensureUser(pool, { provider: "workos", providerSubject: id, email: id + "@example.test", displayName: "Member" });
   };
-  function request(path: string, body?: object, channel: OpsDeploymentChannel = "alpha", user = actor, db = pool, enabled = channel !== "production") {
+  function request(path: string, body?: object, channel: OpsDeploymentChannel = "alpha", user = actor, db = pool) {
     const app = new Hono();
     app.use("*", async (c, next) => { c.set("user", user); await next(); });
-    app.route("/", createOpsPlanRoutes(db, enabled));
-    app.route("/", createOpsRoutes(db, channel, { organizationPlanOps: enabled }));
+    app.route("/", createOpsPlanRoutes(db));
+    app.route("/", createOpsRoutes(db, channel));
     app.onError((error, c) => {
       if (!(error instanceof HttpError)) throw error;
       return c.json({ error: { code: error.code, details: error.details } }, error.status);
@@ -43,7 +42,6 @@ database("organization plan operations", () => {
   afterAll(() => pool.end());
   beforeEach(async () => {
     await resetMigratedTestDatabase(pool);
-    configureOrganizationPlans(pool, true);
     actor = await person();
     actor.staffRole = "platform_owner";
     actor.authentication.authTime = Math.floor(Date.now() / 1000);
@@ -54,12 +52,11 @@ database("organization plan operations", () => {
   });
 
   const routes = [["/find", { id: org }], [preview, propose("pro")], [planPath, change("pro")], ["/internal", undefined]] as const;
-  it.each(routes)("checks freshness, role, deployment and live account at %s", async (path, body) => {
-    for (const role of [null, "support_admin", "developer", "platform_owner"] as const) {
-      const user = { ...actor, staffRole: role };
-      expect((await request(path, body, "production", user)).status).toBe(404);
-      if (role !== "platform_owner")
-        expect((await request(path, body, "alpha", user)).status).toBe(role === "developer" ? 403 : 404);
+  it.each(routes)("checks freshness, role and live account at %s", async (path, body) => {
+    for (const role of [null, "support_admin", "developer"] as const) {
+      for (const channel of ["alpha", "production"] as const) {
+        expect((await request(path, body, channel, { ...actor, staffRole: role })).status).toBe(role === "developer" ? 403 : 404);
+      }
     }
     expect((await request(path, body, "alpha", { ...actor, authentication: { ...actor.authentication, authTime: 1 } })).status).toBe(401);
     await pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [actor.id]);
@@ -68,32 +65,21 @@ database("organization plan operations", () => {
     expect((await pool.query("SELECT * FROM organization_plans")).rows).toEqual([]);
   });
 
-  it("advertises the page only for eligible owners when operations are enabled", async () => {
-    const session = async (channel: OpsDeploymentChannel, user: AuthedUser, enabled = false, ops = channel !== "production") => {
+  it.each(["production", "alpha", "development"] as const)("advertises the page only for platform owners in %s", async channel => {
+    const session = async (user: AuthedUser) => {
       const app = new Hono();
       app.use("*", async (c, next) => { c.set("user", user); await next(); });
-      app.route("/", createOpsRoutes(pool, channel, { organizationPlans: enabled, organizationPlanOps: ops }));
+      app.route("/", createOpsRoutes(pool, channel));
       return (await app.request("/v1/ops/session")).json();
     };
-    expect(await session("production", actor)).not.toHaveProperty("organizationPlans");
-    expect(await session("production", actor, false, true)).toMatchObject({ organizationPlans: { enabled: false } });
-    expect(await session("alpha", actor, true, false)).not.toHaveProperty("organizationPlans");
-    expect(await session("alpha", { ...actor, staffRole: "developer" })).not.toHaveProperty("organizationPlans");
-    expect(await session("development", actor)).toMatchObject({ organizationPlans: { enabled: false } });
-    expect(await session("alpha", actor, true)).toMatchObject({
+    expect(await session({ ...actor, staffRole: "developer" })).not.toHaveProperty("organizationPlans");
+    expect(await session(actor)).toMatchObject({
       organizationPlans: { enabled: true, ids: ["free", "lite", "pro", "max", "ultra", "internal"] },
     });
   });
 
-  it("returns 404 on all four routes when disabled even outside production", async () => {
-    for (const channel of ["alpha", "development"] as const) {
-      for (const [path, body] of routes) expect((await request(path, body, channel, actor, pool, false)).status).toBe(404);
-    }
-    expect(await history()).toEqual([]);
-  });
-
-  it("keeps role, freshness, ownership, review and history checks in production when enabled", async () => {
-    const production = (path: string, body?: object, user = actor) => request(path, body, "production", user, pool, true);
+  it("keeps role, freshness, ownership, review and history checks in production", async () => {
+    const production = (path: string, body?: object, user = actor) => request(path, body, "production", user);
     for (const [path, body] of routes) {
       expect((await production(path, body, { ...actor, staffRole: "developer" })).status).toBe(403);
       expect((await production(path, body, { ...actor, authentication: { ...actor.authentication, authTime: 1 } })).status).toBe(401);
@@ -154,12 +140,14 @@ database("organization plan operations", () => {
     expect(await history()).toEqual([]);
   });
 
-  it("leaves the mark unset on every production pool even with plans enabled", async () => {
-    const config = { databaseUrl: process.env.TEST_DATABASE_URL, deploymentChannel: "production", organizationPlans: true } as Config;
+  it("leaves the mark unset on every production pool outside the write transaction", async () => {
+    const config = { databaseUrl: process.env.TEST_DATABASE_URL, deploymentChannel: "production" } as Config;
     const server = createServerPools(config, "combined");
     const pools = [server.pool, server.cloud, server.advisoryLockPool(), server.leasePool(), server.listenerPool];
     try {
-      for (const [path, body] of routes) expect((await request(path, body, "production", actor, server.pool)).status).toBe(404);
+      for (const [path, body] of routes) {
+        if (path !== planPath) expect((await request(path, body, "production", actor, server.pool)).status).toBe(200);
+      }
       await expect(withSystemTx(server.pool, async tx => {
         await tx.query("SELECT set_config('app.user_id',$1,true)", [actor.id]);
         await tx.query(assign, [org]);
@@ -309,16 +297,13 @@ database("organization plan operations", () => {
     expect((await review()).losses.invitations).toBe(0);
   });
 
-  it("previews the real baseline while disabled and treats expiry as information only", async () => {
+  it("uses the assigned plan as the baseline and treats expiry as information only", async () => {
     const validUntil = new Date(Date.now() + 86_400_000).toISOString();
-    configureOrganizationPlans(pool, false);
     const grant = { ...change("pro"), validUntil };
     const expiring = await (await request(preview, { ...propose("pro"), validUntil })).json();
     expect(expiring).toMatchObject({ lossesDigest: null, expiryLosses: { members: 1, rights: 4 } });
     expect((await request(planPath, grant)).status).toBe(200);
     const remove = async () => (await request(preview, propose(null))).json();
-    expect((await remove()).lossesDigest).toBeNull();
-    configureOrganizationPlans(pool, true);
     expect((await remove()).losses).toEqual(expiring.expiryLosses);
     expect((await request(planPath, change(null, 1))).status).toBe(409);
     expect((await request(planPath, { ...change("pro", 1), validUntil: "2020-01-01T00:00:00Z" })).status).toBe(422);

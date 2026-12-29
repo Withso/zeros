@@ -6,7 +6,6 @@ import { DeleteObjectCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/cl
 import pg from "pg";
 import { z } from "zod";
 import type { GithubBackendConfig } from "../../config.js";
-import { configureOrganizationPlans } from "../../db-context.js";
 import { createGithubAppJwt } from "../../github-app-jwt.js";
 import { planetScaleClient, roleConnectionString } from "../../manage-release-migration.js";
 import { BoatApiClient } from "../boat-client.js";
@@ -701,9 +700,9 @@ export function grantOf(row: { status: string; cloud_workspaces_allowed: boolean
 /** The Dev stack's own PostgreSQL, directly: no provider role is minted. Reads go through the stack's runtime login in the
  * same RLS-safe form as Alpha's (READ ONLY, `set_config('app.system','on',true)` as its own statement, then the read);
  * a write (a clock shift) and the Pro operator run as the stack's migration login, which owns the tables, as Alpha's
- * operator roles do, with the plan switch as the stack has it. */
+ * operator roles do. */
 export function localDatabase(input: { readUrl: string; ownerUrl: string; client?: (connectionString: string) => DatabaseClient;
-  pool?: (connectionString: string) => pg.Pool; organizationPlans?: boolean }): LiveDatabase {
+  pool?: (connectionString: string) => pg.Pool }): LiveDatabase {
   const client = input.client ?? (connectionString => new pg.Client({ connectionString, connectionTimeoutMillis: 15_000 }));
   const run = (held: DatabaseClient) => async (text: string, values?: unknown[]) => {
     try { const result = await held.query(text, values); return { rows: result.rows, rowCount: result.rowCount ?? 0 }; }
@@ -747,7 +746,6 @@ export function localDatabase(input: { readUrl: string; ownerUrl: string; client
     async asTableOwner(table, work) {
       if (!/^public\.[a-z_]{1,63}$/.test(table)) throw new RehearsalFailure("database_owner", "table");
       const pool = (input.pool ?? (url => new pg.Pool({ connectionString: url, max: 1, connectionTimeoutMillis: 15_000 })))(input.ownerUrl);
-      configureOrganizationPlans(pool, input.organizationPlans === true);
       onEnded(pool, () => undefined);
       try {
         const owner = (await pool.query<{ owner: boolean }>("SELECT pg_get_userbyid(relowner) = current_user AS owner FROM pg_class WHERE oid = $1::regclass", [table])).rows[0];

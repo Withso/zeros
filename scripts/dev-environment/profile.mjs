@@ -57,10 +57,9 @@ export function publicDevProfile(workspace, profile) {
   };
 }
 
-/** The cloud v2 switches, and the two for organization plans, that a Dev stack takes from the launching process when it sets
- * them (unset: the control plane's own default, off). Values are passed as given; the control plane validates each. */
+/** Cloud switches passed from the launching process for the control plane to validate. */
 export const CLOUD_V2_SWITCHES = Object.freeze(["CLOUD_V2_CHECKPOINT_RETRY_ENABLED", "CLOUD_V2_READY_COPIES_ENABLED", "CLOUD_V2_PERSONAL_CLOUD_ENABLED",
-  "CLOUD_V2_RETENTION_ENABLED", "CLOUD_V2_SHARED_BASE_SNAPSHOT", "CLOUD_V2_READY_COPY_VERIFY_FORK", "ORGANIZATION_PLANS_ENABLED", "ORGANIZATION_PLAN_OPS_ENABLED", "ORGANIZATION_LIMITS"]);
+  "CLOUD_V2_RETENTION_ENABLED", "CLOUD_V2_SHARED_BASE_SNAPSHOT", "CLOUD_V2_READY_COPY_VERIFY_FORK"]);
 /** The switches `env` sets, by name; none set is `{}`. */
 export function cloudV2Switches(env) {
   return Object.fromEntries(CLOUD_V2_SWITCHES.filter(name => typeof env[name] === "string" && env[name].trim() !== "").map(name => [name, env[name].trim()]));

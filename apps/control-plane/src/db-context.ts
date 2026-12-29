@@ -68,29 +68,19 @@ export function readOrganizationPlans(value: string | undefined): boolean {
   return flag === "true";
 }
 
-const organizationPlans = new WeakMap<object, boolean>();
-export function configureOrganizationPlans(pool: object, enabled: boolean) {
-  organizationPlans.set(pool, enabled);
-}
-export function organizationPlansEnabled(pool: object): boolean {
-  return organizationPlans.get(pool) === true;
-}
-
-// The account and staff operators also run from release, preview and rehearsal commands.
-// Apply the switch here so an independently opened pool cannot omit it on a benefit write.
+// Account and staff operators use the same catalogue as the server on their independent pools.
 export function operatorDatabaseContext(pool: object): string {
-  if (!organizationPlans.has(pool)) configureOrganizationPlans(pool, readOrganizationPlans(process.env.ORGANIZATION_PLANS_ENABLED));
   return configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT);
 }
 
-// Simple-protocol batches can only contain this server-owned catalogue or an explicit empty setting.
+// Simple-protocol batches can only contain this server-owned catalogue.
 const planSettings = JSON.stringify(Object.fromEntries(PLAN_IDS.map(id => {
   const plan = ORGANIZATION_PLANS[id];
   return [id, { members: plan.members, cloud: plan.cloudMinutesPerMonth !== 0 }];
 }))).replaceAll("'", "''");
-function planDatabaseContext(context: string, enabled: boolean) {
+function planDatabaseContext(context: string) {
   // set_config returns what it sets; every transaction would carry the catalogue back.
-  return `${context}, set_config('app.organization_plans', '${enabled ? planSettings : ""}', true) IS NOT NULL`;
+  return `${context}, set_config('app.organization_plans', '${planSettings}', true) IS NOT NULL`;
 }
 
 const paused = new WeakSet<object>();
@@ -112,14 +102,12 @@ export const DATABASE_CONTEXT_STATEMENTS: ReadonlySet<string> = new Set(
     [context, ownershipDatabaseContext(context, false), ownershipDatabaseContext(context, true),
       ...[false, true].flatMap(owned => [false, true].flatMap(enabled => {
         const configured = personalDatabaseContext(ownershipDatabaseContext(context, owned), enabled);
-        return [false, true].flatMap(plans => {
-          const settings = planDatabaseContext(configured, plans);
-          return [settings, openDatabaseContext(settings)].flatMap(text => [text, pausedDatabaseContext(text)]);
-        });
+        const settings = planDatabaseContext(configured);
+        return [settings, openDatabaseContext(settings)].flatMap(text => [text, pausedDatabaseContext(text)]);
       }))]));
 export function configuredDatabaseContext(pool: object, context: string): string {
   const owned = personalDatabaseContext(ownershipDatabaseContext(context, ownership.has(pool)), personal.has(pool));
-  const settings = planDatabaseContext(owned, organizationPlansEnabled(pool));
+  const settings = planDatabaseContext(owned);
   const configured = open.has(pool) ? openDatabaseContext(settings) : settings;
   return paused.has(pool) ? pausedDatabaseContext(configured) : configured;
 }
