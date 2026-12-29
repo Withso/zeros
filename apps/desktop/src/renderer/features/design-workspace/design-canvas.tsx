@@ -582,6 +582,9 @@ function designFrameSizeModes(
 const frameRootPreviewQueue = createDesignSerialQueue();
 const NO_SELECTED_TARGETS: readonly DesignSelectionTarget[] = [];
 
+const tellNudgeFailure = (workspaceId: string, description: string) =>
+  toast.error("Couldn’t move the selection", { id: `design-nudge:${workspaceId}`, description });
+
 const tellMixedMove = () => toast.error("Move frames or layers, not both", {
   description: "Select only frames, or layers in one frame, to move them together. Nothing was moved.",
 });
@@ -1259,6 +1262,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     frames: boolean;
     dx: number;
     dy: number;
+    dw: number;
+    dh: number;
     /** The arrows behind the distance, for layers that change places. */
     keys: (DesignOrderKey | DesignStackKey)[];
     released: boolean;
@@ -3382,10 +3387,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   );
 
   const nudgeSelectedNode = useCallback(
-    (deltaX: number, deltaY: number, keys: readonly (DesignOrderKey | DesignStackKey)[], held = false) => {
+    (deltaX: number, deltaY: number, keys: readonly (DesignOrderKey | DesignStackKey)[] | "resize", held = false) => {
       if (!workspaceId || !selectedDescription) return false;
       if (gestureCancelRef.current) return true;
       const selection = designWorkspaceView(workspaceId);
+      if (keys === "resize" && selection.selectedNodeIds.length !== 1) return false;
       if (selection.selectedNodeIds.some(isDesignComponentPartNodeId)) return true;
       const followed = followedCopyRef.current?.selectionEvent === selection.selectionEvent ? followedCopyRef.current : null;
       const wait = () => {
@@ -3394,11 +3400,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           owner: captureDesignPageOwner(workspaceId), frame: selectedDescription.file,
           selectionEvent: selection.selectionEvent, lifetime: nudgeLifetimeRef.current, theme: selection.activeTheme,
           frames: selection.selectedTargets.every((target) => !target.nodeId),
-          dx: 0, dy: 0, keys: [], released: false,
+          dx: 0, dy: 0, dw: 0, dh: 0, keys: [], released: false,
         };
-        queued.dx += deltaX;
-        queued.dy += deltaY;
-        if (!held || !queued.keys.length) queued.keys.push(...keys);
+        if (keys === "resize") {
+          queued.dw += deltaX;
+          queued.dh += deltaY;
+        } else {
+          queued.dx += deltaX;
+          queued.dy += deltaY;
+          if (!held || !queued.keys.length) queued.keys.push(...keys);
+        }
         queued.released = false;
         if (followed) queued.follows = followed;
         queuedNudgeRef.current = queued;
@@ -3415,7 +3426,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       const roots = designSelectionMutationTargets(selection.selectedTargets, new Map([[selectedFrame.file, selectedRuntimeTree]]));
       if (!roots.length) return false;
-      if (roots.every((target) => !target.nodeId))
+      if (keys !== "resize" && roots.every((target) => !target.nodeId))
         return nudgeSelectedFrames(roots.map((target) => target.frame), deltaX, deltaY, keys.filter(isDesignStackKey).at(-1));
       if (roots.some((target) => target.frame !== selectedFrame.file)) {
         tellMixedMove();
@@ -3468,6 +3479,32 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       });
       if (nodes.length !== topLevelIds.length || nodes.some((node) => node.details.sourceVersion !== selectedFrame.sourceVersion)) {
         toast.error("Wait for the selected layers to finish loading", { description: "Nothing was moved." });
+        return true;
+      }
+      if (keys === "resize") {
+        if (!designLayerIsDrawn(selectedNodeDetails)) return true;
+        const bound = designBoundSizeAxes(workspaceId, selectedFrame, selectedNodeDetails.oid);
+        if (bound.width) deltaX = 0;
+        if (bound.height) deltaY = 0;
+        if (!deltaX && !deltaY) return true;
+        // Rotation enlarges the bounding box, but the first step must start
+        // from the layer's own size.
+        const box = designSelectionBox(selectedNodeDetails);
+        const gesture: NonNullable<typeof nudgeGestureRef.current> =
+          previous?.mode === "resize" && previous.frame.file === selectedFrame.file && previous.nodeId === selectedNodeDetails.oid
+            ? previous
+            : {
+                ...context, mode: "resize", details: selectedNodeDetails, frame: selectedFrame, nodeId: selectedNodeDetails.oid,
+                width: Math.max(1, box.width), height: Math.max(1, box.height), dw: 0, dh: 0,
+              };
+        gesture.dw += deltaX;
+        gesture.dh += deltaY;
+        nudgeGestureRef.current = gesture;
+        setSelectionOverlaySuppressed(true);
+        gesture.pending = previewDesignNodeStylesTransient({
+          workspaceId, frame: gesture.frame.file, sourceVersion: gesture.frame.sourceVersion, nodeId: gesture.nodeId,
+          styles: preserveDesignLayoutPins(gesture.details, designKeyboardResizeStyles(workspaceId, gesture)),
+        }).catch(() => {});
         return true;
       }
       const selectionKey = nodes.map((node) => node.nodeId).join("\u0000");
@@ -3553,74 +3590,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     ],
   );
 
-  const resizeSelectedNode = useCallback(
-    (deltaWidth: number, deltaHeight: number) => {
-      if (
-        !workspaceId ||
-        !selectedFrame ||
-        !selectedNodeDetails ||
-        view.selectedNodeIds.length > 1
-      ) {
-        return false;
-      }
-      if (isDesignComponentPartNodeId(selectedNodeDetails.oid) || !designLayerIsDrawn(selectedNodeDetails)) return true;
-      // An axis a control drives does not resize from the keyboard either:
-      // that key does nothing, and the other axis still resizes.
-      const bound = designBoundSizeAxes(workspaceId, selectedFrame, selectedNodeDetails.oid);
-      if (bound.width) deltaWidth = 0;
-      if (bound.height) deltaHeight = 0;
-      if (!deltaWidth && !deltaHeight) return true;
-      const current = nudgeGestureRef.current;
-      const gesture: NonNullable<typeof nudgeGestureRef.current> =
-        current?.mode === "resize" &&
-        current.frame.file === selectedFrame.file &&
-        current.nodeId === selectedNodeDetails.oid
-          ? current
-          : {
-              mode: "resize" as const,
-              details: selectedNodeDetails,
-              frame: selectedFrame,
-              nodeId: selectedNodeDetails.oid,
-              // The element's own box, not the larger bounding box a rotation
-              // grows around it, or the first keypress would resize by the
-              // difference between them.
-              width: Math.max(1, designSelectionBox(selectedNodeDetails).width),
-              height: Math.max(
-                1,
-                designSelectionBox(selectedNodeDetails).height,
-              ),
-              dw: 0,
-              dh: 0,
-              owner: captureDesignPageOwner(workspaceId),
-              selectionEvent: designWorkspaceView(workspaceId).selectionEvent,
-              lifetime: nudgeLifetimeRef.current,
-              canvasLifetime: canvasLifetimeRef.current,
-              retired: false,
-              runtime: designFrameRuntime(workspaceId, selectedFrame.file),
-              runtimeRevision: useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[selectedFrame.file]?.snapshot?.revision,
-              theme: designWorkspaceView(workspaceId).activeTheme,
-            };
-      gesture.dw += deltaWidth;
-      gesture.dh += deltaHeight;
-      nudgeGestureRef.current = gesture;
-      setSelectionOverlaySuppressed(true);
-      gesture.pending = previewDesignNodeStylesTransient({
-        workspaceId,
-        frame: gesture.frame.file,
-        sourceVersion: gesture.frame.sourceVersion,
-        nodeId: gesture.nodeId,
-        styles: preserveDesignLayoutPins(gesture.details, designKeyboardResizeStyles(workspaceId, gesture)),
-      }).catch(() => {});
-      return true;
-    },
-    [
-      selectedFrame,
-      selectedNodeDetails,
-      view.selectedNodeIds.length,
-      workspaceId,
-    ],
-  );
-
   const finishNodeNudge = useCallback((cancelled = false) => {
     if (cancelled) {
       queuedNudgeRef.current = null;
@@ -3679,7 +3648,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       await gesture.pending;
       // Our own write can reach the watcher between preview and keyup.
       // Wait before entering the mutation lane, which defers file notices.
-      if (gesture.mode === "move" && ownsCanvas()) {
+      if (gesture.mode !== "frames" && ownsCanvas()) {
         const preparation = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.preparation;
         if (preparation && !preparation.current.includes(gesture.frame.file)) {
           const frame = await settledDesignFrame(workspaceId, gesture.frame);
@@ -3713,7 +3682,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     })().catch(async (error) => {
       queuedNudgeRef.current = null;
       await restore();
-      if (ownsCanvas()) toast.error("Couldn’t move the selection", { description: errorMessage(error) });
+      if (ownsCanvas()) tellNudgeFailure(workspaceId, errorMessage(error));
     }).finally(() => {
       if (nudgeCommitRef.current === pending) nudgeCommitRef.current = null;
       if (!nudgeGestureRef.current) setSelectionOverlaySuppressed(false);
@@ -3746,7 +3715,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     }
     if (confirmed.sourceVersion !== queued.sourceVersion) {
       queuedNudgeRef.current = null;
-      toast.error("The frame changed during the move. Try again.");
+      tellNudgeFailure(workspaceId, "The frame changed during the move. Try again.");
       return;
     }
     if (selectedFrame.sourceVersion !== queued.sourceVersion) return;
@@ -3755,10 +3724,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         selection.selectedTargets.some((target) => target.nodeId && !selectedNodeDetailsList.some((details) => details.oid === target.nodeId && details.sourceVersion === queued.sourceVersion))))) return;
     queuedNudgeRef.current = null;
     const stack = queued.keys.filter(isDesignStackKey), arrows = queued.keys.filter((key) => !isDesignStackKey(key));
-    if (arrows.length || !stack.length) {
+    const resize = queued.dw || queued.dh;
+    if (arrows.length) {
       nudgeSelectedNode(queued.dx, queued.dy, arrows);
-      if (queued.released) finishNodeNudge();
+      if (queued.released || resize) finishNodeNudge();
     }
+    if (resize && nudgeSelectedNode(queued.dw, queued.dh, "resize") && queued.released) finishNodeNudge();
     // An arrow still held goes on, so the other key has to be pressed again.
     if (stack.length && !nudgeGestureRef.current && nudgeSelectedNode(0, 0, stack)) finishNodeNudge();
     if (queued.then?.length) {
@@ -7870,7 +7841,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)
       ) {
         const step = event.shiftKey ? 10 : 1;
-        const handled = resizeSelectedNode(
+        const handled = nudgeSelectedNode(
           event.key === "ArrowLeft"
             ? -step
             : event.key === "ArrowRight"
@@ -7881,6 +7852,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             : event.key === "ArrowDown"
               ? step
               : 0,
+          "resize",
         );
         if (handled) event.preventDefault();
         return;
@@ -8169,7 +8141,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     nudgeSelectedNode,
     navigateToNode,
     onDeleteFrame,
-    resizeSelectedNode,
     selectedDescription,
     selectedFrame,
     selectedNodeDetails,

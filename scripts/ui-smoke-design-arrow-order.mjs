@@ -207,6 +207,16 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
 
   // The file watcher can report our last save after the next preview has
   // started. Hold that recheck across both keyup and the following presses.
+  const holdRecheck = async () => {
+    await page.evaluate(async (id) => {
+      const { applyDesignFramesChange } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+      const surface = window.__zerosHarnessDesignSurface;
+      surface.lazy.hold();
+      const { directoryId } = surface.snapshots.peekSnapshot(id).data;
+      applyDesignFramesChange(id, { directoryId, sequence: 1, frames: ["home.html"], catalog: false, all: false });
+    }, ID);
+    await page.locator('[data-design-frame="home.html"][data-design-preparing]').waitFor();
+  };
   await open("&autoLayout&measureManipulation&engineDelayMs=60");
   const positions = () => page.evaluate(() => {
     const doc = new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html");
@@ -218,14 +228,7 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await select("home-heading", "home-action");
   await page.keyboard.down("ArrowRight");
   await expect(layer("home-heading")).toHaveCSS("left", "17px");
-  await page.evaluate(async (id) => {
-    const { applyDesignFramesChange } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
-    const surface = window.__zerosHarnessDesignSurface;
-    surface.lazy.hold();
-    const { directoryId } = surface.snapshots.peekSnapshot(id).data;
-    applyDesignFramesChange(id, { directoryId, sequence: 1, frames: ["home.html"], catalog: false, all: false });
-  }, ID);
-  await page.locator('[data-design-frame="home.html"][data-design-preparing]').waitFor();
+  await holdRecheck();
   await page.keyboard.up("ArrowRight");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Escape");
@@ -242,5 +245,26 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await page.keyboard.press("Control+z");
   await expect.poll(positions).toEqual([["16px", "20px"], ["196px", "20px"]]);
   check("Escape drops only the waiting key and Undo returns both layers to their start", await page.locator("[data-sonner-toast]").count() === 0);
+
+  await open("&autoLayout&measureManipulation&engineDelayMs=200");
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.hold("design.transaction.apply"));
+  await select("home-heading");
+  await page.keyboard.down("Control");
+  await page.keyboard.down("ArrowRight");
+  await expect(layer("home-heading")).toHaveCSS("width", "81px");
+  await holdRecheck();
+  await page.keyboard.up("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.lazy.release());
+  await page.locator('[data-design-frame="home.html"][data-design-preparing]').waitFor({ state: "detached" });
+  for (let press = 2; press < 20; press++) await page.keyboard.press("ArrowRight");
+  await page.keyboard.up("Control");
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.release("design.transaction.apply"));
+  await expect.poll(() => page.evaluate(() => {
+    const doc = new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html");
+    return doc.querySelector('[data-oid="home-heading"]').style.width;
+  })).toBe("100px");
+  await expect(layer("home-heading")).toHaveCSS("width", "100px");
+  check("all twenty keyboard resize steps count across a refresh and a slow save", await page.locator("[data-sonner-toast]").count() === 0);
   await page.evaluate(() => localStorage.clear());
 }
