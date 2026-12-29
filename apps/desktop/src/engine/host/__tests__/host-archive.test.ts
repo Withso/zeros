@@ -420,6 +420,7 @@ it.each(["restart", "dismissal", "more work"])("handles the archive script after
   if (change === "restart") {
     await host.stop();
     vi.resetModules();
+    await import("../../transport/__tests__/pipe-on-windows");
     host = await w.boot(await import("../serve"));
     cleanups.push(() => host.stop());
   }
