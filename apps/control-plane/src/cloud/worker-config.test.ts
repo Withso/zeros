@@ -68,7 +68,7 @@ it.each(["alpha", "production"])("ignores all retired settings in %s, including 
   const base = { ...env, RAILWAY_ENVIRONMENT_NAME: channel, CLOUD_V2_WORKER_SIGNING_KEY: key };
   const config = loadConfig(base);
   expect(config).toMatchObject({
-    organizationPlans: true, organizationPlanOps: true, organizationLimits: "note", shutdownDrainMs: 25_000,
+    shutdownDrainMs: 25_000,
     signInCache: "on", sessionVerdicts: "on", signInNotices: true, mcpBothRun: false, workerEventScheduling: true,
     authEventsPush: true, authEventsResume: true, authEventsCatalogDelivery: true, authEventsCatalogScope: true,
     authEventsTopic: true, authEventsTopicQuietRenewal: true, securityEventScopedWakes: true,

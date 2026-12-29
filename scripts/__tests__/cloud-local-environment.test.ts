@@ -4,7 +4,7 @@ import path from "node:path";
 import { createPrivateKey } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { ensureWorkspace } from "../dev-environment/state.mjs";
-import { backendEnvironment, CLOUD_V2_SWITCHES, cloudV2Switches, publicDevProfile, webEnvironment } from "../dev-environment/profile.mjs";
+import { backendEnvironment, publicDevProfile, webEnvironment } from "../dev-environment/profile.mjs";
 
 const RUNTIME = "d".repeat(64);
 const roots: string[] = [];
@@ -31,7 +31,6 @@ describe("electron:cloud control plane", () => {
       "CLOUD_V2_READY_COPIES_ENABLED", "CLOUD_V2_PERSONAL_CLOUD_ENABLED", "CLOUD_V2_RETENTION_ENABLED",
       "CLOUD_V2_SHARED_BASE_SNAPSHOT", "CLOUD_V2_READY_COPY_VERIFY_FORK"];
     const retired = Object.fromEntries(names.map(name => [name, "true"]));
-    expect(cloudV2Switches(retired)).toEqual({});
     const api = backendEnvironment(w, p, ports, run, { ZEROS_CLOUD_V2_RUNTIME_SHA256: RUNTIME, ...retired });
     for (const name of names) {
       expect(api).not.toHaveProperty(name);
@@ -39,17 +38,11 @@ describe("electron:cloud control plane", () => {
     }
   });
 
-  it("passes only the plan settings from the launching process", () => {
+  it("ignores old plan settings in the launching process", () => {
     const { workspace: w, profile: p } = fixture();
     const runtime = { ZEROS_CLOUD_V2_RUNTIME_SHA256: RUNTIME };
-    const off = backendEnvironment(w, p, ports, run, runtime);
-    for (const name of CLOUD_V2_SWITCHES) expect(off).not.toHaveProperty(name);
-    const on = { ORGANIZATION_PLANS_ENABLED: "true", ORGANIZATION_PLAN_OPS_ENABLED: "false", ORGANIZATION_LIMITS: "note" };
-    expect(backendEnvironment(w, p, ports, run, { ...runtime, ...on })).toMatchObject(on);
-    // A blank value is unset, and nothing else is taken from the launching process.
-    const { ORGANIZATION_LIMITS: _blank, ...rest } = on;
-    expect(cloudV2Switches({ ...on, ORGANIZATION_LIMITS: " ", UNRELATED: "x" })).toEqual(rest);
-    for (const name of CLOUD_V2_SWITCHES) expect(webEnvironment(w, p, ports.api)).not.toHaveProperty(name);
+    const retired = { ORGANIZATION_PLANS_ENABLED: "obsolete", ORGANIZATION_PLAN_OPS_ENABLED: "false", ORGANIZATION_LIMITS: "off" };
+    expect(backendEnvironment(w, p, ports, run, { ...runtime, ...retired })).toEqual(backendEnvironment(w, p, ports, run, runtime));
   });
 
   it("runs cloud v2 on this workspace's tunnel origin with its own stable keys", () => {

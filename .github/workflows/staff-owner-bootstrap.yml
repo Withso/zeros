@@ -103,7 +103,6 @@ jobs:
       PLANETSCALE_ORG: ${{ vars.PLANETSCALE_ORG }}
       PLANETSCALE_DATABASE: ${{ vars.PLANETSCALE_DATABASE }}
       PLANETSCALE_BRANCH: ${{ vars.PLANETSCALE_BRANCH }}
-      ORGANIZATION_PLANS_ENABLED: ${{ vars.ORGANIZATION_PLANS_ENABLED }}
       STAFF_BOOTSTRAP_MODE: ${{ inputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

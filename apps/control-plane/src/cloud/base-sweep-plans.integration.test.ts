@@ -1,6 +1,6 @@
 import pg from "pg";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { configureCloudPersonal, configureOrganizationPlans } from "../db-context.js";
+import { configureCloudPersonal } from "../db-context.js";
 import { withSystemTx } from "../db.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { withPlanOperator } from "../test-organization-plan.js";
@@ -9,7 +9,7 @@ import { baseSweepCandidates, CloudV2Computers } from "./computer.js";
 describe.skipIf(!process.env.TEST_DATABASE_URL)("Cloud Computer sweep plans", () => {
   const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
   const computers = new CloudV2Computers(pool, pool, undefined, undefined, { readyCopies: true });
-  const candidates = () => `SELECT o.id, c.install_script ${baseSweepCandidates(pool).text}`;
+  const candidates = () => `SELECT o.id, c.install_script ${baseSweepCandidates().text}`;
   const probe = () => `SELECT ${computers.basesDue().text} AS due`;
   const scans = async (tx: pg.PoolClient) => (await tx.query<{ count: number }>(
     "SELECT (seq_scan + idx_scan)::int AS count FROM pg_stat_xact_user_tables WHERE relname='organization_plans'",
@@ -18,7 +18,6 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Cloud Computer sweep plans", ()
   beforeEach(async () => {
     await resetMigratedTestDatabase(pool);
     configureCloudPersonal(pool, true);
-    configureOrganizationPlans(pool, true);
   });
   afterAll(() => pool.end());
 
@@ -35,20 +34,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Cloud Computer sweep plans", ()
         INSERT INTO cloud_project_repositories(project_id,position,repository,repository_id)
           SELECT id,0,'org/repo','1' FROM cloud_projects`));
       await pool.query("ANALYZE organizations, organization_plans");
-      for (const enabled of [false, true]) {
-        configureOrganizationPlans(pool, enabled);
-        await withSystemTx(pool, async tx => {
-          const before = await scans(tx);
-          const { rows } = await tx.query(statement());
-          const reads = await scans(tx) - before;
-          if (statement === probe) expect(rows).toEqual([{ due: !enabled }]);
-          else expect(rows).toHaveLength(enabled ? 0 : 1);
-          if (enabled) {
-            expect(reads).toBeGreaterThan(0);
-            expect(reads).toBeLessThanOrEqual(6);
-          } else expect(reads).toBe(0);
-        });
-      }
+      await withSystemTx(pool, async tx => {
+        const before = await scans(tx);
+        const { rows } = await tx.query(statement());
+        const reads = await scans(tx) - before;
+        if (statement === probe) expect(rows).toEqual([{ due: false }]);
+        else expect(rows).toHaveLength(0);
+        expect(reads).toBeGreaterThan(0);
+        expect(reads).toBeLessThanOrEqual(6);
+      });
     }
   });
 
@@ -79,9 +73,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Cloud Computer sweep plans", ()
 
   it("matches the previous rule and the single-organization caller in the same snapshot", async () => {
     await seedMatrix();
-    for (const personal of [false, true]) for (const plans of [false, true]) {
+    for (const personal of [false, true]) {
       configureCloudPersonal(pool, personal);
-      configureOrganizationPlans(pool, plans);
       await withSystemTx(pool, async tx => {
         const { rows } = await tx.query(`
           WITH candidates AS (${candidates()})
