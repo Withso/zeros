@@ -77,6 +77,13 @@ describe("Zeros Dev preview identity", () => {
 });
 
 describe("Zeros Dev preview GitHub access for enrolled hosts", () => {
+  it("uses the development account policy when the preview has an App backend", () => {
+    const config = loadConfig({ ...preview, GITHUB_APP_ID: "1234", GITHUB_APP_CLIENT_ID: "Iv1.synthetic",
+      GITHUB_APP_CLIENT_SECRET: "synthetic", GITHUB_APP_SLUG: "test", GITHUB_ACCOUNT_CONNECTION_ENABLED: "false",
+      GITHUB_OAUTH_CALLBACK_URL: "https://api.example.test/v1/github/oauth/callback" }, quiet);
+    expect(config.github?.accountConnection).toBe(true);
+  });
+
   const proof = "d".repeat(64);
   const asked = { ...preview, REMOTE_MACHINES_ENABLED: "on", ZEROS_PREVIEW_GITHUB_PROOF: proof,
     GITHUB_APP_ID: "1234", GITHUB_APP_CLIENT_ID: "Iv1.synthetic" };

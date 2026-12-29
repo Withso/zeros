@@ -930,7 +930,7 @@ function parseRefreshBindingKeys(
  *  problem fails the boot. */
 function parseGithubConfig(
   env: NodeJS.ProcessEnv,
-  options: { official: boolean },
+  options: { official: boolean; channel: Config["deploymentChannel"] },
 ): GithubBackendConfig {
   const parsed = GithubEnvSchema.safeParse(env);
   if (!parsed.success) {
@@ -988,7 +988,8 @@ function parseGithubConfig(
     ),
     variantKey: "github.com",
     desktopSchemes: ["zeros", "zeros-alpha", "zeros-dev"],
-    accountConnection: true,
+    // The Production Mac app does not use the account connection yet.
+    accountConnection: options.channel !== "production",
   };
 }
 
@@ -1325,7 +1326,7 @@ export function loadConfig(
   let github: GithubBackendConfig | null = null;
   if (supplied.length > 0) {
     try {
-      github = parseGithubConfig(env, { official: officialRailway });
+      github = parseGithubConfig(env, { official: officialRailway, channel: deploymentChannel });
     } catch (error) {
       if (error instanceof RefreshBindingKeyError)
         throw new Error(`Invalid environment: Railway ${channel} GitHub App: ${error.message}`);

@@ -499,10 +499,12 @@ describe("GitHub backend configuration", () => {
     });
   });
 
-  it("enables the account connection whenever GitHub is configured", () => {
-    for (const value of [undefined, "false", "unexpected"])
-      expect(loadConfig({ ...validEnv(), GITHUB_ACCOUNT_CONNECTION_ENABLED: value }).github?.accountConnection).toBe(true);
-  });
+  it.each([["alpha", true], ["development", true], ["production", false]] as const)(
+    "keeps the GitHub account connection policy fixed in %s", (channel, enabled) => {
+      const env = { ...validEnv(), ...hostedTestEnv(channel), RAILWAY_ENVIRONMENT_NAME: channel };
+      for (const value of [undefined, "true", "false", "unexpected"])
+        expect(loadConfig({ ...env, GITHUB_ACCOUNT_CONNECTION_ENABLED: value }).github?.accountConnection).toBe(enabled);
+    });
 
   it("signs with the current keyring version and keeps earlier versions for verification", () => {
     const github = loadConfig({
