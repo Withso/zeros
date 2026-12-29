@@ -23,6 +23,7 @@
 // "No workspace selected" the moment the user enters a Zeros worktree
 // — the bug from screenshot 6:24:32 PM.
 
+import { repoSlugFromOriginUrl, repoSlugFromPath } from "./project-slug";
 import type { Project } from "./projects-store";
 import { cloudProjectForFolder } from "./cloud-workspace-catalog";
 import { isRemoteDestinationValue } from "./remote-destination";
@@ -294,14 +295,15 @@ export function repoRootForCwd<T extends { path: string; repoRoot: string }>(
   return byRoot?.repoRoot ?? null;
 }
 
-type WorkspaceOwner = Pick<Project, "repoRoot" | "repoSlug">;
+type WorkspaceOwner = Pick<Project, "repoRoot" | "repoSlug" | "registeredRoot">;
 
 export function workspaceProjectKey(owner: WorkspaceOwner): string {
-  return owner.repoRoot?.startsWith("/") ? normalizePath(owner.repoRoot) : owner.repoSlug;
+  return owner.repoRoot?.startsWith("/") ? normalizePath(owner.registeredRoot ?? owner.repoRoot) : owner.repoSlug;
 }
 
 export function workspaceBelongsToProject(row: WorkspaceOwner, project: WorkspaceOwner): boolean {
-  return workspaceProjectKey(row) === workspaceProjectKey(project);
+  return workspaceProjectKey(row) === workspaceProjectKey(project) ||
+    (!!project.registeredRoot && normalizePath(row.repoRoot) === normalizePath(project.repoRoot));
 }
 
 export function projectForWorkspace(row: WorkspaceOwner, projects: readonly Project[]): Project | null {
@@ -361,15 +363,16 @@ export function findProjectForFolder(
   // compare then yields project:null → "No workspace selected" inside a
   // valid checkout.
   const f = normalizePath(folder);
-  const exact = projects.find((p) => normalizePath(p.repoRoot) === f);
+  const exact = projects.find((p) => normalizePath(p.repoRoot) === f || workspaceProjectKey(p) === f);
   if (exact) return exact;
   // Nested repositories are legal. Pick the most-specific checkout root, not
   // whichever parent happened to appear first in the registry.
   let prefixed: Project | null = null;
   let prefixLength = -1;
   for (const project of projects) {
-    if (!folderIsWithinRoot(folder, project.repoRoot)) continue;
-    const length = normalizePath(project.repoRoot).length;
+    const root = project.registeredRoot && folderIsWithinRoot(folder, project.registeredRoot) ? project.registeredRoot : project.repoRoot;
+    if (!folderIsWithinRoot(folder, root)) continue;
+    const length = normalizePath(root).length;
     if (length <= prefixLength) continue;
     prefixed = project;
     prefixLength = length;
@@ -380,13 +383,16 @@ export function findProjectForFolder(
   // checkout prefix. A worktree may physically live below another registered
   // repo root; its embedded owner must win before prefix matching.
   // Adopted roots are compared with registered checkout roots below.
+  const wasShared = (name: string) => projects.some(p => p.previousRepoSlug === name ||
+    (p.repoSlug !== name && (repoSlugFromOriginUrl(p.originUrl ?? "") ||
+      repoSlugFromPath(p.registeredRoot ?? p.repoRoot)) === name));
   const slug = repoSlugFromWorktreePath(folder);
   if (slug) {
     // Old layout: directory === repoSlug. New layout: directory === sanitized
     // basename(repoRoot), with repoSlug as the collision fallback. Prefer the
     // slug only when it identifies one project.
     const bySlug = projects.filter(p => p.repoSlug === slug);
-    if (bySlug.length) return bySlug.length === 1 ? bySlug[0] : null;
+    if (bySlug.length) return bySlug.length === 1 && !wasShared(slug) ? bySlug[0] : null;
     const basenameMatches = projects.filter(
       (project) =>
         managedDirectorySegment(
@@ -402,6 +408,7 @@ export function findProjectForFolder(
   // registered repository inside that worktree owns its own descendants.
   const adopted = findAdoptedWorktree(folder);
   if (adopted && adopted.path.length > prefixLength) {
+    if (wasShared(adopted.repoSlug)) return null;
     const owners = projects.filter(p => p.repoSlug === adopted.repoSlug);
     return owners.length === 1 ? owners[0] : null;
   }

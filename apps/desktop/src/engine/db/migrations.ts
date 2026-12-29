@@ -2141,6 +2141,29 @@ MIGRATIONS.push({
   `,
 });
 
+// A copy can point to any prefix, including one older than the retry window.
+// Keep the small deltas as long as their single history version is readable.
+MIGRATIONS.push({
+  version: 60,
+  name: "local drive append fragments",
+  older: "works",
+  up: `
+    CREATE TABLE drive_additions (
+      id TEXT PRIMARY KEY NOT NULL,
+      file_id TEXT NOT NULL REFERENCES drive_files(id) ON DELETE CASCADE,
+      number INTEGER NOT NULL,
+      bytes INTEGER NOT NULL,
+      sha256 TEXT NOT NULL,
+      base_hash TEXT,
+      base_bytes INTEGER NOT NULL,
+      fragment BLOB NOT NULL,
+      snapshot TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX drive_append_order ON drive_additions(file_id, number, bytes);
+    CREATE INDEX drive_append_base ON drive_additions(base_hash);
+  `,
+});
+
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/
  *  `policies` tables. They're empty in every known build, but a DROP is
  *  irrecoverable — so if any of them actually holds rows, RENAME it to

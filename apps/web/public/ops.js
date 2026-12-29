@@ -19,9 +19,9 @@ function value(form, name) {
   return new FormData(form).get(name)?.toString().trim() || "";
 }
 
-async function api(path, body) {
+async function api(path, body, method = "POST") {
   const response = await fetch(`/api${path}`, {
-    method: "POST",
+    method,
     headers: {
       accept: "application/json",
       "content-type": "application/json",
@@ -37,7 +37,9 @@ async function api(path, body) {
     throw new Error("Reauthentication required");
   }
   if (!response.ok) {
-    throw new Error(payload?.error?.message || "The operation could not be completed.");
+    const error = new Error(payload?.error?.message || "The operation could not be completed.");
+    if (payload?.error?.code === "plan_change_loses_rights") error.review = payload.error.details;
+    throw error;
   }
   return payload;
 }
@@ -237,3 +239,148 @@ document.getElementById("identity-recovery-form")?.addEventListener("submit", as
 });
 
 void loadDevelopers();
+
+function setupPlans(find) {
+  const base = "/v1/ops/organizations";
+  const results = document.getElementById("plan-results");
+  const form = document.getElementById("plan-change");
+  const status = document.getElementById("plan-status");
+  const losses = document.getElementById("plan-losses");
+  const approval = document.getElementById("plan-approval");
+  const give = document.getElementById("plan-give");
+  const { plan, until, reason, accept } = form.elements;
+  let selected = null;
+  let review = null;
+  let busy = false;
+
+  function resetReview() {
+    review = null;
+    losses.textContent = "";
+    approval.hidden = true;
+    accept.checked = false;
+    give.disabled = true;
+    until.disabled = !plan.value;
+    if (!plan.value) until.value = "";
+  }
+
+  function descriptionFor(org) {
+    const issue = org.issue === "owner_not_staff" ? " · An owner isn’t staff" : org.issue === "no_active_owner" ? " · No active owner" : "";
+    return `${org.id} · ${org.personal ? "Personal" : "Shared"} · ${org.plan || "No plan of its own"}${issue}`;
+  }
+
+  function select(org) {
+    selected = org;
+    form.hidden = false;
+    form.reset();
+    status.textContent = "";
+    document.getElementById("plan-name").textContent = org.name;
+    const dates = org.plan ? ` · From ${when(org.validFrom)}${org.validUntil ? ` to ${when(org.validUntil)}` : ""}` : "";
+    document.getElementById("plan-current").textContent =
+      `${descriptionFor(org)}${dates} · ${org.members} ${org.members === 1 ? "member" : "members"} · Revision ${org.revision}`;
+    plan.value = org.plan || "";
+    if (org.validUntil) {
+      const date = new Date(org.validUntil);
+      until.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    }
+    resetReview();
+  }
+
+  async function run(message, action) {
+    if (busy) return;
+    busy = true;
+    status.textContent = message;
+    for (const area of [find, results, form]) area.inert = true;
+    try {
+      await action();
+    } catch (error) {
+      if (error.review) showReview(error.review);
+      status.textContent = error.message;
+    } finally {
+      for (const area of [find, results, form]) area.inert = false;
+      busy = false;
+    }
+  }
+
+  function lookup(internal) {
+    const query = value(find, "query");
+    return run("Looking up organizations…", async () => {
+      selected = null;
+      form.hidden = results.hidden = true;
+      results.replaceChildren();
+      const { organizations } = internal
+        ? await api(`${base}/internal`, undefined, "GET")
+        : await api(`${base}/find`, query.includes("@") ? { email: query } : { id: query });
+      status.textContent = organizations.length ? "" : "No organizations found.";
+      if (organizations.length === 1) return select(organizations[0]);
+      for (const org of organizations) {
+        const row = document.createElement("div");
+        row.className = "row";
+        const description = document.createElement("span");
+        description.className = "row-text";
+        const name = document.createElement("span");
+        name.className = "row-name";
+        name.textContent = org.name;
+        const hint = document.createElement("span");
+        hint.className = "row-hint";
+        hint.textContent = descriptionFor(org);
+        description.append(name, hint);
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "button secondary";
+        open.textContent = "Select";
+        open.addEventListener("click", () => select(org));
+        row.append(description, open);
+        results.append(row);
+      }
+      results.hidden = !organizations.length;
+    });
+  }
+
+  function summary(counts) {
+    if (!Object.values(counts).some(Boolean)) return "No losses.";
+    const n = (number, label) => `${number} ${label}${number === 1 ? "" : "s"}`;
+    return `${n(counts.members, "member")} losing access or invitation capacity (${n(counts.rights, "right")}). ` +
+      `${counts.held} newly on Hold. ${n(counts.workspaces, "workspace")} losing a creator. ${n(counts.invitations, "invitation")} newly over the limit.`;
+  }
+
+  function showReview(data) {
+    resetReview();
+    review = data;
+    losses.textContent = summary(data.losses) + (data.expiryLosses ? ` When this plan ends — ${summary(data.expiryLosses)}` : "");
+    approval.hidden = !data.lossesDigest;
+    give.disabled = !!data.lossesDigest;
+  }
+
+  const proposal = () => ({ plan: plan.value || null, validUntil: until.value ? new Date(until.value).toISOString() : null });
+  find.addEventListener("submit", event => { event.preventDefault(); return lookup(false); });
+  document.getElementById("plan-internal").addEventListener("click", () => lookup(true));
+  for (const field of [plan, until]) field.addEventListener("input", resetReview);
+  accept.addEventListener("change", () => { give.disabled = !review || !accept.checked; });
+  document.getElementById("plan-look").addEventListener("click", () => {
+    if (!selected || !until.reportValidity()) return;
+    return run("Checking access…", async () => {
+      resetReview();
+      const data = await api(`${base}/${selected.id}/plan/preview`, proposal());
+      if (selected.revision !== data.revision) throw new Error("The plan changed. Find the organization again.");
+      showReview(data);
+      status.textContent = "";
+    });
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!review || !selected || (review.lossesDigest && !accept.checked)) return;
+    return run("Saving plan…", async () => {
+      await api(`${base}/${selected.id}/plan`, { ...proposal(), reason: reason.value.trim(),
+        expectedRevision: review.revision, lossesDigest: review.lossesDigest }, "PUT");
+      resetReview();
+      status.textContent = plan.value ? "Plan saved." : "The account rules apply again.";
+      form.hidden = results.hidden = true;
+      selected = null;
+      results.replaceChildren();
+      form.reset();
+    });
+  });
+}
+
+const planFind = document.getElementById("plan-find");
+if (role === "platform_owner" && planFind) setupPlans(planFind);

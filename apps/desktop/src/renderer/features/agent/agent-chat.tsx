@@ -234,6 +234,8 @@ import {
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { backgroundChatToast } from "../../platform/notify-user";
 import { useCloudWorkspaceCanEdit } from "../../state/use-cloud-workspace-can-edit";
+import { sentCloudDraft } from "../../state/cloud-draft-wakes";
+import { requestCloudWorkspaceOpen } from "../../state/cloud-workspace-open-intent";
 import { useCloudSleepRules } from "../../state/use-cloud-wake";
 import { CloudWakeRow } from "@/renderer/shell/cloud-wake";
 import type { ExecutionBoundaryPortStatus } from "@zeros/protocol/containment";
@@ -243,6 +245,7 @@ import {
   stagePreviewNavigation,
 } from "@/renderer/features/browser/preview-navigation";
 import { ChatProvenance } from "./chat-provenance";
+import { ChatStatusLine } from "./chat-status-line";
 import {
   ChatTranscriptPills,
   TranscriptPickerDialog,
@@ -298,7 +301,7 @@ import {
 } from "./agents-cache";
 import { invalidateCloudAgentRegistry, useWorkspaceAgentsRead } from "./workspace-agent-registry";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
-import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceKey, isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { missingFiles, ownPrompts, sentFromHere, usePromptRecall, type PromptRecall } from "./prompt-recall";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
@@ -2315,6 +2318,11 @@ function AgentChatBody({
     onSlashCommand: runInlineSlashCommand,
     onSlashOpen: prepareSessionCommands,
     onTerminalCommand: openTerminalCommand,
+    onUserInsert: () => {
+      if (sleepRules && interactive && chatId && cloudChatTarget && !editingQueuedRef.current &&
+          cloudWorkspaceDocument(cloudChatTarget)?.status === "stopped")
+        requestCloudWorkspaceOpen(cloudWorkspaceKey(cloudChatTarget), { draft: chatId });
+    },
     onChange: () => {
       // Typing hands the virtual focus back to the composer.
       if (queueSelectedRef.current && !editingQueuedRef.current) {
@@ -4170,6 +4178,7 @@ function AgentChatBody({
       const releaseSubmittedComposer = () => {
         if (composerReleased) return;
         composerReleased = true;
+        if (fromComposer && sleepRules) sentCloudDraft(cloudWorkspaceKey(cloudTarget), chatId);
         if (parkedPlanReview) setDismissedPlanReview(parkedPlanReview.id);
         extras?.onDurable?.();
         extras?.onCommitted?.();
@@ -5408,6 +5417,7 @@ function AgentChatBody({
                 message={preparationFailure.advice ?? preparationFailure.message}
               />
             )}
+            {chatId && <ChatStatusLine chatId={chatId} />}
             {/* -mt-5 cancels the column's gap-5 so the spacer adds exactly its height
                 to scrollHeight, which the rail's reach math assumes. */}
             {checkpointSpacerPx > 0 && (
@@ -5601,7 +5611,8 @@ function AgentChatBody({
               agentName: steeringAgentName,
             },
             // A waiting message says it on its own card.
-            wake: queueWaits && dockQueue.length > 0 ? null : <CloudWakeRow folder={chatThread?.folder} onWake={focusComposer} />,
+            wake: queueWaits && dockQueue.length > 0 ? null : <CloudWakeRow folder={chatThread?.folder} onWake={focusComposer}
+              reasonShown={session.cloudSendWait?.state === "failed" && dockQueue.length > 0} />,
             asks: (
               <>
                 {/* The only permission gate: it docks above the still-usable composer.

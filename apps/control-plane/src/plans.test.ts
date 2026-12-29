@@ -49,6 +49,10 @@ describe("organization plans", () => {
     for (const cpus of [0, 3, 32]) expect(planAllowsMachine(id, cpus)).toBe(false);
   });
 
+  it.each([-1, NaN, Infinity, -Infinity])("rejects invalid elapsed minutes (%s)", minutes => {
+    expect(() => cloudMinutes(4, minutes)).toThrow(RangeError);
+  });
+
   it("refuses to count unknown machines even for zero minutes", () => {
     expect(() => cloudMinutes(3, 0)).toThrow(RangeError);
   });

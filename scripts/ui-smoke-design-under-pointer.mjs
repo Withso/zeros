@@ -1,8 +1,8 @@
 import { expect } from "@playwright/test";
 import { openDesignFramesAtRest } from "./ui-smoke-design-source-surfaces.mjs";
 
-/** Command+click in a frame that only shows its picture selects the layer
- * under the pointer, never the frame. */
+/** Command+click and a right-click in a frame that only shows its picture find
+ * the layer under the pointer. */
 export async function runDesignUnderPointerSmoke({ page: parent, check }) {
   for (const [tab, query] of [["today's tab", "layoutGestures"], ["the new tab", "layoutGestures&newDesignTab"]]) {
     const { page, editor, picture, hold, release, close } = await openDesignFramesAtRest(parent, query);
@@ -53,6 +53,23 @@ export async function runDesignUnderPointerSmoke({ page: parent, check }) {
       await page.waitForTimeout(600);
       expect(await selected()).toEqual([]);
       check(`${tab}: a click beside the frames ends the search`, true);
+
+      const menu = async () => {
+        await page.mouse.click(heading.x, heading.y, { button: "right" });
+        await expect(page.getByRole("menu")).toBeVisible();
+        const items = await page.getByRole("menu").locator("[role^=menuitem]").allTextContents();
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("menu")).toHaveCount(0);
+        return items;
+      };
+      await open("home-action");
+      const known = await menu();
+      await picture();
+      const resting = await menu();
+      expect(resting).toEqual(known);
+      expect(known.length).toBeGreaterThan(1);
+      if (tab === "the new tab") await expect.poll(selected).toEqual(["home-heading"]);
+      check(`${tab}: a right-click lists the same layers as in an open frame`, true);
 
       const readAgain = (whole, errors = {}) => page.evaluate(async ([whole, errors]) => {
         const state = "/apps/desktop/src/renderer/features/design-workspace/state";

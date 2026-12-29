@@ -13,6 +13,7 @@ import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { PrBadgeMenu } from "./pr/pr-badge-menu";
 import { AWAITING_WORDS } from "../features/agent/awaiting-words";
 import { formatCompactAge } from "../features/agent/format-age";
+import type { StatusNote } from "../state/status-note";
 import { useVisibleClockValue } from "../state/use-visible-clock";
 import { cn } from "../shared/ui/cn";
 import { ZerosSpinner } from "../shared/ui/loading/zeros-spinner";
@@ -62,7 +63,25 @@ const PR_TONE_LABEL: Record<PrMarkDisplayTone, string> = {
 };
 
 export type SidebarRowStatusTone = "attention" | "done" | "failed" | "working" | "muted";
-export interface SidebarRowStatus { label: string; tone: SidebarRowStatusTone }
+export interface SidebarRowStatus {
+  label: string;
+  tone: SidebarRowStatusTone;
+  /** What the colour alone would say, for an agent's own words. These can be long, so only they truncate. */
+  prefix?: string;
+}
+
+/** The whole status for a screen reader and a tooltip. */
+export function sidebarStatusText(status: SidebarRowStatus): string {
+  return status.prefix ? `${status.prefix}: ${status.label}` : status.label;
+}
+
+export function SidebarStatusWord({ status, ...data }: { status: SidebarRowStatus } & Record<`data-${string}`, string | boolean>) {
+  return (
+    <span className={cn(status.prefix ? "min-w-0 truncate" : "shrink-0 whitespace-nowrap", STATUS_TONE_CLS[status.tone])} {...data}>
+      {status.prefix && <span className="sr-only">{status.prefix}: </span>}{status.label}
+    </span>
+  );
+}
 
 // Status text sits on the sidebar surface, so it is each family's -text role
 // (the -on-bg roles are for text on a tinted -bg container). Waiting on the
@@ -150,6 +169,8 @@ export function sidebarRowStatus(args: {
   /** A queued message is being changed, and waits to be saved. */
   editing?: boolean;
   unread: boolean;
+  /** The agent's own words (useStatusNotes). */
+  note?: StatusNote | null;
 }): SidebarRowStatus | null {
   if (args.archiving) return { label: "Archiving", tone: "muted" };
   // The cloud catalog maps a machine error to a failed setup, so a cloud
@@ -159,9 +180,12 @@ export function sidebarRowStatus(args: {
   if (args.setupFailed) return { label: "Setup failed", tone: "failed" };
   if (cloudError) return { label: "Cloud error", tone: "failed" };
   if (args.awaiting) return { label: AWAITING_WORDS[args.awaiting], tone: "attention" };
+  if (args.note?.waiting) return { label: args.note.text, tone: "attention", prefix: "Waits for you" };
   if (args.runFailed) return { label: "Run failed", tone: "failed" };
   // Callers pass `working` already following the cloud lifecycle (cloudWorkspaceAsleep, cloudSendInFlight).
-  if (args.working) return { label: args.compacting ? "Compacting" : "Working", tone: "working" };
+  if (args.working) return args.note && !args.compacting
+    ? { label: args.note.text, tone: "working", prefix: "Working" }
+    : { label: args.compacting ? "Compacting" : "Working", tone: "working" };
   const cloud = args.cloudStatus ? cloudMarkState(args.cloudStatus) : null;
   if (cloud === "starting") return { label: "Waking", tone: "muted" };
   if (args.editing) return { label: "Editing", tone: "attention" };
@@ -344,7 +368,9 @@ export function SidebarWorkspaceRowMeta({
   const offline = machineAway(machine);
   const age = useSidebarRowAge(updatedAt ?? 0, active && !offline && updatedAt !== null);
   const time = offline ?? (updatedAt === null ? "" : age);
-  const statusPx = status ? status.label.length * STATUS_CHAR_PX + 8 : time.length * STATUS_CHAR_PX + 8;
+  const words = (status ? status.label : time).length * STATUS_CHAR_PX + 8;
+  // An agent's words give way to the pull requests' smallest mark.
+  const statusPx = status?.prefix && groups.length ? Math.min(words, Math.max(0, width - 20 - prMarkWidth(groups, "single"))) : words;
   const available = Math.max(0, width - 20 - statusPx);
   const layout = width === 0 ? "separate" : prMarkLayout(groups, available);
   const fits = width === 0 || prMarkWidth(groups, layout) <= available || layout === "single";
@@ -357,7 +383,7 @@ export function SidebarWorkspaceRowMeta({
       </span>
       {machine && <><span className="truncate">{machine.name}</span>{(time || (status && !offline)) && <span aria-hidden>·</span>}</>}
       {status && !offline
-        ? <span className={cn("shrink-0 whitespace-nowrap", STATUS_TONE_CLS[status.tone])} data-sidebar-status-word>{status.label}</span>
+        ? <SidebarStatusWord status={status} data-sidebar-status-word />
         : <span className="shrink-0 tabular-nums" data-sidebar-row-time>{time}</span>}
       {groups.length > 0 && fits && (
         <>

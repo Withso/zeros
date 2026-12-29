@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { startFile, transitionFile } from "../internal-release/standalone.mjs";
-import { addExchangeList, exchangeList } from "../internal-release/exchange-files.mjs";
+import { addExchangeList, exchangeList, waitingFile } from "../internal-release/exchange-files.mjs";
 
 const sha = (data: string) => createHash("sha256").update(data).digest("hex");
 const pair = (n: number) => ({ node: sha(node(n)), program: sha(program(n)) });
@@ -49,4 +49,22 @@ it.skipIf(process.platform === "win32")("starts each mix on Unix and refuses a t
     if (manager === 3 || runtime === 3) expect(result.status).not.toBe(0);
     else expect([result.status, result.stdout]).toEqual([0, program(manager)]);
   }
+});
+
+it("keeps every Windows line at its place, so that cmd reads on in the finished start file", () => {
+  const before = pair(1), after = pair(2), target = Number.MAX_SAFE_INTEGER;
+  const final = startFile("win32", after.node, after.program).split("\r\n");
+  const temporary = transitionFile("win32", before, after, target).split("\r\n");
+  expect(temporary.map(line => line.length)).toEqual(final.map(line => line.length));
+  // What was typed runs from a line that both files have, whether or not the exchange could be finished.
+  const clean = final.indexOf(":clean");
+  expect(temporary.slice(clean)).toEqual(final.slice(clean));
+  expect(temporary.slice(0, clean).filter(line => line.includes("%*") || line.includes("goto :clean"))).toEqual([]);
+  const finish = temporary[clean - 1]!;
+  for (const [name, hash] of [["worker-node", after.node], ["worker-program", after.program]] as const)
+    expect([finish.includes(waitingFile(name)), finish.includes(hash)]).toEqual([true, true]);
+  // It neither takes what is piped into the command nor adds to what the command says.
+  expect(finish.trimEnd()).toMatch(/ --finish'\).*<nul >nul 2>&1$/);
+  expect(temporary.slice(0, clean - 1).join("\n")).toMatch(/set "NODE_COMPILE_CACHE="[^]*set "NODE_OPTIONS="&set "NODE_PATH="/);
+  expect(temporary).toContain(("rem zeros-exchange " + target).padEnd(final[6]!.length));
 });

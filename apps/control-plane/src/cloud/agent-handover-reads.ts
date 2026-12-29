@@ -114,7 +114,7 @@ export class CloudAgentHandoverReads {
               AND EXISTS (SELECT 1 FROM cloud_project_repositories r WHERE r.project_id=cloud_projects.id) ORDER BY lower(name),id LIMIT ${PROJECTS}) p),'[]'::jsonb) AS projects
         FROM organization_members m JOIN organizations o ON o.id=m.org_id AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND cloud_organization_enabled(o)
         JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL
-        WHERE m.user_id=$1 AND ($2::uuid IS NULL OR o.id=$2) AND account_pro_active(m.user_id) AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")}
+        WHERE m.user_id=$1 AND ($2::uuid IS NULL OR o.id=$2) AND organization_cloud_start_allowed(o,m.user_id,account_pro_active(m.user_id)) AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")}
         ORDER BY lower(o.name),o.id`, [user.id, organization, this.deps.projects]);
       const places: HandoverPlace[] = [];
       for (const { id, name, personal, projects } of rows)

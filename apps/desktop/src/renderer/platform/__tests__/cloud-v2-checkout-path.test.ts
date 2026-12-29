@@ -37,7 +37,7 @@ describe("cloud v2 checkout path", () => {
     } satisfies CloudV2Workspace);
     const woke = cloudV2Document(failed("worker_boot_timeout", true));
     expect(woke.capabilities).toMatchObject({ canStart: true, startUnavailableReason: null, recoverable: true });
-    expect(woke.error).toEqual({ code: "worker_boot_timeout", message: "The workspace computer did not start in time. Start it to try again." });
+    expect(woke.error).toEqual({ code: "worker_boot_timeout", message: "The workspace computer did not start in time. The work is kept. Start it to try again." });
     const route = cloudV2Document(failed("provider_route_invalid", true));
     expect(route.capabilities).toMatchObject({ canStart: true });
     expect(route.error?.message).toBe("This workspace couldn't start right now. The work is kept. Start it to try again.");

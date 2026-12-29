@@ -3,6 +3,7 @@
 // repeats it: creation uses the workspace id as Boat's idempotency key, and
 // the worker credential is delivered by command after boot, never in the
 // sandbox definition, so it can be rotated on any retry.
+import type { InstalledRuntime } from "./installed-runtime.js";
 import type { CloudStartRecords } from "./start-records.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -13,15 +14,18 @@ import type { ReadyCopyRestoreSource } from "./retention-restore-source.js";
 import { BoatBootPendingError, BoatCreateRejectedError, BoatForkRefusedError, BoatNotReadyError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { CLOUD_V2_BREAKER_WINDOW_MS, CloudV2WakeBreaker } from "./wake-breaker.js";
-import { SERVICES_UNFINISHED, installRuntimeCommand, prepareRuntimeCommand, switchOnLater, type CloudV2Runtime } from "./runtime.js";
+import { SERVICES_UNFINISHED, WORKER_RUNNING, installRuntimeCommand, prepareRuntimeCommand, runtimeVersionSteps, switchOnLater, type CloudV2Runtime } from "./runtime.js";
+import { timedCommand, waitedMs } from "./command-time.js";
+import { FORK_FOLDER_READY, forkFirstCommand } from "./fork-start.js";
 import { GIT_LFS_INSTALL_COMMAND } from "./computer.js";
 import { pruneCloudRepositories } from "./source-authority.js";
 import type { PendingSourceOutcome } from "./pending-create.js";
-import type { CloudV2ReadyCopyForks } from "./ready-copies.js";
+import type { CloudV2ReadyCopyForks, ReadyCopyForkNeeds } from "./ready-copies.js";
 import type { CloudV2CheckpointFork, CloudV2CheckpointReuse, CloudV2CheckpointRetry, CloudV2CheckpointScope, CloudV2Store, CloudV2Workspace,
   CloudV2LifecycleWorkspace, CloudV2RestoreCreate, CloudV2WorkspaceState } from "./store.js";
 import { CLOUD_V2_WORKER_PORT, type CloudV2WorkerTiming, type CloudV2WorkerBootTiming } from "./contract.js";
 import type { WorkspaceCheckouts, WorkspaceSubmoduleCheckout } from "./workspace-repositories.js";
+import type { CloudMachineSizes } from "./machine-sizes.js";
 import { ALL_SWEEP_DUE, anyRow, type CloudV2SweepDue, type CloudV2SweepProbe } from "./sweep-probe.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { CLOUD_EXECUTION_ACTIVATIONS_DUE } from "./execution/activation.js";
@@ -71,6 +75,8 @@ export const CLOUD_V2_HEAL_AFTER_MS = 10 * 60_000;
 const HEAL_BATCH = 4;
 /** Set on an error by `measure`: when its phase failed. */
 const FAILED_AT = Symbol("failedAt");
+/** Set on an error by `firstCommand`: how long the start had waited for the machine. */
+const WAITED = Symbol("waited");
 /** An idle control plane sweeps this often; lifecycle notifications and due
  * deferrals wake it sooner. */
 const IDLE_SWEEP_MS = 60_000;
@@ -164,6 +170,9 @@ export const CLOUD_V2_WORKER_TOKEN_PATH = "/home/user/.config/zeros/worker-token
 export const CLOUD_V2_WORKER_ENV_PATH = "/home/user/.config/zeros/worker.env";
 /** There while a wake's services are being switched on behind its worker, and afterwards if that did not finish. */
 const SERVICES_PENDING = "/home/user/.config/zeros/services-pending";
+/** Which delivery wrote the sign-in, beside it: twice the start's number for a wake's one command, one more for the two
+ * commands. A command Boat held and ran late sees the higher number and leaves the sign-in alone. */
+const SIGN_IN_NUMBER = "/home/user/.config/zeros/sign-in-number";
 
 type LifecyclePhase = "boat_create" | "boat_resume" | "source_resolve" | "source_authorize" | "runtime_install" | "image_prepare" | "repository_prepare" | "protected_route" | "token_delivery" | "checkpoint" | "checkpoint_restore" | "maintenance_wake" | "maintenance_backlog" | "archive_scan" | "total";
 export type CloudV2TimingRecord = {
@@ -200,13 +209,18 @@ export type CloudV2TimingRecord = {
   durationMs: number;
   counters: Record<string, number>;
 } | CloudV2WorkerBootTiming);
-type TimingDetail = Pick<CloudV2TimingRecord, "runtimeChanged" | "runtimeKept" | "checkpoint">;
+type TimingDetail = Pick<CloudV2TimingRecord, "runtimeChanged" | "runtimeKept" | "checkpoint"> & {
+  /** The phase the work turned out to be, when only its result tells. */
+  phase?: LifecyclePhase;
+  /** For the start's record only (`firstCommand`). */
+  waited?: number | undefined };
 export function emitCloudV2Timing(observer: ((record: CloudV2TimingRecord) => void) | undefined, record: CloudV2TimingRecord): void {
   try { observer?.(record); } catch { /* Optional diagnostics cannot change lifecycle authority. */ }
 }
 
 export type CloudV2LifecycleDeps = {
   starts?: CloudStartRecords;
+  machineSizes?: Pick<CloudMachineSizes, "resumeType" | "confirm">;
   /** Database-only scan, once a minute, for running workspaces whose messages do not move (cloud/provider-stop.ts). */
   providerStop?: { scan(): Promise<void> };
   store: Pick<CloudV2Store, "claimPending" | "nextLifecycleDue" | "defer" | "transition" | "rotateWorkerToken" | "workspaceImage" | "pinRestoreImage" | "revoke" | "idleSince" | "setWorkerRoute" | "leasesDue" | "markLeaseRenewed" | "recordInitialSandbox"
@@ -232,6 +246,7 @@ export type CloudV2LifecycleDeps = {
   /** The pin the channel's current release replaced. A wake may start it from
    * disk instead of installing the channel pin inside the wake. */
   previousRuntimeSha256?: string;
+  installedRuntime?: InstalledRuntime;
   /** An approved command waits for this workspace (CLOUD_V2_WORKSPACE_COMMANDS). */
   commandWaits?(workspaceId: string): Promise<boolean>;
   runtimeForWorkspace?(workspace: CloudV2Workspace): Promise<CloudV2Runtime>;
@@ -275,7 +290,7 @@ export type CloudV2LifecycleDeps = {
   /** Ready copies (CloudV2Config.readyCopies): creates fork a repository's
    * stopped, set-up machine; their builds run beside Cloud Computer builds. */
   readyCopies?: Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "prepare" | "fetchBase">
-    & Partial<Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "verify" | "verifyMachine">>;
+    & Partial<Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "verify" | "verifyMachine" | "needs" | "look" | "bring">>;
   readyCopyBuilds?: { tick(options?: { ifDue?: boolean }): Promise<void>; close?(): void };
   runtimeUpdates?: { tick(): Promise<void>; close(): void };
   recovery?: { start(): () => Promise<void> };
@@ -287,7 +302,11 @@ export type CloudV2LifecycleDeps = {
   probeClaims?: boolean;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. */
   checkpointRetry?: boolean;
+  /** CLOUD_V2_FAST_WAKE_ENABLED: shorter retries, a worker that starts before its services are switched on, and for a
+   * plain wake one command on the stored address (startAtOnce). */
   fastWake?: boolean;
+  /** The version of the key `sealPortToken` seals with now. A stored address sealed with another is asked for again. */
+  portKeyVersion?: number;
   /** Holds creates and wakes that fail the same way across workspaces (wake-breaker.ts) instead of failing each one,
    * and alerts once. Needs the store's wakeSucceededSince to close on the first wake that succeeds. */
   wakeBreaker?: boolean;
@@ -385,23 +404,36 @@ export function checkoutWarmupCommand(checkoutPath: string): string | null {
 export const CHECKOUT_WARMUP_SCRIPT = `${READ_ONLY_GIT} ls-tree -r -z HEAD >/dev/null 2>&1 & ` +
   `${READ_ONLY_GIT} -c core.checkStat=minimal -c core.trustctime=false diff-files --quiet --ignore-submodules >/dev/null 2>&1; wait`;
 
+const SIGN_IN_DIRECTORY = CLOUD_V2_WORKER_TOKEN_PATH.slice(0, CLOUD_V2_WORKER_TOKEN_PATH.lastIndexOf("/"));
+/** The credential and the boot settings as base64, checked before either can reach a shell. */
+function signInFiles(token: string, bootEnv: Readonly<Record<string, string>>): { credential: string; settings: string } {
+  if (!/^zw2w_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("Invalid worker token");
+  for (const [name, value] of Object.entries(bootEnv))
+    if (!["CLOUD_V2_API_URL", "CLOUD_V2_RUNTIME_SHA256", "ZEROS_WORKSPACE_ID", "CLOUD_V2_LINK_SCHEME"].includes(name) || !/^[\x21-\x7e]{1,2048}$/.test(value)) throw new Error("Invalid worker boot setting");
+  const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
+  return { credential: b64(token), settings: b64(Object.entries(bootEnv).map(([name, value]) => `${name}=${value}\n`).join("")) };
+}
+/** A start's number is how many stops came before it: higher for every start of a workspace. */
+const signInNumber = (workspace: { stopGeneration: string }, twoCommands = false) => String(BigInt(workspace.stopGeneration) * 2n + (twoCommands ? 1n : 0n));
+function writeSignInNumber(number: string, started = ""): string {
+  if (!/^\d{1,18}$/.test(number)) throw new Error("Invalid sign-in number");
+  return `printf '%s\\n' ${started ? `'${number} ${started}'` : number} > ${SIGN_IN_NUMBER}.tmp && mv -f ${SIGN_IN_NUMBER}.tmp ${SIGN_IN_NUMBER}`;
+}
+
 /** Writes the worker credential and its boot settings owner-only, re-enables
  * the unit a stop disabled so a reboot keeps it, then restarts the worker.
  * Values are single-quoted base64 literals the shell never expands. Boat's
  * sandbox environment does not reach systemd, so the boot settings travel with
  * the credential. With `later` (a plain wake, CLOUD_V2_FAST_WAKE_ENABLED) the
- * worker starts first; its unit and the watchdog are switched on behind it. */
-export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Record<string, string>> = {}, later?: { watchdog: boolean }): string {
-  if (!/^zw2w_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("Invalid worker token");
-  for (const [name, value] of Object.entries(bootEnv))
-    if (!["CLOUD_V2_API_URL", "CLOUD_V2_RUNTIME_SHA256", "ZEROS_WORKSPACE_ID", "CLOUD_V2_LINK_SCHEME"].includes(name) || !/^[\x21-\x7e]{1,2048}$/.test(value)) throw new Error("Invalid worker boot setting");
-  const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
-  const dir = CLOUD_V2_WORKER_TOKEN_PATH.slice(0, CLOUD_V2_WORKER_TOKEN_PATH.lastIndexOf("/"));
-  const envFile = Object.entries(bootEnv).map(([name, value]) => `${name}=${value}\n`).join("");
+ * worker starts first; its unit and the watchdog are switched on behind it.
+ * It never looks at the number it writes: no number may block a start. */
+export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Record<string, string>> = {}, later?: { watchdog: boolean; number: string }): string {
+  const dir = SIGN_IN_DIRECTORY, { credential, settings } = signInFiles(token, bootEnv);
   return `(exec 9</opt/zeros/runtime/.install.lock && flock -x 9 && umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && ` +
     `sudo -n rm -f /opt/zeros/worker-runtime.env && ` +
-    `printf %s '${b64(envFile)}' | base64 -d > ${CLOUD_V2_WORKER_ENV_PATH}.tmp && mv -f ${CLOUD_V2_WORKER_ENV_PATH}.tmp ${CLOUD_V2_WORKER_ENV_PATH} && ` +
-    `printf %s '${b64(token)}' | base64 -d > ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp && mv -f ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp ${CLOUD_V2_WORKER_TOKEN_PATH} && ` +
+    (later ? `${writeSignInNumber(later.number)} && ` : "") +
+    `printf %s '${settings}' | base64 -d > ${CLOUD_V2_WORKER_ENV_PATH}.tmp && mv -f ${CLOUD_V2_WORKER_ENV_PATH}.tmp ${CLOUD_V2_WORKER_ENV_PATH} && ` +
+    `printf %s '${credential}' | base64 -d > ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp && mv -f ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp ${CLOUD_V2_WORKER_TOKEN_PATH} && ` +
     (later ? `{ [ ! -e ${SERVICES_PENDING} ] || echo ${SERVICES_UNFINISHED}; } && : > ${SERVICES_PENDING} && `
       : `(systemctl is-enabled --quiet zeros-worker.service || sudo -n systemctl enable zeros-worker.service >/dev/null 2>&1 || true) && `) +
     // Each delivery gets a fresh start limit, so a worker the unit stopped retrying starts again.
@@ -409,6 +441,48 @@ export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Recor
     `(sudo -n systemctl restart zeros-worker.service || true)` +
     // Boat answered at once for a detached child in braces with an echo behind it, and late for a trailing `&`.
     (later ? ` && ${switchOnLater(SERVICES_PENDING, later.watchdog)} && echo zeros-worker-started)` : ")");
+}
+
+/** A plain wake's first try (CLOUD_V2_FAST_WAKE_ENABLED): the runtime check, the sign-in and the start in one command,
+ * under one hold of the install lock. The runtime on the disk decides the boot settings: one version never starts with
+ * the other's. Prints one of
+ * - `zeros-wake-started-pin|kept`: signed in and started;
+ * - `zeros-wake-running-pin|kept`: this very sign-in is there and the worker runs, so an answer was lost: nothing done;
+ * - `zeros-wake-install`: no runtime in place, nothing written;
+ * - `zeros-wake-late`: a later delivery was here first, nothing written. */
+export function wakeWorkerCommand(input: { token: string; number: string; sha256: string; bootEnv: Readonly<Record<string, string>>;
+  kept?: { sha256: string; bootEnv: Readonly<Record<string, string>> }; publicKeys?: readonly string[]; watchdog: boolean }): string {
+  const { number } = input, { credential, settings } = signInFiles(input.token, input.bootEnv);
+  const runtime = runtimeVersionSteps({ sha256: input.sha256, ...(input.kept ? { keep: input.kept.sha256 } : {}), ...(input.publicKeys ? { publicKeys: input.publicKeys } : {}) },
+    "echo zeros-wake-install; exit 0");
+  const script = [
+    "set -eu",
+    ...runtime.lock,
+    `last=; started=; if [ -f ${SIGN_IN_NUMBER} ]; then read -r last started < ${SIGN_IN_NUMBER} || true; fi`,
+    // No number, or one that cannot be read, compares as an error and so never blocks a start.
+    `if [ "$last" -gt ${number} ] 2>/dev/null; then echo zeros-wake-late; exit 0; fi`,
+    ...runtime.version,
+    WORKER_RUNNING,
+    `credential=$(printf %s '${credential}' | base64 -d)`,
+    // `started` follows the restart: a worker still running from before never read this sign-in.
+    `if [ "$last $started" = '${number} started' ] && [ "$(cat ${CLOUD_V2_WORKER_TOKEN_PATH} 2>/dev/null || true)" = "$credential" ] && running; then`,
+    '  echo "zeros-wake-running-$version"; exit 0',
+    "fi",
+    `settings='${settings}'`,
+    ...(input.kept ? [`if [ "$version" = kept ]; then settings='${signInFiles(input.token, input.kept.bootEnv).settings}'; fi`] : []),
+    `umask 077; mkdir -p ${SIGN_IN_DIRECTORY}; chmod 700 ${SIGN_IN_DIRECTORY}`,
+    // Each write its own command, never part of an `&&` list: under set -e, bash goes on past a failure there.
+    ...writeSignInNumber(number).split(" && "),
+    `printf %s "$settings" | base64 -d > ${CLOUD_V2_WORKER_ENV_PATH}.tmp`, `mv -f ${CLOUD_V2_WORKER_ENV_PATH}.tmp ${CLOUD_V2_WORKER_ENV_PATH}`,
+    `printf %s "$credential" > ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp`, `mv -f ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp ${CLOUD_V2_WORKER_TOKEN_PATH}`,
+    `if [ -e ${SERVICES_PENDING} ]; then echo ${SERVICES_UNFINISHED}; fi`, `: > ${SERVICES_PENDING}`,
+    "sudo -n systemctl reset-failed zeros-worker.service >/dev/null 2>&1 || true",
+    "sudo -n systemctl restart zeros-worker.service",
+    ...writeSignInNumber(number, "started").split(" && "),
+    switchOnLater(SERVICES_PENDING, input.watchdog),
+    'echo "zeros-wake-started-$version"',
+  ].join("\n");
+  return `bash -c '${script.replace(/'/g, "'\\''")}'`;
 }
 
 /** The sweep probe's terms for the lease scan and the failed-workspace heal scan, from their statements' sources. */
@@ -592,6 +666,8 @@ export class CloudV2Lifecycle {
   private nextBacklogReport = -Infinity;
   private nextRetryScan = -Infinity;
   private lastProviderStopScan = -Infinity;
+  private sizeScan: Promise<void> | null = null;
+  private lastSizeScan = -Infinity;
   private providerStopScan: Promise<void> | null = null;
   private healing: Promise<void> | null = null;
   private readonly breaker: CloudV2WakeBreaker | null;
@@ -665,6 +741,10 @@ export class CloudV2Lifecycle {
         .catch(() => {}).finally(() => { this.copying = null; });
     // A probe that found none of a scan's work stands for that scan, as the lease and heal scans below.
     const probed = (category: "providerStop" | "checkpointRetry" | "maintenanceWake") => !this.deps.probeClaims || due[category];
+    if (this.deps.machineSizes && !this.sizeScan && now - this.lastSizeScan >= MAINTENANCE_SCAN_MS) {
+      this.lastSizeScan = now;
+      this.sizeScan = this.deps.machineSizes.confirm().finally(() => { this.sizeScan = null; });
+    }
     // Idle stop skips a workspace with pending messages; this finds the ones whose VM Boat stopped underneath them.
     if (this.deps.providerStop && !this.providerStopScan && now - this.lastProviderStopScan >= 60_000) {
       this.lastProviderStopScan = now;
@@ -913,8 +993,14 @@ export class CloudV2Lifecycle {
         }
         // A fork of the repository's ready copy already holds the base, the
         // checkout and its setup. Without one the create clones directly.
-        const forked = !projectless && this.deps.readyCopies && !fixtureImage
-          ? await this.measure(workspace, "boat_create", () => this.deps.readyCopies!.prepare(workspace), undefined, true) : null;
+        const copies = !projectless && !fixtureImage ? this.deps.readyCopies : undefined;
+        // CLOUD_V2_FAST_WAKE_ENABLED: what the fork's fetches need is asked for while the provider copies, and its commands
+        // take all repositories at once. An active create takes the commands one by one.
+        const brings = this.deps.fastWake && !workspace.executionIntent && copies?.needs && copies.look && copies.bring ? copies : undefined;
+        // The newest commit of a continued branch says nothing about its base.
+        let needs: Promise<ReadyCopyForkNeeds | null> | undefined;
+        const forked = copies ? await this.measure(workspace, "boat_create", () => brings
+          ? copies.prepare(workspace, () => { needs = brings.needs!(workspace, workspace.sourceExisting ? undefined : baseCommit ?? undefined); }) : copies.prepare(workspace), undefined, true) : null;
         if (forked && "waitMs" in forked) { await store.defer(workspace.id, "creating", forked.waitMs); return; }
         if (forked) {
           this.deps.starts?.kind(workspace, "ready_copy");
@@ -949,7 +1035,26 @@ export class CloudV2Lifecycle {
             return;
           }
         }
-        await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime), installed => ({ runtimeChanged: installed.changed }));
+        const material = forked && await needs || null, quick = !!material, folder = `/tmp/zeros-command-input-${randomUUID()}`;
+        const warmup = image.checkout ? checkoutWarmupCommand(workspaceCheckoutPath(workspace)) : null;
+        const identify = !!this.deps.installedRuntime && !!(forked || image.from) && !fixtureImage && !projectless &&
+          !workspace.executionIntent && !workspace.executionTransitionId && !workspace.recoveryAttemptId &&
+          workspace.errorCode !== CLOUD_V2_RUNTIME_REFUSED && boot.runtime === this.deps.runtime;
+        const installed = await this.measure(workspace, "runtime_install", async () => {
+          const first = await this.ensureRuntime(sandboxId, boot.runtime, undefined, quick, true,
+            quick ? install => forkFirstCommand(install, folder, warmup, brings!.look!(material)) : undefined, identify);
+          if (!identify) return { ...first, selected: undefined };
+          const lines = first.stdout.split(/\r?\n/).filter(line => line.startsWith("runtime-selected"));
+          const found = lines.length === 1 ? /^runtime-selected ([a-f0-9]{64})$/.exec(lines[0]!)?.[1] : undefined;
+          if (found === boot.runtime.sha256) return { ...first, selected: undefined };
+          if (found && await this.deps.installedRuntime!(workspace.id, !!workspace.botParent, { installed: found }) === found &&
+              !await this.deps.commandWaits?.(workspace.id)) return { ...first, kept: true, selected: found };
+          // The first command has already read the checkouts. Preserve that result on fallback.
+          const current = await this.ensureRuntime(sandboxId, boot.runtime, undefined, quick, false);
+          return { ...first, changed: current.changed, selected: undefined };
+        }, result => ({ runtimeChanged: result.changed, waited: result.waited, ...(result.kept ? { runtimeKept: true } : {}) }));
+        const { selected } = installed;
+        if (selected) this.deps.starts?.runtime(workspace, selected);
         // Nothing listens on the route until token delivery below starts the worker. The route is asked for once the
         // machine has accepted a command (the install above): one asked for while a new machine is still starting can
         // answer gateway errors until it is asked for again. It still overlaps preparing the repository.
@@ -957,13 +1062,16 @@ export class CloudV2Lifecycle {
         routed.catch(() => {});
         // Boat exec waited ~6 s for a 6 s child with trailing "&"; braces + echo returned in ~120 ms.
         // Still unawaited so a slow or failed launch cannot hold up worker startup.
-        const warmup = image.checkout ? checkoutWarmupCommand(workspaceCheckoutPath(workspace)) : null;
-        if (warmup) void this.deps.compute.exec(sandboxId, warmup, 30).catch(() => undefined);
+        if (warmup && !quick) void this.deps.compute.exec(sandboxId, warmup, 30).catch(() => undefined);
         if (!forked && (image.prune.length || !image.from)) await this.measure(workspace, "image_prepare", () => this.prepareImage(sandboxId, image));
-        if (forked) await this.measure(workspace, "repository_prepare", () => this.deps.readyCopies!.fetchBase(workspace, sandboxId));
+        const brought = forked ? await this.measure(workspace, "repository_prepare", async () => {
+          const done = material && installed.stdout.split(/\r?\n/).includes(FORK_FOLDER_READY) ? await brings!.bring!(workspace, sandboxId, folder, material, installed.stdout) : null;
+          if (!done) await copies!.fetchBase(workspace, sandboxId);
+          return done;
+        }) : null;
         // Never on a copy's word: a fork whose checkout is missing, or at another
         // commit, clones directly, and that copy is rebuilt.
-        const intact = !forked || await (this.deps.readyCopies!.verify?.(workspace, sandboxId) ?? Promise.resolve(true));
+        const intact = !forked || (brought?.intact ?? await (copies!.verify?.(workspace, sandboxId) ?? Promise.resolve(true)));
         // An active create obtains the initiator's repository material through
         // its bootstrap lease, after the worker has proved boot cleanup.
         if (!projectless && this.deps.prepareRepository && (!image.checkout || !intact) && !workspace.executionIntent) {
@@ -974,7 +1082,9 @@ export class CloudV2Lifecycle {
         // The worker reads it with its configuration, after the token arrives.
         const commit = await baseCommit;
         if (commit) await store.setBaseCommit(workspace.id, commit);
-        await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, boot.env));
+        const env = selected ? await this.keptBootEnv(workspace, boot.runtime, selected) : boot.env;
+        const delivered = await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, env, quick, selected));
+        if (selected && delivered) this.stageRuntime(sandboxId, boot.runtime);
         await store.defer(workspace.id, "creating", HELLO_POLL_MS);
         return;
       }
@@ -995,6 +1105,9 @@ export class CloudV2Lifecycle {
           await store.clearStaleMaintenance(workspace.id, staleMs);
         }
         let sandboxId = workspace.boatSandboxId, restoring = workspace.restorePending;
+        // The first try to wake a machine that needs nothing but its worker. Anything else takes the two commands.
+        const plain = !!sandboxId && !restoring && workspace.attempts === 1 && !workspace.archiveScrub && !workspace.submodulesUnrestored?.length &&
+          !workspace.executionTransitionId && !workspace.recoveryAttemptId;
         const deadline = restoring || (!sandboxId && workspace.checkpoint) ? RESTORE_DEADLINE_MS : BOOT_DEADLINE_MS;
         if (deadline === RESTORE_DEADLINE_MS ? now - Date.parse(workspace.updatedAt) > deadline : this.bootExpired(workspace, Date.parse(workspace.updatedAt), now)) {
           await store.transition(workspace.id, ["starting"], "failed",
@@ -1024,7 +1137,8 @@ export class CloudV2Lifecycle {
           // and restart every wake to register a new process boot identity.
           const renewedAt = new Date(this.deps.now?.() ?? Date.now());
           try {
-            await this.measure(workspace, "boat_resume", () => compute.resume(sandboxId!));
+            const size = await this.deps.machineSizes?.resumeType(workspace.id, workspace.organizationId, sandboxId);
+            await this.measure(workspace, "boat_resume", () => size ? compute.resume(sandboxId!, undefined, size) : compute.resume(sandboxId!));
             // Backfill labels on older machines without delaying or failing a wake.
             void compute.label?.(sandboxId, workspaceMachine(workspace, "workspace")).catch(() => {});
             await store.markLeaseRenewed(workspace.id, sandboxId, renewedAt);
@@ -1052,7 +1166,9 @@ export class CloudV2Lifecycle {
         // Retention S3: an archive's scrub removed this checkout's environment files, which the backup holds.
         // They go back before the worker starts; if that fails, the workspace is rebuilt from the backup
         // instead, never started on a checkout that silently lacks the person's own files.
-        if (!restoring && sandboxId && workspace.archiveScrub === "backup" && !workspace.restorePending) {
+        // That command then did the waiting, and no record holds it.
+        const scrubbed = !restoring && !!sandboxId && workspace.archiveScrub === "backup" && !workspace.restorePending;
+        if (scrubbed) {
           if (await this.restoreScrubbedEnvironment(workspace, sandboxId)) await store.clearArchiveScrub(workspace.id, workspace.stopGeneration);
           else {
             sandboxId = await this.replacement(workspace, sandboxId, { bootEnv: boot.env });
@@ -1060,16 +1176,18 @@ export class CloudV2Lifecycle {
             restoring = true;
           }
         }
-        // A runtime shipped while the VM slept is installed now, unless the VM
-        // already holds the release it replaced: that starts at once and the
-        // pin is staged after the worker starts, for the next wake.
-        const previous = restoring ? undefined : this.keepableRuntime(workspace, boot.runtime);
-        // The release before may not know the command this wake is for.
+        // A compatible installed release can start while the new pin is staged.
+        // An approved command can need the latest worker.
+        const previous = restoring ? undefined : await this.keepableRuntime(workspace, boot.runtime);
         const keep = previous && await this.deps.commandWaits?.(workspace.id) ? undefined : previous;
         // A plain wake starts the worker before it switches services on. A restore starts as it always has.
         const later = this.deps.fastWake === true && !restoring;
-        const installed = await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime, keep, later),
-          result => ({ runtimeChanged: result.changed, ...(result.kept ? { runtimeKept: true } : {}) }));
+        if (later && plain && sandboxId === workspace.boatSandboxId && await this.startAtOnce(workspace, sandboxId, boot, keep)) {
+          await store.defer(workspace.id, "starting", HELLO_POLL_MS);
+          return;
+        }
+        const installed = await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime, keep, later, !scrubbed),
+          result => ({ runtimeChanged: result.changed, waited: result.waited, ...(result.kept ? { runtimeKept: true } : {}) }));
         // As on create, the route is inert until token delivery starts the worker, and is asked for once the machine has
         // accepted a command (the install above). A rare restore asks for it after the checkpoint is applied.
         const route = () => this.measure(workspace, "protected_route", () => this.host(workspace, sandboxId!));
@@ -1077,7 +1195,7 @@ export class CloudV2Lifecycle {
         routed?.catch(() => {});
         if (installed.kept && keep) this.deps.starts?.runtime(workspace, keep);
         const bootEnv = installed.kept && keep
-          ? await this.deps.bootEnv(workspace, { sha256: keep, url: async (target = keep) => boot.runtime.url(target) }) : boot.env;
+          ? await this.keptBootEnv(workspace, boot.runtime, keep) : boot.env;
         if (restoring) {
           // Replayed as recorded: no lookup of a build that deletion may be retiring.
           const recorded = this.recordedRestores.get(workspace.id) ?? workspace.restoreCreate;
@@ -2099,18 +2217,56 @@ export class CloudV2Lifecycle {
     } catch { return null; } finally { clearTimeout(timer); }
   }
 
-  /** False when a worker already holds this start (hello bound its boot). */
-  private async deliverToken(workspace: CloudV2LifecycleWorkspace, sandboxId: string, bootEnv: Record<string, string>, later = false): Promise<boolean> {
+  /** The short way of a plain wake: one command on the machine's stored address. The store makes the sign-in only when this
+   * start has none yet and that address is there, in one write; so no second command with this start's lower number exists.
+   * False leaves everything to the two commands, with a new check and a new sign-in. A lost answer is asked for again
+   * with the same command; when all are lost the step fails, and the next one takes the two commands. */
+  private async startAtOnce(workspace: CloudV2LifecycleWorkspace, sandboxId: string, boot: { runtime: CloudV2Runtime; env: Record<string, string> }, keep?: string): Promise<boolean> {
+    const portKeyVersion = this.deps.portKeyVersion;
+    if (!portKeyVersion) return false;
+    const kept = keep ? { sha256: keep, bootEnv: await this.keptBootEnv(workspace, boot.runtime, keep) } : undefined;
     await this.deps.authorizeWorkspace?.(workspace);
-    const token = await this.deps.store.rotateWorkerToken(workspace.id, { state: workspace.state, sandboxId, stopGeneration: workspace.stopGeneration });
+    const token = await this.deps.store.rotateWorkerToken(workspace.id, { state: workspace.state, sandboxId, stopGeneration: workspace.stopGeneration, first: { portKeyVersion } });
+    if (!token) return false;
+    await this.deps.assertExecution?.(workspace);
+    const { version } = await this.measure(workspace, "token_delivery", async () => {
+      const result = await this.firstCommand(sandboxId, wakeWorkerCommand({ token, number: signInNumber(workspace), sha256: boot.runtime.sha256, bootEnv: boot.env,
+        ...(kept ? { kept } : {}), publicKeys: this.deps.publicKeys, watchdog: this.deps.workerWatchdog === true }), 120);
+      await this.deps.assertExecution?.(workspace);
+      if (result.exitCode !== 0 || result.timedOut) return { version: null, waited: result.waited };
+      this.reportUnfinishedServices(workspace, result.stdout);
+      return { version: /^zeros-wake-(?:started|running)-(pin|kept)$/m.exec(result.stdout)?.[1] ?? null, waited: result.waited };
+    // Without a start it was only a look for the runtime, which is installed next.
+    }, started => ({ waited: started.waited, ...(started.version === "kept" ? { runtimeKept: true } : started.version ? {} : { phase: "runtime_install" }) }));
+    if (version === "kept" && keep) {
+      this.deps.starts?.runtime(workspace, keep);
+      this.stageRuntime(sandboxId, boot.runtime);
+    }
+    return version !== null;
+  }
+
+  /** The boot settings for the verified release this machine keeps. */
+  private async keptBootEnv(workspace: CloudV2LifecycleWorkspace, runtime: CloudV2Runtime, keep: string): Promise<Record<string, string>> {
+    return this.deps.bootEnv(workspace, { sha256: keep, url: async (target = keep) => runtime.url(target) });
+  }
+
+  private reportUnfinishedServices(workspace: CloudV2LifecycleWorkspace, stdout: string): void {
+    if (stdout.split(/\r?\n/).includes(SERVICES_UNFINISHED))
+      this.deps.logger?.warn(`[cloud-v2] an earlier start did not finish switching its services on; trying again workspace=${workspace.id.slice(0, 8)}`);
+  }
+
+  /** False when a worker already holds this start (hello bound its boot). */
+  private async deliverToken(workspace: CloudV2LifecycleWorkspace, sandboxId: string, bootEnv: Record<string, string>, later = false, creationRuntimeSha256?: string): Promise<boolean> {
+    await this.deps.authorizeWorkspace?.(workspace);
+    const token = await this.deps.store.rotateWorkerToken(workspace.id, { state: workspace.state, sandboxId, stopGeneration: workspace.stopGeneration,
+      ...(creationRuntimeSha256 ? { creationRuntimeSha256 } : {}) });
     if (!token) return false;
     await this.deps.assertExecution?.(workspace);
     const result = await this.execWhenReady(sandboxId, deliverWorkerTokenCommand(token, bootEnv,
-      later ? { watchdog: this.deps.workerWatchdog === true } : undefined), 30);
+      later ? { watchdog: this.deps.workerWatchdog === true, number: signInNumber(workspace, true) } : undefined), 30);
     await this.deps.assertExecution?.(workspace);
     if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("token delivery failed"), { code: "worker_token_delivery_failed" });
-    if (later && result.stdout.split(/\r?\n/).includes(SERVICES_UNFINISHED))
-      this.deps.logger?.warn(`[cloud-v2] an earlier start did not finish switching its services on; trying again workspace=${workspace.id.slice(0, 8)}`);
+    if (later) this.reportUnfinishedServices(workspace, result.stdout);
     return true;
   }
 
@@ -2123,23 +2279,24 @@ export class CloudV2Lifecycle {
 
   /** Quick when the VM already has the runtime (or may keep `keep`); otherwise
    * downloads it. Token delivery restarts the worker, so this never does. */
-  private async ensureRuntime(sandboxId: string, runtime: CloudV2Runtime, keep?: string, later = false): Promise<{ changed: boolean; kept: boolean }> {
-    const result = await this.execWhenReady(sandboxId, installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(), publicKeys: this.deps.publicKeys },
-      { ...(keep ? { keep } : {}), restart: false, watchdog: later ? "later" : this.deps.workerWatchdog === true }), 300);
-    if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("runtime install failed"), { code: "worker_runtime_install_failed" });
+  private async ensureRuntime(sandboxId: string, runtime: CloudV2Runtime, keep?: string, later = false, first = true,
+    around = (install: string) => install, identify = false): Promise<{ changed: boolean; kept: boolean; waited?: number | undefined; stdout: string }> {
+    const command = around(installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(), publicKeys: this.deps.publicKeys },
+      { ...(keep ? { keep } : {}), ...(identify ? { identify } : {}), restart: false, watchdog: later ? "later" : this.deps.workerWatchdog === true }));
+    const result: CloudV2CommandResult & { waited?: number | undefined } = first ? await this.firstCommand(sandboxId, command, 300) : await this.execWhenReady(sandboxId, command, 300);
+    if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("runtime install failed"), { code: "worker_runtime_install_failed", [WAITED]: result.waited });
     const lines = result.stdout.split(/\r?\n/);
-    return { changed: lines.includes("runtime-changed"), kept: !!keep && lines.includes("runtime-kept") };
+    return { changed: lines.includes("runtime-changed"), kept: !!keep && lines.includes("runtime-kept"), waited: result.waited, stdout: result.stdout };
   }
 
-  /** The release's previous pin, for a workspace on the channel runtime itself
-   * (the same object, not an equal digest: canary, creation, activation and
-   * recovery pins are never replaced). A refused hello installs the pin. */
-  private keepableRuntime(workspace: CloudV2LifecycleWorkspace, runtime: CloudV2Runtime): string | undefined {
+  /** Only the channel runtime itself, by object identity. Other pins can share its digest.
+   * A refused hello makes the next attempt install the current pin. */
+  private async keepableRuntime(workspace: CloudV2LifecycleWorkspace, runtime: CloudV2Runtime): Promise<string | undefined> {
+    if (runtime !== this.deps.runtime || workspace.botParent?.projectless || workspace.executionTransitionId ||
+        workspace.recoveryAttemptId || workspace.errorCode === CLOUD_V2_RUNTIME_REFUSED || this.deps.fixtureImage?.(workspace)) return undefined;
+    if (this.deps.installedRuntime) return this.deps.installedRuntime(workspace.id, !!workspace.botParent);
     const previous = this.deps.previousRuntimeSha256;
-    if (!previous || previous === runtime.sha256 || runtime !== this.deps.runtime) return undefined;
-    if (workspace.botParent?.projectless || workspace.executionTransitionId || workspace.recoveryAttemptId || workspace.errorCode === CLOUD_V2_RUNTIME_REFUSED ||
-        this.deps.fixtureImage?.(workspace)) return undefined;
-    return previous;
+    return previous === runtime.sha256 ? undefined : previous;
   }
 
   /** Unpacks the pin beside the running worker without switching to it; the
@@ -2183,16 +2340,31 @@ export class CloudV2Lifecycle {
     let value: T;
     try { value = await run(); }
     catch (error) {
-      this.deps.starts?.step(workspace, phase, (this.deps.now?.() ?? Date.now()) - start, errorCode(error));
+      this.deps.starts?.step(workspace, phase, (this.deps.now?.() ?? Date.now()) - start, errorCode(error), undefined,
+        error && typeof error === "object" ? (error as Record<symbol, unknown>)[WAITED] as number | undefined : undefined);
       // When it failed: a phase run alongside slower work (the route, beside repository preparation) is awaited late.
-      if (error && typeof error === "object" && !(FAILED_AT in error)) Object.defineProperty(error, FAILED_AT, { value: this.deps.now?.() ?? Date.now() });
+      if (error && typeof error === "object" && !(FAILED_AT in error)) Reflect.defineProperty(error, FAILED_AT, { value: this.deps.now?.() ?? Date.now() });
       throw error;
     }
-    const durationMs = Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), fields = detail?.(value);
+    const durationMs = Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), { phase: was = phase, waited, ...fields } = detail?.(value) ?? {};
     if (!fork || (value && typeof value === "object" && "sandboxId" in value))
-      this.deps.starts?.step(workspace, phase, durationMs, undefined, fields);
-    if (!fork) emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase, durationMs, ...fields });
+      this.deps.starts?.step(workspace, was, durationMs, undefined, detail && fields, waited);
+    if (!fork) emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase: was, durationMs, ...fields });
     return value;
+  }
+
+  /** The provider holds a start's first command until the machine is ready. The command tells how long it ran there; the
+   * rest of the call, with tries that got no answer and the pauses between them, was waiting for the machine. */
+  private async firstCommand(sandboxId: string, command: string, timeoutSeconds: number): Promise<CloudV2CommandResult & { waited?: number | undefined }> {
+    const clock = () => this.deps.now?.() ?? Date.now(), started = clock();
+    try {
+      const result = await this.execWhenReady(sandboxId, timedCommand(command), timeoutSeconds);
+      return { ...result, waited: result.timedOut ? undefined : waitedMs(result.stdout, clock() - started) };
+    } catch (error) {
+      // Only a measurement: an error that comes again or cannot be marked still tells its own reason.
+      if (error && typeof error === "object") Reflect.defineProperty(error, WAITED, { value: clock() - started, configurable: true });
+      throw error;
+    }
   }
 
   /** A VM that has just started or resumed can refuse commands for a few seconds. */

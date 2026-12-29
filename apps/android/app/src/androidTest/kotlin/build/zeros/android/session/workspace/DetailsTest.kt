@@ -783,7 +783,9 @@ class DetailsTest {
         val failed = DetailsSamples.workspace(WorkspaceState.Failed)
         showDetails(failed.copy(errorCode = "worker_boot_timeout", recoverable = true))
         text("Failed").assertIsDisplayed()
-        text("The workspace computer did not start in time. Start it to try again.").assertIsDisplayed()
+        text(
+            "The workspace computer did not start in time. The work is kept. Start it to try again.",
+        ).assertIsDisplayed()
         tap("Start")
         // It stays open, because it shows how the start is getting on.
         assertDone("Start")

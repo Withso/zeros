@@ -1,3 +1,4 @@
+import { requiredWakeFeatures } from "./installed-runtime.js";
 import { randomUUID } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { Hono } from "hono";
@@ -1038,6 +1039,44 @@ it("refuses unadvertised history digests before writing", async () => {
   for (const features of ["", "history-replace-v1", "history-digest-v1"])
     expect((await f.request("history", input, { "x-zeros-worker-features": features })).status).toBe(400);
   expect(f.deps.store.writeWorkerHistory).not.toHaveBeenCalled();
+});
+it("admits a worker offering only the required wake features with environment, setup, prompts and repositories", async () => {
+  const f = fixture(true), original = await f.deps.config({} as CloudV2Workspace);
+  const environment = { versionId: randomUUID(), repositoryId: "42", variables: {}, files: [] };
+  const workspace = { ...original.workspace, setupScript: "setup.sh", root: "/home/user/o",
+    repositories: [{ repository: original.workspace.repository, checkoutPath: original.workspace.checkoutPath,
+      branch: "w", baseBranch: "main", github: { repositoryId: "42", repository: original.workspace.repository } }] };
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, environment, workspace });
+  const response = await f.request("hello", { bootId: f.bootId, protocol: 2, runtimeSha256: f.deps.runtimeSha256 },
+    { "x-zeros-worker-features": requiredWakeFeatures(false).join(",") });
+  expect(response.status).toBe(200);
+  expect((await response.json()).config).toMatchObject({ environment, workspace: {
+    setupScript: "setup.sh", repositories: [{ repository: original.workspace.repository }],
+  } });
+});
+
+it("checks the installed pin again with the features offered at hello, including the previous pin", async () => {
+  const f = fixture(), older = "d".repeat(64), previous = "c".repeat(64);
+  const body = { bootId: f.bootId, protocol: 2, runtimeSha256: older };
+  const offered = { "x-zeros-worker-features": "runtime-update-v1,prompt-outbox-v1" };
+  const selected = vi.fn(async (): Promise<string | undefined> => older);
+  f.deps.installedRuntime = selected;
+  f.deps.previousRuntimeSha256 = previous;
+  f.deps.runtimeSha256ForWorkspace = async () => ({ sha256: f.deps.runtimeSha256, channel: true });
+  f.deps.store.refuseWorkerRuntime = vi.fn(async () => {});
+  const identity = (await f.deps.store.workerHelloIdentity!(f.token))!;
+  vi.mocked(f.deps.store.workerHelloIdentity!).mockResolvedValue({ ...identity, state: "starting" });
+  expect((await f.request("hello", body, offered)).status).toBe(200);
+  expect(selected).toHaveBeenCalledWith(identity.id, false, { sha256: older, features: new Set(["runtime-update-v1", "prompt-outbox-v1"]) });
+  selected.mockResolvedValue(undefined);
+  expect((await f.request("hello", body, offered)).status).toBe(409);
+  expect((await f.request("hello", { ...body, runtimeSha256: previous }, offered)).status).toBe(409);
+  expect(f.deps.store.refuseWorkerRuntime).toHaveBeenCalledTimes(2);
+  selected.mockClear();
+  expect((await f.request("hello", { ...body, runtimeSha256: f.deps.runtimeSha256 }, offered)).status).toBe(200);
+  f.deps.runtimeSha256ForWorkspace = async () => ({ sha256: f.deps.runtimeSha256, channel: false });
+  expect((await f.request("hello", body, offered)).status).toBe(409);
+  expect(selected).not.toHaveBeenCalled();
 });
 it("accepts the release's previous runtime only for a workspace that runs the channel pin", async () => {
   const f = fixture(), previous = "c".repeat(64);

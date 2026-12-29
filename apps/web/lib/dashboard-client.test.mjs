@@ -148,6 +148,10 @@ test("summarizes Pro organization seats and labels each member's seat", () => {
     seatSummary({ members: 3, pendingInvitations: 0, freeMembers: 1, heldMembers: 0, memberLimit: 10, freeMemberLimit: 5 }),
     "3 of 10 members · 1 of 5 free seats",
   );
+  assert.equal(seatSummary({ members: 1, memberLimit: 10, unlimitedMembers: true, freeMemberLimit: 0 }), "1 member");
+  assert.equal(seatSummary({ members: 1, memberLimit: 1, freeMemberLimit: 0 }), "1 of 1 member");
+  assert.equal(seatSummary({ members: 4, memberLimit: 10, unlimitedMembers: true, freeMembers: 0, freeMemberLimit: 0 }), "4 members");
+  assert.equal(seatSummary({ members: 2, memberLimit: 3, pendingInvitations: 1, freeMembers: 0, freeMemberLimit: 0 }), "2 of 3 members + 1 invited");
   assert.equal(seatSummary(undefined), null);
   assert.equal(seatBadgeHtml("pro"), '<span class="badge success">Pro</span>');
   assert.equal(seatBadgeHtml("free"), '<span class="badge">Free</span>');

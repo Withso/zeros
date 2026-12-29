@@ -51,6 +51,25 @@ describe("chat title credentials", () => {
 });
 
 describe("database authority configuration", () => {
+  it.each(["development", "alpha", "production"])("controls plan operations independently of plan enforcement in %s", channel => {
+    const env = { ...baseEnv(), RAILWAY_ENVIRONMENT_NAME: channel };
+    expect(loadConfig(env).organizationPlanOps).toBe(channel !== "production");
+    expect(loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: "true" })).toMatchObject({
+      organizationPlanOps: true, organizationPlans: false,
+    });
+    expect(loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: "false", ORGANIZATION_PLANS_ENABLED: "true" }))
+      .toMatchObject({ organizationPlanOps: false, organizationPlans: true });
+    for (const word of ["", "yes", "1", "TRUE", " true "]) {
+      expect(() => loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: word })).toThrow(/ORGANIZATION_PLAN_OPS_ENABLED/);
+    }
+  });
+
+  it("requires explicit opt-in for organization plans", () => {
+    expect(loadConfig(baseEnv()).organizationPlans).toBe(false);
+    expect(loadConfig({ ...baseEnv(), ORGANIZATION_PLANS_ENABLED: "true" }).organizationPlans).toBe(true);
+    expect(() => loadConfig({ ...baseEnv(), ORGANIZATION_PLANS_ENABLED: "maybe" })).toThrow(/ORGANIZATION_PLANS_ENABLED/);
+  });
+
   it("supports a dedicated direct event listener using runtime privileges", () => {
     const config = loadConfig({...baseEnv(), DATABASE_URL: "postgres://app@primary.test:5432/zeros",
       DATABASE_LISTEN_URL: "postgres://app@primary.test:5432/zeros"});
@@ -82,6 +101,12 @@ describe("database authority configuration", () => {
   });
 
 
+
+  it("sends sign-in messages only when enabled", () => {
+    expect(loadConfig(baseEnv()).signInNotices).toBe(false);
+    expect(loadConfig({ ...baseEnv(), SIGN_IN_NOTICES: "on" }).signInNotices).toBe(true);
+    expect(() => loadConfig({ ...baseEnv(), SIGN_IN_NOTICES: "true" })).toThrow();
+  });
 
   it("keeps session verdicts off unless AUTH_SESSION_VERDICTS is off, shadow or on", () => {
     expect(loadConfig(baseEnv()).sessionVerdicts).toBe("off");
@@ -900,6 +925,13 @@ describe("Railway deployment environment isolation", () => {
 
 describe("enrolled hosts", () => {
   const secret = "ab".repeat(32), dev = { ...baseEnv(), REMOTE_MACHINES_ENABLED: "on", REMOTE_DIRECTORY_SECRETS: `1:${secret}, 2:${"cd".repeat(32)}` };
+
+  it("keeps personal enrollment at its original limit until many devices are enabled", () => {
+    expect(loadConfig(dev).remoteMachines).not.toHaveProperty("manyDevices");
+    expect(loadConfig({ ...dev, MANY_DEVICES: "1" }).remoteMachines).not.toHaveProperty("manyDevices");
+    expect(loadConfig({ ...dev, REMOTE_MANY_DEVICES: "1" }).remoteMachines).toHaveProperty("manyDevices", true);
+    expect(loadConfig({ ...dev, REMOTE_MANY_DEVICES: "0" }).remoteMachines).not.toHaveProperty("manyDevices");
+  });
 
   it("are off unless turned on, with a signing secret", () => {
     expect(loadConfig(baseEnv()).remoteMachines).toBeUndefined();

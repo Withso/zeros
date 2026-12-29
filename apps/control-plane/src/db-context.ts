@@ -1,3 +1,5 @@
+import { ORGANIZATION_PLANS, PLAN_IDS } from "./plans.js";
+
 // Transaction-local only: a pooled backend must not lend this protocol marker
 // to an older replica. It is compatibility metadata, not user authorization.
 const protocol = "set_config('app.cloud_execution_protocol', '1', true)";
@@ -49,8 +51,8 @@ function ownershipDatabaseContext(context: string, enabled: boolean): string {
 }
 
 const personal = new WeakSet<object>();
-/** CLOUD_V2_PERSONAL_CLOUD_ENABLED: cloud in a Personal organization, for its owner's Pro
- * (cloud_organization_enabled, 0262). Off unless a process configures it at boot. */
+/** CLOUD_V2_PERSONAL_CLOUD_ENABLED: offer Cloud in Personal organizations.
+ * Effective access also requires a qualifying plan or the owner's Pro. Off unless a process configures it at boot. */
 export function configureCloudPersonal(pool: object, enabled: boolean) {
   if (enabled) personal.add(pool); else personal.delete(pool);
 }
@@ -58,6 +60,34 @@ function personalDatabaseContext(context: string, enabled: boolean): string {
   // The channel's switch, read by cloud_organization_enabled. Explicit zero, like
   // ownership: an inherited connection setting never turns it on.
   return `${context}, set_config('app.cloud_personal', '${enabled ? "1" : "0"}', true)`;
+}
+
+export function readOrganizationPlans(value: string | undefined): boolean {
+  const flag = value?.trim();
+  if (flag && flag !== "true" && flag !== "false") throw new Error("Invalid environment: ORGANIZATION_PLANS_ENABLED must be true or false");
+  return flag === "true";
+}
+
+const organizationPlans = new WeakMap<object, boolean>();
+export function configureOrganizationPlans(pool: object, enabled: boolean) {
+  organizationPlans.set(pool, enabled);
+}
+
+// The account and staff operators also run from release, preview and rehearsal commands.
+// Apply the switch here so an independently opened pool cannot omit it on a benefit write.
+export function operatorDatabaseContext(pool: object): string {
+  if (!organizationPlans.has(pool)) configureOrganizationPlans(pool, readOrganizationPlans(process.env.ORGANIZATION_PLANS_ENABLED));
+  return configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT);
+}
+
+// Simple-protocol batches can only contain this server-owned catalogue or an explicit empty setting.
+const planSettings = JSON.stringify(Object.fromEntries(PLAN_IDS.map(id => {
+  const plan = ORGANIZATION_PLANS[id];
+  return [id, { members: plan.members, cloud: plan.cloudMinutesPerMonth !== 0 }];
+}))).replaceAll("'", "''");
+function planDatabaseContext(context: string, enabled: boolean) {
+  // set_config returns what it sets; every transaction would carry the catalogue back.
+  return `${context}, set_config('app.organization_plans', '${enabled ? planSettings : ""}', true) IS NOT NULL`;
 }
 
 const paused = new WeakSet<object>();
@@ -79,10 +109,14 @@ export const DATABASE_CONTEXT_STATEMENTS: ReadonlySet<string> = new Set(
     [context, ownershipDatabaseContext(context, false), ownershipDatabaseContext(context, true),
       ...[false, true].flatMap(owned => [false, true].flatMap(enabled => {
         const configured = personalDatabaseContext(ownershipDatabaseContext(context, owned), enabled);
-        return [configured, openDatabaseContext(configured)].flatMap(text => [text, pausedDatabaseContext(text)]);
+        return [false, true].flatMap(plans => {
+          const settings = planDatabaseContext(configured, plans);
+          return [settings, openDatabaseContext(settings)].flatMap(text => [text, pausedDatabaseContext(text)]);
+        });
       }))]));
 export function configuredDatabaseContext(pool: object, context: string): string {
   const owned = personalDatabaseContext(ownershipDatabaseContext(context, ownership.has(pool)), personal.has(pool));
-  const configured = open.has(pool) ? openDatabaseContext(owned) : owned;
+  const settings = planDatabaseContext(owned, organizationPlans.get(pool) === true);
+  const configured = open.has(pool) ? openDatabaseContext(settings) : settings;
   return paused.has(pool) ? pausedDatabaseContext(configured) : configured;
 }

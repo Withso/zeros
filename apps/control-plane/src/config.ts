@@ -22,7 +22,7 @@ import type { BoatCredentials } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
 import { loadWorkerEventScheduling, loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
 import { type ClientVersion, validateMinimumVersion, validateReleaseLedgerUrl } from "./client-compatibility.js";
-import { readCloudTeamOwnership } from "./db-context.js";
+import { readCloudTeamOwnership, readOrganizationPlans } from "./db-context.js";
 import { CloudV2WorkerSigner } from "./cloud/worker-auth.js";
 import { loadRuntimeCanaryPolicy, type RuntimeCanaryPolicy } from "./cloud/runtime-canary.js";
 import { loadRuntimeRelease, type RuntimeRelease } from "./cloud/runtime-release.js";
@@ -42,6 +42,7 @@ const EnvSchema = z.object({
   DATABASE_LISTEN_URL: z.string().min(1).optional(),
   DATABASE_MIGRATION_URL: z.string().min(1).optional(),
   DATABASE_MIGRATION_ROLE: z.string().min(1).optional(),
+  ORGANIZATION_PLAN_OPS_ENABLED: z.enum(["true", "false"]).optional(),
   DATABASE_MIGRATIONS_ON_BOOT: z.enum(["true", "false"]).default("true"),
   DATABASE_MAINTENANCE_MODE: z.enum(["true", "false"]).default("false"),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(6),
@@ -49,6 +50,10 @@ const EnvSchema = z.object({
   /** Graceful drain window on SIGTERM; 0 keeps the immediate close. */
   CONTROL_PLANE_DRAIN_SECONDS: z.coerce.number().int().min(0).max(120).default(0),
   SLOW_REQUEST_LOG_MS: z.coerce.number().int().min(50).max(60_000).default(DEFAULT_SLOW_REQUEST_LOG_MS),
+  SIGN_IN_NOTICES: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "on"]).default("off"),
+  ),
   /** In-memory sign-in verdicts per access token (sign-in-verdicts.ts). shadow keeps every check live and counts
    * refusals a kept verdict would have hidden. */
   AUTH_SIGN_IN_CACHE: z.preprocess(
@@ -273,6 +278,8 @@ export type Config = {
   databaseMigrationRole?: string;
   databaseMigrationsOnBoot?: boolean;
   databasePoolMax?: number;
+  organizationPlans?: boolean;
+  organizationPlanOps?: boolean;
   /** Combined preserves existing deployments; dedicated workers and realtime
    * replicas scale independently. */
   processRole?: "api" | "worker" | "realtime" | "combined";
@@ -322,13 +329,14 @@ export type Config = {
   development?: DevelopmentIdentity;
   /** A Zeros Dev preview's secret router proof; never published. */
   previewRouterProof?: string;
+  signInNotices?: boolean;
   /** REMOTE_MACHINES_ENABLED: enrolled hosts and their signed directories (remote-hosts/machines.ts). Off unless set.
    * The secrets sign directories, newest last; an earlier one stays to vouch for the next (REMOTE_DIRECTORY_SECRETS).
    * `relaySecrets` (REMOTE_RELAY_SECRET): Alpha's or Production's Relay issuer; a preview derives its own. The last one signs.
    * The first one names each account to the Relay for good, so that a new one moves nobody's rooms.
    * `paused`: on, but nobody connects, as if a platform owner had paused it (remote-hosts/pause.ts).
    * `everyone` (REMOTE_MACHINES_FOR): not only staff may use them (remote-hosts/staff.ts). */
-  remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true };
+  remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true; manyDevices?: true };
   /** A Zeros Dev preview whose enrolled hosts reach GitHub through Zeros Internal (remote-hosts/preview-github.ts). */
   previewGithub?: { id: string; proof: string; appId: number; clientId: string };
   isProduction: boolean;
@@ -442,6 +450,10 @@ export type CloudV2Config = {
   /** CLOUD_V2_CLEAN_MACHINES_ENABLED accepts true, false (default), or comma-separated organization UUIDs.
    * The shared base has no organization. Existing machines keep their environment on resume. */
   cleanMachines?: CleanMachinePolicy;
+  /** CLOUD_V2_LARGE_MACHINES_ENABLED missing or false keeps today's Boat requests.
+   * A comma-separated organization UUID list grows members and shrinks previously confirmed large machines outside it.
+   * [] shrinks the last large machines at their next wake. */
+  largeMachines?: false | ReadonlySet<string>;
   /** CLOUD_V2_FAILED_HEAL_ENABLED, on unless "false": recoverable failed workspaces are moved to stopped without a start. */
   failedHeal?: boolean;
   /** CLOUD_V2_WAKE_BREAKER_ENABLED, on unless "false": creates and wakes failing the same way across workspaces are
@@ -477,8 +489,11 @@ export type CloudV2Config = {
   retention?: boolean;
   /** CLOUD_V2_SLEEP_RULES_ENABLED. Keep off until the shorter idle timeout and wake controls ship together. */
   sleepRules?: boolean;
-  /** CLOUD_V2_FAST_WAKE_ENABLED. Shorter retries, and a wake starts its worker before it switches services on. */
+  /** CLOUD_V2_FAST_WAKE_ENABLED. Shorter retries, a wake that starts its worker before it switches services
+   * on, and for a plain wake one command on the stored address. */
   fastWake?: boolean;
+  /** CLOUD_V2_INSTALLED_RUNTIMES_ENABLED. Admit recent, compatible channel releases already on disk at wake. */
+  installedRuntimes?: boolean;
   /** Cloud in each user's Personal organization, for Pro (cloud_organization_enabled, 0262),
    * CLOUD_V2_PERSONAL_CLOUD_ENABLED=true. Every transaction sets app.cloud_personal to match
    * (db-context.ts); nothing is written. Default off: no Personal organization has cloud, as
@@ -572,13 +587,24 @@ export type CloudV2Config = {
   runtimeCanary?: RuntimeCanaryPolicy;
 };
 
+function machineOrganizations(name: string, value: string, choices: string): ReadonlySet<string> {
+  const organizations = z.array(z.uuid()).safeParse(value.split(",").map(id => id.trim()));
+  if (!organizations.success) throw new Error(`Invalid environment: ${name} must be ${choices} or a comma-separated list of organization UUIDs`);
+  return new Set(organizations.data);
+}
+
+function largeMachinePolicy(raw: string | undefined): false | ReadonlySet<string> {
+  const value = raw?.trim().toLowerCase();
+  if (!value || value === "false") return false;
+  if (value === "[]") return new Set();
+  return machineOrganizations("CLOUD_V2_LARGE_MACHINES_ENABLED", value, "false, []");
+}
+
 function cleanMachinePolicy(raw: string | undefined): CleanMachinePolicy {
   const value = raw?.trim().toLowerCase();
   if (!value || value === "false") return false;
   if (value === "true") return true;
-  const organizations = z.array(z.uuid()).safeParse(value.split(",").map(id => id.trim()));
-  if (!organizations.success) throw new Error("Invalid environment: CLOUD_V2_CLEAN_MACHINES_ENABLED must be true, false or a comma-separated list of organization UUIDs");
-  return new Set(organizations.data);
+  return machineOrganizations("CLOUD_V2_CLEAN_MACHINES_ENABLED", value, "true, false");
 }
 
 function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development: DevelopmentIdentity | undefined, routerProof?: string): CloudV2Config | null {
@@ -674,6 +700,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (readyCopyVerifyFork && !["true", "false"].includes(readyCopyVerifyFork)) throw new Error("Invalid environment: CLOUD_V2_READY_COPY_VERIFY_FORK must be true or false");
   const personalCloud = env.CLOUD_V2_PERSONAL_CLOUD_ENABLED?.trim().toLowerCase();
   if (personalCloud && !["true", "false"].includes(personalCloud)) throw new Error("Invalid environment: CLOUD_V2_PERSONAL_CLOUD_ENABLED must be true or false");
+  const installedRuntimes = env.CLOUD_V2_INSTALLED_RUNTIMES_ENABLED?.trim().toLowerCase();
+  if (installedRuntimes && !["true", "false"].includes(installedRuntimes))
+    throw new Error("Invalid environment: CLOUD_V2_INSTALLED_RUNTIMES_ENABLED must be true or false");
   const fastWake = env.CLOUD_V2_FAST_WAKE_ENABLED?.trim().toLowerCase();
   if (fastWake && !["true", "false"].includes(fastWake)) throw new Error("Invalid environment: CLOUD_V2_FAST_WAKE_ENABLED must be true or false");
   const sleepRules = env.CLOUD_V2_SLEEP_RULES_ENABLED?.trim().toLowerCase();
@@ -813,6 +842,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
     cleanMachines,
+    largeMachines: largeMachinePolicy(env.CLOUD_V2_LARGE_MACHINES_ENABLED),
     failedHeal: failedHeal !== "false",
     wakeBreaker: wakeBreaker !== "false",
     silentWorkerStop: silentWorkerStop === "true",
@@ -823,6 +853,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
     retention: retention === "true",
     fastWake: fastWake === "true",
+    installedRuntimes: installedRuntimes === "true",
     sleepRules: sleepRules === "true",
     personalCloud: personalCloud === "true",
     ...(backupForks ? { backupForksPerHour: Number(backupForks) } : {}),
@@ -1482,7 +1513,7 @@ function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentC
   if (enabled === "off") return undefined;
   const whom = env.REMOTE_MACHINES_FOR?.trim().toLowerCase() || "staff";
   if (whom !== "staff" && whom !== "everyone") throw new Error("Invalid environment: REMOTE_MACHINES_FOR must be staff or everyone");
-  const relay = env.REMOTE_RELAY_SECRET?.trim(), said = { ...(enabled === "paused" && { paused: true as const }), ...(whom === "everyone" && { everyone: true as const }) };
+  const relay = env.REMOTE_RELAY_SECRET?.trim(), said = { ...(env.REMOTE_MANY_DEVICES === "1" && { manyDevices: true as const }), ...(enabled === "paused" && { paused: true as const }), ...(whom === "everyone" && { everyone: true as const }) };
   if (channel === "development" && relay !== undefined) throw new Error("Invalid environment: REMOTE_RELAY_SECRET is for Alpha and Production only");
   const relaySecrets = channel === "development" ? undefined : loadRelaySecrets(relay ?? "");
   const configured = env.REMOTE_DIRECTORY_SECRETS?.trim();
@@ -1601,6 +1632,9 @@ export function loadConfig(
     ...(migrationRole ? {databaseMigrationRole: migrationRole} : {}),
     databaseMigrationsOnBoot: e.DATABASE_MIGRATIONS_ON_BOOT === "true",
     databasePoolMax: e.DATABASE_POOL_MAX,
+    organizationPlanOps: e.ORGANIZATION_PLAN_OPS_ENABLED === undefined
+      ? deploymentChannel !== "production" : e.ORGANIZATION_PLAN_OPS_ENABLED === "true",
+    organizationPlans: readOrganizationPlans(env.ORGANIZATION_PLANS_ENABLED),
     processRole: e.CONTROL_PLANE_PROCESS_ROLE,
     shutdownDrainMs: e.CONTROL_PLANE_DRAIN_SECONDS * 1_000,
     workerPollIntervalsMs: loadWorkerPollIntervals(env),
@@ -1628,6 +1662,7 @@ export function loadConfig(
     ...(e.HOST ? { host: e.HOST } : {}),
     ...(development ? { development } : {}),
     ...(routerProof ? { previewRouterProof: routerProof } : {}),
+    signInNotices: e.SIGN_IN_NOTICES === "on",
     ...(remoteMachines ? { remoteMachines } : {}),
     ...(previewGithub ? { previewGithub } : {}),
     isProduction: e.NODE_ENV === "production",

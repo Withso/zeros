@@ -98,10 +98,16 @@ public data class Workspace(
     /** Only this person sees it, though it belongs to an organization. Null where it isn't private. */
     val privateOwnerUserId: String? = null,
     val personStoppedAt: String? = null,
+    /** Until when using the sleeping workspace wakes it. Empty when only its button does. Null without the sleep rules. */
+    @Serializable(with = EmptyForNull::class)
+    val wakesOnUseUntil: String? = null,
 ) {
     /** Null for a placement this version doesn't know: such a workspace is listed, but never opened or sent to. */
     public val address: WorkspaceAddress?
         get() = placement.known?.let { WorkspaceAddress(it, organizationId, id) }
+
+    /** The server runs the sleep rules, and the workspace slept before. */
+    public val sleepsByRules: Boolean get() = wakesOnUseUntil != null
 
     /** Null where the server's words can't be read. */
     public val madeAt: Instant? get() = instantOf(createdAt)
@@ -150,13 +156,14 @@ public data class WorkspacePullRequest(
     @SerialName("prState") val state: String?,
     @SerialName("prUrl") val url: String?,
     @SerialName("prTitle") val title: String? = null,
-    @Serializable(with = ReportedBranch::class)
+    /** Absent, it is the original checkout. An explicit null means detached HEAD. */
+    @Serializable(with = EmptyForNull::class)
     val branch: String? = null,
     val baseBranch: String? = null,
 )
 
-/** Absence uses the original checkout. An explicit null means detached HEAD, even after saving with explicitNulls off. */
-private object ReportedBranch : KSerializer<String?> by String.serializer().nullable {
+/** Keeps an explicit null apart from an absent field, even after saving with explicitNulls off. */
+private object EmptyForNull : KSerializer<String?> by String.serializer().nullable {
     override fun deserialize(decoder: Decoder): String = String.serializer().nullable.deserialize(decoder) ?: ""
 }
 

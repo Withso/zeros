@@ -42,7 +42,7 @@ export function useCloudSearchObstacle(folder: string): { away: TextSearchObstac
     },
   });
   const sleepRules = workspace.wakesOnUseUntil !== undefined;
-  const start = allowed && capabilities.canStart ? change(sleepRules && status !== "failed" ? "Wake workspace" : "Start workspace", "primary", cloudStartOperation(workspace)) : undefined;
+  const start = allowed && capabilities.canStart ? change(sleepRules ? "Wake workspace" : "Start workspace", "primary", cloudStartOperation(workspace)) : undefined;
   const whenReady = "Your search runs when it is ready.";
 
   if (workspace.sharing?.readOnly) return { away: { title: "This workspace’s files aren’t shared with you.", detail: "Only its chats are.", denied: true } };
