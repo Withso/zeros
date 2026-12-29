@@ -355,7 +355,7 @@ function Outline({ tree, scroll }: { tree: TreeProps; scroll: RefObject<HTMLDivE
             <div className="text-fg2 flex h-7 items-center pr-1 pl-2 text-xs">
               <Guides depth={row.depth} />
               {row.label === "Retry" ? <span className="text-fg3 flex-1 truncate pl-2">Couldn’t load</span> : null}
-              <Button size="compact" variant="ghost" onClick={command}>
+              <Button size="compact" variant="ghost" className="text-fg2 font-normal" onClick={command}>
                 {row.label}
               </Button>
             </div>

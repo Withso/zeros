@@ -134,6 +134,7 @@ export function FolderContents({
         {data?.after ? (
           <Button
             variant="ghost"
+            className="text-fg2 justify-start font-normal"
             onClick={() => void moreFiles(id, folder).catch(() => toast.error("Couldn’t load files."))}
           >
             Show more
@@ -225,6 +226,7 @@ export function DriveBin({ entry, onClose }: { entry: DriveEntry; onClose: () =>
             {data?.more ? (
               <Button
                 variant="ghost"
+                className="text-fg2 justify-start font-normal"
                 onClick={() => void loadMoreDriveBin(entry.id).catch(() => toast.error("Couldn’t load deleted files."))}
               >
                 Show more

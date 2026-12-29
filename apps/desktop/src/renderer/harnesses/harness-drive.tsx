@@ -307,16 +307,19 @@ const driveAnswers: Answers = {
             changed: id === main ? now - 24 * MIN : null,
           })),
   }),
-  "drive.folder": ({ id, folder }) => ({
+  "drive.folder": ({ id, folder, after }) => ({
     folders:
-      id === main
+      id === main && !after
         ? paths()
             .filter((p) => parent(p) === folder)
             .sort()
             .map((path) => ({ path, files: all.filter((f) => f.path.startsWith(path + "/")).length }))
         : [],
-    files: id === main ? all.filter((f) => parent(f.path) === folder) : [],
-    after: null,
+    files: id === main
+      ? all.filter((f) => parent(f.path) === folder)
+          .slice(after ? 1 : 0, scene === "deep" && folder === "notes" && !after ? 1 : undefined)
+      : [],
+    after: scene === "deep" && folder === "notes" && !after ? "second" : null,
   }),
   "drive.find": ({ search }) => {
     if (cancel) {

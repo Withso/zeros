@@ -179,7 +179,14 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await open("scene=deep");
   await rail.click();
   await entry.click();
-  for (const path of ["notes", "notes/planning", "notes/planning/quarterly", "notes/planning/quarterly/report.md"])
+  await row("notes").click();
+  const more = button(sidebar, "Show more");
+  await expect(more).toHaveCSS("font-weight", "400");
+  await expect(button(page.locator("main"), "Show more")).toHaveCSS("font-weight", "400");
+  await more.click();
+  await expect(row("notes/interview-questions.md")).toBeVisible();
+  await expect(more).toHaveCount(0);
+  for (const path of ["notes/planning", "notes/planning/quarterly", "notes/planning/quarterly/report.md"])
     await row(path).click();
   const original = page.viewportSize();
   await page.setViewportSize({ width: 800, height: 640 });
