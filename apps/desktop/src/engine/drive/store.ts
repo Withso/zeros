@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { driveChanged } from "./events";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -176,6 +177,9 @@ export class DriveStore {
   read(id: string) {
     return this.enqueue("read:" + id, () => this.contents(this.version(id)));
   }
+  search(v: Version) {
+    return v.kind === "added" ? readAddition(this.db, this.blobs, v, false, true) : this.blobs.search(v);
+  }
   preview(id: string) {
     return this.enqueue("read:" + id, () => this.contents(this.version(id), true));
   }
@@ -341,7 +345,11 @@ export class DriveStore {
       async () => {
         path = checkPath(path);
         if (keepBoth) path = availableName(this.db, drive, path, "person", Date.now());
-        if (this.byPath(drive, path)?.id !== replace) throw new Refusal("taken", "The file changed.");
+        const head = this.byPath(drive, path);
+        if (head?.id !== replace) {
+          if (head && head.sha256 === await digest(data, true)) return {result:"same",saved:head,newest:head};
+          throw new Refusal("taken", "The file changed.");
+        }
         return this.write(drive, path, data, replace ?? null, { who: "person" }, randomUUID(), undefined, "explicit");
       },
       () => this.byPath(drive, path),
@@ -507,10 +515,13 @@ export class DriveStore {
       const expected = new Map(targets.map((t) => [t.file, t.base]));
       const heads: Entry[] = [];
       const skipped: { fileId: string; path: string }[] = [];
+      const find = this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?");
+      let n=0;
       for (const [fileId, base] of expected) {
-        const h = this.head(fileId, drive);
-        if (h.deleted_at === null && h.id === base) heads.push(h);
-        else skipped.push({ fileId, path: h.path });
+        if (++n % 64 === 0) await setImmediate();
+        const h = find.get(fileId, drive) as Entry | undefined;
+        if (h?.deleted_at === null && h.id === base) heads.push(h);
+        else skipped.push({ fileId, path: h?.path ?? "" });
       }
       for (const head of heads) if (head.kind === "added") await this.materialize(head);
       if (stillOwned && !(await stillOwned())) return { count: 0, groupId: null, skipped };

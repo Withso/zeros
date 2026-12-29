@@ -67,6 +67,7 @@ type Files = { files: DriveFile[]; more: boolean };
 export interface DriveOperations {
   get: [Project, DriveInfo];
   list: [Page & { search?: string }, Files];
+  search: [Project & { search: string; after?: string }, { files: DriveFile[]; after: string | null }];
   bin: [Page, Files];
   changes: [Project & { since: number }, Files & { next: number; reset: boolean }];
   history: [{ fileId: string; before?: number }, { versions: DriveVersion[]; before: number | null }];

@@ -73,7 +73,7 @@ async function localStat(root: string, path: string) {
     if (!absent(error)) throw error;
   }
 }
-export async function text(store: DriveStore, row: Entry, preview = false) {
+async function text(store: DriveStore, row: Entry, preview = false) {
   if (row.bytes > maxTextBytes) return;
   const bytes = await (preview ? store.preview(row.id) : store.read(row.id));
   if (preview && bytes.length < row.bytes && !bytes.includes(0)) {

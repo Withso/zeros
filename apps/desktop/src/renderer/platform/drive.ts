@@ -27,6 +27,7 @@ function operation<K extends keyof DriveOperations>(name: K) {
 export const drive = {
   get: operation("get"),
   list: operation("list"),
+  search: operation("search"),
   bin: operation("bin"),
   changes: operation("changes"),
   history: operation("history"),
