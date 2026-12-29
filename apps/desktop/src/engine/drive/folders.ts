@@ -4,11 +4,12 @@ import { openZerosDb } from "../db/database";
 import { projectForRoot } from "../db/projects";
 import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, worktreesRoot } from "../git/state";
 import type { Workspace } from "../git/types";
-import { openDriveStore, type DriveStore, type Writer } from "./store";
+import { openDriveStore, type DriveStore } from "./store";
+import type { Writer } from "@zeros/protocol/drive/decide";
 import { relativeDrive, type Place, absent, prepare, readMark } from "./folder-io";
 import { runDriveCommand, type DriveCommand } from "./commands";
 import { LocalOrchestrationError, LOCAL_MUTATING_COMMANDS } from "@zeros/protocol/local-orchestration";
-import { DriveError, explanation, Refusal } from "./names";
+import { DriveError, explanation, Refusal } from "@zeros/protocol/drive/names";
 import { driveGuide } from "./instructions";
 import { lstat } from "node:fs/promises";
 import { watchFinder } from "./watch";
@@ -90,7 +91,11 @@ export class DriveFolders {
     if (this.running && !this.places.has(place.key)) this.background(this.safely(() => this.update(place)));
     return place.root;
   }
-  private finder(drive: string): Place {
+  withFinder<T>(drive: string, run: (place: Place, sync: () => Promise<unknown>) => Promise<T>) {
+    const place = this.finder(drive);
+    return this.exclusive(place, () => run(place, () => this.inspect(place, {})));
+  }
+  finder(drive: string): Place {
     const details = this.store.details(drive)!;
     return { key: "finder:" + drive, root: join(dirname(worktreesRoot()), "drive", details.finder_name), drive };
   }

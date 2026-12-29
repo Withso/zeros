@@ -1,22 +1,9 @@
-import { isUtf8 } from "node:buffer";
 import type Database from "better-sqlite3";
 import { digest, type DriveBlobs } from "./blobs";
-import type { Entry, Version } from "./decide";
-import { maxTextBytes } from "./merge";
-import { DriveError, Refusal } from "./names";
+import type { Entry, Version } from "@zeros/protocol/drive/decide";
+import { DriveError } from "@zeros/protocol/drive/names";
 
 type Db = Database.Database;
-export function newLine(current: Buffer, input: Buffer) {
-  if (!isUtf8(current) || current.includes(0) || !isUtf8(input) || input.includes(0))
-    throw new Refusal("text", "Choose a UTF-8 text file.");
-  const line = Buffer.concat([
-    current.length && current.at(-1) !== 10 ? Buffer.from("\n") : Buffer.alloc(0),
-    input,
-    input.at(-1) === 10 ? Buffer.alloc(0) : Buffer.from("\n"),
-  ]);
-  if (current.length + line.length > maxTextBytes) throw new Refusal("size", "Begin a new file.");
-  return line;
-}
 
 // The public version covers the whole minute. Every add also gets an immutable
 // ID so a workspace that saw a shorter prefix still has its exact merge base.

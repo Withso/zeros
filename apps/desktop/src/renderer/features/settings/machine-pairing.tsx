@@ -46,6 +46,7 @@ function parseInvitation(text: string) {
 
 function failure(reason: string) {
   switch (reason) {
+    case "device-limit": return "This computer can’t add another device. Remove a device you no longer use, then try again.";
     case "invalid-invitation": return damaged;
     case "expired": return expired;
     case "already-paired": return "This machine is already on this Mac. To add it again, forget it first.";
@@ -65,7 +66,7 @@ function ownFailure(reason: string, name: string) {
     case "expired": return `${name} wasn’t added within ten minutes. Try again.`;
     case "refused": case "cancelled": case "wrong-code": return `${name} refused this Mac. Run the command there and try again.`;
     case "approval-unknown": return "The connection ended before this Mac heard back. Try again to continue.";
-    case "already-paired": case "pairing-busy": case "pairing-pending": case "not-authorized": return failure(reason);
+    case "device-limit": case "already-paired": case "pairing-busy": case "pairing-pending": case "not-authorized": return failure(reason);
     default: return `Couldn’t reach ${name}. Check that it’s online and try again.`;
   }
 }

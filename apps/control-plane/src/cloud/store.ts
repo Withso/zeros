@@ -28,6 +28,7 @@ import { type CloudPlanObservation, CloudV2HistoryDigestsReplySchema, type Cloud
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
 import { freshAgentProgress } from "./agent-progress.js";
 import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
+import type { OrganizationLimits } from "../organization-limits.js";
 import { memberOnHoldSql, organizationMemberOnHold } from "../organization-seats.js";
 import { CloudV2PromptOutbox, type CloudApiPrompt } from "./prompt-outbox.js";
 import { computerSourceReviewRequired, readComputerSourceTargets } from "./computer-provenance.js";
@@ -963,9 +964,10 @@ export class CloudV2Store {
   readonly api: CloudApiReads;
   readonly chatEdits: CloudV2ChatEdits;
   constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
-    private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">, private readonly agentProgress = false) {
+    private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">, private readonly organizationLimits?: OrganizationLimits,
+    private readonly agentProgress = false) {
     this.planUsage = new CloudPlanUsage(environmentKeys);
-    this.prompts = new CloudV2PromptOutbox(pool);
+    this.prompts = new CloudV2PromptOutbox(pool, undefined, organizationLimits);
     this.api = new CloudApiReads(pool);
     this.chatEdits = new CloudV2ChatEdits(pool);
   }
@@ -1045,6 +1047,7 @@ export class CloudV2Store {
       throw new Error("A pending create needs a Computer build and no verified source");
     let sourceRepositoryId = input.sourceRepositoryId, scope: readonly CloudSourceTarget[] | undefined;
     const { personal } = await this.admitCreator(tx, input.organizationId, input.creatorUserId, input.workspaceTokenCreate);
+    await this.organizationLimits?.ask(tx, input.organizationId, "create");
     if (input.devFixture) {
       await tx.query("/* lock_purpose='cloud-v2-fixture-create' */ SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
         [`cloud-v2-fixture:${input.repository}:${input.branch}`]);
@@ -1450,6 +1453,7 @@ export class CloudV2Store {
           WHERE id=$1 RETURNING ${COLUMNS}`, [id]);
         return { workspace: workspace(rows[0]!), moved };
       }
+      if (moved && state === "starting" || restart !== null && restart !== priorRestart) await this.organizationLimits?.ask(tx, current.org_id, "start");
       // A person's Stop, Restart or Archive (or an admin's, through manage): the sends the stopping fence cancels name it,
       // as a conversation Stop does. A system archive (archiveForSystem) names none. Recovery finishing an interrupted
       // stop cancels nothing (the fence skips a failed row).
@@ -1551,6 +1555,8 @@ export class CloudV2Store {
         patch.expectedSandboxId !== undefined, patch.expectedSandboxId ?? null, patch.revoke ?? false, patch.stoppedAt ?? null, passingRefusal],
     );
     if (!rows[0]) return null;
+    // A restart that ends here was asked about when the person began it.
+    if (to === "starting" && from.includes("stopped")) await this.organizationLimits?.ask(tx, rows[0].org_id, "open");
     if (patch.archiveFailed && to === "stopped")
       await tx.query("UPDATE cloud_v2_workspaces SET stop_archive_failed_generation = stop_generation WHERE id = $1", [id]);
     if (to === "deleting") await cancelExecutionActivation(tx, id);

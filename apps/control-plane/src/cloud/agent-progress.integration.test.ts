@@ -42,7 +42,7 @@ database("progress on a live agent turn", () => {
     await turn.mark();
     await turn.mark({ ...turn.report, deliveryId: randomUUID() });
     expect(await marks()).toEqual(rows);
-    const restarted = new CloudV2Store(pool, undefined, undefined, true);
+    const restarted = new CloudV2Store(pool, undefined, undefined, undefined, true);
     expect((await restarted.idleSince(before())).some(row => row.id === id)).toBe(false);
     await restarted.stopIdle(id, before());
     expect(await state()).toEqual({ state: "running", machine_person_activity_at: null });
@@ -101,7 +101,7 @@ database("progress on a live agent turn", () => {
 
   it("leaves a silent turn subject to the 12-hour cap", async () => {
     await running();
-    await new CloudV2Store(pool, undefined, undefined, true).stopIdle(f.workspace.id, before());
+    await new CloudV2Store(pool, undefined, undefined, undefined, true).stopIdle(f.workspace.id, before());
     expect((await state()).state).toBe("stopping");
   });
 

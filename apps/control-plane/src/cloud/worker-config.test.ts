@@ -352,6 +352,15 @@ it("leaves the sleep rules off unless enabled explicitly", () => {
   expect(() => loadConfig({ ...base, CLOUD_V2_SLEEP_RULES_ENABLED: "1" })).toThrow("CLOUD_V2_SLEEP_RULES_ENABLED");
 });
 
+it("requires an explicit opt-in for small backups independently of retention", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.smallBackup).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_SMALL_BACKUP_ENABLED: "false", CLOUD_V2_RETENTION_ENABLED: "true" }).cloudV2?.smallBackup).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_SMALL_BACKUP_ENABLED: " TRUE " }).cloudV2).toMatchObject({ smallBackup: true, retention: false });
+  expect(() => loadConfig({ ...base, CLOUD_V2_SMALL_BACKUP_ENABLED: "1" })).toThrow("CLOUD_V2_SMALL_BACKUP_ENABLED");
+});
+
 it("keeps retention off until a deployment enables it", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
