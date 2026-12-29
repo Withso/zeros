@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -145,4 +146,19 @@ it("finishes with the verified main tree when the collection budget runs out on 
     expect([...save.data.values()].some(p => p.bytes.includes("too late"))).toBe(false);
     await recover(save);
   } finally { read.mockRestore(); timer.mockRestore(); }
+});
+
+it("keeps 500 local commits without a full tree walk per commit", async () => {
+  const { main, source, base } = edited();
+  const commits = Array.from({ length: 500 }, (_, i) => [
+    "commit refs/heads/history", "committer Fixture <test@example.invalid> " + (1700000000 + i) + " +0000", "data 1", "x",
+    ...(i === 0 ? ["from " + base] : []), "M 100644 inline value", "data " + String(i).length, String(i), "",
+  ].join("\n")).join("");
+  execFileSync("git", ["fast-import", "--quiet"], {
+    cwd: main, input: commits, stdio: "pipe", env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ALLOW_PROTOCOL: "" },
+  });
+  const save = await captureSmallBackup([source]);
+  expect(save.omitted).toEqual([]);
+  expect([...save.data.values()].filter(p => p.type === "commit")).toHaveLength(500);
+  expect(save.repositories[0]?.branches).toContainEqual(["history", git(main, "rev-parse", "history")]);
 });
