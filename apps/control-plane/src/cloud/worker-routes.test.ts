@@ -56,6 +56,20 @@ function fixture(prompts = false, tickets?: Parameters<typeof createCloudV2Worke
   return { bootId, token, deps, request, post, notify, cancelWait, pull, outcome,
     revoke: () => { allowed = false; }, revise: (value: string) => { revision = value; } };
 }
+it("accepts only a live delivery reference for first words, with the server's arrival time", async () => {
+  const f = fixture(), firstWords = vi.fn(), deliveryId = randomUUID();
+  Object.assign(f.deps, { starts: { firstWords } });
+  const ready = await f.deps.store.workerSession(f.token, f.bootId);
+  vi.mocked(f.deps.store.acceptWorkerHello).mockResolvedValue({ ...ready!, startRequestedAt: 1000 });
+  const hello = await f.request("hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) });
+  expect(await hello.json()).toMatchObject({ firstWordsUntil: 61_000 });
+  expect((await f.request("first-words", { deliveryId, text: "private" })).status).toBe(400);
+  expect((await f.request("first-words", { deliveryId })).status).toBe(200);
+  f.revoke();
+  expect((await f.request("first-words", { deliveryId })).status).toBe(401);
+  expect(firstWords).toHaveBeenCalledExactlyOnceWith(ready!.id, f.bootId, deliveryId, expect.any(Number));
+});
+
 it("accepts outbound hello and returns configuration, refusing stale runtimes", async () => {
   const f = fixture();
   const body = { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) };
@@ -128,6 +142,21 @@ it.each(["", "boot-timings-v10", "boot-timings-v1"])("negotiates boot timing mar
     if (!feature) expect(legacyWorkerFrame.safeParse(body.config).success).toBe(true);
   }
 });
+it("accepts only numeric wake measurements from the current boot, once the switch is on", async () => {
+  const f = fixture();
+  const sample = { loadedMs: 101, majorPageFaults: 0, cpuSomeUs: 4355, systemdToNodeMs: 11 };
+  expect((await f.request("wake-sample", sample)).status).toBe(200);
+  f.deps.wakeSamples = { workerLoaded: vi.fn() };
+  for (const invalid of [{ extra: 10 }, { cpuFullUs: "private" }, { systemdToNodeMs: -1 }, { ioSomeUs: 1e20 }])
+    expect((await f.request("wake-sample", { ...sample, ...invalid })).status).toBe(400);
+  expect((await f.request("wake-sample", sample)).status).toBe(200);
+  expect(f.deps.wakeSamples.workerLoaded).toHaveBeenCalledWith(expect.any(String), f.bootId, sample);
+  f.revoke();
+  expect((await f.request("wake-sample", sample)).status).toBe(401);
+  expect(f.deps.wakeSamples.workerLoaded).toHaveBeenCalledTimes(1);
+  expect(f.deps.store.markActive).not.toHaveBeenCalled();
+});
+
 it("records authorized boot timing marks without changing activity or accepting a foreign boot", async () => {
   const f = fixture(); f.deps.timing = vi.fn();
   const headers = { "x-zeros-worker-features": "boot-timings-v1" };

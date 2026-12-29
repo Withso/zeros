@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { IDLE_TERMINAL_LINE, TerminalLimitError, WORKSPACE_TERMINALS, type TerminalChange, type TerminalQuery } from "../../../shared/remote-terminal-contract";
+import { IDLE_TERMINAL_LINE, TERMINAL_BUFFER, TERMINAL_PAGE, TerminalLimitError, WORKSPACE_TERMINALS, type TerminalChange, type TerminalQuery } from "../../../shared/remote-terminal-contract";
 
 export interface IsolatedPty {
   ready?: Promise<void>;
+  pause?(): void;
+  resume?(): void;
   idle?(): Promise<boolean>;
   write(data: string): void;
   resize(cols: number, rows: number): void;
@@ -12,6 +14,8 @@ export interface IsolatedPty {
 }
 export type IsolatedShell = (directory: string, size: { cols: number; rows: number }, authorized: () => boolean) => IsolatedPty;
 export interface HostTerminalScope {
+  /** Settles when a paced output page leaves the host. */
+  answer?: Promise<void>;
   accountId?: string;
   fullTerminal?: true;
   /** Whose closed space it opens in. */
@@ -30,7 +34,57 @@ const QUIET = 10 * 60_000;
 const IDLE_LIMIT = 4 * 60 * 60_000;
 const LOOK_MS = 30_000;
 const person = (s: HostTerminalScope) => s.accountId ? "account:" + s.accountId : "device:" + s.controllerId;
-const LIMIT = 256 * 1024;
+
+const READER_MS = 5_000;
+interface Reader { after: number; next: number; until: number }
+
+/** Each window asks from the end of its last answer. Match those positions
+ * independently, even for two windows using the same connection. */
+class Readers {
+  private windows: Reader[] = [];
+  private timer?: NodeJS.Timeout;
+  private paused = false;
+  constructor(private readonly pty: IsolatedPty, private readonly position: () => number) {}
+
+  read(after: number, next: number, answer?: Promise<void>) {
+    const index = this.windows.findIndex(w => w.next === after && w.until !== Infinity);
+    if (index >= 0) this.windows.splice(index, 1);
+    if (this.windows.length >= 32) this.windows.shift();
+    const reader = { after, next, until: answer ? Infinity : performance.now() + READER_MS };
+    this.windows.push(reader);
+    this.update();
+    if (answer) void answer.then(() => {
+      if (!this.windows.includes(reader)) return;
+      reader.until = performance.now() + READER_MS;
+      this.update();
+    });
+  }
+
+  release() {
+    this.windows = [];
+    this.update();
+  }
+
+  update() {
+    if (!this.windows.length && !this.paused) return;
+    clearTimeout(this.timer);
+    const now = performance.now();
+    this.windows = this.windows.filter(w => w.until > now);
+    const behind = this.position() - Math.min(...this.windows.map(w => w.after));
+    if (!this.paused && behind >= 128 * 1024 && this.pty.pause && this.pty.resume) {
+      this.paused = true;
+      this.pty.pause();
+    }
+    if (!this.paused) return;
+    if (behind < 64 * 1024) {
+      this.paused = false;
+      this.pty.resume?.();
+      return;
+    }
+    const until = Math.min(...this.windows.map(w => w.until));
+    if (Number.isFinite(until)) this.timer = setTimeout(() => this.update(), Math.ceil(until - now)).unref();
+  }
+}
 
 interface Closed { owner: string; person: string; next: number; until: number }
 
@@ -44,6 +98,7 @@ interface Active {
   awayUntil: number;
   ready: boolean;
   pty: IsolatedPty;
+  readers: Readers;
   owner: string;
   output: string;
   next: number;
@@ -91,6 +146,7 @@ export class HostTerminals {
     const now = performance.now();
     for (const session of this.sessions.values()) {
       if (!("pty" in session) || session.controllerId !== controllerId) continue;
+      if (!connected) session.readers.release();
       if (now >= session.awayUntil) session.close();
       else session.awayUntil = connected ? Infinity : now + DEVICE_AWAY_MS;
     }
@@ -194,6 +250,7 @@ export class HostTerminals {
     monitor.unref();
     const forget = () => {
       clearInterval(monitor);
+      session.readers.release();
       session.output = "";
       return this.sessions.get(terminalId) === session && this.sessions.delete(terminalId);
     };
@@ -202,6 +259,7 @@ export class HostTerminals {
       controllerId: scope.controllerId,
       awayUntil: this.connected.has(scope.controllerId) ? Infinity : performance.now() + DEVICE_AWAY_MS,
       person: who, ended, activity: performance.now(), checked: -Infinity,
+      readers: new Readers(pty, () => session.next),
       ready: false, pty, owner: key, output: "", next: 0,
       live: () => {
         if (this.sessions.get(terminalId) !== session) return false;
@@ -229,6 +287,8 @@ export class HostTerminals {
       },
     };
     this.sessions.set(terminalId, session);
+    // Startup scripts can fill the buffer before the opening window gets the id.
+    if (this.connected.has(scope.controllerId)) session.readers.read(0, 0);
     pty.onExit(() => {
       forget();
       this.running.delete(ended);
@@ -239,7 +299,8 @@ export class HostTerminals {
       if (!session.live()) return;
       if (chunk) session.activity = performance.now();
       session.next += chunk.length;
-      session.output = (session.output + chunk).slice(-LIMIT);
+      session.output = (session.output + chunk).slice(-TERMINAL_BUFFER);
+      session.readers.update();
     });
     let timeout: NodeJS.Timeout | undefined;
     try {
@@ -299,7 +360,8 @@ export class HostTerminals {
     if (after > session.next) throw unavailable();
     const start = session.next - session.output.length;
     const offset = Math.max(start, after);
-    const output = session.output.slice(offset - start, offset - start + 32_768);
+    const output = session.output.slice(offset - start, offset - start + TERMINAL_PAGE);
+    session.readers.read(offset, offset + output.length, scope.answer);
     return { terminalId, output, next: offset + output.length, gap: after < start };
   }
 

@@ -52,11 +52,11 @@ database("private Bot conversations", () => {
     return base + "/" + (await response.json()).bot.id + "/messages";
   }
 
-  it("advertises model changes alongside agents with or without a project", async () => {
+  it("advertises model and agent changes with or without a project", async () => {
     const options = `/v1/cloud-v2/organizations/${f.organizationId}/bots/options`;
-    expect(await (await f.call(options)).json()).toEqual({ agents: expect.any(Array), modelChange: true });
+    expect(await (await f.call(options)).json()).toEqual({ agents: expect.any(Array), modelChange: true, agentChange: true });
     expect(await (await f.call(options + "?projectId=" + projectId)).json()).toMatchObject({
-      agents: expect.any(Array), modelChange: true, projectId,
+      agents: expect.any(Array), modelChange: true, agentChange: true, projectId,
     });
   });
 
@@ -160,8 +160,6 @@ database("private Bot conversations", () => {
     await pool.query("UPDATE cloud_v2_bot_turns SET workspace_id=gen_random_uuid(),chat_id=gen_random_uuid() WHERE id=$1", [followUp.userMessageId]);
     const summary = path + "/" + followUp.userMessageId + "/file";
     auth.mockRejectedValue(new HttpError(403, "access_denied", "Access denied"));
-    expect((await f.call(summary)).status).toBe(200);
-    Object.assign(f.cp.routes.bots!, { trialHandoff: true });
     expect((await f.call(summary)).status).toBe(403);
     auth.mockImplementation(permitted);
     expect((await f.call(summary)).status).toBe(200);
@@ -335,11 +333,10 @@ database("private Bot conversations", () => {
   });
 
   const haiku = { agent: "claude", model: "claude-haiku-5-5", effort: null, fast: false };
-  async function allowTrial() {
+  async function connectClaude() {
     const { id } = await f.login(f.creator, "claude");
     await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, "claude", { expectedRevision: 1, credentialId: id,
       credentialRevision: 1, models: [haiku.model], consent: "zeros-managed" });
-    Object.assign(f.cp.routes.bots!, { trialHandoff: true });
   }
 
   async function completeStop(id: string) {
@@ -349,15 +346,8 @@ database("private Bot conversations", () => {
     expect(await parent()).toMatchObject([{ id, state: "starting" }]);
   }
 
-  it("keeps switching closed without the trial and never advertises it", async () => {
-    expect((await chosen("No", haiku)).status).toBe(422);
-    await allowTrial();
-    expect(await (await f.call(root().split("/bots/")[0] + "/bots/options")).json()).not.toHaveProperty("agentChange");
-    expect(await parent()).toEqual([]);
-  });
-
   it.each([false, true])("keeps the same agent's chat and exact prompt (handoff enabled %s)", async enabled => {
-    if (enabled) await allowTrial();
+    if (!enabled) f.cp.routes.bots!.agentChange = false;
     const earlier = vi.spyOn(handoff, "earlierAgent"), build = vi.spyOn(handoff, "previousTurns");
     const { worker, config, answer, finish } = await running();
     const message = 'Check "again"\n<unchanged>';
@@ -372,7 +362,7 @@ database("private Bot conversations", () => {
   });
 
   it("checks access before handing a held message to a replacement agent with Send now", async () => {
-    await allowTrial();
+    await connectClaude();
     await models();
     const { id, answer, finish } = await running();
     const { queued } = await (await chosen("Next", other)).json();
@@ -402,7 +392,7 @@ database("private Bot conversations", () => {
   });
 
   it("hands a queued conversation there and back on one machine with private fresh sessions", async () => {
-    await allowTrial();
+    await connectClaude();
     const { id, worker, finish, answer, config, delivery, boot, token } = await running();
     const first = (await (await chosen("Second", haiku)).json()).queued;
     const back = (await (await chosen("Third", normal)).json()).queued;
@@ -452,7 +442,7 @@ database("private Bot conversations", () => {
   });
 
   it("rechecks access, keeps the original handoff on a failed wake and ignores repeated sends", async () => {
-    await allowTrial();
+    await connectClaude();
     const { id, answer, finish } = await running();
     await answer();
     await finish();
@@ -480,7 +470,7 @@ database("private Bot conversations", () => {
   });
 
   it.each(["Stop", "Recover", "refusal"])("keeps handing over until the new chat answers after %s", async action => {
-    await allowTrial();
+    await connectClaude();
     const { id, answer, finish } = await running();
     await answer();
     await finish();
@@ -511,7 +501,7 @@ database("private Bot conversations", () => {
   });
 
   it("builds a held handoff only after the preceding answer arrives", async () => {
-    await allowTrial();
+    await connectClaude();
     const { id, answer, finish } = await running();
     const { queued } = await (await chosen("Next", haiku)).json();
     expect((await control("pause")).status).toBe(200);
@@ -534,7 +524,7 @@ database("private Bot conversations", () => {
   });
 
   it("refuses to retry a changed handoff without consuming the failed delivery", async () => {
-    await allowTrial();
+    await connectClaude();
     const { id, answer, finish } = await running();
     await answer();
     await finish();
@@ -550,7 +540,7 @@ database("private Bot conversations", () => {
   });
 
   it("can redirect an unstarted delivery to another agent without including it twice", async () => {
-    await allowTrial();
+    await connectClaude();
     const { id, receipt, revision, waiting } = await failedWake();
     const retry = () => f.call(root() + "/recover", "POST", { retryMessageId: receipt.id, expectedRevision: revision, choice: haiku });
     const build = vi.spyOn(handoff, "previousTurns");

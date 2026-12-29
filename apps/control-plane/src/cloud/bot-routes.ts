@@ -13,7 +13,7 @@ import type { CloudProject } from "./projects.js";
 type Target = { repository: string; repositoryId: string };
 export type BotRouteDeps = {
   conversations?: CloudBotConversations;
-  trialHandoff?: boolean;
+  agentChange?: boolean;
   store: Pick<CloudBots, "create" | "list" | "get" | "update">;
   listProjects(organizationId: string, userId: string): Promise<CloudProject[]>;
   readSource(bot: CloudBot, target: SourceRepository, query: SourceQuery, revision: string | undefined,
@@ -82,7 +82,8 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
     const options = id === undefined
       ? { agents: await deps.options(org, user) }
       : (await choices(org, user, parse(uuid, id))).options;
-    return c.json({ ...options, ...(conversations ? { modelChange: true } : {}) });
+    return c.json({ ...options, ...(conversations ? { modelChange: true } : {}),
+      ...(conversations && deps.agentChange ? { agentChange: true } : {}) });
   });
 
   app.post(root, write, limit, async c => {

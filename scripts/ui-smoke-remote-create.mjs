@@ -130,7 +130,11 @@ export async function runRemoteCreateSmoke({ page, check, harnessBase }) {
   }
 
   await open();
-  await box.fill("");
+  await expect(box).toHaveText("Fix the login redirect");
+  // Let the editor select its own text. fill("") can send Delete before it sees the browser's selection.
+  await box.press("ControlOrMeta+a");
+  await box.press("Backspace");
+  await expect(box).toHaveText("");
   const menu = page.getByRole("dialog", { name: "Create from source" });
   for (const number of [128, 121]) {
     await page.locator("[data-create-source-trigger]").click();

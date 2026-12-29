@@ -94,9 +94,10 @@ final class ComposerTextInput: UITextView {
         guard !isPlacing else { return }
         let text = held, selection = selectedRange
         if text != agreed.text {
+            let previous = agreed.text
             agreed.text = text
             field.text = text
-            field.typed()
+            field.typed(previous, text)
         }
         if selection != agreed.selection {
             agreed.selection = selection

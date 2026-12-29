@@ -399,6 +399,7 @@ class Setup {
     say(`On your Mac, open Zeros › Settings › Machines and press Add beside ${name ?? "this computer"}. Or press Add machine and paste this line:`);
     const code = await this.does.invite(this.profile(), { out: line => { say(line); say(ONCE); }, err: line => { if (line === PAIRING_ENDED) unused = true; else say(line); }, prompt: ask, everything: true, name });
     if (code === 0) return;
+    if (code === SERVICE_EXIT.ended) throw new Ended(AGAIN);
     if (unused && await this.devices()) return say("Nobody used the line, but a device is connected already. For another one, run zeros setup again.");
     if (unused) say(PAIRING_ENDED);
     throw new Said();

@@ -1796,3 +1796,116 @@ it("shows update counts only while waiting, to a manager who asked for them", as
   expect(await shared.services.adapter.read(shared.people.priya, { principal: shared.people.priya, operation: "hostUpdate.show",
     destination: { kind: "host", hostId: HOST }, params: { includeBlockers: true } })).toMatchObject({ ok: false, reason: "capability-not-granted" });
 });
+
+it.each([false, true])("reports the room only when asked by the directory server (header %s)", async requested => {
+  const { EnrolledHost } = await import("../enrollment");
+  const { ensureHostIdentity } = await import("../host-db");
+  const dir = tempDir("room-"), db = openHostStateDb(path.join(dir, "host.db"), { bootId: randomUUID() });
+  const signal = new AbortController().signal;
+  const host = new EnrolledHost({ signal, say: vi.fn(), removed: vi.fn() });
+  const room = { roomId: randomBytes(16).toString("base64url"), slot: randomBytes(16).toString("base64url") };
+  const reports: unknown[] = [];
+  let now = 0, kept = false;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const network = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (String(url).endsWith("/room")) {
+      reports.push(JSON.parse(JSON.parse(String(init!.body)).payload).room);
+      return kept ? new Response(null, { status: 204 }) : Response.json({ error: { code: "not_personal" } }, { status: 409 });
+    }
+    const showing = new Headers(init?.headers).get("X-Zeros-Chat-View");
+    return Response.json({ state: "unchanged" }, { headers: {
+      ...(requested && { "X-Zeros-Report-Room": "1" }),
+      ...(showing === "1" && { "X-Zeros-Chat-Pace": "0/1@200" }),
+    } });
+  });
+  try {
+    ensureHostIdentity(db);
+    const trust = { key: generateDeviceKey().signer.publicKey, sequence: 1 };
+    new HostDirectoryStore(db).enroll({ machineId: MACHINE, origin: "https://zeros.example", trust, personalOwner: null }, Date.now());
+    host.open(db, { kind: "protected", load: () => null, create: made => made! }, room);
+    expect(await host.tell()).toBe("not-kept");
+    const check = async () => {
+      expect(await host.directory.ask({} as never, signal)).toEqual({ state: "unchanged" });
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    await check();
+    now = 599_999;
+    await check();
+    expect(reports).toEqual(requested ? [room, room] : [room]);
+    now++;
+    kept = true;
+    await check();
+    now += 600_000;
+    await check();
+    expect(reports).toEqual(requested ? [room, room, room] : [room]);
+    expect(await host.directory.ask({} as never, signal, true)).toEqual({ answer: { state: "unchanged" }, pace: "0/1@200" });
+  } finally {
+    clock.mockRestore();
+    network.mockRestore();
+    db.close();
+    fs.rmSync(dir, { force: true, recursive: true });
+  }
+});
+
+it("reports screen changes on the held question at most once a second, without changing the signed body", async () => {
+  vi.useFakeTimers();
+  const seen: [number, string | null][] = [];
+  let visible = false;
+  const chat = { showingChat: () => visible, chatShare: vi.fn(), onChatView: undefined as undefined | (() => void) };
+  const send = askDirectoryAt("https://zeros.example", { fetcher: async (_, init) => {
+    expect(JSON.parse(init!.body as string)).toEqual({ payload: "unchanged" });
+    seen.push([performance.now(), new Headers(init!.headers).get("X-Zeros-Chat-View")]);
+    return new Response('{"state":"unchanged"}', { headers: { "X-Zeros-Chat-Pace": visible ? "1/21@200" : "normal" } });
+  } });
+  const requests = new DirectoryRequests({
+    look() {}, save() {}, pause() {}, take: () => ({ ok: true, changed: false, fresh: true }),
+    question: () => ({ signed: { payload: "unchanged" } }) as never,
+  }, send, { chat });
+  try {
+    requests.start();
+    await vi.advanceTimersByTimeAsync(10);
+    visible = true;
+    chat.onChatView!();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(chat.chatShare).toHaveBeenLastCalledWith({ position: 1, count: 21, server: 200 });
+    for (let i = 0; i < 99; i++) {
+      visible = !visible;
+      chat.onChatView!();
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(seen).toEqual([[0, "0"], [10, "1"], [1010, "0"]]);
+    expect(chat.chatShare).toHaveBeenLastCalledWith(undefined);
+  } finally { await requests.stop(); vi.useRealTimers(); }
+});
+
+it("keeps the pace across the five-second gap and a held 25-second directory request", async () => {
+  const { ChatSlots } = await import("../chat-slots");
+  vi.useFakeTimers();
+  let slots: InstanceType<typeof ChatSlots> | undefined;
+  const answers: number[] = [];
+  const requests = new DirectoryRequests({
+    look() {}, save() {}, pause() {}, take: () => ({ ok: true, changed: false, fresh: true }),
+    question: () => ({ signed: {} }) as never,
+  }, async (_, signal) => {
+    // Immediate answer after a view change. Later questions wait on the server plus transit.
+    if (answers.length) await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 25_200);
+      signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+    return { answer: {}, pace: "0/1@" + performance.now() };
+  }, { chat: { showingChat: () => true, chatShare: share => {
+    if (!share) return;
+    answers.push(performance.now());
+    if (slots) slots.set(share);
+    else slots = new ChatSlots(share);
+  } } });
+  try {
+    requests.start();
+    await vi.advanceTimersByTimeAsync(29_000);
+    slots!.sent();
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(slots!.next(0)).toBe(30_100);
+    await vi.advanceTimersByTimeAsync(25_550);
+    expect(answers).toEqual([0, 30_200, 55_650]);
+  } finally { await requests.stop(); vi.useRealTimers(); }
+});
