@@ -15,7 +15,7 @@ import type { ReadyCopyRestoreSource } from "./retention-restore-source.js";
 import { BoatBootPendingError, BoatCreateRejectedError, BoatForkRefusedError, BoatNotReadyError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { CLOUD_V2_BREAKER_WINDOW_MS, CloudV2WakeBreaker } from "./wake-breaker.js";
-import { SERVICES_UNFINISHED, WORKER_RUNNING, installRuntimeCommand, prepareRuntimeCommand, runtimeVersionSteps, switchOnLater, type CloudV2Runtime } from "./runtime.js";
+import { SERVICES_UNFINISHED, WORKER_RUNNING, installRuntimeCommand, prepareRuntimeCommand, readWorkerEarly, runtimeVersionSteps, switchOnLater, type CloudV2Runtime } from "./runtime.js";
 import { timedCommand, waitedMs } from "./command-time.js";
 import { FORK_FOLDER_READY, forkFirstCommand } from "./fork-start.js";
 import { GIT_LFS_INSTALL_COMMAND } from "./computer.js";
@@ -478,6 +478,7 @@ export function wakeWorkerCommand(input: { token: string; number: string; sha256
     "echo zeros-wake-install; exit 0");
   const script = [
     "set -eu",
+    readWorkerEarly(),
     ...runtime.lock,
     `last=; started=; if [ -f ${SIGN_IN_NUMBER} ]; then read -r last started < ${SIGN_IN_NUMBER} || true; fi`,
     // No number, or one that cannot be read, compares as an error and so never blocks a start.

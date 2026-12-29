@@ -15,6 +15,36 @@ const wake = (letter: string, start: number, options: { keep?: true; publicKeys?
 const later = (start: number) => String(start * 2 + 1);
 
 describe("a wake's one command", () => {
+  it("touches one page of each file before the lock, even with two starts and a stalled read", async () => {
+    const f = machine();
+    f.watchReads();
+    f.hold("lock"); f.hold("read");
+    const lock = f.exec("exec 9</opt/zeros/runtime/.install.lock; flock -x 9; systemctl lock");
+    await f.began("lock");
+    const first = f.exec(wake("a", 1)), second = f.exec(wake("a", 1));
+    try {
+      await vi.waitFor(() => expect(f.read("reads")?.trim().split("\n").sort()).toEqual(
+        ["cache", "cache", "node", "node", "worker.mjs", "worker.mjs"]), { timeout: 2000 });
+      expect(f.starts()).toBe(0);
+    } finally { f.letGo("lock"); await lock; }
+    try {
+      await vi.waitFor(() => expect(f.starts()).toBe(1), { timeout: 2000 });
+      const answers = await Promise.all([first, second]);
+      expect(answers.map(answer => answer.exitCode)).toEqual([0, 0]);
+      expect(answers.map(answer => answer.stdout).sort()).toEqual(["zeros-wake-running-pin\n", "zeros-wake-started-pin\n"]);
+      expect(f.starts()).toBe(1);
+    } finally { f.letGo("read"); }
+  }, 5000);
+
+  it.each(["missing", "unreadable"] as const)("leaves the normal start alone with %s files", async problem => {
+    const f = machine();
+    f.watchReads(problem);
+    expect(await f.exec(wake("a", 1))).toEqual({ exitCode: 0, stdout: "zeros-wake-started-pin\n" });
+    await f.settled();
+    expect(f.read("reads")).toContain("node");
+    expect(f.startedWith()).toBe(token("a"));
+  });
+
   it("signs in and starts a worker whose runtime is in place, with nothing asked of systemd before the start", async () => {
     const f = machine();
     expect(await f.exec(wake("a", 3))).toEqual({ exitCode: 0, stdout: "zeros-wake-started-pin\n" });
