@@ -12,11 +12,11 @@ import { Contents } from "./objects.js";
 
 type Inventory = Awaited<ReturnType<typeof inventory>>;
 
-type Survey = { items: Inventory[]; shared?: { root: string; files: ReturnType<typeof projectFiles> } };
+type Survey = { items: Inventory[]; omitted: Omission[]; shared?: { root: string; files: ReturnType<typeof projectFiles> } };
 
-async function collect({ items, shared }: Survey, signal: AbortSignal, limit: number) {
+async function collect({ items, shared, omitted: misses }: Survey, signal: AbortSignal, limit: number) {
   const contents = new Contents(limit);
-  const omitted: Omission[] = [];
+  const omitted = [...misses, ...items.flatMap(i => i.omitted)];
   const project: SmallBackup["project"] = [];
   if (shared) {
     for (const { path, file } of shared.files) {
@@ -27,7 +27,7 @@ async function collect({ items, shared }: Survey, signal: AbortSignal, limit: nu
         continue;
       }
       const bytes = readFile(shared.root, path, file);
-      const oid = blobId(bytes, items[0]!.trees[0]!.head);
+      const oid = blobId(bytes, items.find(item => item.trees.length)!.trees[0]!.head);
       if (contents.add(oid, { type: "blob", bytes })) project.push({ path, oid });
       else omitted.push({ repository: "", tree: "project", path, reason: "workspace_limit" });
     }
@@ -127,9 +127,16 @@ export async function captureSmallBackup(sources: Source[], { wake, projectRoot 
     if (projectRoot) check(realpathSync(projectRoot) === projectRoot && sources.every(s =>
       s.root.startsWith(projectRoot + "/") && (s.workspaceRoot === projectRoot || projectRoot.startsWith(s.workspaceRoot + "/"))));
     const scan = async (): Promise<Survey> => {
-      const items = [];
-      for (const source of sources) items.push(await inventory(source, signal));
-      return projectRoot ? { items, shared: { root: projectRoot, files: projectFiles(projectRoot, signal) } } : { items };
+      const items: Inventory[] = [], omitted: Omission[] = [];
+      for (const source of sources) {
+        try { items.push(await inventory(source, signal)); }
+        catch {
+          signal.throwIfAborted();
+          omitted.push({ repository: source.id, tree: "", path: "", reason: "unreadable" });
+        }
+      }
+      check(items.some(item => item.trees.length));
+      return projectRoot ? { items, omitted, shared: { root: projectRoot, files: projectFiles(projectRoot, signal) } } : { items, omitted };
     };
     for (let attempt = 0; attempt < 2; attempt++) {
       const before = await scan();

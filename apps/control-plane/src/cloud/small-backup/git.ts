@@ -1,14 +1,28 @@
+import { isUtf8 } from "node:buffer";
 import { execFile } from "node:child_process";
 
 export function check(ok: unknown): asserts ok {
   if (!ok) throw new Error("backup_inconsistent");
 }
 
-export function paths(bytes: Buffer): string[] {
+export function escapeBytes(bytes: Buffer) {
+  return Array.from(bytes, byte => byte >= 32 && byte <= 126 && byte !== 92
+    ? String.fromCharCode(byte) : "\\x" + byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function paths(bytes: Buffer, invalid?: (bytes: Buffer) => void): string[] {
   if (!bytes.length) return [];
-  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  check(text.endsWith("\0"));
-  return text.slice(0, -1).split("\0");
+  check(bytes.at(-1) === 0);
+  if (isUtf8(bytes)) return bytes.toString().slice(0, -1).split("\0");
+  check(invalid);
+  const result = [];
+  for (let start = 0; start < bytes.length;) {
+    const end = bytes.indexOf(0, start), field = bytes.subarray(start, end);
+    if (isUtf8(field)) result.push(field.toString());
+    else invalid(field);
+    start = end + 1;
+  }
+  return result;
 }
 
 export function git(root: string, signal?: AbortSignal) {
