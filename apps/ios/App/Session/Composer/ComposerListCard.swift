@@ -282,7 +282,7 @@ struct ComposerAsleepLine: View {
         HStack(spacing: 12) {
             listLine(String(localized: "The workspace is asleep"))
             if model.canWrite {
-                listButton("Start") { Task { _ = await model.wake() } }
+                listButton(model.wakeTitle) { Task { _ = await model.wake() } }
                     .disabled(model.work.starting || model.row?.state == .known(.starting))
             }
         }

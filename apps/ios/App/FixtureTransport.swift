@@ -118,6 +118,8 @@ actor FixtureTransport: ShellTransport {
         if ProcessInfo.processInfo.arguments.contains("-fixture-review-retry") { revisited["github"] = nil }
         // Awake, as the chat boards draw it; `-fixture-asleep` shows the Send board's sleeping workspace.
         revisited["state"] = Self.asleep && !started ? "stopped" : "running"
+        // `-fixture-wake-button`: it slept for long, so only the button wakes it.
+        if ProcessInfo.processInfo.arguments.contains("-fixture-wake-button") { revisited["wakesOnUseUntil"] = NSNull() }
         revisited["name"] = "Recently revisited"
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
