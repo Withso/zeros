@@ -1,7 +1,9 @@
-import { command, type Caller } from "./commands";
+import { command, type Caller, type DriveArgs } from "./commands";
 import { setTimeout as wait } from "node:timers/promises";
 import { checkPath, pathKey } from "@zeros/protocol/drive/names";
 import { Connection, batch, body, type Answer } from "./connection";
+import type { FinderSpace } from "./finder";
+export { FinderSpace } from "./finder";
 import { Folder } from "./folder";
 import { Journal, payload, type Head, type Save } from "./journal";
 
@@ -9,7 +11,15 @@ interface Options {
   directory: string;
   origin: string;
   ticket: string;
-  folders: { drive: string; root: string; key?: string }[];
+  folders: {
+    drive: string;
+    root: string;
+    key?: string;
+    finder?: FinderSpace;
+    shared?: boolean;
+    active?: () => boolean;
+  }[];
+  keepOffline?: boolean;
   report?: (drive: string, error: string) => void;
 }
 
@@ -41,6 +51,7 @@ class Replica {
   private sending = false;
   private downloading = false;
   private downloads = new Map<string, Head>();
+  private readers = new Map<string, Set<string>>();
   private uploads = new Set<string>();
   private transferring = Promise.resolve();
   private brake = 0;
@@ -64,16 +75,18 @@ class Replica {
       : { access: {} };
     const shared = grant.access[drive]?.[2] === true && !grant.person;
     const places = options.folders.filter((x) => x.drive === drive);
-    for (const { root, key } of places) {
+    for (const { root, key, finder, active, shared: protectedFiles } of places) {
       const place = key ?? (places.length === 1 ? "0" : root);
       if (this.folders.some((f) => f.place === place)) throw Error("Duplicate Drive folder");
+      finder?.load(root, this.db.sizes(place));
       this.folders.push(
         new Folder(place, root, {
+          finder,
           drive,
           db: this.db,
-          shared,
-          current: (k) => !!this.socket && !this.waiting.has(k),
-          active: () => !this.stopped && !this.expired,
+          shared: shared || !!protectedFiles,
+          current: (k) => !!this.socket && !this.expired && !this.waiting.has(k),
+          active: () => !this.stopped && (!this.expired || !!this.options.keepOffline) && (!active || active()),
           changed: () => this.pump(),
           fallback: () => {
             if (this.fallback) return;
@@ -90,6 +103,11 @@ class Replica {
             this.schedule();
           },
           download: (f) => {
+            const previous = this.downloads.get(pathKey(f.path));
+            if (previous && previous.id !== f.id) this.readers.delete(previous.id);
+            const readers = this.readers.get(f.id) ?? new Set<string>();
+            readers.add(place);
+            this.readers.set(f.id, readers);
             this.downloads.set(pathKey(f.path), f);
             this.pull();
           },
@@ -103,6 +121,16 @@ class Replica {
       this.options.report?.(this.drive, "folder");
     });
     return next;
+  }
+  private placement(place?: string) {
+    const folder = place === undefined ? this.folders[0] : this.folders.find((f) => f.place === place);
+    if (!folder) throw Error("Unknown Drive folder");
+    return folder;
+  }
+  prioritize(place: string) {
+    const folder = this.placement(place);
+    this.folders = [folder, ...this.folders.filter((f) => f !== folder)];
+    this.pump();
   }
   private pump() {
     if (!this.intake || this.stopped || this.pumping) return;
@@ -124,7 +152,15 @@ class Replica {
     for (const folder of this.folders) folder.touch(pathKey(path));
   }
   start() {
-    if (!this.ticket || this.stopped || this.expired || (this.socket && !this.connecting)) return Promise.resolve();
+    if (this.stopped || this.expired || (this.socket && !this.connecting)) return Promise.resolve();
+    if (!this.ticket) {
+      if (!this.options.keepOffline || !this.db.cursor()) return Promise.resolve();
+      return this.scan().then(() => {
+        this.intake = true;
+        this.openingKnown = true;
+        this.pump();
+      });
+    }
     return (this.connecting ??= this.connect().finally(() => {
       this.connecting = undefined;
     }));
@@ -132,10 +168,11 @@ class Replica {
   private expire() {
     if (this.expired || this.stopped) return;
     this.expired = true;
-    this.intake = false;
+    this.intake = !!this.options.keepOffline && !!this.db.cursor();
     this.paused = true;
     clearTimeout(this.retry);
     this.socket?.close();
+    this.pump();
     this.options.report?.(this.drive, "expired");
   }
   private remaining() {
@@ -409,7 +446,11 @@ class Replica {
             )
               break;
             this.downloads.delete(key);
-            if (this.failedReads.get(file.id)?.timer || this.db.head(key)?.id !== file.id) continue;
+            if (this.db.head(key)?.id !== file.id) {
+              this.readers.delete(file.id);
+              continue;
+            }
+            if (this.failedReads.get(file.id)?.timer) continue;
             group.push(file);
             bytes += file.bytes;
           }
@@ -417,8 +458,14 @@ class Replica {
         const data = await socket.download(group);
         for (const f of group) this.failedReads.delete(f.id);
         await this.serial(async () => {
-          for (const [i, file] of group.entries())
-            for (const f of this.folders) await f.apply(pathKey(file.path), { id: file.id, data: data[i] });
+          for (const [i, file] of group.entries()) {
+            const readers = this.readers.get(file.id);
+            this.readers.delete(file.id);
+            const key = pathKey(file.path);
+            if (this.downloads.get(key)?.id === file.id) this.downloads.delete(key);
+            if (this.db.head(key)?.id !== file.id) continue;
+            for (const f of this.folders) if (readers?.has(f.place)) await f.apply(key, { id: file.id, data: data[i] });
+          }
         });
       } catch {
         if (this.stopped || !group.length) return;
@@ -432,6 +479,7 @@ class Replica {
           const timer = setTimeout(() => {
             if (this.stopped || this.db.head(key)?.id !== file.id) {
               this.failedReads.delete(file.id);
+              this.readers.delete(file.id);
               return;
             }
             this.failedReads.set(file.id, { delay });
@@ -446,18 +494,32 @@ class Replica {
       }
     });
   }
-  async command(args: string[], caller: Caller) {
-    if (!this.socket || this.paused || this.stopped) throw Error("Drive unavailable");
-    const folder = this.folders[0];
+  async command(args: DriveArgs, caller: Caller) {
+    if (this.stopped) throw Error("Drive unavailable");
+    const folder = this.placement(caller.place);
     return command(
       this.db,
       folder,
-      this.socket,
+      this.paused ? undefined : this.socket,
       args,
       caller,
-      (path) => this.fetch(path),
+      (path) => this.fetch(path, folder.place),
       (k) => this.serial(() => folder.apply(k)),
     );
+  }
+  async ready(place: string, signal: AbortSignal) {
+    const folder = this.placement(place);
+    this.prioritize(place);
+    while (
+      !this.stopped &&
+      (!this.openingKnown || folder.busy || Array.from(this.readers.values()).some((r) => r.has(place)))
+    ) {
+      await wait(15, undefined, { signal });
+    }
+  }
+  scanPlace(place: string) {
+    const folder = this.placement(place);
+    return this.serial(() => folder.scan());
   }
   async drain(signal?: AbortSignal) {
     if (this.stopped || this.expired) return;
@@ -470,13 +532,15 @@ class Replica {
       await wait(40, undefined, { signal });
     }
   }
-  async fetch(path: string) {
+  async fetch(path: string, place?: string) {
+    const folder = this.placement(place);
     const k = pathKey(checkPath(path)),
       file = this.db.head(k);
     if (!file || !this.socket || this.stopped) throw Error("File unavailable");
     const data = payload(file) ?? (await this.socket.download([file]))[0];
     await this.serial(async () => {
-      for (const folder of this.folders) await folder.apply(k, { id: file.id, data }, true);
+      if (this.db.head(k)?.id !== file.id) throw Error("File changed");
+      await folder.apply(k, { id: file.id, data }, true);
     });
   }
   refused() {
@@ -498,7 +562,8 @@ class Replica {
       await this.connecting?.catch(() => {});
       return this.start();
     }
-    await this.socket?.renew(ticket);
+    if (!this.socket) return this.start();
+    await this.socket.renew(ticket);
     this.watchExpiry();
     this.schedule();
   }
@@ -553,6 +618,12 @@ export class DriveMachine {
   renew(ticket: string | null) {
     return this.all((r) => r.renew(ticket));
   }
+  ready(drive: string, place: string, signal: AbortSignal) {
+    return this.replicas.get(drive)!.ready(place, signal);
+  }
+  scanPlace(drive: string, place: string) {
+    return this.replicas.get(drive)!.scanPlace(place);
+  }
   openingKnown(drive: string) {
     return !!this.replicas.get(drive)?.openingKnown;
   }
@@ -565,11 +636,14 @@ export class DriveMachine {
   drain(signal?: AbortSignal) {
     return this.all((r) => r.drain(signal));
   }
-  async command(drive: string, args: string[], caller: Caller) {
+  async command(drive: string, args: DriveArgs, caller: Caller) {
     return this.replicas.get(drive)!.command(args, caller);
   }
-  fetch(drive: string, path: string) {
-    return this.replicas.get(drive)!.fetch(path);
+  fetch(drive: string, path: string, place?: string) {
+    return this.replicas.get(drive)!.fetch(path, place);
+  }
+  prioritize(drive: string, place: string) {
+    this.replicas.get(drive)!.prioritize(place);
   }
   refused(drive: string) {
     return this.replicas.get(drive)!.refused();

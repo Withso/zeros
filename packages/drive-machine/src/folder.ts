@@ -20,6 +20,7 @@ import { inline, payload, type Head, type Journal } from "./journal";
 
 export const automatic = 1_000_000;
 type Host = {
+  finder?: import("./finder").FinderSpace;
   drive: string;
   db: Journal;
   shared: boolean;
@@ -130,6 +131,7 @@ export class Folder {
     if (owner && owner.id !== drive) throw new DriveError("Another Drive owns this folder.");
     if (!owner && active()) {
       db.lost(this.place);
+      this.host.finder?.load(this.root, []);
       this.missing.clear();
       await publish(this.root, mark, Buffer.from(drive), undefined, active);
     }
@@ -147,9 +149,19 @@ export class Folder {
     const all = db.keys(this.place, pathKey(prefix));
     const reset = !prefix && !found.files.size && db.copies(this.place) >= 2;
     for (const k of all) {
-      if (reset) db.forget(this.place, k);
+      if (reset) {
+        db.forget(this.place, k);
+        this.host.finder?.record(this.root, k, 0);
+      }
       if (blocked.size && [...blocked].some((p) => k === p || k.startsWith(p + "/"))) continue;
       this.touch(k, undefined, true);
+    }
+    if (!prefix && this.host.finder) {
+      // A comparison streams oldest first. Choose only after the complete
+      // list is known, without dropping notifications for local changes.
+      const latest = db.newestKeys().filter((key) => this.paths.has(key));
+      this.paths = new Set([...latest, ...this.paths]);
+      for (const key of latest) if (!this.hints.has(key)) this.urgent.delete(key);
     }
   }
   async cancelMissing() {
@@ -230,7 +242,7 @@ export class Folder {
     }
   }
   async apply(key: string, downloaded?: { id: string; data: Buffer }, explicit = false) {
-    const { db, active, drive } = this.host,
+    const { db, active, drive, finder } = this.host,
       place = this.place;
     const head = db.head(key),
       pending = db.latest(place, key);
@@ -270,6 +282,7 @@ export class Folder {
         this.missing.delete(key);
         return;
       }
+      if (stat) finder?.record(this.root, key, stat.size);
       if (stat && stat.size > inline && !explicit && !downloaded) {
         const now = performance.now(),
           previous = this.settling.get(key);
@@ -359,12 +372,15 @@ export class Folder {
           this.host.send(place, key);
           return;
         }
+        if (finder && copy.size > automatic && head?.id === copy.id) db.evict(place, key, copy.id);
         db.forget(place, key);
+        finder?.record(this.root, key, 0);
       }
-      if (!head || (!explicit && head.bytes > automatic && !(stat && copy && copy.size > automatic))) {
+      if (!head || (!finder && !explicit && head.bytes > automatic && !(stat && copy && copy.size > automatic))) {
         if (stat) await publish(this.root, path, null, stat, allowed);
         if (!allowed()) return;
         db.forget(place, key);
+        finder?.record(this.root, key, 0);
         // Only a removed working copy names parents we can retire. An
         // evicted file still exists in the Drive and may be fetched again.
         if (!head && stat && copy) {
@@ -373,6 +389,8 @@ export class Folder {
         }
         return;
       }
+      if (finder && !explicit && (db.evicted(place, key, head.id) || !finder.reserve(this.root, key, head.bytes)))
+        return;
       const data = downloaded?.id === head.id ? downloaded.data : (payload(head) ?? db.cached(key, head.id));
       if (!data) {
         this.host.download(head);
@@ -382,6 +400,7 @@ export class Folder {
         if (allowed()) db.stage(place, key, staged, head);
       });
       if (!installed) return;
+      finder?.record(this.root, key, data.length);
       db.remember(
         place,
         key,

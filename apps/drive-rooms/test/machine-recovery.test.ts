@@ -365,3 +365,33 @@ it("keeps the sent bytes through a restart until a definite refusal releases the
     db.close();
   }
 });
+
+it("stores identical originals once and keeps them until the last proof goes", async () => {
+  const { Journal } = await import("../../../packages/drive-machine/src/journal");
+  const { createRequire } = await import("node:module");
+  const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
+    DatabaseSync: new (
+      path: string,
+      options: { readOnly: boolean },
+    ) => { prepare(query: string): { get(): { n: number } }; close(): void };
+  };
+  const state = join(dir, "shared-bytes");
+  const db = new Journal(state, "drive", 3);
+  const original = Buffer.from("one");
+  const file = join(state, readdirSync(state).find((p) => p.endsWith(".sqlite"))!);
+  const reader = new DatabaseSync(file, { readOnly: true });
+  try {
+    for (const place of ["a", "b", "c"]) db.remember(place, "n", "n", "v", "file", "hash", 3, original);
+    expect(reader.prepare("SELECT count(*) n FROM originals").get()?.n).toBe(1);
+    db.forget("b", "n");
+    db.lost("a");
+    expect(db.cached("n", "v")).toEqual(original);
+    expect(db.copy("b", "n")).toBeUndefined();
+    expect(Buffer.from(db.copy("c", "n")!.original!)).toEqual(original);
+    db.forget("c", "n");
+    expect(reader.prepare("SELECT count(*) n FROM originals").get()?.n).toBe(0);
+  } finally {
+    reader.close();
+    db.close();
+  }
+});

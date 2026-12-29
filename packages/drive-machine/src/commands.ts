@@ -11,8 +11,11 @@ import type { Folder } from "./folder";
 import { inline, type Journal } from "./journal";
 import { body, type Connection } from "./connection";
 
+export type DriveArgs = string[] | { command: string; args: Record<string, unknown>; requestId?: string; help?: false };
 export interface Caller {
+  author?: string;
   workspace: string;
+  place?: string;
   chatId?: string;
   workspaceId?: string;
   signal?: AbortSignal;
@@ -69,19 +72,21 @@ async function history(socket: Connection, file: Entry, number?: number) {
 export async function command(
   db: Journal,
   folder: Folder,
-  socket: Connection,
-  argv: string[],
+  socket: Connection | undefined,
+  argv: DriveArgs,
   caller: Caller,
   fetch: (path: string) => Promise<void>,
   inspect: (key: string) => Promise<void>,
 ) {
-  const { command, args, requestId, help } = parseLocalCliArgs(argv, true);
-  if (argv[0] !== "drive" || !command?.startsWith("drive.") || help) throw new DriveError("Choose a Drive command.");
+  const { command, args, requestId, help } = Array.isArray(argv) ? parseLocalCliArgs(argv, true) : argv;
+  if ((Array.isArray(argv) && argv[0] !== "drive") || !command?.startsWith("drive.") || help)
+    throw new DriveError("Choose a Drive command.");
   const { workspace, chatId, workspaceId, signal } = caller;
   signal?.throwIfAborted();
   if (command === "drive.status") {
     const rows = db.list();
     return {
+      pending: db.pending,
       refused: Array.from(folder.refused, ([path, reason]) => ({ path, reason: refusal(reason, path) })),
       beside: rows.filter((r) => r.kind === "beside").map((r) => r.path),
       warning: lengthWarning(rows),
@@ -124,6 +129,7 @@ export async function command(
     }
     return { hits };
   }
+  if (!socket) throw new DriveError("Drive unavailable");
   if (command !== "drive.history" && command !== "drive.get") caller.assertWrite?.();
   const path = location(
     command === "drive.save" ? String(args.as ?? basename(String(args.file))) : String(args.file),
@@ -168,7 +174,9 @@ export async function command(
   } else throw new DriveError("No such Drive file or command.");
   signal?.throwIfAborted();
   caller.assertWrite?.();
-  const reply = await socket.request("save", { entries: [{ ...op, saveId, workspaceId, chatId }] });
+  const reply = await socket.request("save", {
+    entries: [{ ...op, saveId, workspaceId, chatId, author: caller.author }],
+  });
   if (reply.type !== "answers") throw new DriveError("Drive is busy. Try again.");
   let answer = reply.answers[0];
   if (answer.result === "upload" && answer.upload && data) answer = await socket.upload(answer.upload, data);
