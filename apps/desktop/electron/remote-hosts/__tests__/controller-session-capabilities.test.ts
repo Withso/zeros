@@ -652,10 +652,15 @@ it("keeps the original cadence for an older viewer alongside a focused one", asy
   expect(view()).toBe("standard");
   await session.focus([]);
   expect(view()).toBe("standard");
-  expect(h.transport.showingChat()).toBe(false);
-  await session.focus([{ workspaceId, chatId }]);
+  expect(h.transport.showingChat()).toBe(true);
   const changes: boolean[] = [];
   h.transport.onChatView = () => changes.push(h.transport.showingChat());
+  older.session.close();
+  await older.session.ended;
+  await expect.poll(() => changes).toEqual([false]);
+  await session.focus([{ workspaceId, chatId }]);
+  expect(changes.pop()).toBe(true);
+  changes.length = 0;
   session.close();
   await session.ended;
   await expect.poll(() => changes).toEqual([false]);
@@ -731,4 +736,15 @@ it.each([true, false])("keeps slow output in history and sends markers only to c
   const win = await session.read("messages.window", dest, { chatId });
   const { entries } = win.result as { entries: { kind: string; text?: string; update?: { text: string } }[] };
   expect(entries.filter(e => e.kind !== "user").map(e => e.update?.text ?? e.text).join("")).toBe("abcd");
+});
+
+
+it("counts a live app until it explicitly reports an empty selection", async () => {
+  const { h, connect } = await setup();
+  const session = await connect({ announce: APP_SESSION_CAPABILITIES });
+  expect(h.transport.showingChat()).toBe(true);
+  const changes: boolean[] = [];
+  h.transport.onChatView = () => changes.push(h.transport.showingChat());
+  await session.focus([]);
+  expect(changes).toEqual([false]);
 });

@@ -450,7 +450,7 @@ export class RemoteHostTransport {
 
   showingChat(): boolean {
     for (const peers of this.sessions.values()) for (const session of peers)
-      if (session.live && !session.ended && session.focused?.size) return true;
+      if (session.live && !session.ended && session.focused?.size !== 0) return true;
     return false;
   }
 
@@ -912,7 +912,7 @@ export class RemoteHostTransport {
     session.expiryTimer = null;
     const set = this.sessions.get(session.principal.controllerId);
     if (!set?.delete(session)) return;
-    if (session.focused?.size) this.viewsChanged();
+    if (session.live && session.focused?.size !== 0) this.viewsChanged();
     if (!set.size) {
       this.sessions.delete(session.principal.controllerId);
       this.deps.connectionChanged?.(session.principal.controllerId, false);
