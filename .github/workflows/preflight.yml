@@ -528,6 +528,9 @@ jobs:
         if: runner.os == 'macOS'
         run: pnpm exec vitest run apps/desktop/electron/__tests__/open-apps-macos.test.ts
 
+      - name: Copy files whose names differ only in case
+        run: pnpm exec vitest run apps/desktop/src/engine/git/__tests__/snapshot-reuse.test.ts -t "names that differ only in case"
+
       - name: Check installed fixed-width fonts with AppKit
         run: pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts
 

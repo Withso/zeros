@@ -46,7 +46,7 @@ import { GitError } from "./errors";
 import { runFile, runGit, assertSafeGitRef, saysNoRepository } from "./git-exec";
 import { storedPaths, type ArchivedDrive } from "../drive/archive";
 import { isLfsStandIn, lfsContent, lfsContentId, usesLfs } from "./lfs-files";
-import { prepareSnapshotIndex } from "./snapshot-index";
+import { folderChoice, prepareSnapshotIndex } from "./snapshot-index";
 
 // ── Identity for snapshot commits (commit-tree needs an author/committer; we
 //    don't want to depend on, or pollute, the user's git config). ──
@@ -216,6 +216,32 @@ export async function snapshotWorkingTree(
     signal?: AbortSignal;
   },
 ): Promise<string | null> {
+  const { largeFiles, beforeUntracked } = opts;
+  const skipped = largeFiles.length, untracked = beforeUntracked?.length;
+  const first = await takeSnapshot(cwd, ref, opts);
+  if (!(first instanceof FoldersChanged)) return first;
+  // Once more, without anything remembered, when Git is done with the folders.
+  for (let waited = 0; waited < 3_000 && !opts.signal?.aborted && (await folderChoice(first.gitDir).catch(() => null))?.changing; waited += 50)
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  if (largeFiles !== "keep") largeFiles.length = skipped;
+  if (beforeUntracked) beforeUntracked.length = untracked!;
+  const second = await takeSnapshot(cwd, ref, opts, first);
+  if (!(second instanceof FoldersChanged)) return second;
+  opts.onError?.(new Error("The choice of folders kept changing during the copy."));
+  return null;
+}
+
+/** Files are missing that may only be hidden, because the choice of Working folders changed during the copy. */
+class FoldersChanged {
+  constructor(readonly gitDir: string, readonly missing: string | null) {}
+}
+
+async function takeSnapshot(
+  cwd: string,
+  ref: string,
+  opts: Parameters<typeof snapshotWorkingTree>[2],
+  earlier?: FoldersChanged,
+): Promise<string | null | FoldersChanged> {
   const timings: SnapshotTimings = {
     seedMs: 0,
     stageMs: 0,
@@ -233,17 +259,17 @@ export async function snapshotWorkingTree(
     const skipped = opts.largeFiles;
     // Share one real-index listing with the cache's attribute check. Only "?" entries need a size check.
     const raw: Buffer[] = [];
-    const listing = skipped === "keep" ? undefined : runGit(cwd,
+    const listing = runGit(cwd,
       ["ls-files", "--cached", "--others", "--exclude-standard", "-t", "-z"],
       { binary: true, signal: opts.signal, maxBufferBytes: 256 * 1024 * 1024 }).then(({ bytes, stderr }) => {
         if (stderr || !bytes) return;
         const tracked: string[] = [], others: string[] = [];
-        for (const entry of turnListing(bytes, raw)) {
+        for (const entry of turnListing(bytes, skipped === "keep" ? [] : raw)) {
           if (entry) (entry.startsWith("? ") ? others : tracked).push(entry.slice(2));
         }
         return { tracked, others };
       }).catch(() => undefined);
-    const checking = listing && skipped !== "keep" ? listing.then(async files => {
+    const checking = skipped !== "keep" ? listing.then(async files => {
       if (!files) return null;
       if (opts.preSnapshot) {
         const added = await runGit(cwd, ["diff", "--cached", "--name-only", "--diff-filter=A", "--no-renames", "-z", opts.preSnapshot, "--"], { signal: opts.signal });
@@ -264,7 +290,8 @@ export async function snapshotWorkingTree(
     );
     const env = { ...SNAPSHOT_ENV, GIT_INDEX_FILE: scratch };
     try {
-      const indexCache = await prepareSnapshotIndex(cwd, dir, scratch, opts, listing?.then(files => files?.tracked));
+      const folders = await folderChoice(dir);
+      const indexCache = await prepareSnapshotIndex(cwd, dir, scratch, opts, listing, !!earlier);
       timings.reusedIndex = indexCache.reused;
       // A warm is only worth its hashing when a later capture may reuse it.
       if (opts.warmOnly && !indexCache.cacheable) return null;
@@ -298,7 +325,7 @@ export async function snapshotWorkingTree(
       // Otherwise reset to HEAD, retaining only unchanged committed entries.
       // The final add always discovers and verifies current disk state.
       try {
-        await runGit(cwd, ["read-tree", "--reset", (cached && !unchanged.length && indexCache.tree) || "HEAD"], {
+        await runGit(cwd, ["read-tree", "--reset", (cached && !unchanged.length && indexCache.tree) || indexCache.head], {
           env,
           signal: opts.signal,
         });
@@ -325,21 +352,35 @@ export async function snapshotWorkingTree(
       // A small untracked file can still be present in the warmed index after growing.
       await updateIndex(["--force-remove"], excluded);
       const omit = [...opts.omitPaths ?? [], ...excluded];
-      const { args, input } = turnAdd(omit, raw);
-      const add = ["add", opts.newFiles ? "-u" : "-A", ...(omit.length || raw.length ? args : [])];
       let blocked: string | undefined;
-      try {
-        await runGit(cwd, add, { env, input, signal: opts.signal, mapErrorCode: stderr => {
-          blocked = snapshotObstacle(stderr);
-          return undefined;
-        } });
-      } catch (error) {
-        // A partial tree must never become the recovery checkpoint of an archive, fork or reset.
-        if (!blocked || !ref.startsWith("refs/zeros/turns/") || opts.signal?.aborted) throw error;
-        if (skipped !== "keep") skipped.push({ path: blocked });
-        const retry = turnAdd([...omit, blocked], raw);
-        await runGit(cwd, ["add", "-A", ...retry.args], { env, input: retry.input, signal: opts.signal, timeoutMs: 3_000 });
-      }
+      const stage = async (sparse: string[]) => {
+        let obstacle: string | undefined;
+        const add = async (timeoutMs?: number) => {
+          const { args, input } = turnAdd(omit, raw);
+          await runGit(cwd, ["add", ...sparse, opts.newFiles ? "-u" : "-A", ...(omit.length || raw.length ? args : [])], { env, input, signal: opts.signal, timeoutMs,
+            mapErrorCode: stderr => { obstacle = snapshotObstacle(stderr); return undefined; } }).catch((error) => {
+            // Git takes everything else, and ends with 1 for a new file outside the chosen folders. Those follow below.
+            if (!indexCache.hidesFolders || sparse.length || (error as GitError).context?.exitCode !== 1) throw error;
+          });
+        };
+        try {
+          await add();
+        } catch (error) {
+          // A partial tree must never become the recovery checkpoint of an archive, fork or reset.
+          if (!obstacle || !ref.startsWith("refs/zeros/turns/") || opts.signal?.aborted) throw error;
+          if (skipped !== "keep") skipped.push({ path: obstacle });
+          omit.push(blocked = obstacle);
+          await add(3_000);
+        }
+      };
+      await stage([]);
+      const hidden = indexCache.hidesFolders ? await hiddenFiles(cwd, env, opts, omit, indexCache.head) : null;
+      // Without the mark, Git would take a hidden file for a deleted one as soon as it looks outside the chosen folders.
+      const markHidden = async (flag: string) => {
+        if (hidden?.outside && hidden.absent.length) await runGit(cwd, ["update-index", flag, "-z", "--stdin"], { env, signal: opts.signal, input: hidden.absent });
+      };
+      await markHidden("--skip-worktree");
+      if (hidden?.outside) await stage(["--sparse"]);
       await updateIndex(["--add", "--remove", "--replace"], opts.newFiles);
       timings.stageMs = Date.now() - stageStartedAt;
       const forceStartedAt = Date.now();
@@ -369,6 +410,7 @@ export async function snapshotWorkingTree(
           cwd,
           [
             "add",
+            ...(hidden?.outside ? ["--sparse"] : []),
             "-f",
             "-A",
             "--",
@@ -378,6 +420,7 @@ export async function snapshotWorkingTree(
           { env, signal: opts.signal },
         );
       }
+      await markHidden("--no-skip-worktree");
       for (const candidate of opts.excludePaths ?? []) {
         const normalized = nodePath.normalize(candidate);
         if (
@@ -408,6 +451,15 @@ export async function snapshotWorkingTree(
       if (!opts.keepContext) await dropUntrackedContext(cwd, env, opts.signal);
       timings.forceAddMs = Date.now() - forceStartedAt;
       const writeStartedAt = Date.now();
+      const now = await folderChoice(dir);
+      if (folders.changing || now.changing || folders.choice !== now.choice) {
+        // Git removes the files before it writes the choice, so one that is gone may only be hidden. Without such a file the
+        // copy is right all the same, and so it is when nothing more went away since the first try.
+        const missing = await runGit(cwd, ["write-tree"], { env, signal: opts.signal }).then(({ stdout }) => runGit(cwd,
+          ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=D", indexCache.head, stdout.trim()], { signal: opts.signal, maxBufferBytes: 256 * 1024 * 1024 }))
+          .then(({ stdout }) => stdout, () => null);
+        if ((indexCache.reused && folders.choice !== now.choice) || (missing !== "" && (missing === null || missing !== earlier?.missing))) return new FoldersChanged(dir, missing);
+      }
       await indexCache.validate();
       const { stdout: treeOut } = await runGit(cwd, ["write-tree"], { env, signal: opts.signal });
       const tree = treeOut.trim();
@@ -417,7 +469,7 @@ export async function snapshotWorkingTree(
       if (cached) await updateIndex(["--no-assume-unchanged"], unchanged);
       if (opts.warmOnly) {
         // Only the engine's own stat cache is wanted: no commit, no ref.
-        await indexCache.publish(tree).catch(() => {});
+        await indexCache.publish(tree, !hidden?.outside).catch(() => {});
         timings.writeMs = Date.now() - writeStartedAt;
         return tree;
       }
@@ -433,7 +485,7 @@ export async function snapshotWorkingTree(
       await runGit(cwd, ["update-ref", ref, commit]);
       // A failed publication never becomes the source of another snapshot.
       // Cache allocation is optional; the durable ref already owns the tree.
-      if (cached && !blocked) await indexCache.publish(tree).catch(() => {});
+      if (cached && !blocked) await indexCache.publish(tree, !hidden?.outside).catch(() => {});
       timings.writeMs = Date.now() - writeStartedAt;
       return commit;
     } finally {
@@ -447,6 +499,35 @@ export async function snapshotWorkingTree(
   } finally {
     opts.onTiming?.(timings);
   }
+}
+
+/** What Git left alone because it lies outside the chosen folders: whether some of it is on disk, and the names of the
+ * committed files that aren't, each with a zero byte at the end. */
+async function hiddenFiles(
+  cwd: string,
+  env: Record<string, string>,
+  opts: Parameters<typeof snapshotWorkingTree>[2],
+  omit: string[],
+  head: string,
+): Promise<{ outside: boolean; absent: Buffer }> {
+  const { bytes } = await runGit(cwd, ["ls-files", "-t", "--deleted", "--modified", "--others", "--exclude-standard", "-z"],
+    { env, binary: true, signal: opts.signal, maxBufferBytes: 256 * 1024 * 1024 });
+  const absent: Buffer[] = [], repositories: string[] = [];
+  let outside = !!opts.forceAddPaths?.length;
+  for (let at = 0, end; (end = bytes!.indexOf(0, at)) >= 0; at = end + 1) {
+    const kind = String.fromCharCode(bytes![at]), name = bytes!.subarray(at + 2, end + 1);
+    if (kind === "R") absent.push(name);
+    else if (kind === "?") {
+      const path = name.toString("utf8", 0, name.length - 1);
+      if (opts.newFiles || (!opts.keepContext && path.startsWith(`${CONTEXT_FOLDER}/`)) || omit.some(left => path === left || path.startsWith(`${left}/`))) continue;
+      if (path.endsWith("/")) repositories.push(path.slice(0, -1));
+      else outside = true;
+    } else if (!absent.at(-1)?.equals(name)) outside = true;
+  }
+  // One step ago Git still had committed files there, and a folder with those is no repository of its own.
+  const committed = repositories.length ? (await runGit(cwd, ["ls-tree", "-d", "-z", "--name-only", head, "--", ...repositories], { signal: opts.signal })).stdout.split("\0") : [];
+  omit.push(...repositories.filter(path => committed.includes(path)));
+  return { outside: outside || repositories.some(path => !committed.includes(path)), absent: Buffer.concat(absent) };
 }
 
 /** Remove .context entries the user's own index does not track from the

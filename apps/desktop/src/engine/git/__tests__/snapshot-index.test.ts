@@ -91,9 +91,9 @@ describe("snapshot index reuse", () => {
   });
 
   it("does not warm where the cache is disabled", async () => {
-    await git("config", "core.sparseCheckout", "true");
+    await git("config", "core.trustctime", "false");
     expect(await warmSnapshotIndex(root)).toBe(false);
-    expect(await capture("sparse")).toBeTruthy();
+    expect(await capture("unwarmed")).toBeTruthy();
   });
 
   it("still captures edits made between warming and the turn", async () => {
