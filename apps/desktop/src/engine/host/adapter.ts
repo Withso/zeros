@@ -288,7 +288,7 @@ export interface HostEnginePort {
   /** The chat's next turn starts a new session of its agent. False while one works. */
   forgetSession?(chatId: string): boolean;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
-  relaySlow?(slow: boolean): void;
+  relaySlow?(slow: boolean, share?: import("./chat-slots").ChatShare): void;
   viewsChanged?(): void;
   /**
    * Starts the provider only when `authorize`, which must not run Git, still
@@ -564,7 +564,7 @@ export interface HostAdapterDeps {
   noteMissing?: (controllerId: string, consent: "full-terminal" | "untracked-files") => void;
   /** Receives every event before any grant filtering; the transport filters with remoteEventVisible. */
   publish?: (scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting) => void;
-  streamView?: (scope: RemoteEventScope, workspaceId: string, chatId: string) => import("./agent-sessions").StreamView;
+  streamView?: (scope: RemoteEventScope, workspaceId: string, chatId: string, count?: (copies: number) => void) => import("./agent-sessions").StreamView;
   /** Whether an open app of somebody who `may` answer shows several questions at once; null while none is open. */
   showsQuestions?: (may: (session: RemotePrincipal) => boolean) => boolean | null;
   /** Zeros' own updates, where an updater manages this installation. */
@@ -1061,7 +1061,7 @@ export class HostAdapter {
     return binding && this.permits(session, binding.repositoryId, "read", binding) ? binding : undefined;
   }
 
-  relaySlow(slow: boolean): void { this.deps.port.relaySlow?.(slow); }
+  relaySlow(slow: boolean, share?: import("./chat-slots").ChatShare): void { this.deps.port.relaySlow?.(slow, share); }
 
   viewsChanged(): void {
     this.deps.port.viewsChanged?.();
@@ -1323,7 +1323,7 @@ export class HostAdapter {
     return this.deps.port.openHistory?.(notify);
   }
 
-  async read(session: RemotePrincipal, input: unknown, includeTranscriptBinding = false, history?: StoredChatHistory, rewinds = false): Promise<HostResult> {
+  async read(session: RemotePrincipal, input: unknown, includeTranscriptBinding = false, history?: StoredChatHistory, rewinds = false, answer?: Promise<void>): Promise<HostResult> {
     const parsed = ReadEnvelopeSchema.safeParse(input);
     if (!parsed.success) return refuse("invalid-request");
     const { principal, operation, destination, params } = parsed.data;
@@ -1337,7 +1337,7 @@ export class HostAdapter {
     const refused = this.refusedDevice(session);
     if (refused) return refuse(refused);
     try {
-      return await this.readChecked(session, operation, destination, checked.data, includeTranscriptBinding, history, rewinds);
+      return await this.readChecked(session, operation, destination, checked.data, includeTranscriptBinding, history, rewinds, answer);
     } catch (error) {
       return hostFailed(error);
     }
@@ -2266,7 +2266,7 @@ export class HostAdapter {
     return remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).some(id => this.permits(session, id, "run-agent")) ? null : "capability-not-granted";
   }
 
-  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown, includeTranscriptBinding: boolean, history?: StoredChatHistory, rewinds = false): Promise<HostResult> {
+  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown, includeTranscriptBinding: boolean, history?: StoredChatHistory, rewinds = false, answer?: Promise<void>): Promise<HostResult> {
     if (operation === "workspace.list") {
       if (destination) return refuse("invalid-request");
       const standing = this.answers(session);
@@ -2397,6 +2397,7 @@ export class HostAdapter {
       const result = await this.deps.port.terminal(binding.nativeWorkspaceId, binding.repositoryId, {
         controllerId: session.controllerId, grantEpoch: session.grantEpoch,
         workspaceId: binding.workspaceId, bindingGeneration: binding.generation,
+        answer,
       }, { operation, params: params as TerminalQuery }, allowed);
       const after = this.recheck(session, login ? "run-agent" : "terminal", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);
@@ -3963,9 +3964,9 @@ export class HostAdapter {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
           nativeWorkspaceId: native, chatId, turnId, prompt: this.deps.attachments?.told(prompt, { operationId }) ?? prompt, choice: admitted?.choice, exactModel: !!admitted && this.origins(admitted.sender.operationId).some(id => this.deps.handovers?.sentTo(chatId, id)), sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
-          streamView: () => this.deps.streamView?.({
+          streamView: count => this.deps.streamView?.({
             hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
-          }, workspaceId, chatId) ?? "standard",
+          }, workspaceId, chatId, count) ?? "standard",
           room: () => this.room(sender, turnId),
           said: () => this.deps.transcript?.said?.({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId, limit: SAID_BEFORE }) ?? { messages: [], older: false },
           dispatch: dispatch && (() => dispatch(() => {

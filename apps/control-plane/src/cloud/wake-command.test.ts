@@ -19,7 +19,7 @@ describe("a wake's one command", () => {
     const f = machine();
     expect(await f.exec(wake("a", 3))).toEqual({ exitCode: 0, stdout: "zeros-wake-started-pin\n" });
     expect(f.startedWith()).toBe(token("a"));
-    expect(f.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PIN}\nZEROS_WORKSPACE_ID=fixture\n`);
+    expect(f.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PIN}\nZEROS_WORKSPACE_ID=fixture\nCLOUD_V2_FAST_WAKE_ENABLED=true\n`);
     expect(f.calls().slice(0, 2)).toEqual(["reset-failed zeros-worker.service", "restart zeros-worker.service"]);
     await f.settled();
     expect([f.has("active"), f.has("enabled")]).toEqual([true, true]);
@@ -28,10 +28,10 @@ describe("a wake's one command", () => {
   it("starts the previous release with its own settings, never one version with the other's", async () => {
     const f = machine({ runtime: "previous" });
     expect((await f.exec(wake("a", 1, { keep: true }))).stdout).toBe("zeros-wake-started-kept\n");
-    expect(f.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PREVIOUS}\nZEROS_WORKSPACE_ID=fixture\n`);
+    expect(f.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PREVIOUS}\nZEROS_WORKSPACE_ID=fixture\nCLOUD_V2_FAST_WAKE_ENABLED=true\n`);
     const current = machine();
     expect((await current.exec(wake("a", 1, { keep: true }))).stdout).toBe("zeros-wake-started-pin\n");
-    expect(current.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PIN}\nZEROS_WORKSPACE_ID=fixture\n`);
+    expect(current.read(ENV)).toBe(`CLOUD_V2_RUNTIME_SHA256=${PIN}\nZEROS_WORKSPACE_ID=fixture\nCLOUD_V2_FAST_WAKE_ENABLED=true\n`);
   });
 
   it.each([
@@ -67,17 +67,35 @@ describe("a wake's one command", () => {
     // A worker still running from before, on the sign-in it read then.
     f.write(TOKEN, token("z")); await f.exec("systemctl restart zeros-worker.service");
     f.fail("restart zeros-worker.service");
-    expect((await f.exec(wake("a", 1))).exitCode).not.toBe(0);
+    const failed = await f.exec(wake("a", 1));
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stdout).toContain("zeros-restart-failed-1");
+    expect(f.calls().filter(call => call === "restart zeros-worker.service")).toHaveLength(7);
     f.mend("restart zeros-worker.service");
     expect((await f.exec(wake("a", 1))).stdout.split("\n")).toContain("zeros-wake-started-pin");
     expect(f.startedWith()).toBe(token("a"));
-  });
+  }, 10_000);
 
   it("signs in again when the machine carries this number for another sign-in, as a copy of a machine does", async () => {
     const f = machine();
     await f.exec(wake("b", 1)); await f.settled();
     expect((await f.exec(wake("a", 1))).stdout).toBe("zeros-wake-started-pin\n");
     expect(f.startedWith()).toBe(token("a"));
+  });
+
+  it("keeps the lock across restart retries so a waiting, newer sign-in wins", async () => {
+    const f = machine();
+    f.failRestarts(9, 5);
+    const first = f.exec(wake("a", 1));
+    await f.began("restart zeros-worker.service");
+    const next = f.signIn("b", false, later(1));
+    expect((await first).stdout).toContain("zeros-wake-started-pin");
+    expect((await next).exitCode).toBe(0);
+    await f.settled();
+    expect(f.starts()).toBe(2);
+    expect(f.startedWith()).toBe(token("b"));
+    expect((await f.exec(wake("a", 1))).stdout).toBe("zeros-wake-late\n");
+    expect(f.starts()).toBe(2);
   });
 
   it("waits for an install or another sign-in to finish", async () => {

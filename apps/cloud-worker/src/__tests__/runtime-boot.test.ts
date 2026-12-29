@@ -33,3 +33,10 @@ it("reads the workspace link scheme only when it names a copy of Zeros", () => {
   expect(readBootEnvironment(environment, undefined)).not.toHaveProperty("linkScheme");
   expect(readBootEnvironment({ ...environment, CLOUD_V2_LINK_SCHEME: "https" }, undefined)).not.toHaveProperty("linkScheme");
 });
+
+it("captures a wake only when sign-in requests the shorter path", () => {
+  const env = { CLOUD_V2_API_URL: "https://fixture.example.test", CLOUD_V2_RUNTIME_SHA256: "a".repeat(64), ZEROS_WORKSPACE_ID: randomUUID() };
+  expect(readBootEnvironment(env).fastWake).toBeUndefined();
+  expect(readBootEnvironment({ ...env, CLOUD_V2_FAST_WAKE_ENABLED: "false" }).fastWake).toBeUndefined();
+  expect(readBootEnvironment({ ...env, CLOUD_V2_FAST_WAKE_ENABLED: "true" }).fastWake).toBe(true);
+});

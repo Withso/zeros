@@ -1,3 +1,4 @@
+import { TransferPacer } from "../checkout-transfer";
 import { mf, start } from "../../../../../apps/relay/test/harness";
 import { inspect } from "../../../../../apps/relay/test/client";
 import { RemoteHostsService } from "../service";
@@ -658,3 +659,45 @@ it("changes pace on the same live connection and keeps large reads behind the co
   await expect.poll(() => live.slow).toBe(false);
   expect(pace).toHaveBeenLastCalledWith(false);
 }, 15_000);
+
+it("paces full terminal answers for older apps without delaying typing, Ctrl-C or short answers", async () => {
+  await mf.dispose();
+  await start("1", "dev", { SLOW_AFTER_DAILY: "1" });
+  onTestFinished(async () => { await mf.dispose(); await start(); });
+  const c = await setup({}, false, undefined, {}, [...FULL, "edit", "terminal"]);
+  const terminalId = randomUUID(), other = randomUUID(), sent = vi.fn();
+  const page = { terminalId, output: "\x1b[0m".repeat(8192), next: 32_768, gap: false };
+  c.h.port.terminalIsolation = () => "anyone";
+  c.h.port.terminal = async (_native, _repo, scope, command) => {
+    if (command.operation !== "PTY_LIST") return { terminalId };
+    if ("terminalId" in command.params && command.params.terminalId === terminalId) {
+      void scope.answer?.then(sent);
+      return page;
+    }
+    return { terminalId: other, output: "$ ", next: 2, gap: false };
+  };
+  const direct = await c.connect();
+  expect(await direct.enableRelay()).toBe(true);
+  const { workspaceId } = (await direct.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const dest = { kind: "workspace" as const, hostId: HOST, workspaceId };
+  expect(c.select("relay")).toBe(true);
+  const live = await c.connect();
+  const room = await inspect(c.store.get(HOST)!.carriers.relay!.roomId);
+  await room.impair("daily");
+  await live.read("workspace.list");
+  await expect.poll(() => live.slow).toBe(true);
+  let release!: () => void;
+  const take = vi.spyOn(TransferPacer.prototype, "take").mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+  try {
+    const pending = live.read("PTY_LIST", dest, { terminalId, after: 0 });
+    await expect.poll(() => take.mock.calls.length).toBe(1);
+    expect(take).toHaveBeenCalledWith(Buffer.byteLength(JSON.stringify(page)));
+    expect((await live.read("PTY_LIST", dest, { terminalId: other, after: 0 })).ok).toBe(true);
+    expect((await live.operate("PTY_WRITE", dest, { terminalId, data: "a\x03" })).ok).toBe(true);
+    expect(take).toHaveBeenCalledOnce();
+    expect(sent).not.toHaveBeenCalled();
+    release();
+    expect((await pending).ok).toBe(true);
+    expect(sent).toHaveBeenCalledOnce();
+  } finally { release?.(); take.mockRestore(); }
+}, 20_000);

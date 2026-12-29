@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { timedCommand, waitedMs } from "./command-time.js";
+import { commandPressure, timedCommand, waitedMs } from "./command-time.js";
 
 describe("a command that measures itself on the machine", () => {
   const directory = mkdtempSync(join(tmpdir(), "zeros-command-time-")), uptime = join(directory, "uptime");
@@ -33,6 +33,25 @@ describe("a command that measures itself on the machine", () => {
       expect(run(shell, `printf '%s\\n' '${to}' > ${uptime}; bash -c 'exit 3'`)).toEqual({ code: 3, out: "", err: "" });
     }
   });
+  it.each(shells)("samples only the fast wake and keeps partial totals and exit status in %s", shell => {
+    const file = join(directory, "io");
+    writeFileSync(file, "some avg10=0 avg60=0 avg300=0 total=32\nfull avg10=0 avg60=0 avg300=0 total=7\n");
+    const command = `echo zeros-wake-install; echo 'some a b c total=38' >${file}; bash -c 'exit 3'`;
+    const result = spawnSync(shell, ["-c", timedCommand(command, true).replaceAll("/proc/pressure", directory)], { encoding: "utf8" });
+    expect(result.status).toBe(3);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain("zeros-wake-install\n");
+    expect(commandPressure(result.stdout)).toEqual({ before: { ioSomeUs: 32, ioFullUs: 7 }, after: { ioSomeUs: 38 } });
+    expect(commandPressure(run(shell, "echo plain").out)).toEqual({});
+  });
+
+  it("rejects non-numeric, unsafe and unknown fields even in a machine's answer", () => {
+    expect(commandPressure("zeros-psi-before-cpu-some-0\r\nzeros-psi-after-cpu-full-42\nzeros-psi-after-io-full-9007199254740992\n" +
+      "zeros-psi-before-io-full-private\nzeros-psi-after-io-some-7 with text\nzeros-psi-after-other-full-22")).toEqual({
+      before: { cpuSomeUs: 0 }, after: { cpuFullUs: 42 },
+    });
+  });
+
   it.skipIf(process.platform !== "linux")("measures a real command", () => {
     const out = execFileSync("sh", ["-c", timedCommand("bash -c 'sleep 0.3; echo zeros-wake-started-pin'")], { encoding: "utf8" });
     expect(out).toMatch(/^zeros-wake-started-pin\nzeros-ran-(\d+)\n$/);

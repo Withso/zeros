@@ -69,7 +69,7 @@ export async function selectUsage(tx: Tx, owner: string, machines: string[], sel
         THEN least(remote_usage_rooms.next_at, now()) ELSE remote_usage_rooms.next_at END`, [own.map(row => row.id), owner, selected]);
 }
 
-async function attributedTo(tx: Tx, owner: string, selected: string | null) {
+export async function attributedTo(tx: Tx, owner: string, selected: string | null) {
   const ids = await memberships(tx, owner);
   if (selected && ids.includes(selected)) return selected;
   const plans = await organizationPlans(tx, ids);
@@ -80,8 +80,14 @@ async function attributedTo(tx: Tx, owner: string, selected: string | null) {
   return paid.length === 1 ? paid[0]! : null;
 }
 
+export function usageMonth(now: number) {
+  const time = new Date(now);
+  const month = (offset: number) => new Date(Date.UTC(time.getUTCFullYear(), time.getUTCMonth() + offset, 1));
+  return { from: month(0), until: month(1) };
+}
+
 async function add(tx: Tx, machine: string, org: string | null, user: string | null, now: number, messages: number, bytes: number) {
-  const time = new Date(now), month = (offset: number) => new Date(Date.UTC(time.getUTCFullYear(), time.getUTCMonth() + offset, 1));
+  const time = new Date(now), { from, until } = usageMonth(now);
   if (org) {
     // The room claim serializes observations for this machine, including a replacement counter in the same hour.
     const prior = (await tx.query<{ amount: string }>(`SELECT amount FROM organization_usage
@@ -91,7 +97,7 @@ async function add(tx: Tx, machine: string, org: string | null, user: string | n
   }
   await tx.query(`INSERT INTO remote_usage_months(org_id, user_id, period_start, period_end, messages, bytes) VALUES ($1,$2,$3,$4,$5,$6)
     ON CONFLICT (org_id, user_id, period_start) DO UPDATE SET messages=remote_usage_months.messages+excluded.messages,
-      bytes=remote_usage_months.bytes+excluded.bytes`, [org, org ? null : user, month(0), month(1), messages, bytes]);
+      bytes=remote_usage_months.bytes+excluded.bytes`, [org, org ? null : user, from, until, messages, bytes]);
 }
 
 type Claim = { id: string; room_id: string; slot: string; registered_by: string; seen: string };

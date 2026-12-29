@@ -1,5 +1,8 @@
+import { createInterface } from "node:readline";
+import type { Duplex } from "node:stream";
+import { INSIDE } from "../space/inside";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -248,3 +251,53 @@ it.skipIf(process.platform !== "linux")("answers everybody else while it clears 
   await host.forget("blue-fox");
   await vi.waitFor(() => expect(readdirSync(join(root, "spaces"))).toEqual([]), { timeout: 20_000 });
 }, 240_000);
+
+it.skipIf(process.platform !== "linux")("a terminal in a closed space waits for its own reader without holding up other jobs", async () => {
+  const cwd = folder();
+  const child = spawn("/usr/bin/python3", ["-I", "-S", "-c", INSIDE, "3", "0"], {
+    cwd, stdio: ["ignore", "ignore", "ignore", "pipe"],
+  });
+  const control = child.stdio[3] as Duplex;
+  const lines = createInterface({ input: control });
+  onTestFinished(() => { lines.close(); control.destroy(); child.kill(); });
+  const write = (request: object) => control.write(JSON.stringify(request) + "\n");
+  const output: string[] = [];
+  let received = 0, finished = false, reading = false;
+  lines.on("line", line => {
+    const message = JSON.parse(line);
+    if (message.id === "shell" && message.out) {
+      received += Buffer.from(message.out, "base64").length;
+      if (reading) write({ to: "shell", read: true });
+    }
+    if (message.id === "other" && message.out) output.push(Buffer.from(message.out, "base64").toString());
+    if (message.id === "shell" && message.exit === 0) finished = true;
+  });
+  write({ id: "shell", cwd, argv: ["/usr/bin/head", "-c", "1048576", "/dev/zero"], size: [80, 24] });
+  await vi.waitFor(() => expect(received).toBeGreaterThan(0));
+  const first = received;
+  write({ id: "other", cwd, argv: ["/usr/bin/printf", "answer"] });
+  await vi.waitFor(() => expect(output).toEqual(["answer"]));
+  expect(received).toBe(first);
+  expect(first).toBeLessThanOrEqual(65536);
+  reading = true;
+  write({ to: "shell", read: true });
+  await vi.waitFor(() => expect(finished).toBe(true), { timeout: 5000 });
+  expect(received).toBe(1048576);
+});
+
+posixOnly("lets the host hold a closed space's next chunk while it still takes input", async () => {
+  const { terminal, jobs } = made(), { pty } = terminal();
+  await pty.ready;
+  const more = vi.fn(), job = jobs[0]!;
+  pty.pause!();
+  job.options.readNext!(more);
+  pty.write("\x03");
+  expect(job.typed).toEqual(["\x03"]);
+  expect(more).not.toHaveBeenCalled();
+  pty.resume!();
+  pty.resume!();
+  expect(more).toHaveBeenCalledOnce();
+  job.options.readNext!(more);
+  expect(more).toHaveBeenCalledTimes(2);
+  job.exit(0);
+});

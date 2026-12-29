@@ -9,10 +9,15 @@ describe("a wake's services with CLOUD_V2_FAST_WAKE_ENABLED", () => {
   it("reports a failed restart without leaking command output", async () => {
     const f = machine();
     f.fail("restart zeros-worker.service");
+    const at = performance.now();
     const result = await f.signIn("a");
-    expect(result.stdout.trim()).toBe("zeros-restart-failed-1");
+    const elapsed = performance.now() - at;
+    expect(elapsed).toBeGreaterThanOrEqual(4_400);
+    expect(elapsed).toBeLessThan(7_000);
+    expect(f.calls().filter(call => call === "restart zeros-worker.service")).toHaveLength(6);
+    expect(result.stdout.trim().split("\n")).toEqual([...[2, 3, 4, 5, 6].map(n => `zeros-restart-retry-${n}-1`), "zeros-restart-failed-1"]);
     expect(f.starts()).toBe(0);
-  });
+  }, 10_000);
 
   it("starts the worker before anything is switched on, and answers while systemd still holds that up", async () => {
     const f = machine();
