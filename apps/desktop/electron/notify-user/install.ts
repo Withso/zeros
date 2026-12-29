@@ -1,7 +1,7 @@
 import { cloudWorkspaceDocumentTitle } from "../../shared/workspace-title";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { app, BrowserWindow, Notification, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, Notification, powerMonitor, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
 import { emitEvent, getMainWindow, openMainWindowForNavigation } from "../ipc/events";
 import { setCommand } from "../ipc/router";
@@ -28,6 +28,12 @@ const agentMessages = {
 const askMac = () => macNotificationPermission(true).catch(() => {});
 
 export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): void; remote: RemoteNoticeSink; dispose(): void } {
+  const mac = process.platform === "darwin";
+  const profile = mac ? app.getPath("userData") : null;
+  let account = getSessionUserForMain()?.accountId ?? null;
+  const hash = (value: string) => createHash("sha256").update(value).digest("base64url");
+  // Only scoped IDs are safe to remove after a restart. Older alerts have no account or app profile.
+  const notificationId = (key: string) => mac ? "chat:" + hash(JSON.stringify([profile, account, key])) : key;
   // Keep each shown notification referenced, or its click handler can be collected.
   const shown = new Map<string, Notification>();
   const pending = new Map<string, symbol>();
@@ -64,7 +70,8 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     pending.delete(key);
     if (permission === "denied" || permission === "not-determined" || center.isInFocusedView(target) || !Notification.isSupported()) return false;
     const title = `Zeros · ${workspaceName.trim() || "Workspace"}`;
-    const notification = new Notification({ id: key, groupId: key, title, body });
+    const id = notificationId(key);
+    const notification = new Notification({ id, groupId: id, title, body });
     notification.on("click", () => { if (shown.get(key) === notification) open(target); });
     shown.get(key)?.close();
     shown.delete(key);
@@ -81,21 +88,42 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     }
     return true;
   };
-  const windowFocused = () => !!BrowserWindow.getFocusedWindow() && BrowserWindow.getFocusedWindow() === getMainWindow();
+  const windowFocused = () => {
+    const window = getMainWindow();
+    return !!window && BrowserWindow.getFocusedWindow() === window;
+  };
+  let page: WebContents | undefined;
+  let locked = mac && powerMonitor.getSystemIdleState(1) === "locked";
+  let suspended = false;
+  const inFront = () => {
+    const win = getMainWindow();
+    return !!win && win.webContents === page && BrowserWindow.getFocusedWindow() === win && win.isVisible() && !win.isMinimized() &&
+      !locked && !suspended && !page.isCrashed();
+  };
+  const dismiss = (key: string) => {
+    pending.delete(key);
+    const notification = shown.get(key);
+    shown.delete(key);
+    try {
+      if (notification) notification.close();
+      else Notification.remove(notificationId(key));
+    } catch { /* Notification Center may be unavailable. */ }
+  };
   let asked = false;
   const center = new NotifyUserCenter({
     now: () => Date.now(),
-    focused: windowFocused,
+    focused: mac ? inFront : windowFocused,
+    dismiss: mac ? dismiss : undefined,
     show: (target, workspaceName, body, turnKey) => { void show(target, workspaceName, body, turnKey).catch(() => {}); },
     attention: arrival => emitEvent(NOTIFY_USER_ATTENTION_EVENT, { workspaceId: arrival.workspaceId, chatId: arrival.chatId } satisfies NotifyUserChat),
   });
 
   // A notification names one account's chat; it must not stay clickable, or
   // open that chat in the window, after another account signs in.
-  let account = getSessionUserForMain()?.accountId ?? null;
   const stopSessionWatch = onMainAuthSessionChanged(() => {
     const next = getSessionUserForMain()?.accountId ?? null;
     if (next === account) return;
+    if (mac) center.setChatsInView([]);
     account = next;
     closeShown();
     shownTurns.clear();
@@ -104,25 +132,27 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     applyBadge();
   });
 
-  const hash = (value: string) => createHash("sha256").update(value).digest("base64url");
   const remote: RemoteNoticeSink = {
     show: ({ chatId, workspaceName, kind, about }) => {
       void show({ chatId }, workspaceName.slice(0, 120), agentMessages[kind], hash(about)).catch(() => {});
     },
     close: prefix => {
       const from = notifyUserViewKey({ chatId: prefix });
-      for (const key of pending.keys()) if (key.startsWith(from)) pending.delete(key);
-      for (const [key, notification] of shown) if (key.startsWith(from)) {
+      // Only host and workspace prefixes end in a colon. Chat IDs are URI-encoded.
+      const matches = (key: string) => prefix.endsWith(":") ? key.startsWith(from) : key === from;
+      for (const key of pending.keys()) if (matches(key)) pending.delete(key);
+      for (const [key, notification] of shown) if (matches(key)) {
         notification.close();
         shown.delete(key);
       }
-      if (pendingOpen && notifyUserViewKey(pendingOpen).startsWith(from)) pendingOpen = null;
+      if (pendingOpen && matches(notifyUserViewKey(pendingOpen))) pendingOpen = null;
     },
   };
   const requireMainFrame = (event: IpcMainInvokeEvent) => {
     const window = getMainWindow();
     if (!window || window.isDestroyed() || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
       throw new Error("Notifications require the app window.");
+    return window;
   };
   const text = (value: unknown, max: number, allowEmpty = false) => {
     if (typeof value !== "string" || value.length > max || (!allowEmpty && !value.trim())) throw new Error("Invalid notification.");
@@ -181,21 +211,58 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
       ...(organizationId ? { organizationId } : {}),
       workspaceName: text(args.workspaceName, 120, true), chatTitle: chatTitle(args.chatTitle), kind: args.kind, turnKey: turnKey(args.turnId) });
   });
-  /** A page that is gone shows no chat; the next one says anew what is on screen. A navigation that only starts may still
-   * be stopped, and the page that stays wouldn't say it again. */
-  const watched = new WeakSet<WebContents>();
-  const clearViewWithPage = (contents: WebContents) => {
-    if (watched.has(contents)) return;
-    watched.add(contents);
-    contents.on("render-process-gone", () => center.setChatsInView([]));
-    contents.on("did-fail-load", (_event, code, _text, _url, isMainFrame) => { if (isMainFrame && code !== -3) center.setChatsInView([]); });
+  const refresh = () => center.refreshFocus();
+  const interrupt = () => center.refreshFocus(false);
+  const lock = () => { locked = true; interrupt(); };
+  const unlock = () => { locked = false; refresh(); };
+  const suspend = () => { suspended = true; interrupt(); };
+  const resume = () => { suspended = false; refresh(); };
+  if (mac) {
+    powerMonitor.on("lock-screen", lock);
+    powerMonitor.on("unlock-screen", unlock);
+    powerMonitor.on("suspend", suspend);
+    powerMonitor.on("resume", resume);
+  }
+  let detach = () => {};
+  const watchPage = (win: BrowserWindow) => {
+    const contents = win.webContents;
+    if (page === contents) return;
+    detach();
+    page = contents;
+    const clear = () => center.setChatsInView([]);
+    // Aborted navigations can leave the current page in place without another view report.
+    const failed = (_event: unknown, code: number, _text: string, _url: string, main: boolean) => {
+      if (main && code !== -3) clear();
+    };
+    contents.on("render-process-gone", clear);
+    contents.on("did-fail-load", failed);
+    if (mac) {
+      contents.on("did-navigate", clear);
+      win.on("focus", refresh).on("show", refresh).on("restore", refresh);
+      win.on("blur", interrupt).on("hide", interrupt).on("minimize", interrupt);
+    }
+    detach = () => {
+      clear();
+      page = undefined;
+      contents.off("render-process-gone", clear);
+      contents.off("did-fail-load", failed);
+      contents.off("destroyed", detach);
+      if (mac) {
+        contents.off("did-navigate", clear);
+        win.off("focus", refresh).off("show", refresh).off("restore", refresh);
+        win.off("blur", interrupt).off("hide", interrupt).off("minimize", interrupt);
+      }
+      detach = () => {};
+    };
+    contents.once("destroyed", detach);
   };
-  /** Worker chat keys on screen in the window; replaced whole on every change. */
   setCommand("notify_user_view", (args, event) => {
-    requireMainFrame(event);
+    const win = requireMainFrame(event);
+    if (mac && args.accountId !== account) return false;
     if (!Array.isArray(args.chats) || args.chats.length > 64) throw new Error("Invalid chats in view.");
-    center.setChatsInView(args.chats.map(chat => text(chat, 600)));
-    clearViewWithPage(event.sender);
+    const keys = args.chats.map(chat => text(chat, 600));
+    watchPage(win);
+    center.setChatsInView(keys);
     return true;
   });
   setCommand("notify_user_badge", (args, event) => {
@@ -220,6 +287,15 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
         workspaceName: cloudWorkspaceDocumentTitle(event.workspace), chatTitle: event.chat.title, kind: event.kind, turnKey: event.turnKey, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
     },
     remote,
-    dispose: () => { stopSessionWatch(); stopNotificationWatch(); closeShown(); badgeCount = 0; applyBadge(); },
+    dispose: () => {
+      detach();
+      if (mac) {
+        powerMonitor.off("lock-screen", lock);
+        powerMonitor.off("unlock-screen", unlock);
+        powerMonitor.off("suspend", suspend);
+        powerMonitor.off("resume", resume);
+      }
+      stopSessionWatch(); stopNotificationWatch(); closeShown(); badgeCount = 0; applyBadge();
+    },
   };
 }

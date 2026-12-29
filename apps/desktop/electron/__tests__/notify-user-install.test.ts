@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NOTIFY_USER_KINDS, type NotifyUserEvent } from "@zeros/protocol/notify-user";
 import type { LocalCommandApprovalView } from "../local-commands/service";
 
@@ -9,6 +9,9 @@ const h = vi.hoisted(() => ({
   settings: new Map<string, string>(),
   notificationSupported: vi.fn(() => true),
   focused: false,
+  profile: "installed",
+  remove: vi.fn(),
+  power: null as unknown as EventEmitter,
   permission: vi.fn(async (_request?: boolean): Promise<string> => "authorized"),
   openSettings: vi.fn(),
   badge: vi.fn((_count: number) => true),
@@ -33,10 +36,12 @@ vi.mock("../ipc/commands/app", () => ({
   setAppSetting: (key: string, value: string) => h.settings.set(key, value),
 }));
 vi.mock("electron", () => ({
-  app: { setBadgeCount: h.badge },
+  app: { setBadgeCount: h.badge, getPath: () => h.profile },
+  get powerMonitor() { return h.power; },
   BrowserWindow: { getFocusedWindow: () => h.focused ? h.window : null },
   shell: { openExternal: h.openSettings },
   Notification: class {
+    static remove = h.remove;
     static isSupported() { return h.notificationSupported(); }
     private readonly row: typeof h.open[number];
     constructor(options: { title: string }) { this.row = { ...options, closed: false }; h.open.push(this.row); }
@@ -71,10 +76,16 @@ function takeOpen() {
 }
 
 function invoke(name: string, args: Record<string, unknown> = {}) {
-  const webContents = Object.assign(new EventEmitter(), { mainFrame: {} });
-  h.window = { isDestroyed: () => false, webContents };
+  h.window ??= { isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { mainFrame: {} }) };
+  const { webContents } = h.window;
   return h.commands.get(name)?.(args, { sender: webContents, senderFrame: webContents.mainFrame });
 }
+
+beforeEach(() => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  h.remove.mockClear();
+});
+afterEach(() => { vi.restoreAllMocks(); });
 
 beforeEach(() => { h.account = "account-a"; h.window = null; h.focused = false; h.settings.clear(); h.notificationSupported.mockClear(); h.permission.mockClear(); h.openSettings.mockClear(); h.badge.mockClear(); h.listeners.clear(); h.commands.clear(); h.open.length = 0; });
 
@@ -400,4 +411,168 @@ it.each([
   await new Promise(resolve => setTimeout(resolve, 5));
   expect(h.open).toHaveLength(1);
   notify.dispose();
+});
+
+it("preserves delivered alerts outside macOS", async () => {
+  vi.useFakeTimers();
+  const notify = installNotifyUser();
+  try {
+    await invoke("notify_user_agent", { chatId: "a", workspaceName: "W", kind: "finished" });
+    h.focused = true;
+    invoke("notify_user_view", { chats: ["local:a"] });
+    vi.advanceTimersByTime(1000);
+    expect(h.open[0]).toMatchObject({ id: "local:a", closed: false });
+    expect(h.remove).not.toHaveBeenCalled();
+  } finally { notify.dispose(); vi.useRealTimers(); }
+});
+
+it("keeps a second remote chat whose name starts with the settled chat's full name", async () => {
+  const notify = installNotifyUser();
+  try {
+    const chat = "remote:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:a";
+    for (const chatId of [chat, chat + "b"]) notify.remote.show({ chatId, workspaceName: "W", kind: "answer", about: "request" });
+    await vi.waitFor(() => expect(h.open).toHaveLength(2));
+    h.window = null;
+    h.open[1]!.click!();
+    notify.remote.close(chat);
+    expect(h.open.map(n => n.closed)).toEqual([true, false]);
+    expect(takeOpen()).toEqual({ chatId: chat + "b" });
+  } finally { notify.dispose(); }
+});
+
+describe("Mac alerts for seen chats", () => {
+  const send = (chatId: string) => invoke("notify_user_agent", { chatId, workspaceName: "W", kind: "answer" });
+  const view = (...chats: string[]) => invoke("notify_user_view", { chats, accountId: h.account });
+  const makeWindow = () => Object.assign(new EventEmitter(), {
+    isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+    webContents: Object.assign(new EventEmitter(), { mainFrame: {}, isCrashed: () => false }),
+  });
+  let win: ReturnType<typeof makeWindow>;
+  let notify: ReturnType<typeof installNotifyUser>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    h.profile = "installed";
+    h.power = Object.assign(new EventEmitter(), { getSystemIdleState: () => "active" });
+    h.window = win = makeWindow();
+    notify = installNotifyUser();
+  });
+  afterEach(() => { notify.dispose(); vi.useRealTimers(); });
+
+  it("counts visible panes independently and leaves the other alert clickable and the Dock unchanged", async () => {
+    const cloud = event("0f0e0d0c-0b0a-4908-8706-050403020180");
+    const remote = "remote:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:a";
+    await send("a");
+    await send("ab");
+    notify.receiveDevice(cloud);
+    notify.remote.show({ chatId: remote, workspaceName: "W", kind: "finished", about: "turn" });
+    await vi.advanceTimersByTimeAsync(0);
+    view("local:a");
+    vi.advanceTimersByTime(800);
+    expect(h.open.map(n => n.closed)).toEqual([false, false, false, false]);
+    h.focused = true;
+    win.emit("focus");
+    vi.advanceTimersByTime(250);
+    view("local:a", cloud.workspace.id + "/chat-a", "local:" + remote);
+    vi.advanceTimersByTime(249);
+    expect(h.open.every(n => !n.closed)).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(h.open.map(n => n.closed)).toEqual([true, false, false, false]);
+    vi.advanceTimersByTime(250);
+    expect(h.open.map(n => n.closed)).toEqual([true, false, true, true]);
+    expect(h.badge).not.toHaveBeenCalled();
+    h.window = null;
+    h.open[1]!.click!();
+    expect(takeOpen()).toEqual({ chatId: "ab" });
+  });
+
+  it.each(["blur", "minimize", "hide", "lock", "sleep", "leave", "reload", "crash"])("starts over after %s", async cause => {
+    await send("a");
+    h.focused = true;
+    view("local:a");
+    vi.advanceTimersByTime(499);
+    switch (cause) {
+      case "lock": h.power.emit("lock-screen"); break;
+      case "sleep": h.power.emit("suspend"); break;
+      case "leave": view(); break;
+      case "reload": win.webContents.emit("did-navigate"); break;
+      case "crash": win.webContents.emit("render-process-gone"); break;
+      default: win.emit(cause);
+    }
+    vi.advanceTimersByTime(700);
+    switch (cause) {
+      case "lock": h.power.emit("unlock-screen"); break;
+      case "sleep": h.power.emit("resume"); break;
+      case "blur": win.emit("focus"); break;
+      case "minimize": win.emit("restore"); break;
+      case "hide": win.emit("show"); break;
+      default: view("local:a");
+    }
+    vi.advanceTimersByTime(499);
+    expect(h.open[0]!.closed).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(h.open[0]!.closed).toBe(true);
+  });
+
+  it("retires a pending permission check, suppresses arrivals in view and keeps a later alert", async () => {
+    let allow!: (answer: string) => void;
+    h.permission.mockImplementationOnce(() => new Promise(resolve => { allow = resolve; }));
+    const waiting = send("a");
+    h.focused = true;
+    view("local:a");
+    vi.advanceTimersByTime(300);
+    expect(await send("a")).toBe(false);
+    vi.advanceTimersByTime(200);
+    view();
+    allow("authorized");
+    expect(await waiting).toBe(false);
+    await send("a");
+    vi.advanceTimersByTime(1000);
+    expect(h.open.map(n => n.closed)).toEqual([false]);
+  });
+
+  it("only removes matching account and profile identifiers from a prior launch", async () => {
+    await send("a");
+    const id = h.open[0]!.id;
+    expect(id).toEqual(expect.any(String));
+    expect(id).not.toBe("local:a");
+    notify.dispose();
+    notify = installNotifyUser();
+    h.focused = true;
+    view("local:a");
+    vi.advanceTimersByTime(500);
+    expect(h.remove.mock.calls).toEqual([[id]]);
+    view("local:b");
+    vi.advanceTimersByTime(499);
+    sessionChanged("account-b");
+    invoke("notify_user_view", { accountId: "account-a", chats: ["local:a"] });
+    vi.advanceTimersByTime(500);
+    expect(h.remove).toHaveBeenCalledTimes(1);
+    view("local:a");
+    vi.advanceTimersByTime(500);
+    expect(h.remove.mock.calls[1]![0]).not.toBe(id);
+    notify.dispose();
+    h.profile = "development";
+    h.account = "account-a";
+    notify = installNotifyUser();
+    view("local:a");
+    vi.advanceTimersByTime(500);
+    expect(h.remove.mock.calls[2]![0]).not.toBe(id);
+  });
+
+  it("cannot use an old window's view or page events for the next window", async () => {
+    await send("a");
+    h.focused = true;
+    view("local:a");
+    vi.advanceTimersByTime(400);
+    h.window = makeWindow();
+    expect(() => h.commands.get("notify_user_view")!({ chats: ["local:a"], accountId: h.account },
+      { sender: win.webContents, senderFrame: win.webContents.mainFrame })).toThrow("app window");
+    vi.advanceTimersByTime(500);
+    expect(h.open[0]!.closed).toBe(false);
+    view("local:a");
+    win.webContents.emit("render-process-gone");
+    vi.advanceTimersByTime(500);
+    expect(h.open[0]!.closed).toBe(true);
+  });
 });

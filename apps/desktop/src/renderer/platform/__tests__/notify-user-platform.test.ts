@@ -28,7 +28,7 @@ vi.mock("../../state/projects-store", async original => ({
 }));
 vi.mock("../local-links", () => ({ openLocalLink: state.open, resolveLocalLinkScheme: async () => "zeros" }));
 vi.mock("../team-sharing-state", () => ({ myUserId: () => "my-user" }));
-import { chatUnread, resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
+import { chatUnread, registerChatInView, resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
 import { useSessionsStore } from "../../features/agent/sessions-store";
 import { cloudScopedId } from "../bridge/cloud-workspace-key";
 import { useWorkspaceStore } from "../../state/workspace-store";
@@ -347,4 +347,29 @@ describe("NotifyUser in the renderer", () => {
       stop();
     }
   });
+});
+
+it("withdraws the Mac view while hidden and republishes the current deck and side chat when visible", () => {
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  vi.stubGlobal("document", page);
+  setChatsInView(["a"]);
+  const stop = startNotifyUser("account-a");
+  try {
+    page.visibilityState = "hidden";
+    page.dispatchEvent(new Event("visibilitychange"));
+    setChatsInView([scoped("b")]);
+    const collapse = registerChatInView("c");
+    page.visibilityState = "visible";
+    page.dispatchEvent(new Event("visibilitychange"));
+    collapse();
+    stop();
+    page.dispatchEvent(new Event("visibilitychange"));
+    expect(state.invokes.filter(call => call.cmd === "notify_user_view").map(call => call.args)).toEqual(
+      [["local:a"], [], [ws + "/b", "local:c"], [ws + "/b"], []].map(chats => ({ chats, accountId: "account-a" })),
+    );
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
 });
