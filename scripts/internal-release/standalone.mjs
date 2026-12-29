@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { windowsProgram } from "./windows-program.mjs";
 
-function unixLauncher(platform, nodeHash, managerHash, releaseHash) {
+function unixLauncher(platform, nodeHash, managerHash, releaseHash, next) {
   const installing = !!releaseHash;
   const hash = platform === "darwin" ? "/usr/bin/shasum -a 256" : "/usr/bin/sha256sum";
   const script = installing ? "manager.cjs" : "zeros.cjs";
@@ -13,9 +13,9 @@ base=$(CDPATH= cd -P "\${0%/*}" && pwd -P)
 verify() {
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
   sum=$(${hash} < "$1") || return 1
-  [ "\${sum%% *}" = "$2" ]
+  [ "\${sum%% *}" = "$2" ]${next ? ' || [ "\${sum%% *}" = "$3" ]' : ""}
 }
-verify "$base/node" "${nodeHash}" && verify "$base/${script}" "${managerHash}"${installing ? ` && verify "$base/release.json" "${releaseHash}"` : ""} || {
+verify "$base/node" "${nodeHash}"${next ? " " + next.node : ""} && verify "$base/${script}" "${managerHash}"${next ? " " + next.program : ""}${installing ? ` && verify "$base/release.json" "${releaseHash}"` : ""} || {
   echo "Cannot verify the Zeros launcher." >&2
   exit 1
 }
@@ -29,7 +29,7 @@ exec "$base/node" --no-global-search-paths "$base/${script}" ${installing ? 'ins
  * while its line goes on: Ctrl+C asks no "Terminate batch job", and the file can remove itself. The variables come back with
  * that, so whoever has one that changes Node takes the way below it.
  */
-export function windowsLauncher(nodeHash, managerHash, releaseHash) {
+export function windowsLauncher(nodeHash, managerHash, releaseHash, next) {
   const script = releaseHash ? "manager.cjs" : "zeros.cjs", at = name => `"%zeros_here%\\${name}"`;
   const run = `${at("node.exe")} --no-global-search-paths ${at(script)} ${releaseHash ? 'install "%~1" "%zeros_here%"' : "%*"}`;
   // Uninstall leaves the two files that still run, and the folders with them.
@@ -43,7 +43,7 @@ export function windowsLauncher(nodeHash, managerHash, releaseHash) {
     ...(releaseHash ? ['if "%~1"=="" goto :usage', 'if not "%~2"=="" goto :usage'] : []),
     'for %%d in ("%~dp0.") do set "zeros_here=%%~fd"',
     ...(releaseHash ? [] : ['for %%d in ("%~dp0..") do (set "zeros_base=%%~fd" & set "zeros_name=%%~nxd")']),
-    ...[["node.exe", nodeHash], [script, managerHash], ...(releaseHash ? [["release.json", releaseHash]] : [])].map(([name, hash]) => `call :verify ${at(name)} ${hash} ${hash} || goto :damaged`),
+    ...[["node.exe", nodeHash], [script, managerHash], ...(releaseHash ? [["release.json", releaseHash]] : [])].map(([name, hash]) => `call :verify ${at(name)} ${hash} ${next ? (name === script ? next.program : next.node) : hash} || goto :damaged`),
     ...names.map(name => `if defined ${name} goto :clean`),
     `goto :ended 2>nul || ${run}${releaseHash ? "" : ` && ((if not exist ${at(script)} ${last}) 2>nul)`}`,
     // This way ends on the line that started the command, too: the file may be another one by then. `call` puts in the number that
@@ -75,6 +75,14 @@ export function windowsLauncher(nodeHash, managerHash, releaseHash) {
 /** What a person calls. It starts only this Node and this program. */
 export const startFile = (platform, nodeHash, managerHash, releaseHash) =>
   platform === "win32" ? windowsLauncher(nodeHash, managerHash, releaseHash) : unixLauncher(platform, nodeHash, managerHash, releaseHash);
+
+/** Installed only for the duration of an exchange. No new line in the Windows file. */
+export function transitionFile(platform, before, after) {
+  if (![before.node, before.program, after.node, after.program].every(value => /^[a-f0-9]{64}$/.test(value)))
+    throw new Error("Invalid launcher fingerprint.");
+  return platform === "win32" ? windowsLauncher(before.node, before.program, undefined, after)
+    : unixLauncher(platform, before.node, before.program, undefined, after);
+}
 
 export function standaloneFiles(folder, releaseHash, managerHash, digest) {
   const windows = process.platform === "win32";
