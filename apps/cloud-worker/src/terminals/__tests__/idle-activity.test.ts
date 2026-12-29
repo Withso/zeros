@@ -123,7 +123,7 @@ it("delivers automatic, user, and legacy terminal writes in order", async () => 
 const stat = (parent: number, ticks: number, start: number) =>
   `100 (a name) with spaces) S ${parent} 0 0 0 0 0 0 0 0 0 ${ticks} 0 0 0 0 0 1 0 ${start}`;
 
-it("starts the sampler only by request and counts new terminal bytes once", async () => {
+it.skipIf(process.platform !== "linux")("starts the sampler only by request and counts new terminal bytes once", async () => {
   const off = await bootTerminal();
   expect(off.worker["programs"]).toBeUndefined();
   const { worker, program } = await bootTerminal("second", true);
@@ -140,7 +140,7 @@ it("starts the sampler only by request and counts new terminal bytes once", asyn
   expect(program).toHaveBeenCalledTimes(2);
 });
 
-it("keeps counting a busy terminal job detached before the first sample", async () => {
+it.skipIf(process.platform !== "linux")("keeps counting a busy terminal job detached before the first sample", async () => {
   const { worker, program, relay } = await bootTerminal("terminal", true);
   await relay.request(CLIENT_A, browserFrame("PTY_KILL", { sessionId: "terminal" }));
   fixture.processes.delete("100");
