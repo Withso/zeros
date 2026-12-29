@@ -130,9 +130,10 @@ export function ensureReposFromWorkspaces(workspaces: WorkspaceSeed[]): void {
         added_at: now,
       });
     }
-    separateRepoSlugs(added);
+    return separateRepoSlugs(added);
   });
-  tx.immediate(workspaces);
+  const offline = tx.immediate(workspaces);
+  if (offline && !db.inTransaction) checkedSlugs.set(db, offline);
 }
 
 const checkedSlugs = new WeakMap<ReturnType<typeof openZerosDb>, string[]>();
@@ -151,15 +152,16 @@ export function freeRepoSlug(base: string): string {
 
 // Older windows can send the original slug again. Resolve collisions in
 // registration order, keeping the existing index readable by those windows.
-function separateRepoSlugs(added: Set<string>): void {
+function separateRepoSlugs(added: Set<string>): string[] | undefined {
   const db = openZerosDb();
-  if (added.size) checkedSlugs.delete(db);
-  const missing = checkedSlugs.get(db);
+  const missing = added.size ? undefined : checkedSlugs.get(db);
   if (missing && !missing.some(root => canonicalRepoRoot(root, true))) return;
+  // Publish the cache only after the enclosing transaction commits.
+  checkedSlugs.delete(db);
   try {
-    const offline = db.transaction(() => {
-      // A missing folder keeps its registration-time identity. If it returns
-      // through a link, the next list read can join the two aliases again.
+    return db.transaction(() => {
+      // A missing root is provisional. Keep watching it even after the
+      // split so the next successful realpath can reunite aliases.
       const unavailable = new Set<string>();
       const roots = new Map<string, string>();
       const rootOf = (saved: string) => {
@@ -197,24 +199,43 @@ function separateRepoSlugs(added: Set<string>): void {
       for (const project of projects) {
         const slug = project.repo_slug;
         const root = rootOf(project.root_path);
-        if (!first.has(slug)) first.set(slug, root);
-        // An earlier offline root reserves its slug. A later offline root
-        // could be a dangling link to it, so wait to rename that one.
-        if (unavailable.has(project.root_path)) continue;
-        const taken = first.get(slug) !== root || (added.has(project.root_path) && reserved.has(slug));
+        const earlier = first.get(slug);
+        if (!earlier) first.set(slug, root);
+        const offline = unavailable.has(project.root_path);
+        if (offline) {
+          if (!earlier) continue;
+          // A newly discovered missing path can be a dangling link. Existing
+          // registrations must be separated even before their seeds are read.
+          if (added.has(project.root_path) && (unavailable.has(earlier) ||
+              !workspaces.some(w => w.placement === "local" && w.repo_root === root))) continue;
+        }
+        const taken = (earlier && earlier !== root) || (added.has(project.root_path) && reserved.has(slug));
         const preferred = assigned.get(root) ?? (taken ? null : slug);
         if (preferred === slug) { assigned.set(root, slug); continue; }
-        const rows = workspaces.filter(w => owner(w) === root && w.repo_slug === slug);
+        const owns = (w: typeof workspaces[number]) => offline
+          ? w.placement === "local" && w.repo_root === root : owner(w) === root;
+        const rows = workspaces.filter(w => w.repo_slug === slug && owns(w));
         const collides = (candidate: string) => rows.some(row => overlaps.get(row.repo_root, slug, candidate));
-        const previous = workspaces.find(w => owner(w) === root && !registered.has(w.repo_slug) &&
-          !workspaces.some(other => other.repo_slug === w.repo_slug && owner(other) !== root) &&
+        const previous = workspaces.find(w => !registered.has(w.repo_slug) && owns(w) &&
+          !workspaces.some(other => other.repo_slug === w.repo_slug && !owns(other)) &&
           !collides(w.repo_slug));
         const next = preferred || previous?.repo_slug || freeRepoSlug(slug);
         assigned.set(root, next);
         db.prepare("UPDATE repos SET repo_slug = ? WHERE id = ?").run(next, project.id);
         for (const row of rows) {
-          // A returning alias can already hold the same branch under both
-          // slugs. Retain that reservation instead of dropping either row.
+          // Only a confirmed alias can displace an archive. Its live
+          // checkout needs the public slug until the archive is restored.
+          if (preferred) {
+            const archives = db.prepare(`SELECT b.id, b.repo_root FROM workspaces a JOIN workspaces b
+              ON lower(a.branch) = lower(b.branch) WHERE a.repo_root = ? AND a.repo_slug = ? AND b.repo_slug = ?
+              AND a.placement = 'local' AND b.placement = 'local'
+              AND a.archived_at IS NULL AND b.archived_at IS NOT NULL`)
+              .all(row.repo_root, slug, next) as { id: string; repo_root: string }[];
+            for (const archive of archives) {
+              if (rootOf(archive.repo_root) === root)
+                db.prepare("UPDATE workspaces SET repo_slug = ? WHERE id = ?").run(freeRepoSlug(next), archive.id);
+            }
+          }
           db.prepare(`UPDATE workspaces SET repo_slug = ?
             WHERE repo_root = ? AND repo_slug = ? AND placement = 'local'
             AND NOT EXISTS (SELECT 1 FROM workspaces b WHERE b.repo_slug = ?
@@ -223,7 +244,6 @@ function separateRepoSlugs(added: Set<string>): void {
       }
       return [...unavailable];
     })();
-    checkedSlugs.set(db, offline);
   } catch {
     console.warn("[projects] Could not separate duplicate repository names");
   }
@@ -530,9 +550,10 @@ export function bulkUpsertRepos(projects: ProjectInput[]): void {
   const tx = db.transaction((rows: ProjectInput[]) => {
     const added = new Set<string>();
     for (const p of rows) writeProject(p, added);
-    separateRepoSlugs(added);
+    return separateRepoSlugs(added);
   });
-  tx(projects);
+  const offline = tx(projects);
+  if (offline && !db.inTransaction) checkedSlugs.set(db, offline);
 }
 
 /** One-time cleanup of phantom worktree "projects". A worktree path must never

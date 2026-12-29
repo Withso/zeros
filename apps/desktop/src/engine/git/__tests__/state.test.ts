@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { randomUUID } from "node:crypto";
-import { mkdir, rename, symlink, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, rename, realpath, symlink, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -67,7 +67,7 @@ describe("state", () => {
   let stateRoot: string;
 
   beforeEach(async () => {
-    stateRoot = await mkdtemp(path.join(tmpdir(), "zeros-state-test-"));
+    stateRoot = await realpath(await mkdtemp(path.join(tmpdir(), "zeros-state-test-")));
     setStateRootForTesting(stateRoot);
   });
 
@@ -159,6 +159,69 @@ describe("state", () => {
     expect(projectForRoot(b)?.repoSlug).toBe("api");
     await mkdir(b);
     expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+  });
+
+  it.each([false, true])("keeps assignments across unplug cycles and restarts (reverse %s)", async reverse => {
+    const roots = ["a", "b", "c"].map(name => path.join(stateRoot, name));
+    const db = openZerosDb();
+    for (const [i, repoRoot] of roots.entries()) {
+      await mkdir(repoRoot);
+      upsertRepoByRoot({ repoRoot, repoSlug: "api" });
+      db.prepare("UPDATE repos SET added_at = ? WHERE root_path = ?").run(i, repoRoot);
+      insertWorkspace(sampleWorkspace({ id: "ws_" + i, repoRoot, repoSlug: "api", organizationId: i ? "org" : null }));
+    }
+    db.exec("UPDATE repos SET repo_slug = 'api'");
+    const order = reverse ? [...roots].reverse() : roots;
+    for (const restart of [false, true]) {
+      for (const root of order) await rename(root, root + "-away");
+      closeState();
+      const check = () => {
+        expect(listProjects(listWorkspaces()).map(p => p.repoSlug)).toEqual(["api", "api-2", "api-3"]);
+        expect(getWorkspaceById("ws_1")).toMatchObject({ repoSlug: "api-2", organizationId: "org" });
+      };
+      check();
+      for (const root of order) {
+        await rename(root + "-away", root);
+        if (restart) closeState();
+        check();
+      }
+    }
+  });
+
+  it.each(["Topic", "topic"])("reuses a prior name after an older writer resets the registrations (%s)", async branch => {
+    const a = path.join(stateRoot, "a"), b = path.join(stateRoot, "b");
+    await mkdir(a); await mkdir(b);
+    upsertRepoByRoot({ repoRoot: a, repoSlug: "api" });
+    openZerosDb().exec("UPDATE repos SET added_at = 1");
+    upsertRepoByRoot({ repoRoot: b, repoSlug: "api" });
+    insertWorkspace(sampleWorkspace({ repoRoot: a, repoSlug: "api", branch: "topic" }));
+    insertWorkspace(sampleWorkspace({ id: "ws_b", repoRoot: b, repoSlug: "api-2", branch }));
+    openZerosDb().exec("UPDATE repos SET repo_slug = 'api'");
+    await rename(b, b + "-away");
+    closeState();
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+    await rename(b + "-away", b);
+    expect(getWorkspaceByBranch(b, "topic")).toMatchObject({ id: "ws_b", branch, repoSlug: "api-2" });
+    expect(listWorkspaces()).toHaveLength(2);
+  });
+
+  it.each([true, false])("recovers a colliding seed on the first scan of a restored database (online %s)", async online => {
+    const a = path.join(stateRoot, "a"), b = path.join(stateRoot, "b");
+    await mkdir(a); await mkdir(b);
+    upsertRepoByRoot({ repoRoot: a, repoSlug: "api" });
+    openZerosDb().exec("UPDATE repos SET added_at = 1");
+    upsertRepoByRoot({ repoRoot: b, repoSlug: "api" });
+    insertWorkspace(sampleWorkspace({ repoRoot: a, repoSlug: "api", branch: "Topic" }));
+    const checkout = path.join(stateRoot, "checkout");
+    await mkdir(checkout);
+    const saved = sampleWorkspace({ id: "ws_saved", repoRoot: b, repoSlug: "api", branch: "topic", path: checkout });
+    writeWorktreeSeed(saved);
+    openZerosDb().exec("UPDATE repos SET added_at = CASE WHEN repo_slug = 'api' THEN 1 ELSE 2 END, repo_slug = 'api'");
+    closeState();
+    if (!online) await rename(b, b + "-away");
+    expect(seedFromDisk().inserted).toBe(1);
+    expect(getWorkspaceById(saved.id)?.repoSlug).toBe("api-2");
+    expect(seedFromDisk().inserted).toBe(0);
   });
 
   it("holds the writer slot before reading the startup registrations", () => {
@@ -262,7 +325,7 @@ describe("state", () => {
     expect(getWorkspaceById(second.id)?.repoSlug).toBe("free-again");
   });
 
-  it("rolls back both slugs on failure and retries on restart", async () => {
+  it.each([true, false])("rolls back both slugs on failure and retries on restart (online %s)", async online => {
     const a = path.join(stateRoot, "a"), b = path.join(stateRoot, "b");
     await mkdir(a);
     upsertRepoByRoot({ repoRoot: a, repoSlug: "api" });
@@ -272,11 +335,39 @@ describe("state", () => {
     const db = openZerosDb();
     db.prepare("UPDATE repos SET added_at = 1 WHERE root_path = ?").run(projectForRoot(a)!.repoRoot);
     insertWorkspace(sampleWorkspace({ repoRoot: b, repoSlug: "api" }));
-    await mkdir(b);
+    if (online) await mkdir(b);
     db.exec("CREATE TEMP TRIGGER fail BEFORE UPDATE OF repo_slug ON workspaces BEGIN SELECT RAISE(ABORT, 'stop'); END");
     expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api"]);
     closeState();
     expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+  });
+
+  it("retries an offline split if the outer transaction could not commit", async () => {
+    const a = path.join(stateRoot, "a"), b = path.join(stateRoot, "b");
+    await mkdir(a);
+    upsertRepoByRoot({ repoRoot: a, repoSlug: "api" });
+    openZerosDb().exec("UPDATE repos SET added_at = 1");
+    upsertRepoByRoot({ repoRoot: b, repoSlug: "api" });
+    insertWorkspace(sampleWorkspace({ repoRoot: b, repoSlug: "api" }));
+    closeState();
+    const db = openZerosDb();
+    db.exec(`CREATE TEMP TABLE parent (id INTEGER PRIMARY KEY);
+      CREATE TEMP TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+      CREATE TEMP TRIGGER fail AFTER UPDATE OF repo_slug ON workspaces BEGIN INSERT INTO child VALUES (1); END`);
+    expect(() => listProjects([])).toThrow(/FOREIGN KEY/);
+    expect(getWorkspaceById("ws_aaa111-foo")?.repoSlug).toBe("api");
+    db.exec("DROP TRIGGER fail");
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+  });
+
+  it("does not recover a second id for a checkout already owned under another slug", async () => {
+    const folder = path.join(stateRoot, "checkout");
+    await mkdir(folder);
+    const ws = sampleWorkspace({ repoRoot: stateRoot, repoSlug: "api", path: folder });
+    insertWorkspace(ws);
+    writeWorktreeSeed({ ...ws, id: "ws_other", repoRoot: folder, repoSlug: "api-2" });
+    expect(seedFromDisk().inserted).toBe(0);
+    expect(listWorkspaces().map(row => row.id)).toEqual([ws.id]);
   });
 
   it("prefers the live owner to an archive under another slug", () => {

@@ -1936,6 +1936,7 @@ async function createWorkspaceInner(
           allowAutoSetup: input.allowAutoSetup,
         });
 
+  if (input.placement !== "cloud" && !automationOff) await checkOfflineBranch(input.repoRoot, branch);
   // Setup resolution above can await settings/filesystem work. Revalidate every
   // durable identity immediately before the synchronous SQLite reservation so
   // another create/adopt cannot win that window and leave duplicate rows.
@@ -4193,6 +4194,36 @@ async function readableWorkspaceSnapshot(
   }
 }
 
+// An offline link and a separate clone can both have a different slug.
+// A surviving checkout pointing into this Git registry still reserves its
+// branch. Use that evidence only to veto a write, never to reassign a row.
+export async function checkOfflineBranch(repoRoot: string, branch: string, exceptId?: string): Promise<void> {
+  const candidates = openZerosDb().prepare(`SELECT repo_root, path FROM workspaces
+    WHERE placement = 'local' AND archived_at IS NULL AND branch = ? COLLATE NOCASE
+    AND id <> ? AND repo_root <> ?`).all(branch, exceptId ?? "", repoRoot) as { repo_root: string; path: string }[];
+  let registrations: Map<string, string | null> | undefined;
+  for (const row of candidates) {
+    if (!path.isAbsolute(row.repo_root) || canonicalRepoRoot(row.repo_root, true)) continue;
+    let pointer;
+    try {
+      pointer = readWorktreeGitMetadata(path.join(row.path, ".git"))?.match(/^gitdir:\s*(.+)$/)?.[1];
+    } catch {
+      // The checkout path itself may also have been a link on the missing disk.
+    }
+    if (pointer) {
+      const registry = path.dirname(path.resolve(row.path, pointer));
+      if (canonicalRepoRoot(registry) === path.join(canonicalRepoRoot(repoRoot), ".git", "worktrees"))
+        throw branchConflict(branch);
+    } else {
+      registrations ??= await listWorktreeRegistrations(repoRoot, { strict: true });
+      const fold = (name: string) => name.replace(/[A-Z]/g, letter => letter.toLowerCase());
+      if (registrations.has(normalizePathForCompare(row.path)) ||
+          [...registrations.values()].some(name => name && fold(name) === fold(branch)))
+        throw branchConflict(branch);
+    }
+  }
+}
+
 export function workspacePathIsAbsent(folder: string): boolean {
   try {
     lstatSync(folder);
@@ -4778,6 +4809,7 @@ async function restoreWorkspaceInner(
     });
   }
   const adaptations: string[] = journal ? [...journal.adaptations] : [];
+  if (ws.placement === "local") await checkOfflineBranch(ws.repoRoot, journal?.targetBranch ?? ws.branch, ws.id);
   const savedSnapshot = journal?.archiveSnapshot ?? ws.archiveSnapshot;
   if (
     savedSnapshot &&
