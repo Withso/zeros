@@ -9,6 +9,7 @@ import { resolveChildSettings } from "../local-orchestration/spawn-settings";
 import type { HostAgentEvent, HostChatClaim, HostEnginePort } from "./adapter";
 import { HostControllers } from "./controllers";
 import type { HostAccessDirectory } from "./workspace-access";
+import { CheckoutLists } from "./checkout-lists";
 import { readMacCheckout, readMacDiff } from "./mac-checkout";
 import { MacActivity } from "./mac-activity";
 import { MacWorkspaces, newMacChatId, type ProjectSelection } from "./mac-workspaces";
@@ -62,13 +63,15 @@ export class MacEnginePort extends MacWorkspaces implements HostEnginePort {
   readonly activity: MacActivity;
   async answer(request: Parameters<HostEnginePort["answer"]>[0]) { return this.activity.answer(request); }
 
+  private readonly checkoutLists = new CheckoutLists();
+
   private checkout(native: string, repository: string) {
     const item = this.selectedWorkspace(native);
     return item?.repositoryId === repository ? item.workspace : null;
   }
 
   readCheckout(native: string, repository: string, request: Parameters<NonNullable<HostEnginePort["readCheckout"]>>[2]) {
-    return readMacCheckout(() => this.checkout(native, repository), request);
+    return readMacCheckout(() => this.checkout(native, repository), request, this.checkoutLists);
   }
 
   diff(native: string, repository: string, limits: { maxBytes: number; maxFiles: number }, file?: string) {
