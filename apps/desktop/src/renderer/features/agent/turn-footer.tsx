@@ -64,6 +64,8 @@ import {
 import { useCachedRead } from "@/renderer/state/use-cached-read";
 import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { partitionTurn } from "./turn-partition";
+import type { RemoteInterruption } from "../../platform/bridge/remote-transcripts";
+import { RemoteInterruptionNotice } from "../remote-hosts/remote-interruption";
 import { AgentNoticeText } from "./agent-notice";
 import { LimitAwareFailureCard } from "./limit-aware-failure-card";
 import { ContextFullCard } from "./context-full-card";
@@ -501,7 +503,7 @@ interface TurnFooterProps {
    * turn metadata, reads nothing, and is inert. */
   provisional?: boolean;
   folder?: string | null;
-  recordedSummary?: TurnSummary;
+  recordedSummary?: TurnSummary & { remoteInterruption?: RemoteInterruption };
   /** Archived/missing workspaces expose saved metadata and copy only. */
   readOnly?: boolean;
   /** In a chat that is read-only here: this person may take this turn back on the computer it runs on, which keeps no picture of the files. */
@@ -838,7 +840,9 @@ export const TurnFooter = memo(function TurnFooter({
   // The worker can cancel the provider call during sleep while preserving the review.
   const parkedCancellation = isInterruptedTurn(footerTurn, fallbackStopReason) &&
     presentation?.source !== "stop" && readParkedCloudPlan(folder ?? null, events);
-  const statusLabel = parkedCancellation ? null : turnFooterStatusLabel(
+  const interruption = recordedSummary?.remoteInterruption;
+  const remote = interruption && parseRemoteScopedId(chatId);
+  const statusLabel = remote || parkedCancellation ? null : turnFooterStatusLabel(
     footerTurn,
     fallbackStopReason,
     fallbackStatusLabel ?? settledFailure.label,
@@ -860,7 +864,11 @@ export const TurnFooter = memo(function TurnFooter({
       : null;
   const footer = (
     <>
-      {settledFailure.card && !contextFull && (
+      {remote && interruption && (
+        <RemoteInterruptionNotice key={turnId} chatId={chatId} turnId={turnId} target={remote} interruption={interruption}
+          provider={provider} active={surfaceActive && !provisional} last={!!isLastTurn} />
+      )}
+      {!remote && settledFailure.card && !contextFull && (
         <LimitAwareFailureCard
           resumeChatId={isLastTurn ? chatId : undefined}
           failure={settledFailure.card}

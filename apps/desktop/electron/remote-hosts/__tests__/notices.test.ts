@@ -146,6 +146,17 @@ it("tells once, after a reconnect, of a request still waiting and of a turn that
   expect(w.shown.map(notice => notice.kind)).toEqual(["approval", "finished"]);
 });
 
+it("never announces a coded interruption as finished, live or after reconnection", () => {
+  const w = setup(), one = randomUUID(), two = randomUUID(), old = randomUUID();
+  w.message(one);
+  w.event({ kind: "done", turnId: one, stopReason: "interrupted", interruption: "unknown" });
+  w.message(two);
+  w.sync([], [{ workspaceId: SHARED, chatId: CHAT, entries: [{ kind: "done", turnId: two, stopReason: "interrupted", interruption: "recovered" }] }]);
+  w.message(old);
+  w.event({ kind: "done", turnId: old, stopReason: "interrupted" });
+  expect(w.shown.map(row => row.kind)).toEqual(["interrupted", "interrupted", "failed"]);
+});
+
 it("counts only a reply this person has running, excluding a pending answer", () => {
   const w = setup(), turn = randomUUID(), ask = w.permission(turn);
   expect(w.notices.running(HOST)).toBe(false);

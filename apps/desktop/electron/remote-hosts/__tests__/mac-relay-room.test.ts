@@ -25,7 +25,7 @@ import { getWorkspaceByPath, insertWorkspace } from "../../../src/engine/git/sta
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostsMessage } from "../../../src/renderer/platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../src/renderer/platform/bridge/remote-router";
 import { decodeStoredAgentMessage, type AgentMessage } from "@zeros/protocol/agent-messages";
-import { remoteScopedId } from "@zeros/protocol/remote-host";
+import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import type { AppDevice } from "../../../shared/local-devices";
 import { isMacMessage, MAC_REFUSALS, type MacRefusal, type MacSelection } from "../../../shared/mac-access";
 import { ListedPairings } from "../reconnect-list";
@@ -630,6 +630,47 @@ function ownChat() {
     payload: JSON.stringify({ id: msgId, kind: "text", role: "agent", createdAt: 1, text }) }]) };
 }
 const texts = (messages: AgentMessage[] | null) => messages?.map(message => (message as { text?: string }).text) ?? null;
+
+it.each(["restart", "access off and on", "access off across restart"])("reports a Mac restart through the relay only for a reply still under remote access: %s", { timeout: 90_000 }, async how => {
+  const { workspaceId, say } = ownChat();
+  let complete!: () => void;
+  const { m, device: { service, window }, hostId } = await paired();
+  const target = { hostId, workspaceId }, destination = { kind: "workspace", ...target } as const;
+  const listed = await service.read(caller, hostId, "chats.list", destination, {});
+  const chatId = (listed.result as { chats: { chatId: string }[] }).chats[0]!.chatId;
+  const latest = async () => (await window.panelHost(remoteWorkspaceKey(target)).latest(chatId)).messages;
+  Object.assign(m.state.ports, {
+    agentConnection: () => ({ connected: true }),
+    startTurn: async ({ turnId: id }: { turnId: string }, claim: { dispatch(): boolean; settled(state: "completed"): void }) => {
+      if (!claim.dispatch()) return { kind: "failed" };
+      complete = () => claim.settled("completed");
+      upsertChatMessagesBulk("chat-notes", [{ msgId: id, kind: "text", createdAt: 1,
+        payload: JSON.stringify({ id, kind: "text", role: "user", text: "Go", createdAt: 1 }) }]);
+      return { kind: "accepted", turnId: id, executionId: "session" };
+    },
+  });
+  expect(await service.operate(caller, hostId, "AGENT_PROMPT", destination, { chatId, prompt: "Go" })).toMatchObject({ ok: true });
+  await vi.waitFor(async () => expect(texts(await latest())).toEqual(["Go"]), { timeout: 10_000 });
+  if (how === "restart") await m.quit();
+  else await m.off();
+  await vi.waitFor(() => expect(window.host(hostId)?.connected).toBe(false), { timeout: 20_000 });
+  if (how !== "restart") {
+    say("a1", "Finished");
+    try { complete(); } catch { /* Local tolerates a host that has already closed its ledger. */ }
+    if (how === "access off across restart") {
+      await m.quit();
+      await m.start();
+    }
+    expect(await m.on()).toBeNull();
+    await vi.waitFor(async () => expect(texts(await latest())).toEqual(["Go", "Finished"]), { timeout: 60_000, interval: 500 });
+    expect((await latest())[0]).not.toHaveProperty("turnSummary.remoteInterruption");
+    return;
+  }
+  await m.start();
+  await vi.waitFor(async () => expect(await latest()).toMatchObject([
+    { text: "Go", turnSummary: { remoteInterruption: "restart" } },
+  ]), { timeout: 60_000, interval: 500 });
+});
 
 it.each(["the network", "remote access"])("keeps this Mac's open chat on the other computer while %s is off, and then has what was written meanwhile", { timeout: 90_000 }, async what => {
   const notes = ownChat();

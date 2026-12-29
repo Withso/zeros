@@ -331,7 +331,7 @@ async function servedMac() {
   selected = "all";
   new HostDirectoryStore(db).enroll({ machineId, origin: plane.origin, trust: plane.trust, personalOwner: owner }, Date.now());
   const relay = { listen: vi.fn(async () => {}), stop: vi.fn(async () => {}), offer: vi.fn() };
-  const start = vi.fn(async (message: { turnId: string }, claim: { dispatch(): boolean; settled?(state: "completed"): void }) => {
+  const start = vi.fn(async (message: { turnId: string }, claim: { dispatch(): boolean; settled?(state: "completed" | "cancelled"): void }) => {
     if (!claim.dispatch()) return { kind: "failed" };
     return { kind: "accepted", turnId: message.turnId, executionId: "session" };
   });
@@ -589,6 +589,37 @@ it("restores the exact Local turn on reconnect and pauses waiting sends when the
     live.activeTurn = { turnId: "local", startedAt: 124, cancelled: false };
     expect(await stop()).toMatchObject({ result: { cancelled: false } });
     expect(ports.cancelTurn).toHaveBeenCalledOnce();
+  } finally { await close(); }
+});
+
+it("projects a paired Mac interruption on its stored prompt for current sessions only, also after reconnect", async () => {
+  const { host, a, db, principal, live, cards, start, sync, operate, chatId, destination, close } = await activeMac();
+  const read = async (current: boolean) => {
+    const history = host.adapter.openHistory(vi.fn(), current);
+    try {
+      const result = await host.adapter.read(principal, { principal, operation: "chats.history", destination, params: { chatId, limit: 10 } }, false, history);
+      if (!result.ok) throw new Error(result.reason);
+      return (result.result as { rows: object[] }).rows.at(-1);
+    } finally { history?.close(); }
+  };
+  try {
+    live.activeTurn = null;
+    cards.length = 0;
+    await sync();
+    await operate("AGENT_PROMPT", { chatId, prompt: "first" });
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    const [input, claim] = start.mock.calls[0]!, id = input.turnId;
+    upsertChatMessagesBulk(a.chat.id, [{ msgId: id, kind: "text", createdAt: 200,
+      payload: JSON.stringify({ id, kind: "text", role: "user", createdAt: 200, text: "first" }) }]);
+    const original = await read(true);
+    const published = vi.spyOn(host.transport, "publish");
+    host.adapter.stopQueuedTurns();
+    claim.settled!("cancelled");
+    expect(published.mock.calls.at(-1)?.[1]).toMatchObject({ kind: "done", interruption: "restart" });
+    expect(await read(true)).toMatchObject({ msgId: id, message: { interruption: "restart" } });
+    expect(await read(false)).toEqual(original);
+    expect(await read(true)).toMatchObject({ msgId: id, message: { interruption: "restart" } });
+    expect(db.prepare("SELECT COUNT(*) FROM host_transcript").pluck().get()).toBe(0);
   } finally { await close(); }
 });
 
