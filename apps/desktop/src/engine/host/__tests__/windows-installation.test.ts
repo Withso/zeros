@@ -66,7 +66,8 @@ function checkInterruption(worker: ProcessInfo, { owner, children }: Observation
 function minutesLater(root: string, ended: number, original = new Map<string, number>(), worker?: ProcessInfo) {
   const after = worker && observe(ended);
   if (worker && after) {
-    console.log("Interrupted", worker, "after exit", after);
+    // Passing tests must also show the evidence in the Windows job.
+    process.stdout.write(`Interrupted ${JSON.stringify(worker)}, after exit ${JSON.stringify(after)}\n`);
     checkInterruption(worker, after, Date.parse(worker.start));
   }
   for (const name of lockNames) {
@@ -76,7 +77,7 @@ function minutesLater(root: string, ended: number, original = new Map<string, nu
     if (lock.pid !== ended) throw new Error(`${name} belongs to PID ${lock.pid}, expected the interrupted process ${ended}`);
     if (worker && after) {
       const made = new Date(lock.at).toISOString();
-      console.log(`${name} made ${made}, PID ${worker.pid} ${worker.name} started ${worker.start}, after exit ${checkInterruption(worker, after, lock.at)}`);
+      process.stdout.write(`${name} made ${made}, PID ${worker.pid} ${worker.name} started ${worker.start}, after exit ${checkInterruption(worker, after, lock.at)}\n`);
     }
     const at = lock.at - 600_000;
     original.set(name + ":" + ended + ":" + at, lock.at);
