@@ -748,3 +748,42 @@ it("counts a live app until it explicitly reports an empty selection", async () 
   await session.focus([]);
   expect(changes).toEqual([false]);
 });
+
+it.each(["silent", "unavailable", "renewed", "daily"])("drops the last good monthly pace after an hour (%s)", async mode => {
+  const { DirectoryRequests } = await import("../../../src/engine/host/directory-requests");
+  const { StoredChatHistory } = await import("../../../src/engine/host/stored-history");
+  const { CredentialTripwire } = await import("../../../src/engine/host/credential-tripwire");
+  const { h, connect } = await setup();
+  await connect();
+  const host = h.transport;
+  const history = new StoredChatHistory({ resolve: () => null, tripwire: new CredentialTripwire(), notify() {} });
+  [...host["sessions"].values()][0]!.values().next().value!.history = history;
+  host["dailySlow"] = mode === "daily";
+  const updates = vi.spyOn(h.adapter, "relaySlow");
+  const notices = vi.spyOn(history, "pace");
+  vi.useFakeTimers();
+  const minute = 60_000;
+  const requests = new DirectoryRequests({
+    look() {}, save() {}, pause() {}, take: () => ({ ok: true, changed: false, fresh: true }),
+    question: () => ({ signed: {} }) as never,
+  }, async () => {
+    const elapsed = performance.now();
+    if (!elapsed || (mode === "renewed" && elapsed === 59 * minute))
+      return { answer: {}, pace: "0/1@" + elapsed };
+    if (mode === "silent") throw new Error("offline");
+    return { answer: {}, pace: "unavailable" };
+  }, { chat: host });
+  try {
+    requests.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(host["transfers"]).toBeDefined();
+    expect(notices).toHaveBeenLastCalledWith(expect.anything());
+    vi.setSystemTime(Date.now() + 2 * 60 * minute);
+    await vi.advanceTimersByTimeAsync((mode === "renewed" ? 119 : 60) * minute - 2);
+    expect(updates).toHaveBeenLastCalledWith(true, expect.anything());
+    await vi.advanceTimersByTimeAsync(1);
+    expect(updates).toHaveBeenLastCalledWith(mode === "daily");
+    expect(notices).toHaveBeenLastCalledWith(undefined);
+    expect(!!host["transfers"]).toBe(mode === "daily");
+  } finally { await requests.stop(); vi.useRealTimers(); }
+});

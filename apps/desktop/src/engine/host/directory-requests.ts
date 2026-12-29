@@ -122,6 +122,13 @@ export class DirectoryRequests {
   private showing?: boolean;
   private nextChange = 0;
   private changeTimer?: ReturnType<typeof setTimeout>;
+  private shareExpiry?: ReturnType<typeof setTimeout>;
+
+  private clearShare = () => {
+    clearTimeout(this.shareExpiry);
+    this.shareExpiry = undefined;
+    this.options.chat?.chatShare(undefined);
+  };
 
   private viewChanged = () => {
     const chat = this.options.chat;
@@ -140,11 +147,16 @@ export class DirectoryRequests {
     const chat = this.options.chat;
     if (!chat) return;
     this.supported = typeof header === "string";
-    if (header === null || header === "normal") chat.chatShare(undefined);
+    if (header === null || header === "normal") this.clearShare();
     else if (typeof header === "string") {
       const parsed = /^(\d{1,9})\/(\d{1,9})@(\d{1,15})$/.exec(header);
-      if (parsed && Number(parsed[1]) < Number(parsed[2]))
+      if (parsed && Number(parsed[1]) < Number(parsed[2])) {
+        // An unavailable answer cannot extend the fallback. Use elapsed time, including when no answer arrives.
+        clearTimeout(this.shareExpiry);
+        this.shareExpiry = setTimeout(this.clearShare, 60 * 60_000);
+        this.shareExpiry.unref?.();
         chat.chatShare({ position: Number(parsed[1]), count: Number(parsed[2]), server: Number(parsed[3]) });
+      }
     }
     this.viewChanged();
   }
@@ -168,6 +180,7 @@ export class DirectoryRequests {
     this.stopped = true;
     if (this.options.chat) this.options.chat.onChatView = undefined;
     clearTimeout(this.changeTimer);
+    if (this.shareExpiry) this.clearShare();
     if (this.looking) clearInterval(this.looking);
     this.askNow();
     await this.running;
