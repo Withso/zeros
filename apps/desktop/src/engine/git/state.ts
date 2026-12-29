@@ -15,7 +15,7 @@
 // recovered by the legacy scan for back-compat.
 
 import { GitError } from "./errors";
-import { canonicalRepoRoot, projectForRoot } from "../db/projects";
+import { canonicalRepoRoot, workspaceRepoSlug } from "../db/projects";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import {
@@ -243,7 +243,7 @@ function rowToWorkspace(r: WorkspaceRow): Workspace {
   };
 }
 
-function branchConflict(branch: string): GitError {
+export function branchConflict(branch: string): GitError {
   return new GitError({
     code: "WORKSPACE_ALREADY_EXISTS",
     message: `A workspace for branch "${branch}" already exists.`,
@@ -1227,41 +1227,32 @@ function seedFromAppData(): { inserted: number; skipped: number } {
     return { inserted: 0, skipped: 0 };
   }
   for (const keyDir of keyDirs) {
-    let seed: Partial<Workspace>;
-    try {
-      seed = JSON.parse(
-        readFileSync(path.join(root, keyDir, "workspace.json"), "utf8"),
-      );
-    } catch {
-      continue;
-    }
-    // Never reconstruct without a real repoRoot, branch, and path.
-    if (!seed.id || !seed.repoRoot || !seed.branch || !seed.path) {
-      if (seed.id) skipped++;
-      continue;
-    }
-    // Folder-is-truth: don't resurrect a workspace whose worktree is gone.
-    if (!existsSync(seed.path)) {
-      skipped++;
-      continue;
-    }
-    if (getWorkspaceById(seed.id)) {
-      skipped++;
-      continue;
-    }
-    const repoSlug = recoveredRepositorySlug(seed.repoSlug ?? path.basename(path.dirname(seed.path)));
-    if (!repoSlug) { skipped++; continue; }
+    if (recoverSeed(path.join(root, keyDir, "workspace.json"))) inserted++;
+    else skipped++;
+  }
+  return { inserted, skipped };
+}
+
+/** Each file is independent. Keep a rejected seed on disk for the next scan. */
+function recoverSeed(file: string, checkout?: string): boolean {
+  try {
+    const seed: Partial<Workspace> = JSON.parse(readFileSync(file, "utf8"));
+    const folder = checkout ?? seed.path;
+    if (!seed.id || !seed.repoRoot || !seed.branch || !folder ||
+        !existsSync(folder) || getWorkspaceById(seed.id)) return false;
+    const repoSlug = recoveredRepositorySlug(seed.repoSlug ?? path.basename(path.dirname(folder)));
+    if (!repoSlug) return false;
     const ownership = recoveredWorkspaceOwnership(seed);
     insertWorkspace({
       id: seed.id,
       kind: seed.kind === "design" ? "design" : "code",
       ...ownership,
       ...recoveredNumbering(seed, ownership.organizationId),
-      repoSlug: ownership.placement === "local" ? projectForRoot(seed.repoRoot)?.repoSlug || repoSlug : repoSlug,
+      repoSlug: ownership.placement === "local" ? workspaceRepoSlug(seed.repoRoot, repoSlug) : repoSlug,
       repoRoot: seed.repoRoot,
       branch: seed.branch,
       baseBranch: seed.baseBranch ?? "main",
-      path: seed.path,
+      path: folder,
       status: coerceLifecycleStatus(seed.status),
       createdAt: seed.createdAt ?? Date.now(),
       archivedAt: seed.archivedAt ?? null,
@@ -1272,9 +1263,10 @@ function seedFromAppData(): { inserted: number; skipped: number } {
       agentId: seed.agentId ?? null,
       lastActiveAt: seed.lastActiveAt ?? null,
     });
-    inserted++;
+    return true;
+  } catch {
+    return false;
   }
-  return { inserted, skipped };
 }
 
 /** Scan ONE worktrees root for `.zeros/workspace.json` seeds and re-insert any
@@ -1298,57 +1290,9 @@ function seedFromRoot(root: string): { inserted: number; skipped: number } {
     for (const wsDir of workspaceDirs) {
       const wsPath = path.join(root, repoSlug, wsDir);
       const seedPath = path.join(wsPath, ".zeros", "workspace.json");
-      let raw: string;
-      try {
-        raw = readFileSync(seedPath, "utf8");
-      } catch {
-        continue;
-      }
-      let seed: Partial<Workspace>;
-      try {
-        seed = JSON.parse(raw);
-      } catch {
-        continue;
-      }
-      if (!seed.id) continue;
-      // Never reconstruct a workspace without a real repoRoot and branch.
-      // A row with repoRoot:"" makes every later git op fall back to the
-      // engine's cwd (the main repo), so `worktree remove` / `branch -D`
-      // could hit the WRONG repository. Skip rather than insert junk.
-      if (!seed.repoRoot || !seed.branch) {
-        skipped++;
-        continue;
-      }
-      const existing = getWorkspaceById(seed.id);
-      if (existing) {
-        skipped++;
-        continue;
-      }
-      const recoveredSlug = recoveredRepositorySlug(seed.repoSlug ?? repoSlug);
-      if (!recoveredSlug) { skipped++; continue; }
-      const ownership = recoveredWorkspaceOwnership(seed);
-      const ws: Workspace = {
-        id: seed.id,
-        kind: seed.kind === "design" ? "design" : "code",
-        ...ownership,
-        ...recoveredNumbering(seed, ownership.organizationId),
-        repoSlug: ownership.placement === "local" ? projectForRoot(seed.repoRoot)?.repoSlug || recoveredSlug : recoveredSlug,
-        repoRoot: seed.repoRoot,
-        branch: seed.branch,
-        baseBranch: seed.baseBranch ?? "main",
-        path: wsPath,
-        status: coerceLifecycleStatus(seed.status),
-        createdAt: seed.createdAt ?? Date.now(),
-        archivedAt: seed.archivedAt ?? null,
-        stashRef: seed.stashRef ?? null,
-        prNumber: seed.prNumber ?? null,
-        prState: seed.prState ?? null,
-        prUrl: seed.prUrl ?? null,
-        agentId: seed.agentId ?? null,
-        lastActiveAt: seed.lastActiveAt ?? null,
-      };
-      insertWorkspace(ws);
-      inserted++;
+      if (!existsSync(seedPath)) continue;
+      if (recoverSeed(seedPath, wsPath)) inserted++;
+      else skipped++;
     }
   }
   return { inserted, skipped };

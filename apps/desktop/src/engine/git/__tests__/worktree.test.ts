@@ -76,7 +76,7 @@ import {
   migrateWorktreesToNewRoot,
 } from "..";
 import { workspacePushEnvironment } from "../workspace-push-default";
-import { adoptExistingWorktree } from "../cross-tool";
+import { adoptExistingWorktree, createWorkspaceFromBranch } from "../cross-tool";
 import { projectForRoot, upsertRepoByRoot } from "../../db/projects";
 import { openZerosDb } from "../../db/database";
 import { upsertChatMessage, windowChatMessages } from "../../db/messages";
@@ -212,7 +212,7 @@ describe("worktree lifecycle (integration)", () => {
     const projects = [{ repoRoot: offline, repoSlug: "api" }, { repoRoot, repoSlug: "api" }];
     expect(await service.handle("project.bulkUpsert", { projects })).toMatchObject({ skippedRoots: [] });
     closeState();
-    expect(projectForRoot(offline)?.repoSlug).toBe("api-2");
+    expect(projectForRoot(offline)?.repoSlug).toBe("api");
     expect(projectForRoot(repoRoot)?.repoSlug).toBe("api");
   });
 
@@ -348,6 +348,41 @@ describe("worktree lifecycle (integration)", () => {
     await expect(action === "restore" ? restoreWorkspace(a.workspaceId) : reconnectRepository(a.workspaceId, to, () => false))
       .rejects.toMatchObject({ code: "WORKSPACE_ALREADY_EXISTS" });
     expect(getWorkspace(a.workspaceId).repoSlug).toBe("first");
+  });
+
+  it("refuses two live claims before repairing any Git pointer", async () => {
+    upsertRepoByRoot({ repoRoot, repoSlug: "api" });
+    const original = await createWorkspace({ repoRoot });
+    const sibling = await createWorkspace({ repoRoot });
+    const pointers = () => Promise.all([original, sibling].map(ws => readFile(path.join(ws.path, ".git"), "utf8")));
+    const before = await pointers();
+    await execFileAsync("git", ["-C", original.path, "switch", "-c", "switched"]);
+    const moved = path.join(workdir, "moved");
+    await rename(repoRoot, moved);
+    upsertRepoByRoot({ repoRoot: moved, repoSlug: "api" });
+    await createWorkspaceFromBranch({ repoRoot: moved, branchName: original.branch });
+    await expect(reconnectRepository(original.workspaceId, moved, () => false))
+      .rejects.toMatchObject({ code: "WORKSPACE_ALREADY_EXISTS" });
+    expect(await pointers()).toEqual(before);
+    expect(getWorkspace(original.workspaceId).repoRoot).toBe(repoRoot);
+  });
+
+  it("restores the first of two archives of the same branch after a move", async () => {
+    const live = await createWorkspace({ repoRoot, repoSlug: "before" });
+    const a = await createWorkspace({ repoRoot });
+    await archiveWorkspace({ workspaceId: a.workspaceId, stashUncommitted: true });
+    const moved = path.join(workdir, "moved");
+    await rename(repoRoot, moved);
+    upsertRepoByRoot({ repoRoot: moved, repoSlug: "after" });
+    const b = await createWorkspace({ repoRoot: moved });
+    await archiveWorkspace({ workspaceId: b.workspaceId, stashUncommitted: true });
+    updateWorkspace(b.workspaceId, { branch: a.branch });
+    expect(await reconnectRepository(live.workspaceId, moved, () => false)).toMatchObject({ status: "repaired" });
+    await restoreWorkspace(a.workspaceId);
+    expect(getWorkspace(a.workspaceId).branch).toBe(a.branch + "-restored");
+    expect(getWorkspace(b.workspaceId).archivedAt).not.toBeNull();
+    await restoreWorkspace(b.workspaceId);
+    expect(getWorkspace(b.workspaceId).branch).toBe(a.branch);
   });
 
   it("restores a moved archive on a free branch when the destination has a live copy", async () => {

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { randomUUID } from "node:crypto";
-import { mkdir, symlink, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, rename, symlink, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -24,6 +24,7 @@ import {
   writeWorktreeSeed,
 } from "../state";
 import { removeRepoByRoot, listProjects, upsertRepoByRoot, projectForRoot, workspaceRepoSlug } from "../../db/projects";
+import { openSqlite } from "../../db/sqlite";
 import { openZerosDb } from "../../db/database";
 import { worktreeSeedPath } from "../../db/paths";
 import type { Workspace } from "../types";
@@ -110,12 +111,13 @@ describe("state", () => {
     expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2", "api-2"]);
   });
 
-  it("keeps a hidden registration reserved without any workspaces", () => {
+  it("keeps a hidden registration reserved without any workspaces", async () => {
     const first = { repoRoot: path.join(stateRoot, "one"), repoSlug: "api" };
     const second = { repoRoot: path.join(stateRoot, "two"), repoSlug: "api" };
     upsertRepoByRoot(first);
     removeRepoByRoot(first.repoRoot);
     openZerosDb().exec("UPDATE repos SET added_at = 1");
+    await mkdir(second.repoRoot);
     upsertRepoByRoot(second);
     expect(projectForRoot(second.repoRoot)?.repoSlug).toBe("api-2");
     upsertRepoByRoot(first);
@@ -128,12 +130,50 @@ describe("state", () => {
     upsertRepoByRoot({ repoRoot: a, repoSlug: "api" });
     openZerosDb().exec("UPDATE repos SET added_at = 1");
     upsertRepoByRoot({ repoRoot: b, repoSlug: "api" });
-    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api"]);
     await symlink(a, b);
     expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api"]);
   });
 
-  it("keeps every row when an existing local project shares a slug with cloud and a connected computer", () => {
+  it("keeps a linked checkout's slug while its disk is away at startup", async () => {
+    const disk = path.join(stateRoot, "disk"), away = disk + "-away", link = path.join(stateRoot, "link");
+    await mkdir(disk);
+    await symlink(disk, link);
+    upsertRepoByRoot({ repoRoot: link, repoSlug: "api" });
+    openZerosDb().exec("UPDATE repos SET added_at = 1");
+    const ws = sampleWorkspace({ repoRoot: link, repoSlug: "api" });
+    insertWorkspace(ws);
+    await rename(disk, away);
+    closeState();
+    listProjects([ws]);
+    expect(getWorkspaceById(ws.id)?.repoSlug).toBe("api");
+    await rename(away, disk);
+    expect(listProjects([ws]).every(p => p.repoSlug === "api")).toBe(true);
+  });
+
+  it("waits until the later folder returns before separating its slug", async () => {
+    const a = path.join(stateRoot, "a"), b = path.join(stateRoot, "b");
+    upsertRepoByRoot({ repoRoot: a, repoSlug: "api" });
+    openZerosDb().exec("UPDATE repos SET added_at = 1");
+    upsertRepoByRoot({ repoRoot: b, repoSlug: "api" });
+    expect(projectForRoot(b)?.repoSlug).toBe("api");
+    await mkdir(b);
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+  });
+
+  it("holds the writer slot before reading the startup registrations", () => {
+    openZerosDb();
+    const second = openSqlite(path.join(stateRoot, "zeros.db"));
+    second.pragma("busy_timeout = 0");
+    try {
+      listProjects([{ repoSlug: "api", repoRoot: stateRoot, get placement() {
+        expect(() => second.exec("BEGIN IMMEDIATE; ROLLBACK")).toThrow(/locked/);
+        return "cloud";
+      } }]);
+    } finally { second.close(); }
+  });
+
+  it("keeps every row when an existing local project shares a slug with cloud and a connected computer", async () => {
     const local = { repoRoot: stateRoot, repoSlug: "api" };
     upsertRepoByRoot(local);
     insertWorkspace(sampleWorkspace(local));
@@ -150,6 +190,7 @@ describe("state", () => {
     listProjects(listWorkspaces());
     expect(snapshot()).toEqual(before);
     const second = path.join(stateRoot, "second");
+    await mkdir(second);
     upsertRepoByRoot({ repoRoot: second, repoSlug: "api" });
     expect(projectForRoot(stateRoot)?.repoSlug).toBe("api");
     expect(projectForRoot(second)?.repoSlug).toBe("api-2");

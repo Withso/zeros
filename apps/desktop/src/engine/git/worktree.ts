@@ -61,6 +61,7 @@ import { copyWorkspacePushTarget, setWorkspacePushTarget, workspacePushTarget } 
 import { isRepo, readOriginUrl, repoSlugFromOriginUrl } from "./repo";
 import {
   beginWorkspaceLifecycle,
+  branchConflict,
   checkBranchReservation,
   writeWorkspaceBranch,
   clearWorkspaceLifecycle,
@@ -4428,6 +4429,17 @@ async function reconnectRepositoryInner(
     if (!workspacePathIsAbsent(old)) return different;
     verified = true;
     repairingRepositories.add(newKey);
+    // Git may have switched branches externally. Check the saved claims
+    // before changing any pointer, including those of sibling worktrees.
+    if (!returning) {
+      const slug = projectForRoot(root)?.repoSlug;
+      for (const ws of rows) {
+        if (ws.archivedAt != null) continue;
+        const owner = getWorkspaceByBranch(root, ws.branch, ws.id);
+        if (owner && owner.archivedAt == null) throw branchConflict(ws.branch);
+        if (slug && owner?.repoSlug !== slug) checkBranchReservation(slug, ws.branch, ws.id);
+      }
+    }
     for (const pointer of changes) await replaceMovedPointer(pointer);
     const project = returning ? projectForRoot(root)! : publishMovedRepository(old, root, rows);
     for (const ws of rows) refreshWorktreeSeed(ws.id);
@@ -4814,7 +4826,7 @@ async function restoreWorkspaceInner(
     targetBranch = ws.branch;
     createFrom = null;
     const other = getWorkspaceByBranch(ws.repoRoot, ws.branch, ws.id);
-    if (other && other.archivedAt == null) {
+    if (other) {
       targetBranch = await firstFreeBranchName(ws.repoRoot, ws.branch);
       createFrom = (await resolveRestoreAnchor(ws)).ref;
     } else if (!(await refExists(ws.repoRoot, `refs/heads/${ws.branch}`))) {

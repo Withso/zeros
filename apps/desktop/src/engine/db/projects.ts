@@ -132,7 +132,7 @@ export function ensureReposFromWorkspaces(workspaces: WorkspaceSeed[]): void {
     }
     separateRepoSlugs(added);
   });
-  tx(workspaces);
+  tx.immediate(workspaces);
 }
 
 const checkedSlugs = new WeakMap<ReturnType<typeof openZerosDb>, string[]>();
@@ -160,12 +160,12 @@ function separateRepoSlugs(added: Set<string>): void {
     const offline = db.transaction(() => {
       // A missing folder keeps its registration-time identity. If it returns
       // through a link, the next list read can join the two aliases again.
-      const unavailable: string[] = [];
+      const unavailable = new Set<string>();
       const roots = new Map<string, string>();
       const rootOf = (saved: string) => {
         if (!roots.has(saved)) {
           const real = canonicalRepoRoot(saved, true);
-          if (!real) unavailable.push(saved);
+          if (!real) unavailable.add(saved);
           roots.set(saved, real || saved);
         }
         return roots.get(saved)!;
@@ -198,6 +198,9 @@ function separateRepoSlugs(added: Set<string>): void {
         const slug = project.repo_slug;
         const root = rootOf(project.root_path);
         if (!first.has(slug)) first.set(slug, root);
+        // An earlier offline root reserves its slug. A later offline root
+        // could be a dangling link to it, so wait to rename that one.
+        if (unavailable.has(project.root_path)) continue;
         const taken = first.get(slug) !== root || (added.has(project.root_path) && reserved.has(slug));
         const preferred = assigned.get(root) ?? (taken ? null : slug);
         if (preferred === slug) { assigned.set(root, slug); continue; }
@@ -218,7 +221,7 @@ function separateRepoSlugs(added: Set<string>): void {
               AND lower(b.branch) = lower(workspaces.branch))`).run(next, row.repo_root, slug, next);
         }
       }
-      return unavailable;
+      return [...unavailable];
     })();
     checkedSlugs.set(db, offline);
   } catch {
