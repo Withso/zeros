@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
-import { setZerosDbPathForTesting } from "../db/database";
+import { openZerosDb, setZerosDbPathForTesting } from "../db/database";
 import { projectForRoot, upsertRepoByRoot } from "../db/projects";
 import { openDriveStore } from "../drive/store";
 import { handleDrive } from "../drive/window";
@@ -75,7 +75,7 @@ it("pages, searches text and names, and delivers counter deltas", async () => {
     files: { length: 1 },
     more: false,
   });
-  expect(await call("list", { search: "needle" })).toMatchObject({
+  expect(await call("search", { search: "needle" })).toMatchObject({
     files: [{ path: "item9", who: "Ada", chatId: "chat", versions: 1, line: 2 }],
   });
   expect(await call("list", { search: "item200" })).toMatchObject({
@@ -222,4 +222,58 @@ it("counts a bin group across pages", async () => {
   }
   await call("delete", { files });
   expect(await call("bin", { page: 1 })).toMatchObject({ files: [{ groupCount: 201 }] });
+});
+it("skips missing targets in folder and window batches, even when first", async () => {
+  const h = await save("file");
+  const missing = { fileId: "missing", versionId: "unknown" };
+  expect(await call("delete", { files: [missing, { fileId: h.file_id, versionId: h.id }] })).toMatchObject({
+    count: 1,
+    skipped: [{ fileId: "missing" }],
+  });
+  expect(await openDriveStore()!.deleteMany(drive, [{ file: "missing", base: "unknown" }], { who: "app" })).toBe(0);
+});
+it("answers names without reading bodies and returns a resumable page of snippets", async () => {
+  const h = await save("one", "hello world");
+  const store = openDriveStore()!;
+  const read = vi.spyOn(store, "read");
+  expect(await call("list", { search: "hello" })).toMatchObject({ files: [] });
+  expect(read).not.toHaveBeenCalled();
+  expect(await call("search", { search: "world" })).toMatchObject({
+    files: [{ fileId: h.file_id, line: 1 }],
+    after: null,
+  });
+  expect(read).not.toHaveBeenCalled();
+});
+it("ignores Finder litter, accepts identical drops, and reuses both streams", async () => {
+  const source = join(root, "drop");
+  mkdirSync(source);
+  writeFileSync(join(source, ".DS_Store"), "x");
+  writeFileSync(join(source, "file"), "ordinary");
+  for (let i = 0; i < 2; i++) {
+    const r = await call("upload", { sources: [{ source }] });
+    if (!("results" in r)) throw Error("drop failed");
+    expect(r.results).toHaveLength(1);
+    expect(r.results[0].code).toBeUndefined();
+  }
+  const store = openDriveStore()!;
+  expect(store.historyCount(store.byPath(drive, "drop/file")!.file_id)).toBe(1);
+  const views = [await save("one.png"), await save("two.png")];
+  const read = vi.spyOn(store, "read");
+  for (const v of [...views, ...views]) await call("readRange", { versionId: v.id, offset: 0, length: 1 });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("refuses the whole drop before reading if the names do not fit", async () => {
+  openZerosDb()
+    .prepare(
+      `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<9999)
+ INSERT INTO drive_files SELECT 'file'||i,?,'file'||i,'file'||i,'v'||i,i,NULL FROM n`,
+    )
+    .run(drive);
+  const source = join(root, "many");
+  mkdirSync(source);
+  for (const name of ["one", "two"]) writeFileSync(join(source, name), "ordinary");
+  const write = vi.spyOn(openDriveStore()!, "upload");
+  expect(await call("upload", { sources: [{ source }] })).toEqual({ available: false, reason: "full" });
+  expect(write).not.toHaveBeenCalled();
 });

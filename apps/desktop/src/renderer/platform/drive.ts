@@ -29,6 +29,7 @@ export const drive = {
   undoChange: operation("undoChange"),
   get: operation("get"),
   list: operation("list"),
+  search: operation("search"),
   bin: operation("bin"),
   changes: operation("changes"),
   history: operation("history"),

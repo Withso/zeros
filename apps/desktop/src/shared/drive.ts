@@ -88,6 +88,7 @@ export interface DriveOperations {
   undoChange: [Pick<DriveChatChange, "fileId" | "before" | "after">, { change: DriveChatChange }];
   get: [Project, DriveInfo];
   list: [Page & { search?: string }, Files & { pinned?: DriveFile[] }];
+  search: [Project & { search: string; after?: string }, { files: DriveFile[]; after: string | null }];
   bin: [Page, Files];
   changes: [Project & { since: number }, Files & { next: number; reset: boolean }];
   history: [{ fileId: string; before?: number }, { versions: DriveVersion[]; before: number | null }];
