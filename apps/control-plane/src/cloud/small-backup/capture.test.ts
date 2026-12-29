@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { captureSmallBackup } from "./capture.js";
 import { FILE_LIMIT } from "./format.js";
 import { fixture, git } from "./fixture.test-helper.js";
@@ -53,4 +53,35 @@ it("distinguishes an intentional clean stop and ignores touches without byte cha
   expect((await captureSmallBackup([source])).fingerprint).not.toBe(first.fingerprint);
   rmSync(path);
   expect((await captureSmallBackup([source])).fingerprint).toBe(clean.fingerprint);
+});
+
+it("drops the attempt when a wake is already waiting or arrives during capture", async () => {
+  const { source } = fixture();
+  const pending = new AbortController();
+  const capture = captureSmallBackup([source], pending.signal);
+  pending.abort();
+  await expect(capture).rejects.toThrow(/^backup_wake$/);
+  await expect(captureSmallBackup([source], pending.signal)).rejects.toThrow(/^backup_wake$/);
+});
+
+it("enforces the 15 second budget over the entire capture", async () => {
+  const { source } = fixture();
+  const expired = new AbortController();
+  const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(expired.signal);
+  try {
+    const result = captureSmallBackup([source]);
+    expect(timer).toHaveBeenCalledWith(15_000);
+    expired.abort();
+    await expect(result).rejects.toThrow(/^backup_timeout$/);
+  } finally { timer.mockRestore(); }
+});
+
+it("keeps the index version when the working copy alone is over the limit", async () => {
+  const { main, source } = fixture();
+  writeFileSync(join(main, "file"), "keep staged work");
+  git(main, "add", "file");
+  writeFileSync(join(main, "file"), Buffer.alloc(FILE_LIMIT + 1));
+  const save = await captureSmallBackup([source]);
+  expect(save.omitted).toEqual([{ repository: "repo", tree: "main", path: "file", reason: "file_limit" }]);
+  expect(save.data.has(git(main, "rev-parse", ":file"))).toBe(true);
 });

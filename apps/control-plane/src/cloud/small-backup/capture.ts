@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { gzipSync } from "node:zlib";
+import { createGzip } from "node:zlib";
+import { pipeline } from "node:stream/promises";
+import { setImmediate } from "node:timers/promises";
 import { readFile } from "./files.js";
 import { blobId, WORKSPACE_LIMIT, type Source, type SmallBackup, type Repository, type Tree, type Omission } from "./format.js";
 import { check, git } from "./git.js";
@@ -18,8 +20,11 @@ async function collect(items: Inventory[], signal: AbortSignal, limit: number) {
     repositories.push(repo);
     const run = git(source.root, signal);
     const objects = new Set<string>();
+    const reported = new Set<string>();
     const refuse = (tree: string) => (path: string, reason: Omission["reason"]) => {
-      omitted.push({ repository: source.id, tree, path, reason });
+      const key = JSON.stringify([tree, path, reason]);
+      if (!reported.has(key)) omitted.push({ repository: source.id, tree, path, reason });
+      reported.add(key);
     };
     const heads = new Set<string>();
     const include = async (name: string, head: string) => {
@@ -46,18 +51,31 @@ async function collect(items: Inventory[], signal: AbortSignal, limit: number) {
     const saved: Tree = { name, head, edits: [] };
     if (original && await include(name, original)) saved.original = original;
     repo.trees.push(saved);
+    let count = 0;
     for (const { path, index, file } of tree.files) {
+      if (++count % 64 === 0) await setImmediate(undefined, { signal });
       signal.throwIfAborted();
-      if (typeof file === "string") { skip(path, file); continue; }
+      let staged = index;
       if (index) {
-        const ids = index.filter(e => e.mode !== "160000").map(e => e.oid);
-        if (!await contents.importObjects(run, ids, (_, reason) => skip(path, reason))) continue;
-        for (const id of ids) objects.add(id);
+        const ids = [...new Set(index.filter(e => e.mode !== "160000").map(e => e.oid))];
+        if (await contents.importObjects(run, ids, (_, reason) => skip(path, reason))) {
+          for (const id of ids) objects.add(id);
+        } else staged = undefined;
       }
-      const bytes = file && readFile(tree.root, path, file);
-      const oid = bytes && blobId(bytes, head);
-      if (bytes && oid && !contents.add(oid, { type: "blob", bytes })) { skip(path, "workspace_limit"); continue; }
-      saved.edits.push({ path, ...(index && { index }), file: file && oid ? { oid, mode: file.mode } : null });
+      if (typeof file !== "string") {
+        const bytes = file && readFile(tree.root, path, file);
+        const oid = bytes && blobId(bytes, head);
+        if (!bytes || !oid || contents.add(oid, { type: "blob", bytes })) {
+          saved.edits.push({ path, ...(staged && { index: staged }), file: file && oid ? { oid, mode: file.mode } : null });
+          continue;
+        }
+        skip(path, "workspace_limit");
+      } else skip(path, file);
+      // Even if the working copy won't fit, keep its independent staged version.
+      if (staged) {
+        const entry = staged.find(e => e.stage === 0 && e.mode.startsWith("100"));
+        saved.edits.push({ path, index: staged, file: entry ? { oid: entry.oid, mode: parseInt(entry.mode, 8) & 0o777 } : null });
+      }
     }
   }
   for (const { repo, branches, stashes, objects, include } of contexts) {
@@ -67,12 +85,23 @@ async function collect(items: Inventory[], signal: AbortSignal, limit: number) {
   }
   const manifest = { version: 2 as const, repositories, omitted };
   const header = Buffer.from(JSON.stringify({ ...manifest, parts: [...contents.data].map(([id, p]) => [id, p.type, p.bytes.length]) }) + "\n");
-  const bytes = Buffer.concat([header, ...[...contents.data.values()].map(p => p.bytes)]);
-  const fingerprint = createHash("sha256").update(bytes).digest("hex");
-  return { save: { ...manifest, data: contents.data, fingerprint }, size: gzipSync(bytes, { level: 1 }).length };
+  const digest = createHash("sha256");
+  let size = 0;
+  await pipeline(function* () {
+    digest.update(header);
+    yield header;
+    for (const part of contents.data.values()) {
+      digest.update(part.bytes);
+      yield part.bytes;
+    }
+  }, createGzip({ level: 1 }), async chunks => {
+    for await (const chunk of chunks) size += chunk.length;
+  }, { signal });
+  return { save: { ...manifest, data: contents.data, fingerprint: digest.digest("hex") }, size };
 }
 
 export async function captureSmallBackup(sources: Source[], wake?: AbortSignal): Promise<SmallBackup> {
+  const deadline = performance.now() + 15_000;
   const timeout = AbortSignal.timeout(15_000);
   const signal = wake ? AbortSignal.any([wake, timeout]) : timeout;
   try {
@@ -91,12 +120,13 @@ export async function captureSmallBackup(sources: Source[], wake?: AbortSignal):
       }
       if (isDeepStrictEqual(before, await scan())) {
         signal.throwIfAborted();
+        check(performance.now() < deadline);
         return result.save;
       }
     }
   } catch {
     if (wake?.aborted) throw new Error("backup_wake");
-    if (timeout.aborted) throw new Error("backup_timeout");
+    if (timeout.aborted || performance.now() >= deadline) throw new Error("backup_timeout");
   }
   throw new Error("backup_inconsistent");
 }
