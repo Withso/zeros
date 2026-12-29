@@ -70,6 +70,9 @@ export class Quota {
     }
     return true;
   }
+  get drive() {
+    return this.state?.account.drive;
+  }
   get next() {
     if (this.barrier?.blocked) return Infinity;
     return Math.min(this.state?.report ?? Infinity, this.state?.recount ?? Infinity);
