@@ -121,6 +121,11 @@ it("makes a whole-page frame with the page background and one layer of body padd
       <section style="height: 280px">Plans</section>` }));
     await page.setContent(`<iframe src="${url}" width="360" height="240"></iframe>`);
     const frame = page.frames()[1];
+    const { transparent, floralwhite } = await frame.locator("section").evaluate(section => ({
+      transparent: getComputedStyle(section).backgroundColor,
+      floralwhite: getComputedStyle(document.body).backgroundColor,
+    }));
+    expect(floralwhite).not.toBe(transparent);
     await frame.evaluate(PICKER_SCRIPT);
     const { snapshot } = await capture(page, "body");
     const { contentWidth, contentHeight } = snapshot;
@@ -130,13 +135,13 @@ it("makes a whole-page frame with the page background and one layer of body padd
     const source = designCaptureFrameSource(seed, "test-main", html, "plans.html");
     await page.setViewportSize({ width: contentWidth, height: contentHeight });
     await page.setContent(source.replace(/<link[^>]+>/, `<style>${TOKENS_SEED}</style>`));
-    const result = await page.locator("section").evaluate(section => {
+    const result = await page.locator("section").evaluate((section, transparent) => {
       const { x, y, width, height } = section.getBoundingClientRect();
       let ground = section;
-      while (ground.parentElement && getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)") ground = ground.parentElement;
+      while (ground.parentElement && getComputedStyle(ground).backgroundColor === transparent) ground = ground.parentElement;
       return { x, y, width, height, color: getComputedStyle(ground).backgroundColor, pageHeight: document.documentElement.scrollHeight };
-    });
-    expect(result).toEqual({ x: 12, y: 12, width: 336, height: 280, color: "rgb(255, 250, 240)", pageHeight: 304 });
+    }, transparent);
+    expect(result).toEqual({ x: 12, y: 12, width: 336, height: 280, color: floralwhite, pageHeight: 304 });
   } finally {
     await browser.close();
   }
