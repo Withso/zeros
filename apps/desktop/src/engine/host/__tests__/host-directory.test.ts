@@ -1877,3 +1877,35 @@ it("reports screen changes on the held question at most once a second, without c
     expect(chat.chatShare).toHaveBeenLastCalledWith(undefined);
   } finally { await requests.stop(); vi.useRealTimers(); }
 });
+
+it("keeps the pace across the five-second gap and a held 25-second directory request", async () => {
+  const { ChatSlots } = await import("../chat-slots");
+  vi.useFakeTimers();
+  let slots: InstanceType<typeof ChatSlots> | undefined;
+  const answers: number[] = [];
+  const requests = new DirectoryRequests({
+    look() {}, save() {}, pause() {}, take: () => ({ ok: true, changed: false, fresh: true }),
+    question: () => ({ signed: {} }) as never,
+  }, async (_, signal) => {
+    // Immediate answer after a view change. Later questions wait on the server plus transit.
+    if (answers.length) await new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 25_200);
+      signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
+    return { answer: {}, pace: "0/1@" + performance.now() };
+  }, { chat: { showingChat: () => true, chatShare: share => {
+    if (!share) return;
+    answers.push(performance.now());
+    if (slots) slots.set(share);
+    else slots = new ChatSlots(share);
+  } } });
+  try {
+    requests.start();
+    await vi.advanceTimersByTimeAsync(29_000);
+    slots!.sent();
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(slots!.next(0)).toBe(30_100);
+    await vi.advanceTimersByTimeAsync(25_550);
+    expect(answers).toEqual([0, 30_200, 55_650]);
+  } finally { await requests.stop(); vi.useRealTimers(); }
+});

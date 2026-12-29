@@ -19,7 +19,7 @@ it.each([1, 20, 21, 200])("shares consecutive slots a round at a time between %i
   }
 });
 
-it("uses server time then elapsed time and falls back after 30 seconds", () => {
+it("uses server time then elapsed time and falls back after 45 seconds", () => {
   vi.useFakeTimers();
   try {
     vi.setSystemTime(3600000);
@@ -29,14 +29,14 @@ it("uses server time then elapsed time and falls back after 30 seconds", () => {
     slots.sent();
     vi.setSystemTime(-3600000);
     expect(slots.next(800)).toBe(2800);
-    vi.advanceTimersByTime(28000);
+    vi.advanceTimersByTime(44000);
     slots.sent();
-    expect(slots.next(28800)).toBe(48800);
+    expect(slots.next(44800)).toBe(64800);
     vi.advanceTimersByTime(20000);
     slots.sent();
-    expect(slots.next(48800)).toBe(68800);
+    expect(slots.next(64800)).toBe(84800);
     slots.set({ count: 1, position: 0, server: 1000 });
-    expect(slots.next(48800)).toBe(48900);
+    expect(slots.next(64800)).toBe(64900);
   } finally { vi.useRealTimers(); }
 });
 
@@ -58,7 +58,8 @@ it.each([false, true])("settles within thirty seconds after 200 computers join o
     if (now < 25000 && now % 125 === 0)
       computers.push(new ChatSlots(place(ids[computers.length]!, computers.length + 1), () => now));
     computers.forEach((computer, i) => {
-      if (now > i * 125 && (now - i * 125) % 25000 === 0)
+      const age = now - i * 125;
+      if (age >= 30000 && (age - 30000) % 25000 === 0)
         computer.set(place(ids[i]!, computers.length));
       if (computer.next(now) <= now) {
         times.push(now);
@@ -71,7 +72,9 @@ it.each([false, true])("settles within thirty seconds after 200 computers join o
     while (times[first]! <= at - 1000) first++;
     worst = Math.max(worst, i - first + 1);
   }
-  expect(worst).toBe(shuffled ? 70 : 65);
+  const clock = new Map<number, number>();
+  for (const t of times) clock.set(Math.floor(t / 1000), (clock.get(Math.floor(t / 1000)) ?? 0) + 1);
+  expect([worst, Math.max(...clock.values())]).toEqual(shuffled ? [70, 67] : [68, 64]);
   // Ten in *any* rolling second, including windows beginning between simulated ticks.
   const steady = times.filter(t => t >= 55_000);
   expect(steady).toEqual(Array.from({ length: 200 }, (_, i) => 55_000 + i * 100));

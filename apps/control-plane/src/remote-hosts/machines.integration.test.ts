@@ -320,7 +320,10 @@ suite("computers people control from another device", () => {
     expect(await all()).toEqual(Array.from({ length: count }, (_, position) => ({ position, count })));
     expect(await view(rows.pop()!.id, false)).toBeNull();
     expect(await all()).toEqual(Array.from({ length: count - 1 }, (_, position) => ({ position, count: count - 1 })));
-    if (rows.length) expect(await view(rows[0]!.id, true, now + 90_000)).toEqual({ count: 1, position: 0 });
+    if (rows.length) {
+      expect((await view(rows[0]!.id, true, now + 30_200))?.count).toBe(rows.length);
+      expect(await view(rows[0]!.id, true, now + 45_000)).toEqual({ count: 1, position: 0 });
+    }
   });
 
   it("gives only a newer computer a pace and lifts it at a new month or plan", async () => {

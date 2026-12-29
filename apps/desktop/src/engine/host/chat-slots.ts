@@ -23,7 +23,7 @@ export class ChatSlots {
     const slot = Math.floor(at / 100);
     const skip = (position + count - slot % count) % count;
     const next = skip ? this.received + ((slot + skip) * 100 - server) : earliest;
-    const expiry = this.received + 30_000;
+    const expiry = this.received + 45_000;
     return next < expiry ? next : Math.max(expiry, earliest, this.last + 20_000);
   }
 }

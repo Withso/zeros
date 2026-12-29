@@ -27,7 +27,7 @@ export function screenShare(pool: pg.Pool, machine: string, visible: boolean, no
     if (connectionMessages < BigInt(limit)) return clear();
     await tx.query(`INSERT INTO remote_usage_screens(machine_id, org_id, until_at) VALUES ($1,$2,$3)
       ON CONFLICT (machine_id) DO UPDATE SET org_id=excluded.org_id, until_at=excluded.until_at`,
-    [machine, org, new Date(now + 30_000)]);
+    [machine, org, new Date(now + 45_000)]);
     return (await tx.query<{ count: number; position: number }>(
       `SELECT count(*)::int AS count, (count(*) FILTER (WHERE machine_id < $3))::int AS position
         FROM remote_usage_screens WHERE org_id=$1 AND until_at > $2`, [org, new Date(now), machine])).rows[0]!;
