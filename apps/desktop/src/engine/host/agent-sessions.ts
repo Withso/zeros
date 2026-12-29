@@ -1,6 +1,7 @@
 import { ChatSlots, type ChatShare } from "./chat-slots";
 import { RELAY_ALLOWANCE } from "@zeros/protocol/relay/allowance";
 import { HOST_NOTICE_PREFIX } from "../../../shared/remote-turn-notice";
+import { modelFallbackText } from "@zeros/protocol/agent-messages";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { AgentFailureError } from "../agents/types";
@@ -17,7 +18,7 @@ import { createHash, randomUUID, type Hash } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOutcome } from "./publish-tool";
-import { catalogModels, listedModel } from "./catalog-models";
+import { catalogModelName, catalogModels, listedModel } from "./catalog-models";
 import { askedSettings, fittingSettings, type HostModelAsk, type HostModelSettings, sameSettings, settingsEnv } from "./model-settings";
 import { BODY, wireSize } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
@@ -106,7 +107,7 @@ const PROVIDER_SESSIONS: Record<HostSessionProvider, {
   codex: { model: { env: "OPENAI_MODEL" }, catalog: "until-listed", notices: CODEX_REVIEW_NOTICES },
   opencode: { model: "option", env: OPENCODE_HOST_ENV, shells: true },
   antigravity: { model: "option", errorsEnd: true },
-  cursor: { model: { env: "CURSOR_MODEL" }, swaps: true, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
+  cursor: { model: { env: "CURSOR_MODEL" }, catalog: "until-listed", swaps: true, env: { [CURSOR_HOST_QUESTIONS_ENV]: "1" } },
 };
 
 /** The model option a session reports, flattened by its adapter: its choices and the one it runs on. */
@@ -678,7 +679,8 @@ export class HostAgentSessions {
       const model = RemoteAgentModelSchema.safeParse(listedModel(provider, { ...entry, value: entry.value }));
       if (model.success) models.push(model.data);
     }
-    return models.length ? models : null;
+    // Cursor publishes an array only after discovery. Even an empty one supersedes the catalog.
+    return models.length || provider === "cursor" ? models : null;
   }
 
   /**
@@ -1988,6 +1990,27 @@ export class HostAgentSessions {
       return;
     }
     if (update.sessionUpdate !== "error_notice" && update.sessionUpdate !== "current_mode_update") turn.heard = true;
+    if (update.sessionUpdate === "model_fallback") {
+      // Cursor reports the substitute only once it actually runs. Keep the chat's next choice in sync unless someone changed it meanwhile.
+      const { fromModel, toModel } = update, session = this.sessions.get(turn.chatId);
+      if (turn.provider !== "cursor" || agentId !== turn.provider || update.provider !== turn.provider || update.reason !== "unavailable" ||
+          update.parentToolId || !fromModel || session?.sessionId !== sessionId || session.modelId !== fromModel || session.exact ||
+          !RemoteAgentModelSchema.shape.id.safeParse(toModel).success || !this.allowed(turn)) return;
+      const match = this.matches([fromModel, toModel]);
+      if (match) return this.trip(turn, match);
+      const text = modelFallbackText(update, catalogModelName(turn.provider, toModel), catalogModelName(turn.provider, fromModel) ?? fromModel);
+      this.releaseHeld(turn);
+      this.flushAll(turn);
+      this.publish(turn, { kind: "text", turnId: turn.turnId, text });
+      try {
+        const saved = this.choices?.get(turn.chatId);
+        if (this.choices && saved?.modelId === fromModel && sameSettings(saved, session.settings) && this.allowed(turn)) {
+          this.choices.set(turn.chatId, { modelId: toModel });
+          this.publish(turn, { kind: "choice", turnId: turn.turnId });
+        }
+      } catch { /* The transcript still says what ran. */ }
+      return;
+    }
     if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
       if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;
       this.onText(turn, update.sessionUpdate, update.content.text, update.messageId ?? undefined, update.textMode,
