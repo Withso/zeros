@@ -1,8 +1,9 @@
+import { waitingFile } from "./exchange-files.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { windowsProgram } from "./windows-program.mjs";
 
-function unixLauncher(platform, nodeHash, managerHash, releaseHash, next) {
+function unixLauncher(platform, nodeHash, managerHash, releaseHash, next, target = 0) {
   const installing = !!releaseHash;
   const hash = platform === "darwin" ? "/usr/bin/shasum -a 256" : "/usr/bin/sha256sum";
   const script = installing ? "manager.cjs" : "zeros.cjs";
@@ -20,7 +21,13 @@ verify "$base/node" "${nodeHash}"${next ? " " + next.node : ""} && verify "$base
   exit 1
 }
 unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE
-exec "$base/node" --no-global-search-paths "$base/${script}" ${installing ? 'install "$1" "$base"' : '"$@"'}
+${target ? `# zeros-exchange ${target} ${nodeHash} ${managerHash}
+manager="$base/${waitingFile("manager.cjs")}"
+if [ ! -f "$manager" ]; then manager="$base/zeros.cjs"; fi
+verify "$manager" "${next.program}" "${next.program}" || { echo "Cannot verify the Zeros launcher." >&2; exit 1; }
+"$base/node" --no-global-search-paths "$manager" --finish-installation
+verify "$base/node" "${next.node}" "${next.node}" && verify "$base/zeros.cjs" "${next.program}" "${next.program}" || { echo "Cannot verify the Zeros launcher." >&2; exit 1; }
+` : ""}exec "$base/node" --no-global-search-paths "$base/${script}" ${installing ? 'install "$1" "$base"' : '"$@"'}
 `;
 }
 
@@ -77,11 +84,11 @@ export const startFile = (platform, nodeHash, managerHash, releaseHash) =>
   platform === "win32" ? windowsLauncher(nodeHash, managerHash, releaseHash) : unixLauncher(platform, nodeHash, managerHash, releaseHash);
 
 /** Installed only for the duration of an exchange. No new line in the Windows file. */
-export function transitionFile(platform, before, after) {
+export function transitionFile(platform, before, after, target = 0) {
   if (![before.node, before.program, after.node, after.program].every(value => /^[a-f0-9]{64}$/.test(value)))
     throw new Error("Invalid launcher fingerprint.");
   return platform === "win32" ? windowsLauncher(before.node, before.program, undefined, after)
-    : unixLauncher(platform, before.node, before.program, undefined, after);
+    : unixLauncher(platform, before.node, before.program, undefined, after, target);
 }
 
 export function standaloneFiles(folder, releaseHash, managerHash, digest) {

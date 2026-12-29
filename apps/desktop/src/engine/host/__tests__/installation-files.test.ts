@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { waitingFile } from "../../../../../../scripts/internal-release/exchange-files.mjs";
-import { candidate, stageInstallationFile } from "../installation-exchange";
+import { candidate, stageExchange, stageInstallationFile } from "../installation-exchange";
 
 const hook = vi.hoisted(() => ({ beforeRead: undefined as (() => void) | undefined }));
 vi.mock("node:fs", async load => {
@@ -106,4 +106,21 @@ it("stages over a second name without touching the other one, and where nothing 
   rmSync(waiting);
   stageInstallationFile(root, file.name, Buffer.from("new"));
   expect(readFileSync(waiting, "utf8")).toBe("new");
+});
+
+links("counts no file as installed that is exchanged between its check and its reading", async () => {
+  const { root, other, installed } = folder(), load = vi.fn();
+  writeFileSync(installed, contents);
+  hook.beforeRead = () => { rmSync(installed); symlinkSync(other, installed); };
+  await expect(stageExchange(root, [file], Buffer.from("release"), load, 100_000_000)).rejects.toThrow();
+  expect(load).not.toHaveBeenCalled();
+});
+
+links("downloads again instead of reusing a waiting link", async () => {
+  const { root, other, waiting, installed } = folder(), load = vi.fn(async () => { throw new Error("offline"); });
+  writeFileSync(installed, "old program!");
+  symlinkSync(other, waiting);
+  await expect(stageExchange(root, [file], Buffer.from("release"), load, 100_000_000)).rejects.toThrow("offline");
+  expect(existsSync(waiting)).toBe(false);
+  expect(readFileSync(other, "utf8")).toBe(contents);
 });
