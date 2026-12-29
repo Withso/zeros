@@ -55,19 +55,36 @@ export class DriveStore {
     private readonly db: Db,
     private readonly blobs: DriveBlobs,
   ) {}
-  // Blob IO must never hold the shared engine database in a transaction.
-  // Serialize through publication so another save or collection can't pass it.
-  private tail: Promise<void> = Promise.resolve();
-  private enqueue<T>(work: () => T | Promise<T>) {
-    const result = this.tail.then(work);
-    this.tail = result.then(
+  // Serialize publication per Drive. Only collection needs the whole blob
+  // store idle, since two Drives can reference the same bytes.
+  private barrier = Promise.resolve();
+  private tails = new Map<string, Promise<void>>();
+  private enqueue<T>(key: string | null, work: () => T | Promise<T>) {
+    const ready =
+      key === null ? Promise.all([this.barrier, ...this.tails.values()]) : (this.tails.get(key) ?? this.barrier);
+    const result = ready.then(work);
+    const done = result.then(
       () => {},
       () => {},
     );
+    if (key === null) {
+      this.barrier = done;
+      this.tails.clear();
+    } else {
+      this.tails.set(key, done);
+      void done.then(() => {
+        if (this.tails.get(key) === done) this.tails.delete(key);
+      });
+    }
     return result;
   }
-  project(canonicalId: string, organization: string | null = null) {
-    return this.enqueue(() => this.db.transaction(() => resolveDrive(this.db, canonicalId, organization))());
+  async project(canonicalId: string, organization: string | null = null): Promise<string> {
+    await this.barrier;
+    for (;;) {
+      const resolved = this.db.transaction(() => resolveDrive(this.db, canonicalId, organization, this.tails))();
+      if (typeof resolved === "string") return resolved;
+      await resolved.wait;
+    }
   }
   details(drive: string) {
     return this.db
@@ -116,7 +133,7 @@ export class DriveStore {
     return entry;
   }
   read(id: string) {
-    return this.enqueue(() => this.blobs.read(this.version(id)));
+    return this.enqueue("read:" + id, () => this.blobs.read(this.version(id)));
   }
   sizes(scope: Parameters<typeof sizes>[1]) {
     return sizes(this.db, scope);
@@ -161,6 +178,8 @@ export class DriveStore {
   private commit(req: Request, edit: Edit, path: string, head?: Entry): Answer {
     const { drive, writer, saveId, mark } = req;
     return this.db.transaction(() => {
+      const replay = this.replay(req);
+      if (replay) return replay;
       const now = Date.now();
       const counter = this.details(drive)!.counter;
       const { rows, saved, result } = decide({
@@ -217,8 +236,8 @@ export class DriveStore {
       return { result, saved: saved ? this.version(saved.id) : null, newest: this.head(file, drive) };
     })();
   }
-  private attempt(work: () => Promise<Answer> | Answer, latest: () => Entry | undefined) {
-    return this.enqueue(async (): Promise<Answer> => {
+  private attempt(drive: string, work: () => Promise<Answer> | Answer, latest: () => Entry | undefined) {
+    return this.enqueue(drive, async (): Promise<Answer> => {
       try {
         return await work();
       } catch (error) {
@@ -237,6 +256,7 @@ export class DriveStore {
     mark?: Mark,
   ) {
     return this.attempt(
+      drive,
       async () => this.write(drive, checkPath(path), await readSource(root, path), base, writer, saveId, mark),
       () => this.byPath(drive, path),
     );
@@ -251,6 +271,7 @@ export class DriveStore {
     mark?: Mark,
   ) {
     return this.attempt(
+      drive,
       async () => {
         if (data.length > maxBytes) throw new Refusal("size", "Drive files can be at most 100 MB.");
         return this.write(drive, checkPath(path), await snapshot(data), base, writer, saveId, mark);
@@ -314,6 +335,7 @@ export class DriveStore {
   delete(drive: string, file: string, base: string, writer: Writer, saveId: string) {
     const req = { drive, base, writer, saveId, request: JSON.stringify(["delete", file, base]) };
     return this.attempt(
+      drive,
       () => {
         const replay = this.replay(req);
         if (replay) return replay;
@@ -326,6 +348,7 @@ export class DriveStore {
   restore(drive: string, id: string, writer: Writer, saveId: string) {
     const req = { drive, base: id, writer, saveId, request: JSON.stringify(["restore", id]) };
     return this.attempt(
+      drive,
       async () => {
         const replay = this.replay(req);
         if (replay) return replay;
@@ -341,7 +364,7 @@ export class DriveStore {
     );
   }
   cleanup(signal?: AbortSignal) {
-    return this.enqueue(async () => {
+    return this.enqueue(null, async () => {
       if (signal?.aborted) return;
       const now = Date.now();
       await prune(this.db, now, signal);

@@ -18,6 +18,7 @@ import {
   lstat,
 } from "node:fs/promises";
 import path from "node:path";
+import { driveFolders } from "../drive/folders";
 import { archiveContext, bringContextBack, deleteArchivedContext } from "../files/archived-contexts";
 import { ArchiveInspection } from "./archive-loss";
 import { removalChangeCount } from "./diff";
@@ -3471,6 +3472,7 @@ async function archiveWorkspaceInner(
         forceAddPaths: archiveIncludePaths,
         ...omissions,
         keepContext: true,
+        storedDrive: await driveFolders()?.open(ws.id, ws.path, { archive: true, removing: true }) || undefined,
         onTiming: recordSnapshotTiming,
         excludePaths: [
           path.relative(
@@ -3506,7 +3508,7 @@ async function archiveWorkspaceInner(
       const hasConfiguredIgnoredData = archiveIncludePaths.some((relative) =>
         existsSync(path.resolve(ws.path, relative)),
       );
-      if (stdout.length > 0 || hasConfiguredIgnoredData) {
+      if (stdout.length > 0 || hasConfiguredIgnoredData || existsSync(path.join(ws.path, ".context/drive"))) {
         throw new GitError({
           code: "STASH_FAILED",
           message: `Couldn't capture the working tree for ${ws.path}`,
@@ -3672,6 +3674,7 @@ async function archiveWorkspaceInner(
         ...(existsSync(ws.path) && await recheck(archiveIncludePaths)),
         forceAddPaths: archiveIncludePaths,
         keepContext: true,
+        storedDrive: await driveFolders()?.open(ws.id, ws.path, { archive: true, removing: true }) || undefined,
         onTiming: recordSnapshotTiming,
         excludePaths: [
           path.relative(
@@ -3717,6 +3720,7 @@ async function archiveWorkspaceInner(
       try {
         await archiveContext({
           ...contextOwner(ws),
+          storedDrive: await driveFolders()?.open(ws.id, ws.path, { archive: true, removing: true }) || undefined,
           repository: ws.repoSlug,
           workspace: path.basename(ws.path),
         });
@@ -3768,6 +3772,7 @@ async function archiveWorkspaceInner(
     archiveSnapshot: journal.archiveSnapshot,
   });
   stagedWorktree?.commit();
+  await driveFolders()?.release(ws.id);
   // Cleanup follows the DB commit. A crash here leaves only a stale app-data
   // seed; seed recovery will not resurrect it because the row already exists.
   removeWorktreeSeed(ws.path);
@@ -4541,6 +4546,8 @@ export async function locateWorkspaceFolder(
           rebindChatsFolder(ws.path, targetPath, ws.id);
         },
       );
+      await driveFolders()?.release(ws.id);
+      await driveFolders()?.open(ws.id, targetPath, { restore: true });
       removeWorktreeSeed(ws.path);
       const workspace = getWorkspace(ws.id);
       writeWorktreeSeed(workspace);
@@ -5188,6 +5195,7 @@ async function restoreWorkspaceInner(
       }
     },
   );
+  await driveFolders()?.open(workspaceId, targetPath, { restore: true });
   await clearWorkspaceBranchOwnershipMarkerFor(
     ws.repoRoot,
     workspaceId,
@@ -5341,6 +5349,7 @@ async function deleteWorkspaceRecord(ws: Workspace, eraseChats: DeleteOptions["e
     }
     deleteWorkspaceRow(ws.id);
   });
+  await driveFolders()?.release(ws.id);
   removeWorktreeSeed(ws.path);
 }
 
@@ -5477,6 +5486,7 @@ async function deleteWorkspaceInner(
       message:
         "Finish deleting the saved snapshot before deleting this workspace.",
     });
+  await driveFolders()?.open(ws.id, ws.path, { removing: true });
   if (isAdoptedWorkspace(ws.id)) {
     // Adoption is registry-only regardless of where the external tool happened
     // to place its worktree. A path under Zeros' root is not ownership proof.

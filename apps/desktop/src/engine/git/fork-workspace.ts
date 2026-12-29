@@ -12,6 +12,7 @@ import {
   rememberRecognizedDesignDirectories,
   stickyRecognizedDesignDirectories,
 } from "../design/recognition-store";
+import { driveFolders } from "../drive/folders";
 import { contextGraphArchivePaths } from "../files/context-graph";
 import { mapBounded } from "./bounded-parallel";
 import { allChangesFloor } from "./diff";
@@ -175,7 +176,7 @@ export async function forkWorkspace(input: CreateWorkspaceInput, fork: Workspace
   const originIsCommit = await runGitRead(source.path, ["merge-base", "--is-ancestor", origin, head]).then(() => true, () => false);
   let snapshot: string | null = null;
   let filesToCopy: string[] = [];
-  return createWorkspace(input, {
+  const created = await createWorkspace(input, {
     exactBaseCommit: head,
     ownFilesToCopy: true,
     baseBranch: source.baseBranch,
@@ -186,6 +187,7 @@ export async function forkWorkspace(input: CreateWorkspaceInput, fork: Workspace
         largeFiles: "keep",
         parent: head,
         keepContext: true,
+        storedDrive: await driveFolders()?.open(source.id, source.path, { archive: true, removing: true }) || undefined,
         newFiles: files,
         unchangedPaths: await unchangedFiles(source.path, FILTERED),
         onError: (error) => { failure = error; },
@@ -212,4 +214,6 @@ export async function forkWorkspace(input: CreateWorkspaceInput, fork: Workspace
       await rememberRecognizedDesignDirectories(workspacePath, await stickyRecognizedDesignDirectories(source.path));
     },
   });
+  await driveFolders()?.open(created.workspaceId, created.path, { restore: true });
+  return created;
 }
