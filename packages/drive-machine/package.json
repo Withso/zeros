@@ -1,0 +1,22 @@
+{
+  "name": "@zeros/drive-machine",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Drive folder operations and room synchronization for Node hosts.",
+  "exports": {
+    ".": "./src/machine.ts",
+    "./folder-io": "./src/folder-io.ts",
+    "./blobs": "./src/blobs.ts",
+    "./directory": "./src/directory.ts"
+  },
+  "dependencies": {
+    "@zeros/protocol": "workspace:*",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.39",
+    "@types/ws": "^8.18.1"
+  }
+}
