@@ -69,7 +69,7 @@ export async function selectUsage(tx: Tx, owner: string, machines: string[], sel
         THEN least(remote_usage_rooms.next_at, now()) ELSE remote_usage_rooms.next_at END`, [own.map(row => row.id), owner, selected]);
 }
 
-async function attributedTo(tx: Tx, owner: string, selected: string | null) {
+export async function attributedTo(tx: Tx, owner: string, selected: string | null) {
   const ids = await memberships(tx, owner);
   if (selected && ids.includes(selected)) return selected;
   const plans = await organizationPlans(tx, ids);

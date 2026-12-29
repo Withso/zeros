@@ -544,7 +544,7 @@ export function composeHostServices(
   }) : undefined;
   return {
     adapter, transport, controllers, repositories, port, pairings, update, names, github,
-    directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,
+    directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), { ...options.directory, chat: transport }) : null,
     handoverRequests: handoverRequests || null,
     admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment, enrollment }),
   };

@@ -1,3 +1,4 @@
+import { ChatSlots, type ChatShare } from "../host/chat-slots";
 import { DEFAULT_BINARY_READ_BYTES } from "../../../shared/remote-checkout-contract";
 import { TransferPacer, RELAY_TRANSFER_PACE, wireBytes } from "./transfer-pace";
 import type { StoredChatHistory } from "../host/stored-history";
@@ -443,6 +444,33 @@ export class RemoteHostTransport {
   private readonly now: () => number;
   private readonly replayLimit: number;
   private transfers?: TransferPacer;
+  private dailySlow = false;
+  private monthly?: ChatSlots;
+  onChatView?: () => void;
+
+  showingChat(): boolean {
+    for (const peers of this.sessions.values()) for (const session of peers)
+      if (session.live && !session.ended && session.focused?.size) return true;
+    return false;
+  }
+
+  chatShare(share?: ChatShare) {
+    if (!share) this.monthly = undefined;
+    else if (this.monthly) this.monthly.set(share);
+    else this.monthly = new ChatSlots(share);
+    // A Mac that stores its own chats sends history cursors instead of agent updates.
+    for (const peers of this.sessions.values()) for (const session of peers) session.history?.pace(this.monthly);
+    const slow = this.dailySlow || !!share;
+    if (!slow) this.transfers = undefined;
+    else this.transfers ??= new TransferPacer(RELAY_TRANSFER_PACE, Date.now, undefined, () => true);
+    if (share) this.deps.adapter.relaySlow?.(true, share);
+    else this.deps.adapter.relaySlow?.(slow);
+  }
+
+  private viewsChanged() {
+    this.deps.adapter.viewsChanged?.();
+    this.onChatView?.();
+  }
   private readonly handshakeTimeoutMs: number;
   private readonly closeFlushMs: number;
 
@@ -493,8 +521,8 @@ export class RemoteHostTransport {
         await device.relay.listen({
           hostId, profileId, bootId, runtimeDir, signer: device.signer, now: this.now,
           relaySlow: slow => {
-            this.transfers = slow ? new TransferPacer(RELAY_TRANSFER_PACE, Date.now, undefined, () => true) : undefined;
-            this.deps.adapter.relaySlow?.(slow);
+            this.dailySlow = slow;
+            if (!this.monthly) this.chatShare();
           },
           admitted: (socket, principal, accessEnded) => {
             if (!this.admitting || socket.destroyed || principal.hostId !== hostId || principal.profileId !== profileId ||
@@ -883,8 +911,8 @@ export class RemoteHostTransport {
     if (session.expiryTimer) clearTimeout(session.expiryTimer);
     session.expiryTimer = null;
     const set = this.sessions.get(session.principal.controllerId);
-    if (!set) return;
-    set.delete(session);
+    if (!set?.delete(session)) return;
+    if (session.focused?.size) this.viewsChanged();
     if (!set.size) {
       this.sessions.delete(session.principal.controllerId);
       this.deps.connectionChanged?.(session.principal.controllerId, false);
@@ -935,7 +963,7 @@ export class RemoteHostTransport {
       // The acknowledgement and the change share one ordered step with live delivery and replay.
       session.focused = request.chats ? new Set(request.chats.map(c => c.workspaceId + "/" + c.chatId)) : undefined;
       session.history?.focus(session.focused);
-      if (session.live) this.deps.adapter.viewsChanged?.();
+      if (session.live) this.viewsChanged();
       if (!session.focused) session.deferred = undefined;
       else for (const key of session.focused) session.deferred?.delete(key);
       this.send(session, { type: "result", id: request.id, result: { ok: true, result: true } });
@@ -1032,6 +1060,7 @@ export class RemoteHostTransport {
             this.send(session, { type: "event", cursor: this.cursor(principal, stream.next++), event });
           });
           session.history?.focus(session.focused);
+          if (this.monthly) session.history?.pace(this.monthly);
         }
         if (!refused && session.live && typeof name === "string" && name.startsWith("handout.")) {
           // Only a connection that asks hears of handouts: an app from before would drop its line at such a frame.
@@ -1112,7 +1141,7 @@ export class RemoteHostTransport {
         return;
       }
       this.noteShown(session, captured);
-      if (this.write(session, frame)) { session.live = true; this.deps.adapter.viewsChanged?.(); }
+      if (this.write(session, frame)) { session.live = true; this.viewsChanged(); }
       return;
     }
     failed("failed");
@@ -1199,7 +1228,7 @@ export class RemoteHostTransport {
     const start = (replayed: number): RemoteResumeResult => {
       session.live = true;
       if (session.focused) for (const key of session.focused) session.deferred?.delete(key);
-      this.deps.adapter.viewsChanged?.();
+      this.viewsChanged();
       return { ok: true, result: { bootId: this.deps.bootId, cursor: this.cursor(principal, last), replayed } };
     };
     if (request.cursor === undefined && request.bootId === undefined) return start(0);

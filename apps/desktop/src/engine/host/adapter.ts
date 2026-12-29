@@ -288,7 +288,7 @@ export interface HostEnginePort {
   /** The chat's next turn starts a new session of its agent. False while one works. */
   forgetSession?(chatId: string): boolean;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
-  relaySlow?(slow: boolean): void;
+  relaySlow?(slow: boolean, share?: import("./chat-slots").ChatShare): void;
   viewsChanged?(): void;
   /**
    * Starts the provider only when `authorize`, which must not run Git, still
@@ -1061,7 +1061,7 @@ export class HostAdapter {
     return binding && this.permits(session, binding.repositoryId, "read", binding) ? binding : undefined;
   }
 
-  relaySlow(slow: boolean): void { this.deps.port.relaySlow?.(slow); }
+  relaySlow(slow: boolean, share?: import("./chat-slots").ChatShare): void { this.deps.port.relaySlow?.(slow, share); }
 
   viewsChanged(): void {
     this.deps.port.viewsChanged?.();

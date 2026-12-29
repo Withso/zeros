@@ -1841,3 +1841,34 @@ it.each([false, true])("reports the room only when asked by the directory server
     fs.rmSync(dir, { force: true, recursive: true });
   }
 });
+
+it("reports screen changes on the held question at most once a second, without changing the signed body", async () => {
+  vi.useFakeTimers();
+  const seen: [number, string | null][] = [];
+  let visible = false;
+  const chat = { showingChat: () => visible, chatShare: vi.fn(), onChatView: undefined as undefined | (() => void) };
+  const send = askDirectoryAt("https://zeros.example", { fetcher: async (_, init) => {
+    expect(JSON.parse(init!.body as string)).toEqual({ payload: "unchanged" });
+    seen.push([performance.now(), new Headers(init!.headers).get("X-Zeros-Chat-View")]);
+    return new Response('{"state":"unchanged"}', { headers: { "X-Zeros-Chat-Pace": visible ? "1/21@200" : "normal" } });
+  } });
+  const requests = new DirectoryRequests({
+    look() {}, save() {}, pause() {}, take: () => ({ ok: true, changed: false, fresh: true }),
+    question: () => ({ signed: { payload: "unchanged" } }) as never,
+  }, send, { chat });
+  try {
+    requests.start();
+    await vi.advanceTimersByTimeAsync(10);
+    visible = true;
+    chat.onChatView!();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(chat.chatShare).toHaveBeenLastCalledWith({ position: 1, count: 21, server: 200 });
+    for (let i = 0; i < 99; i++) {
+      visible = !visible;
+      chat.onChatView!();
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(seen).toEqual([[0, "0"], [10, "1"], [1010, "0"]]);
+    expect(chat.chatShare).toHaveBeenLastCalledWith(undefined);
+  } finally { await requests.stop(); vi.useRealTimers(); }
+});

@@ -639,8 +639,10 @@ it("keeps the original cadence for an older viewer alongside a focused one", asy
   const chatId = crypto.randomUUID();
   await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
   const view = () => h.transport.streamView({ hostId: HOST, profileId: session.host.profileId, repositoryId: "web", kind: "transcript" }, workspaceId, chatId);
+  expect(h.transport.showingChat()).toBe(false);
   expect(view()).toBe("hidden");
   await session.focus([{ workspaceId, chatId }]);
+  expect(h.transport.showingChat()).toBe(true);
   expect(view()).toBe("visible");
   const other = await testController(socketCarrier(() => h.socketPath));
   await pairWithHarness(h, other, { web: AGENT });
@@ -650,6 +652,13 @@ it("keeps the original cadence for an older viewer alongside a focused one", asy
   expect(view()).toBe("standard");
   await session.focus([]);
   expect(view()).toBe("standard");
+  expect(h.transport.showingChat()).toBe(false);
+  await session.focus([{ workspaceId, chatId }]);
+  const changes: boolean[] = [];
+  h.transport.onChatView = () => changes.push(h.transport.showingChat());
+  session.close();
+  await session.ended;
+  await expect.poll(() => changes).toEqual([false]);
 });
 
 it("gathers while nobody is connected and restores the original cadence and complete history for an older app", async () => {
