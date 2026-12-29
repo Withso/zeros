@@ -3,7 +3,7 @@ import { WebSocket } from "ws";
 import { DriveRemovals } from "./removals.js";
 import { createPrivateKey, createPublicKey, randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
-import { beforeAll, afterAll, beforeEach, it, expect, describe } from "vitest";
+import { beforeAll, afterAll, beforeEach, it, expect, describe, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { DriveTickets, DriveRequest, rights, type Resource } from "./tickets.js";
 import { driveSettings } from "./settings.js";
@@ -70,9 +70,8 @@ it("offers no unconfigured issuer and never accepts a person's name, a Bot or ad
     ).toBe(false);
   }
   const env = { DRIVE_SIGNING_KEY: key.toString("base64url"), DRIVE_ROOM_ORIGIN: settings.origin };
-  expect(driveSettings(env)?.desktop).toBe(false);
-  expect(driveSettings({ ...env, ZEROS_DRIVE_CLOUD_ENABLED: "true" })?.desktop).toBe(true);
-  expect(driveSettings({ ZEROS_DRIVE_CLOUD_ENABLED: "true" })).toBeUndefined();
+  expect(driveSettings(env)).toEqual(settings);
+  expect(driveSettings({ DRIVE_ROOM_ORIGIN: settings.origin })).toBeUndefined();
   const list = Array.from({ length: 100 }, () => ({
     project: randomUUID(),
     kind: "both",
@@ -139,7 +138,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
     await pool.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'lite')", [org]);
   });
   it("matches a Mac only by the verified repository number and the caller's visible projects", async () => {
-    const server = new DriveTickets(pool, { ...settings, desktop: true });
+    const server = issuer;
     const repositories = [{ repository: "1" }, { repository: "2" }, { repository: "3" }];
     const result = await server.repositories(mac(), { repositories });
     expect(result.matches).toMatchObject([
@@ -153,12 +152,49 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
       { repository: "2", project },
     ];
     expect((await server.repositories(mac(), { repositories: wrong })).grant).toBeNull();
-    await expect(issuer.repositories(mac(), { repositories })).rejects.toMatchObject({ status: 403 });
+    await expect(
+      issuer.repositories({ ...mac(), authentication: { ...mac().authentication, sessionId: null } }, { repositories }),
+    ).rejects.toMatchObject({ status: 403 });
     await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE user_id=$1", [me]);
     expect((await server.repositories(mac(), { repositories })).matches).toEqual([]);
   });
+  it("reports a person without projects separately from a repository that did not match", async () => {
+    const input = { repositories: [{ repository: "90210" }] };
+    expect((await issuer.repositories(mac(), input)).noProjects).not.toBe(true);
+    await pool.query("DELETE FROM organization_members WHERE user_id=$1", [me]);
+    expect((await issuer.repositories(mac(), input)).noProjects).toBe(true);
+  });
+
+  it("uses private repository numbers only for a read and never returns, records or logs them", async () => {
+    const secret = "83729501234167";
+    const logs = (["log", "error", "warn", "info", "debug"] as const).map((k) => vi.spyOn(console, k));
+    const client = await pool.connect();
+    const query = vi.spyOn(client, "query");
+    client.release();
+    try {
+      const input = { repositories: [{ repository: secret }, { repository: "1" }] };
+      const result = await issuer.repositories(mac(), input);
+      expect(result.matches).toHaveLength(1);
+      expect(JSON.stringify(result)).not.toContain(secret);
+      const uses = query.mock.calls.filter((call) => JSON.stringify(call).includes(secret));
+      expect(uses.length).toBeGreaterThan(0);
+      for (const [text] of uses) {
+        expect(String(text)).toMatch(/^\s*SELECT /i);
+        expect(String(text)).not.toMatch(/\b(insert|update|delete|into|call)\b/i);
+        expect(String(text)).not.toContain(secret);
+      }
+      query.mockImplementationOnce(() => {
+        throw new Error("query failed for " + secret);
+      });
+      await expect(issuer.repositories(mac(), input)).rejects.toThrow("Drive lookup unavailable");
+      for (const log of logs) expect(JSON.stringify(log.mock.calls)).not.toContain(secret);
+    } finally {
+      query.mockRestore();
+      for (const log of logs) log.mockRestore();
+    }
+  });
   it("leaves an ambiguous repository unbound until this account chooses a visible project", async () => {
-    const server = new DriveTickets(pool, { ...settings, desktop: true });
+    const server = issuer;
     await pool.query("UPDATE cloud_project_repositories SET repository_id='1' WHERE project_id=$1", [mine]);
     const result = await server.repositories(mac(), { repositories: [{ repository: "1" }] });
     expect(result.ambiguous).toEqual([0]);

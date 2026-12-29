@@ -1,5 +1,5 @@
 import { createPrivateKey, sign } from "node:crypto";
-export type DriveSettings = { key: Buffer; origin: string; desktop?: boolean };
+export type DriveSettings = { key: Buffer; origin: string };
 export function driveSettings(env: NodeJS.ProcessEnv): DriveSettings | undefined {
   if (!env.DRIVE_SIGNING_KEY) return;
   const key = Buffer.from(env.DRIVE_SIGNING_KEY, "base64url");
@@ -13,7 +13,7 @@ export function driveSettings(env: NodeJS.ProcessEnv): DriveSettings | undefined
     new URL(origin).origin !== origin
   )
     throw new Error("Invalid Drive settings");
-  return { key, origin, desktop: env.ZEROS_DRIVE_CLOUD_ENABLED?.trim().toLowerCase() === "true" };
+  return { key, origin };
 }
 
 export function signer(settings: DriveSettings) {

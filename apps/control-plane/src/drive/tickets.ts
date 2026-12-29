@@ -170,8 +170,10 @@ export class DriveTickets {
 
   async repositories(user: Pick<AuthedUser, "id" | "authentication">, { repositories }: z.infer<typeof MacRequest>) {
     const { sessionId, clientKind, machinePass } = user.authentication;
-    if (!this.settings.desktop || !sessionId || machinePass || clientKind !== "desktop") throw denied();
+    if (!sessionId || machinePass || clientKind !== "desktop") throw denied();
     return withRetryableSystemTx(this.pool, async (tx) => {
+      // The submitted numbers include private repositories. Bind them only
+      // to this SELECT. Everything downstream uses ordinals and project IDs.
       const read = async () =>
         (
           await tx.query<Match>(
@@ -207,7 +209,23 @@ export class DriveTickets {
         .filter(([, n]) => n > 1)
         .map(([i]) => i);
       const matches = rows.filter((r) => counts.get(r.index) === 1);
-      if (!matches.length) return { matches, ambiguous, grant: null };
+      if (!matches.length) {
+        const noProjects =
+          !ambiguous.length &&
+          !(
+            await tx.query(
+              `
+          SELECT 1 FROM cloud_projects
+          JOIN organizations o ON o.id=cloud_projects.org_id
+          JOIN organization_members m ON m.org_id=o.id AND m.user_id=$1
+          JOIN users u ON u.id=m.user_id
+          WHERE ${PROJECT_USER} AND ${PROJECT_ORGANIZATION} AND ${visibleProject("m.user_id")}
+          AND ${memberNotOnHoldSql("m.org_id", "m.user_id")} LIMIT 1`,
+              [user.id],
+            )
+          ).rowCount;
+        return { matches, ambiguous, grant: null, noProjects };
+      }
       const projects = Array.from(new Set(matches.map((r) => r.project)), (project) => ({
         project,
         kind: "both" as const,
@@ -216,7 +234,17 @@ export class DriveTickets {
       // Issuance takes the project locks. Reject a changed membership or
       // repository mapping rather than applying a stale selection.
       if (JSON.stringify(await read()) !== JSON.stringify(rows)) throw denied();
-      return { matches: matches.filter((r) => !grant.refused.includes(r.project)), ambiguous, grant };
+      return {
+        matches: matches.filter((r) => !grant.refused.includes(r.project)),
+        ambiguous,
+        grant,
+        noProjects: false,
+      };
+    }).catch((error: unknown) => {
+      // Driver diagnostics can contain bound parameters. Preserve only
+      // the authorization decision after transaction retries are exhausted.
+      if (error instanceof HttpError && error.status === 403) throw denied();
+      throw new HttpError(503, "drive_unavailable", "Drive lookup unavailable");
     });
   }
 

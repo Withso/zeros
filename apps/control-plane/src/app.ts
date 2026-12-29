@@ -500,7 +500,7 @@ export function createApp(
     app.use(path, feedbackBodyLimit);
   }
 
-  if (tickets && config.drive?.desktop) app.post("/v1/drive/ticket", async c => {
+  if (tickets) app.post("/v1/drive/ticket", async c => {
     c.header("Cache-Control", "no-store");
     const input = DriveRequest.or(MacRequest).safeParse(await c.req.json().catch(() => null));
     if (!input.success) throw new HttpError(400, "invalid_request", "Invalid Drive request");
