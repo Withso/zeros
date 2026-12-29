@@ -1,6 +1,7 @@
 import { createWorkspaceStorage } from "./workspace-storage";
+import { clearPromptFiles, createPromptFiles } from "./prompt-files";
 import { RemoteHostController, type RemoteControllerDeps } from "./controller";
-import { accountControllerProfile, sealedPairingKeys, type DeviceKeySealing } from "./controller-identity";
+import { accountControllerProfile, accountControllerRoots, sealedPairingKeys, type DeviceKeySealing } from "./controller-identity";
 import { localHostOwner } from "./local-attachment";
 import { discoverLocalProfile, openLocalHost } from "./local-carrier";
 import { PairedHostStore } from "./paired-hosts";
@@ -14,6 +15,8 @@ export function controllerResources(userData: string, account: string, sealing: 
     historyCache: () => createWorkspaceStorage(profile.root, sealing).cache,
     workspaceNames: () => createWorkspaceStorage(profile.root, sealing).names,
     clearHistory: hostId => createWorkspaceStorage(profile.root, sealing).forgetHost({ accountId: account, hostId }),
+    promptFiles: () => createPromptFiles(profile.root, sealing, { accounts: () => accountControllerRoots(userData) }),
+    clearFiles: hostId => clearPromptFiles(profile.root, hostId),
     account, profile, store: new PairedHostStore(profile.hosts), keys: sealedPairingKeys(profile, sealing),
     notices: new UncertainSendStore(profile.uncertain, sealing),
     openLocal: openLocalHost,
