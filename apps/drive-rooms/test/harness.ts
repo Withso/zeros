@@ -12,7 +12,9 @@ import type { Entry, Version } from "@zeros/protocol/drive/decide";
 export const key = ed25519.keygen();
 export function ticket(drive: string, machine = "mac", options: Partial<Ticket> = {}) {
   const data: Ticket = {
-    drives: [drive],
+    org: "local",
+    limit: null,
+    revision: 1,
     machine,
     person: false,
     write: true,
@@ -20,7 +22,11 @@ export function ticket(drive: string, machine = "mac", options: Partial<Ticket> 
     organization: false,
     ...options,
   };
-  const body = encode(new TextEncoder().encode(JSON.stringify(data)));
+  const body = encode(
+    new TextEncoder().encode(
+      JSON.stringify({ ...data, access: { [drive]: [data.org, data.limit, data.organization] } }),
+    ),
+  );
   return body + "." + encode(ed25519.sign(new TextEncoder().encode("drive-v1." + body), key.secretKey));
 }
 export function entry(path: string, text: string, base: string | null = null, saveId: string = randomUUID()) {
@@ -30,15 +36,17 @@ export type Inspector = {
   example: (name: string) => Promise<void>;
   stats: () => Promise<{
     counter: number;
+    keys: { reads: number; rows: number };
     reads: number;
     writes: number;
     size: number;
     alarm: number | null;
     timed: boolean;
   }>;
+  miscount: (used: number) => Promise<void>;
   setTime: (when: number) => Promise<void>;
-  revoke: (machine: string) => Promise<void>;
-  trim: (bytes: number) => Promise<{ phase: string; more: boolean; reads: number }>;
+  revoke: (machine: string, revision: number) => Promise<void>;
+  trim: (bytes?: number) => Promise<{ phase: string; more: boolean; reads: number }>;
   trigger: (when: number) => Promise<void>;
   cleanup: (when: number) => Promise<void>;
   rotate: () => Promise<void>;
@@ -80,16 +88,21 @@ export async function start(configured = true) {
               modules: { "worker.mjs": { type: "esm", contents: bundle.outputFiles[0].text } },
             },
             env: {
+              ORGANIZATIONS: { type: "durable-object", worker: "drive-rooms", exportName: "Organization" },
               ROOMS: { type: "durable-object", worker: "drive-rooms", exportName: "Room" },
               ...(configured ? { TICKET_KEY: { type: "text" as const, value: encode(key.publicKey) } } : {}),
             },
-            exports: { Room: { type: "durable-object", storage: "sqlite" } },
+            exports: {
+              Organization: { type: "durable-object", storage: "sqlite" },
+              Room: { type: "durable-object", storage: "sqlite" },
+            },
           },
         },
       ],
     });
   let mf = launch();
   await mf.ready;
+  let groups = await mf.getDurableObjectNamespace("ORGANIZATIONS");
   let ns = await mf.getDurableObjectNamespace("ROOMS");
   return {
     url: async () => (await mf.ready).href,
@@ -97,12 +110,23 @@ export async function start(configured = true) {
       await mf.dispose();
       mf = launch();
       await mf.ready;
+      groups = await mf.getDurableObjectNamespace("ORGANIZATIONS");
       ns = await mf.getDurableObjectNamespace("ROOMS");
     },
     upgrade: (drive: string, token: string) =>
       mf.dispatchFetch("http://drive.invalid/" + drive, {
         headers: { Upgrade: "websocket", Authorization: "Bearer " + token },
       }),
+    organization: (org: string) =>
+      groups.get(groups.idFromName(org)) as unknown as {
+        nextReport(): Promise<number | null>;
+        historyBudget(drive: string, bytes: number): Promise<number>;
+        calls(): Promise<{ n: number; rows: number; reads: number; reports: number }>;
+        trigger(
+          now: number,
+          reject?: boolean | "gone" | string[],
+        ): Promise<{ org: string; observed: number; drives: { drive: string; used: number }[] }[]>;
+      },
     inspect: (drive: string) => ns.get(ns.idFromName(drive)) as unknown as Inspector,
     close: async () => {
       await mf.dispose();

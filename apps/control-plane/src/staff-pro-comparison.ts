@@ -48,14 +48,14 @@ const key = (orgId: string, userId: string) => orgId + "/" + userId;
 export function compareStaffPro(snapshot: StaffSnapshot, internal: readonly string[] = []) {
   const proposed = new Set(internal);
   const unplanned = new Map<string, Member[]>();
-  const canCreate = new Set<string>(), canConnect = new Set<string>();
+  const canCreate = new Set<string>(), canStartCloud = new Set<string>();
   for (const m of snapshot.members) {
     const plan = proposed.has(m.orgId) ? "internal" : m.plan;
     // A plan is in force on both sides. Removing a benefit cannot change its seats.
     if (plan) {
       const rights = rightsByPlan(m, plan);
       if (plan === "internal" && m.active) canCreate.add(m.userId);
-      if (rights.connectAgentLogin) canConnect.add(m.userId);
+      if (rights.createWorkspace) canStartCloud.add(m.userId);
     } else {
       const group = unplanned.get(m.orgId) ?? [];
       group.push(m);
@@ -71,9 +71,11 @@ export function compareStaffPro(snapshot: StaffSnapshot, internal: readonly stri
       losingPro.add(userId);
       if (!canCreateOrganization({ pro: givenPro, internal: canCreate.has(userId) }))
         losses.push({ userId, right: "createOrganization" });
-      if (verifiedLogin && !canConnect.has(userId)) losses.push({ userId, right: "unscopedAgentLogin" });
-      // Preview still requires personal Pro, even with Cloud through an organization.
-      losses.push({ userId, right: "previewSignIn" });
+      // Without personal Pro, only a plan can still allow Cloud in an active place.
+      if (!canStartCloud.has(userId)) {
+        if (verifiedLogin) losses.push({ userId, right: "unscopedAgentLogin" });
+        losses.push({ userId, right: "previewSignIn" });
+      }
     }
 
     const held = new Set<string>(), lostAccess = new Set<string>();

@@ -3,6 +3,7 @@ import { postgresNotificationSubscription, type DeliveryProof } from "./postgres
 import type { WorkerWakeSource } from "./worker-scheduler.js";
 
 const channels = {
+  drive: "zeros_drive_removal",
   workos: "zeros_account_maintenance_work",
   security: "zeros_security_publication_work",
 } as const;

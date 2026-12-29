@@ -33,6 +33,9 @@ export const CLOUD_V2_LIVE_ACCESS_SQL = sql`(
   OR (w.execution_mode<>'active' AND ${CLOUD_V2_CREATOR_ACCESS_SQL}))`;
 export const CLOUD_V2_LIVE_ACCESS = CLOUD_V2_LIVE_ACCESS_SQL.text;
 
+/** Only these workspaces admit actors other than the creator or private owner. */
+export const CLOUD_V2_SHARED_EXECUTION = "(w.execution_mode='active' AND w.private_owner_user_id IS NULL)";
+
 /** Workspace access is membership-based. GitHub operations separately check
  * the acting person's repository authority at the token broker. */
 export function cloudV2ActorAccess(parameter: "$1" | "$2" | "$3" | "h.user_id") {

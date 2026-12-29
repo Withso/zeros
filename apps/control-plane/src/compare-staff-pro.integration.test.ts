@@ -112,12 +112,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("read-only staff Pro comparison"
     configureOrganizationPlans(pool, false);
     const ids = [org, privateId];
     const proposed = compareStaffPro(await snapshot(ids), ids);
-    expect(proposed.together.losses).toEqual([{ userId, right: "previewSignIn" }]);
+    expect(proposed.together.losses).toEqual([]);
     expect((await pool.query("SELECT * FROM organization_plans")).rowCount).toBe(0);
     await withPlanOperator(pool, userId, tx => tx.query("INSERT INTO organization_plans(org_id,plan) SELECT unnest($1::uuid[]),'internal'", [ids]));
     expect(compareStaffPro(await snapshot())).toEqual(proposed);
     await grantTestPro(pool, userId);
-    expect(summary(compareStaffPro(await snapshot()))).toMatchObject({ benefits: 1, result: "nobody loses anything" });
+    expect(summary(compareStaffPro(await snapshot()), true)).toMatchObject({ benefits: 1, result: "nobody loses anything" });
   });
 
   it("uses the actual free-seat order when two benefits end together", async () => {
@@ -160,13 +160,18 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("read-only staff Pro comparison"
       await expect(runComparison(details, { ...env, GITHUB_ACTIONS: "true" })).rejects.toThrow("Invalid comparison");
       await expect(runComparison(details, { ...env, CI: "true" })).rejects.toThrow("Invalid comparison");
       const result = await runComparison(details, env);
-      expect(result).toEqual({ benefits: 1, individualChangesWithLosses: 1,
-        together: { people: 1, rights: { previewSignIn: 1 }, workspaces: 0, turns: 0 } });
-      expect(await runComparison(args, env)).toEqual(result);
+      expect(result).toEqual({ plansEnabled: false, benefits: 1, individualChangesWithLosses: 0,
+        together: { people: 0, rights: {}, workspaces: 0, turns: 0 },
+        result: "nobody would lose anything once plans are on" });
+      expect(await runComparison(args, { ...env, ORGANIZATION_PLANS_ENABLED: "false" })).toEqual(result);
+      expect(await runComparison(args, { ...env, ORGANIZATION_PLANS_ENABLED: "true" })).toEqual({
+        ...result, plansEnabled: true, result: "nobody loses anything",
+      });
       const report = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
         expect((await report.stat()).mode & 0o777).toBe(0o600);
         const file = await report.readFile("utf8");
+        expect(JSON.parse(file).plansEnabled).toBe(false);
         expect(file).toContain(userId);
         expect(file).not.toMatch(/Private Name|@example/);
       } finally { await report.close(); }

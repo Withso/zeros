@@ -69,6 +69,13 @@ export const projectRepositoryLimit = () =>
 export const projectNameTaken = () => new HttpError(409, "project_name_taken", "A project with this name already exists.");
 /** One without a repository only places an organization's own machines, so Cloud neither lists nor opens it. */
 const IN_CLOUD = "EXISTS (SELECT 1 FROM cloud_project_repositories r WHERE r.project_id=cloud_projects.id)";
+export const PROJECT_USER = "u.auth_status='active' AND u.deleted_at IS NULL";
+export const PROJECT_ORGANIZATION = "o.deleted_at IS NULL AND o.lifecycle_status='active' AND cloud_organization_enabled(o)";
+const PROJECT_MEMBERS = `FROM organization_members m
+       JOIN users u ON u.id=m.user_id AND ${PROJECT_USER}
+       JOIN organizations o ON o.id=m.org_id AND ${PROJECT_ORGANIZATION}`;
+export const visibleProject = (user: "$2" | "$3" | "m.user_id" | "NULL") =>
+  `(cloud_projects.level='organization' OR cloud_projects.owner_user_id=${user}) AND ${IN_CLOUD}`;
 const projectNotFound = () => new HttpError(404, "not_found", "Project not found");
 const repositoryUnreachable = (repository: string) =>
   new HttpError(409, "organization_connection_required", `Connect ${owner(repository)} on GitHub for projects to use ${repository}.`);
@@ -98,10 +105,7 @@ export class CloudProjects {
   /** The caller's role; not found once they have left, and for deleted organizations or ones without cloud. */
   private async member(tx: Tx, organizationId: string, userId: string, lock: "" | "FOR UPDATE OF o" | "FOR NO KEY UPDATE OF o" = ""): Promise<{ role: string; name: string; personalAllowed: boolean }> {
     const row = (await tx.query<{ role: string; name: string; personal: boolean }>(
-      `SELECT m.role, o.name, o.cloud_personal_projects_allowed AS personal FROM organization_members m
-       JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL
-       JOIN organizations o ON o.id=m.org_id AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND cloud_organization_enabled(o)
-       WHERE m.org_id=$1 AND m.user_id=$2 ${lock}`, [organizationId, userId])).rows[0];
+      `SELECT m.role, o.name, o.cloud_personal_projects_allowed AS personal ${PROJECT_MEMBERS} WHERE m.org_id=$1 AND m.user_id=$2 ${lock}`, [organizationId, userId])).rows[0];
     if (!row) throw new HttpError(404, "not_found", "Organization not found");
     return { role: row.role, name: row.name, personalAllowed: row.personal };
   }
@@ -130,7 +134,7 @@ export class CloudProjects {
   async list(organizationId: string, userId: string): Promise<CloudProjectView[]> {
     return this.tx(async tx => {
       const { role } = await this.member(tx, organizationId, userId);
-      const { rows } = await tx.query<ProjectRow>(`SELECT * FROM cloud_projects WHERE org_id=$1 AND (level='organization' OR owner_user_id=$2) AND ${IN_CLOUD}
+      const { rows } = await tx.query<ProjectRow>(`SELECT * FROM cloud_projects WHERE org_id=$1 AND ${visibleProject("$2")}
         ORDER BY (level='personal'), lower(name), id`, [organizationId, userId]);
       return this.read(tx, rows, userId, role);
     });
@@ -140,7 +144,7 @@ export class CloudProjects {
   async get(organizationId: string, userId: string, projectId: string): Promise<CloudProjectView> {
     return this.tx(async tx => {
       const { role } = await this.member(tx, organizationId, userId);
-      const rows = (await tx.query<ProjectRow>(`SELECT * FROM cloud_projects WHERE id=$1 AND org_id=$2 AND (level='organization' OR owner_user_id=$3) AND ${IN_CLOUD}`,
+      const rows = (await tx.query<ProjectRow>(`SELECT * FROM cloud_projects WHERE id=$1 AND org_id=$2 AND ${visibleProject("$3")}`,
         [projectId, organizationId, userId])).rows;
       const [project] = await this.read(tx, rows, userId, role);
       if (!project) throw projectNotFound();

@@ -159,7 +159,16 @@ async function openLogin(deps: Dependencies, owner: Owner, input: unknown, recor
             AND ((consent.grant_id=$12 AND consent.grant_expires_at>clock_timestamp())
               OR ($13::uuid=ANY(consent.spent) AND $14::timestamptz>clock_timestamp()))))
         AND u.staff_role IN ('developer','platform_owner')
-        AND account_pro_user_live(u.id) AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}
+        AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}
+        AND CASE WHEN nullif(current_setting('app.organization_plans',true),'') IS NULL
+          THEN account_pro_user_live(u.id)
+          ELSE EXISTS (
+            SELECT 1 FROM organization_members eligible JOIN organizations org ON org.id=eligible.org_id
+            WHERE eligible.user_id=u.id AND org.deleted_at IS NULL AND org.lifecycle_status='active'
+              AND cloud_organization_enabled(org)
+              AND organization_cloud_start_allowed(org,u.id,account_pro_user_live(u.id))
+              AND ${memberNotOnHoldSql("eligible.org_id", "eligible.user_id")}
+          ) END
         AND c.credential_id=$6 AND c.credential_revision=$7 AND c.revision=$8
         AND k.revoked_at IS NULL AND coalesce(v.material_mode,'local')='local'
         AND (v.material_expires_at IS NULL OR v.material_expires_at>clock_timestamp()+interval '60 seconds')`,
