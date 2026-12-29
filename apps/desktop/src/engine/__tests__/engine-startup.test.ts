@@ -59,6 +59,7 @@ function fixture() {
     executionBoundary: { recoverStaleProcesses: vi.fn(), recoverStaleMutableState: vi.fn() },
     publishLocalAuthorityToHost: vi.fn(),
     setupHostControlChannel: vi.fn(), setupParentDeathWatchdog: vi.fn(),
+    driveRuntime: { start: vi.fn(), stop: vi.fn() },
     local, transports: [local], setup: { reconcileStaleRuns: vi.fn() },
     activityHeartbeat: { start: vi.fn(), stop: vi.fn() },
     startGateway: vi.fn(), writePortFile: vi.fn(), gatewayReloadChain: Promise.resolve(),
