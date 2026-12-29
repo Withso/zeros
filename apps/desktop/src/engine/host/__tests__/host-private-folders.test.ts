@@ -18,6 +18,7 @@ const HOST = path.join(__dirname, "..");
 /** Every other file of the host that names a temp folder, and why it may. Zeros runs nothing from there and starts nothing in it. */
 const NAMES_TEMP: Readonly<Record<string, string>> = {
   "account-shell.ts": "the owner's own shell gets the owner's own",
+  "installation-exchange.ts": "holds the empty homes of a trial start, and removes them when it is stopped",
   "linux-workspace-shell.ts": "the closed space's own, in memory",
   "mirror-service.ts": "refuses an installation that lies there",
   "service-cli.ts": "refuses an installation that lies there",

@@ -25,6 +25,7 @@ const PLACES: Record<string, [uses: number, reason: string]> = {
   "electron/ipc/commands/thumbnail-source.ts": [1, "A copy of one picture, for a thumbnail."],
   "electron/log-store.ts": [1, "A log a person asked to look at."],
   "electron/main.ts": [1, "The window data of a second start that ends at once."],
+  "electron/remote-hosts/internal-installer.ts": [1, "An empty, private home for a trial start. Nothing there is run."],
   "src/engine/agent-control/control-cli.ts": [3, "Pictures an agent asked for, written by its own command."],
   "src/engine/agents/adapters/codex/host-sandbox.ts": [1, "Names what an agent on a host may write."],
   "src/engine/agents/adapters/cursor-sdk/host/host-client.ts": [1, "Only where another user runs the agent."],

@@ -8,7 +8,7 @@ import { exchangeInstallation, tryInstallation } from "../installation-exchange"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { beforeAll, expect, it, onTestFinished } from "vitest";
+import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { issuerList, signRelease, signStandalone } from "../../../../../../scripts/internal-release/sign.mjs";
 import { acquireHostProfileLock } from "../profile-lock";
 import { hostProfileLayout } from "../profile";
@@ -504,4 +504,28 @@ unix("the exit hook restarts only the services this worker stopped, at every int
   expect(fs.existsSync(slot("manager.cjs"))).toBe(false);
   expect(fs.readFileSync(state, "utf8")).toBe("ac");
   expect(fs.existsSync(slot("restart"))).toBe(false);
+}, 60_000);
+
+unix("leaves no temporary home behind when the trial is stopped at its time limit", () => {
+  const { root, install } = computer(), temp = join(root, "..", "..", "temp"), started = join(root, "..", "..", "started");
+  fs.mkdirSync(temp);
+  let source = "";
+  expect(install(7, { prepare(folder) {
+    source = folder;
+    nativeParts(folder);
+    // It ends by itself after a while, so that nothing of this test keeps running.
+    fs.appendFileSync(join(folder, "zeros.cjs"), `
+      if (process.argv[2] === "agents") {
+        require("node:fs").writeFileSync(${JSON.stringify(started)}, process.cwd());
+        setTimeout(() => process.exit(1), 20_000);
+      }`);
+    addExchangeList(folder, process.platform, true);
+  } }).status).toBe(0);
+  const files = exchangeList(fs.readFileSync(join(root, "build-7", "zeros.cjs")), process.platform)!;
+  for (const name of [...files.map(file => file.name), "bootstrap.json"]) fs.copyFileSync(join(source, name), join(root, waitingFile(name)));
+  vi.stubEnv("TMPDIR", temp);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  expect(() => tryInstallation(root, files, [7], 8000)).toThrow(/trial/);
+  expect(fs.readFileSync(started, "utf8").startsWith(temp + "/")).toBe(true);
+  expect(fs.readdirSync(temp)).toEqual([]);
 }, 60_000);

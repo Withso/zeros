@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeWindowsExchange, replaceOnWindows } from "./windows-exchange";
 import { readPrivateFile, removePrivateFile } from "./private-file";
@@ -12,24 +13,51 @@ const runtime = process.platform === "win32" ? "node.exe" : "node";
 const program = "manager.cjs";
 const installed = (name: string) => name === program ? "zeros.cjs" : name;
 
+/** Whether the file has the signed contents, or null where there is none.
+ * Refuses a link and a file with a second name. What is checked and what is
+ * read is one open file. Windows can't refuse a link while opening it, so the
+ * name must still belong to that file afterwards. */
+function matches(path: string, file: ExchangeFile): boolean | null {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    const opened = fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.nlink !== 1n) throw new Error("Invalid installation file.");
+    if (opened.size !== BigInt(file.bytes)) return false;
+    const same = digest(readFileSync(fd)) === file.digest;
+    const named = lstatSync(path, { bigint: true });
+    if (named.dev !== opened.dev || named.ino !== opened.ino) throw new Error("Invalid installation file.");
+    return same;
+  } finally { closeSync(fd); }
+}
+
 /** Resolve only the exact files pinned by the authenticated version. */
 export function candidate(root: string, file: ExchangeFile): string {
-  const waiting = join(root, waitingFile(file.name));
-  const path = lstatSync(waiting, { throwIfNoEntry: false }) ? waiting : join(root, installed(file.name));
-  const stat = lstatSync(path);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size !== file.bytes || digest(readFileSync(path)) !== file.digest)
-    throw new Error("Installation file does not match the release.");
+  let path = join(root, waitingFile(file.name)), same = matches(path, file);
+  if (same === null) same = matches(path = join(root, installed(file.name)), file);
+  if (!same) throw new Error("Installation file does not match the release.");
   return path;
 }
 
 /** Run privately, before replacing anything. An older program that just exits successfully is not a successful trial. */
-export function tryInstallation(root: string, files: ExchangeFile[], versions: number[]): void {
+export function tryInstallation(root: string, files: ExchangeFile[], versions: number[], limit = 60_000): void {
   const paths = new Map(files.map(file => [file.name, candidate(root, file)]));
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/^NODE_(OPTIONS|PATH|COMPILE_CACHE)$/i.test(key)) delete env[key];
-  const result = spawnSync(paths.get(runtime)!, ["--no-global-search-paths", paths.get(program)!, "--try-installation"], {
-    cwd: root, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024, windowsHide: true, env,
-  });
+  // A trial that is killed can't remove its own temporary homes.
+  const temp = mkdtempSync(join(tmpdir(), "zeros-trial-"));
+  let result;
+  try {
+    result = spawnSync(paths.get(runtime)!, ["--no-global-search-paths", paths.get(program)!, "--try-installation"], {
+      cwd: root, encoding: "utf8", timeout: limit, killSignal: "SIGKILL", maxBuffer: 64 * 1024, windowsHide: true,
+      env: { ...env, TMPDIR: temp, TMP: temp, TEMP: temp },
+    });
+  } finally {
+    try { rmSync(temp, { recursive: true, force: true }); } catch { /* Windows keeps it while the stopped version still runs there. */ }
+  }
   if (result.status !== 0 || result.error || result.stdout.trim() !== JSON.stringify({ versions }))
     throw new Error("Installation trial failed.");
 }
@@ -44,7 +72,7 @@ function syncFolder(root: string) {
  * cannot be mistaken for its replacement, which must match the signed list. */
 export function stageInstallationFile(root: string, name: string, bytes: Buffer) {
   const path = join(root, waitingFile(name));
-  if (lstatSync(path, { throwIfNoEntry: false })) unlinkSync(path);
+  removePrivateFile(root, waitingFile(name));
   const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
     name === "NODE-LICENSE" || name === "bootstrap.json" ? 0o600 : 0o700);
   try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
@@ -143,14 +171,10 @@ export async function stageExchange(root: string, files: ExchangeFile[], release
   let required = 1024 * 1024;
   removePrivateFile(root, waitingFile("transition"));
   for (const file of files) {
-    const path = join(root, installed(file.name));
-    const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error("Invalid installation file.");
-    if (!stat || stat.size !== file.bytes || digest(readFileSync(path)) !== file.digest) missing.add(file.name);
-    const waiting = join(root, waitingFile(file.name));
-    if (lstatSync(waiting, { throwIfNoEntry: false })) {
-      try { candidate(root, file); ready.add(file.name); } catch { unlinkSync(waiting); }
-    }
+    if (!matches(join(root, installed(file.name)), file)) missing.add(file.name);
+    const waiting = waitingFile(file.name);
+    try { if (matches(join(root, waiting), file)) ready.add(file.name); } catch { /* Not ours to reuse. Removed below. */ }
+    if (!ready.has(file.name)) removePrivateFile(root, waiting);
     if (missing.has(file.name) && !ready.has(file.name)) required += file.bytes;
     if (process.platform === "win32" && (file.name === runtime || file.name === program)) {
       const slot = file.name === runtime ? "worker-node" : "worker-program";
