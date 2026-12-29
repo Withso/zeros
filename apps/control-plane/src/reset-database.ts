@@ -53,6 +53,8 @@ const COUNT_TABLES = [
   "cloud_v2_workspaces",
   "cloud_awake_periods",
   "cloud_first_uses",
+  "organization_cloud_usage",
+  "organization_limit_notes",
   "cloud_v2_chats",
   "cloud_v2_messages",
   "identity_provider_events",

@@ -5,6 +5,12 @@ const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[
   "0393_drive_tickets.sql": {
     "privilege-tightening": [`REVOKE ALL ON FUNCTION end_drive_access() FROM PUBLIC;`],
   },
+  "0395_organization_limits.sql": {
+    "privilege-tightening": [
+      `REVOKE ALL ON organization_cloud_usage, organization_limit_notes FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON FUNCTION cloud_usage_periods(uuid,timestamptz,timestamptz,interval,boolean), organization_cloud_count(uuid,jsonb), organization_cloud_counts(uuid[],jsonb), organization_work_check(uuid,jsonb,jsonb) FROM PUBLIC;`,
+    ],
+  },
   "0388_organization_usage.sql": {
     "privilege-tightening": [
       `REVOKE ALL ON organization_usage FROM PUBLIC, zeros_app;`,

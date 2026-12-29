@@ -71,6 +71,17 @@ database("Cloud usage", () => {
     expect(await check()).toEqual([]);
   });
 
+  it("charges the confirmed size for the whole period, including time before confirmation", async () => {
+    const id = await workspace("running");
+    const { rows: [period] } = await pool.query(`UPDATE cloud_awake_periods SET started_at=$2,sandbox_id='machine'
+      WHERE workspace_id=$1 RETURNING id`, [id, at(0)]);
+    const until = (time: number) => withSystemTx(pool, tx => cloudUsage(tx, org, { from: at(0), until: at(time) }));
+    expect((await until(6)).cloudMinutes).toBeCloseTo(0.2);
+    await withSystemTx(pool, tx => tx.query("SELECT cloud_awake_cpus($1,'machine',8)", [period.id]));
+    expect((await until(6)).cloudMinutes).toBeCloseTo(0.4);
+    expect((await until(240)).cloudMinutes).toBe(16);
+  });
+
   it("counts a vanished workspace only to its last observation, with no margin", async () => {
     const seen = await workspace(), unknown = await workspace();
     await pool.query("DELETE FROM cloud_v2_workspaces");
@@ -114,6 +125,71 @@ database("Cloud usage", () => {
       { issue: "lost_stop", count: 5, workspaceIds: [stopped, archived, boat, fallback, early].sort() },
       { issue: "recovered_start", count: 3, workspaceIds: [running, stale, created].sort() },
     ]);
+  });
+
+  describe("counts of a closed or open period", () => {
+    interface Facts { start?: number; end?: number | null; seen?: number; boat?: number; message?: number | null; activity?: number | null }
+    async function seconds(all: Facts[], bounds: Partial<Parameters<typeof cloudUsage>[2]> = {}) {
+      await pool.query("DELETE FROM cloud_awake_periods"); await pool.query("DELETE FROM cloud_first_uses");
+      const time = (s: number | null | undefined) => typeof s === "number" ? at(s) : null;
+      for (const { start = 0, end = 120, seen, boat, message = -60, activity = null } of all) {
+        const id = await workspace("stopped");
+        await pool.query("UPDATE cloud_first_uses SET first_message_at=$2,first_person_activity_at=$3 WHERE workspace_id=$1",
+          [id, time(message), time(activity)]);
+        // An open period needs a machine that is awake, or its end is recovered.
+        if (end === null) await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [id]);
+        if (end === null) await pool.query("DELETE FROM cloud_awake_periods WHERE workspace_id=$1", [id]);
+        await pool.query(`INSERT INTO cloud_awake_periods(workspace_id,org_id,user_id,cpus,started_at,ended_at,end_reason,last_seen_at,boat_stopped_at)
+          VALUES($1,$2,$3,2,$4,$5,$6,$7,$8)`, [id, org, owner, at(start), time(end), end === null ? null : "stopping", time(seen), time(boat)]);
+      }
+      return (await withSystemTx(pool, tx => cloudUsage(tx, org, { from: at(0), until: at(120), ...bounds }))).seconds;
+    }
+
+    it("clips to the half-open window, including fractions across month boundaries", async () => {
+      const rows = [{ start: -60, end: -30 }, { start: 120, end: 240 }, { start: -30, end: 0.125 }, { start: 119.5, end: 150 }];
+      expect(await seconds(rows)).toBe(0.625);
+      expect(await seconds(rows, { from: at(-30), until: at(0) })).toBe(30);
+      expect(await seconds(rows, { until: at(0) })).toBe(0);
+    });
+
+    it("starts at the earlier message or person activity and can compare message only", async () => {
+      const rows = [{ message: null, activity: 30 }, { message: 90, activity: 60 }, { message: 200 }, { message: 60, activity: 90 }];
+      expect(await seconds(rows)).toBe(210);
+      expect(await seconds(rows, { firstUse: "message" })).toBe(90);
+    });
+
+    it.each([
+      { end: null, seen: 0, until: 4, expected: 4 },
+      { end: 23, seen: 20, until: 90, expected: 23 },
+      { end: 90, seen: 20, until: 90, expected: 30 },
+      { end: 90, seen: undefined, until: 90, expected: 90 },
+      { end: 90, seen: 20, boat: 24, until: 90, expected: 24 },
+    ])("counts $expected minutes with last signal $seen, end $end and reading at $until",
+      async ({ end, seen, until, expected, boat }) => {
+        const facts = { end: end === null ? null : end * 60, seen: seen === undefined ? undefined : seen * 60,
+          boat: boat === undefined ? undefined : boat * 60 };
+        expect(await seconds([facts], { until: at(until * 60) })).toBe(expected * 60);
+      });
+
+    it("caps live time at observation and respects earlier Boat evidence", async () => {
+      expect(await seconds([{ end: null }])).toBe(120);
+      expect(await seconds([{ end: null, seen: 40 }], { marginSeconds: 0 })).toBe(40);
+      expect(await seconds([{ end: null, boat: 30 }])).toBe(30);
+      expect(await seconds([{ end: 70, boat: 80 }])).toBe(70);
+      expect(await seconds([{ end: 70, boat: 40 }])).toBe(40);
+      expect(await seconds([{ end: 70, seen: 10 }], { marginSeconds: 0 })).toBe(10);
+      expect(await seconds([{ end: 70, boat: -1 }])).toBe(70);
+      for (const end of [null, 100]) expect(await seconds([{ end, seen: 10 }], { marginSeconds: 20 })).toBe(30);
+      const live = await seconds([{ start: Date.now() / 1_000 - at(0).getTime() / 1_000 - 60, end: null }], { until: new Date(Date.now() + 3_600_000) });
+      expect(live).toBeGreaterThanOrEqual(60);
+      expect(live).toBeLessThan(70);
+    });
+
+    it("rejects inverted windows and invalid dates", async () => {
+      await expect(seconds([], { marginSeconds: -1 })).rejects.toThrow(RangeError);
+      await expect(seconds([], { until: at(-1) })).rejects.toThrow(RangeError);
+      await expect(seconds([], { until: new Date(NaN) })).rejects.toThrow(RangeError);
+    });
   });
 
   it("reports nested overlaps and pre-creation periods, ignoring touching or empty intervals", async () => {

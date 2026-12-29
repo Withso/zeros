@@ -6,15 +6,15 @@ import { drive, privateFile, type Repository, type SmallBackup, type Tree } from
 import { olderParts, olderProjectFiles } from "./retention.js";
 import { check, git } from "./git.js";
 
-type Restored = { root: string; olderUnavailable: boolean; trees: Map<string, { tree: Tree; save: SmallBackup }> };
+type Restored = { root: string; olderUnavailable: boolean; olderMadeAt?: number; trees: Map<string, { tree: Tree; save: SmallBackup }> };
 
 async function clean(root: string) {
   const status = await git(root)(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored"]);
   check(!status.length);
 }
 
-// Only for an empty-of-edits, disposable checkout and an in-memory capture.
-// No bytes from a stored or user-supplied archive enter this path.
+// Recovery targets a clean, disposable checkout. Stored bytes must first
+// pass openArchive on the machine.
 export async function restoreBranches(save: SmallBackup, id: string, root: string, older?: SmallBackup): Promise<Restored> {
   await clean(root);
   const repo = save.repositories.find(r => r.id === id);
@@ -24,6 +24,7 @@ export async function restoreBranches(save: SmallBackup, id: string, root: strin
   if (older && extra) {
     try {
       for (const [name, tree] of await install(older, extra, root, "older-")) trees.set(name, tree);
+      return { root, trees, olderUnavailable: false, olderMadeAt: older.madeAt };
     } catch { return { root, trees, olderUnavailable: true }; }
   }
   return { root, trees, olderUnavailable: false };
@@ -115,7 +116,7 @@ export async function restoreEdits({ root, trees }: Restored, branch: string) {
   if (index.length) await run(["update-index", "-z", "--index-info"], index.join(""));
   for (const { path, file } of linksLast(tree.edits, e => e.file?.kind)) {
     check(!drive(path));
-    withParent(root, path, !!file, target => {
+    restoreFile(root, path, !!file, target => {
       removeCheckoutEntry(target);
       if (!file) return;
       const payload = save.data.get(file.oid);
@@ -124,6 +125,12 @@ export async function restoreEdits({ root, trees }: Restored, branch: string) {
       createFile(target, payload.bytes, privateFile(path) ? 0o600 : file.mode);
     });
   }
+}
+
+// Filesystem exceptions include the private path, even for a routine collision.
+function restoreFile(root: string, path: string, create: boolean, visit: (file: string) => void) {
+  try { withParent(root, path, create, visit); }
+  catch { throw new Error("backup_restore_failed"); }
 }
 
 function linksLast<T>(entries: T[], kind: (entry: T) => string | undefined) {
@@ -135,6 +142,7 @@ export async function restoreProjectFiles(save: SmallBackup, root: string, older
   for (const { path, oid, kind } of linksLast(files, p => p.kind)) {
     const payload = (older ?? save).data.get(oid);
     check(payload?.type === "blob" && privateFile(path) && !drive(path));
-    withParent(root, path, true, target => kind === "link" ? symlinkSync(payload.bytes, target) : createFile(target, payload.bytes, 0o600));
+    restoreFile(root, path, true, target => kind === "link" ? symlinkSync(payload.bytes, target) : createFile(target, payload.bytes, 0o600));
   }
+  if (files.length) return (older ?? save).madeAt;
 }
