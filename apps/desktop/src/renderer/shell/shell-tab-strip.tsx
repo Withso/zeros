@@ -41,6 +41,7 @@ import { isRemoteDestinationValue } from "../state/remote-destination";
 import { remoteRowIsUnnamed, useProjects, useWorkspaceRowsFor } from "../state/use-projects";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { cn } from "../shared/ui/cn";
+import { ActivityScope } from "../shared/ui/loading/activity-scope";
 import { prefersReducedMotion } from "../shared/ui/motion/soft-motion";
 import {
   DropdownMenu,
@@ -545,7 +546,7 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
     note,
   });
   const dot = sidebarStatusDot(status);
-  if (status?.tone === "working" && activity) return <AgentActivityIndicator activity={activity} />;
+  if (status?.tone === "working" && activity) return <ActivityScope.Provider value={true}><AgentActivityIndicator activity={activity} /></ActivityScope.Provider>;
   if (dot) return <span className={cn(STATUS_DOT_BASE_CLS, dot)} role="img" aria-label={status ? sidebarStatusText(status) : undefined} data-shell-tab-mark="status" />;
   // Finished and read: the unread dot has gone, the check stays.
   if (!status && finished) {

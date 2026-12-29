@@ -473,7 +473,11 @@ d("account, organization, and operator deletion lifecycle", () => {
 
     // As its only member, the heir is not blocked, and the heir's purge
     // settles the organization its creator left behind.
+    await pool.query("INSERT INTO drives(id,org_id,kind) VALUES($1,$1,'bot')", [defaultOrganizationId]);
     const heirRequestId = await purgeAccount(heir);
+    expect((await pool.query(
+      "SELECT step FROM drive_emptyings WHERE org_id=$1 AND drive_id=$1", [defaultOrganizationId],
+    )).rows).toEqual([{ step: "close" }]);
     await expect(
       pool.query(
         `SELECT id FROM organizations WHERE id = ANY($1::uuid[])`,
@@ -1443,6 +1447,7 @@ d("account, organization, and operator deletion lifecycle", () => {
       owner,
       "Provider Deleted Company",
     );
+    await pool.query("INSERT INTO drives(id,org_id,kind) VALUES($1,$1,'bot')", [organizationId]);
     const previous = await previousCloudUse(organizationId, owner.id);
     const workosOrganizationId = `org_${randomUUID().replaceAll("-", "")}`;
     await pool.query(
@@ -1505,6 +1510,9 @@ d("account, organization, and operator deletion lifecycle", () => {
     ).resolves.toMatchObject({ rows: [] });
     expect((await pool.query("SELECT 1 FROM cloud_awake_periods WHERE workspace_id=$1", [previous])).rowCount).toBe(0);
     expect((await pool.query("SELECT 1 FROM cloud_first_uses WHERE workspace_id=$1", [previous])).rowCount).toBe(0);
+    expect((await pool.query(
+      "SELECT step FROM drive_emptyings WHERE org_id=$1 AND drive_id=$1", [organizationId],
+    )).rows).toEqual([{ step: "close" }]);
   });
 
   it("fences a reclaimed same-worker deletion lease with a monotonic revision", async () => {

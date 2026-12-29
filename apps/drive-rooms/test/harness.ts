@@ -33,6 +33,17 @@ export function entry(path: string, text: string, base: string | null = null, sa
   return { path, operation: "save", saveId, text, base, sha256: createHash("sha256").update(text).digest("hex") };
 }
 export type Inspector = {
+  remaining(): Promise<{ tables: string[]; keys: string[]; alarm: number | null }>;
+  crash(): Promise<void>;
+  inject(kind: string): Promise<void>;
+  waiting(): Promise<boolean>;
+  unblock(): Promise<void>;
+  nextPage(now: number): Promise<number | null>;
+  checkAll(): Promise<number>;
+  getCount(): Promise<number>;
+  setPressure(value: boolean): Promise<void>;
+  packed(): Promise<number>;
+  night(now: number): Promise<void>;
   claimed(): Promise<boolean>;
   reloadUploads(): Promise<void>;
   pauseOutput(): Promise<void>;
@@ -52,11 +63,12 @@ export type Inspector = {
   setTime: (when: number) => Promise<void>;
   revoke: (machine: string, revision: number) => Promise<void>;
   trim: (bytes?: number) => Promise<{ phase: string; more: boolean; reads: number }>;
+  fireAlarm: (when: number) => Promise<void>;
   trigger: (when: number) => Promise<void>;
   cleanup: (when: number) => Promise<void>;
   rotate: () => Promise<void>;
   restart: () => Promise<void>;
-  seed: (n: number) => Promise<void>;
+  seed: (n: number, distinct?: boolean) => Promise<void>;
   many: (path: string, count: number) => Promise<void>;
   growHistory: (from: number, count: number) => Promise<void>;
   growReceipts: (from: number, to: number, total: number) => Promise<void>;
@@ -111,6 +123,7 @@ export async function start(configured = true) {
   let groups = await mf.getDurableObjectNamespace("ORGANIZATIONS");
   let ns = await mf.getDurableObjectNamespace("ROOMS");
   return {
+    root,
     bucket: () => mf.getR2Bucket("FILES"),
     url: async () => (await mf.ready).href,
     replace: async () => {
@@ -147,7 +160,8 @@ export interface Reply {
   sign: string;
   compare: boolean;
   code: string;
-  files: (Entry & { text?: string })[];
+  packed?: boolean;
+  files: (Entry & { text?: string; packed?: boolean })[];
   answers: {
     upload?: string;
     result: string;
@@ -172,7 +186,7 @@ export async function connect(
 ) {
   const response = await h.upgrade(drive, token);
   if (!response.webSocket) throw Error("Connection refused " + response.status);
-  return bind(response.webSocket, counter, sign, onChanges);
+  return { ...(await bind(response.webSocket, counter, sign, onChanges)), drive, token };
 }
 export async function bind(
   socket: NonNullable<Awaited<ReturnType<Harness["upgrade"]>>["webSocket"]>,

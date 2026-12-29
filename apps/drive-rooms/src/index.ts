@@ -5,8 +5,10 @@ import type { Operation } from "@zeros/protocol/drive/rules";
 import { Storage, limits, content, type Sweep, type Start } from "./storage";
 import { maxTicket, removal, spaceChange, verify, type Ticket } from "./ticket";
 
+import { deletePage, empty } from "./emptying";
+import { Cleaning } from "./cleaning";
 import { Organization } from "./organization";
-import { inline, NeedObject, Objects, transfer } from "./objects";
+import { inline, NeedObject, Objects, type Slice, transfer } from "./objects";
 import { Uploads, type Upload } from "./uploads";
 import { NeedSpace, Quota } from "./quota";
 export { Organization };
@@ -31,6 +33,7 @@ function authorize(request: Request, env: Env) {
 }
 export default {
   async fetch(request: Request, env: Env) {
+    if (request.method === "POST" && new URL(request.url).pathname === "/empty") return empty(request, env);
     if (request.method === "POST" && new URL(request.url).pathname === "/space") {
       const r = spaceChange(
         env.TICKET_KEY,
@@ -99,21 +102,65 @@ function refused(code: string) {
 }
 
 export class Room extends DurableObject<Env> {
-  protected store: Storage;
-  protected quota: Quota;
-  protected uploads: Uploads;
+  protected store!: Storage;
+  protected quota!: Quota;
+  protected uploads!: Uploads;
+  protected cleaning!: Cleaning;
+  protected get bucket() {
+    return this.env.FILES;
+  }
+  protected get pressure() {
+    return this.ctx.storage.sql.databaseSize > 5_000_000_000;
+  }
+
+  private closed?: { org: string; late?: string; checkAt?: number };
+  isClosed(org?: string) {
+    return !!this.closed && (!org || this.closed.org === org);
+  }
+  async seal(org: string) {
+    if (this.closed) return this.isClosed(org);
+    const state = this.ctx.storage.kv.get<{ account: { org: string } }>("account");
+    if (state && state.account.org !== org) return false;
+    this.closed = { org };
+    this.ctx.storage.kv.put("closed", this.closed);
+    clearTimeout(this.wake);
+    for (const ws of this.ctx.getWebSockets()) ws.close(4003, "removed");
+    await this.ctx.storage.sync();
+    this.ctx.abort("Drive permanently closed");
+    return true;
+  }
+  async wipe(drive: string) {
+    if (!this.closed) throw Error("Drive open");
+    const storage = this.ctx.storage;
+    // A pack, merge or upload can still reach R2 after the last LIST.
+    const checkAt = this.closed.checkAt ?? Date.now() + 86400000;
+    this.closed = { org: this.closed.org, late: drive, checkAt };
+    // Keep both writes in the same storage turn. Never yield between
+    // removing all SQLite pages and restoring the permanent fence.
+    const wiped = storage.deleteAll();
+    storage.kv.put("closed", this.closed);
+    await Promise.all([wiped, storage.setAlarm(checkAt)]);
+  }
   protected wake?: ReturnType<typeof setTimeout>;
   private total = 0;
   private fetching = 0;
   private since = 0;
   private cleanupAt = Infinity;
+  private objects = { at: Infinity, delay: 0, pressureAt: 0 };
   private page: Sweep | null | undefined;
   private receipts: string | null = "";
   private cleanupNext = Infinity;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.closed = ctx.storage.kv.get<typeof this.closed>("closed");
+    if (this.closed) {
+      for (const ws of ctx.getWebSockets()) ws.close(4003, "removed");
+      return;
+    }
     this.store = new Storage(ctx.storage.sql);
     this.quota = new Quota(ctx.storage, env.ORGANIZATIONS);
+    this.cleaning = new Cleaning(ctx.storage);
+    this.objects = ctx.storage.kv.get<typeof this.objects>("objects") ?? this.objects;
     this.uploads = new Uploads(ctx.storage.sql, this.quota);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
@@ -138,6 +185,16 @@ export class Room extends DurableObject<Env> {
     const v = this.store.version(id);
     if (v && v.bytes > inline) return { sha256: v.sha256, bytes: v.bytes };
   }
+  locateTexts(ticket: Ticket, ids: string[]) {
+    if (this.revoked(ticket) || ticket.expires <= Date.now()) return;
+    const slices: Slice[] = [];
+    for (const id of ids) {
+      const slice = this.store.locate(id);
+      if (!slice) return;
+      slices.push(slice);
+    }
+    return slices;
+  }
   private permitted(ticket: Ticket, id: string) {
     if (this.revoked(ticket) || ticket.expires <= Date.now()) return;
     const u = this.uploads.get(ticket, id);
@@ -155,6 +212,7 @@ export class Room extends DurableObject<Env> {
     return this.permitted(ticket, id) === u ? grant : undefined;
   }
   release(attempt: string, sha: string) {
+    if (this.closed) return;
     this.uploads.release(attempt, sha);
   }
   async finish(ticket: Ticket, id: string, attempt: string) {
@@ -165,23 +223,35 @@ export class Room extends DurableObject<Env> {
   }
   // Rotate before reopening admission, even when the old counter still looks valid.
   resetAfterRestore() {
+    if (this.closed) return;
+    this.cleaning.reset();
+    this.objects = { at: Infinity, delay: 0, pressureAt: 0 };
+    this.ctx.storage.kv.delete("objects");
+    this.page = undefined;
+    this.receipts = "";
+    this.cleanupNext = Infinity;
+    this.plan(Date.now() + 86400000);
+    this.ctx.waitUntil(this.schedule());
     this.uploads.expire(Infinity);
     this.pages.clear();
     this.store.rotate();
     for (const ws of this.ctx.getWebSockets()) ws.close(1012, "compare");
   }
   revoke(machine: string, revision: number) {
+    if (this.closed) return;
     const key = "revoked:" + machine;
     const prior = this.ctx.storage.kv.get<number>(key) ?? 0;
     if (revision > prior) this.ctx.storage.kv.put(key, revision);
     for (const ws of this.ctx.getWebSockets(machine)) if (session(ws).revision <= revision) ws.close(4003, "removed");
   }
   forget(org: string) {
+    if (this.closed) return;
     if (!this.quota.forget(org)) return;
     this.uploads.expire(Infinity);
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "removed");
   }
   async space(org: string, revision: number, binned: boolean) {
+    if (this.closed) return true;
     return this.ctx.blockConcurrencyWhile(async () => {
       if (!this.quota.fence(org, revision)) return true;
       this.uploads.expire(Infinity);
@@ -194,6 +264,7 @@ export class Room extends DurableObject<Env> {
     });
   }
   private revoked(ticket: Ticket) {
+    if (this.closed) return true;
     if (this.quota.denied(ticket.revision)) return true;
     return ticket.revision <= (this.ctx.storage.kv.get<number>("revoked:" + ticket.machine) ?? 0);
   }
@@ -221,7 +292,8 @@ export class Room extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
   private async schedule() {
-    let at = Math.min(this.quota.next, this.cleanupAt, this.uploads.next);
+    if (this.closed) return;
+    let at = Math.min(this.quota.next, this.cleanupAt, this.objects.at, this.uploads.next);
     for (const ws of this.ctx.getWebSockets()) if (ws.readyState === 1) at = Math.min(at, session(ws).expires);
     const current = await this.ctx.storage.getAlarm();
     if (at === Infinity) {
@@ -236,6 +308,19 @@ export class Room extends DurableObject<Env> {
     return this.runAlarm(Date.now());
   }
   protected async runAlarm(now: number) {
+    if (this.closed) {
+      const { late, checkAt, org } = this.closed;
+      if (!late || !checkAt) return;
+      const storage = this.ctx.storage;
+      if (checkAt > now) return storage.setAlarm(checkAt);
+      await storage.setAlarm(now + 86400000);
+      if (this.bucket && (await deletePage(this.bucket, late))) {
+        this.closed = { org };
+        storage.kv.put("closed", this.closed);
+        await storage.deleteAlarm();
+      }
+      return;
+    }
     for (const ws of this.ctx.getWebSockets()) if (session(ws).expires <= now) ws.close(4003, "expired");
     if (this.uploads.next <= now) {
       this.uploads.expire(now);
@@ -260,24 +345,48 @@ export class Room extends DurableObject<Env> {
         if (this.page === null && this.receipts === null) {
           this.page = undefined;
           this.receipts = "";
-          // A growing room has an expiry every few milliseconds. Coalesce
-          // deadlines to a daily sweep, including saves behind the cursor.
           const next = Math.max(now + 86400000, this.cleanupNext);
           this.cleanupNext = Infinity;
           if (next === Infinity) {
             this.cleanupAt = Infinity;
             this.ctx.storage.kv.delete("cleanup");
           } else this.plan(next);
+          if (this.bucket && this.quota.drive && !this.objects.delay) {
+            this.objects.at = now;
+            this.ctx.storage.kv.put("objects", this.objects);
+          }
         } else this.plan(now + 100);
       });
+    }
+    // Bucket outages must never pause local expiry, billing or compaction.
+    if (this.objects.at <= now) {
+      const job = this.objects;
+      job.at = Infinity;
+      if (this.bucket && this.quota.drive) {
+        try {
+          const pressure = this.pressure;
+          if (pressure) job.pressureAt = now + 6 * 3600000;
+          const next = await this.cleaning.step(this.store, this.uploads, this.bucket, this.quota.drive, now, pressure);
+          if (next === null) job.at = now + 100;
+          else if (next < this.cleanupAt) this.plan(next);
+          job.delay = 0;
+        } catch {
+          if (!job.delay) console.warn("Drive object cleanup failed. Retrying with backoff.");
+          job.delay = Math.min(3600000, Math.max(60000, job.delay * 2));
+          job.at = now + job.delay;
+        }
+      }
+      this.ctx.storage.kv.put("objects", job);
     }
     await this.schedule();
   }
   async webSocketClose(ws: WebSocket) {
+    if (this.closed) return;
     ws.close();
     await this.schedule();
   }
   async webSocketError(ws: WebSocket) {
+    if (this.closed) return;
     ws.close(1011);
     await this.schedule();
   }
@@ -298,12 +407,21 @@ export class Room extends DurableObject<Env> {
       }
     }, 200);
   }
-  private pageOf(rows: Entry[]) {
+  private cachedRevision = 0;
+  private lastList?: { key: string; message: string };
+  private checkFrames() {
+    if (this.cachedRevision !== this.store.listRevision) {
+      this.pages.clear();
+      this.lastList = undefined;
+      this.cachedRevision = this.store.listRevision;
+    }
+  }
+  private pageOf(rows: (Entry & { packed?: true })[]) {
     const files = [];
     let size = 1000;
     for (const row of rows) {
       const text =
-        row.deleted_at === null && row.bytes <= inline
+        !row.packed && row.deleted_at === null && row.bytes <= inline
           ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.store.read(row.id))
           : undefined;
       const file = { ...row, text };
@@ -328,6 +446,7 @@ export class Room extends DurableObject<Env> {
       send(ws, "compare", { sign: this.store.sign });
       return;
     }
+    this.checkFrames();
     let packet = this.pages.get(s.cursor);
     if (!packet) {
       const files = this.pageOf(this.store.changes(s.cursor));
@@ -407,7 +526,7 @@ export class Room extends DurableObject<Env> {
             base = { version: { ...current, id, kind: "saved", ...digest }, data: original };
           }
         }
-        if (upload) return this.uploads.ask(this.store, op, s, now, base);
+        if (upload) return this.uploads.ask(this.store, this.cleaning, op, s, now, base);
       }
     } else if (operation === "delete") op = { ...common, operation, file: str(input.fileId), base: str(input.base) };
     else if (operation === "restore") op = { ...common, operation, id: str(input.versionId) };
@@ -439,6 +558,7 @@ export class Room extends DurableObject<Env> {
     return { result: answer.result, newest: answer.newest, saved: answer.saved?.id ?? null };
   }
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
+    if (this.closed) return;
     const now = Date.now(),
       s = session(ws);
     if (ws.readyState !== 1) return;
@@ -503,8 +623,17 @@ export class Room extends DurableObject<Env> {
         ws.serializeAttachment(s);
       }
       if (msg.type === "list") {
-        const files = this.pageOf(this.store.list(msg.bin === true, number(msg.after ?? 0)));
-        return send(ws, "list", { files, counter: this.store.counter, next: files.at(-1)?.change ?? null });
+        const after = number(msg.after ?? 0),
+          bin = msg.bin === true;
+        this.checkFrames();
+        const { sign, counter, forgotten } = this.store;
+        const key = [sign, counter, forgotten, bin, after].join(":");
+        if (this.lastList?.key !== key) {
+          const files = this.pageOf(this.store.list(bin, after));
+          const message = JSON.stringify({ v: 1, type: "list", files, counter, next: files.at(-1)?.change ?? null });
+          this.lastList = { key, message };
+        }
+        return ws.send(this.lastList.message);
       }
       if (msg.type === "history") {
         const versions = this.store.history(str(msg.fileId), number(msg.before ?? Number.MAX_SAFE_INTEGER));
@@ -515,13 +644,14 @@ export class Room extends DurableObject<Env> {
           ? this.store.fileAt(pathKey(str(msg.path, 1024)))
           : this.store.version(str(msg.versionId));
         if (!version) return send(ws, "error", { code: "gone" });
-        return send(ws, "read", {
-          version,
-          text:
-            version.bytes > inline
-              ? undefined
-              : new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.store.read(version.id)),
-        });
+        if (version.bytes > inline) return send(ws, "read", { version });
+        try {
+          const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.store.read(version.id));
+          return send(ws, "read", { version, text });
+        } catch (e) {
+          if (e instanceof NeedObject && e.packed) return send(ws, "read", { version, packed: true });
+          return send(ws, "error", { code: "unavailable" });
+        }
       }
       if (!s.ready) return send(ws, "error", { code: "hello" });
       if (msg.type === "got") {
@@ -555,10 +685,11 @@ export class Room extends DurableObject<Env> {
   }
   protected async fetchObject(objects: Objects, drive: string, request: NeedObject) {
     // A merge may retain several one-megabyte inputs until publication.
-    if (!this.env.FILES || this.fetching >= 6) throw Error("retry");
+    if (!this.bucket || this.fetching >= 6) throw Error("retry");
+    if (request.output && !this.cleaning.use(request.info.sha256)) throw Error("retry");
     this.fetching++;
     try {
-      await objects.fetch(this.env.FILES, drive, request);
+      await objects.fetch(this.bucket, drive, request);
     } finally {
       this.fetching--;
     }
@@ -665,8 +796,9 @@ export class Room extends DurableObject<Env> {
     if (previousAlarm !== Math.min(this.quota.next, this.uploads.next)) await this.schedule();
     if (this.store.counter !== counter) this.notify();
     if (this.page !== undefined || this.receipts !== "") this.cleanupNext = Math.min(this.cleanupNext, now + 86400001);
-    if (this.cleanupAt > now + 86400001) {
-      this.plan(now + 86400001);
+    const due = this.bucket && this.pressure ? Math.max(now + 60000, this.objects.pressureAt) : now + 86400001;
+    if (this.cleanupAt > due) {
+      this.plan(due);
       await this.schedule();
     }
     return { answers };

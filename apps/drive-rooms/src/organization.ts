@@ -47,6 +47,16 @@ export class Organization extends DurableObject<Reporting> {
     return Math.floor(limit / 4);
   }
 
+  empty(drive: string) {
+    const { storage } = this.ctx;
+    storage.transactionSync(() => {
+      const row = storage.sql
+        .exec<{ reserved: number }>("DELETE FROM shares WHERE drive=? RETURNING reserved", drive)
+        .toArray()[0];
+      if (row) storage.kv.put("reserved", (storage.kv.get<number>("reserved") ?? 0) - row.reserved);
+      storage.kv.put("fence:" + drive, Number.MAX_SAFE_INTEGER);
+    });
+  }
   async transition(account: Account, revision: number, binned: boolean, used: number) {
     const { kv } = this.ctx.storage;
     const key = "fence:" + account.drive;
@@ -66,6 +76,7 @@ export class Organization extends DurableObject<Reporting> {
   ): Promise<Share> {
     const storage = this.ctx.storage,
       kv = storage.kv;
+    if (kv.get("fence:" + account.drive) === Number.MAX_SAFE_INTEGER) throw Error("Drive closed");
     const active = kv.get<Account>("plan");
     if (active && active.org !== account.org) throw Error("Wrong organization");
     const plan = !active || account.revision > active.revision ? account : active;

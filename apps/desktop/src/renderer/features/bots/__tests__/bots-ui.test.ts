@@ -278,6 +278,19 @@ describe("the conversation", () => {
   });
   const at = "2026-12-18T10:00:00.000Z";
 
+  it("rests the live line's words while Zeros isn't in front", () => {
+    let front = true;
+    const hasFocus = vi.spyOn(document, "hasFocus").mockImplementation(() => front);
+    render(createElement(BotThread, { ...thread([]).props, live: { phase: "working", label: "Reading the logs" } }));
+    const resting = () => host.querySelector("[data-bot-activity-label]")!.hasAttribute("data-resting");
+    expect(resting()).toBe(false);
+    act(() => { front = false; window.dispatchEvent(new Event("blur")); });
+    expect(resting()).toBe(true);
+    act(() => { front = true; window.dispatchEvent(new Event("focus")); });
+    expect(resting()).toBe(false);
+    hasFocus.mockRestore();
+  });
+
   it("keeps the newest message in view when something below takes its place, unless the owner scrolled up", () => {
     let resize = () => {};
     vi.stubGlobal("ResizeObserver", class { constructor(listener: () => void) { resize = listener; } observe() {} disconnect() {} });

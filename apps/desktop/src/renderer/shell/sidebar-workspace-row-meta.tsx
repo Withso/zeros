@@ -16,6 +16,7 @@ import { formatCompactAge } from "../features/agent/format-age";
 import type { StatusNote } from "../state/status-note";
 import { useVisibleClockValue } from "../state/use-visible-clock";
 import { cn } from "../shared/ui/cn";
+import { SweepText } from "../shared/ui/loading/sweep-text";
 import { ZerosSpinner } from "../shared/ui/loading/zeros-spinner";
 import {
   DropdownMenu,
@@ -76,10 +77,11 @@ export function sidebarStatusText(status: SidebarRowStatus): string {
 }
 
 export function SidebarStatusWord({ status, ...data }: { status: SidebarRowStatus } & Record<`data-${string}`, string | boolean>) {
+  const Word = status.tone === "working" ? SweepText : "span";
   return (
-    <span className={cn(status.prefix ? "min-w-0 truncate" : "shrink-0 whitespace-nowrap", STATUS_TONE_CLS[status.tone])} {...data}>
+    <Word className={cn(status.prefix ? "min-w-0 truncate" : "shrink-0 whitespace-nowrap", STATUS_TONE_CLS[status.tone])} {...data}>
       {status.prefix && <span className="sr-only">{status.prefix}: </span>}{status.label}
-    </span>
+    </Word>
   );
 }
 
