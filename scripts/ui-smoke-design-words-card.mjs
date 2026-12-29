@@ -15,7 +15,7 @@ export async function runDesignWordsCardSmoke({ page, check }) {
   const field = page.locator("[data-design-inline-text-editor]");
   const card = page.locator('[data-design-card="words"]'), title = card.locator("[data-design-inspector-title]");
   const size = card.getByRole("textbox", { name: "Size", exact: true });
-  const html = (id = "home-copy") => layer(id).evaluate((text) => text.innerHTML.trim());
+  const html = (id = "home-copy") => layer(id).evaluate((text) => text.innerHTML.replace(/ data-oid="o-[\w-]+"/g, "").trim());
   const writes = () => page.evaluate(() => window.__zerosHarnessDesignTransactions ?? 0);
   const marked = () => page.evaluate(() => getSelection().toString());
   const frame = () => new Promise((done) => setTimeout(done, 60));
@@ -77,7 +77,7 @@ export async function runDesignWordsCardSmoke({ page, check }) {
   await expect(card).not.toHaveAttribute("data-aside");
   await page.waitForTimeout(250);
   check("marked words bring a card with only what words can have",
-    (await card.innerText()).replace(/\s+/g, " ") === "launch in the text Font Size Regular Color" && await size.inputValue() === "24", (await card.innerText()).replace(/\s+/g, " "));
+    (await card.innerText()).replace(/\s+/g, " ") === "launch in the text Font Size Regular Color Link" && await size.inputValue() === "24", (await card.innerText()).replace(/\s+/g, " "));
   const [cardBox, frameBox, textBox] = [await card.boundingBox(), await page.locator('[data-design-frame="home.html"]').boundingBox(), await field.boundingBox()];
   check("at the right side of the frame, level with the text", Math.abs(cardBox.x - frameBox.x - frameBox.width - 12) < 2 && Math.abs(cardBox.y - textBox.y) < 2 && cardBox.width === 240,
     JSON.stringify([cardBox, frameBox, textBox]));
@@ -234,6 +234,89 @@ export async function runDesignWordsCardSmoke({ page, check }) {
   await expect(field).toHaveCount(0);
   await expect.poll(() => html("home-season")).toBe("Summer 2026<strong> now</strong> on");
   check("a press outside saves once", await writes() === before + 1 && await card.count() === 0, String(await writes() - before));
+
+  // Links.
+  const link = card.getByRole("textbox", { name: "Link", exact: true });
+  const NORTH = "https://north.one/launch";
+  await open();
+  await type();
+  await mark(11, 6);
+  await expect(card).not.toHaveAttribute("data-aside");
+  check("words that lead nowhere show an empty field for an address", await link.inputValue() === "" && await link.getAttribute("placeholder") === "Address");
+  const color = (await look("surface")).split("rgb")[1];
+  await link.click();
+  await page.keyboard.type("north.one/launch");
+  await shot("9-address");
+  await press("Enter");
+  await expect(field).toBeFocused();
+  await frame();
+  check("Enter makes the words a link and goes back to them", (await look("launch")).endsWith(`rgb${color} underline`) && await marked() === "launch" && await link.inputValue() === "north.one/launch", `${await look("launch")}, ${await link.inputValue()}`);
+  await shot("10-link");
+  await press("ControlOrMeta+z");
+  await frame();
+  check("which is one undo", !(await look("launch")).includes("underline") && await link.inputValue() === "", await look("launch"));
+  await press("ControlOrMeta+Shift+z");
+  await link.click();
+  await page.keyboard.type("north");
+  await press("Enter");
+  await expect(field).toBeFocused();
+  check("what is no address is refused, and says so", await link.inputValue() === "north.one/launch" && await card.getByText("Link takes a web address here. Kept north.one/launch.").count() + await page.getByText("Link takes a web address here. Kept north.one/launch.").count() > 0);
+  await page.waitForTimeout(250);
+  await shot("11-refused");
+  await link.click();
+  await page.keyboard.type("example.com");
+  await press("Escape");
+  await expect(field).toBeFocused();
+  check("Escape leaves the address as it was, and the text open", await link.inputValue() === "north.one/launch" && await field.count() === 1);
+  await card.getByRole("button", { name: "Edit color" }).click();
+  await card.getByRole("textbox", { name: "Color value" }).fill("4169e1");
+  await press("Enter");
+  await expect(field).toBeFocused();
+  await press("ArrowRight");
+  await page.keyboard.type("es, new");
+  check("letters typed at its end belong to the link, a comma ends it", (await look("launches")).endsWith("underline") && !(await look(", new")).includes("underline"), `${await look("launches")} / ${await look(", new")}`);
+  const links = await writes();
+  await leave();
+  await expect.poll(html).toContain("launches");
+  check("the file gets one link that has its color itself", await html() === COPY.replace("launch", `<a href="${NORTH}" style="color: #4169E1">launches</a>, new`) && await writes() === links + 1, await html());
+  await type();
+  await mark(11, 8);
+  await expect(card).not.toHaveAttribute("data-aside");
+  await page.waitForTimeout(250);
+  check("the next time the field shows where it leads", await link.inputValue() === "north.one/launch", await link.inputValue());
+  /** Puts words where the place in the text is, or for the marked ones. */
+  const paste = (text) => page.evaluate((text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", text);
+    document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, text);
+  await press("ArrowRight");
+  await paste(" today");
+  check("what is pasted after a link is no part of it", (await look("launches")).endsWith("underline") && !(await look(" today")).includes("underline"), `${await look("launches")} / ${await look(" today")}`);
+  await press("Shift+ArrowLeft", 6);
+  await page.keyboard.type("s");
+  await paste("oon");
+  check("nor what stands in place of words after it", (await look("launches")).endsWith("underline") && !(await look("soon")).includes("underline"), `${await look("launches")} / ${await look("soon")}`);
+  await press("ControlOrMeta+z", 3);
+  await mark(11, 8);
+  await press("Shift+ArrowRight", 3);
+  await expect(link).toHaveAttribute("placeholder", "Mixed");
+  check("words with and without a link are mixed", await link.inputValue() === "");
+  await press("Shift+ArrowLeft", 3);
+  await expect(link).toHaveValue("north.one/launch");
+  await link.click();
+  await link.fill("");
+  const ends = await writes();
+  await page.mouse.click(300, 700);
+  await expect(field).toHaveCount(0);
+  await expect.poll(html).not.toContain("<a ");
+  check("an emptied field ends the link, also with a press outside", await html() === COPY.replace("launch", `<span style="color: #4169E1">launches</span>, new`) && await writes() === ends + 1, await html());
+  const colors = await page.evaluate(async () => {
+    const { designLinkLook } = await import("/apps/desktop/src/renderer/features/design-workspace/design-words-link.tsx");
+    const of = (css) => designLinkLook(`<!doctype html><html><head><style>${css}</style></head><body><nav><p data-oid="t">One</p></nav></body></html>`, "t");
+    return [of("p { color: red }"), of("a { color: tomato }"), of("nav a:link { color: var(--accent) } footer a { color: red }"), of("@media (min-width: 1px) { a { color: inherit } }"), of("a:hover { color: red }"), of("a { color: inherit; text-decoration: none }")];
+  });
+  check("a design's own look for its links is found", JSON.stringify(colors) === JSON.stringify([{}, { color: "tomato" }, { color: "var(--accent)" }, { color: "inherit" }, {}, { color: "inherit", line: "none" }]), JSON.stringify(colors));
 
   // A value that is typed but not taken with Enter, and where the keyboard goes next.
   const onCanvas = () => canvas.evaluate((element) => element === document.activeElement);

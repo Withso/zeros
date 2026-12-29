@@ -15,6 +15,8 @@ import build.zeros.composer.voice.Dictation
 import build.zeros.composer.voice.DictationState
 import build.zeros.composer.voice.Ears
 import build.zeros.composer.voice.spokenBetween
+import build.zeros.core.Placement
+import build.zeros.core.changes.WorkspaceSleep
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.ChatTools
@@ -83,6 +85,7 @@ public class Composer internal constructor(
     public val state: ComposerState = ComposerState(draft.now.words)
     public val dictation: Dictation = Dictation(ears, work, ::hear)
 
+    internal var sleep: WorkspaceSleep? = null
     internal val chat: ChatAddress get() = draft.chat
 
     /** What may be dropped over the chat. */
@@ -115,6 +118,7 @@ public class Composer internal constructor(
 
     /** As long as the field is on the screen. */
     internal fun start() {
+        attaching.onInsert = ::inserted
         screen.launch { catchUp() }
         screen.launch {
             look.map { it.context.plan }.distinctUntilChanged().collectLatest { plan ->
@@ -198,6 +202,7 @@ public class Composer internal constructor(
             }
         }
         dictation.leave()
+        attaching.onInsert = {}
         attaching.closeProblem()
         screen.cancel()
     }
@@ -360,6 +365,7 @@ public class Composer internal constructor(
         val rest =
             current.copy(
                 words = left,
+                wokeAtMillis = null,
                 tiles = current.tiles - sent.message.tiles.toSet(),
                 handoff = null,
             )
@@ -439,7 +445,20 @@ public class Composer internal constructor(
 
     private fun insert(text: String): Unit = write(state.words.edited.insert(text))
 
+    override fun inserted() {
+        val workspace = sleep ?: return
+        if (!workspace.hasRules || chat.workspace.placement != Placement.Cloud || draft.changing.value != null) return
+        screen.launch {
+            // The first keystroke can precede restoration of a saved wake.
+            draft.restored()
+            if (workspace !== sleep || draft.changing.value != null) return@launch
+            val stamp = workspace.draftInserted(draft.now.wokeAtMillis) ?: return@launch
+            draft.changeOwn { it.copy(wokeAtMillis = stamp) }
+        }
+    }
+
     private fun hear(said: String) {
+        if (said.isNotEmpty()) inserted()
         // The field was left meanwhile, and another one of this chat may have been written into.
         if (!screen.isActive) takeWords(draft.now.words)
         val edited = state.words.edited

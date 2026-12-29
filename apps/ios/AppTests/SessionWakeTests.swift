@@ -52,6 +52,29 @@ import ZerosCore
         #expect(model.wakeStage == nil && !SessionWakeLine.isShown(model))
     }
 
+    @Test func aLetterWakesAfterTheWindowButRemovingLettersDoesNot() async throws {
+        let model = try await open(["wakesOnUseUntil": time(in: -60)])
+        model.composer.text = ComposerText("saved")
+        model.typed(ComposerText("saved!"), model.composer.text)
+        #expect(try await !started(model))
+        for _ in 0..<10 { model.typed(ComposerText("saved"), ComposerText("saved!")) }
+        #expect(try await started(model))
+        #expect(model.composer.text == ComposerText("saved"))
+    }
+
+    @Test func typingCannotRetryARefusalOrStartForAReaderOrAnOlderServer() async throws {
+        let model = try await open([:])
+        model.draftInserted()
+        #expect(try await !started(model))
+        try await change(model, ["wakesOnUseUntil": .null, "readOnly": true])
+        model.draftInserted()
+        #expect(try await !started(model))
+        try await change(model, ["readOnly": false, "errorCode": "worker_boot_timeout"])
+        model.draftInserted()
+        #expect(try await !started(model))
+        #expect(await model.wake(alerts: false))
+    }
+
     @Test func withNullOnlyTheButtonWakesIt() async throws {
         let model = try await open(["wakesOnUseUntil": .null])
         #expect(model.wakeStage == .asleep && SessionWakeLine.isShown(model) && model.wakeTitle == "Wake workspace")

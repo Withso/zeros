@@ -1134,6 +1134,17 @@ describe("cloud v2 lifecycle", () => {
       await vi.waitFor(() => expect(f.compute.execLong).toHaveBeenCalledWith("bx_test", expect.stringContaining(`/opt/zeros/runtime/${PIN}`), 300));
     });
 
+    it("starts a project Bot on the current worker when its installed release lacks a required feature", async () => {
+      const installedRuntime = vi.fn(async () => undefined);
+      const row = workspace("starting", { boatSandboxId: "bx_test", projectId: WS,
+        botParent: { id: WS, chatId: PENDING, agent: "claude", fast: false } });
+      const f = setup([row], { previousRuntimeSha256: PREVIOUS, installedRuntime, bootEnv });
+      await f.lifecycle.tick();
+      expect(installedRuntime).toHaveBeenCalledWith(row.id, true);
+      expect(command(f, 0)).not.toContain(PREVIOUS);
+      expect(decoded(command(f, 1))).toContain(`CLOUD_V2_RUNTIME_SHA256=${PIN}`);
+    });
+
     it.each(["blocked", "command", "refused"])("uses the current pin without a previous-pin fallback when %s", async why => {
       const older = "d".repeat(64), installedRuntime = vi.fn(async () => why === "blocked" ? undefined : older);
       const row = workspace("starting", { boatSandboxId: "bx_test", errorCode: why === "refused" ? "worker_runtime_mismatch" : null });
@@ -1223,10 +1234,27 @@ describe("cloud v2 lifecycle", () => {
       const today = { install: timedCommand(installRuntimeCommand(runtime, { restart: false, watchdog: true })),
         signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }) };
       expect(await sent("starting", woken, false)).toEqual(today);
-      expect(await sent("creating", {}, true)).toEqual(today);
-      expect((await sent("starting", restoring, true)).signIn).toBe(today.signIn);
+      const reporting = deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }, undefined, true);
+      expect(await sent("creating", {}, true)).toEqual({ ...today, signIn: reporting });
+      expect((await sent("starting", restoring, true)).signIn).toBe(reporting);
       expect(await sent("starting", woken, true)).toEqual({ install: timedCommand(installRuntimeCommand(runtime, { restart: false, watchdog: "later" })),
-        signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }, { watchdog: true, number: "5" }) });
+        signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }, { watchdog: true, number: "5", wake: true }) });
+    });
+
+    it.each([true, false])("keeps unexpected restart output private (fast wake %s)", async fastWake => {
+      const timing = vi.fn();
+      const f = setup([workspace("creating")], { fastWake, timing });
+      const check = f.store.missingWorkerHello = vi.fn(async () => true);
+      vi.mocked(f.compute.exec).mockResolvedValue({ exitCode: 0, timedOut: false, stdout: "zeros-restart-failed-private/file" });
+      vi.useFakeTimers();
+      try {
+        await f.lifecycle.tick();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(check).toHaveBeenCalledTimes(fastWake ? 1 : 0);
+        const report = timing.mock.calls.find(([row]) => row.phase === "token_delivery")![0];
+        expect(report.restart).toBe(fastWake ? "unknown" : undefined);
+        expect(JSON.stringify(timing.mock.calls)).not.toContain("private/file");
+      } finally { vi.useRealTimers(); }
     });
 
     it("logs that an earlier start did not finish switching its services on", async () => {
@@ -1259,7 +1287,7 @@ describe("cloud v2 lifecycle", () => {
     /** A machine whose first commands take these calls: held at the provider, then at work, on one clock. Later ones take no time. */
     async function start(row: Parameters<typeof workspace>, calls: Call[], options: Parameters<typeof setup>[1] = {}, wake = "zeros-wake-started-pin\n") {
       let clock = NOW;
-      const steps: unknown[][] = [], starts = { begin: vi.fn(), kind: vi.fn(), runtime: vi.fn(), phase: vi.fn(),
+      const steps: unknown[][] = [], starts = { begin: vi.fn(), kind: vi.fn(), runtime: vi.fn(), phase: vi.fn(), commandPressure: vi.fn(),
         step: (_workspace: unknown, phase: string, ms: number, failure?: string, _detail?: unknown, waited?: number) => { steps.push([phase, ms, waited, failure]); } };
       const f = setup([workspace(...row)], { now: () => clock, sleep: async ms => { clock += ms; }, ...options, starts: starts as never });
       const sent: string[] = [];
@@ -1379,7 +1407,7 @@ describe("cloud v2 lifecycle", () => {
       expect(f.store.rotateWorkerToken).toHaveBeenCalledExactlyOnceWith(WS, { state: "starting", sandboxId: "bx_test", stopGeneration: "7", first: { portKeyVersion: 3 } });
       expect(f.compute.exec).toHaveBeenCalledExactlyOnceWith("bx_test", timedCommand(wakeWorkerCommand({ token, number: "14", sha256: PIN, publicKeys, watchdog: false,
         bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS },
-        kept: { sha256: PREVIOUS, bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } } })), 120);
+        kept: { sha256: PREVIOUS, bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } } }), true), 120);
       expect(f.compute.hostPort).not.toHaveBeenCalled();
       expect(f.store.setWorkerRoute).not.toHaveBeenCalled();
       expect(f.store.defer).toHaveBeenLastCalledWith(WS, "starting", 30_000);
@@ -1492,7 +1520,7 @@ describe("cloud v2 lifecycle", () => {
       answering(f);
       await f.lifecycle.tick();
       expect(f.compute.exec).toHaveBeenCalledExactlyOnceWith("bx_test", timedCommand(wakeWorkerCommand({ token, number: "14", sha256: PIN, publicKeys, watchdog: true,
-        bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } })), 120);
+        bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } }), true), 120);
     });
 
     it("reads an answer whose lines end as a terminal's do", async () => {

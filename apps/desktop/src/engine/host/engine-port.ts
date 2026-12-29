@@ -938,7 +938,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.sessions ? this.sessions.steer(chatId, turnId, prompt, authorize) : "queued" as const;
   }
 
-  relaySlow(slow: boolean): void { this.sessions?.relaySlow(slow); }
+  relaySlow(slow: boolean, share?: import("./chat-slots").ChatShare): void { this.sessions?.relaySlow(slow, share); }
 
   viewsChanged(): void {
     this.sessions?.viewsChanged();

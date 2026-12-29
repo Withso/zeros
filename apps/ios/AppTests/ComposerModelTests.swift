@@ -49,6 +49,24 @@ import ZerosCore
 
     // MARK: Kept
 
+    @Test func theDraftKeepsItsWakeAcrossDeletionAndRelaunchUntilAnHourOrSend() async throws {
+        let first = model(), now = Date()
+        await first.load()
+        first.text = ComposerText("a")
+        #expect(first.claimDraftWake(at: now))
+        first.clear()
+        await first.settled()
+        #expect(try await files.drafts(of: key().workspace.account).isEmpty)
+        let next = model()
+        await next.load()
+        #expect(!next.claimDraftWake(at: now.addingTimeInterval(59 * 60)))
+        #expect(next.claimDraftWake(at: now.addingTimeInterval(61 * 60)))
+        next.text = ComposerText("send")
+        next.send { try self.post.take($0) }
+        await until("message sent") { next.isEmpty }
+        #expect(next.claimDraftWake(at: now.addingTimeInterval(62 * 60)))
+    }
+
     @Test func equalQuotesKeepTheirOwnAnswersAfterRelaunch() async throws {
         let first = model()
         await first.load()
