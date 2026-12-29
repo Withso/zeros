@@ -5,6 +5,7 @@ import { GithubTemporaryError } from "../github-availability.js";
 import { BoatCloudV2Compute, type CloudV2Compute } from "./boat.js";
 import { cloudV2SandboxName } from "./resource-names.js";
 import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle, checkoutWarmupCommand, deliverWorkerTokenCommand, type CloudV2LifecycleDeps } from "./lifecycle.js";
+import { installRuntimeCommand } from "./runtime.js";
 import type { CloudV2CheckpointFork, CloudV2CheckpointRetry, CloudV2Workspace, CloudV2LifecycleWorkspace } from "./store.js";
 import { generateKeyPairSync } from "node:crypto";
 
@@ -1115,6 +1116,34 @@ describe("cloud v2 lifecycle", () => {
         expect(command(f, 0).includes("enable --now zeros-worker-watchdog.timer")).toBe(enabled);
         expect(command(f, 0).includes("disable --now zeros-worker-watchdog.timer")).toBe(!enabled);
       }
+    });
+
+    it("switches services on behind the worker's start on a plain wake only, and only with the shorter wake on", async () => {
+      const woken = { boatSandboxId: "bx_test" }, restoring = { ...woken, restorePending: true, restoreAttempt: PENDING, restoreCreate: RECORDED, checkpoint: SAVED };
+      const sent = async (state: "creating" | "starting", extra: Partial<CloudV2LifecycleWorkspace>, fastWake: boolean) => {
+        const f = setup([workspace(state, extra)], { fastWake, workerWatchdog: true, checkpoints: checkpointsFake() });
+        vmCommands(f);
+        await f.lifecycle.tick();
+        const all = vi.mocked(f.compute.exec).mock.calls.map(([, text]) => text);
+        return { install: all.find(text => text.includes("worker-auth.json"))!, signIn: all.find(text => text.includes("restart zeros-worker.service"))! };
+      };
+      const runtime = { sha256: PIN, url: "https://r2.example.test/runtime.tar.gz?sig=1", publicKeys };
+      const today = { install: installRuntimeCommand(runtime, { restart: false, watchdog: true }),
+        signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }) };
+      expect(await sent("starting", woken, false)).toEqual(today);
+      expect(await sent("creating", {}, true)).toEqual(today);
+      expect((await sent("starting", restoring, true)).signIn).toBe(today.signIn);
+      expect(await sent("starting", woken, true)).toEqual({ install: installRuntimeCommand(runtime, { restart: false, watchdog: "later" }),
+        signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }, { watchdog: true }) });
+    });
+
+    it("logs that an earlier start did not finish switching its services on", async () => {
+      const f = setup([workspace("starting", { boatSandboxId: "bx_test" })], { fastWake: true, logs: true });
+      vi.mocked(f.compute.exec).mockImplementation(async (_id, text) => ({ exitCode: 0, timedOut: false,
+        stdout: text.includes("restart zeros-worker.service") ? "zeros-services-unfinished\nzeros-worker-started\n" : "" }));
+      await f.lifecycle.tick();
+      expect(f.logs.warn).toEqual(["[cloud-v2] an earlier start did not finish switching its services on; trying again workspace=6f2b7c1e"]);
+      expect(f.store.defer).toHaveBeenLastCalledWith(WS, "starting", 30_000);
     });
 
     it.each([

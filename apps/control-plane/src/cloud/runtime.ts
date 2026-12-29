@@ -137,6 +137,63 @@ WantedBy=timers.target
 `;
 
 const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
+const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
+
+/** Installs, starts and repairs the worker watchdog, or removes it. For a script that runs under `set -eu`. */
+function watchdogSteps(on: boolean): string[] {
+  return on ? [
+    `wd_service=$(printf %s ${quote(b64(WORKER_WATCHDOG_SERVICE))} | base64 -d)`,
+    `wd_timer=$(printf %s ${quote(b64(WORKER_WATCHDOG_TIMER))} | base64 -d)`,
+    `if [ "$(cat ${WATCHDOG_SERVICE_PATH} 2>/dev/null || true)" != "$wd_service" ] || [ "$(cat ${WATCHDOG_TIMER_PATH} 2>/dev/null || true)" != "$wd_timer" ]; then`,
+    `  printf '%s\\n' "$wd_service" | sudo -n tee ${WATCHDOG_SERVICE_PATH} >/dev/null`,
+    `  printf '%s\\n' "$wd_timer" | sudo -n tee ${WATCHDOG_TIMER_PATH} >/dev/null`,
+    "  sudo -n systemctl daemon-reload",
+    "  sudo -n systemctl try-restart zeros-worker-watchdog.timer || true",
+    "fi",
+    // A watchdog that cannot start never fails the wake; the next install tries again.
+    "if ! systemctl is-enabled --quiet zeros-worker-watchdog.timer || ! systemctl is-active --quiet zeros-worker-watchdog.timer; then",
+    "  sudo -n systemctl enable --now zeros-worker-watchdog.timer >/dev/null 2>&1 || true",
+    "fi",
+  ] : [
+    `if [ -e ${WATCHDOG_SERVICE_PATH} ] || [ -e ${WATCHDOG_TIMER_PATH} ]; then`,
+    "  sudo -n systemctl disable --now zeros-worker-watchdog.timer >/dev/null 2>&1 || true",
+    "  sudo -n systemctl stop zeros-worker-watchdog.service >/dev/null 2>&1 || true",
+    `  sudo -n rm -f ${WATCHDOG_TIMER_PATH} ${WATCHDOG_SERVICE_PATH} ${WATCHDOG_STATE}`,
+    "  sudo -n systemctl daemon-reload",
+    "fi",
+  ];
+}
+
+/** An earlier start left its services unfinished: this sign-in prints it for the log and tries again. */
+export const SERVICES_UNFINISHED = "zeros-services-unfinished";
+/** Launches what a wake leaves until its worker has started: switching the worker's unit and the watchdog on. Each
+ * waits for systemd, which Boat reloads just then: 3 to 4 s of a wake after a long sleep (Alpha, 2026-12-29).
+ * Nobody waits for it: a child that holds the command's output would hold Boat's answer. Runs inside the sign-in
+ * command, whose install lock (fd 9) it inherits and keeps until the unit is settled, so no other start gets between.
+ *
+ * A stop switches the worker off, but waits for that lock at most five seconds, or not at all without the watchdog's
+ * units, and it leaves the sign-in file. So this asks whether the worker still runs, before and after switching it on:
+ * a stop ends the worker before it switches it off, so whichever of the two comes last leaves a stopped worker off.
+ * `pending` stays behind when it did not finish. */
+export function switchOnLater(pending: string, watchdog: boolean): string {
+  const script = [
+    "set -eu",
+    // `activating` is a worker systemd is about to start again.
+    'running() { case "$(systemctl is-active zeros-worker.service 2>/dev/null || true)" in active|activating|reloading) ;; *) return 1 ;; esac; }',
+    "on=",
+    "if running; then",
+    // Bounded, because the next sign-in waits for the lock.
+    "  systemctl is-enabled --quiet zeros-worker.service || sudo -n timeout 60s systemctl enable zeros-worker.service || true",
+    "  if ! running; then sudo -n timeout 60s systemctl disable zeros-worker.service || true",
+    "  elif systemctl is-enabled --quiet zeros-worker.service; then on=1; fi",
+    "fi",
+    "exec 9<&-",
+    ...watchdogSteps(watchdog),
+    ...(watchdog ? ["systemctl is-active --quiet zeros-worker-watchdog.timer || on="] : []),
+    `if [ -n "$on" ]; then rm -f ${pending}; fi`,
+  ].join("\n");
+  return `{ setsid nohup bash -c ${quote(script)} >/dev/null 2>&1 </dev/null & }`;
+}
 
 /** Installs the runtime if this VM does not have it, points the worker at it
  * and restarts a running worker onto it. Prints `runtime-changed` when it
@@ -144,12 +201,12 @@ const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
  * `keep` names an older supported runtime the VM may keep running instead
  * (prints `runtime-kept`); `restart: false` leaves the restart to the caller.
  * `watchdog` (CLOUD_V2_WORKER_WATCHDOG_ENABLED) installs and starts the worker
- * watchdog; without it the watchdog is removed, so every caller must pass it. */
+ * watchdog; without it the watchdog is removed, so every caller must pass it.
+ * "later" leaves it to the sign-in that starts the worker (switchOnLater). */
 export function installRuntimeCommand(runtime: { sha256: string; url: string; publicKeys?: readonly string[] },
-  options: { keep?: string; restart?: boolean; watchdog?: boolean } = {}): string {
+  options: { keep?: string; restart?: boolean; watchdog?: boolean | "later" } = {}): string {
   if (options.keep !== undefined && (!SHA256.test(options.keep) || options.keep === runtime.sha256)) throw new Error("Invalid kept runtime");
   const prepare = runtimePreparation(runtime);
-  const b64 = (value: string) => Buffer.from(value, "utf8").toString("base64");
   const keys = runtime.publicKeys;
   if (keys && (!keys.length || keys.length > 4 || keys.some(key => key.length > 4096 || createPublicKey(key).asymmetricKeyType !== "ed25519")))
     throw new Error("Invalid worker verification keys");
@@ -162,27 +219,7 @@ export function installRuntimeCommand(runtime: { sha256: string; url: string; pu
     `profile=$(printf %s ${quote(b64(PROFILE))} | base64 -d)`,
     ...(keysJson ? [`keys=$(printf %s ${quote(b64(keysJson))} | base64 -d)`] : []),
     // The watchdog converges before the runtime fast path, so a VM keeping its runtime never downloads the pin for it.
-    ...(options.watchdog ? [
-      `wd_service=$(printf %s ${quote(b64(WORKER_WATCHDOG_SERVICE))} | base64 -d)`,
-      `wd_timer=$(printf %s ${quote(b64(WORKER_WATCHDOG_TIMER))} | base64 -d)`,
-      `if [ "$(cat ${WATCHDOG_SERVICE_PATH} 2>/dev/null || true)" != "$wd_service" ] || [ "$(cat ${WATCHDOG_TIMER_PATH} 2>/dev/null || true)" != "$wd_timer" ]; then`,
-      `  printf '%s\\n' "$wd_service" | sudo -n tee ${WATCHDOG_SERVICE_PATH} >/dev/null`,
-      `  printf '%s\\n' "$wd_timer" | sudo -n tee ${WATCHDOG_TIMER_PATH} >/dev/null`,
-      "  sudo -n systemctl daemon-reload",
-      "  sudo -n systemctl try-restart zeros-worker-watchdog.timer || true",
-      "fi",
-      // A watchdog that cannot start never fails the wake; the next install tries again.
-      "if ! systemctl is-enabled --quiet zeros-worker-watchdog.timer || ! systemctl is-active --quiet zeros-worker-watchdog.timer; then",
-      "  sudo -n systemctl enable --now zeros-worker-watchdog.timer >/dev/null 2>&1 || true",
-      "fi",
-    ] : [
-      `if [ -e ${WATCHDOG_SERVICE_PATH} ] || [ -e ${WATCHDOG_TIMER_PATH} ]; then`,
-      "  sudo -n systemctl disable --now zeros-worker-watchdog.timer >/dev/null 2>&1 || true",
-      "  sudo -n systemctl stop zeros-worker-watchdog.service >/dev/null 2>&1 || true",
-      `  sudo -n rm -f ${WATCHDOG_TIMER_PATH} ${WATCHDOG_SERVICE_PATH} ${WATCHDOG_STATE}`,
-      "  sudo -n systemctl daemon-reload",
-      "fi",
-    ]),
+    ...(options.watchdog === "later" ? [] : watchdogSteps(options.watchdog === true)),
     ...[runtime.sha256, ...(options.keep ? [options.keep] : [])].map(sha =>
       `if [ -f ${RUNTIMES}/${sha}/.complete ] && [ "$(readlink ${CURRENT} 2>/dev/null || true)" = ${RUNTIMES}/${sha} ] \\\n`
       + "  && [ ! -e /opt/zeros/worker-runtime.env ] \\\n"
