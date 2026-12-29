@@ -15,6 +15,7 @@ import { CloudV2Store } from "./store.js";
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const sandbox = "bx_wake1234", KEY = 2;
 const sealed = (keyVersion: number) => ({ version: 1, keyVersion, ciphertext: "fixture" });
+const late = /^(?:zeros-psi-before-(?:io|cpu)-(?:some|full)-\d+\n){0,4}zeros-wake-late\n(?:zeros-psi-after-(?:io|cpu)-(?:some|full)-\d+\n){0,4}(?:zeros-ran-\d+\n)?$/;
 const TODAY = ["resume", "install", "host", "sign-in"], ONE = ["resume", "one command"];
 
 /** The real commands on a real shell, and the real store. A worker says hello with the sign-in it was started with, and a
@@ -127,7 +128,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
       await lostThenDelivered();
       if (signedIn !== null) expect(await hello(signedIn)).toBe(true);
       const good = vm.startedWith(), starts = vm.starts();
-      expect((await vm.exec(held.at(-1)!)).stdout).toMatch(/^zeros-wake-late\n(?:zeros-ran-\d+\n)?$/);
+      expect((await vm.exec(held.at(-1)!)).stdout).toMatch(late);
       expect([vm.startedWith(), vm.starts(), vm.read("home/.config/zeros/worker-token")]).toEqual([good, starts, good]);
       expect(await hello()).toBe(true);
       expect(await state()).toBe("running");
@@ -139,7 +140,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     await stopAndStart(); await look();
     expect(calls).toEqual(ONE);
     const good = vm.startedWith();
-    expect((await vm.exec(held.at(-1)!)).stdout).toMatch(/^zeros-wake-late\n(?:zeros-ran-\d+\n)?$/);
+    expect((await vm.exec(held.at(-1)!)).stdout).toMatch(late);
     expect(vm.startedWith()).toBe(good);
     expect(await hello()).toBe(true);
     expect(await state()).toBe("running");
@@ -242,10 +243,34 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     expect(await hello()).toBe(true);
     const steps = await readySteps(now + 1_000);
     expect(steps.wake_command).toEqual({ reason, firstWaited: reason === "timeout" ? null : 3_000, secondWaited: 200,
-      ...(reason === "restart_failed" ? { restartFailure: "systemctl_exit_17" } : {}) });
+      ...(reason === "restart_failed" ? { restartFailure: "systemctl_exit_17", restartAttempts: 1, restartFirstExit: 17 } : {}) });
     expect(steps.runtime_install.waited).toBe(reason === "timeout" ? undefined : reason === "restart_failed" ? 200 : 3_200);
     expect(JSON.stringify({ steps, timings })).not.toContain("private/file");
   });
+
+  it.each(["combined", "separate"] as const)("retries two restart failures in one %s call and accepts hello immediately", async path => {
+    if (path === "separate") await pool.query("UPDATE cloud_v2_workspaces SET worker_route_url=NULL,worker_port_token=NULL WHERE id=$1", [id]);
+    vm.failRestarts(17, 5);
+    await look();
+    expect(calls).toEqual(path === "combined" ? ONE : TODAY);
+    expect(vm.starts()).toBe(1);
+    expect(vm.calls().filter(call => call === "restart zeros-worker.service")).toHaveLength(3);
+    expect(await hello()).toBe(true);
+    const steps = await readySteps();
+    expect(steps.token_delivery).toMatchObject({ attempts: 1, restart: "worked", restartAttempts: 3, restartFirstExit: 17 });
+    expect(steps.wake_command).toBeUndefined();
+  });
+
+  it("keeps the original restart count and first exit across a fallback", async () => {
+    vm.failRestarts(5, 7, 7, 7, 7, 7, 9);
+    await look();
+    expect(calls).toEqual(["resume", "one command", "install", "host", "sign-in"]);
+    expect(vm.starts()).toBe(1);
+    expect(await hello()).toBe(true);
+    const steps = await readySteps();
+    expect(steps.wake_command).toMatchObject({ reason: "restart_failed", restartAttempts: 6, restartFirstExit: 5 });
+    expect(steps.token_delivery).toMatchObject({ attempts: 2, restart: "worked", restartAttempts: 8, restartFirstExit: 5 });
+  }, 12_000);
 
   it("records the restart exit code, then recovers at the early check", async () => {
     vm.fail("restart zeros-worker.service");
@@ -257,7 +282,8 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
       expect(timings).toContainEqual(expect.objectContaining({ ...failed, phase: "token_delivery" }));
       await records.drain();
       const { rows } = await pool.query("SELECT steps FROM cloud_v2_start_records WHERE workspace_id=$1", [id]);
-      expect(rows[0].steps.token_delivery).toMatchObject(failed);
+      expect(rows[0].steps.wake_command).toMatchObject({ restartAttempts: 6, restartFirstExit: 1 });
+      expect(rows[0].steps.token_delivery).toMatchObject({ ...failed, restartAttempts: 12, restartFirstExit: 1 });
       vm.mend("restart zeros-worker.service");
       await vi.advanceTimersByTimeAsync(10_000);
       await vi.waitFor(async () => expect(await store.nextLifecycleDue()).toBe(0));
@@ -266,7 +292,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
       expect(await hello()).toBe(true);
       expect(await state()).toBe("running");
     } finally { vi.useRealTimers(); }
-  });
+  }, 18_000);
 
   it("cannot advance a poll if hello binds the boot during the read", async () => {
     const check = store.missingWorkerHello.bind(store);
@@ -293,7 +319,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     await pool.query("UPDATE cloud_v2_workspaces SET updated_at=clock_timestamp()-interval '11 minutes' WHERE id=$1", [id]);
     await look();
     expect(await store.get(id, user)).toMatchObject({ state: "failed", errorCode: "worker_boot_timeout" });
-  });
+  }, 18_000);
 
   it("takes the two commands when the worker did not say hello after the first", async () => {
     await look();
@@ -302,7 +328,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     await look();
     expect(calls).toEqual(TODAY);
     // The first command once more, late: the two commands' sign-in stays.
-    expect((await vm.exec(delivered[0]!)).stdout).toMatch(/^zeros-wake-late\n(?:zeros-ran-\d+\n)?$/);
+    expect((await vm.exec(delivered[0]!)).stdout).toMatch(late);
     expect(vm.startedWith()).not.toBe(first);
     expect(await hello()).toBe(true);
   });

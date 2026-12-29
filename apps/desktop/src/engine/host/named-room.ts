@@ -6,7 +6,8 @@ import type { RemoteDeviceSigner } from "@zeros/protocol/remote-pairing";
 import type { HostIdentity } from "./host-db";
 import { RelayRetry } from "./relay-retry";
 
-export const MACHINE_REMOVED = "This computer was removed from your Zeros account. Run zeros host release --this-computer-only, then enroll it again.";
+export const REMOVAL_NOTICE = "This computer was removed from your Zeros account.";
+export const MACHINE_REMOVED = REMOVAL_NOTICE + " Run zeros host release --this-computer-only, then enroll it again.";
 /** Its owner removed this computer, so only they may add it again. */
 export class MachineRemovedError extends Error { constructor() { super(MACHINE_REMOVED); } }
 

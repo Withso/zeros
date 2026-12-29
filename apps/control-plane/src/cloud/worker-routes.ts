@@ -13,6 +13,7 @@ import { BotSourceSchema } from "./bot-source.js";
 import { BotReplySchema, type BotCompletion, type CloudBotConversations } from "./bot-conversations.js";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { WorkerLoaded } from "./command-time.js";
 import { HttpError } from "../authz.js";
 import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
@@ -109,6 +110,7 @@ export type CloudV2WorkerRouteDeps = {
   workspaceSync?: Pick<CloudWorkspaceSync, "advertise">;
   /** workspace-repositories-v1: a repository after the first reports its own setup status. */
   repositorySetup?: RepositorySetupReport;
+  wakeSamples?: { workerLoaded(id: string, boot: string, sample: z.infer<typeof WorkerLoaded>): void };
   timing?: (record: CloudV2TimingRecord) => void;
   appliedReady?(workspaceId: string, bootId: string): Promise<void>;
   helloTransaction?<T>(work: (tx?: Tx) => Promise<T>): Promise<T>;
@@ -776,6 +778,12 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       throw new HttpError(404, "not_found", "Recovery is unavailable.");
     const auth = await session(c, deps), input = await body(c, CloudRecoveryRequestSchema);
     return c.json(CloudRecoveryReplySchema.parse(await deps.recovery.request(auth.token, auth.bootId, input)));
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/wake-sample`, async c => {
+    const { workspace, bootId } = await session(c, deps);
+    const sample = await body(c, WorkerLoaded);
+    deps.wakeSamples?.workerLoaded(workspace.id, bootId, sample);
+    return c.json({ ok: true });
   });
   app.post(`${CLOUD_V2_WORKER_API}/timing`, async c => {
     const auth = await session(c, deps), input = await body(c, CloudV2WorkerTimingRequestSchema);

@@ -42,7 +42,7 @@ export async function body<T>(c: Context, schema: z.ZodType<T>, max: number): Pr
 }
 
 /** A host asks with its own key and no person's sign-in, so this is mounted before authentication. */
-export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "directory" | "room" | "said">, handovers?: Pick<AgentHandoverDelivery, "offer" | "report">,
+export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "directory" | "room" | "said" | "chatPace">, handovers?: Pick<AgentHandoverDelivery, "offer" | "report">,
   adding?: Pick<RemoteMachineAdding, "listen" | "answer">): Hono {
   const app = new Hono();
   app.onError(refused);
@@ -67,8 +67,18 @@ export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "direc
       }
     });
   };
-  signed(DIRECTORY_PATH, "remote-directory", async (c, question, proven) =>
-    c.json(await machines.directory(question, c.req.raw.signal, proven, () => c.header("X-Zeros-Report-Room", "1"))));
+  signed(DIRECTORY_PATH, "remote-directory", async (c, question, proven) => {
+    const signal = c.req.raw.signal;
+    let id: string | undefined;
+    const reply = await machines.directory(question, signal, machine => { proven(machine); id = machine; }, () => c.header("X-Zeros-Report-Room", "1"));
+    const view = c.req.header("X-Zeros-Chat-View");
+    if (id && !signal.aborted && (view === "0" || view === "1")) {
+      // Optional transport advice never changes a signed directory or prevents its delivery.
+      const pace = await machines.chatPace(id, view === "1").catch(() => "unavailable");
+      if (pace) c.header("X-Zeros-Chat-Pace", pace);
+    }
+    return c.json(reply);
+  });
   signed(ROOM_PATH, "remote-room", async (c, statement, proven) => {
     await machines.room(statement, proven);
     return c.body(null, 204);
