@@ -158,6 +158,8 @@ using a valid session can keep its existing pair until the next connection.
 An older host recognizes no refusal. The room closes its connection after
 16 unanswered publications, so it can reconnect and drain revocations.
 With the switch off, the earlier limits and replies apply.
+Before switching off `MANY_PASSES`, make sure no room holds more than
+256 live passes, or its computer will lose the connection at every renewal.
 
 A room admits 4 devices, holds 4 more at their handshake and counts 30 attempts
 of all devices a minute; one owner has 10 rooms and 30 reservations an hour. With

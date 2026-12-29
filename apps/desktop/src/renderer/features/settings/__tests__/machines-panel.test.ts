@@ -176,6 +176,15 @@ it("offers to resume a sealed comparison on restart without asking for the invit
   expect(pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", resume: alias });
 });
 
+it("explains the device limit when an invitation is pasted", async () => {
+  const said = vi.spyOn(toast, "error");
+  mount();
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await act(async () => send({ step: "failed", reason: "device-limit" }));
+  expect(said).toHaveBeenCalledExactlyOnceWith("This computer can't add another device. Remove a device you no longer use, then try again.");
+});
+
 it.each(["refused", "cancelled", "wrong-code"])("says in the dialog that the computer refused this Mac, until something new is typed: %s", async reason => {
   const said = vi.spyOn(toast, "error");
   const { pair } = mount();
