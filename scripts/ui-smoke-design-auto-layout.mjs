@@ -414,9 +414,12 @@ export async function runDesignNestedOffsetsSmoke({ page, check }) {
   await page.locator('[data-design-frame="home.html"] [data-design-frame-label]').click();
   const clip = layout.getByRole("switch", { name: "Clip content", exact: true });
   await expect(clip).toBeEnabled();
-  await expect(layout.locator('[title^="The canvas always clips a frame"]')).toHaveCount(1);
+  const note = page.getByRole("tooltip").filter({ hasText: "The canvas always clips a frame" });
+  await clip.hover();
+  await expect(note).toBeVisible();
   // A layer inside it has no such note.
   await select("home-hero");
-  await expect(layout.locator('[title^="The canvas always clips a frame"]')).toHaveCount(0);
+  await clip.hover();
+  await expect(note).toHaveCount(0);
   check("a frame's Clip content explains that the canvas always clips a frame at its edges", true);
 }

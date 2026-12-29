@@ -7,7 +7,6 @@ export async function runDesignCameraSmoke({ page, waitFor, check }) {
   const url = `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(url, { waitUntil: "networkidle" });
-  await openLayersDrawer(page);
   const viewport = page.locator("[data-design-canvas-viewport]");
   const world = page.locator("[data-design-canvas-world]");
 
@@ -170,8 +169,6 @@ export async function runDesignCameraSmoke({ page, waitFor, check }) {
     JSON.stringify(await visibleFrames()),
   );
 
-  // Reload closed the transient Layers card. Open it before choosing a frame.
-  await openLayersDrawer(page);
   // After opening, the camera belongs to the user.
   await setCamera({ zoom: 0.5, panX: -8_000, panY: 0 });
   await page.waitForTimeout(300);
@@ -181,6 +178,7 @@ export async function runDesignCameraSmoke({ page, waitFor, check }) {
     JSON.stringify(await visibleFrames()),
   );
 
+  await openLayersDrawer(page);
   await page.locator('[data-design-frame-row="pricing.html"]').click();
   const revealed = await waitFor(
     async () => (await visibleFrames()).includes("pricing.html"),

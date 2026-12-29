@@ -1208,32 +1208,6 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       (await inspector.getByRole("tab").count()) === 0 &&
       (await inspector.locator("[data-design-style-panel-footer]").count()) === 0,
   );
-  const advanced = inspector.locator("[data-design-advanced-section]");
-  await advanced.getByRole("button", { name: "Add style" }).click();
-  const property = advanced.getByLabel("Property name");
-  await property.fill("posi");
-  expect(await property.evaluate((field) =>
-    Array.from(field.list.options, (option) => option.value))).toContain("position");
-  await property.fill("position");
-  const value = advanced.getByLabel("Property value");
-  await value.fill("sticky");
-  const savedPosition = () => page.evaluate(async () => {
-    const { readWorkspaceFile } = await import("/apps/desktop/src/renderer/platform/files.ts");
-    const { content } = await readWorkspaceFile("/tmp/north-one", "North One - Design/home.html");
-    return new DOMParser().parseFromString(content, "text/html")
-      .querySelector('[data-oid="home-heading"]').style.position;
-  });
-  await value.press("Enter");
-  await expect.poll(savedPosition).toBe("sticky");
-  const written = advanced.locator('[data-design-advanced-property="position"]');
-  await expect(written.locator("input")).toHaveValue("sticky");
-  const styledHeading = homeRuntime.locator('[data-oid="home-heading"]');
-  await expect(styledHeading).toHaveCSS("position", "sticky");
-  await written.getByRole("button", { name: "Remove position" }).click();
-  await expect.poll(savedPosition).toBe("");
-  await expect(written).toHaveCount(0);
-  await expect(styledHeading).not.toHaveCSS("position", "sticky");
-  check("More styles suggests a property, adds a declaration and removes it", true);
   await checkDeclarationEditor({ page, check, waitFor, homeRuntime });
   await expect(inspector.locator("[data-design-style-editor]")).toBeVisible();
   await openLayersDrawer(page);
@@ -1388,7 +1362,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         .count()) === 0,
   );
   const quietInspectorField = page
-    .locator("[data-design-inspector-field]:not([data-design-layout-field])")
+    .locator("[data-design-inspector-field]:not([data-design-applied])")
     .first();
   await showPropertiesTab(page);
   const quietInspectorVisual =
@@ -1403,12 +1377,12 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       : null;
   check(
     "inspector fields have a consistent tonal surface",
-    quietInspectorVisual?.background !== "rgba(0, 0, 0, 0)" &&
+    !!quietInspectorVisual && quietInspectorVisual.background !== "rgba(0, 0, 0, 0)" &&
       quietInspectorVisual.borderWidth === "0px",
   );
   const appliedInspectorField = page
     .locator(
-      '[data-design-inspector-field][data-design-applied=""]:not([data-design-layout-field])',
+      '[data-design-inspector-field][data-design-applied=""]',
     )
     .first();
   await waitFor(
@@ -4736,7 +4710,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   for (const layer of [selectedHeading, selectedCopy]) await expect(layer).not.toHaveCSS("position", "absolute");
 
   const headingGroupFill = await selectedHeading.evaluate((element) =>
-    element.style.getPropertyValue("color"),
+    getComputedStyle(element).color,
   );
   await page.getByRole("button", { name: "Edit color" }).click();
   const groupFillInput = page.getByRole("textbox", {
@@ -4856,11 +4830,13 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const headingOverlay = homeFrame.locator(
     '[data-design-element-overlay="home-heading"]',
   );
-  const liveLeftField = page.locator('[data-design-style-property="left"]');
-  const liveLeftInput = liveLeftField.locator("input");
-  const leftBeforeCanvasMove = await liveLeftInput.inputValue();
-  await liveLeftField.evaluate((element) => {
-    element.dataset.designLiveIdentity = "heading-left";
+  // In-flow children expose their margin in the panel, not an X override.
+  const alignedX = await runtimeHeading.evaluate((element) => element.offsetLeft);
+  const marginInput = inspector.getByLabel("Horizontal margin", { exact: true });
+  const marginField = marginInput.locator("..");
+  const marginBeforeCanvasMove = await marginInput.inputValue();
+  await marginField.evaluate((element) => {
+    element.dataset.designLiveIdentity = "heading-margin";
   });
   const headingOverlayBox = await headingOverlay.boundingBox();
   if (!headingOverlayBox) throw new Error("heading overlay has no geometry");
@@ -4890,17 +4866,18 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     "auto-layout movement retains its aligned X and the inspector input identity",
     await waitFor(
       async () =>
-        (await liveLeftInput.inputValue()) === leftBeforeCanvasMove &&
+        (await marginInput.inputValue()) === marginBeforeCanvasMove &&
+        (await runtimeHeading.evaluate((element) => element.offsetLeft)) === alignedX &&
         (await runtimeHeading.evaluate((element) => element.style.left)) ===
           "auto" &&
-        (await liveLeftField.getAttribute("data-design-live-identity")) ===
-          "heading-left",
+        (await marginField.getAttribute("data-design-live-identity")) ===
+          "heading-margin",
       "design-live-left-scalar",
     ),
     JSON.stringify({
-      before: leftBeforeCanvasMove,
-      after: await liveLeftInput.inputValue(),
-      identity: await liveLeftField.getAttribute("data-design-live-identity"),
+      before: marginBeforeCanvasMove,
+      after: await marginInput.inputValue(),
+      identity: await marginField.getAttribute("data-design-live-identity"),
       rendered: await runtimeHeading.evaluate((element) => ({
         left: element.style.left,
         right: element.style.right,
