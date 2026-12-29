@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { checkContent, checkPath, pathKey, Refusal } from "@zeros/protocol/drive/names";
 import type { Entry, Writer } from "@zeros/protocol/drive/decide";
 import { isSaveId, type Operation } from "@zeros/protocol/drive/rules";
-import { Storage, limits, content, type Sweep, type Start } from "./storage";
+import { MoveLimit, Storage, limits, content, type Sweep, type Start } from "./storage";
 import { canLabelPerson, maxTicket, removal, spaceChange, verify, verifyUpgrade, type Ticket } from "./ticket";
 
 import { deletePage, empty } from "./emptying";
@@ -168,6 +168,7 @@ export class Room extends DurableObject<Env> {
   private cleanupAt = Infinity;
   private objects = { at: Infinity, delay: 0, pressureAt: 0 };
   private page: Sweep | null | undefined;
+  private aliases?: [string, string];
   private receipts: string | null = "";
   private cleanupNext = Infinity;
   constructor(ctx: DurableObjectState, env: Env) {
@@ -188,12 +189,14 @@ export class Room extends DurableObject<Env> {
         at: number;
         page: Sweep | null | undefined;
         receipts: string | null;
+        aliases?: [string, string];
         next: number;
       }>("cleanup");
       if (state) {
         this.cleanupAt = state.at;
         this.page = state.page;
         this.receipts = state.receipts;
+        this.aliases = state.aliases;
         this.cleanupNext = state.next;
       }
     });
@@ -248,6 +251,7 @@ export class Room extends DurableObject<Env> {
     this.objects = { at: Infinity, delay: 0, pressureAt: 0 };
     this.ctx.storage.kv.delete("objects");
     this.page = undefined;
+    this.aliases = undefined;
     this.receipts = "";
     this.cleanupNext = Infinity;
     this.plan(Date.now() + 86400000);
@@ -323,7 +327,13 @@ export class Room extends DurableObject<Env> {
   }
   private plan(at: number) {
     this.cleanupAt = at;
-    this.ctx.storage.kv.put("cleanup", { at, page: this.page, receipts: this.receipts, next: this.cleanupNext });
+    this.ctx.storage.kv.put("cleanup", {
+      at,
+      page: this.page,
+      aliases: this.aliases,
+      receipts: this.receipts,
+      next: this.cleanupNext,
+    });
   }
   async alarm() {
     return this.runAlarm(Date.now());
@@ -364,6 +374,10 @@ export class Room extends DurableObject<Env> {
           this.cleanupNext = Math.min(this.cleanupNext, part.next);
         }
         if (this.page === null && this.receipts === null) {
+          const aliases = this.store.collectRenames(now, this.aliases);
+          this.aliases = aliases.cursor;
+          this.cleanupNext = Math.min(this.cleanupNext, aliases.next);
+          if (this.aliases) return this.plan(now + 100);
           this.page = undefined;
           this.receipts = "";
           const next = Math.max(now + 86400000, this.cleanupNext);
@@ -743,7 +757,8 @@ export class Room extends DurableObject<Env> {
       s.count += cost;
       this.total += entries.length;
       ws.serializeAttachment(s);
-      const { answers } = await this.batch(s, entries, msg.type === "start", ws);
+      const { answers, retryMs } = await this.batch(s, entries, msg.type === "start", ws);
+      if (retryMs) return send(ws, "slow", { retryMs });
       const gatherMs = this.total > gatherAt ? 10000 : 1000;
       if (ws.readyState !== 1 || s.expires <= Date.now() || this.revoked(s)) return;
       if (undo) {
@@ -795,7 +810,8 @@ export class Room extends DurableObject<Env> {
     this.quota.start(this.store);
     const previousAlarm = Math.min(this.quota.next, this.uploads.next);
     let external: { index: number; objects: Objects } | undefined;
-    while (answers.length < entries.length) {
+    let retryMs: number | undefined;
+    while (!retryMs && answers.length < entries.length) {
       let more: NeedSpace | NeedObject | undefined;
       try {
         this.ctx.storage.transactionSync(() => {
@@ -816,6 +832,12 @@ export class Room extends DurableObject<Env> {
                     ),
               );
             } catch (e) {
+              if (e instanceof MoveLimit) {
+                // Commit earlier entries and their receipts together. Retrying
+                // the original batch can then safely replay that prefix.
+                retryMs = e.retryMs;
+                break;
+              }
               if (e instanceof NeedSpace || e instanceof NeedObject) {
                 more = e;
                 break;
@@ -887,6 +909,6 @@ export class Room extends DurableObject<Env> {
       this.plan(due);
       await this.schedule();
     }
-    return { answers };
+    return { answers, retryMs };
   }
 }

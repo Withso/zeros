@@ -65,6 +65,10 @@ export interface Sweep {
   retained?: number;
 }
 
+export class MoveLimit {
+  constructor(readonly retryMs: number) {}
+}
+
 export class Storage implements DriveView {
   writes = 0;
   reads = 0;
@@ -81,12 +85,20 @@ export class Storage implements DriveView {
       "CREATE UNIQUE INDEX IF NOT EXISTS live ON files(k) WHERE k IS NOT NULL",
       "CREATE INDEX IF NOT EXISTS changed ON files(seq)",
       "CREATE TABLE IF NOT EXISTS versions(file TEXT,seq INTEGER,number INTEGER,meta TEXT,data BLOB,fragment INTEGER,anchor BLOB,PRIMARY KEY(file,seq)) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS renames(file TEXT,k TEXT,seq INTEGER,PRIMARY KEY(file,k)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS move_window(id INTEGER PRIMARY KEY,until INTEGER,moved INTEGER)",
+      "CREATE TABLE IF NOT EXISTS renames(file TEXT,k TEXT,seq INTEGER,at INTEGER,PRIMARY KEY(file,k)) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS receipts(lower TEXT PRIMARY KEY,items BLOB NOT NULL) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY,sign TEXT,forgotten INTEGER)",
     ])
       sql.exec(q);
     // A move advances the list cursor without changing the version id.
+    if (
+      !sql
+        .exec("PRAGMA table_info(renames)")
+        .toArray()
+        .some((c) => c.name === "at")
+    )
+      sql.exec("ALTER TABLE renames ADD COLUMN at INTEGER DEFAULT " + Date.now());
     const columns = sql.exec("PRAGMA table_info(files)").toArray();
     if (!columns.some((c) => c.name === "version_seq")) sql.exec("ALTER TABLE files ADD COLUMN version_seq INTEGER");
     if (!columns.some((c) => c.name === "group_id")) {
@@ -162,12 +174,21 @@ export class Storage implements DriveView {
         rows = page(rows[rows.length - 1].k);
       }
     }
+    // One durable allowance for all sockets. Replays cost nothing. Stop
+    // validation as soon as the remaining allowance cannot cover the move.
+    const window = this.run<{ until: number; moved: number }>(
+      "SELECT until,moved FROM move_window WHERE id=1 AND until>?",
+      now,
+    )[0] ?? { until: now + 3600000, moved: 0 };
+    const limit = Math.max(2000, 3 * this.live);
     for (const move of moves(this.counter)) {
       if (move.change > this.counter + limits.files) throw new Refusal("full", "Too many files.");
+      if (++window.moved > limit) throw new MoveLimit(window.until - now);
     }
+    this.run("INSERT OR REPLACE INTO move_window VALUES(1,?,?)", window.until, window.moved);
     for (const move of moves(this.counter)) {
       if (move.key !== move.oldKey)
-        this.run("INSERT OR REPLACE INTO renames VALUES(?,?,?)", move.file, move.oldKey, move.change);
+        this.run("INSERT OR REPLACE INTO renames VALUES(?,?,?,?)", move.file, move.oldKey, move.change, now);
       this.run(
         "UPDATE files SET k=?,path=?,version_seq=coalesce(version_seq,seq),seq=? WHERE file=?",
         move.key,
@@ -643,6 +664,28 @@ export class Storage implements DriveView {
       }
     }
     return undefined;
+  }
+  // A retained version (including a never-edited head) can still be
+  // offered under any intermediate name it had. Once those bases are
+  // gone, allow a disconnected writer the same 30 days as save receipts
+  // to supply its original bytes. Scan by primary key in bounded pages.
+  collectRenames(now: number, after: [string, string] = ["", ""]) {
+    const page = this.run<{ file: string; k: string; at: number; needed: number }>(
+      `
+      SELECT r.file,r.k,r.at,EXISTS(
+        SELECT 1 FROM versions v WHERE v.file=r.file AND v.seq<r.seq
+      ) AS needed FROM renames r WHERE (r.file,r.k)>(?,?) ORDER BY r.file,r.k LIMIT 128`,
+      ...after,
+    );
+    let next = Infinity;
+    for (const r of page) {
+      if (r.needed) continue;
+      if (r.at <= receiptCutoff(now, 30)) this.run("DELETE FROM renames WHERE file=? AND k=?", r.file, r.k);
+      else next = Math.min(next, r.at + 30 * day);
+    }
+    const last = page.at(-1);
+    const cursor: [string, string] | undefined = last && page.length === 128 ? [last.file, last.k] : undefined;
+    return { cursor, next };
   }
   collectReceipts(now: number, offset = "") {
     const page = this.run<{ lower: string; items: ArrayBuffer }>(

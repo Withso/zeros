@@ -30,7 +30,7 @@ function entry(journal: Journal, s: Save) {
   if (!s.hash) return { operation: "delete", fileId: s.file, saveId, base };
   return {
     operation: "save",
-    path: s.path,
+    path: s.target,
     saveId,
     base,
     sha256: s.hash,

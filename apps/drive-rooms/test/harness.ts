@@ -54,6 +54,7 @@ export type Inspector = {
   resumeOutput(): Promise<void>;
   example: (name: string) => Promise<void>;
   stats: () => Promise<{
+    aliases: number;
     counter: number;
     keys: { reads: number; rows: number };
     reads: number;
@@ -176,6 +177,7 @@ export interface Reply {
   versions: Version[];
   text: string;
   gatherMs: number;
+  retryMs: number;
 }
 export async function connect(
   h: Harness,

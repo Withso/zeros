@@ -395,3 +395,52 @@ it("stores identical originals once and keeps them until the last proof goes", a
     db.close();
   }
 });
+
+it("sends a second queued edit to the moved file and freezes the request path across a restart", async () => {
+  const { Journal } = await import("../../../packages/drive-machine/src/journal");
+  const { batch } = await import("../../../packages/drive-machine/src/connection");
+  const state = join(dir, "old-name"),
+    drive = "queued-move";
+  const c = await connect(h, drive, "writer");
+  let db = new Journal(state, drive);
+  try {
+    c.send("save", { entries: [entry("old", "one")] });
+    const original = (await c.next("answers")).answers[0].newest;
+    db.receive([original]);
+    db.remember("a", "old", "old", original.id, original.file_id, original.sha256, 3, Buffer.from("one"));
+    const enqueue = (text: string) =>
+      db.enqueue("a", "old", db.copy("a", "old"), Buffer.from(text), entry("old", text).sha256);
+    enqueue("two");
+    const [first] = db.batch(),
+      entries = batch(db, [first]);
+    db.sending([first]);
+    enqueue("three");
+    const rename = (path: string, name: string) => ({
+      operation: "rename",
+      fileId: original.file_id,
+      path,
+      name,
+      saveId: crypto.randomUUID(),
+    });
+    c.send("save", { entries: [rename("old", "new"), ...entries] });
+    const accepted = (await c.next("answers")).answers[1];
+    db.receive([accepted.newest]);
+    db.finish(first, accepted.saved!);
+    const [second] = db.batch(),
+      next = batch(db, [second]);
+    db.sending([second]);
+    c.send("save", { entries: next });
+    const saved = (await c.next("answers")).answers[0];
+    expect(saved.newest).toMatchObject({ path: "new", file_id: original.file_id, number: 3 });
+    c.send("save", { entries: [rename("new", "last")] });
+    await c.next("answers");
+    c.send("list", { after: 0 });
+    db.receive((await c.next("list")).files);
+    db.close();
+    db = new Journal(state, drive);
+    expect(batch(db, db.batch())).toEqual(next);
+  } finally {
+    db.close();
+    c.close();
+  }
+});

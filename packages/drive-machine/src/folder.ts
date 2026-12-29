@@ -241,6 +241,39 @@ export class Folder {
       prefix += dest[i] + "/";
     }
   }
+  // A large copy is opt-in. Carry that choice to the new path, even
+  // after a fresh comparison that skipped intermediate names. Install
+  // before retiring the old path so a crash always leaves a whole copy.
+  private async moveLarge(file: string, hash: string, data: Buffer, allowed: () => boolean) {
+    const { db } = this.host,
+      place = this.place;
+    const key = db.location(file);
+    if (!key) return true;
+    const target = db.head(key);
+    if (!target || target.sha256 !== hash) return true;
+    const current = () =>
+      allowed() && this.host.current(key) && db.head(key)?.id === target.id && !db.latest(place, key);
+    if (!current()) return false;
+    if (await localStat(this.root, target.path)) {
+      this.touch(key);
+      return db.copy(place, key)?.id === target.id && current();
+    }
+    const installed = await publish(this.root, target.path, data, undefined, current, (staged) => {
+      if (current()) db.stage(place, key, staged, target);
+    });
+    if (!installed) return false;
+    db.remember(place, key, target.path, target.id, file, hash, data.length, null);
+    db.confirmed(place, key, target, installed);
+    this.watchParents(target.path);
+    return current();
+  }
+  private watchParents(path: string) {
+    let prefix = "";
+    for (const name of path.split("/").slice(0, -1)) {
+      prefix += name + "/";
+      this.watch(prefix);
+    }
+  }
   async apply(key: string, downloaded?: { id: string; data: Buffer }, explicit = false) {
     const { db, active, drive, finder } = this.host,
       place = this.place;
@@ -321,6 +354,19 @@ export class Folder {
           return;
         }
         if (!pending && copy?.hash !== hash) copy = db.recover(place, key, path, stat, hash, data) ?? copy;
+        if (
+          !pending &&
+          copy &&
+          copy.size > automatic &&
+          copy.hash === hash &&
+          copy.file !== head?.file_id &&
+          allowed()
+        ) {
+          if (!(await this.moveLarge(copy.file, hash, data, allowed))) {
+            this.later(key, 1500);
+            return;
+          }
+        }
         if (!pending && allowed() && head?.sha256 === hash) {
           if (copy?.id !== head.id || copy.path !== path)
             db.remember(
@@ -412,11 +458,7 @@ export class Folder {
         data.length <= inline ? data : null,
       );
       db.confirmed(place, key, head, installed);
-      let prefix = "";
-      for (const name of path.split("/").slice(0, -1)) {
-        prefix += name + "/";
-        this.watch(prefix);
-      }
+      this.watchParents(path);
     } catch (e) {
       this.refused.set(path, reason(e));
       if (explicit) throw e;

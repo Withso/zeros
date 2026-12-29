@@ -336,7 +336,10 @@ class Replica {
       const saves = this.db
         .batch()
         .filter(
-          (s) => !this.uploads.has(s.uuid) && (this.failures.get(JSON.stringify([s.place, s.k]))?.until ?? 0) <= now,
+          (s) =>
+            !this.waiting.has(s.k) &&
+            !this.uploads.has(s.uuid) &&
+            (this.failures.get(JSON.stringify([s.place, s.k]))?.until ?? 0) <= now,
         );
       const entries = batch(this.db, saves);
       if (!entries.length) return;
