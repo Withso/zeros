@@ -104,6 +104,7 @@ import {
   resetAuthQuitForTests,
   listSignedInAccountsForMain,
   MAX_SIGNED_IN_ACCOUNTS,
+  onBeforeMainSignOut,
   onMainAccountsLeft,
   onMainAuthSessionChanged,
   onMainAuthSessionRetired,
@@ -461,6 +462,16 @@ describe("WorkOS desktop multi-account sessions", () => {
       mocks.revoke.mockResolvedValue(false);
       await expect(authSignOutEverywhere({}, {} as never)).rejects.toThrow(/other devices/);
       expect(left).toEqual([{ signedOut: account(1) }, { signedOut: account(3) }, { signedOut: account(2) }]);
+    });
+
+    it.each([["here", authClearSession], ["everywhere", authSignOutEverywhere]])("says who signed out %s though the work before it finds the sign-in ended elsewhere", async (_where, signOut) => {
+      await signIn(1, { expiresAt: Date.now() - 1 });
+      left.length = 0;
+      ranOut();
+      // As the local command device does, which is taken off with the token of the session.
+      const stop = onBeforeMainSignOut(async () => { await getValidSessionForMain(); });
+      try { await Promise.resolve(signOut({}, {} as never)).catch(() => {}); } finally { stop(); }
+      expect([signedIn(), left]).toEqual([[], [{ signedOut: account(1) }]]);
     });
 
     it("says so also when the sign-in turns out to have run out as the person clicks", async () => {

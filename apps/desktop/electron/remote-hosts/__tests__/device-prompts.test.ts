@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdirSync, rmSync, utimesSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -180,17 +180,19 @@ describe("files that come with a message", () => {
   });
 
   describe("and wait on this Mac with it", () => {
-    /** A minute without a change passes in a moment, and every file looks as old. */
+    /** A minute without a change passes in a moment, and for every file too. */
     async function waitingFiles() {
-      const real = setTimeout, w = await world(), folder = join(w.c.profile.root, "message-files"), store = createPromptFiles(w.c.profile.root, w.c.sealing);
+      const real = setTimeout, clock = performance.now.bind(performance), w = await world(), folder = join(w.c.profile.root, "message-files"), store = createPromptFiles(w.c.profile.root, w.c.sealing);
       vi.spyOn(globalThis, "setTimeout").mockImplementation(((work: () => void, ms?: number, ...rest: []) => real(work, ms === 60_000 ? 60 : ms, ...rest)) as typeof setTimeout);
+      let passed = 0;
+      vi.spyOn(performance, "now").mockImplementation(() => clock() + passed);
       onTestFinished(() => { vi.restoreAllMocks(); });
       const names = () => { try { return readdirSync(folder); } catch { return []; } };
       const put = async (n: number, host = HOST) => {
-        const writer = (await store.begin(host, notes(n)))!, then = Date.now() / 1000 - 120;
+        const writer = (await store.begin(host, notes(n)))!;
         await writer.write(NOTES);
         await writer.finish();
-        utimesSync(join(folder, names().find(name => name.includes(notes(n).attachmentId))!), then, then);
+        passed += 120_000;
       };
       const here = () => [1, 2, 3].filter(n => names().some(name => name.includes(notes(n).attachmentId)));
       await w.offline();

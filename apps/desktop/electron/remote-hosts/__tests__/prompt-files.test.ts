@@ -1,10 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import * as promises from "node:fs/promises";
-import { chmodSync, existsSync, linkSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { tempDir } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
-import { clearPromptFiles, createPromptFiles, PROMPT_FILE_LIMITS, tidyPromptFiles } from "../prompt-files";
+import { accountControllerProfile, accountControllerRoots } from "../controller-identity";
+import { clearLeftFiles, clearPromptFiles, createPromptFiles, PROMPT_FILE_LIMITS, tidyAllPromptFiles, tidyPromptFiles } from "../prompt-files";
 import { createWorkspaceStorage } from "../workspace-storage";
 import { fixtureSealing } from "./controller-fixtures";
 
@@ -34,6 +35,8 @@ async function put(files: Files, bytes: Buffer, host = HOST, step = 700_001) {
   await writer.finish();
   return file;
 }
+/** So much longer the app has been open. */
+const later = (ms: number) => { const at = performance.now() + ms; vi.spyOn(performance, "now").mockImplementation(() => at); };
 const aged = (path: string, ms: number) => { const at = (Date.now() - ms) / 1000; utimesSync(path, at, at); };
 
 afterEach(() => {
@@ -89,6 +92,60 @@ describe("the files of messages that wait on this Mac", () => {
     await second.finish();
     expect((await (await files.open(HOST, file.attachmentId))!.read(0, 4))!.toString()).toBe("wxyz");
     expect(names()).toHaveLength(1);
+  });
+
+  it("stay the newer try's when the older one's disk answers last", async () => {
+    const { files, names } = fixture(), file = picture(4), real = await vi.importActual<typeof promises>("node:fs/promises");
+    let answer!: () => void, syncing = false;
+    const slow = new Promise<void>(done => { answer = done; });
+    vi.mocked(promises.open).mockImplementationOnce(async (...input) => {
+      const handle = await real.open(...input as Parameters<typeof real.open>);
+      vi.spyOn(handle, "sync").mockImplementation(async () => { syncing = true; await slow; });
+      return handle;
+    });
+    const first = (await files.begin(HOST, file))!;
+    await first.write(Buffer.from("abcd"));
+    const late = first.finish().then(() => "done", error => error.code);
+    await vi.waitFor(() => expect(syncing).toBe(true));
+    const second = (await files.begin(HOST, file))!;
+    await second.write(Buffer.from("wxyz"));
+    await second.finish();
+    answer();
+    expect(await late).toBe("unavailable");
+    expect((await (await files.open(HOST, file.attachmentId))!.read(0, 4))!.toString()).toBe("wxyz");
+    expect(names()).toHaveLength(1);
+  });
+
+  it("take away only what they made themselves, and get no name after a sign-out", async () => {
+    const { dir, files, paths, names } = fixture(), real = await vi.importActual<typeof promises>("node:fs/promises");
+    /** What happens while the disk takes the last bytes. */
+    const meanwhile = async (work: (temp: string, target: string) => void) => {
+      vi.mocked(promises.open).mockImplementationOnce(async (...input) => {
+        const handle = await real.open(...input as Parameters<typeof real.open>), temp = String(input[0]);
+        vi.spyOn(handle, "sync").mockImplementation(async () => work(temp, temp.replace(/\.sealed\..*/, ".sealed")));
+        return handle;
+      });
+      await expect(put(files, Buffer.from("abcd"))).rejects.toMatchObject({ code: "unavailable" });
+    };
+    await meanwhile((temp, target) => { rmSync(temp); writeFileSync(target, "of another try"); });
+    expect(paths().map(path => readFileSync(path, "utf8"))).toEqual(["of another try"]);
+    // Its half could not be removed at that moment.
+    await meanwhile(temp => { const half = readFileSync(temp); clearPromptFiles(dir); writeFileSync(temp, half); });
+    expect(names()).toEqual([]);
+  });
+
+  it("are replaced when they are saved again and what lies here is damaged, wherever", async () => {
+    const { files, paths, names } = fixture(), bytes = randomBytes(2 * MIB + 5), file = await put(files, bytes), good = readFileSync(paths()[0]!);
+    const again = async () => { const writer = await files.begin(HOST, file); if (!writer) return "here"; await writer.write(bytes); await writer.finish(); return "saved"; };
+    expect(await again()).toBe("here");
+    // In its first piece, in its last one, in what it says of itself, and cut.
+    for (const change of [7, 2 * MIB + 40, good.length - 20, null]) {
+      const bad = Buffer.from(good.subarray(0, change === null ? 100 : good.length));
+      if (change !== null) bad[change]! ^= 1;
+      writeFileSync(paths()[0]!, bad);
+      expect([change, await again(), names().length]).toEqual([change, "saved", 1]);
+      expect((await (await files.open(HOST, file.attachmentId))!.read(0, bytes.length))!.equals(bytes)).toBe(true);
+    }
   });
 
   it("count as gone once somebody changed, cut, swapped or shared them", async () => {
@@ -147,10 +204,14 @@ describe("the files of messages that wait on this Mac", () => {
   it("take one gigabyte at most, over all accounts of this Mac and with those still being written", async () => {
     const other = fixture(), mine = fixture({ accounts: () => [other.dir] }), gigabyte = PROMPT_FILE_LIMITS.totalBytes;
     await put(other.files, Buffer.alloc(1000));
-    const [theirs] = other.paths(), real = statSync(theirs!).size;
+    // A damaged one makes room for itself.
+    const damaged = await put(mine.files, Buffer.alloc(1000));
+    writeFileSync(mine.paths()[0]!, Buffer.alloc(statSync(mine.paths()[0]!).size));
+    const real = [...other.paths(), ...mine.paths()].reduce((sum, path) => sum + statSync(path).size, 0);
     const begun: { abandon(): Promise<void> }[] = [];
     for (let left = gigabyte - real; left > 0; left -= 100_000_000) begun.push((await mine.files.begin(HOST, picture(Math.min(left, 100_000_000))))!);
     await expect(mine.files.begin(HOST, picture(1))).rejects.toMatchObject({ code: "files-full" });
+    await (await mine.files.begin(HOST, damaged))!.abandon();
     await begun[0]!.abandon();
     await (await mine.files.begin(HOST, picture(1)))!.abandon();
     for (const writer of begun) await writer.abandon();
@@ -171,11 +232,27 @@ describe("clearing the files of waiting messages", () => {
     expect(names()).toEqual([]);
     sealing.setAvailable(true);
     // Also one that had only been asked for.
-    const late = files.begin(HOST, picture(1));
+    const late = createPromptFiles(dir, sealing).begin(HOST, picture(1));
     await vi.waitFor(() => expect(existsSync(join(dir, "message-files"))).toBe(true));
     clearPromptFiles(dir);
     await expect(late.then(writer => writer!.write(Buffer.from("x")))).rejects.toMatchObject({ code: "unavailable" });
     expect(names()).toEqual([]);
+    // And one that waited for the keychain, also of a computer that was taken off then.
+    for (const hostId of [undefined, HOST]) {
+      let open!: (yes: boolean) => void;
+      vi.spyOn(sealing, "available").mockImplementationOnce(() => new Promise<boolean>(done => { open = done; }));
+      const asked = createPromptFiles(dir, sealing).begin(HOST, picture(1));
+      clearPromptFiles(dir, hostId);
+      open(true);
+      await expect(asked).rejects.toMatchObject({ code: "unavailable" });
+    }
+    expect(names()).toEqual([]);
+    // Whoever still holds this store after a sign-out can't write with it. The next sign-in opens a new one.
+    const before = createPromptFiles(dir, sealing);
+    clearPromptFiles(dir);
+    await expect(before.begin(HOST, picture(1))).rejects.toMatchObject({ code: "unavailable" });
+    await put(createPromptFiles(dir, sealing), Buffer.from("new"));
+    clearPromptFiles(dir);
     // Nobody ever had a file there: no folder is made for it.
     const none = fixture();
     clearPromptFiles(none.dir);
@@ -185,23 +262,80 @@ describe("clearing the files of waiting messages", () => {
   });
 
   it("happens by itself after thirty days, and at once to what a crash left unfinished", async () => {
-    const { dir, files, names, paths } = fixture();
-    const [old, young] = [await put(files, Buffer.from("old")), await put(files, Buffer.from("young"))], at = (id: string) => paths().find(path => path.includes(id))!;
-    aged(at(old.attachmentId), 30 * DAY + 60_000);
-    aged(at(young.attachmentId), 30 * DAY - 60_000);
+    const { dir, files, names } = fixture(), start = Date.UTC(2026, 11, 29, 9), old = await put(files, Buffer.from("old"));
     writeFileSync(join(dir, "message-files", "left.0.tmp"), "unfinished", { mode: 0o600 });
     const writing = (await files.begin(HOST, picture(1)))!;
-    tidyPromptFiles(dir);
+    tidyPromptFiles(dir, start);
     expect(names()).toHaveLength(2);
-    expect(await files.open(HOST, old.attachmentId)).toBeNull();
-    expect(await files.open(HOST, young.attachmentId)).not.toBeNull();
     await writing.write(Buffer.from("x"));
     await writing.finish();
-    expect(names()).toHaveLength(2);
+    const waits = async () => [await files.open(HOST, old.attachmentId) !== null, names().length];
+    // A second start on the same day counts for nothing.
+    for (let day = 0; day < 30; day++) for (const hour of [0, 5]) tidyPromptFiles(dir, start + day * DAY + hour * 60 * 60_000);
+    expect(await waits()).toEqual([true, 2]);
+    tidyPromptFiles(dir, start + 30 * DAY);
+    expect(await waits()).toEqual([false, 1]);
+    tidyPromptFiles(dir, start + 31 * DAY);
+    expect(names()).toEqual([]);
+    expect(readdirSync(dir)).toEqual(["message-files"]);
+  });
+
+  it("isn't brought on by a wrong clock", async () => {
+    const { dir, files, names, paths } = fixture();
+    await put(files, Buffer.from("a"));
+    // Years ahead once, saved in 2001, and back and forth.
+    for (const at of [Date.UTC(2040, 0, 1), Date.now(), Date.UTC(2001, 0, 1), Date.now()]) tidyPromptFiles(dir, at);
+    aged(paths()[0]!, 25 * 365 * DAY);
+    tidyPromptFiles(dir);
+    expect(names()).toHaveLength(1);
+    // Nor while the message that will name it is still on its way.
+    await files.sweep();
+    expect(names()).toHaveLength(1);
+  });
+
+  it("goes on past one that can't be removed, which counts as gone and is tried again at the next start", async () => {
+    const { dir, files, names } = fixture(), kept: Awaited<ReturnType<typeof put>>[] = [];
+    for (let n = 0; n < 4; n++) kept.push(await put(files, Buffer.from("x")));
+    const stuck = names()[1]!, id = kept.find(file => stuck.includes(file.attachmentId))!, at = join(dir, "message-files", stuck), sealed = readFileSync(at);
+    // A folder can't be removed as a file, whoever tests this.
+    rmSync(at); mkdirSync(at);
+    expect(() => clearPromptFiles(dir)).toThrow();
+    expect(names()).toEqual([stuck]);
+    rmdirSync(at); writeFileSync(at, sealed, { mode: 0o600 });
+    const next = createPromptFiles(dir, fixtureSealing());
+    expect(await next.open(HOST, id.attachmentId)).toBeNull();
+    tidyPromptFiles(dir);
+    expect(readdirSync(dir)).toEqual(["message-files"]);
+    expect(names()).toEqual([]);
+  });
+
+  it("keeps one that is saved again where an old one could not be removed", async () => {
+    const { dir, sealing, files, names } = fixture(), file = await put(files, Buffer.from("old")), at = join(dir, "message-files", names()[0]!), sealed = readFileSync(at);
+    rmSync(at); mkdirSync(at);
+    expect(() => clearPromptFiles(dir)).toThrow();
+    rmdirSync(at); writeFileSync(at, sealed, { mode: 0o600 });
+    const next = createPromptFiles(dir, sealing), writer = (await next.begin(HOST, file))!;
+    await writer.write(Buffer.from("new"));
+    await writer.finish();
+    tidyPromptFiles(dir);
+    expect((await (await next.open(HOST, file.attachmentId))!.read(0, 3))!.toString()).toBe("new");
+  });
+
+  it("isn't kept from its work by something else that lies beside the accounts", async () => {
+    const userData = tempDir("zpu-");
+    dirs.push(userData);
+    const root = accountControllerProfile(userData, "one").root, roots = () => accountControllerRoots(userData), files = createPromptFiles(root, fixtureSealing(), { accounts: roots });
+    writeFileSync(join(userData, "remote-hosts", "accounts", ".DS_Store"), "x");
+    mkdirSync(join(userData, "remote-hosts", "accounts", "copy of an account"));
+    await put(files, Buffer.from("x"));
+    tidyAllPromptFiles(userData);
+    expect([roots(), readdirSync(join(root, "message-files")).length]).toEqual([[root], 1]);
+    clearLeftFiles(userData, { held: [] });
+    expect(readdirSync(join(root, "message-files"))).toEqual([]);
   });
 
   it("follows the message: a file stays while anything written here names it, in whatever state", async () => {
-    const { files, storage: { queue }, paths, names } = fixture(), ids = [1, 2, 3, 4, 5].map(() => randomUUID() as string);
+    const { files, storage: { queue }, names } = fixture(), ids = [1, 2, 3, 4, 5].map(() => randomUUID() as string);
     const [waits, sent, failed, written, alone] = [await put(files, Buffer.from("1")), await put(files, Buffer.from("2")), await put(files, Buffer.from("3")), await put(files, Buffer.from("4")), await put(files, Buffer.from("5"))];
     for (const [n, file] of [failed, sent, waits].entries()) await queue.putUnsent(chat, { operationId: ids[n]!, text: "with a file", files: [file] });
     await queue.claimUnsent(chat, ids[0]!);
@@ -212,7 +346,7 @@ describe("clearing the files of waiting messages", () => {
     // Just added: the message that will name it is still being saved.
     await files.sweep();
     expect(names()).toHaveLength(5);
-    const swept = async () => { for (const path of paths()) aged(path, 2 * 60_000); await files.sweep(); return [waits, sent, failed, written, alone].map(file => names().some(name => name.includes(file.attachmentId))); };
+    const swept = async () => { later(2 * 60_000); await files.sweep(); return [waits, sent, failed, written, alone].map(file => names().some(name => name.includes(file.attachmentId))); };
     expect(await swept()).toEqual([true, true, true, true, false]);
     await queue.settle(chat, ids[1]!);
     expect(await swept()).toEqual([true, false, true, true, false]);
@@ -221,12 +355,18 @@ describe("clearing the files of waiting messages", () => {
     expect(await swept()).toEqual([true, false, false, false, false]);
     await queue.cancelUnsent(chat, ids[2]!);
     expect(await swept()).toEqual([false, false, false, false, false]);
+    // A window that was loaded again hears that it is here already, and only then saves the message.
+    const early = await put(files, Buffer.from("6"));
+    later(2 * 60_000);
+    expect(await files.begin(HOST, early)).toBeNull();
+    await files.sweep();
+    expect(names()).toHaveLength(1);
   });
 
   it("deletes nothing while a message can't be read, or changes at the same moment", async () => {
-    const { dir, files, storage: { queue }, sealing, paths, names } = fixture(), file = await put(files, Buffer.from("1")), id = randomUUID();
+    const { dir, files, storage: { queue }, sealing, names } = fixture(), file = await put(files, Buffer.from("1")), id = randomUUID();
     await queue.putUnsent(chat, { operationId: id, text: "with a file", files: [file] });
-    aged(paths()[0]!, 2 * 60_000);
+    later(2 * 60_000);
     const saved = join(dir, readdirSync(dir).find(name => name.startsWith("workspace-queue-"))!), good = readFileSync(saved);
     writeFileSync(saved, "damaged", { mode: 0o600 });
     await files.sweep().catch(() => {});
@@ -238,7 +378,7 @@ describe("clearing the files of waiting messages", () => {
     // While the sweep reads one chat, a message of the other one is taken back into the box.
     const second = await put(files, Buffer.from("2")), other = { ...chat, chatId: "chat-two" }, secondId = randomUUID();
     await queue.putUnsent(other, { operationId: secondId, text: "with a file", files: [second] });
-    for (const path of paths()) aged(path, 2 * 60_000);
+    later(2 * 60_000);
     const unseal = sealing.unseal.bind(sealing);
     vi.spyOn(sealing, "unseal").mockImplementationOnce(async value => {
       const read = await unseal(value), [from, taken, left] = read.plainText.includes(file.attachmentId) ? [other, secondId, second] : [chat, id, file];

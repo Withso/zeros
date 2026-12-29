@@ -5,7 +5,7 @@ import path from "node:path";
 import { z } from "zod";
 import { ATTACHMENT_LIMITS, MessageFileSchema, type MessageFile } from "../../shared/remote-attachment-contract";
 import { noSpaceLeft } from "../../src/engine/host/file-problem";
-import { accountControllerRoot, accountControllerRoots, changeDirectory, CONTROLLER_FILE_LIMIT, ensurePrivateDirectory, type DeviceKeySealing } from "./controller-identity";
+import { accountControllerRoot, accountControllerRoots, changeDirectory, CONTROLLER_FILE_LIMIT, ensurePrivateDirectory, readPrivateFile, writeNewPrivateFile, type DeviceKeySealing } from "./controller-identity";
 import { createWorkspaceStorage, WorkspaceStorageError } from "./workspace-storage";
 
 export const PROMPT_FILE_LIMITS = Object.freeze({
@@ -13,7 +13,8 @@ export const PROMPT_FILE_LIMITS = Object.freeze({
   totalBytes: ATTACHMENT_LIMITS.workspaceBytes,
   /** Free space left on the disk. */
   reserveBytes: 256 * 1024 * 1024,
-  ageMs: 30 * 24 * 60 * 60_000,
+  /** Days on which this app itself saw one wait. A clock that is wrong once must not end them all. */
+  days: 30,
   /** How long one stays that no message names. The message that will name it may still be on its way here. */
   unnamedMs: 60_000,
 });
@@ -39,6 +40,10 @@ export interface KeptPromptFile {
 
 /** Files being written, by their temporary name. One that isn't listed any more was cleared, and is never published. */
 const writing = new Map<string, { size: number; left: number }>();
+/** How often everything in a folder was cleared. A store that was opened before that writes nothing any more. */
+const clearings = new Map<string, number>();
+/** When a window last heard that a file is here, by the time since this app's start, which no clock changes. */
+const heard = new Map<string, number>();
 
 const unavailable = () => new WorkspaceStorageError("unavailable");
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code ?? "";
@@ -67,29 +72,70 @@ const statOf = (file: string) => lstatSync(file, { throwIfNoEntry: false });
 /** Leads a file's name with its computer, so clearing one needs neither the keychain nor an index. */
 const hostPrefix = (hostId: string) => createHash("sha256").update(JSON.stringify(["zeros.workspace.v1", "files", hostId])).digest("hex").slice(0, 24) + "-";
 
+/** Beside the folder: on how many days each file was seen there, the last such day, and those that could not be removed. */
+const noteSchema = z.object({ day: z.string(), seen: z.record(z.string(), z.number()), left: z.array(z.string()) });
+type Note = z.infer<typeof noteSchema>;
+const noteOf = (folder: string) => `${folder}.json`;
+/** Without one every file waits its days anew. */
+function readNote(folder: string): Note {
+  try { return noteSchema.parse(JSON.parse(readPrivateFile(noteOf(folder)) ?? "")); }
+  catch { return { day: "", seen: {}, left: [] }; }
+}
+function saveNote(folder: string, { day, seen, left }: Note): void {
+  const lies = (name: string) => !!statOf(path.join(folder, name));
+  const note = { day, seen: Object.fromEntries(Object.entries(seen).filter(([name]) => lies(name))), left: left.filter(lies) }, file = noteOf(folder), temp = `${file}.tmp`;
+  if (!Object.keys(note.seen).length && !note.left.length) return remove(file);
+  if (JSON.stringify(note) === JSON.stringify(readNote(folder))) return;
+  remove(temp);
+  writeNewPrivateFile(temp, JSON.stringify(note));
+  changeDirectory(path.dirname(folder), () => renameSync(temp, file));
+}
+/** It counts as gone. */
+const isLeft = (file: string) => readNote(path.dirname(file)).left.includes(path.basename(file));
+
+/** Runs for each, and says only then that one failed. */
+function forEachOf<T>(all: readonly T[], work: (one: T) => void): void {
+  let failed: unknown;
+  for (const one of all) try { work(one); } catch (error) { failed ??= error; }
+  if (failed !== undefined) throw failed;
+}
+/** One that can't be removed doesn't keep the others. It is noted, and tried again at the next start. */
+function removeAll(folder: string, files: readonly string[], note = readNote(folder)): void {
+  const left = new Set(note.left);
+  forEachOf([
+    () => forEachOf(files, file => {
+      try { remove(file); }
+      catch (error) {
+        if (fileName.test(path.basename(file))) left.add(path.basename(file));
+        throw error;
+      }
+    }),
+    () => saveNote(folder, { ...note, left: [...left] }),
+  ], step => step());
+}
+
 /** Removes an account's files, or those that wait for one computer. A file still being written ends too. Needs no keychain. */
 export function clearPromptFiles(dir: string, hostId?: string): void {
   const folder = folderOf(dir), prefix = folder && path.join(folder, hostId === undefined ? "" : hostPrefix(hostId));
-  if (!prefix) return;
+  if (!folder || !prefix) return;
+  if (hostId === undefined) clearings.set(folder, (clearings.get(folder) ?? 0) + 1);
   for (const file of [...writing.keys()]) if (file.startsWith(prefix)) writing.delete(file);
-  for (const file of filesIn(folder)) if (file.startsWith(prefix)) remove(file);
+  removeAll(folder, filesIn(folder).filter(file => file.startsWith(prefix)));
 }
 
-/** Removes what waited too long, and what a crash left unfinished. Needs no keychain. */
+/** Removes what waited too long, what a crash left unfinished, and what could not be removed before. Needs no keychain. */
 export function tidyPromptFiles(dir: string, now = Date.now()): void {
-  for (const file of filesIn(folderOf(dir))) {
-    if (writing.has(file)) continue;
-    const stat = statOf(file);
-    if (stat && (!fileName.test(path.basename(file)) || now - stat.mtimeMs > PROMPT_FILE_LIMITS.ageMs)) remove(file);
-  }
+  const folder = folderOf(dir);
+  if (!folder) return;
+  const note = readNote(folder), day = new Date(now).toISOString().slice(0, 10), files = filesIn(folder).filter(file => !writing.has(file));
+  const names = files.map(file => path.basename(file)).filter(name => fileName.test(name));
+  const seen = day === note.day ? note.seen : Object.fromEntries(names.map(name => [name, (note.seen[name] ?? 0) + 1]));
+  removeAll(folder, files.filter(file => {
+    const name = path.basename(file);
+    return !fileName.test(name) || note.left.includes(name) || (seen[name] ?? 0) > PROMPT_FILE_LIMITS.days;
+  }), { ...note, day, seen });
 }
 
-/** Runs for each account's folder. One that can't be cleared doesn't keep the others. */
-function forEachOf(roots: readonly string[], work: (root: string) => void): void {
-  let failed: unknown;
-  for (const root of roots) try { work(root); } catch (error) { failed ??= error; }
-  if (failed !== undefined) throw failed;
-}
 /** The files of an account that a person signed out, or of every account but those that are signed in. */
 export function clearLeftFiles(userData: string, left: { signedOut: string } | { held: readonly string[] }): void {
   if ("signedOut" in left) return clearPromptFiles(accountControllerRoot(userData, left.signedOut));
@@ -147,9 +193,11 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
     file: path.join(folder, `${hostPrefix(hostId)}${attachmentId}.sealed`),
     header: vault.sealed(vault.keyOf("file", JSON.stringify([hostId, attachmentId]))),
   });
-  const used = () => {
+  const opened = clearings.get(folder);
+  /** But for a damaged one that is replaced. */
+  const used = (except: string) => {
     const folders = new Set([folder, ...accounts().map(folderOf)]);
-    const lying = [...folders].flatMap(filesIn).filter(file => !writing.has(file)).reduce((sum, file) => sum + (statOf(file)?.size ?? 0), 0);
+    const lying = [...folders].flatMap(filesIn).filter(file => file !== except && !writing.has(file)).reduce((sum, file) => sum + (statOf(file)?.size ?? 0), 0);
     return [...writing.values()].reduce((sum, { size }) => sum + size, lying);
   };
   /** With what the others still have to write. A disk that doesn't answer says it itself, once it is full. */
@@ -161,16 +209,11 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
   /** Null: it is here already. */
   const begin = (hostId: string, input: MessageFile): Promise<PromptFileWriter | null> => guarded(async () => {
     const file = MessageFileSchema.parse(input), { file: target, header } = place(hostId, file.attachmentId);
-    if (!await sealing.available()) throw new WorkspaceStorageError("locked");
-    vault.verifyRoot();
-    ensurePrivateDirectory(folder);
-    if (statOf(target)) return null;
     // A window that was loaded again begins again.
     for (const other of [...writing.keys()]) if (other.startsWith(target)) { writing.delete(other); remove(other); }
-    if (used() + file.size > PROMPT_FILE_LIMITS.totalBytes) throw new WorkspaceStorageError("files-full");
-    const temp = `${target}.${randomUUID()}.tmp`, room = { size: file.size, left: file.size };
-    let handle: FileHandle | undefined;
-    const live = () => { if (writing.get(temp) !== room) throw unavailable(); };
+    const temp = `${target}.${randomUUID()}.tmp`, room = { size: 0, left: 0 };
+    let handle: FileHandle | undefined, here = false;
+    const live = () => { if (writing.get(temp) !== room || clearings.get(folder) !== opened) throw unavailable(); };
     const abandon = async () => {
       if (writing.get(temp) === room) writing.delete(temp);
       await handle?.close().catch(() => {});
@@ -185,14 +228,29 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
         throw failure(error);
       }
     };
+    // From now on a sign-out ends it, also while the keychain is asked.
     writing.set(temp, room);
     await step(async () => {
+      if (!await sealing.available()) throw new WorkspaceStorageError("locked");
+      live();
+      vault.verifyRoot();
+      ensurePrivateDirectory(folder);
+      here = !!statOf(target) && await isWhole(hostId, file.attachmentId);
+      live();
+      if (here) return;
+      if (used(target) + file.size > PROMPT_FILE_LIMITS.totalBytes) throw new WorkspaceStorageError("files-full");
+      room.size = room.left = file.size;
       if (await isCrowded()) throw new WorkspaceStorageError("no-space");
       handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
       // As for every file here: the umask can take the owner's own right to read it.
       await handle.chmod(0o600);
       live();
     });
+    if (here) {
+      writing.delete(temp);
+      heard.set(target, performance.now());
+      return null;
+    }
 
     const key = randomBytes(32), hash = createHash("sha256"), piece = Buffer.alloc(PIECE);
     let filled = 0, pieces = 0, taken = 0;
@@ -227,11 +285,20 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
         length.writeUInt32BE(sealed.length);
         await writeWhole(handle!, Buffer.concat([sealed, length]), sealedSize(file.size));
         await handle!.sync();
+        const mine = await handle!.stat();
         await handle!.close();
+        // Nothing waits between this look and the new name: no sign-out and no newer try comes in between.
+        live();
         vault.verifyRoot();
+        if (isLeft(target)) { const note = readNote(folder); saveNote(folder, { ...note, left: note.left.filter(name => name !== path.basename(target)) }); }
         try { changeDirectory(folder, () => renameSync(temp, target)); }
-        catch (error) { remove(target); throw error; }
+        catch (error) {
+          const lies = statOf(target);
+          if (lies?.dev === mine.dev && lies.ino === mine.ino) remove(target);
+          throw error;
+        }
         writing.delete(temp);
+        heard.set(target, performance.now());
       }),
       abandon: () => guarded(abandon),
     };
@@ -240,6 +307,7 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
   /** Null: it is gone, or damaged. A locked keychain throws, as the file may well be there. */
   const read = (hostId: string, attachmentId: string): Promise<KeptPromptFile | null> => guarded(async () => {
     const { file: target, header } = place(hostId, attachmentId);
+    if (isLeft(target)) return null;
     const found = await withFile(target, async (handle, size) => {
       const end = size - 4, length = end < 0 ? null : (await readWhole(handle, 4, end))?.readUInt32BE();
       if (!length || length > Math.min(end, CONTROLLER_FILE_LIMIT)) return null;
@@ -268,13 +336,22 @@ export function createPromptFiles(dir: string, sealing: DeviceKeySealing, { now 
     };
   });
 
+  /** Every piece of it opens. */
+  const isWhole = async (hostId: string, attachmentId: string) => {
+    const kept = await read(hostId, attachmentId);
+    if (!kept) return false;
+    for (let at = 0; at < kept.file.size; at += PIECE) if (!await kept.read(at, PIECE)) return false;
+    return true;
+  };
+
   /** Removes the files that nothing written here names any more. None, while a record can't be read or changes meanwhile. */
   const sweep = (): Promise<void> => guarded(async () => {
-    const before = now() - PROMPT_FILE_LIMITS.unnamedMs;
-    const old = filesIn(folder).filter(file => fileName.test(path.basename(file)) && (statOf(file)?.mtimeMs ?? Infinity) < before);
+    const isOld = (file: string) => performance.now() - (heard.get(file) ?? -Infinity) > PROMPT_FILE_LIMITS.unnamedMs;
+    for (const file of heard.keys()) if (isOld(file)) heard.delete(file);
+    const old = filesIn(folder).filter(file => fileName.test(path.basename(file)) && isOld(file));
     if (!old.length) return;
     const { ids, unchanged } = await queue.fileIds();
-    if (unchanged()) for (const file of old) if (!ids.has(fileName.exec(path.basename(file))![1]!)) remove(file);
+    if (unchanged()) removeAll(folder, old.filter(file => isOld(file) && !ids.has(fileName.exec(path.basename(file))![1]!)));
   });
 
   return { begin, open: read, sweep };

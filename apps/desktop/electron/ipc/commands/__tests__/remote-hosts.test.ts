@@ -5,7 +5,7 @@
 // factory returns null, so an entitled account still reaches no host.
 
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -212,14 +212,14 @@ describe("the files of messages that wait for other computers", () => {
   });
 
   it("go after thirty days, for every account, at the app's start and while it stays open", () => {
-    const old = (account: string) => { const [name] = readdirSync(at(account)), then = (Date.now() - 31 * DAY) / 1000; utimesSync(join(at(account), name!), then, then); };
-    old("one");
-    vi.useFakeTimers({ toFake: ["setInterval"] });
+    vi.useFakeTimers({ toFake: ["setInterval", "Date"] });
     tidyMessageFiles();
-    expect(kept("one", "two", "three")).toEqual(["two", "three"]);
-    old("two");
+    vi.advanceTimersByTime(29 * DAY);
+    expect(kept("one", "two", "three")).toEqual(["one", "two", "three"]);
+    // One that only came now has its own thirty days.
+    writeFileSync(join(at("two"), `${"b".repeat(24)}-${FILE.attachmentId}.sealed`), "sealed", { mode: 0o600 });
     vi.advanceTimersByTime(DAY);
-    expect(kept("one", "two", "three")).toEqual(["three"]);
+    expect(["one", "two", "three"].map(account => readdirSync(at(account)))).toEqual([[], [expect.stringMatching(/^b/)], []]);
   });
 
   it("are looked for without making a folder where nobody ever used another computer", () => {
