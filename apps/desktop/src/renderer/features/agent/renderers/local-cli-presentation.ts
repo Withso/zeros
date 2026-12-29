@@ -24,6 +24,8 @@ const LABELS: Record<LocalCommand, readonly [string, string]> = {
   "drive.search": ["Drive searched", "Searching Drive"],
   "drive.get": ["Drive file fetched", "Fetching Drive file"],
   "drive.save": ["Drive file saved", "Saving Drive file"],
+  "drive.add": ["Drive text added", "Adding Drive text"],
+  "drive.undo": ["Drive recovery", "Checking deleted files"],
   "drive.delete": ["File moved to bin", "Moving file to bin"],
   "drive.history": ["File history checked", "Checking file history"],
   "drive.restore": ["Drive file restored", "Restoring Drive file"],

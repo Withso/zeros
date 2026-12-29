@@ -22,6 +22,11 @@ When `drive` appears in help, use it without a delegation request. Run
 Use `save <workspace-file> [--as name]`, `get <file>`, `delete <file>` and
 `restore <file> <version>` outside Plan mode. Paths in the Drive are relative
 to `.context/drive/`. Fetching can replace a local copy after saving its edits.
+For shared logs use `drive add <file> "one line"` or `drive add <file> --file PATH`.
+The destination must stay within 1 MB of text. For a retry, reuse the original
+random UUID v4 with `--request-id`. Use `drive undo` to inspect the latest
+group of more than 20 deletions and `drive undo --yes` to restore it. These
+commands require write access.
 Only change the Drive's AGENTS.md at the user's request.
 
 ## Shared workspace operations

@@ -19,6 +19,7 @@ interface Call {
   refused: { path: string; reason: string }[];
   active: () => void;
   signal?: AbortSignal;
+  requestId?: string;
 }
 
 function describe(v: Version) {
@@ -185,6 +186,51 @@ async function fetchCopy(call: Call, entry: Entry) {
   return { path, version: latest.number, replaced };
 }
 
+async function addLine(call: Call, path: string, args: Record<string, unknown>) {
+  const { store, place, writer, active } = call;
+  const saveId = call.requestId ?? randomUUID();
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(saveId))
+    throw new LocalOrchestrationError("USAGE", "Use a random UUID v4 for --request-id.");
+  let data: Buffer;
+  if (args.source) {
+    const source = location(call, String(args.source), true);
+    const stat = await localStat(source.root, source.path);
+    if (!stat) throw new DriveError("The workspace file is missing.");
+    if (stat.size > maxTextBytes) throw new DriveError("This addition is too large. Begin a new file.");
+    data = await readSource(source.root, source.path);
+  } else data = Buffer.from(String(args.text));
+  active();
+  const answer = await store.add(place.drive, path, data, writer, saveId);
+  if (answer.result === "refused" && answer.code === "size")
+    throw new DriveError("Drive additions are limited to 1 MB of text. Begin a new file.");
+  const head = accepted(answer);
+  const result = { path: head.path, version: head.number, requestId: saveId, updated: false };
+  if (head.deleted_at !== null) return result;
+  // Once committed, a failed local refresh must not invite a second append.
+  try {
+    const stat = await localStat(place.root, head.path);
+    if (stat) {
+      const copy = store.copy(place.key, head.file_id);
+      if (
+        !copy ||
+        stat.size !== copy.bytes ||
+        (await digest(await readSource(place.root, head.path))) !== (await digest(await store.read(copy.version_id)))
+      )
+        return result;
+    }
+    const bytes = await store.read(head.id);
+    active();
+    const final = await publish(place.root, head.path, bytes, stat, () => true);
+    if (final) {
+      store.recordCopy(place.key, head.id, final.mtimeMs, head.path, final.ctimeMs);
+      result.updated = true;
+    }
+  } catch (error) {
+    if (error instanceof LocalOrchestrationError) throw error;
+  }
+  return result;
+}
+
 export async function runDriveCommand(call: Call, command: DriveCommand, args: Record<string, unknown>) {
   const { place, store, writer, refused, active } = call;
   const { drive } = place;
@@ -198,7 +244,16 @@ export async function runDriveCommand(call: Call, command: DriveCommand, args: R
       warning: lengthWarning(rows),
     };
   }
+  if (command === "drive.undo") {
+    const batch = store.lastDeletion(drive);
+    if (!batch) return { count: 0, message: "There is no group of deleted files to restore." };
+    if (!args.yes) return { ...batch, message: "Run drive undo --yes to restore these files." };
+    active();
+    const { count, beside, besideCount } = await store.undoDetails(drive, batch.from, batch.to, writer);
+    return { ...batch, restored: count, beside, besideCount };
+  }
   const raw = String(args.file);
+  if (command === "drive.add") return addLine(call, location(call, raw).path, args);
   if (command === "drive.save") {
     const { inside, root, path: source } = location(call, raw, true);
     const { path } = location(call, String(args.as ?? (inside ? source : basename(source))));
@@ -207,7 +262,8 @@ export async function runDriveCommand(call: Call, command: DriveCommand, args: R
     const bytes = await readSource(root, source);
     const existing = store.byPath(drive, path);
     const base = existing
-      ? (store.copy(place.key, existing.file_id)?.version_id ?? (existing.chat_id === writer.chatId ? existing.id : null))
+      ? (store.copy(place.key, existing.file_id)?.version_id ??
+        (existing.chat_id === writer.chatId ? existing.id : null))
       : null;
     active();
     // Saving the existing workspace copy must pin its version in the same
@@ -270,9 +326,24 @@ export async function runDriveCommand(call: Call, command: DriveCommand, args: R
     store.forgetCopy(place.key, row.file_id);
     return { path: row.path, result: result.result };
   }
-  const history = store.history(row.file_id);
-  if (command === "drive.history") return { path: row.path, versions: history.map(describe) };
-  const version = history.find((v) => String(v.number) === args.version);
+  if (command === "drive.history") {
+    const history = store.history(row.file_id, 50);
+    return {
+      path: row.path,
+      older: store.historyCount(row.file_id) - history.length,
+      versions: history.map((v) => {
+        if (v.kind !== "added") return describe(v);
+        const contributors = store.contributors(v);
+        const others = contributors.length - 1;
+        return {
+          ...describe(v),
+          contributors: contributors.map(({ who, chat, additions }) => ({ who, chat, additions: additions.length })),
+          who: (v.author ?? v.who) + (others ? " and " + others + (others === 1 ? " other" : " others") : ""),
+        };
+      }),
+    };
+  }
+  const version = store.byNumber(row.file_id, String(args.version));
   if (!version) throw new LocalOrchestrationError("NOT_FOUND", "No such version of this file.");
   active();
   const restored = accepted(await store.restore(drive, version.id, writer, randomUUID()));

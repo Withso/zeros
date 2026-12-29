@@ -6,8 +6,9 @@ export const maxBytes = 100_000_000;
 export const maxFiles = 10_000;
 
 export class DriveError extends Error {}
-export type RefusalCode = "name" | "key" | "size" | "taken" | "reused" | "gone" | "full";
+export type RefusalCode = "name" | "key" | "size" | "taken" | "reused" | "gone" | "full" | "text";
 const explanations: Record<RefusalCode, string> = {
+  text: "Choose a UTF-8 text file without binary data.",
   name: "Choose a visible, portable name and a regular file without links.",
   key: "It seems to contain a key or password. Remove it and save again.",
   size: "Drive files can be at most 100 MB. Split the file and save again.",

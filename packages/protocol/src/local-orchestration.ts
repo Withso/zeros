@@ -52,6 +52,8 @@ export const LOCAL_COMMANDS = [
   "drive.search",
   "drive.get",
   "drive.save",
+  "drive.add",
+  "drive.undo",
   "drive.delete",
   "drive.history",
   "drive.restore",
@@ -85,6 +87,8 @@ export type LocalCallCommand = (typeof LOCAL_CALL_COMMANDS)[number];
 export const LOCAL_MUTATING_COMMANDS: ReadonlySet<LocalCommand> = new Set([
   "drive.get",
   "drive.save",
+  "drive.add",
+  "drive.undo",
   "drive.delete",
   "drive.restore",
   "workspace.create",
@@ -101,6 +105,7 @@ export const LOCAL_MUTATING_COMMANDS: ReadonlySet<LocalCommand> = new Set([
 
 /** Commands whose duplicate must never repeat an effect. */
 export const LOCAL_REQUEST_ID_COMMANDS: ReadonlySet<LocalCommand> = new Set([
+  "drive.add",
   "workspace.create",
   "chat.create",
   "message.send",
@@ -527,6 +532,11 @@ export const localArgsSchemas = {
   "drive.search": z.object({ query: z.string().trim().min(1).max(LOCAL_MAX_SEARCH_CHARS) }).strict(),
   "drive.get": driveFile,
   "drive.save": driveFile.extend({ as: drivePath.optional() }),
+  "drive.add": z.union([
+    driveFile.extend({ text: z.string().min(1).max(1_000_000) }),
+    driveFile.extend({ source: drivePath }),
+  ]),
+  "drive.undo": z.object({ yes: z.boolean().optional() }).strict(),
   "drive.delete": driveFile,
   "drive.history": driveFile,
   "drive.restore": driveFile.extend({ version: z.string().min(1).max(64) }),

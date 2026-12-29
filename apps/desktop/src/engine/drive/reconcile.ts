@@ -50,9 +50,11 @@ export class Reconciler {
   private copies(place: Place) {
     const rows = this.db
       .prepare(
-        `SELECT c.file_id,c.version_id,coalesce(c.path,f.path) path,f.path target,c.bytes,c.mtime_ms,c.ctime_ms,v.sha256
-   FROM drive_copies c JOIN drive_files f ON f.id=c.file_id JOIN drive_versions v ON v.id=c.version_id
-   WHERE c.place=? AND f.drive_id=?`,
+        `SELECT c.file_id,c.version_id,coalesce(c.path,f.path) path,f.path target,c.bytes,c.mtime_ms,c.ctime_ms,coalesce(v.sha256,a.sha256) sha256
+   FROM drive_copies c JOIN drive_files f ON f.id=c.file_id
+   LEFT JOIN drive_versions v ON v.id=c.version_id AND v.file_id=c.file_id
+   LEFT JOIN drive_additions a ON a.id=c.version_id AND a.file_id=c.file_id
+   WHERE c.place=? AND f.drive_id=? AND (v.id IS NOT NULL OR a.id IS NOT NULL)`,
       )
       .all(place.key, place.drive) as Copy[];
     return new Map(rows.map((c) => [pathKey(c.path), c]));
@@ -214,6 +216,7 @@ export class Reconciler {
     }
     if (opts.restore || redirect) copies = this.copies(place);
     for (const path of refused.keys()) protectedPaths.add(pathKey(path));
+    const removed: { file: string; base: string }[] = [];
     for (const [name, copy] of copies) {
       if (files.has(name)) continue;
       if (reset || [...protectedPaths].some((path) => name === path || name.startsWith(path + "/"))) {
@@ -235,13 +238,20 @@ export class Reconciler {
         missing.delete(name);
         continue;
       }
-      if ((await readMark(root))?.id !== drive) break;
-      if (
-        (await this.store.delete(drive, copy.file_id, copy.version_id, opts.writer, randomUUID())).result === "deleted"
-      )
-        result.changed = true;
-      this.store.forgetCopy(key, copy.file_id);
+      removed.push({ file: copy.file_id, base: copy.version_id });
       missing.delete(name);
+    }
+    if (removed.length) {
+      const deleted = await this.store.deleteMany(
+        drive,
+        removed,
+        opts.writer,
+        async () => (await readMark(root))?.id === drive,
+      );
+      result.changed ||= deleted > 0;
+      this.db.transaction(() => {
+        for (const item of removed) this.store.forgetCopy(key, item.file);
+      })();
     }
     if (!opts.removing) {
       const latest = this.store.list(drive);
