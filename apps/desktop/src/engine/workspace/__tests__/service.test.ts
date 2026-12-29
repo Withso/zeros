@@ -6802,7 +6802,7 @@ describe("WorkspaceService", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
-  it("does not run the repo setup script after restoring a workspace", async () => {
+  it.each(["code", "design"] as const)("offers setup without starting it after restoring a %s workspace", async kind => {
     // createWorkspace needs a base commit; repoSlug is passed explicitly since
     // the test repo has no origin. Configure a setup script via repo settings.
     fs.writeFileSync(path.join(dir, "README.md"), "# x\n");
@@ -6823,6 +6823,7 @@ describe("WorkspaceService", () => {
     const created = await createWorkspace({
       repoRoot: dir,
       repoSlug: "svcrepo",
+      kind,
     });
 
     updateWorkspace(created.workspaceId, { setupState: "passed" });

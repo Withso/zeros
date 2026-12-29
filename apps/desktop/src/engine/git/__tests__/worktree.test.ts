@@ -1018,10 +1018,7 @@ printf ran > '${sentinel}'
       cwd: repoRoot,
     });
     await execFileAsync("git", ["push", "-q"], { cwd: repoRoot });
-    opSettingsWrite("repo", { scripts: { setup: "make deps" } }, repoRoot);
     const created = await createWorkspace({ repoRoot, kind: "design" });
-    expect(created.setupCommand).toContain("make deps");
-    updateWorkspace(created.workspaceId, { setupState: "passed" });
     const designDirectory = designDirectoryNameFor(created.path);
     await writeFile(
       path.join(created.path, designDirectory, "restored.html"),
@@ -1035,8 +1032,6 @@ printf ran > '${sentinel}'
     const restored = await restoreWorkspace(created.workspaceId);
     const sparse = await getWorkingDirectories(restored.path);
 
-    expect(restored.setupRestoreId).toEqual(expect.any(String));
-    expect(getWorkspace(created.workspaceId).setupState).toBeNull();
     // A restored design-mode checkout is FULL — codebase readable AND
     // writable (concurrent duality); Zeros isolates agents rather than files.
     expect(sparse.sparse).toBe(false);
@@ -4263,13 +4258,15 @@ printf ran > '${sentinel}'
     expect(getWorkspaceMeta(workspaceId, "setup.restore.v1")).toBe(pending.payload.setupRestoreId);
   });
 
-  it("preserves a Design workspace's setup on restore", async () => {
-    const { workspaceId } = await createWorkspace({ repoRoot, kind: "design" });
+  it("clears a Design workspace's creation setup on restore", async () => {
+    opSettingsWrite("repo", { scripts: { setup: "make deps" } }, repoRoot);
+    const { workspaceId, setupCommand } = await createWorkspace({ repoRoot, kind: "design" });
+    expect(setupCommand).toContain("make deps");
     updateWorkspace(workspaceId, { setupState: "passed" });
     await archiveWorkspace({ workspaceId, stashUncommitted: true });
     const result = await restoreWorkspace(workspaceId);
-    expect(result.workspace?.setupState).toBe("passed");
-    expect(result.setupRestoreId).toBeUndefined();
+    expect(result.workspace?.setupState).toBeNull();
+    expect(result.setupRestoreId).toEqual(expect.any(String));
   });
 
   it("leaves setup alone when a prepared restore still has its original checkout", async () => {
