@@ -14,6 +14,7 @@
 // still carry an in-tree `.zeros/workspace.json` are migrated out, and also
 // recovered by the legacy scan for back-compat.
 
+import { GitError } from "./errors";
 import { canonicalRepoRoot, projectForRoot } from "../db/projects";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
@@ -242,6 +243,32 @@ function rowToWorkspace(r: WorkspaceRow): Workspace {
   };
 }
 
+function branchConflict(branch: string): GitError {
+  return new GitError({
+    code: "WORKSPACE_ALREADY_EXISTS",
+    message: `A workspace for branch "${branch}" already exists.`,
+  });
+}
+
+// Check the physical index before changing Git. A stale reservation in a
+// different folder must never be returned as this folder's workspace.
+export function checkBranchReservation(slug: string, branch: string, id: string): void {
+  if (open().prepare(`SELECT 1 FROM workspaces
+    WHERE repo_slug = ? AND lower(branch) = lower(?) AND id <> ?`).get(slug, branch, id))
+    throw branchConflict(branch);
+}
+
+// The index remains the last word if another writer beat the preflight.
+export function writeWorkspaceBranch<T>(branch: string, write: () => T): T {
+  try {
+    return write();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "SQLITE_CONSTRAINT_UNIQUE" &&
+        String(error).includes("idx_workspaces_branch_unique")) throw branchConflict(branch);
+    throw error;
+  }
+}
+
 /** Insert a row. Without an explicit number it takes the one reserved for its
  * id (prepare announced it), else the database numbers it; either way the
  * reservation is consumed in the same transaction. */
@@ -250,7 +277,7 @@ export function insertWorkspace(w: Workspace): void {
   handle.transaction(() => {
     const number =
       w.number ?? heldWorkspaceNumber(handle, w.id, w.organizationId);
-    handle
+    writeWorkspaceBranch(w.branch, () => handle
       .prepare(
         `INSERT INTO workspaces
           (id, canonical_id, kind, view_mode, organization_id, placement,
@@ -287,7 +314,7 @@ export function insertWorkspace(w: Workspace): void {
         w.agentId,
         w.lastActiveAt,
         w.setupState ?? null,
-      );
+      ));
     handle
       .prepare(`DELETE FROM workspace_number_reservations WHERE workspace_id = ?`)
       .run(w.id);
@@ -527,9 +554,10 @@ export function updateWorkspace(id: string, patch: WorkspacePatch): void {
   const handle = open();
   const setClause = keys.map((k) => `${PATCH_COLUMN_MAP[k]} = ?`).join(", ");
   const values = keys.map((k) => normalized[k] ?? null);
-  handle
-    .prepare(`UPDATE workspaces SET ${setClause} WHERE id = ?`)
-    .run(...values, id);
+  const write = () => handle.prepare(`UPDATE workspaces SET ${setClause} WHERE id = ?`).run(...values, id);
+  const branch = patch.branch ?? (patch.repoSlug !== undefined ? getWorkspaceById(id)?.branch : undefined);
+  if (branch !== undefined) writeWorkspaceBranch(branch, write);
+  else write();
 }
 
 /** Repair only device-local ownership. Null detaches a legacy Personal/account

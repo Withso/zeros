@@ -1,3 +1,5 @@
+import { projectForRoot, removeRepoByRoot, upsertRepoByRoot } from "../../db/projects";
+import { openZerosDb } from "../../db/database";
 import { workspacePushEnvironment } from "../workspace-push-default";
 // Cross-tool interoperability. Tests build fixture repositories with worktrees
 // that mimic other tools' markers, then assert the origin detection.
@@ -67,6 +69,37 @@ describe("cross-tool interop", () => {
     } catch {
       /* best effort */
     }
+  });
+
+  it.each(["offline", "hidden", "unregistered"])("opens the same branch when the first project is %s", async state => {
+    const second = path.join(workdir, "second");
+    await initRepo(second);
+    for (const dir of [repoRoot, second]) await execFileAsync("git", ["-C", dir, "branch", "topic"]);
+    const first = { repoRoot, repoSlug: "api" };
+    if (state !== "unregistered") upsertRepoByRoot(first);
+    const a = await createWorkspaceFromBranch({ ...first, branchName: "topic" });
+    if (state === "offline") await rm(repoRoot, { recursive: true });
+    if (state === "hidden") removeRepoByRoot(repoRoot);
+    upsertRepoByRoot({ repoRoot: second, repoSlug: "api" });
+    const b = await createWorkspaceFromBranch({ repoRoot: second, branchName: "topic" });
+    expect(getWorkspace(b.workspaceId).repoSlug).toBe("api-2");
+    upsertRepoByRoot(first);
+    expect(projectForRoot(repoRoot)?.repoSlug).toBe("api");
+    expect(getWorkspace(a.workspaceId).repoSlug).toBe("api");
+  });
+
+  it.each(["create", "adopt"])("translates a late index collision during %s", async action => {
+    const other = path.join(workdir, "other"), folder = path.join(workdir, "folder");
+    await initRepo(other);
+    await execFileAsync("git", ["-C", other, "branch", "topic"]);
+    await createWorkspaceFromBranch({ repoRoot: other, repoSlug: "api", branchName: "topic" });
+    upsertRepoByRoot({ repoRoot, repoSlug: "second" });
+    openZerosDb().exec("UPDATE repos SET repo_slug = 'api'");
+    await execFileAsync("git", ["-C", repoRoot, "branch", "topic"]);
+    if (action === "adopt") await execFileAsync("git", ["-C", repoRoot, "worktree", "add", folder, "topic"]);
+    const args = { repoRoot, branchName: "topic", worktreePath: folder };
+    await expect(action === "adopt" ? adoptExistingWorktree(args) : createWorkspaceFromBranch(args))
+      .rejects.toMatchObject({ code: "WORKSPACE_ALREADY_EXISTS" });
   });
 
   it("reserves archived branches across aliases and ASCII case variants", async () => {

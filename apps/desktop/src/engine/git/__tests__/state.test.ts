@@ -23,7 +23,7 @@ import {
   clearDetachState,
   writeWorktreeSeed,
 } from "../state";
-import { listProjects, upsertRepoByRoot, projectForRoot, workspaceRepoSlug } from "../../db/projects";
+import { removeRepoByRoot, listProjects, upsertRepoByRoot, projectForRoot, workspaceRepoSlug } from "../../db/projects";
 import { openZerosDb } from "../../db/database";
 import { worktreeSeedPath } from "../../db/paths";
 import type { Workspace } from "../types";
@@ -110,6 +110,38 @@ describe("state", () => {
     expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2", "api-2"]);
   });
 
+  it("keeps a hidden registration reserved without any workspaces", () => {
+    const first = { repoRoot: path.join(stateRoot, "one"), repoSlug: "api" };
+    const second = { repoRoot: path.join(stateRoot, "two"), repoSlug: "api" };
+    upsertRepoByRoot(first);
+    removeRepoByRoot(first.repoRoot);
+    openZerosDb().exec("UPDATE repos SET added_at = 1");
+    upsertRepoByRoot(second);
+    expect(projectForRoot(second.repoRoot)?.repoSlug).toBe("api-2");
+    upsertRepoByRoot(first);
+    expect(projectForRoot(first.repoRoot)?.repoSlug).toBe("api");
+  });
+
+  it("rejoins an offline folder that comes back as a link", async () => {
+    const a = path.join(stateRoot, "one"), b = path.join(stateRoot, "two");
+    await mkdir(a);
+    upsertRepoByRoot({ repoRoot: a, repoSlug: "api" });
+    openZerosDb().exec("UPDATE repos SET added_at = 1");
+    upsertRepoByRoot({ repoRoot: b, repoSlug: "api" });
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+    await symlink(a, b);
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api"]);
+  });
+
+  it("reserves the slugs of a non-local project and a cloud workspace", () => {
+    const db = openZerosDb();
+    db.prepare("INSERT INTO repos (id, canonical_id, root_path, repo_slug, hidden) VALUES ('remote', ?, 'remote://computer/repo', 'api', 1)").run(randomUUID());
+    insertWorkspace(sampleWorkspace({ placement: "cloud", repoSlug: "api-2", organizationId: "org" }));
+    upsertRepoByRoot({ repoRoot: stateRoot, repoSlug: "api" });
+    expect(projectForRoot(stateRoot)?.repoSlug).toBe("api-3");
+    expect(db.prepare("SELECT repo_slug FROM repos WHERE id = 'remote'").pluck().get()).toBe("api");
+  });
+
   it("never seeds a local registration from a cloud or connected computer", async () => {
     const root = path.join(stateRoot, "api");
     await mkdir(root);
@@ -167,15 +199,16 @@ describe("state", () => {
     expect(getWorkspaceById(second.id)?.repoSlug).toBe("free-again");
   });
 
-  it("rolls back both slugs on failure and retries when the folder returns", async () => {
+  it("rolls back both slugs on failure and retries on restart", async () => {
     const a = path.join(stateRoot, "a"), b = path.join(stateRoot, "b");
     await mkdir(a);
     upsertRepoByRoot({ repoRoot: a, repoSlug: "api" });
     upsertRepoByRoot({ repoRoot: b, repoSlug: "api" });
+    openZerosDb().exec("UPDATE repos SET repo_slug = 'api'");
+    closeState();
     const db = openZerosDb();
     db.prepare("UPDATE repos SET added_at = 1 WHERE root_path = ?").run(projectForRoot(a)!.repoRoot);
     insertWorkspace(sampleWorkspace({ repoRoot: b, repoSlug: "api" }));
-    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api"]);
     await mkdir(b);
     db.exec("CREATE TEMP TRIGGER fail BEFORE UPDATE OF repo_slug ON workspaces BEGIN SELECT RAISE(ABORT, 'stop'); END");
     expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api"]);
@@ -337,7 +370,7 @@ describe("state", () => {
             branch: "zeros/Cream",
           }),
         ),
-      ).toThrow(/UNIQUE/i);
+      ).toThrow(expect.objectContaining({ code: "WORKSPACE_ALREADY_EXISTS" }));
     });
 
     it("allows the SAME name in a different repo", () => {
@@ -383,7 +416,7 @@ describe("state", () => {
             branch: "zeros/cream",
           }),
         ),
-      ).toThrow(/UNIQUE/i);
+      ).toThrow(expect.objectContaining({ code: "WORKSPACE_ALREADY_EXISTS" }));
     });
 
     it("frees the name once the row is deleted", () => {
@@ -425,7 +458,7 @@ describe("state", () => {
             branch: "zeros/Cream",
           }),
         ),
-      ).toThrow(/UNIQUE/i);
+      ).toThrow(expect.objectContaining({ code: "WORKSPACE_ALREADY_EXISTS" }));
     });
   });
 

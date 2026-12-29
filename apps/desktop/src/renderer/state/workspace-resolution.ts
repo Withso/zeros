@@ -23,6 +23,7 @@
 // "No workspace selected" the moment the user enters a Zeros worktree
 // — the bug from screenshot 6:24:32 PM.
 
+import { repoSlugFromOriginUrl, repoSlugFromPath } from "./project-slug";
 import type { Project } from "./projects-store";
 import { cloudProjectForFolder } from "./cloud-workspace-catalog";
 import { isRemoteDestinationValue } from "./remote-destination";
@@ -383,15 +384,15 @@ export function findProjectForFolder(
   // repo root; its embedded owner must win before prefix matching.
   // Adopted roots are compared with registered checkout roots below.
   const wasShared = (name: string) => projects.some(p => p.previousRepoSlug === name ||
-    (p.repoSlug.startsWith(name + "-") && /^\d+$/.test(p.repoSlug.slice(name.length + 1))));
+    (p.repoSlug !== name && (repoSlugFromOriginUrl(p.originUrl ?? "") ||
+      repoSlugFromPath(p.registeredRoot ?? p.repoRoot)) === name));
   const slug = repoSlugFromWorktreePath(folder);
   if (slug) {
-    if (wasShared(slug)) return null;
     // Old layout: directory === repoSlug. New layout: directory === sanitized
     // basename(repoRoot), with repoSlug as the collision fallback. Prefer the
     // slug only when it identifies one project.
     const bySlug = projects.filter(p => p.repoSlug === slug);
-    if (bySlug.length) return bySlug.length === 1 ? bySlug[0] : null;
+    if (bySlug.length) return bySlug.length === 1 && !wasShared(slug) ? bySlug[0] : null;
     const basenameMatches = projects.filter(
       (project) =>
         managedDirectorySegment(

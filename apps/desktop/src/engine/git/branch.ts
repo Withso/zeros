@@ -14,7 +14,7 @@ import { assertSafeGitRef, runGit, runGitRead } from "./git-exec";
 import { resolveRepoGit } from "../settings/repo-git";
 import { GitError } from "./errors";
 import { branchDisplayName, isValidBranchName } from "./naming";
-import { getWorkspaceByBranch, getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
+import { checkBranchReservation, getWorkspaceByBranch, getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
 import type { Branch } from "./types";
 import { refExists } from "./default-branch";
 import { prepareDesignSafeIntegration } from "./design-draft-guard";
@@ -154,6 +154,7 @@ function checkBranchOwner(ws: ReturnType<typeof getWorkspace>, branch: string): 
     message: `A workspace for branch "${branch}" already exists (status=${owner.status}).`,
     context: { workspaceId: owner.id, status: owner.status },
   });
+  checkBranchReservation(ws.repoSlug, branch, ws.id);
 }
 
 export interface RenameBranchOptions {
@@ -646,6 +647,7 @@ export async function continueOnNewBranch(
     ws.repoSlug,
     ws.number ?? null,
   );
+  checkBranchOwner(ws, branch);
   // `checkout -b` (not -B): never reset an existing branch. The allocator can
   // still lose a race with a concurrent create, and -b makes git refuse rather
   // than silently move someone else's ref. Git carries compatible index/

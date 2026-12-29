@@ -615,6 +615,16 @@ describe("findProjectForFolder", () => {
     ).toBe("acme-widgets");
   });
 
+  it.each([["next", "next-14"], ["app", "app-2"], ["org-app", "org-app-2"]])(
+    "keeps an old %s path when %s is the other project's natural slug", (name, other) => {
+      const a = project({ repoRoot: "/work/" + name, repoSlug: name });
+      const b = project({ repoRoot: "/other/" + other, repoSlug: other,
+        originUrl: other === "org-app-2" ? "https://example.org/org/app-2.git" : null });
+      const folder = "/Users/dev/zeros/workspaces/" + name + "/topic";
+      expect(findProjectForFolder(folder, [a, b])).toBe(a);
+      expect(findProjectForFolder(folder, [a, { ...b, previousRepoSlug: name }])).toBeNull();
+    });
+
   it("does not give an old shared path to the first project after a slug split", () => {
     const a = project({ repoRoot: "/work/api", repoSlug: "api" });
     const b = project({ repoRoot: "/link", registeredRoot: "/other/api", repoSlug: "api-2" });

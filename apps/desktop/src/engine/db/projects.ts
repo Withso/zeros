@@ -134,7 +134,7 @@ export function ensureReposFromWorkspaces(workspaces: WorkspaceSeed[]): void {
   tx(workspaces);
 }
 
-const checkedSlugs = new WeakSet<ReturnType<typeof openZerosDb>>();
+const checkedSlugs = new WeakMap<ReturnType<typeof openZerosDb>, string[]>();
 
 function slugTaken(slug: string): boolean {
   return !!openZerosDb().prepare(`SELECT 1 FROM repos WHERE repo_slug = ?
@@ -152,46 +152,69 @@ export function freeRepoSlug(base: string): string {
 // registration order, keeping the existing index readable by those windows.
 function separateRepoSlugs(): void {
   const db = openZerosDb();
-  if (checkedSlugs.has(db)) return;
+  const missing = checkedSlugs.get(db);
+  if (missing && !missing.some(root => canonicalRepoRoot(root, true))) return;
   try {
-    const complete = db.transaction(() => {
-      const projects = db.prepare(`SELECT id, root_path, repo_slug FROM repos
-        WHERE hidden = 0 AND root_path LIKE '/%' AND repo_slug IN
-          (SELECT repo_slug FROM repos WHERE hidden = 0 AND repo_slug <> '' GROUP BY repo_slug HAVING count(*) > 1)
-        ORDER BY added_at, id`).all() as RepoRow[];
-      if (!projects.length) return true;
+    const offline = db.transaction(() => {
+      // A missing folder keeps its registration-time identity. If it returns
+      // through a link, the next list read can join the two aliases again.
+      const unavailable: string[] = [];
+      const roots = new Map<string, string>();
+      const rootOf = (saved: string) => {
+        if (!roots.has(saved)) {
+          const real = canonicalRepoRoot(saved, true);
+          if (!real) unavailable.push(saved);
+          roots.set(saved, real || saved);
+        }
+        return roots.get(saved)!;
+      };
+      const registrations = db.prepare(`SELECT id, COALESCE(root_path, '') AS root_path, repo_slug FROM repos
+        WHERE repo_slug <> '' ORDER BY added_at, id`)
+        .all() as { id: string; root_path: string; repo_slug: string }[];
+      const projects = registrations.filter(p => path.isAbsolute(p.root_path));
       const workspaces = db.prepare("SELECT DISTINCT repo_root, repo_slug, placement FROM workspaces")
         .all() as { repo_root: string; repo_slug: string; placement: string }[];
-      const registered = new Set(db.prepare("SELECT repo_slug FROM repos").pluck().all());
-      // A separate archive reservation cannot absorb a live row on the same branch.
+      const registered = new Set(registrations.map(p => p.repo_slug));
+      const owner = (w: typeof workspaces[number]) => w.placement === "local" && path.isAbsolute(w.repo_root)
+        ? rootOf(w.repo_root) : null;
+      const first = new Map<string, string | null>();
+      // Hidden registrations take their ordinary place in added order.
+      // Rows with no corresponding registration already own their slug.
+      for (const row of workspaces) {
+        const root = owner(row);
+        if (!projects.some(p => p.repo_slug === row.repo_slug && rootOf(p.root_path) === root))
+          first.set(row.repo_slug, null);
+      }
+      for (const p of registrations) if (!path.isAbsolute(p.root_path)) first.set(p.repo_slug, null);
+      const assigned = new Map<string, string>();
       const overlaps = db.prepare(`SELECT 1 FROM workspaces a JOIN workspaces b ON lower(a.branch) = lower(b.branch)
         WHERE a.repo_root = ? AND a.repo_slug = ? AND b.repo_slug = ? LIMIT 1`);
-      const first = new Map<string, string>();
-      const assigned = new Map<string, string>();
-      let done = true;
       for (const project of projects) {
-        const slug = project.repo_slug!;
-        const root = canonicalRepoRoot(project.root_path!, true);
-        if (!root) done = false;
-        if (!first.has(slug)) { first.set(slug, root); continue; }
-        if (!root || !first.get(slug) || first.get(slug) === root) continue;
-        const owns = (w: typeof workspaces[number]) => w.placement === "local" &&
-          path.isAbsolute(w.repo_root) && canonicalRepoRoot(w.repo_root) === root;
-        const rows = workspaces.filter(owns);
-        const previous = rows.find(w => !registered.has(w.repo_slug) &&
-          !workspaces.some(other => other.repo_slug === w.repo_slug && !owns(other)) &&
-          !rows.some(row => row.repo_slug === slug && overlaps.get(row.repo_root, slug, w.repo_slug)));
-        const next = assigned.get(root) || previous?.repo_slug || freeRepoSlug(slug);
+        const slug = project.repo_slug;
+        const root = rootOf(project.root_path);
+        if (!first.has(slug)) first.set(slug, root);
+        const preferred = assigned.get(root) ?? (first.get(slug) === root ? slug : null);
+        if (preferred === slug) { assigned.set(root, slug); continue; }
+        const rows = workspaces.filter(w => owner(w) === root && w.repo_slug === slug);
+        const collides = (candidate: string) => rows.some(row => overlaps.get(row.repo_root, slug, candidate));
+        const previous = workspaces.find(w => owner(w) === root && !registered.has(w.repo_slug) &&
+          !workspaces.some(other => other.repo_slug === w.repo_slug && owner(other) !== root) &&
+          !collides(w.repo_slug));
+        const next = preferred || previous?.repo_slug || freeRepoSlug(slug);
         assigned.set(root, next);
         db.prepare("UPDATE repos SET repo_slug = ? WHERE id = ?").run(next, project.id);
         for (const row of rows) {
-          if (row.repo_slug === slug) db.prepare(`UPDATE workspaces SET repo_slug = ?
-            WHERE repo_root = ? AND repo_slug = ? AND placement = 'local'`).run(next, row.repo_root, slug);
+          // A returning alias can already hold the same branch under both
+          // slugs. Retain that reservation instead of dropping either row.
+          db.prepare(`UPDATE workspaces SET repo_slug = ?
+            WHERE repo_root = ? AND repo_slug = ? AND placement = 'local'
+            AND NOT EXISTS (SELECT 1 FROM workspaces b WHERE b.repo_slug = ?
+              AND lower(b.branch) = lower(workspaces.branch))`).run(next, row.repo_root, slug, next);
         }
       }
-      return done;
+      return unavailable;
     })();
-    if (complete) checkedSlugs.add(db);
+    checkedSlugs.set(db, offline);
   } catch {
     console.warn("[projects] Could not separate duplicate repository names");
   }

@@ -26,6 +26,7 @@ vi.mock("../git-exec", async (original) => {
   };
 });
 
+import { openZerosDb } from "../../db/database";
 import { GitError } from "../errors";
 import { WorkspaceService } from "../../workspace/service";
 import {
@@ -152,6 +153,17 @@ describe("branch ops", () => {
     // The workspace's own LOCAL branch is not a remote branch → absent.
     const ws = getWorkspace(workspaceId);
     expect(branches.find((b) => b.name === ws.branch)).toBeUndefined();
+  });
+
+  it.each(["rename", "checkout"])("checks a stale index reservation before %s changes Git", async action => {
+    const ws = getWorkspace(workspaceId);
+    const other = await createWorkspace({ repoRoot });
+    openZerosDb().prepare("UPDATE workspaces SET repo_root = ?, branch = 'zeros/topic' WHERE id = ?")
+      .run(path.join(workdir, "away"), other.workspaceId);
+    await expect(action === "rename" ? renameBranch({ workspaceId, newName: "topic" }) :
+      checkoutBranch({ workspaceId, branchName: "zeros/topic", createIfMissing: true }))
+      .rejects.toMatchObject({ code: "WORKSPACE_ALREADY_EXISTS" });
+    expect((await execFileAsync("git", ["-C", ws.path, "branch", "--show-current"])).stdout.trim()).toBe(ws.branch);
   });
 
   it.each(["rename", "checkout"])("rejects a reserved case variant before %s changes Git", async action => {

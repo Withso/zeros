@@ -61,6 +61,8 @@ import { copyWorkspacePushTarget, setWorkspacePushTarget, workspacePushTarget } 
 import { isRepo, readOriginUrl, repoSlugFromOriginUrl } from "./repo";
 import {
   beginWorkspaceLifecycle,
+  checkBranchReservation,
+  writeWorkspaceBranch,
   clearWorkspaceLifecycle,
   deleteWorkspaceRow,
   finishWorkspaceLifecycle,
@@ -4356,7 +4358,7 @@ function publishMovedRepository(oldRoot: string, root: string, rows: Workspace[]
         else if (owner.archivedAt != null)
           openZerosDb().prepare("UPDATE workspaces SET repo_slug = ? WHERE id = ?").run(freeRepoSlug(slug), owner.id);
       }
-      if (update.run(root, slug, ws.id, ws.repoRoot).changes !== 1)
+      if (writeWorkspaceBranch(ws.branch, () => update.run(root, slug, ws.id, ws.repoRoot)).changes !== 1)
         throw new Error("Workspace changed during repository repair");
       // Keep the first archive key across moves, in the same commit as the row.
       // The optional copy must never hold up checkout recovery.
@@ -4828,6 +4830,7 @@ async function restoreWorkspaceInner(
         `Branch "${ws.branch}" was checked out in another workspace, so this one was restored on a new branch "${targetBranch}".`,
       );
     }
+    checkBranchReservation(projectForRoot(ws.repoRoot)?.repoSlug || ws.repoSlug, targetBranch, ws.id);
     journal = {
       workspaceId,
       operation: "restore",

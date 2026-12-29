@@ -208,10 +208,11 @@ describe("worktree lifecycle (integration)", () => {
     const service = new WorkspaceService(repoRoot);
     const offline = path.join(workdir, "Backup", "api");
     upsertRepoByRoot({ repoRoot, repoSlug: "api" });
+    openZerosDb().exec("UPDATE repos SET added_at = 1");
     const projects = [{ repoRoot: offline, repoSlug: "api" }, { repoRoot, repoSlug: "api" }];
     expect(await service.handle("project.bulkUpsert", { projects })).toMatchObject({ skippedRoots: [] });
     closeState();
-    expect(projectForRoot(offline)?.repoSlug).toBe("api");
+    expect(projectForRoot(offline)?.repoSlug).toBe("api-2");
     expect(projectForRoot(repoRoot)?.repoSlug).toBe("api");
   });
 
@@ -320,6 +321,33 @@ describe("worktree lifecycle (integration)", () => {
     await rename(empty, moved);
     expect(await reconnectRepository(a.workspaceId, moved, () => false)).toMatchObject({ status: "repaired" });
     expect(getWorkspace(a.workspaceId)).toMatchObject({ repoRoot: moved, present: true });
+  });
+
+  it("can choose the folder after re-adding a moved repository in either direction", async () => {
+    const moved = path.join(workdir, "moved");
+    upsertRepoByRoot({ repoRoot, repoSlug: "api" });
+    const live = await createWorkspace({ repoRoot });
+    for (const [from, to, slug] of [[repoRoot, moved, "api-2"], [moved, repoRoot, "api"]]) {
+      await rename(from, to);
+      upsertRepoByRoot({ repoRoot: to, repoSlug: "api" });
+      expect(projectForRoot(to)?.repoSlug).toBe(slug);
+      expect(await reconnectRepository(live.workspaceId, to, () => false)).toMatchObject({ status: "repaired" });
+      expect(getWorkspace(live.workspaceId)).toMatchObject({ repoRoot: to, repoSlug: slug, present: true });
+    }
+  });
+
+  it.each(["restore", "move"])("handles a stale index reservation during %s", async action => {
+    const a = await createWorkspace({ repoRoot, repoSlug: "first" });
+    const other = await createWorkspace({ repoRoot });
+    if (action === "restore") await archiveWorkspace({ workspaceId: a.workspaceId, stashUncommitted: true });
+    const to = action === "restore" ? repoRoot : path.join(workdir, "moved");
+    if (action === "move") await rename(repoRoot, to);
+    upsertRepoByRoot({ repoRoot: to, repoSlug: "second" });
+    openZerosDb().prepare("UPDATE workspaces SET repo_root = ?, repo_slug = 'second', branch = ? WHERE id = ?")
+      .run(path.join(workdir, "other"), a.branch, other.workspaceId);
+    await expect(action === "restore" ? restoreWorkspace(a.workspaceId) : reconnectRepository(a.workspaceId, to, () => false))
+      .rejects.toMatchObject({ code: "WORKSPACE_ALREADY_EXISTS" });
+    expect(getWorkspace(a.workspaceId).repoSlug).toBe("first");
   });
 
   it("restores a moved archive on a free branch when the destination has a live copy", async () => {
