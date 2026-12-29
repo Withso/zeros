@@ -55,6 +55,21 @@ describe("cloud v2 Boat compute", () => {
     expect(boat.request).toHaveBeenCalledTimes(3);
   });
 
+  it("free starts logs only changes in price category, with no provider text", async () => {
+    const boat = client(), log = vi.fn(), now = vi.spyOn(Date, "now");
+    try {
+      const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", freeStartsOnly: true, info: log });
+      let time = 0;
+      for (const price of [0, 0, 0.03, 0.05, null, null, "bad", undefined, 0]) {
+        now.mockReturnValue(time += 30_000);
+        boat.request.mockResolvedValueOnce({ nextStartDollars: price, message: "private" });
+        await compute.freeStarts!.allow();
+      }
+      expect(log.mock.calls.map(([line]) => line)).toEqual(["free", "costs $0.03", "would fail", "not readable", "free"]
+        .map(value => `[cloud-v2] Boat next start: ${value}`));
+    } finally { now.mockRestore(); }
+  });
+
   // Every create/fork caller must supply a BoatMachine. Cover the stock, snapshot and fork bodies by kind.
   const machines = [
     ["shared base", "stock", { kind: "base-build" }],

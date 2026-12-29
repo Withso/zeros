@@ -389,6 +389,22 @@ d("cloud v2 ready copies", () => {
     expect(boat.calls.filter(call => call.op === "fork")).toHaveLength(1);
   });
 
+  it("free starts lets Build now join a renewal while the price is still being read", async () => {
+    await liveBase();
+    await copyBuilder().tick();
+    clock += 7 * DAY + 60_000;
+    const price = Promise.withResolvers<boolean>(), reading = Promise.withResolvers<void>();
+    boat.freeStarts = { allow: async () => { reading.resolve(); return price.promise; } };
+    const builder = copyBuilder(), checking = builder.tick();
+    await reading.promise;
+    const requested = await builder.buildNow(org, zeros, admin);
+    price.resolve(false);
+    await checking;
+    expect(requested?.startedAt).toBeNull();
+    await builder.tick();
+    expect(await row(2)).toMatchObject({ id: requested!.id, state: "ready", trigger: "manual" });
+  });
+
   it("free starts lets a person request a deferred renewal", async () => {
     await liveBase();
     await copyBuilder().tick();

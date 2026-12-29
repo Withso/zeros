@@ -11,7 +11,7 @@ import { FakeBoat } from "./__fixtures__/boat-fake.js";
 import { CloudV2ComputerBuilder, CloudV2Computers, type CloudV2BaseState, type CloudV2ComputerOptions } from "./computer.js";
 import { claimSharedBaseBuild, CloudV2SharedBaseResolver, CloudV2SharedBases, sharedBaseBuilds, type SharedBaseState } from "./shared-base.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
-import { CloudV2Lifecycle } from "./lifecycle.js";
+import { CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder } from "./ready-copies.js";
 import { CloudV2Store } from "./store.js";
 import { CloudProjects, migrateProjects } from "./projects.js";
@@ -237,6 +237,46 @@ d("ready copies: a safe switch-on", () => {
       .toEqual([{ base_shared: true, automatic: true, created_by: null }]);
   });
 
+  it("free starts leaves a queued base untouched without waking the lifecycle again", async () => {
+    const computers = computersWith(), builds = builder(computers);
+    await computers.ensureBase(org);
+    const versions = async () => (await pool.query("SELECT xmin::text, state FROM cloud_v2_computer_builds WHERE org_id=$1", [org])).rows;
+    const queued = await versions();
+    const allow = vi.fn(async () => false), sweeps = vi.spyOn(builds, "tick");
+    boat.freeStarts = { allow };
+    const listener = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await listener.connect();
+    const loop = lifecycle(undefined, builds);
+    let notices = 0;
+    listener.on("notification", notice => {
+      if (notice.channel === CLOUD_V2_LIFECYCLE_CHANNEL) { notices++; loop.notice(); }
+    });
+    await listener.query(`LISTEN ${CLOUD_V2_LIFECYCLE_CHANNEL}`);
+    const stop = loop.start();
+    try {
+      loop.notice();
+      await vi.waitFor(() => expect(allow).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      await listener.query("SELECT 1");
+      expect({ notices, sweeps: sweeps.mock.calls.length, rows: await versions() }).toEqual({ notices: 0, sweeps: 1, rows: queued });
+    } finally { await stop(); await listener.end(); }
+  });
+
+  it("free starts takes a person's build before an older runtime refresh with a creator", async () => {
+    const old = await preSwitchBuild();
+    const computers = computersWith({ readyCopies: false });
+    const refresh = await computers.enqueueAutomatic(org, old.id, "runtime", "c".repeat(64));
+    expect(refresh).toMatchObject({ state: "queued", createdBy: admin, reason: "runtime" });
+    const second = await organization();
+    const request = await computers.enqueue(second, admin, RECIPE, { configure: true });
+    const allow = vi.fn(async () => false);
+    boat.freeStarts = { allow };
+    await builder(computers).tick();
+    expect((await computers.overview(second)).builds[0]).toMatchObject({ id: request.id, state: "succeeded" });
+    expect((await computers.overview(org)).builds[0]).toMatchObject({ id: refresh!.id, state: "queued", startedAt: null });
+    expect(allow).not.toHaveBeenCalled();
+  });
+
   it("free starts leaves an automatic base queued without a try until free", async () => {
     const computers = computersWith();
     await computers.ensureBase(org);
@@ -290,11 +330,12 @@ d("ready copies: a safe switch-on", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_computer_builds WHERE org_id=$1", [personal])).rows[0].n).toBe(0);
   });
 
-  const lifecycle = (authorizeWorkspace?: () => Promise<void>) => new CloudV2Lifecycle({ store, compute: boat, runtime,
+  const lifecycle = (authorizeWorkspace?: () => Promise<void>, builds?: CloudV2ComputerBuilder) => new CloudV2Lifecycle({ store, compute: boat, runtime,
+    ...(builds ? { builds } : {}),
     ...(authorizeWorkspace ? { authorizeWorkspace } : {}),
     publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
     sealPortToken: () => ({ encrypted: true }), stopWorker: async () => true, bootEnv: () => ({}),
-    sandboxName: () => `zeros-fixture-${randomUUID()}`, sleep: async () => {}, now: () => clock });
+    sandboxName: () => `zeros-fixture-${randomUUID()}`, sleep: async () => {}, now: () => clock }, builds ? 30_000 : undefined);
   const due = (id: string) => pool.query("UPDATE cloud_v2_workspaces SET next_attempt_at=clock_timestamp() WHERE id=$1", [id]);
   const creates = () => boat.calls.filter(call => call.op === "create").map(call => call.args[0] as { from?: string; name: string });
   /** Workspace machines only (the lifecycle names them zeros-fixture-…), not the builder that makes a base. */

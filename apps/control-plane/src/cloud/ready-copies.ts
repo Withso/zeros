@@ -402,16 +402,25 @@ export class CloudV2ReadyCopies {
 
   /** Starts the oldest queued generation. First copies go first; refresh
    * starts stay within READY_COPY_REFRESH_STARTS across the deployment. */
-  async claim(now: Date, prioritizePeople = false): Promise<CloudV2ReadyCopy | null> {
-    const priority = prioritizePeople ? sql`${foregroundCopy(BOUND_NOW)} DESC,` : sql``;
-    const row = (await this.tx(async tx => {
-      await tx.query("/* lock_purpose='cloud-v2-ready-copy-claim' */ SELECT pg_advisory_xact_lock(hashtextextended('cloud-v2-ready-copy-claim',0))");
-      return tx.query<Row>(
-        `UPDATE cloud_v2_ready_copies SET started_at=$1, heartbeat_at=$1, updated_at=$1
-         WHERE id=(SELECT c.id ${queuedCopies(BOUND_NOW).text} ORDER BY ${priority.text} c.refresh, c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
-         RETURNING *`, [now]);
-    })).rows[0];
-    return row ? copy(row) : null;
+  async claim(now: Date, freeStarts?: CloudV2Compute["freeStarts"]): Promise<CloudV2ReadyCopy | null> {
+    // Leave started_at empty while asking Boat. Build now can still make a
+    // pending renewal a foreground request. No lock spans the network call.
+    const take = async (onlyForeground: boolean): Promise<CloudV2ReadyCopy | null> => {
+      const row = await this.tx(async tx => {
+        await tx.query("/* lock_purpose='cloud-v2-ready-copy-claim' */ SELECT pg_advisory_xact_lock(hashtextextended('cloud-v2-ready-copy-claim',0))");
+        const queued = queuedCopies(BOUND_NOW);
+        const filter = onlyForeground ? sql`AND ${foregroundCopy(BOUND_NOW)}` : sql``;
+        const claimed = (await tx.query<Row>(
+          `UPDATE cloud_v2_ready_copies SET started_at=$1, heartbeat_at=$1, updated_at=$1
+           WHERE id=(SELECT c.id ${queued.text} ${filter.text} ORDER BY c.refresh, c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
+           RETURNING *`, [now])).rows[0];
+        if (claimed || !onlyForeground) return claimed;
+        return (await tx.query(`SELECT 1 ${queued.text} LIMIT 1`, [now])).rowCount ? "price" as const : null;
+      });
+      if (row === "price") return await freeStarts!.allow() ? take(false) : null;
+      return row ? copy(row) : null;
+    };
+    return take(!!freeStarts);
   }
 
   /** Build now can join a renewal already waiting for a free start. */
@@ -425,13 +434,12 @@ export class CloudV2ReadyCopies {
       `SELECT ${foregroundCopy(BOUND_NOW).text} AS requested FROM cloud_v2_ready_copies c WHERE c.id=$2`, [now, id])).rows[0]?.requested === true);
   }
 
-  /** Return the same generation to the queue. If only a verification fork
-   * remains, keep the stopped machine and its checkout list for that pass. */
-  async defer(id: string, verification?: { repositories: ReadyCopyRepositoryResult[]; stoppedAt: Date; archive: { attemptAt: string | null; status: string | null } }): Promise<void> {
+  /** Keep the stopped machine and checkout list until its verification fork is free. */
+  async deferVerification(id: string, verification: { repositories: ReadyCopyRepositoryResult[]; stoppedAt: Date; archive: { attemptAt: string | null; status: string | null } }): Promise<void> {
     await this.tx(tx => tx.query(`UPDATE cloud_v2_ready_copies SET started_at=NULL, heartbeat_at=NULL,
-      result=coalesce($2,result), stopped_at=coalesce($3,stopped_at), archive_snapshot=coalesce($4,archive_snapshot)
-      WHERE id=$1 AND state='building' AND NOT machine_pending`, [id, verification ? JSON.stringify(verification.repositories) : null,
-      verification?.stoppedAt ?? null, verification ? JSON.stringify(verification.archive) : null]));
+      result=$2, stopped_at=$3, archive_snapshot=$4
+      WHERE id=$1 AND state='building' AND NOT machine_pending`, [id, JSON.stringify(verification.repositories),
+      verification.stoppedAt, JSON.stringify(verification.archive)]));
   }
 
   async heartbeat(id: string): Promise<void> {
@@ -1023,7 +1031,7 @@ export class CloudV2ReadyCopyBuilder {
     })) return;
     await this.maintain();
     if (this.closed) return;
-    const job = await this.deps.copies.claim(this.now(), !!this.deps.compute.freeStarts);
+    const job = await this.deps.copies.claim(this.now(), this.deps.compute.freeStarts);
     if (job) await this.run(job);
     await this.cleanup();
     await this.deps.copies.forget();
@@ -1116,8 +1124,6 @@ export class CloudV2ReadyCopyBuilder {
     const base = await copies.base(job.organizationId), project = await copies.project(job.projectId);
     if (!base) throw failure("ready_copy_base_changed");
     if (!project || project.organizationId !== job.organizationId || !project.buildable || !project.repositories.length) throw failure("ready_copy_project_changed");
-    if (compute.freeStarts && !await copies.foreground(job.id, this.now()) && !await compute.freeStarts.allow())
-      return copies.defer(job.id);
     if (job.pendingArchive && job.machineId && job.result && job.stoppedAt) {
       if (!await this.archiveHoldsByFork(job.machineId, job, job.result)) throw failure("ready_copy_archive_incomplete");
       if (!await copies.promote(job.id, { repositories: job.result, stoppedAt: job.stoppedAt, archive: job.pendingArchive }))
@@ -1218,7 +1224,7 @@ export class CloudV2ReadyCopyBuilder {
     // A verification fork consumes a separate start.
     if (this.deps.verifyArchiveByFork) {
       if (compute.freeStarts && !await copies.foreground(job.id, this.now()) && !await compute.freeStarts.allow())
-        return copies.defer(job.id, saved);
+        return copies.deferVerification(job.id, saved);
       if (!await this.archiveHoldsByFork(machineId, job, result)) throw failure("ready_copy_archive_incomplete");
     }
     if (!await copies.promote(job.id, saved)) throw failure("ready_copy_superseded");

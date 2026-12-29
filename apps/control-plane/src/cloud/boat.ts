@@ -179,17 +179,25 @@ class FreeStarts {
   private generation = 0;
   private starting = 0;
 
-  constructor(private readonly client: Pick<BoatApiClient, "request">) {}
+  private reported?: string;
+
+  constructor(private readonly client: Pick<BoatApiClient, "request">, private readonly info: (line: string) => void) {}
 
   async allow(): Promise<boolean> {
     const now = Date.now();
     if (this.starting || now < this.until) return false;
     this.until = now + 30_000;
     const generation = ++this.generation;
-    try {
-      const quote = await this.client.request("/limits", { method: "GET", timeoutMs: 3000 });
-      return generation === this.generation && Date.now() < this.until && quote.nextStartDollars === 0;
-    } catch { return false; }
+    const quote = await this.client.request("/limits", { method: "GET", timeoutMs: 3000 }).catch(() => null);
+    if (generation !== this.generation || Date.now() >= this.until) return false;
+    const price = quote?.nextStartDollars;
+    const kind = price === 0 ? "free" : price === null ? "would fail"
+      : typeof price === "number" && Number.isFinite(price) && price > 0 ? "paid" : "not readable";
+    if (kind !== this.reported) {
+      this.reported = kind;
+      this.info(`[cloud-v2] Boat next start: ${kind === "paid" ? `costs $${price}` : kind}`);
+    }
+    return kind === "free";
   }
 
   async start<T>(send: () => Promise<T>): Promise<T> {
@@ -208,9 +216,9 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     private readonly machineType = "default",
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
     private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy; largeMachines?: ReadonlySet<string>;
-      freeStartsOnly?: boolean; recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
+      freeStartsOnly?: boolean; info?: (line: string) => void; recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
   ) {
-    if (settings.freeStartsOnly) this.freeStarts = new FreeStarts(client);
+    if (settings.freeStartsOnly) this.freeStarts = new FreeStarts(client, settings.info ?? console.info);
   }
 
   private start<T>(send: () => Promise<T>): Promise<T> {
