@@ -46,6 +46,8 @@ const COUNT_TABLES = [
   "cloud_v2_computers",
   "cloud_v2_computer_builds",
   "cloud_v2_workspaces",
+  "cloud_awake_periods",
+  "cloud_first_uses",
   "cloud_v2_chats",
   "cloud_v2_messages",
   "identity_provider_events",

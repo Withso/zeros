@@ -24,7 +24,7 @@ const COVERED_TRIGGERS: Record<string, readonly string[]> = {
   // zz_cloud_v2_authorization*: functions that only pg_notify the account stream (0297); the account fan-out is a
   // definer function that reads every membership of the changed account.
   // authority_recheck_*: definer functions that only mark running R2 workspaces for re-evaluation (0253).
-  organizations: ["organizations_personal_classification_immutable", "local_command_setting_changed", "execution_organization_update", "execution_organization_personal",
+  organizations: ["cloud_awake_organization_deleted", "organizations_personal_classification_immutable", "local_command_setting_changed", "execution_organization_update", "execution_organization_personal",
     "authority_recheck_organization", "zz_cloud_v2_authorization", "zz_cloud_v2_worker_session"],
   // zz_cloud_v2_worker_session: an invoker function that only pg_notifies the worker session verdicts (0300).
   // cloud_v2_private_member_*: definer functions that archive a departed member's private workspaces and restore
@@ -35,7 +35,7 @@ const COVERED_TRIGGERS: Record<string, readonly string[]> = {
     "zz_cloud_v2_authorization_join", "zz_cloud_v2_authorization_places", "zz_cloud_v2_worker_session"],
   // sign_in_verdict_*: invoker functions that only pg_notify the person whose sign-in verdicts drop (0293).
   // remote_machine_person_staff_role_changed: an invoker function that only pg_notifies the person's machines (0360).
-  users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure",
+  users: ["cloud_awake_person_erased", "cloud_awake_person_deleted", "cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure",
     "sign_in_verdict_account", "sign_in_verdict_account_delete", "zz_cloud_v2_authorization_account", "zz_cloud_v2_worker_session",
     "remote_machine_person_staff_role_changed"],
   // zz_cloud_v2_app_access_session: an invoker function that only pg_notifies the security scope channel (0306).
@@ -104,6 +104,19 @@ d("triggers on user-writable tables with PostgreSQL", () => {
   });
 
   describe("user-context writes", () => {
+    it("unlinks awake time on final account erasure, keeping system-only history", async () => {
+      await grantTestPro(pool, member);
+      const workspace = await new CloudV2Store(pool).createWorkspace({ id: randomUUID(), organizationId: fixture.organizationId,
+        creatorUserId: member, name: "Usage", repository: "example/project", branch: "work", baseBranch: "main", computerBuildId: null });
+      await asSystem("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [workspace.id]);
+      await asSystem("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [workspace.id]);
+      const history = async () => (await asSystem("SELECT user_id FROM cloud_awake_periods WHERE workspace_id=$1", [workspace.id])).rows;
+      await asUser(member, "UPDATE users SET deleted_at=clock_timestamp() WHERE id=$1", [member]);
+      expect(await history()).toEqual([{ user_id: member }]);
+      await asSystem("UPDATE users SET auth_status='deleted' WHERE id=$1", [member]);
+      expect(await history()).toEqual([{ user_id: null }]);
+    });
+
     it.each(["membership", "account"] as const)("leaves system-only Creator cleanup to reconciliation after a user-context %s loss", async kind => {
       await grantTestPro(pool, member);
       const workspace = await new CloudV2Store(pool).createWorkspace({ id: randomUUID(), organizationId: fixture.organizationId,

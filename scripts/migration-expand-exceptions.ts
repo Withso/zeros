@@ -2,6 +2,22 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0385_cloud_awake_periods.sql": {
+    "awake-erasure": [
+      `CREATE FUNCTION erase_cloud_awake_organization() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  DELETE FROM public.cloud_awake_periods WHERE org_id=OLD.id;
+  DELETE FROM public.cloud_first_uses WHERE org_id=OLD.id;
+  RETURN NULL;
+END;
+$$;`,
+    ],
+    "privilege-tightening": [
+      `REVOKE ALL ON cloud_awake_periods, cloud_first_uses FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON FUNCTION record_cloud_awake_edge(), record_cloud_first_message(), record_cloud_first_person_activity(), erase_cloud_awake_person(), erase_cloud_awake_organization() FROM PUBLIC, zeros_app;`,
+    ],
+  },
   "0384_organization_plan_notices.sql": {
     "plan-membership": [`CREATE OR REPLACE TRIGGER zz_cloud_v2_worker_session AFTER INSERT OR DELETE OR UPDATE ON organization_members
   FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_worker_session('o', 'org_id', 'org_id', 'user_id', 'role', 'created_at');`],
