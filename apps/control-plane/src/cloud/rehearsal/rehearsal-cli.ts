@@ -8,7 +8,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs, parseEnv } from "node:util";
+import type pg from "pg";
 import { z } from "zod";
+import { readOrganizationPlans } from "../../db-context.js";
 import { gate0SignIn } from "../gate0-cli.js";
 import { RehearsalFailure, STAGE_NEEDS_ACCOUNT, STAGES, type Api, type Database, type OwnerKind, type Ports, type StageName, type Switch } from "./contract.js";
 import { diagnose, signInAccount, signInAll, type Account, type SignedIn, type SignInDeps } from "./accounts.js";
@@ -473,11 +475,13 @@ async function main(argv: string[]): Promise<number> {
 
 /** What a run reaches, by target: Alpha's origin, PlanetScale roles and runtime store (each named by `need`), or the local
  * stack's origin, own PostgreSQL and the profile's store. A local target reads nothing through `need` and mints no role. */
-export function targetPorts(stack: LocalStack | undefined, need: (name: string) => string, options: { client?: (url: string) => DatabaseClient } = {}) {
+export function targetPorts(stack: LocalStack | undefined, need: (name: string) => string,
+  options: { client?: (url: string) => DatabaseClient; pool?: (url: string) => pg.Pool } = {}) {
   const roleNames = (run: string) => { let n = 0; return (kind: "read" | "write") => `zeros-rehearsal-${run.slice(0, 8)}-${kind}-${++n}-${Date.now().toString(36)}`; };
   return {
     target: stack?.target ?? ALPHA_TARGET,
-    database: (run: string): LiveDatabase => stack ? localDatabase({ readUrl: stack.readUrl, ownerUrl: stack.ownerUrl, ...(options.client ? { client: options.client } : {}) })
+    database: (run: string): LiveDatabase => stack ? localDatabase({ readUrl: stack.readUrl, ownerUrl: stack.ownerUrl, ...options,
+      organizationPlans: readOrganizationPlans(stack.started.ORGANIZATION_PLANS_ENABLED) })
       : liveDatabase({ organization: need("PLANETSCALE_ORG"), database: need("ZEROS_PLANETSCALE_ALPHA_DATABASE"),
         tokenId: need("PLANETSCALE_SERVICE_TOKEN_ID"), token: need("PLANETSCALE_SERVICE_TOKEN"), roleName: roleNames(run) }),
     storageConfig: () => stack ? stack.storage : { bucket: need("ZEROS_R2_ALPHA_BUCKET"), endpoint: need("ZEROS_R2_ALPHA_ENDPOINT"),
