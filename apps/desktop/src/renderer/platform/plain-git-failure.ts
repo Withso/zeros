@@ -22,7 +22,7 @@ type Known = readonly [pattern: RegExp, summary: string, localOnly: boolean];
  * deleted file's path must not read as a timeout or a missing folder. */
 const KNOWN: readonly Known[] = [
   [/detected dubious ownership|\bdubious_ownership\b/i, "Git doesn't trust this folder's owner. Allow it with git config --global --add safe.directory, then refresh.", true],
-  [/fatal: not a git repository/i, "This folder is no longer a Git repository. Locate the workspace again or remove it.", false],
+  [/fatal: (?:not a git repository|gitfile does not point to a valid repository)|\bnot_a_repository\b/i, "This folder is no longer a Git repository. Locate the workspace again or remove it.", false],
   [/index\.lock'?: File exists|another git process seems to be running/i, "Another Git process is using this repository. Wait a moment, then refresh.", false],
   [/spawn git ENOENT|git: command not found/i, "Git isn't available. Install Git (on a Mac, the Xcode Command Line Tools), then restart Zeros.", true],
   [/ENOENT[^\n]*\b(?:chdir|uv_cwd)\b|\bcannot change to '/i, "The workspace folder can't be found. Locate it or restore it from Archived.", true],

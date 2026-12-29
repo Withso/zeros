@@ -20,6 +20,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -472,6 +473,15 @@ describe(".context directory compatibility", () => {
       }
     },
   );
+
+  it.skipIf(process.platform === "win32")("migrates in the words that a newer Git has for a worktree whose repository is gone", async () => {
+    await put(".context-graph/shared/docs/plan.md", "the plan");
+    const bin = await put("bin/git", `#!/bin/sh\necho "fatal: gitfile does not point to a valid repository: ${root}/.git" >&2\nexit 128\n`);
+    await fs.chmod(bin, 0o755);
+    vi.stubEnv("PATH", `${path.dirname(bin)}${path.delimiter}${process.env.PATH}`);
+    expect(await ensureContextGraph(root)).toEqual({ ok: true, created: true });
+    expect(await read(".context/shared/docs/plan.md")).toBe("the plan");
+  });
 
   it("keeps legacy shared files available when ignore preparation fails, then retries", async () => {
     await put(".git/info/exclude", ".context/\n");
