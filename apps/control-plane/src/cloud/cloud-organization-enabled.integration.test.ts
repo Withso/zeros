@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { configureCloudPersonal, configureOrganizationPlans, SYSTEM_DATABASE_CONTEXT } from "../db-context.js";
+import { configureCloudPersonal, SYSTEM_DATABASE_CONTEXT } from "../db-context.js";
 import { withSystemTx, withUserTx } from "../db.js";
 import { withPlanOperator } from "../test-organization-plan.js";
 import { grantTestPro } from "../test-pro.js";
@@ -103,14 +103,13 @@ database("cloud_organization_enabled", () => {
     await grantTestPro(pool, id);
     await withPlanOperator(pool, id, client => client.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'max')", [personal]));
     try {
-      for (const plans of [false, true]) for (const cloud of [false, true]) {
-        configureOrganizationPlans(pool, plans);
+      for (const cloud of [false, true]) {
         expect(await enabled(cloud, personal)).toBe(cloud);
         for (const refused of [() => credentials.create(personal, id, "Key"), () => credentials.list(personal, id)])
           await expect(refused()).rejects.toMatchObject({ status: 404, code: "not_found" });
       }
       expect((await pool.query("SELECT 1 FROM cloud_api_keys WHERE org_id=$1", [personal])).rowCount).toBe(0);
-    } finally { configureOrganizationPlans(pool, false); await credentials.close(); }
+    } finally { await credentials.close(); }
   });
 
   it("leaves the GitHub actor fingerprint byte-identical for an organization and admits Personal only while enabled", async () => {

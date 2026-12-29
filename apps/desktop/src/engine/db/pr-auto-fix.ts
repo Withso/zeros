@@ -10,7 +10,7 @@ export interface AutoFixRow {
   /** The chat that was open when it was switched on. */
   chatId: string;
   branch: string;
-  /** Failed tries in a row. */
+  /** Notes sent since the last pass, the person's last push from here, or the switching-on. */
   tries: number;
   pausedAt: number | null;
   /** The last commit that was dealt with: a chat hears about it once. */
@@ -19,24 +19,24 @@ export interface AutoFixRow {
    *  `ended`: its turn is over. `skipped`: this commit started nothing. */
   toldState: "claimed" | "told" | "ended" | "skipped" | null;
   toldTurnId: string | null;
-  /** The newest commit that the agent pushed for it. */
-  agentHead: string | null;
-  /** The person wrote in the chat after the note, so what is pushed later is theirs. */
-  personWrote: boolean;
+  /** The checks those notes were about. */
+  toldChecks: string[];
+  /** The workspace's newest pushed commit that has been judged: the person's own gives new tries once. */
+  pushedHead: string | null;
   /** Tells one switching-on from the next. */
   switchedOnAt: number;
 }
 
 const COLUMNS = {
   pullRequest: "pull_request", workspaceId: "workspace_id", chatId: "chat_id", branch: "branch", tries: "tries", pausedAt: "paused_at",
-  toldHead: "told_head", toldState: "told_state", toldTurnId: "told_turn_id", agentHead: "agent_head", personWrote: "person_wrote",
+  toldHead: "told_head", toldState: "told_state", toldTurnId: "told_turn_id", toldChecks: "told_checks", pushedHead: "pushed_head",
   switchedOnAt: "switched_on_at",
 } as const satisfies Record<keyof AutoFixRow, string>;
 const FIELDS = Object.keys(COLUMNS) as (keyof AutoFixRow)[];
 const SELECT = `SELECT ${FIELDS.map((field) => `${COLUMNS[field]} AS ${field}`).join(", ")} FROM pr_auto_fix`;
 
-const read = (row: unknown): AutoFixRow => ({ ...(row as AutoFixRow), personWrote: !!(row as { personWrote: number }).personWrote });
-const stored = (row: AutoFixRow) => ({ ...row, personWrote: row.personWrote ? 1 : 0 });
+const read = (row: unknown): AutoFixRow => ({ ...(row as AutoFixRow), toldChecks: JSON.parse((row as { toldChecks: string }).toldChecks) as string[] });
+const stored = (row: AutoFixRow) => ({ ...row, toldChecks: JSON.stringify(row.toldChecks) });
 
 export function getAutoFix(pullRequest: string): AutoFixRow | null {
   const row = openZerosDb().prepare(`${SELECT} WHERE pull_request = ?`).get(pullRequest);

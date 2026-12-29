@@ -59,13 +59,22 @@ database("owner activity and verified Bot results", () => {
     expect(f.cp.routes.botEvents?.hasWaiters).toBe(false);
   });
 
-  it("keeps complete message pairs within the desktop byte budget even after JSON escaping", async () => {
+  it.each([false, true])("keeps complete message pairs within the desktop byte budget after JSON escaping (retries %s)", async retries => {
     expect((await send("Start")).status).toBe(202);
     await pool.query(`INSERT INTO cloud_v2_bot_turns
       (bot_id,ordinal,request_id,id,workspace_id,chat_id,profile_revision,message,delivery_id,reply,replied_at)
       SELECT t.bot_id,n,n::text,gen_random_uuid(),t.workspace_id,t.chat_id,1,repeat(chr(31),32768),
         gen_random_uuid(),repeat(chr(31),32768),now()
       FROM cloud_v2_bot_turns t CROSS JOIN generate_series(2,18) n WHERE t.ordinal=1`);
+    if (retries) {
+      // Every other question failed once. Only its linked retry delivered the large answer.
+      await pool.query(`UPDATE cloud_v2_bot_turns SET reply=NULL,delivery_id=NULL,replied_at=NULL
+        WHERE ordinal BETWEEN 2 AND 17 AND ordinal%2=0`);
+      await pool.query(`UPDATE cloud_v2_bot_turns t SET request_id='retry/'||prior.id
+        FROM cloud_v2_bot_turns prior WHERE prior.bot_id=t.bot_id AND prior.ordinal=t.ordinal-1
+        AND t.ordinal BETWEEN 3 AND 17 AND t.ordinal%2=1`);
+    }
+    const seen = new Set<string>();
     let after = 0, count = 0;
     for (;;) {
       const result = await f.call(base + "/messages?after=" + after);
@@ -73,12 +82,14 @@ database("owner activity and verified Bot results", () => {
       expect(Buffer.byteLength(body)).toBeLessThan(2 * 1024 * 1024);
       const page = JSON.parse(body);
       expect(page.messages.at(-1).role).toBe("bot");
+      for (const message of page.messages) seen.add(message.id);
       count += page.messages.length;
       if (page.nextAfter === null) break;
       expect(page.nextAfter).toBeGreaterThan(after);
       after = page.nextAfter;
     }
-    expect(count).toBe(35);
+    expect(count).toBe(retries ? 19 : 35);
+    expect(seen.size).toBe(count);
   });
 
   it("publishes only verified project commits and owner-linked sessions and rechecks them on open", async () => {

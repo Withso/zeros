@@ -1768,6 +1768,11 @@ export async function bridgeGhSetAutoFix(bridge: RuntimeClient, change: AutoFixC
   return (await workspaceOp(bridge, "gh.setAutoFix", { ...change })) as AutoFixState[];
 }
 
+/** Whose older organization workspaces on this Mac the engine may read, besides the person's own. */
+export async function bridgeGhPrOrganizations(bridge: RuntimeClient, organizationIds: readonly string[]): Promise<void> {
+  await workspaceOp(bridge, "gh.prOrganizations", { organizationIds });
+}
+
 export async function bridgeGhPrChecks(
   bridge: RuntimeClient,
   args: { workspaceId: string; prNumber: number },

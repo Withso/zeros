@@ -93,7 +93,7 @@ import {
   getPrIslandLastState,
   rememberPrIslandLastState,
 } from "./pr-island-last-state";
-import { publishPrIslandKind } from "./pr-island-state-store";
+import { holdPrIslandKind, publishPrIslandKind } from "./pr-island-state-store";
 import { getPullRequestReading, usePullRequestReading, withNewerReading } from "./pull-request-readings";
 import { useResolvedSettings } from "../../features/settings/use-settings";
 import { useCloudGithubPrDocument, useCloudGithubPrScope } from "../../platform/use-cloud-github-pr";
@@ -444,6 +444,8 @@ export function PrStatusIsland({
   const archiveAttempt = useRef<string | null>(null);
   useEffect(() => {
     if (!foreground || !archiveEnabled || agentWorking || !mergedHead || !prNumber || workspace.prState !== "merged") return;
+    // The engine's reader records a merge before the check that moves the row on; archiving waits for that check.
+    if (local && workspace.status === "in-review") return;
     const key = JSON.stringify([workspace.id, prNumber, mergedHead, refreshKey, retry]);
     if (archiveAttempt.current === key) return;
     archiveAttempt.current = key;
@@ -452,7 +454,7 @@ export function PrStatusIsland({
       onDeferred: () => setDeferred(workspace.id),
       onArchived: announceMergedArchive,
     });
-  }, [foreground, archiveEnabled, retry, agentWorking, workspace, prNumber, mergedHead, refreshKey, archiveWorkspace]);
+  }, [foreground, archiveEnabled, retry, agentWorking, workspace, local, prNumber, mergedHead, refreshKey, archiveWorkspace]);
   const pushRetryKey = active && !agentWorking ? `${dataKey}@${workspace.branch}` : null;
   const activePushRetryKey = useRef<string | null>(null);
   useEffect(() => {
@@ -1020,13 +1022,16 @@ export function PrStatusIsland({
   // is retained after unmount; a null derivation clears it, so a stale kind can't
   // outrank the row's fresher persisted state.
   const islandKind = island?.kind ?? null;
-  // Only a Local pull request has a second reader to be ordered with.
-  const githubAt = local ? data?.githubAt ?? 0 : undefined;
+  const githubAt = data?.githubAt ?? 0;
+  const isDerived = derived !== null;
   useEffect(() => {
     if (prNumber != null) {
-      publishPrIslandKind(workspace.id, prNumber, islandKind, githubAt);
+      // Only a Local pull request has a second reader.
+      publishPrIslandKind(workspace.id, prNumber, islandKind, local ? { at: githubAt, derived: isDerived } : undefined);
     }
-  }, [workspace.id, prNumber, islandKind, githubAt]);
+  }, [workspace.id, prNumber, islandKind, local, githubAt, isDerived]);
+  const holdsRow = local && active && isDerived;
+  useEffect(() => holdsRow && prNumber != null ? holdPrIslandKind(workspace.id, prNumber) : undefined, [workspace.id, prNumber, holdsRow]);
 
   // ⇧⌘K, ⌥⌘L and ⇧⌘M run the button this row shows, under its own gates.
   // Commit and push falls back to Push when there is nothing to commit.

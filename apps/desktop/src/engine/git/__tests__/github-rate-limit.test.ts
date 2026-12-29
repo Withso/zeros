@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listRepositoryBranches, setOctokitFactoryForTesting, setTokenStoreForTesting } from "../github";
-import { countGithubRequests, forgetGithubRateLimits, githubClockOffset, githubRateLimits } from "../github-rate-limit";
+import { countGithubRequests, forgetGithubRateLimits, githubNow, githubRateLimits, noteGithubRateLimits, noteGithubRequest, noteGithubResponse } from "../github-rate-limit";
 
 const json = (body: unknown, headers: Record<string, string>, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -41,18 +41,40 @@ describe("what GitHub says is left", () => {
   it("belongs to one credential", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: unknown) => String(input).includes("/branches") ? json([], limit(10)) : json({ default_branch: "main" }, limit(10))));
     await listRepositoryBranches({ owner: "o", repo: "r" });
-    expect(githubRateLimits().core?.remaining).toBe(10);
+    expect(githubRateLimits().core?.limit).toBe(5_000);
     setTokenStoreForTesting({ get: async () => "another", set: async () => {}, clear: async () => {} });
     expect(githubRateLimits().core).toBeUndefined();
   });
 
-  it("measures how far this computer's clock is from GitHub's", async () => {
-    vi.useFakeTimers({ now: Date.parse("2026-01-01T00:10:00Z"), toFake: ["Date"] });
-    vi.stubGlobal("fetch", vi.fn(async (input: unknown) => {
-      const headers = { ...limit(10), date: "Thu, 01 Jan 2026 00:07:00 GMT" };
-      return String(input).includes("/branches") ? json([], headers) : json({ default_branch: "main" }, headers);
-    }));
+  it("is never more than an earlier answer said, less what was asked since", async () => {
+    noteGithubRateLimits({ core: { limit: 5_000, remaining: 100, reset }, graphql: { limit: 5_000, remaining: 50, reset } });
+    for (let at = 0; at < 3; at++) noteGithubRequest("/repos/{owner}/{repo}");
+    noteGithubRequest("/rate_limit");
+    expect(githubRateLimits()).toMatchObject({ core: { remaining: 97 }, graphql: { remaining: 50 } });
+    // The last of three answers arrives first.
+    noteGithubResponse(limit(96));
+    noteGithubResponse(limit(98));
+    expect(githubRateLimits().core?.remaining).toBe(96);
+    noteGithubResponse({ ...limit(4_999), "x-ratelimit-reset": String(reset + 3_600) });
+    expect(githubRateLimits().core?.remaining).toBe(4_999);
+  });
+
+  it("is told to a counted piece of work before each request, which it can refuse", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown) => String(input).includes("/branches") ? json([], limit(8)) : json({ default_branch: "main" }, limit(9))));
     await listRepositoryBranches({ owner: "o", repo: "r" });
-    expect(githubClockOffset()).toBe(-3 * 60_000);
+    vi.mocked(fetch).mockClear();
+    noteGithubRateLimits({ core: { limit: 5_000, remaining: 10, reset } });
+    const before = vi.fn((left?: { remaining: number }) => { if (left!.remaining < 10) throw new Error("kept"); });
+    await expect(countGithubRequests({ requests: 0, before }, () => listRepositoryBranches({ owner: "o", repo: "r" }))).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(before.mock.calls.map(([left]) => left?.remaining)).toEqual([10, 9]);
+  });
+
+  it("comes with GitHub's time, which goes on evenly while this computer's clock is corrected", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-01-01T00:10:00Z"), toFake: ["Date", "performance", "setTimeout"] });
+    noteGithubResponse({ ...limit(10), date: "Thu, 01 Jan 2026 00:07:00 GMT" });
+    vi.setSystemTime(Date.parse("2026-01-03T00:00:00Z"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(githubNow()).toBe(Date.parse("2026-01-01T00:08:00Z"));
   });
 });

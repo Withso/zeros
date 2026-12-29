@@ -1,4 +1,4 @@
-// What a plan's limits would stop. ORGANIZATION_LIMITS=note counts and notes, and refuses nothing.
+// Record what a plan's limits would stop. No work is refused.
 import pg from "pg";
 import { CANONICAL_UUID } from "./db-context.js";
 import { withSystemTx, type Tx } from "./db.js";

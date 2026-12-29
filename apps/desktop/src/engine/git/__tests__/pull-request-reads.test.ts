@@ -12,6 +12,7 @@ vi.mock("../worktree", async (original) => ({
 }));
 vi.mock("../../settings/repo-git", () => ({ resolveRepoGit: () => ({ remote: "origin" }) }));
 
+import type { PullRequestReading } from "../pull-request-batch";
 import { getPrChecks, readPullRequestBatch, setOctokitFactoryForTesting, setPullRequestReadObserver, setTokenStoreForTesting } from "../github";
 
 const head = "a".repeat(40);
@@ -52,11 +53,11 @@ describe("the window's own read of a pull request's checks", () => {
   it("is also told to the engine's reader, with the moment it began", async () => {
     const seen = vi.fn();
     setPullRequestReadObserver(seen);
-    const before = Date.now();
+    const before = performance.now();
     const answer = await getPrChecks({ workspaceId: "ws", prNumber: 7 });
     expect(seen).toHaveBeenCalledTimes(1);
     const read = seen.mock.calls[0]![0];
-    expect(read.readAt).toBeGreaterThanOrEqual(before);
+    expect(read.began).toBeGreaterThanOrEqual(before);
     expect(read).toMatchObject({ owner: "fixture", repo: "repository", requiredNames: ["test"],
       pr: { number: 7, state: "ready", headSha: head, baseBranch: "main", mergeableState: "blocked" } });
     expect(read.checks).toEqual(answer);
@@ -81,8 +82,8 @@ describe("a batch with a fine-grained token", () => {
 
   it("reads Actions jobs and commit statuses, never the refused list, and the branch rule once", async () => {
     refuse();
-    const read = () => readPullRequestBatch({ owner: "fixture", repo: "repository", numbers: [7] });
-    const reading = (await read()).get(7)!;
+    const read = async () => (await readPullRequestBatch({ owner: "fixture", repo: "repository", numbers: [7] }).next()).value as { reading: PullRequestReading };
+    const { reading } = await read();
     expect(reading.checks).toMatchObject({ total: 2, failed: 2, partial: { refused: [], unseen: [] },
       checks: [{ name: "test", required: true }, { name: "ci/build", required: false }] });
     expect(reading.requiredNames).toEqual(["test"]);

@@ -2222,8 +2222,8 @@ MIGRATIONS.push({
       told_head TEXT,
       told_state TEXT,
       told_turn_id TEXT,
-      agent_head TEXT,
-      person_wrote INTEGER NOT NULL,
+      told_checks TEXT NOT NULL,
+      pushed_head TEXT,
       switched_on_at INTEGER NOT NULL
     ) WITHOUT ROWID;
   `,

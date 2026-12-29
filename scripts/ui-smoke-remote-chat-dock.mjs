@@ -345,6 +345,26 @@ export async function runRemoteChatDockSmoke({ page, check, harnessBase }) {
   await expect.poll(() => since(from), { timeout: 8_000 }).toEqual(["attach: wrong.txt", "detach: wrong.txt"]);
   check("A file that is taken out goes away on the computer too, but not in the same moment", soon.join() === "attach: wrong.txt", soon.join());
 
+  const noSpace = page.locator("[data-sonner-toast]").getByText("There is no space left on studio-linux. Make some room there, then try again.");
+  for (const theme of ["?light", ""]) {
+    await page.goto(`${harnessBase}/harness-remote-chat-dock.html${theme}`);
+    await drive("full", true);
+    await files("paste", "error.txt");
+    await box.press("End");
+    await page.keyboard.type("What went wrong here?");
+    await box.press("Enter");
+    await expect(noSpace).toBeVisible();
+    await expect(box).toContainText("What went wrong here?");
+    await page.waitForTimeout(400);
+    await shot(`files-no-space${theme && "-light"}`);
+  }
+  const refused = await since(0);
+  await drive("full", false);
+  await box.press("Enter");
+  await expect(box).toHaveText("");
+  check("A computer without space says so, and the message goes once it has some", refused.length === 0 &&
+    (await since(0)).join() === "attach: error.txt,save: What went wrong here? (null, opus, null, off) + error.txt", (await since(0)).join());
+
   await drive("connect", false);
   await plus.click();
   await page.getByRole("menuitem").click();

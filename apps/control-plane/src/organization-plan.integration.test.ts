@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { ensureUser, type AuthedUser } from "./auth.js";
-import { configureCloudPersonal, configureOrganizationPlans } from "./db-context.js";
+import { configureCloudPersonal } from "./db-context.js";
 import { createRoutes } from "./routes.js";
 import { grantTestPro } from "./test-pro.js";
 import { withSystemTx, withUserTx, type Tx } from "./db.js";
@@ -105,10 +105,8 @@ database("organization plans", () => {
     };
     try {
       expect(await check()).toBe(true);
-      configureOrganizationPlans(pool, true);
       const settings = await withSystemTx(pool, async tx =>
         (await tx.query("SELECT current_setting('app.organization_plans') AS plans")).rows[0].plans);
-      configureOrganizationPlans(pool, false);
       expect(await check(settings)).toBe(false);
       expect(await check("")).toBe(true);
       expect(await check()).toBe(true);
@@ -129,7 +127,6 @@ database("organization plans", () => {
     const me = async () => (await app.request("/v1/me")).json();
     const personal = (await me()).organizations[0].id;
     configureCloudPersonal(pool, true);
-    configureOrganizationPlans(pool, true);
     try {
       for (const plan of PLAN_IDS) {
         await change(`INSERT INTO organization_plans(org_id,plan) VALUES($1,$2)
@@ -146,7 +143,6 @@ database("organization plans", () => {
       expect((await me()).organizations[0]).not.toHaveProperty("seat");
     } finally {
       configureCloudPersonal(pool, false);
-      configureOrganizationPlans(pool, false);
     }
   });
 

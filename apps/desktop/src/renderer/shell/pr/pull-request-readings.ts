@@ -3,10 +3,12 @@
 
 import { useSyncExternalStore } from "react";
 import { getWaitForAllChecks } from "../../features/settings/wait-for-all-checks";
-import { bridgeGhPrObserved } from "../../platform/bridge/workspace-bridge";
+import { getKnownPersonalOrganizationIds } from "../../features/team/organization-membership-history";
+import { getTeamStoreState, subscribeOrganizationSnapshots } from "../../features/team/team-store";
+import { bridgeGhPrObserved, bridgeGhPrOrganizations } from "../../platform/bridge/workspace-bridge";
 import type { RuntimeClient } from "../../platform/bridge/runtime-client";
 import { gitChangeCounts, gitStatus, type ChangeCounts, type PR, type PrChecksResult, type PullRequestReading, type StatusResult } from "../../platform/git";
-import { publishPrIslandKind } from "./pr-island-state-store";
+import { isPrIslandKindHeld, publishPrReadingKind } from "./pr-island-state-store";
 import { derivePrIslandState, prLocalStatus } from "./pr-status";
 import { stabilizePrIslandState } from "./pr-status-stability";
 
@@ -44,7 +46,7 @@ export function usePullRequestReading(workspaceId: string, prNumber: number | nu
 export function withNewerReading<Look extends { pr: PR | null; checks: PrChecksResult | null; githubAt: number }>(
   own: Look, reading: PullRequestReading | null,
 ): Look {
-  if (!reading?.checks || reading.source === "window" || own.pr?.number !== reading.prNumber || reading.readAt <= own.githubAt) return own;
+  if (!reading?.checks || reading.source === "window" || own.pr?.number !== reading.prNumber || (reading.readAt <= own.githubAt && own.githubAt <= Date.now())) return own;
   const sameCommit = own.pr.headSha === reading.pr.headSha;
   return {
     ...own, githubAt: reading.readAt, pr: { ...own.pr, ...reading.pr },
@@ -68,6 +70,7 @@ export function startPullRequestReadings(bridge: RuntimeClient, reads: Reads = {
 
   const showRow = async (reading: PullRequestReading) => {
     const { workspaceId, prNumber, pr, checks, readAt } = reading;
+    if (isPrIslandKindHeld(workspaceId, prNumber)) return;
     try {
       const [status, counts] = await Promise.all([reads.status(workspaceId), reads.counts(workspaceId)]);
       if (stopped || getPullRequestReading(workspaceId, prNumber) !== reading) return;
@@ -75,7 +78,7 @@ export function startPullRequestReadings(bridge: RuntimeClient, reads: Reads = {
       const state = derivePrIslandState({ prState: pr.state, status: prLocalStatus(status, counts), pr, checks }, { waitForAllChecks });
       const { kind } = stabilizePrIslandState(`${keyOf(workspaceId, prNumber)}@${pr.baseBranch}:${pr.headSha ?? "unknown"}`, state,
         { verdictHoldsMerge: waitForAllChecks && !!checks?.partial });
-      publishPrIslandKind(workspaceId, prNumber, kind, readAt);
+      publishPrReadingKind(workspaceId, prNumber, kind, readAt);
     } catch {
       // Without the checkout's own state the row keeps the last one it had.
     }
@@ -115,6 +118,41 @@ export function startPullRequestReadings(bridge: RuntimeClient, reads: Reads = {
     stopped = true;
     offStatus();
     offChanged();
+  };
+}
+
+interface Account {
+  /** The signed-in person's organizations, or null while nobody's are known. */
+  organizations(): readonly string[] | null;
+  subscribe(listener: () => void): () => void;
+  send(organizationIds: readonly string[]): Promise<void>;
+}
+
+/** Tells the engine whose organization workspaces it may read. Until the account was read once, what it was told before
+ *  a reload of the window stands; after a sign-out, nothing. */
+export function startPullRequestOrganizations(bridge: RuntimeClient, account: Account = {
+  organizations: () => {
+    const { me } = getTeamStoreState();
+    return me && [...(me.organizations ?? me.teams).map((organization) => organization.id), ...getKnownPersonalOrganizationIds()];
+  },
+  subscribe: subscribeOrganizationSnapshots, send: (organizationIds) => bridgeGhPrOrganizations(bridge, organizationIds),
+}): () => void {
+  let known: string | null = null, sent: string | null = null;
+  const tell = (again = false) => {
+    const organizations = account.organizations();
+    if (organizations) known = JSON.stringify([...new Set(organizations)].sort());
+    else if (known !== null) known = "[]";
+    if (known === null || (!again && known === sent) || bridge.executionIdentity.kind !== "local" || bridge.status !== "connected") return;
+    sent = known;
+    // An engine from before this request reads none of them.
+    account.send(JSON.parse(known) as string[]).catch(() => {});
+  };
+  const offAccount = account.subscribe(() => tell());
+  const offStatus = bridge.onStatusChange((status) => { if (status === "connected") tell(true); });
+  tell();
+  return () => {
+    offAccount();
+    offStatus();
   };
 }
 

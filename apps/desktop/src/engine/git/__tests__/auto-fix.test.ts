@@ -34,6 +34,8 @@ function harness(workspaces = [workspace("ws")]) {
     workspaces, chats, chat, connection: 1 as number | null, down: false, reads: 0,
     head: sha("a"), checks: [check("test", null)] as PrCheck[], prState: "ready" as PullRequestReading["pr"]["state"],
     branch: "fix" as string | null, fork: false, pushed: sha("a") as string | null, commits: new Map<string, string[]>(),
+    /** Commits that the person made here. */
+    own: new Set<string>(),
     sent: [] as AutoFixNote[], notices: [] as FailedChecksNotice[], changed: vi.fn(),
     answer: (() => "told") as (note: AutoFixNote) => AutoFixSent | Promise<AutoFixSent>,
     whileReading: null as null | (() => void), turns: 0,
@@ -47,9 +49,11 @@ function harness(workspaces = [workspace("ws")]) {
       pushedHead: async () => h.pushed,
       chat: (id) => h.chats.get(id) ?? { state: "gone", turnId: null, working: false },
       chatWorkspace: (id) => h.chats.get(id)?.workspaceId ?? null,
+      madeByPerson: async (_workspace, commit) => h.own.has(commit),
       turnCommits: (_chat, turnId) => h.commits.get(turnId) ?? [],
       newTurnId: () => `turn-${++h.turns}`,
       look: (key) => h.watch.lookNow(key),
+      isNewest: (key, headSha) => h.watch.isNewest(key, headSha),
       want: (key) => h.watch.want(key),
       send: async (note) => {
         if (!note.wanted()) return "later";
@@ -68,22 +72,24 @@ function harness(workspaces = [workspace("ws")]) {
     h.watch = new PullRequestWatch({
       autoFix: fix,
       workspaces: () => h.workspaces, connection: () => h.connection,
-      read: async ({ numbers }) => {
+      readLimits: async () => {}, githubNow: () => Date.now(),
+      readHead: async () => ({ headSha: h.head, state: h.prState, othersFork: false }),
+      read: async function* ({ numbers }) {
         h.reads += 1;
         if (h.down) throw new GitError({ code: "NETWORK_ERROR", message: "offline" });
         h.whileReading?.();
-        return new Map(numbers.map((number) => [number, {
+        for (const number of numbers) yield { number, began: performance.now(), reading: {
           pr: { number, url: `https://github.com/o/r/pull/${number}`, title: "PR", state: h.prState, headSha: h.head, baseBranch: "main",
             mergeableState: "blocked", isMergeable: true, mergedAt: null, reviewDecision: null },
           checks: { checks: h.checks, deployments: [], ...prCheckCounts(h.checks) },
           failedAt: new Map(h.checks.flatMap((row) => row.conclusion ? [[row.name, Date.now()] as [string, number]] : [])),
           requiredNames: h.checks.filter((row) => row.required).map((row) => row.name),
-        } as PullRequestReading]));
+        } as PullRequestReading };
       },
       requiredNames: async () => new Set(), discover: async () => {}, pushedHead: async () => h.pushed,
       record: (row, pr) => { const differs = row.prState !== pr.state; row.prState = pr.state; return differs; }, rowsChanged: () => {},
       toldCommit: (id) => told.get(id) ?? null, tellCommit: (id, commit) => { told.set(id, commit); }, count: (counter, run) => { counter.requests += 1; return run(); },
-      limits: () => ({}), clockOffset: () => 0, notify: (notice) => { h.notices.push(notice); }, changed: () => {}, log: () => {},
+      limits: () => ({}), notify: (notice) => { h.notices.push(notice); }, changed: () => {}, log: () => {},
     });
     h.fix.start();
     h.watch.start();
@@ -105,8 +111,13 @@ function harness(workspaces = [workspace("ws")]) {
     h.watch.turnEnded("ws");
     await vi.advanceTimersByTimeAsync(20_000);
   };
-  /** Someone pushes outside the agent's turn; Git's watcher tells. */
+  /** The person pushes from this workspace; Git's watcher tells. */
   const push = async (head: string) => {
+    h.own.add(head);
+    await pushByOther(head);
+  };
+  /** The same without knowing who made it: an agent in another chat, or a commit that came with a pull. */
+  const pushByOther = async (head: string) => {
     h.head = h.pushed = head;
     runs();
     h.fix.branchMoved(["ws"]);
@@ -114,7 +125,7 @@ function harness(workspaces = [workspace("ws")]) {
     await vi.advanceTimersByTimeAsync(20_000);
   };
   make();
-  return Object.assign(h, { restart, on, off, row, fail, runs, turnEnds, push });
+  return Object.assign(h, { restart, on, off, row, fail, runs, turnEnds, push, pushByOther });
 }
 const minutes = (count: number) => vi.advanceTimersByTimeAsync(count * MINUTE);
 /** Zeros starts, looks once, and the person switches Auto-fix on while the checks run. */
@@ -125,6 +136,10 @@ async function running(workspaces?: WatchedWorkspace[]) {
   await minutes(1);
   return h;
 }
+type Harness = Awaited<ReturnType<typeof running>>;
+let made = 0;
+/** A commit nobody has seen yet. */
+const newCommit = () => (++made + 0x100).toString(16).padStart(40, "0");
 /** The first check failed and its note started a turn in the chat. */
 async function fixing() {
   const h = await running();
@@ -202,13 +217,13 @@ describe("a check fails while Auto-fix is on", () => {
 
 describe("right before it is sent", () => {
   it.each([
-    ["a newer commit is there", (h: Awaited<ReturnType<typeof running>>) => { h.head = sha("b"); h.runs(); }],
-    ["the check passed after all", (h: Awaited<ReturnType<typeof running>>) => { h.checks = [check("test", "success")]; }],
-    ["the check runs again", (h: Awaited<ReturnType<typeof running>>) => { h.runs(); }],
-    ["the pull request was merged", (h: Awaited<ReturnType<typeof running>>) => { h.prState = "merged"; }],
-    ["the person switched it off", (h: Awaited<ReturnType<typeof running>>) => { void h.off(); }],
-    ["the person pressed Stop", (h: Awaited<ReturnType<typeof running>>) => { h.fix.stopped("chat"); }],
-    ["another branch was checked out", (h: Awaited<ReturnType<typeof running>>) => { h.branch = "main"; }],
+    ["a newer commit is there", (h: Harness) => { h.head = sha("b"); h.runs(); }],
+    ["the check passed after all", (h: Harness) => { h.checks = [check("test", "success")]; }],
+    ["the check runs again", (h: Harness) => { h.runs(); }],
+    ["the pull request was merged", (h: Harness) => { h.prState = "merged"; }],
+    ["the person switched it off", (h: Harness) => { void h.off(); }],
+    ["the person pressed Stop", (h: Harness) => { h.fix.stopped("chat"); }],
+    ["another branch was checked out", (h: Harness) => { h.branch = "main"; }],
   ])("asks GitHub again and sends nothing when %s", async (_name, change) => {
     const h = await running();
     h.fail();
@@ -239,6 +254,14 @@ describe("right before it is sent", () => {
     h.whileReading = () => { if (++reads === 2) h.head = sha("b"); };
     await minutes(3);
     expect(h.sent.map((note) => note.headSha)).toEqual([sha("b")]);
+  });
+
+  it.each(["no-turn", "later", "gone"] as const)("asks about the chat again: %s while the agent still starts", async (state) => {
+    const h = await running();
+    h.fail();
+    h.answer = async (note) => { h.chats.get("chat")!.state = state; return note.wanted() ? "told" : "later"; };
+    await minutes(10);
+    expect(h.sent).toEqual([]);
   });
 
   it("drops the note when the switch goes off while the agent still starts", async () => {
@@ -284,7 +307,32 @@ describe("three tries", () => {
     return h;
   };
 
-  it("goes on with three new tries after a push by the person", async () => {
+  it.each([
+    ["a bot pushes on top, on GitHub alone", async (h: Harness) => { h.head = newCommit(); h.runs(); await minutes(2); h.fail(); }],
+    ["an agent in another chat pushes too", async (h: Harness) => { await h.pushByOther(newCommit()); h.fail(); }],
+    ["the first run is cancelled", async (h: Harness) => { h.checks = [check("test", "cancelled")]; await minutes(3); h.runs(); await minutes(3); h.fail(); }],
+    ["a quick check is green before the slow one reports", async (h: Harness) => {
+      h.checks = [check("lint", "success")];
+      await minutes(3);
+      h.checks = [check("lint", "success"), check("e2e", null)];
+      await minutes(3);
+      h.checks = [check("lint", "success"), check("e2e", "failure")];
+    }],
+    ["the check that failed is gone, and another one fails", async (h: Harness) => { h.checks = [check("lint", "success")]; await minutes(3); h.fail(`new-${h.sent.length}`); }],
+  ])("ends in one pause after three, also when each time %s", async (_name, round) => {
+    const h = await fixing();
+    for (let rounds = 0; rounds < 12 && h.chats.get("chat")!.turnId; rounds++) {
+      await h.turnEnds({ push: newCommit() });
+      await round(h);
+      await minutes(3);
+    }
+    await minutes(30);
+    expect(h.sent).toHaveLength(3);
+    expect(h.row()).toMatchObject({ tries: 3, pausedAt: expect.any(Number) });
+    expect(h.notices.filter((notice) => notice.paused)).toHaveLength(1);
+  });
+
+  it("goes on with three new tries after a push by the person from here, once for each", async () => {
     const h = await paused();
     await h.push(sha("e"));
     expect(h.row()).toMatchObject({ pausedAt: null, tries: 0 });
@@ -292,6 +340,54 @@ describe("three tries", () => {
     await minutes(3);
     expect(h.sent).toHaveLength(1);
     expect(h.row()).toMatchObject({ tries: 1 });
+    // The bot's commit on top is the newest now, and the person's still the newest from here.
+    await h.turnEnds();
+    h.head = newCommit();
+    await minutes(3);
+    expect(h.row()).toMatchObject({ tries: 2 });
+  });
+
+  it("stays paused through pushes of others, and through anything that isn't a pass of what it told about", async () => {
+    const h = await paused();
+    await h.pushByOther(newCommit());
+    h.fail();
+    await minutes(3);
+    for (const checks of [
+      [check("test", "cancelled")], [check("lint", "success")], [check("test", "skipped"), check("lint", "success")],
+      [check("test", "success"), check("lint", null)], [check("test", "success"), check("lint", "cancelled")],
+      [check("test", "success"), check("test", "failure")],
+    ]) {
+      h.checks = checks;
+      await minutes(3);
+      expect(h.row()).toMatchObject({ tries: 3, pausedAt: expect.any(Number) });
+    }
+    expect(h.sent).toEqual([]);
+    expect(h.notices.filter((notice) => notice.paused)).toHaveLength(1);
+    h.checks = [check("test", "success"), check("lint", "skipped")];
+    await minutes(3);
+    expect(h.row()).toMatchObject({ tries: 0, pausedAt: null });
+  });
+
+  it("doesn't pause for a commit that isn't the newest any more, or after GitHub was disconnected", async () => {
+    const h = await fixing();
+    for (const head of ["b", "c"]) { await h.turnEnds({ push: sha(head) }); h.fail(); await minutes(3); }
+    await h.turnEnds({ push: sha("d") });
+    h.notices.length = 0;
+    h.fail();
+    h.whileReading = () => { h.whileReading = null; queueMicrotask(() => { h.head = sha("e"); h.runs(); }); };
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    expect(h.row()).toMatchObject({ pausedAt: null });
+    expect(h.notices).toEqual([]);
+    h.fail();
+    h.whileReading = () => { h.whileReading = null; h.connection = null; h.watch.connectionChanged(); };
+    await minutes(3);
+    expect(h.row()).toMatchObject({ pausedAt: null });
+    expect(h.notices).toEqual([]);
+    h.connection = 2;
+    h.watch.connectionChanged();
+    await minutes(3);
+    expect(h.row()).toMatchObject({ pausedAt: expect.any(Number) });
+    expect(h.notices).toEqual([expect.objectContaining({ paused: true })]);
   });
 
   it("goes on with three new tries after a pass, also one of the same commit", async () => {
@@ -305,12 +401,18 @@ describe("three tries", () => {
     expect(h.sent).toEqual([]);
   });
 
-  it("goes on with three new tries when the person switches it on again", async () => {
+  it("goes on with three new tries when the person switches it on again, also while the third turn still runs", async () => {
     const h = await paused();
     await h.on();
     await minutes(1);
     expect(h.sent).toHaveLength(1);
     expect(h.row()).toMatchObject({ pausedAt: null, tries: 1 });
+    for (const head of ["1", "2", "3"]) { h.head = h.pushed = sha(head); await minutes(3); }
+    expect(h.row()).toMatchObject({ pausedAt: expect.any(Number) });
+    h.sent.length = 0;
+    await h.on();
+    await minutes(1);
+    expect(h.sent).toEqual([expect.objectContaining({ join: true, headSha: sha("3") })]);
   });
 
   it("doesn't count the tries before a push by the person", async () => {
@@ -339,44 +441,45 @@ describe("three tries", () => {
   });
 });
 
-describe("whose commit it is", () => {
-  it("is the agent's when a turn of Auto-fix recorded making it", async () => {
+describe("the note again, after Retry or Resume", () => {
+  it("goes out as Auto-fix's own once more, and is the same try", async () => {
     const h = await fixing();
-    h.commits.set("turn-1", [sha("b")]);
-    h.pushed = null;
-    h.head = sha("b");
-    await h.turnEnds();
-    h.fail();
-    await minutes(3);
-    expect(h.row()).toMatchObject({ tries: 2 });
-  });
-
-  it("is the agent's while its turn still runs, and the note joins that turn", async () => {
-    const h = await fixing();
-    h.head = h.pushed = sha("b");
-    h.fail();
-    await minutes(3);
-    expect(h.sent[1]).toMatchObject({ join: true, turnId: "turn-1", headSha: sha("b") });
-    expect(h.row()).toMatchObject({ tries: 2 });
-  });
-
-  it("is the agent's when it goes on in the background after its turn, until the person writes", async () => {
-    const h = await fixing();
-    await h.turnEnds();
-    h.chats.get("chat")!.working = true;
-    await h.push(sha("b"));
-    h.chats.get("chat")!.working = false;
-    h.fail();
-    await minutes(3);
-    expect(h.row()).toMatchObject({ tries: 2 });
-    await h.turnEnds();
-    h.fix.personWrote("chat");
-    Object.assign(h.chats.get("chat")!, { turnId: "mine", working: true });
-    await h.push(sha("c"));
-    await h.turnEnds();
-    h.fail();
-    await minutes(3);
+    await h.turnEnds({ kind: "rate-limited" });
+    await h.fix.again("chat");
+    expect(h.sent).toHaveLength(2);
+    expect(h.row()).toMatchObject({ tries: 1, toldState: "told" });
+    await h.turnEnds({ kind: "provider-error" });
+    expect(h.row()).toMatchObject({ tries: 1, toldState: "ended" });
+    await h.fix.again("chat");
+    expect(h.sent).toHaveLength(3);
     expect(h.row()).toMatchObject({ tries: 1 });
+    // Its turn runs.
+    await h.fix.again("chat");
+    await h.fix.again("other");
+    expect(h.sent).toHaveLength(3);
+  });
+
+  it.each([
+    ["it is off", async (h: Harness) => { await h.off(); }],
+    ["the pull request was merged", async (h: Harness) => { h.prState = "merged"; }],
+    ["a newer commit is there", async (h: Harness) => { h.head = sha("b"); h.runs(); }],
+    ["the check passed after all", async (h: Harness) => { h.checks = [check("test", "success")]; }],
+    ["the chat is in plan mode", async (h: Harness) => { h.chats.get("chat")!.state = "no-turn"; }],
+  ])("isn't sent when %s", async (_name, change) => {
+    const h = await fixing();
+    await h.turnEnds({ kind: "rate-limited" });
+    await change(h);
+    await h.fix.again("chat");
+    await minutes(10);
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it("isn't sent while it is paused", async () => {
+    const h = await fixing();
+    for (const head of ["b", "c", "d"]) { await h.turnEnds({ push: sha(head) }); h.fail(); await minutes(3); }
+    await h.fix.again("chat");
+    await minutes(10);
+    expect(h.sent).toHaveLength(3);
   });
 });
 
@@ -489,11 +592,11 @@ describe("it ends", () => {
   });
 
   it.each([
-    ["closed", (h: Awaited<ReturnType<typeof running>>) => { h.prState = "closed"; }],
-    ["archived or removed", (h: Awaited<ReturnType<typeof running>>) => { h.workspaces.length = 0; }],
-    ["left for another branch", (h: Awaited<ReturnType<typeof running>>) => { h.branch = "main"; }],
-    ["given another pull request", (h: Awaited<ReturnType<typeof running>>) => { h.workspaces[0] = workspace("ws", 43); }],
-    ["without its chat", (h: Awaited<ReturnType<typeof running>>) => { h.chats.clear(); }],
+    ["closed", (h: Harness) => { h.prState = "closed"; }],
+    ["archived or removed", (h: Harness) => { h.workspaces.length = 0; }],
+    ["left for another branch", (h: Harness) => { h.branch = "main"; }],
+    ["given another pull request", (h: Harness) => { h.workspaces[0] = workspace("ws", 43); }],
+    ["without its chat", (h: Harness) => { h.chats.clear(); }],
   ])("when it is %s", async (_name, change) => {
     const h = await running();
     change(h);

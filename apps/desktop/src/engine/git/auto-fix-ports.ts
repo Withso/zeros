@@ -4,7 +4,7 @@ import { formatLocalLink } from "@zeros/protocol/local-orchestration";
 import { AUTO_FIX_WORDS, autoFixPrompt } from "../../../shared/auto-fix";
 import { getChat, type ChatRow } from "../db/chats";
 import { recordLocalMessageOrigin } from "../db/local-orchestration";
-import { getTurn } from "../db/turns";
+import { getTurn, hasTurnDuring } from "../db/turns";
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
 import { chatModeOf, resolveChildSettings } from "../local-orchestration/spawn-settings";
 import { opSettingsResolve } from "../settings/ops";
@@ -15,13 +15,19 @@ import { forkPushError, workspacePushTarget } from "./push-target";
 
 const ACCOUNT_FAILURES: ReadonlySet<string> = new Set(["auth-required", "verification-required", "cloud-credentials-unavailable", "rate-limited"]);
 
+const MADE_COMMIT = /^(?:(?:commit|revert|am)\b|cherry-pick: (?!fast-forward$)|(?:rebase|pull\b.*) ?\((?:pick|reword|edit|squash|fixup|continue)\):)|: Merge made by /;
+/** How far back a checkout's own history is read for the moment a commit was made. */
+const REFLOG_ENTRIES = 1_000;
+
 /** `AutoFix` over this engine's database, Git and chats. */
 export function autoFixPorts(host: {
   chats(): LocalEnginePorts | null;
   /** The agent goes on in the background after its turn. */
   worksInBackground(executionId: string): boolean;
+  agentsWork(workspaceId: string): boolean;
   workspaceOfFolder(folder: string): string | null;
   look(pullRequest: string): Promise<boolean>;
+  isNewest(pullRequest: string, headSha: string): Promise<boolean>;
   want(pullRequest: string): void;
   changed(): void;
   log(line: string): void;
@@ -38,6 +44,10 @@ export function autoFixPorts(host: {
       if (target?.fork) throw forkPushError(target);
     },
     pushedHead,
+    madeByPerson: async (workspace, commit) => {
+      const at = await madeAt(workspace.path, commit);
+      return at !== null && !host.agentsWork(workspace.id) && !hasTurnDuring(workspace, at, at + 999);
+    },
     chat: (chatId) => stateOf(chatId, host),
     chatWorkspace: (chatId) => {
       const chat = getChat(chatId);
@@ -46,6 +56,7 @@ export function autoFixPorts(host: {
     turnCommits: (chatId, turnId) => getTurn(chatId, turnId)?.commits ?? [],
     newTurnId: () => `user-${randomUUID()}`,
     look: host.look,
+    isNewest: host.isNewest,
     want: host.want,
     send: async (note) => {
       const chat = getChat(note.chatId), chats = host.chats();
@@ -54,6 +65,15 @@ export function autoFixPorts(host: {
     changed: host.changed,
     log: (line) => host.log(`[pull requests] ${line}`),
   };
+}
+
+/** When this checkout made the commit, to the second. Null for one that came from elsewhere, such as with a pull. */
+async function madeAt(checkout: string, commit: string): Promise<number | null> {
+  const { stdout } = await runGitRead(checkout, ["log", "--walk-reflogs", "--date=unix", "--format=%H %gd %gs", `--max-count=${REFLOG_ENTRIES}`, "HEAD"]);
+  // Newest first: a later checkout or reset to the same commit says nothing about where it is from.
+  const first = stdout.split("\n").findLast((line) => line.startsWith(`${commit} `));
+  const [, at, action] = /^\S+ HEAD@\{(\d+)\} (.*)$/.exec(first ?? "") ?? [];
+  return action !== undefined && MADE_COMMIT.test(action) ? Number(at) * 1_000 : null;
 }
 
 function stateOf(chatId: string, host: Parameters<typeof autoFixPorts>[0]): AutoFixChat {

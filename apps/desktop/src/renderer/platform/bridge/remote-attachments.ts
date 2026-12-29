@@ -2,7 +2,7 @@ import { ATTACHMENT_CHUNK_BYTES } from "@zeros/protocol/attachment-policy";
 import type { RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
 import { ATTACHMENT_LIMITS, type AttachmentPiece, type AttachmentProgress, type MessageFile } from "../../../../shared/remote-attachment-contract";
 import { blobBase64 } from "../../shared/lib/blob-base64";
-import { RemoteRefusedError } from "./remote-unavailable";
+import { noSpaceOn, RemoteRefusedError } from "./remote-unavailable";
 
 /** Why a file isn't on its computer, in words for the person. */
 export class RemoteFileError extends Error {}
@@ -17,8 +17,9 @@ const PROBLEMS = new Map(Object.entries({
   "not-connected": "Connect to that computer first.",
   "capability-not-granted": "This device may not run agents there.",
 }));
-const problem = (error: unknown) => error instanceof RemoteFileError ? error
-  : new RemoteFileError((error instanceof RemoteRefusedError && PROBLEMS.get(error.reason)) || "This file didn’t reach that computer. Send it again.", { cause: error });
+const wordsFor = (reason: string, computer?: string) => reason === "no-space" ? noSpaceOn(computer) : PROBLEMS.get(reason);
+const problem = (error: unknown, computer?: string) => error instanceof RemoteFileError ? error
+  : new RemoteFileError((error instanceof RemoteRefusedError && wordsFor(error.reason, computer)) || "This file didn’t reach that computer. Send it again.", { cause: error });
 
 /** How long a file that was taken out of the box stays there: cut and paste, and undo, bring it back at once. */
 const BACK_AGAIN_MS = 5_000;
@@ -41,6 +42,7 @@ export class RemoteAttachments {
 
   constructor(private readonly deps: {
     connected(hostId: string): boolean;
+    name(hostId: string): string | undefined;
     /** Rejects with the computer's refusal. */
     attach(target: RemoteWorkspaceTarget, piece: AttachmentPiece): Promise<AttachmentProgress>;
     detach(target: RemoteWorkspaceTarget, attachmentId: string): Promise<unknown>;
@@ -65,7 +67,7 @@ export class RemoteAttachments {
       else if (!await this.deps.has(target, attachmentId)) throw new RemoteRefusedError("attachment-missing");
     });
     this.lines.set(hostId, sending.catch(() => {}));
-    try { await sending; } catch (error) { throw problem(this.deps.connected(hostId) ? error : new RemoteRefusedError("not-connected")); }
+    try { await sending; } catch (error) { throw problem(this.deps.connected(hostId) ? error : new RemoteRefusedError("not-connected"), this.deps.name(hostId)); }
     this.there.add(attachmentId);
   }
 

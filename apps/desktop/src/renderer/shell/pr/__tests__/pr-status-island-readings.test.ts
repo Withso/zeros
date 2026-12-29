@@ -3,18 +3,21 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PR, PrChecksResult, PullRequestReading, Workspace } from "../../../platform/git";
-import { getPrIslandKind, resetPrIslandKindsForTesting } from "../pr-island-state-store";
+import { getPrIslandKind, publishPrReadingKind, resetPrIslandKindsForTesting } from "../pr-island-state-store";
 import { PrStatusIsland } from "../pr-status-island";
-import { notePullRequestReadings, resetPullRequestReadingsForTesting } from "../pull-request-readings";
+import { notePullRequestReadings, resetPullRequestReadingsForTesting, startPullRequestReadings } from "../pull-request-readings";
 
-const calls = vi.hoisted(() => ({ pr: vi.fn(), checks: vi.fn(), foreground: true }));
+const calls = vi.hoisted(() => ({ pr: vi.fn(), checks: vi.fn(), foreground: true, uncommitted: 0, refresh: 1 }));
 vi.mock("../../../platform/git", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../platform/git")>()),
   ghPrGet: calls.pr, ghPrChecks: calls.checks, ghPrSync: vi.fn(async () => false),
 }));
 vi.mock("../../workbench/tabs/changes-tab", () => ({
-  changeCountsForGeneration: vi.fn(async () => ({ uncommitted: 0 })),
+  changeCountsForGeneration: vi.fn(async () => ({ uncommitted: calls.uncommitted })),
   statusForGeneration: vi.fn(async () => ({ ahead: 0, behind: 0, conflicted: [] })),
+}));
+vi.mock("../../use-git-refresh-key", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()), useGitRefreshKey: () => calls.refresh,
 }));
 vi.mock("../../../state/use-document-active", () => ({ useDocumentActive: (active: boolean) => active && calls.foreground }));
 vi.mock("../../../state/archive-actions", () => ({ useArchiveWorkspace: () => vi.fn() }));
@@ -35,10 +38,13 @@ const list = (conclusion: string | null): PrChecksResult => ({
 });
 let n = 0, root: ReturnType<typeof createRoot> | null = null, host: HTMLElement;
 const show = async (id: string, path: string) => {
-  const workspace = { id, path, repoRoot: "/fixture/root", branch: "feature", baseBranch: "main", prNumber: 1, prState: "ready" } as Workspace;
   host = document.createElement("div");
-  const mounted = root = createRoot(host);
-  await act(async () => mounted.render(createElement(PrStatusIsland, { workspace, active: true, localDesktop: true })));
+  root = createRoot(host);
+  await render(id, path);
+};
+const render = (id: string, path: string, active = true) => {
+  const workspace = { id, path, repoRoot: "/fixture/root", branch: "feature", baseBranch: "main", prNumber: 1, prState: "ready" } as Workspace;
+  return act(async () => root!.render(createElement(PrStatusIsland, { workspace, active, localDesktop: true })));
 };
 const seen = (workspaceId: string, readAt: number, checks: PrChecksResult): PullRequestReading =>
   ({ workspaceId, prNumber: 1, readAt, source: "engine", pr: { ...pr } as never, checks });
@@ -48,6 +54,7 @@ beforeEach(() => {
   resetPrIslandKindsForTesting();
   resetPullRequestReadingsForTesting();
   calls.foreground = true;
+  calls.uncommitted = 0;
   calls.pr.mockReset().mockResolvedValue(pr);
   calls.checks.mockReset().mockResolvedValue(list(null));
   n += 1;
@@ -67,6 +74,38 @@ it("shows what the engine saw since its own look, also while Zeros is in the bac
   expect(host.textContent).toContain("1/1 check failed");
   expect(getPrIslandKind(id, 1)).toBe("unable-to-merge");
   expect(calls.checks).toHaveBeenCalledTimes(1);
+});
+
+it("lets the row follow a local edit while GitHub can't be reached, after the engine heard the window's own read", async () => {
+  const id = `ws_readings_${n}`, path = `/fixture/readings-${n}`;
+  calls.pr.mockResolvedValue({ ...pr, mergeableState: "clean" });
+  calls.checks.mockResolvedValue(list("success"));
+  await show(id, path);
+  const status = vi.fn(async () => ({ ahead: 0, behind: 0, conflicted: [] }) as never);
+  const reads = { list: async () => [{ ...seen(id, Date.now() + 5, list("success")), source: "window" as const }], status, counts: async () => ({ uncommitted: 0 }) as never, waitForAllChecks: () => false };
+  let stop = () => {};
+  await act(async () => { stop = startPullRequestReadings({ executionIdentity: { kind: "local" }, status: "connected", on: () => () => {}, onStatusChange: () => () => {} } as never, reads); });
+  expect(getPrIslandKind(id, 1)).toBe("ready-to-merge");
+  expect(status).not.toHaveBeenCalled();
+  const offline = () => new Promise<never>((_, reject) => { setTimeout(() => reject(new Error("offline")), 60); });
+  calls.pr.mockImplementation(offline);
+  calls.checks.mockImplementation(offline);
+  calls.uncommitted = 2;
+  calls.refresh += 1;
+  await render(id, path);
+  await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+  expect(getPrIslandKind(id, 1)).toBe("uncommitted");
+  await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 80); }); });
+  expect(getPrIslandKind(id, 1)).toBe("uncommitted");
+  stop();
+});
+
+it("gives the row back to the engine's readings once it is off screen", async () => {
+  const id = `ws_readings_${n}`, path = `/fixture/readings-${n}`;
+  await show(id, path);
+  await render(id, path, false);
+  await act(async () => { publishPrReadingKind(id, 1, "uncommitted", Date.now() + 1); });
+  expect(getPrIslandKind(id, 1)).toBe("uncommitted");
 });
 
 it("keeps its own look when the engine's began earlier", async () => {

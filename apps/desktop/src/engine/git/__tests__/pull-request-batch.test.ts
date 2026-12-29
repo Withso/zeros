@@ -1,6 +1,7 @@
 import type { Octokit } from "@octokit/rest";
 import { describe, expect, it, vi } from "vitest";
-import { createPullRequestBatchReader } from "../pull-request-batch";
+import { GitError } from "../errors";
+import { createPullRequestBatchReader, createPullRequestHeadReader, type PullRequestAnswer, type PullRequestReading } from "../pull-request-batch";
 
 const head = "a".repeat(40);
 const run = (name: string, conclusion: string | null, extra: Record<string, unknown> = {}) => ({
@@ -35,10 +36,17 @@ function reader(graphql: ReturnType<typeof vi.fn>, jobs = vi.fn(async () => ({
   failedAt: new Map([["test", 9]]),
 }))) {
   const oct = { graphql } as unknown as Octokit;
-  return { jobs, read: createPullRequestBatchReader({
-    withAuth: (call) => call(oct),
-    checksWithoutRollup: jobs,
-  }) };
+  const answers = createPullRequestBatchReader({ withAuth: (call) => call(oct), checksWithoutRollup: jobs });
+  /** Every reading by its number; throws what GitHub couldn't answer. */
+  const read = async (request: Parameters<typeof answers>[0]) => {
+    const readings = new Map<number, PullRequestReading>();
+    for await (const answer of answers(request)) {
+      if ("numbers" in answer) throw answer.error;
+      if (answer.reading) readings.set(answer.number, answer.reading);
+    }
+    return readings;
+  };
+  return { jobs, answers, read };
 }
 
 describe("reading a repository's pull requests in one request", () => {
@@ -134,4 +142,49 @@ describe("reading a repository's pull requests in one request", () => {
     const graphql = vi.fn(async () => { throw partly({ repository: null }, [{ type: "NOT_FOUND", path: ["repository"] }]); });
     await expect(reader(graphql).read({ owner: "o", repo: "r", numbers: [7] })).rejects.toMatchObject({ code: "GITHUB_REPO_NOT_INSTALLED" });
   });
+
+  const all = async (answers: AsyncIterable<PullRequestAnswer>) => {
+    const rows: PullRequestAnswer[] = [];
+    for await (const answer of answers) rows.push(answer);
+    return { read: rows.flatMap((row) => "numbers" in row ? [] : [row.number]).sort((a, b) => a - b), failed: rows.flatMap((row) => "numbers" in row ? [row.numbers] : []) };
+  };
+  const broken = () => new GitError({ code: "GITHUB_API_ERROR", message: "502" });
+  const numbersIn = (query: string) => [...query.matchAll(/p(\d+): pullRequest/g)].map((match) => Number(match[1]));
+  const numbers = Array.from({ length: 20 }, (_, index) => index + 1);
+
+  it("finds the one pull request that GitHub can't answer for", async () => {
+    const graphql = vi.fn(async (query: string) => {
+      if (numbersIn(query).includes(7)) throw broken();
+      return { repository: Object.fromEntries(numbersIn(query).map((number) => [`p${number}`, pull(number, null)])) };
+    });
+    const { read, failed } = await all(reader(graphql).answers({ owner: "o", repo: "r", numbers }));
+    expect(read).toEqual(numbers.filter((number) => number !== 7));
+    expect(failed).toEqual([[7]]);
+    expect(graphql.mock.calls.length).toBeLessThanOrEqual(11);
+  });
+
+  it("gives up after a few requests when GitHub can't answer for any, and at once when it refuses", async () => {
+    const graphql = vi.fn(async () => { throw broken(); });
+    const { read, failed } = await all(reader(graphql).answers({ owner: "o", repo: "r", numbers }));
+    expect(read).toEqual([]);
+    expect(failed.flat().sort((a, b) => a - b)).toEqual(numbers);
+    expect(graphql.mock.calls.length).toBeLessThanOrEqual(13);
+    const limited = vi.fn(async () => { throw new GitError({ code: "GITHUB_RATE_LIMITED", message: "no" }); });
+    expect((await all(reader(limited).answers({ owner: "o", repo: "r", numbers }))).failed).toEqual([numbers]);
+    expect(limited).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't take checks GitHub failed to look up for no checks, nor a pull request for a gone one", async () => {
+    const graphql = vi.fn(async () => { throw partly({ repository: { p7: null, p8: pull(8, null), p9: pull(9, [run("test", "SUCCESS")]) } },
+      [{ type: "INTERNAL", path: ["repository", "p7"] }, { type: "INTERNAL", path: ["repository", "p8", "commits", "nodes", 0, "commit", "statusCheckRollup"] }]); });
+    expect(await all(reader(graphql).answers({ owner: "o", repo: "r", numbers: [7, 8, 9] }))).toEqual({ read: [9], failed: [[7], [8]] });
+  });
+
+  it.each([["the repository's own branch", false, "o", false], ["the person's own copy", true, "ME", false], ["somebody else's copy", true, "someone", true], ["a copy that is gone", true, null, true]])(
+    "says whose branch it is: %s", async (_case, isCrossRepository, owner, othersFork) => {
+      const graphql = vi.fn(async () => ({ viewer: { login: "me" }, repository: { p7: { number: 7, state: "OPEN", isDraft: true, headRefOid: head,
+        isCrossRepository, headRepositoryOwner: owner && { login: owner } } } }));
+      const read = createPullRequestHeadReader({ withAuth: (call) => call({ graphql } as unknown as Octokit) });
+      await expect(read({ owner: "o", repo: "r", number: 7 })).resolves.toEqual({ headSha: head, state: "draft", othersFork });
+    });
 });

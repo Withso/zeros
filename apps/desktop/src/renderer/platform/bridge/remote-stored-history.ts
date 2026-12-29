@@ -6,7 +6,7 @@ import {
 } from "@zeros/protocol/remote-history";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { PanelHost } from "./remote-panel-requests";
-import { chatPrefix, stoppedStep, toolContent } from "./remote-transcripts";
+import { chatPrefix, interruptionOf, savedReplyPart, stoppedStep, toolContent } from "./remote-transcripts";
 import { RemoteRefusedError } from "./remote-unavailable";
 
 const PAGE = 200;
@@ -91,6 +91,8 @@ export class RemoteStoredHistory {
     return moved(chat);
   }
 
+  forgetChat(chatKey: string): void { this.chats.delete(chatKey); }
+
   forget(hostId?: string, workspaceId?: string): void {
     const prefix = chatPrefix(hostId, workspaceId);
     for (const key of this.chats.keys()) if (key.startsWith(prefix)) this.chats.delete(key);
@@ -140,7 +142,11 @@ function change(chat: Chat, changed: readonly RemoteHistoryRow[]): void {
 }
 
 function show(chat: Chat, opening?: AgentMessage): void {
-  chat.window = { messages: chat.rows.map(row => row.message), ...(opening && { opening: opening as AgentUserTurnMessage }) };
+  const messages = chat.rows.map(row => row.message);
+  if (opening) {
+    const [prompt, ...rest] = withInterruptions([opening, ...messages]);
+    chat.window = { messages: rest, opening: prompt as AgentUserTurnMessage };
+  } else chat.window = { messages: withInterruptions(messages) };
 }
 
 /** Whole, unless the chat begins before it is: the window takes a short page for the end. */
@@ -153,7 +159,22 @@ export async function olderStoredMessages(host: PanelHost, chatId: string, befor
     if (!older.hasOlder) break;
     before = older.rows[0]!.msgId;
   }
-  return messages;
+  return withInterruptions(messages);
+}
+
+/** Only the opening prompt carries the Mac's reason. Its saved replies use the
+ * prompt's message id, even while the live events have a different turn id. */
+function withInterruptions(messages: AgentMessage[]): AgentMessage[] {
+  if (!messages.some(row => "interruption" in row)) return messages;
+  const saved = new Set(messages.filter(savedReplyPart).map(row => row.turnId));
+  return messages.map(row => {
+    if (row.kind !== "text" || row.role !== "user" || !("interruption" in row) || typeof row.interruption !== "string") return row;
+    const { interruption, ...prompt } = row;
+    return { ...prompt, turnSummary: {
+      remoteInterruption: interruptionOf(interruption, saved.has(row.id)), agentId: null, ord: 0, summary: null,
+      startedAt: row.createdAt, endedAt: null, stopReason: null, status: "failed", files: [],
+    } };
+  });
 }
 
 const stored = (row: RemoteHistoryRow): Row => ({ ord: row.ord, message: messageOf(row) });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { configureCloudTeamOwnership, configureOrganizationPlans, configuredDatabaseContext, SYSTEM_DATABASE_CONTEXT } from "../../db-context.js";
+import { configureCloudTeamOwnership, configuredDatabaseContext, SYSTEM_DATABASE_CONTEXT } from "../../db-context.js";
 import { createMigrationPool, withSystemTx } from "../../db.js";
 import { manageAccountPro } from "../../manage-account-pro.js";
 import { manageStaffRole, validateStaffRoleRequest } from "../../manage-staff.js";
@@ -18,7 +18,6 @@ database("organization access during account changes", () => {
 
   async function setup(staff: boolean, own: boolean) {
     f = await executionFixture(pool, { teamOwnership: true });
-    configureOrganizationPlans(pool, true);
     const org = f.organizationId;
     await pool.query("UPDATE users SET staff_role='platform_owner' WHERE id=$1", [f.outsider.id]);
     const subject = own ? f.creator : f.viewer;
@@ -66,14 +65,12 @@ database("organization access during account changes", () => {
   }
 
   for (const kind of ["account", "staff"]) {
-    it.each([true, false].flatMap(enabled => [true, false].map(own => ({ enabled, own }))))(
-      `ends ${kind} Pro on the operator pool, plans $enabled, workspace belongs to the subject $own`, async ({ enabled, own }) => {
+    it.each([true, false])(
+      `ends ${kind} Pro on the operator pool, workspace belongs to the subject %s`, async own => {
         const read = await setup(kind === "staff", own);
         const before = await read();
         expect(before).toEqual({ creator: f.creator.id, turn: "active", prompt: "queued", cancelled: false });
-        // Start under the assignment so even a sixth free member has work running when we roll back.
-        configureOrganizationPlans(pool, enabled);
-        vi.stubEnv("ORGANIZATION_PLANS_ENABLED", String(enabled));
+        vi.stubEnv("ORGANIZATION_PLANS_ENABLED", undefined);
         vi.stubEnv("ZEROS_CLOUD_TEAM_OWNERSHIP", "1");
         const operator = createMigrationPool(databaseUrl);
         configureCloudTeamOwnership(operator, true);
@@ -81,14 +78,12 @@ database("organization access during account changes", () => {
         try { await endBenefit(operator, kind === "staff", subject); } finally { await operator.end(); }
         const state = await withSystemTx(pool, async tx => (await tx.query(`SELECT auth_revision,account_pro_active(id) AS pro,
           organization_member_on_hold($1,id,10,5) AS held FROM users WHERE id=$2`, [f.organizationId, subject.id])).rows[0]);
-        expect(state).toMatchObject({ pro: false, held: !enabled });
-        const expected = !enabled ? { creator: null, turn: "revoked" } :
-          own ? { creator: f.creator.id, turn: "revoked" } : before;
+        expect(state).toMatchObject({ pro: false, held: false });
+        const expected = own ? { creator: f.creator.id, turn: "revoked" } : before;
         expect(await read()).toMatchObject(expected);
         await f.cp.execution.maintenance.workspace(f.workspace.id);
         expect(await read()).toMatchObject(expected);
-        if (!enabled) expect(await read()).toMatchObject({ prompt: "cancelled", cancelled: true });
-        if (own && enabled) {
+        if (own) {
           // The old account revision is revoked even though the organization still covers this person.
           f.creator.accountRevision = Number(state.auth_revision);
           f.creator.staffRole = null;

@@ -7,7 +7,7 @@ import type { RemoteHostEventView, RemoteHostPrompt, RemoteHostSnapshot } from "
 export interface RemoteNotice {
   chatId: string;
   workspaceName: string;
-  kind: AgentNotificationKind;
+  kind: AgentNotificationKind | "interrupted";
   /** The request, or the turn that ended: each alerts once. */
   about: string;
 }
@@ -53,9 +53,9 @@ export class RemoteNotices {
     if (snapshot) {
       host.names = new Map(snapshot.workspaces.map(row => [row.workspaceId, row.title?.trim() || computer]));
       for (const { workspaceId, chatId, entries } of snapshot.transcripts) {
-        const ended = new Map(entries.flatMap(entry => entry.kind === "done" ? [[entry.turnId, entry.stopReason]] : []));
+        const ended = new Map(entries.flatMap(entry => entry.kind === "done" ? [[entry.turnId, entry] as const] : []));
         // One that ended while this Mac was away is news only when this Mac knew it ran.
-        for (const [turnId, stopReason] of ended) if (host.mine.has(turnId)) this.done(hostId, host, turnId, { workspaceId, chatId }, stopReason);
+        for (const [turnId, end] of ended) if (host.mine.has(turnId)) this.done(hostId, host, turnId, { workspaceId, chatId }, end);
         for (const entry of entries) if (entry.kind === "user" && entry.sender && !ended.has(entry.turnId)) this.sent(host, reader, entry.turnId, { workspaceId, chatId }, entry.sender);
       }
     }
@@ -71,7 +71,7 @@ export class RemoteNotices {
       host.namesSenders = true;
       if (event.state === "running" && event.turnId) this.sent(host, reader, event.turnId, event, event.sender);
     } else if (event.kind === "permission" || event.kind === "question") this.ask(hostId, host, event);
-    else if (event.kind === "done") this.done(hostId, host, event.turnId, event, event.stopReason);
+    else if (event.kind === "done") this.done(hostId, host, event.turnId, event, event);
   }
 
   /** It no longer waits for this person, wherever it was answered. */
@@ -151,14 +151,15 @@ export class RemoteNotices {
     this.sink.close(remoteScopedId({ hostId, workspaceId: asked.workspaceId }, asked.chatId), requestId);
   }
 
-  private done(hostId: string, host: Host, turnId: string, { workspaceId, chatId }: Place, stopReason: string): void {
+  private done(hostId: string, host: Host, turnId: string, { workspaceId, chatId }: Place, { stopReason, interruption }: { stopReason: string; interruption?: string }): void {
     const own = host.mine.delete(turnId) || !host.namesSenders;
     for (const [id, asked] of host.asked) if (asked.turnId === turnId) this.settle(hostId, host, id);
     if (!own || stopReason === "cancelled") return;
-    this.show(hostId, host, { workspaceId, chatId }, stopReason === "end_turn" ? "finished" : "failed", turnId);
+    const kind = stopReason === "interrupted" && interruption ? "interrupted" : stopReason === "end_turn" ? "finished" : "failed";
+    this.show(hostId, host, { workspaceId, chatId }, kind, turnId);
   }
 
-  private show(hostId: string, host: Host, { workspaceId, chatId }: Place, kind: AgentNotificationKind, about: string): void {
+  private show(hostId: string, host: Host, { workspaceId, chatId }: Place, kind: RemoteNotice["kind"], about: string): void {
     this.sink.show({ chatId: remoteScopedId({ hostId, workspaceId }, chatId), workspaceName: host.names.get(workspaceId) ?? host.computer, kind, about });
   }
 }

@@ -35,7 +35,7 @@ import { cloudAgentCredentialKeys } from "../agent-credentials/agent-credentials
 import type { CloudAgentCredentialMaterial } from "../agent-credentials/agent-credential-envelope.js";
 import { createCloudV2AgentLogins, createCloudV2CodexRefresh } from "./agent-logins.js";
 import { BoatCloudV2Compute } from "./boat.js";
-import { CloudMachineSizes, internalMachinePlan } from "./machine-sizes.js";
+import { CloudMachineSizes, machineSizeByPlan } from "./machine-sizes.js";
 import { CloudV2DeletionReceipts } from "./boat-deletions.js";
 import type { CloudV2ControlFrame } from "./contract.js";
 import { CLOUD_V2_AUTOMATIC_BASE_BUDGET, CloudV2ComputerBuilder, CloudV2Computers } from "./computer.js";
@@ -223,7 +223,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
   const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
   const starts = new CloudStartRecords(pool);
-  const organizationLimits = config.organizationLimits === "note" ? new OrganizationLimits(pool, console) : undefined;
+  const organizationLimits = new OrganizationLimits(pool, console);
   const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits, v2.agentProgress, previewBotHomes);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
@@ -252,7 +252,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, { channel: config.deploymentChannel, ...(previewScope ? { previewScope } : {}), cleanMachines: v2.cleanMachines ?? false,
     freeStartsOnly: v2.freeStartsOnly === true,
-    ...(largeMachines ? { largeMachines: largeMachines === "internal" ? internalMachinePlan(pool) : largeMachines } : {}),
+    ...(largeMachines ? { largeMachines: largeMachines === "plan" ? machineSizeByPlan(pool) : largeMachines } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
     unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
   const machineSizes = roles.lifecycle && largeMachines ? new CloudMachineSizes(pool, compute, largeMachines) : undefined;
@@ -1377,7 +1377,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),
     organizationLimits,
-    startOrganizationLimits: () => organizationLimits?.start({ count: roles.lifecycle }) ?? (async () => {}),
+    startOrganizationLimits: () => organizationLimits.start({ count: roles.lifecycle }),
     startLocalCommands: (wakes?: WorkerWakes) => {
       if (!roles.lifecycle) return async () => {};
       const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true,devicePairings);

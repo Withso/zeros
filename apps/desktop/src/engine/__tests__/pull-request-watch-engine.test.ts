@@ -15,7 +15,7 @@ type Host = Parameters<typeof pullRequestWatchPorts>[0];
 interface Internals {
   running: boolean;
   desktopWrite?: (line: string) => void;
-  pullRequests: { watch: PullRequestWatch; host: Host };
+  pullRequests: { watch: PullRequestWatch; host: Host; setOrganizations(ids: readonly string[]): void };
   handleHostControlLine(line: string): void;
   emitTurnState(prompt: Record<string, unknown>, state: string): void;
   desktopEndpoint(): { attach(write: (line: string) => void, access: Record<string, unknown>): { detach(): void } };
@@ -96,5 +96,19 @@ describe("the engine's reader of pull requests", () => {
     await expect(engine.workspace.handle("gh.prObserved", { workspaceIds: ["b"] }, { hostLocalResources: true, remote: false, ...observations } as never)).resolves.toEqual([]);
     expect(engine.workspace.isRemoteAllowed("gh.prObserved")).toBe(false);
     await expect(engine.workspace.handle("gh.prObserved", {}, { hostLocalResources: false, remote: true })).rejects.toThrow();
+  });
+
+  it("learns from this Mac's window alone which organizations the signed-in person has", async () => {
+    const engine = make(), watch = spies(engine);
+    const own = { hostLocalResources: true, remote: false, setPullRequestOrganizations: engine.pullRequests.setOrganizations } as never;
+    expect(engine.pullRequests.host.hasOrganization("one")).toBe(false);
+    await engine.workspace.handle("gh.prOrganizations", { organizationIds: ["one", 2] }, own);
+    expect(["one", "two"].map(engine.pullRequests.host.hasOrganization)).toEqual([true, false]);
+    expect(watch.connectionChanged).toHaveBeenCalledOnce();
+    await engine.workspace.handle("gh.prOrganizations", { organizationIds: [] }, own);
+    expect(engine.pullRequests.host.hasOrganization("one")).toBe(false);
+    expect(engine.workspace.isRemoteAllowed("gh.prOrganizations")).toBe(false);
+    await expect(engine.workspace.handle("gh.prOrganizations", { organizationIds: ["one"] }, { hostLocalResources: false, remote: true })).rejects.toThrow();
+    expect(engine.pullRequests.host.hasOrganization("one")).toBe(false);
   });
 });

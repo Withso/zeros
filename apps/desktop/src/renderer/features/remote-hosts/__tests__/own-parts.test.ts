@@ -18,6 +18,7 @@ const OWN_PARTS: Record<string, string> = {
   "features/remote-hosts/remote-approvals.tsx": `${REPLACED}the approval card.`,
   "features/remote-hosts/remote-chat-dock.tsx": "Answers the shared message box for a chat there. It draws only what came back unsent and \"You can’t run agents\".",
   "features/remote-hosts/remote-computer-expired.tsx": "Says that the computer isn't connected, and what brings it back. This Mac and Cloud are never paired.",
+  "features/remote-hosts/remote-interruption.tsx": "Continue checks access and the other computer's queue, then saves the message through the same queue as the message box.",
   "features/remote-hosts/remote-share-dialog.tsx": "Asks before a repository is shared with a computer, which this Mac and Cloud don't need.",
   "features/settings/agents-elsewhere.tsx": SETTINGS,
   "features/settings/kept-approvals.tsx": SETTINGS,

@@ -39,7 +39,7 @@ import { startPersonalPreferencesSync } from "./features/settings/personal-prefe
 import { startAgentPreferencesSync } from "./features/settings/agent-preferences-sync";
 import { startSettingsNoticesSync } from "./features/settings/settings-notices";
 import { startAutoFix } from "./shell/pr/auto-fix";
-import { startPullRequestReadings } from "./shell/pr/pull-request-readings";
+import { startPullRequestOrganizations, startPullRequestReadings } from "./shell/pr/pull-request-readings";
 import {
   BridgeProvider,
   useBridge,
@@ -614,6 +614,10 @@ function ReloadOnProjectChange() {
     [bridge],
   );
   useEffect(() => (bridge ? startAutoFix(bridge) : undefined), [bridge]);
+  useEffect(
+    () => (bridge ? startPullRequestOrganizations(bridge) : undefined),
+    [bridge],
+  );
 
   // Import legacy localStorage settings into the engine's TOML files at app boot,
   // not only when Settings opens. The personal repo file is created only after

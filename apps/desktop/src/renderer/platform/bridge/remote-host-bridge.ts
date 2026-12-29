@@ -540,6 +540,7 @@ export class RemoteHostBridge implements RemoteRouter {
   /** The files that go to a computer before the message that names them. */
   readonly attachments = new RemoteAttachments({
     connected: hostId => this.connectedHost(hostId),
+    name: hostId => this.hosts.get(hostId)?.name,
     attach: async (target, piece) => {
       const answer = await this.operate({ kind: "workspace", ...target }, "chats.attach", piece);
       if (!answer.ok) throw refusedBy(answer);
@@ -896,6 +897,9 @@ export class RemoteHostBridge implements RemoteRouter {
         if (event.kind === "done" || event.kind === "message") this.rows.worked(hostId, event.workspaceId);
         this.transcripts.receive(hostId, event);
         const chatKey = remoteScopedId({ hostId, workspaceId: event.workspaceId }, event.chatId);
+        // A Mac records the reason outside Local's change cursor. Reread the
+        // opening prompt even if none of its stored text changed.
+        if (event.kind === "done" && event.interruption) this.stored.forgetChat(chatKey);
         this.queues.event(chatKey, event);
         this.chatAgents.event(chatKey, event.kind);
         this.changed(hostId, event);

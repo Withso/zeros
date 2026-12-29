@@ -3,7 +3,7 @@ import {
   FIX_ROOT_CAUSE, githubJob, jobLogCommand, LOG_WHILE_RUNNING, logOnDetailsPage, publishInstruction, withRepositoryInstructions,
 } from "./fix-check-prompt";
 
-/** Failed tries in a row, without a pass or a person's push between them, before Auto-fix pauses. */
+/** Failed tries in a row, without a pass or the person's own push from this computer between them, before Auto-fix pauses. */
 export const AUTO_FIX_TRIES = 3;
 
 /** Every word a person reads about Auto-fix. */
@@ -15,8 +15,6 @@ export const AUTO_FIX_WORDS = {
   couldNotTurnOn: "Couldn't turn on Auto-fix",
   couldNotTurnOff: "Couldn't turn off Auto-fix",
   noChat: "Open or start a chat in this workspace first.",
-  noPullRequest: "This workspace's pull request isn't open.",
-  noBranch: "Check out a branch in this workspace first.",
   note: "Check failed",
   noteDetail: (checks: readonly string[], prNumber: number): string =>
     `${oneLine(checks[0] ?? "", NAME_CHARS)}${checks.length > 1 ? ` and ${checks.length - 1} more` : ""} on #${prNumber}`,

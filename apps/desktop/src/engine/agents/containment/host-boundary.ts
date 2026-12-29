@@ -125,6 +125,8 @@ export interface HostExecutionBoundaryOptions {
   readonly projectRoot?: string;
   readonly supervisorScript?: string;
   readonly linuxOomScoreAdj?: number;
+  /** A new memory group for a supervised program, or null where there are none. */
+  readonly linuxGroup?: (request: BoundarySpawnRequest) => string | null;
   readonly supervisorRuntime?: string;
   /** Test seam for simulating an engine that died while its child remains. */
   readonly ownerProcessId?: number;
@@ -789,6 +791,7 @@ export class HostExecutionBoundary implements ExecutionBoundary {
 
   private readonly supervisorScript: string;
   private readonly linuxOomScoreAdj?: number;
+  private readonly linuxGroup?: HostExecutionBoundaryOptions["linuxGroup"];
   private readonly supervisorRuntime: string;
   private readonly ownerProcessId: number;
   private readonly retainSessionDirectories: boolean;
@@ -800,6 +803,7 @@ export class HostExecutionBoundary implements ExecutionBoundary {
 
   constructor(options: HostExecutionBoundaryOptions = {}) {
     this.linuxOomScoreAdj = options.linuxOomScoreAdj;
+    this.linuxGroup = options.linuxGroup;
     this.supervisorScript =
       options.supervisorScript ??
       process.env.ZEROS_HOST_SUPERVISOR_SCRIPT ??
@@ -1141,6 +1145,7 @@ export class HostExecutionBoundary implements ExecutionBoundary {
             ? { ELECTRON_RUN_AS_NODE: "1" }
             : {}),
         };
+        const group = this.linuxGroup?.(spawnRequest);
         const args = [
           supervisor.script,
           "--pending",
@@ -1163,6 +1168,7 @@ export class HostExecutionBoundary implements ExecutionBoundary {
           ...(process.platform === "linux" && this.linuxOomScoreAdj !== undefined
             ? ["--oom-score-adj", String(this.linuxOomScoreAdj)]
             : []),
+          ...(group ? ["--memory-group", group] : []),
           "--",
           spawnRequest.command,
           ...spawnRequest.args,

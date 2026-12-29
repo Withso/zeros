@@ -6,8 +6,8 @@ import { resolveRepoGit } from "../settings/repo-git";
 import { branchDisplayName } from "./branch-naming";
 import { engineGithubTokenStore, getSeededGithubCredential } from "./engine-token-store";
 import { assertSafeGitRef, runGitRead } from "./git-exec";
-import { readPullRequestBatch, readRequiredCheckNames, recordWorkspacePr, syncWorkspacePr } from "./github";
-import { countGithubRequests, githubClockOffset, githubRateLimits } from "./github-rate-limit";
+import { readGithubRateLimits, readPullRequestBatch, readPullRequestHead, readRequiredCheckNames, recordWorkspacePr, syncWorkspacePr } from "./github";
+import { countGithubRequests, githubNow, githubRateLimits } from "./github-rate-limit";
 import { workspacePushTarget } from "./push-target";
 import type { PullRequestWatchDependencies, WatchedWorkspace } from "./pull-request-watch";
 import { getWorkspaceById, getWorkspaceMeta, listWorkspaceIdsWithMeta, listWorkspaces, setWorkspaceMeta } from "./state";
@@ -27,26 +27,30 @@ export function pullRequestWatchPorts(host: {
   changed(workspaceIds: string[]): void;
   rowsChanged(): void;
   notify(notice: FailedChecks): void;
+  /** Whether the signed-in person has this organization. False until the window has said so. */
+  hasOrganization(organizationId: string): boolean;
   /** Kept at debug level by the desktop. */
   log(line: string): void;
 }, autoFix?: PullRequestWatchDependencies["autoFix"]): PullRequestWatchDependencies {
   return {
     autoFix,
-    workspaces: watchedWorkspaces,
+    workspaces: () => watchedWorkspaces().filter((workspace) => !workspace.organizationId || host.hasOrganization(workspace.organizationId)),
     connection: () => getSeededGithubCredential() ? engineGithubTokenStore.generation?.() ?? 0 : null,
+    readLimits: readGithubRateLimits,
     read: readPullRequestBatch,
+    readHead: readPullRequestHead,
     requiredNames: readRequiredCheckNames,
     discover: async (workspaceId, headSha) => {
       if (await syncWorkspacePr(workspaceId, { headSha })) host.rowsChanged();
     },
     pushedHead,
-    record: recordWorkspacePr,
+    record: (workspace, pr) => recordWorkspacePr(workspace, pr, { mergeWaits: true }),
     rowsChanged: host.rowsChanged,
     toldCommit: (workspaceId) => getWorkspaceMeta(workspaceId, TOLD_COMMIT),
     tellCommit: (workspaceId, commit) => setWorkspaceMeta(workspaceId, TOLD_COMMIT, commit),
     count: countGithubRequests,
     limits: githubRateLimits,
-    clockOffset: githubClockOffset,
+    githubNow,
     notify: ({ workspaceIds, ...notice }) => {
       const origins = localWorkspaceOrigins();
       const workspaces = workspaceIds.flatMap((id) => {

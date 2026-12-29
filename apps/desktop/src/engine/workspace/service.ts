@@ -2931,7 +2931,8 @@ export class WorkspaceService {
       /** What the engine last read about each open pull request; this Mac's window only. */
       pullRequestReadings?: () => WorkspacePullRequest[];
       /** The Auto-fix switches; this Mac's window only. */
-      autoFix?: Pick<AutoFix, "list" | "set">;
+      autoFix?: Pick<AutoFix, "list" | "set" | "again">;
+      setPullRequestOrganizations?: (organizationIds: readonly string[]) => void;
     } = {},
   ): Promise<unknown> {
     if (designReplyCarriesFrames(op) && !opts.designReplyShaped) {
@@ -5773,12 +5774,19 @@ export class WorkspaceService {
           throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
         return opts.pullRequestReadings().filter((reading) =>
           !Array.isArray(params.workspaceIds) || params.workspaceIds.includes(reading.workspaceId));
+      case "gh.prOrganizations":
+        if (remote || !opts.setPullRequestOrganizations)
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
+        opts.setPullRequestOrganizations(strArr(params, "organizationIds"));
+        return null;
 
       case "gh.autoFix":
       case "gh.setAutoFix":
+      case "gh.autoFixAgain":
         if (remote || !opts.autoFix) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Auto-fix stays on its own computer." });
         if (op === "gh.setAutoFix")
           await opts.autoFix.set({ workspaceId: reqStr(params, "workspaceId"), prNumber: Number(params.prNumber), chatId: optStr(params, "chatId") ?? null, on: params.on === true });
+        if (op === "gh.autoFixAgain") await opts.autoFix.again(reqStr(params, "chatId"));
         return opts.autoFix.list();
 
       // ── The remaining database-touching operations moved off

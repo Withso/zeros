@@ -4425,7 +4425,7 @@ describe("shared host turns", () => {
     await flush();
     expect(host.prompts()).toEqual(["first"]);
     expect(host.events.map(row => row.event)).toContainEqual(expect.objectContaining({
-      kind: "done", turnId: host.turnId, stopReason: "interrupted",
+      kind: "done", turnId: host.turnId, stopReason: "interrupted", interruption: "unknown",
     }));
     expect(host.db.prepare("SELECT COUNT(*) AS n FROM host_prompt_queue WHERE turn_id IS NULL").get()).toEqual({ n: 2 });
     host.accounts.delete(OTHER);
@@ -4433,6 +4433,46 @@ describe("shared host turns", () => {
     await host.adapter.expirePending();
     await flush();
     expect(host.prompts()).toEqual(["first", "eligible"]);
+  });
+
+  it("ends a queued message that failed to start without calling it a restart", async () => {
+    const host = await sharedChat();
+    await host.run(host.send(other, "next"));
+    host.port.explode.add("startTurn");
+    host.finish();
+    await flush();
+    const end = { kind: "done", stopReason: "interrupted", interruption: "unknown" };
+    expect(host.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries.at(-1)).toMatchObject(end);
+    expect(host.events.map(row => row.event)).toContainEqual(expect.objectContaining(end));
+  });
+
+  it("does not promise saved output after a failed write during shutdown", async () => {
+    const host = await sharedChat();
+    vi.spyOn(host.transcript, "append").mockImplementationOnce(() => { throw new Error("full"); });
+    host.adapter.onAgentEvent({ kind: "text", turnId: host.turnId, text: "lost" });
+    host.adapter.stopQueuedTurns();
+    host.finish();
+    await flush();
+    expect(host.events.at(-1)?.event).toMatchObject({ kind: "done", interruption: "recovered" });
+    expect(host.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries.slice(-2))
+      .toMatchObject([{ kind: "gap" }, { kind: "done", interruption: "recovered" }]);
+  });
+
+  it("saves the shutdown reason separately and keeps the old transcript and database version", async () => {
+    const host = await sharedChat();
+    const version = () => host.db.prepare("SELECT MAX(version) FROM schema_migrations").pluck().get();
+    expect(version()).toBe(41);
+    host.adapter.stopQueuedTurns();
+    host.finish();
+    await flush();
+    const end = { kind: "done", stopReason: "interrupted", interruption: "restart" };
+    expect(host.events.at(-1)?.event).toMatchObject(end);
+    expect(host.db.prepare("SELECT body FROM host_transcript WHERE kind = 'done'").all()).toEqual([{ body: "interrupted" }]);
+    expect(version()).toBe(41);
+    host.db.close();
+    const reopened = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink }, undefined, host.directory, undefined, true);
+    expect(reopened.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries
+      .filter(entry => entry.kind === "done")).toEqual([expect.objectContaining(end)]);
   });
 
   it.each([
@@ -4451,7 +4491,7 @@ describe("shared host turns", () => {
     await end(host);
     await flush();
     expect(host.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries.filter(entry => entry.kind === "done"))
-      .toEqual([expect.objectContaining({ turnId: host.turnId, stopReason })]);
+      .toEqual([expect.objectContaining({ turnId: host.turnId, stopReason, ...(stopReason === "interrupted" && { interruption: "unknown" }) })]);
   });
 
   it("preserves an away pause even if the directory returns before anyone resumes", async () => {
@@ -4521,6 +4561,64 @@ describe("shared host turns", () => {
     expect(overflow).toMatchObject({ ok: false, error: { code: "queue-full" } });
   });
 
+  it.each([false, true])("honors a saved Stop when the host crashes before cancellation finishes, another device sent=%s", async sent => {
+    const host = await sharedChat();
+    vi.spyOn(host.port, "cancelTurn").mockResolvedValue({ cancelled: true });
+    expect(await host.stop(me, host.turnId)).toMatchObject({ result: { cancelled: true } });
+    if (sent) {
+      expect(await host.run(host.send(second, "next"))).toMatchObject({ result: { state: "queued" } });
+      expect((await queueOf(host)).paused).toBeNull();
+    }
+    host.db.close();
+    const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink }, undefined, host.directory, undefined, true);
+    const end = restarted.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries
+      .find(entry => entry.turnId === host.turnId && entry.kind === "done");
+    expect(end).toMatchObject({ kind: "done", stopReason: "cancelled" });
+    expect(end).not.toHaveProperty("interruption");
+    expect(restarted.db.prepare("SELECT reason FROM host_turn_interruptions WHERE turn_id = ?").get(host.turnId)).toBeUndefined();
+  });
+
+  it("still acknowledges Stop if only the turn marker cannot be saved", async () => {
+    const host = await sharedChat();
+    vi.spyOn(host.port, "cancelTurn").mockResolvedValue({ cancelled: true });
+    host.db.exec("CREATE TRIGGER reject_cause BEFORE INSERT ON host_turn_interruptions BEGIN SELECT RAISE(ABORT, 'metadata'); END");
+    expect(await host.stop(me, host.turnId)).toMatchObject({ result: { cancelled: true } });
+    expect((await queueOf(host)).paused).toMatchObject({ reason: "stopped" });
+  });
+
+  it("reports an unknown interruption live when only the reason cannot be written", async () => {
+    const host = await sharedChat();
+    host.db.exec("CREATE TRIGGER reject_cause BEFORE INSERT ON host_turn_interruptions BEGIN SELECT RAISE(ABORT, 'metadata'); END");
+    host.adapter.stopQueuedTurns();
+    host.finish();
+    await flush();
+    expect(host.events.at(-1)?.event).toMatchObject({ kind: "done", stopReason: "interrupted", interruption: "unknown" });
+  });
+
+  it("retains the ending across two boots if writing the recovery reason fails", async () => {
+    const host = await sharedChat();
+    host.db.exec("CREATE TRIGGER reject_cause BEFORE INSERT ON host_turn_interruptions BEGIN SELECT RAISE(ABORT, 'metadata'); END");
+    const scope = { workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 };
+    let db = host.db;
+    for (let boot = 0; boot < 2; boot++) {
+      db.close();
+      const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink }, undefined, host.directory, undefined, true);
+      db = restarted.db;
+      expect.soft(restarted.transcript.window(scope).entries.slice(-2)).toMatchObject([
+        { kind: "gap" }, { kind: "done", stopReason: "interrupted", interruption: "unknown" },
+      ]);
+    }
+  });
+
+  it("refuses the same operation from a second device belonging to the same person", async () => {
+    const host = await sharedChat();
+    const first = host.send(me, "continue");
+    expect((await host.run(first)).ok).toBe(true);
+    const again = request("AGENT_PROMPT", host.destination, first.params, second, first.input.operationId);
+    expect((await host.run(again)).ok).toBe(false);
+    expect(host.db.prepare("SELECT COUNT(*) FROM host_prompt_queue WHERE turn_id IS NULL").pluck().get()).toBe(1);
+  });
+
   it("recovers only the waiting prompt on a fresh provider and database connection", async () => {
     const host = await sharedChat();
     const next = host.send(other, "waiting");
@@ -4538,7 +4636,7 @@ describe("shared host turns", () => {
     await flush();
     expect.soft(await restarted.adapter.status(other, next.input, next.params)).toMatchObject({ ok: true, result: { state: "running" } });
     expect.soft(restarted.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries)
-      .toContainEqual(expect.objectContaining({ turnId: host.turnId, kind: "done", stopReason: "interrupted" }));
+      .toContainEqual(expect.objectContaining({ turnId: host.turnId, kind: "done", stopReason: "interrupted", interruption: "recovered" }));
     expect(start.mock.calls.map(([input]) => input.prompt)).toEqual(["waiting"]);
   });
 

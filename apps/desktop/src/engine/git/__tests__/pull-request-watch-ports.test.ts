@@ -7,7 +7,7 @@ import { closeZerosDb, openZerosDb } from "../../db";
 import { recordFamilyWorkspace } from "../../db/local-orchestration";
 import { seedGithubCredential } from "../engine-token-store";
 import { pullRequestWatchPorts } from "../pull-request-watch-ports";
-import { getWorkspaceMeta, insertWorkspace, setStateRootForTesting, updateWorkspace } from "../state";
+import { getWorkspaceById, getWorkspaceMeta, insertWorkspace, setStateRootForTesting, updateWorkspace } from "../state";
 import type { Workspace } from "../types";
 
 let root: string, repo: string, other: string;
@@ -24,7 +24,8 @@ const row = (id: string, extra: Partial<Workspace> = {}): Workspace => ({
   id, repoSlug: "app", repoRoot: repo, branch: "work", baseBranch: "main", baseSha: "", path: repo, agentId: null, status: "in-progress",
   prNumber: null, prState: null, prUrl: null, stack: null, createdAt: 1, archivedAt: null, notes: null, placement: "local", organizationId: null, ...extra,
 } as Workspace);
-const host = () => ({ changed: vi.fn(), rowsChanged: vi.fn(), notify: vi.fn(), log: vi.fn() });
+const ORGANIZATION = "11111111-1111-4111-8111-111111111111";
+const host = (...organizations: string[]) => ({ changed: vi.fn(), rowsChanged: vi.fn(), notify: vi.fn(), log: vi.fn(), hasOrganization: (id: string) => organizations.includes(id) });
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(path.join(tmpdir(), "zeros-pr-watch-")));
@@ -51,13 +52,17 @@ afterEach(() => {
 describe("which workspaces are read", () => {
   it("takes Local ones of both owners and leaves archived and Cloud ones alone", () => {
     insertWorkspace(row("personal", { path: `${repo}/1`, branch: "personal" }));
-    insertWorkspace(row("organization", { path: `${repo}/2`, branch: "organization", organizationId: "11111111-1111-4111-8111-111111111111" }));
+    insertWorkspace(row("organization", { path: `${repo}/2`, branch: "organization", organizationId: ORGANIZATION }));
     insertWorkspace(row("archived", { path: `${repo}/3`, branch: "archived", archivedAt: 5 }));
-    insertWorkspace(row("cloud", { path: `${repo}/4`, branch: "cloud", placement: "cloud", organizationId: "11111111-1111-4111-8111-111111111111" }));
+    insertWorkspace(row("cloud", { path: `${repo}/4`, branch: "cloud", placement: "cloud", organizationId: ORGANIZATION }));
     const elsewhere = path.join(root, "removed");
     insertWorkspace(row("removed", { path: `${elsewhere}/1`, branch: "removed", repoRoot: elsewhere }));
     openZerosDb().prepare("INSERT INTO repos (id, root_path, name, hidden) VALUES ('r', ?, 'removed', 1)").run(elsewhere);
-    expect(pullRequestWatchPorts(host()).workspaces().map((workspace) => workspace.id).sort()).toEqual(["organization", "personal"]);
+    const read = (to: ReturnType<typeof host>) => pullRequestWatchPorts(to).workspaces().map((workspace) => workspace.id).sort();
+    expect(read(host(ORGANIZATION))).toEqual(["organization", "personal"]);
+    // An organization the signed-in person isn't in, or nobody signed in.
+    expect(read(host("22222222-2222-4222-8222-222222222222"))).toEqual(["personal"]);
+    expect(read(host())).toEqual(["personal"]);
   });
 
   it("reads nothing without a GitHub credential, and tells one from the next", () => {
@@ -103,6 +108,16 @@ describe("the newest pushed commit", () => {
     git(repo, "config", "branch.work.zerosPushFork", "someone/app");
     await expect(ports.pushedHead(row("a", { prNumber: 7 }))).resolves.toBeNull();
   });
+});
+
+it("records a merge and leaves a row in review to the check that archives", () => {
+  const merged = { number: 1, state: "merged", url: "https://github.com/o/r/pull/1", title: "PR 1", baseBranch: "main", mergeableState: "unknown", isMergeable: null, mergedAt: 1 } as const;
+  for (const status of ["in-review", "in-progress"] as const) {
+    insertWorkspace(row(status, { path: `${repo}/${status}`, branch: status, status, prNumber: 1, prState: "ready" }));
+    pullRequestWatchPorts(host()).record(getWorkspaceById(status)!, merged);
+  }
+  expect(getWorkspaceById("in-review")).toMatchObject({ prState: "merged", status: "in-review" });
+  expect(getWorkspaceById("in-progress")).toMatchObject({ prState: "merged", status: "done" });
 });
 
 it("remembers the told commit in the database", () => {

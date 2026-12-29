@@ -12,13 +12,13 @@ afterEach(() => { closeZerosDbStrict(); setZerosDbPathForTesting(null); rmSync(d
 
 const row = (extra: Partial<AutoFixRow> = {}): AutoFixRow => ({
   pullRequest: "o/r#42", workspaceId: "ws", chatId: "chat", branch: "alex/fix-login", tries: 0, pausedAt: null,
-  toldHead: null, toldState: null, toldTurnId: null, agentHead: null, personWrote: false, switchedOnAt: 1, ...extra,
+  toldHead: null, toldState: null, toldTurnId: null, toldChecks: [], pushedHead: null, switchedOnAt: 1, ...extra,
 });
 
 it("keeps one switch for a pull request, whole, across a restart", () => {
   saveAutoFix(row());
   saveAutoFix(row({ pullRequest: "o/r#7" }));
-  const moved = row({ workspaceId: "other", chatId: "b", tries: 2, pausedAt: 5, toldHead: "a1", toldState: "told", toldTurnId: "t", agentHead: "a2", personWrote: true, switchedOnAt: 9 });
+  const moved = row({ workspaceId: "other", chatId: "b", tries: 2, pausedAt: 5, toldHead: "a1", toldState: "told", toldTurnId: "t", toldChecks: ["test (ubuntu-latest)", "lint \"x\""], pushedHead: "a2", switchedOnAt: 9 });
   saveAutoFix(moved);
   closeZerosDbStrict();
   expect(getAutoFix("o/r#42")).toEqual(moved);

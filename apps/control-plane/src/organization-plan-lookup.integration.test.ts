@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CloudV2Computers } from "./cloud/computer.js";
 import { CloudV2ReadyCopies } from "./cloud/ready-copies.js";
 import { CLOUD_V2_LIVE_ACCESS } from "./cloud/workspace-access.js";
-import { configureCloudPersonal, configureOrganizationPlans } from "./db-context.js";
+import { configureCloudPersonal } from "./db-context.js";
 import { withSystemTx } from "./db.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 
@@ -14,7 +14,6 @@ database("organization plan lookups", () => {
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
     await resetMigratedTestDatabase(pool);
-    configureOrganizationPlans(pool, true);
     configureCloudPersonal(pool, true);
     // Both the number of candidate rows and the planner statistics affect
     // whether PostgreSQL checks access before or after the join.

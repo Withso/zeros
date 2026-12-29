@@ -68,14 +68,14 @@ it.each(["alpha", "production"])("ignores all retired settings in %s, including 
   const base = { ...env, RAILWAY_ENVIRONMENT_NAME: channel, CLOUD_V2_WORKER_SIGNING_KEY: key };
   const config = loadConfig(base);
   expect(config).toMatchObject({
-    organizationPlans: true, organizationPlanOps: true, organizationLimits: "note", shutdownDrainMs: 25_000,
+    shutdownDrainMs: 25_000,
     signInCache: "on", sessionVerdicts: "on", signInNotices: true, mcpBothRun: false, workerEventScheduling: true,
     authEventsPush: true, authEventsResume: true, authEventsCatalogDelivery: true, authEventsCatalogScope: true,
     authEventsTopic: true, authEventsTopicQuietRenewal: true, securityEventScopedWakes: true,
     remoteMachines: { manyDevices: true, everyone: true, countUsage: true },
     cloudV2: {
       retention: true, ageRemoval: false, smallBackup: false, fastWake: true, sleepRules: true, installedRuntimes: true,
-      cleanMachines: true, largeMachines: "internal", botsEnabled: true, readyCopies: true, sharedBaseOverride: null,
+      cleanMachines: true, largeMachines: "plan", botsEnabled: true, readyCopies: true, sharedBaseOverride: null,
       readyCopyVerifyFork: false, executionAuthCache: "off", providerStopRecovery: "observe", runtimeLiveUpdates: false,
       teamOwnership: true, actingUserDefault: false, agentProgress: true, agentHandovers: true, agentHandoverResults: true,
       accountStream: true, accountStreamDelta: false, accountStreamRenew: true, accountStreamWakes: "on", accountStreamLive: true,
@@ -97,6 +97,15 @@ it.each(["alpha", "production"])("ignores all retired settings in %s, including 
   }
   expect(() => loadConfig({ ...base, CLOUD_V2_ENABLED: "false", BOAT_API_KEY: undefined })).toThrow("BOAT_API_KEY");
 });
+
+it.each([["production", 30], ["alpha", 9], ["development", 9]] as const)(
+  "uses the daily maintenance budget for %s unless explicitly set", (channel, budget) => {
+    const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+    const base = { ...env, RAILWAY_ENVIRONMENT_NAME: channel, CLOUD_V2_WORKER_SIGNING_KEY: key,
+      ...(channel === "development" ? { REMOTE_RELAY_SECRET: undefined, REMOTE_DIRECTORY_SECRETS: undefined } : {}) };
+    expect(loadConfig(base).cloudV2?.maintenancePerDay).toBe(budget);
+    expect(loadConfig({ ...base, CLOUD_V2_RETENTION_MAINTENANCE_PER_DAY: "13" }).cloudV2?.maintenancePerDay).toBe(13);
+  });
 
 it("keeps maintenance limits bounded and configurable", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");

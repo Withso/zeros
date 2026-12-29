@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
 import type { RequestDatabaseCost } from "../request-timing.js";
+import { isLimitCheckQuery } from "../organization-limit-query.js";
 import { DATABASE_CONTEXT_STATEMENTS, parameterizedUserContext } from "../db-context.js";
 import { CENSUS_PROFILES } from "./load-budget-census.js";
 
@@ -432,14 +433,15 @@ export class LoadBudgetProbe {
           cost.statements += commands.length;
           cost.transactions += commands.filter(command => command === "BEGIN").length;
           cost.commits += commands.filter(command => command === "COMMIT").length;
-          cost.rollbacks += commands.filter(command => command === "ROLLBACK").length;
+          const limitCheck = commands.join(" ") === "SAVEPOINT SET SELECT ROLLBACK RELEASE" && isLimitCheckQuery(args[0]);
+          if (!limitCheck) cost.rollbacks += commands.filter(command => command === "ROLLBACK").length;
           if (locks) {
             try { cost.workspaceUpdateLocks += workspaceUpdateLocks(typeof args[0] === "string" ? args[0]
               : args[0] && typeof args[0] === "object" && "text" in args[0] ? args[0].text : undefined); }
             catch (error) { lockFailed(error); throw error; }
           }
           if (writes) {
-            const starts = commands.includes("BEGIN"), ends = commands.includes("COMMIT") || commands.includes("ROLLBACK");
+            const starts = commands.includes("BEGIN"), ends = commands.includes("COMMIT") || !limitCheck && commands.includes("ROLLBACK");
             if (starts && (transaction || ends && !batch)) throw new Error("Load write census needs separate transaction boundaries");
             if (starts && !batch && !(parts.length <= 3 && /^BEGIN(?: ISOLATION LEVEL (?:SERIALIZABLE|REPEATABLE READ|READ COMMITTED))?(?: READ ONLY)?$/i.test(parts[0] ?? "") &&
               (parts.length === 1 || parts[1] === "SET LOCAL ROLE zeros_app") && (parts.length < 3 || DATABASE_CONTEXT_STATEMENTS.has(parameterizedUserContext(parts[2]!)))))
@@ -456,7 +458,7 @@ export class LoadBudgetProbe {
               cost.censusQueries++;
               const census = readCensus(await Reflect.apply(original, client, [censusSql]) as pg.QueryResult<CensusRow>);
               if (starts) transaction.before = census;
-              else accountWrites(commands, census, transaction);
+              else accountWrites(limitCheck ? commands.slice(1, 3) : commands, census, transaction);
             } else if (!commands.every(command => ["LISTEN", "UNLISTEN", "SET", "RESET"].includes(String(command)))) {
               throw new Error("Load write census needs an explicit transaction");
             }

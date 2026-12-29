@@ -2813,6 +2813,7 @@ export class ZerosEngine {
   }
 
   private createPullRequestWatch() {
+    let organizations: ReadonlySet<string> = new Set();
     const host: Parameters<typeof pullRequestWatchPorts>[0] = {
       notify: (notice) => this.publishPrivateHostControl(`${JSON.stringify({ type: FAILED_CHECKS_MESSAGE, ...notice })}\n`),
       changed: (workspaceIds) => this.router.broadcastLocal(
@@ -2820,19 +2821,26 @@ export class ZerosEngine {
       rowsChanged: () => this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"] })),
       // Not printed: an engine that outlives the desktop has no output anyone keeps.
       log: (text) => this.publishPrivateHostControl(`${JSON.stringify({ type: ENGINE_DEBUG_MESSAGE, text })}\n`),
+      hasOrganization: (id) => organizations.has(id),
     };
     const autoFix: AutoFix = new AutoFix(autoFixPorts({
       chats: () => this.localOrchestration?.ports ?? null,
       worksInBackground: (executionId) => this.activeAgentExecutions().has(executionId),
+      agentsWork: (workspaceId) => [...this.activeAgentExecutions()].some((id) => this.workspaceIdForAgentSession(id) === workspaceId),
       workspaceOfFolder: (folder) => this.workspace.workspaceIdForCwd(folder),
       look: (pullRequest) => watch.lookNow(pullRequest),
+      isNewest: (pullRequest, headSha) => watch.isNewest(pullRequest, headSha),
       want: (pullRequest) => watch.want(pullRequest),
       changed: () => this.router.broadcastLocal(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["autoFix"] })),
       log: host.log,
     }));
     const watch: PullRequestWatch = new PullRequestWatch(pullRequestWatchPorts(host, autoFix));
+    const setOrganizations = (ids: readonly string[]) => {
+      organizations = new Set(ids);
+      watch.connectionChanged();
+    };
     return {
-      host, watch, autoFix,
+      host, watch, autoFix, setOrganizations,
       start: () => { autoFix.start(); watch.start(); },
       stop: () => { watch.stop(); autoFix.stop(); },
     };
@@ -8817,7 +8825,10 @@ export class ZerosEngine {
           ...(op === "gh.prObserved" && client.kind === "local" && !hostRelay
             ? { pullRequestReadings: () => this.pullRequests.watch.observations() }
             : {}),
-          ...((op === "gh.autoFix" || op === "gh.setAutoFix") && client.kind === "local" && !hostRelay ? { autoFix: this.pullRequests.autoFix } : {}),
+          ...((op === "gh.autoFix" || op === "gh.setAutoFix" || op === "gh.autoFixAgain") && client.kind === "local" && !hostRelay ? { autoFix: this.pullRequests.autoFix } : {}),
+          ...(op === "gh.prOrganizations" && client.kind === "local" && !hostRelay
+            ? { setPullRequestOrganizations: this.pullRequests.setOrganizations }
+            : {}),
           ...(metadata ? { transcriptWriter: writer } : {}),
           ...(STOPS_AGENTS_OF_CHATS.has(op)
             ? { withConversationMutation: this.withConversationMutation.bind(this) }
@@ -9665,8 +9676,6 @@ export class ZerosEngine {
     const chatId = this.sessionChat.get(executionId);
     if (!local || !chatId) return;
     const owner = localOwnerClaim(client);
-    const human = !isLocalOrchestrationReceiver(client) || !!owner;
-    if (human) this.pullRequests?.autoFix.personWrote(chatId);
     if (!isLocalOrchestrationReceiver(client)) local.ports.ownerQueue?.(chatId, "send");
     local.service.onUserMessagePersisted({
       chatId,
@@ -9674,7 +9683,7 @@ export class ZerosEngine {
       // Replay and attachment expansion are provider context, not a share
       // written by the human. Match the displayed message we just persisted.
       text: bubble?.displayText ?? prompt.map((block) => (block.type === "text" ? block.text : "")).join("\n"),
-      human,
+      human: !isLocalOrchestrationReceiver(client) || !!owner,
       allowsLink: owner ? owner.claim.allowsLink ?? (() => false) : undefined,
     });
   }

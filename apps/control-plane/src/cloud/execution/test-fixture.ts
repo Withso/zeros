@@ -40,8 +40,7 @@ export async function executionFixture(pool: pg.Pool, options: { releaseDefaults
   historyGzip?: boolean;
   /** CLOUD_V2_AGENT_HANDOVERS, with connected computers unless they are switched off. */
   agentHandovers?: boolean; noComputers?: boolean; agentHandoverResults?: boolean;
-  /** ORGANIZATION_LIMITS. */
-  organizationLimits?: "off" | "note" } = {}) {
+} = {}) {
   const release = options.releaseDefaults ? loadConfig({ ...workosTestEnv(), ...hostedTestEnv(), DATABASE_URL: "postgres://fixture@localhost/unused",
     RAILWAY_ENVIRONMENT_NAME: options.deploymentChannel ?? "production", AUTH_AUDIENCE: "https://api.example.test" }) : undefined;
   const seed = await teamSharingFixture(pool, { ownership: release?.cloudV2?.teamOwnership ?? options.teamOwnership === true, personal: options.personal === true });
@@ -51,8 +50,7 @@ export async function executionFixture(pool: pg.Pool, options: { releaseDefaults
   const preview = options.preview && { kind: "preview" as const, slot: "zd-1", id: "ab12cd34", lease: "0123456789ab", commit: "a".repeat(40) };
   const config = {
     ...release, github: null, deploymentChannel: options.deploymentChannel ?? release?.deploymentChannel ?? (preview ? "development" : "alpha"), ...(preview ? { development: preview } : {}), ...(options.workerEventScheduling ? { workerEventScheduling: true } : {}),
-    // TEST_ORGANIZATION_LIMITS=note measures a turn, a boot and a wake with the limits asked (db-cost.measure.ts).
-    organizationLimits: (options.organizationLimits ?? release?.organizationLimits ?? process.env.TEST_ORGANIZATION_LIMITS ?? "off") as "off" | "note", inviteLinkBase: "https://app.example.test/invite",
+    inviteLinkBase: "https://app.example.test/invite",
     cloudAgentCredentials: { settingsSecretKeyV1: keys.keys[1] }, ...((options.agentHandovers || options.fileLinks) && !options.noComputers ? { remoteMachines: { secrets: [{ sequence: 1, secret: Buffer.alloc(32, 29) }] } } : {}),
     cloudV2: { ...release?.cloudV2, boat: preview ? { preview: { id: preview.id, proof: "c".repeat(64) } } : { apiKey: "synthetic-boat-credential" },
       apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test", promptOutbox: options.preview?.promptDelivery ?? true,
