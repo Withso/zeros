@@ -4,6 +4,10 @@ import { Hono } from "hono";
 import { createRemoteProviderRoutes } from "./remote-provider.js";
 import { createRemoteAgentRoutes } from "./remote-agent-routes.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { readStaffSnapshot } from "../compare-staff-pro.js";
+import { compareStaffPro } from "../staff-pro-comparison.js";
+import { configureOrganizationPlans } from "../db-context.js";
+import { withPlanOperator } from "../test-organization-plan.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { withSystemTx, withUserTx } from "../db.js";
 import { syntheticCodexCache } from "./codex-auth-test-fixture.js";
@@ -19,7 +23,7 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
   let pool: pg.Pool;
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 4 }); });
   afterAll(() => pool.end());
-  beforeEach(async () => { await resetMigratedTestDatabase(pool); });
+  beforeEach(async () => { await resetMigratedTestDatabase(pool); configureOrganizationPlans(pool, false); });
 
   async function setup(provider: "claude" | "cursor" | "codex" = "claude") {
     const { userId, organizationId } = await seedCredentialOwner(pool);
@@ -57,6 +61,58 @@ suite("an owner's explicit remote use of a selected Cloud agent", () => {
     }
     return { deps, owner, approval, privateKey, scope, run, service, material, input, approve, request, advance: () => { now += 300_000; } };
   }
+
+  it("keeps the account path with plans off and respects the selected organization's own Cloud gate with them on", async () => {
+    const w = await setup();
+    await withPlanOperator(pool, w.owner.id, tx => tx.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'free')",
+      [w.approval.organizationId]));
+    expect(await w.approve()).not.toBeNull();
+    configureOrganizationPlans(pool, true);
+    await seedCredentialOwner(pool, { ownerUserId: w.owner.id });
+    expect(await w.approve()).toBeNull();
+    await withPlanOperator(pool, w.owner.id, tx => tx.query("DELETE FROM organization_plans WHERE org_id=$1", [w.approval.organizationId]));
+    expect(await w.approve()).not.toBeNull();
+  });
+
+  it("with plans on requires staff and Cloud in any active membership, rechecking both before work", async () => {
+    const w = await setup();
+    const { id } = w.owner;
+    const other = await seedCredentialOwner(pool, { ownerUserId: id });
+    await pool.query("DELETE FROM account_entitlements WHERE user_id=$1", [id]);
+    await pool.query("UPDATE staff_pro_benefits SET revoked_at=now() WHERE user_id=$1", [id]);
+    await withPlanOperator(pool, id, tx => tx.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'internal')", [other.organizationId]));
+    expect(await w.approve()).toBeNull();
+    configureOrganizationPlans(pool, true);
+    const grant = await w.approve();
+    expect(grant).not.toBeNull();
+    expect((await grant!.execute(w.request(grant!.id))).ok).toBe(true);
+    await pool.query("UPDATE organizations SET cloud_workspaces_allowed=false WHERE id=$1", [other.organizationId]);
+    expect((await grant!.execute(w.request(grant!.id))).ok).toBe(false);
+    expect(await w.approve()).toBeNull();
+    await pool.query("UPDATE organizations SET cloud_workspaces_allowed=true WHERE id=$1", [other.organizationId]);
+    expect(await w.approve()).not.toBeNull();
+    await pool.query("UPDATE users SET staff_role=NULL WHERE id=$1", [id]);
+    expect(await w.approve()).toBeNull();
+  });
+
+  it("predicts actual preview approvals after staff Pro ends, including a member on Hold", async () => {
+    configureOrganizationPlans(pool, true);
+    const people = [await setup(), await setup(), await setup(), await setup(), await setup()];
+    const ids = people.map(p => p.owner.id);
+    // Keep each selected organization unchanged. Only the first three have a place in Lite.
+    const { organizationId } = await seedCredentialOwner(pool, { ownerUserId: ids[0]! });
+    await pool.query(`INSERT INTO organization_members(org_id,user_id,role,created_at)
+      SELECT $1,id,'member',now()-interval '1 day'+n*interval '1 minute'
+      FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id,n)`, [organizationId, ids.slice(1, 4)]);
+    await withPlanOperator(pool, ids[0]!, tx => tx.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'lite')", [organizationId]));
+    await pool.query("DELETE FROM account_entitlements WHERE user_id=ANY($1)", [ids]);
+    for (const person of people) expect(await person.approve()).not.toBeNull();
+    const report = compareStaffPro(await readStaffSnapshot(pool, [], false, true));
+    const lost = report.together.losses.filter(l => l.right === "previewSignIn").map(l => l.userId);
+    expect(lost.sort()).toEqual(ids.slice(3).sort());
+    await pool.query("UPDATE staff_pro_benefits SET revoked_at=now() WHERE user_id=ANY($1)", [ids]);
+    for (const person of people) expect(await person.approve() === null).toBe(lost.includes(person.owner.id));
+  });
 
   it.each(["claude", "codex"] as const)("runs only an explicitly approved %s API key through the signed route", async provider => {
     const w = await setup(provider);

@@ -250,6 +250,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const compute = new BoatCloudV2Compute(new BoatApiClient({
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, { channel: config.deploymentChannel, ...(previewScope ? { previewScope } : {}), cleanMachines: v2.cleanMachines ?? false,
+    freeStartsOnly: v2.freeStartsOnly === true,
     ...(largeMachines ? { largeMachines } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
     unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });

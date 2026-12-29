@@ -40,7 +40,7 @@ export interface DriveView extends Names {
   fileAt(key: string): Entry | undefined;
   head(fileId: string): Entry | undefined;
   version(id: string): Version | undefined;
-  save(id: string): Receipt | undefined;
+  save(id: string, request: string, drive: string): Receipt | undefined;
   prior(fileId: string, base: string | null, hash: string): Version | undefined;
   group(head: Entry): AppendGroup;
 }
@@ -111,7 +111,7 @@ function requestFor(op: Operation) {
 export function replay(view: DriveView, op: Operation, request: string): Answer | undefined {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(op.saveId))
     throw new TypeError("Use a random UUID for each save.");
-  const done = view.save(op.saveId);
+  const done = view.save(op.saveId, request, op.drive);
   if (!done) return;
   if (done.drive_id !== op.drive || done.request !== request)
     throw new Refusal("reused", "This save identifier was already used.");
@@ -338,4 +338,31 @@ export function planRename(
     return { file: row.id, oldKey, path: next, key: pathKey(next), change: ++counter };
   });
   return { path: to, moves, counter };
+}
+
+// Consume newest-first batches. A page boundary must never split a stretch
+// of typing. The cursor is the oldest raw version included in the last row.
+export function historyPage(limit: number) {
+  const rows: Version[] = [];
+  let previous: Version | undefined;
+  const typing = (v: Version) => v.kind === "saved" && v.who === "person" && !v.chat_id;
+  function accept(version: Version) {
+    const newest = rows.at(-1);
+    const continuing =
+      previous &&
+      newest &&
+      typing(previous) &&
+      typing(version) &&
+      previous.author === version.author &&
+      previous.number === version.number + 1 &&
+      previous.created_at - version.created_at < 600_000 &&
+      newest.created_at - version.created_at < 3_600_000;
+    if (!continuing) {
+      if (rows.length === limit) return false;
+      rows.push(version);
+    }
+    previous = version;
+    return true;
+  }
+  return { rows, accept };
 }

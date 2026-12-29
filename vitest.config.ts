@@ -40,6 +40,7 @@ export default defineConfig({
       "apps/desktop/src/renderer/features/agent-extensions/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/design-workspace/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/repositories/__tests__/**/*.test.ts",
+      "apps/desktop/src/renderer/features/drive/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/code-review/__tests__/**/*.test.ts",
       "apps/desktop/src/renderer/features/bots/**/__tests__/**/*.test.ts",
       // Desktop bridge commands and workbench contracts.
@@ -47,6 +48,7 @@ export default defineConfig({
       // App log store: repeat coalescing (storm dedup) in apps/desktop/electron/log-store.ts.
       "apps/desktop/electron/__tests__/**/*.test.ts",
       "apps/relay/test/**/*.test.ts",
+      "apps/drive-rooms/test/**/*.test.ts",
       // Gate 2 remote hosts: the SSH carrier, its fixtures and the fixture journey.
       "apps/desktop/electron/remote-hosts/__tests__/**/*.test.ts",
       // Shell, conversation, terminal, PR, and workbench behavior.

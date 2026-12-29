@@ -7,18 +7,22 @@ export const maxFiles = 10_000;
 
 export class DriveError extends Error {}
 export type RefusalCode = "name" | "key" | "size" | "taken" | "reused" | "gone" | "full" | "text";
-const explanations: Record<RefusalCode, string> = {
+const explanations: Partial<Record<RefusalCode, string>> = {
   text: "Choose a UTF-8 text file without binary data.",
   name: "Choose a visible, portable name and a regular file without links.",
   key: "It seems to contain a key or password. Remove it and save again.",
-  size: "Drive files can be at most 100 MB. Split the file and save again.",
   taken: "Another file or folder uses this name. Choose another name.",
   reused: "This save identifier has already been used. Start a new save.",
   gone: "This version is no longer available. Check the file history.",
-  full: "The Drive holds up to 10,000 files. Remove unused files and try again.",
 };
-export function explanation(reason: string) {
-  return Object.hasOwn(explanations, reason) ? explanations[reason as RefusalCode] : reason;
+export function explanation(reason: string, { files, bytes } = { files: maxFiles, bytes: maxBytes }) {
+  if (reason === "full")
+    return `The Drive holds up to ${files.toLocaleString("en-US")} files. Remove unused files and try again.`;
+  if (reason === "size" || reason === "large") {
+    const size = bytes >= 1_000_000 ? `${bytes / 1_000_000} MB` : `${bytes / 1024} KB`;
+    return `Drive files can be at most ${size}. Split the file and save again.`;
+  }
+  return Object.hasOwn(explanations, reason) ? explanations[reason as RefusalCode]! : reason;
 }
 export class Refusal extends DriveError {
   constructor(

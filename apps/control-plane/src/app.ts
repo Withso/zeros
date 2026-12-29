@@ -1,3 +1,5 @@
+import { usageRoutes } from "./drive/usage.js";
+import { DriveRequest, DriveTickets } from "./drive/tickets.js";
 
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -146,6 +148,7 @@ export function createApp(
   configureRemoteAccessPaused(pool, config.remoteMachines?.paused === true);
   configureRemoteAccessOpen(pool, config.remoteMachines?.everyone === true);
   const app: ControlPlaneApp = new Hono();
+  const tickets = config.drive && new DriveTickets(pool, config.drive);
   const databaseTimingReporter = createDatabaseTimingReporter({ wire: takeDatabaseWireCensus });
   // Background loops, timers and stream callbacks report beside requests, so every transaction has an owner.
   observeBackgroundDatabaseTiming(summary => databaseTimingReporter.observe(summary));
@@ -245,6 +248,7 @@ export function createApp(
       );
     });
   }
+  if (config.drive) app.route("/", usageRoutes(pool, config.drive));
   if (dependencies.cloudApi) {
     app.route("/api/v0", createCloudApiRoutes(dependencies.cloudApi));
     app.route("/api/mcp", createCloudApiMcpRoutes(dependencies.cloudApi));
@@ -255,7 +259,7 @@ export function createApp(
     app.use(`${CLOUD_V2_WORKER_API}/*`, workerCredentialAdmission(unproven));
     app.use(`${CLOUD_V2_WORKER_API}/*`, rateLimit("cloud-v2-worker", 600, 60_000,
       c => cloudTokenBucket(c.req.header("authorization") ?? "")));
-    app.route("/", createCloudV2WorkerRoutes(dependencies.cloudV2.workers));
+    app.route("/", createCloudV2WorkerRoutes(dependencies.cloudV2.workers, tickets));
     // Workspace proxy tokens, not user sessions, authenticate the model proxy.
     // Keyed per workspace token: many VMs can share one provider egress address.
     app.use(`${CLOUD_V2_PROXY_PREFIX}/*`, proxyCredentialAdmission(unproven));
@@ -495,6 +499,13 @@ export function createApp(
     app.use(path, rateLimit(bucket, 5, 60_000));
     app.use(path, feedbackBodyLimit);
   }
+
+  if (tickets) app.post("/v1/drive/ticket", async c => {
+    c.header("Cache-Control", "no-store");
+    const input = DriveRequest.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) throw new HttpError(400, "invalid_request", "Invalid Drive request");
+    return c.json(await tickets.desktop(c.get("user"), input.data));
+  });
 
   let relay: RelayIssuer | undefined;
   if (config.development && "kind" in config.development && config.development.kind === "preview") {
