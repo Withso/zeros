@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -109,6 +110,21 @@ public class WorkspaceSleep(
     /** The person tapped the message field or typed. A tap just before the button appeared still counts. */
     public fun use() {
         if (state.value == Wakefulness.Asleep && wakesOnUseFor(LATE_USE) != null) start()
+    }
+
+    /** A person inserted words or a file. Save the returned time with this draft even if the start is refused. */
+    public fun draftInserted(lastWake: Long?): Long? {
+        if (!hasRules) return null
+        if (workspace.value.state.known != WorkspaceState.Stopped) {
+            // Only the link may know that a workspace listed as running is asleep.
+            use()
+            return null
+        }
+        if (wakefulness() != Wakefulness.Asleep || DetailsFailure.ofStart(workspace.value) != null) return null
+        val now = clock.millis()
+        if (lastWake != null && now - lastWake in 0L until 1.hours.inWholeMilliseconds) return null
+        start()
+        return now
     }
 
     /** Null when using it no longer wakes it. */

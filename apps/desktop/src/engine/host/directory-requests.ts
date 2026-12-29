@@ -48,7 +48,7 @@ const REFUSAL_LIMIT = 4 * 1024;
  * Asks over HTTPS, or loopback HTTP for a test. The answer is read to a limit
  * and never follows a redirect. `headers`: a Dev preview names its lease.
  */
-export function askDirectoryAt(origin: string, options: { headers?: Record<string, string>; fetcher?: typeof fetch } = {}): AskDirectory {
+export function askDirectoryAt(origin: string, options: { headers?: Record<string, string>; fetcher?: typeof fetch; reportRoom?: () => void } = {}): AskDirectory {
   const url = new URL(origin + "/v1/remote-hosts/directory");
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
     throw new Error("A directory is only asked for over HTTPS");
@@ -61,7 +61,9 @@ export function askDirectoryAt(origin: string, options: { headers?: Record<strin
       await response.body?.cancel().catch(() => undefined);
       throw new DirectoryNotAnswered(response.status);
     }
-    return bodyOf(response, REPLY_LIMIT);
+    const reply = await bodyOf(response, REPLY_LIMIT);
+    if (response.headers.get("X-Zeros-Report-Room") === "1") options.reportRoom?.();
+    return reply;
   };
 }
 

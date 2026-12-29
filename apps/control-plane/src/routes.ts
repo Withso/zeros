@@ -481,6 +481,7 @@ export function createRoutes(
     inviteLinkBase?: string;
     /** This server lets people connect computers. */
     remoteMachines?: boolean;
+    remoteUsage?: boolean;
   } = {},
 ): Hono {
   const app = new Hono();
@@ -528,7 +529,7 @@ export function createRoutes(
         createOrganization: canCreateOrganization(pro),
         pro,
         // The one word for both halves of the app on whether this person may use other computers. Absent is no.
-        ...(options.remoteMachines && mayConnect(pool, user.staffRole) && { remoteMachines: true }),
+        ...(options.remoteMachines && mayConnect(pool, user.staffRole) && { remoteMachines: true, ...(options.remoteUsage && { remoteUsage: true }) }),
       },
       organizations,
       teams: organizations,
