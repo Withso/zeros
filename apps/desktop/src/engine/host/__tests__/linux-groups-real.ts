@@ -54,8 +54,10 @@ function check(what: string, good: boolean, seen: unknown = "") {
 }
 async function until(what: string, test: () => unknown, seconds = 40, seen: () => unknown = () => "") {
   const end = Date.now() + seconds * 1000;
-  while (!test() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 100));
-  check(what, !!test(), seen());
+  let good: unknown;
+  // Not a second time: a short program can end between the list and its score.
+  while (!(good = test()) && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 100));
+  check(what, !!good, seen());
 }
 
 /** What runs once the service is up. `divided`: whether each has its own group. */
