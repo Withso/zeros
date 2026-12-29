@@ -53,6 +53,7 @@
     "./composer-mode": "./src/composer-mode.ts",
     "./attachment-policy": "./src/attachment-policy.ts",
     "./file-media": "./src/file-media.ts",
+    "./text-encoding": "./src/text-encoding.ts",
     "./file-search": "./src/file-search.ts",
     "./file-search-hit": "./src/file-search-hit.ts",
     "./file-search-pages": "./src/file-search-pages.ts",

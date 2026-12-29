@@ -126,6 +126,21 @@ describe.skipIf(!hasGitLfs)("turns in a repository with Git LFS", () => {
     expect(await file("table.csv").then(String)).toBe("person\nb\nc\nd\nturn\n");
   }, 30_000);
 
+  it("merges no text file that isn't UTF-8, also when only its real content says so", async () => {
+    const windows1252 = (text: string) => Buffer.from(text, "latin1"), later = Buffer.from("person\nb\nturn\n");
+    await arrive(0);
+    await writeFile(path.join(root, "table.csv"), windows1252("caf\u00e9\nb\nc\n"));
+    await at.git(root, ...at.lfs, "commit", "-qam", "older encoding");
+    const pre = await snapshot();
+    expect(await stored(pre, "table.csv")).toBeLessThan(200);
+    await writeFile(path.join(root, "table.csv"), "cafe\nb\nturn\n");
+    const post = await snapshot();
+    await writeFile(path.join(root, "table.csv"), later);
+    expect(await applyTurnReset(root, "chat", ["table.csv"], pre, post))
+      .toMatchObject({ applied: [], conflicts: [{ path: "table.csv", reason: "binary or unreadable; not auto-merged" }] });
+    expect((await file("table.csv")).equals(later)).toBe(true);
+  }, 30_000);
+
   it("shows the earlier picture of a turn", async () => {
     await arrive(0);
     const blob = await at.git(root, "rev-parse", `${await snapshot()}:own.png`), shown = async () => (await readBlobImage(root, "own.png", blob)).dataUrl;

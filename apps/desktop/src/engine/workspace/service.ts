@@ -309,6 +309,7 @@ import { readWorkspaceFile, isSensitiveRepoPath } from "../files/read-file";
 import { readWorkspaceMediaRange } from "../files/file-media";
 import { searchFiles } from "../files/file-search";
 import { writeWorkspaceFile } from "../files/write-file";
+import { encodedSave } from "@zeros/protocol/text-encoding";
 import { transferContextAttachment } from "../files/attachment-transfer";
 import {
   externalizeLegacyMessageImages,
@@ -4956,7 +4957,7 @@ export class WorkspaceService {
         if (params.blob !== undefined) return readBlobImage(cwd, rel, params.blob, { remote });
         // readWorkspaceFile re-checks the RESOLVED + realpath target so a
         // collapsing path ('.env/.') or an innocuously-named symlink can't leak.
-        const read = readWorkspaceFile(cwd, rel, { remote, includeVideo: params.includeVideo === true, streamMedia: params.streamMedia === true });
+        const read = readWorkspaceFile(cwd, rel, { remote, includeVideo: params.includeVideo === true, streamMedia: params.streamMedia === true, encoding: optStr(params, "encoding") });
         // Design ownership is presentation here. A malformed local manifest
         // must not block reading the source needed to repair it.
         try {
@@ -4984,7 +4985,8 @@ export class WorkspaceService {
         const targetWorkspaceId = reqStr(params, "workspaceId");
         const cwd = this.resolveReadCwd(targetWorkspaceId, remote);
         const rel = reqStr(params, "path");
-        const content = params.content;
+        const encoded = encodedSave(params);
+        const content = encoded ? encoded.encodedText : params.content;
         if (typeof content !== "string") {
           throw new GitError({
             code: "VALIDATION_FAILED",
@@ -5040,6 +5042,7 @@ export class WorkspaceService {
         return writeWorkspaceFile(cwd, rel, content, {
           remote,
           ...(expectedContent !== undefined ? { expectedContent } : {}),
+          ...(encoded ? { encoding: encoded.encoding, convert: encoded.convert } : {}),
         });
       }
       case "attachment.write": {

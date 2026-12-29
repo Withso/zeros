@@ -17,6 +17,7 @@ import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
 import { FILE_SEARCH_OPERATION, FileSearchPageSchema, type FileSearchPage, type FileSearchParams } from "@zeros/protocol/file-search";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
 import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues";
+import type { EncodedSave } from "@zeros/protocol/text-encoding";
 import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { isWorkspaceNumber } from "@zeros/protocol/local-orchestration";
 import { MCP_SERVER_OUTPUT_OP, mcpServerOutputSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
@@ -1127,6 +1128,8 @@ export async function bridgeFileRead(
   path: string,
   includeVideo = false,
   streamMedia = false,
+  /** The encoding the file was last shown in, when it isn't UTF-8. */
+  encoding?: string,
 ): Promise<ReadFileResult> {
   return (await workspaceOp(bridge, "file.read", {
     workspaceId,
@@ -1135,6 +1138,7 @@ export async function bridgeFileRead(
     // older clients never receive a new result kind from updated runtimes.
     ...(includeVideo ? { includeVideo: true } : {}),
     ...(streamMedia ? { streamMedia: true } : {}),
+    ...(encoding ? { encoding } : {}),
   })) as ReadFileResult;
 }
 
@@ -1170,6 +1174,16 @@ export async function bridgeFileWrite(
     content,
     ...(expectedContent !== undefined ? { expectedContent } : {}),
   })) as WriteFileResult;
+}
+
+/** Write a file that isn't UTF-8. A runtime that doesn't know encodings refuses it, because it has no `content`. */
+export async function bridgeEncodedFileWrite(
+  bridge: RuntimeClient,
+  workspaceId: string,
+  path: string,
+  save: EncodedSave,
+): Promise<WriteFileResult> {
+  return (await workspaceOp(bridge, "file.write", { workspaceId, path, ...save })) as WriteFileResult;
 }
 
 /** Transcripts retain only the returned path; paired clients need this write for attachments, not access to the private context canvas. */

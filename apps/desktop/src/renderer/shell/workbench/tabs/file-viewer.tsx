@@ -58,6 +58,7 @@ import { conflictMarkerNotice } from "@/renderer/features/code-review/merge-conf
 import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
+import { CodeEditor } from "./code-editor";
 import { SourceEditor } from "./code-editor/source-editor";
 import { EDITOR_CONTENT_PAD_TOP_PX, EDITOR_FONT_SIZE_PX, EDITOR_LINE_HEIGHT } from "./code-editor/theme";
 import { AddToChatPopup } from "./add-to-chat-popup";
@@ -65,8 +66,10 @@ import { forgetEditorDraft } from "./code-editor/draft-journal";
 import { FileEditorOptions, type FileEditorControls } from "./code-editor/file-editor-options";
 import { setFileEditorPreferences, useFileEditorPreferences } from "./code-editor/editor-preferences";
 import { parseContextAttachmentPath } from "@zeros/protocol/attachment-policy";
+import { encodingName } from "@zeros/protocol/text-encoding";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/renderer/shared/ui/primitives/context-menu";
 import { FileItemMenuItems } from "../file-item-menu";
+import { READ_ONLY_ENCODING } from "../read-only-encoding";
 import { useScrollMemory, useScrollMemoryRef } from "../../scroll-memory";
 import {
   Checkbox,
@@ -350,15 +353,6 @@ export function FileViewer({
   const onEditorControls = useCallback((value: FileEditorControls | null) => setEditorControls({ key: editorKey, value }), [editorKey]);
   const currentEditorControls = editorControls?.key === editorKey ? editorControls.value : null;
   const editorConflicts = currentEditorControls?.conflicts ?? null;
-  const review = useCodeReview({
-    cwd,
-    workspaceId,
-    active: active && !skillSource,
-    refreshKey,
-    external: reviewExternal,
-    // Files hosts review only in its editable Diff view, as Changes does.
-    comments: reviewComments || editorDiffView,
-  });
   const gitStatus = useWorkspaceReviewStatus({
     cwd,
     workspaceId,
@@ -438,6 +432,17 @@ export function FileViewer({
   const imageSnapshot = useWorkspaceFileReadSnapshot(readQuery);
   const sourceSnapshot = useWorkspaceFileReadSnapshot(isSvg ? sourceQuery : readQuery);
   const readSnapshot = svgCode ? sourceSnapshot : imageSnapshot;
+  // A file that isn't UTF-8 has no readable Git diff to show in Diff view.
+  const diffViewOffered = !readSnapshot.data?.encoding || readSnapshot.data.encoding === "utf-8";
+  const review = useCodeReview({
+    cwd,
+    workspaceId,
+    active: active && !skillSource,
+    refreshKey,
+    external: reviewExternal,
+    // Files hosts review only in its editable Diff view, as Changes does.
+    comments: reviewComments || (editorDiffView && diffViewOffered),
+  });
   const visible = useDocumentActive(active);
   const blameQuery = useMemo<WorkspaceFileBlameQuery | undefined>(
     () =>
@@ -658,6 +663,9 @@ export function FileViewer({
   const coldRead = !result && !readFailed && !!cwd && !diffShown && missingDisposition !== "show-missing";
   const sourceShown = isText && !diffShown && !previewShown;
   const editorSource = isSvg ? svgSource : isText ? result : null;
+  const olderEncoding = encodingName(editorSource?.encoding);
+  const unknownEncoding = editorSource?.encoding === "unknown";
+  const encodingShown = fileEditor && isText && olderEncoding !== undefined;
 
   // ── Viewed + Discard (header review actions) ──
   const viewed = !!workspaceId && !!path && isFileViewed(workspaceId, path);
@@ -709,7 +717,7 @@ export function FileViewer({
       if (onOpenPath) advance();
     }
   }, [workspaceId, path, advance, onOpenPath]);
-  const viewedShown = !!hasDiff && (diffShown || !!editorDiffView);
+  const viewedShown = !!hasDiff && (diffShown || (!!editorDiffView && diffViewOffered));
   useViewedHotkey(active && viewedShown, toggleViewed);
   const viewedKeys = useShortcutText("toggle-file-viewed");
   const onDiscardConfirm = useCallback(() => {
@@ -769,13 +777,15 @@ export function FileViewer({
   // workspace, agents author Design natively but people's Files edits to
   // Design paths stay refused by the engine (assertNoDesignPathWrites).
   const designReadOnly = result?.designPath === true && isCloudWorkspace(cwd);
-  const sourceReadOnly = readOnly || designReadOnly;
+  const placeReadOnly = readOnly || designReadOnly;
+  const encodingReadOnly = !placeReadOnly && unknownEncoding;
+  const sourceReadOnly = placeReadOnly || encodingReadOnly;
   // The source editor shows Diff view in place (SourceEditor's diffQuery).
-  const editableDiffShown = sourceShown && editorDiffView && !!workspaceId && !sourceReadOnly && !isGitConflict;
+  const editableDiffShown = sourceShown && editorDiffView && diffViewOffered && !!workspaceId && !sourceReadOnly && !isGitConflict;
   // A read-only view marks a Git conflict's blocks without actions and says
   // once where to resolve them (or which marker cannot be paired).
   const readOnlyConflicts = useMemo(() => {
-    if (!sourceReadOnly || !isGitConflict || !sourceShown) return null;
+    if (!placeReadOnly || !isGitConflict || !sourceShown) return null;
     const parsed = parseMergeConflicts(result?.content ?? "");
     const broken = conflictMarkerNotice(parsed);
     if (!broken && !parsed.conflicts.length) return null;
@@ -784,7 +794,7 @@ export function FileViewer({
       notice: broken ?? "Open the live editable file to resolve these conflicts.",
       rows: broken ? null : conflictRowsStyle(parsed),
     };
-  }, [sourceReadOnly, isGitConflict, sourceShown, result?.content]);
+  }, [placeReadOnly, isGitConflict, sourceShown, result?.content]);
 
   // Mode toggle: Markdown and HTML → Preview/Edit (+ Diff when a diff is
   // available); SVG → Preview/Edit; other text → Edit (+ Diff). "Diff" stays available for notInCommit so the user can
@@ -832,7 +842,10 @@ export function FileViewer({
           data-testid="file-path-actions"
           className="flex min-w-0 items-center gap-1"
         >
-          {path && <PathBreadcrumbs key={JSON.stringify([cwd, path])} path={path} truncateFilename={isMedia || isDocument} cwd={skillSource ? undefined : cwd} />}
+          {path && <PathBreadcrumbs key={JSON.stringify([cwd, path])} path={path} truncateFilename={isMedia || isDocument || encodingShown} cwd={skillSource ? undefined : cwd} />}
+          {encodingShown && (
+            <span className="text-fg2 ml-1.5 shrink-0 text-xs whitespace-nowrap">{olderEncoding}</span>
+          )}
           {(isMedia || isDocument) && <span ref={setMediaActionsContainer} className="flex shrink-0 items-center gap-1" />}
           {canCopy && (
             <CodeBlockCopyButton
@@ -872,7 +885,7 @@ export function FileViewer({
         )}
         {/* Discard — ONLY when opened from the All-changes filter on a file
           with uncommitted work (discardable) and a writable target. */}
-        {discardable && !sourceReadOnly && (!fileMissing || diffAvailable) && (
+        {discardable && !placeReadOnly && (!fileMissing || diffAvailable) && (
           <Tooltip
             label={isNewFile ? "Delete file" : "Discard changes"}
           >
@@ -942,7 +955,8 @@ export function FileViewer({
         {fileEditor && isText && !sourceReadOnly && (
           <FileEditorOptions key={editorKey} active={active}
             controls={currentEditorControls}
-            canDiff={!!workspaceId}
+            canDiff={!!workspaceId && diffViewOffered}
+            canBlame={!!workspaceId}
             diffView={editorDiffView}
             diffWaiting={isGitConflict}
             onDiffViewChange={changeDiffView} />
@@ -1050,7 +1064,25 @@ export function FileViewer({
                 />
               </div>
             )}
-            {sourceShown && sourceReadOnly && (
+            {sourceShown && encodingReadOnly && (
+              <div className="flex h-full min-h-0 flex-col">
+                <MessageRow bar role="status">{READ_ONLY_ENCODING}</MessageRow>
+                <div className="min-h-0 flex-1">
+                  <CodeEditor
+                    readOnly
+                    value={result?.content ?? ""}
+                    filePath={path}
+                    offscreen={!active}
+                    lineNumbers={!fileEditor || editorPreferences.lineNumbers}
+                    lineWrapping={!fileEditor || editorPreferences.wordWrap}
+                    reveal={fileReveal?.path === path ? fileReveal : undefined}
+                    ariaLabel={`Source of ${path}`}
+                    scrollMemoryKey={JSON.stringify(["editor", cwd, tabId, path])}
+                  />
+                </div>
+              </div>
+            )}
+            {sourceShown && placeReadOnly && (
               <div className="flex h-full min-h-0 flex-col">
                 {designReadOnly && (
                   <div className="text-fg3 bg-bg2 border-border1 shrink-0 border-b px-5 py-2 text-xs">
@@ -1096,6 +1128,7 @@ export function FileViewer({
                   cwd={cwd ?? ""}
                   path={path}
                   content={editorSource.content ?? ""}
+                  encoding={editorSource.encoding}
                   offscreen={!sourceShown || !active}
                   active={active}
                   autoSave={fileEditor && editorPreferences.autoSave}
