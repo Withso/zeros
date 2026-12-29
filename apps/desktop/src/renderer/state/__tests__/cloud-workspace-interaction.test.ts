@@ -314,6 +314,17 @@ describe("with the sleep rules", () => {
     } finally { await page.close(); }
   });
 
+  it("still asks to connect on a key in a focused chat listed as running", async () => {
+    const page = await fixture(a, null);
+    try {
+      await page.evaluate(a => (window as any).cloudWake.change(a, { status: "ready" }), a);
+      await page.locator("#composer").focus();
+      expect(await calls(page)).toEqual([]);
+      await page.keyboard.press("x");
+      expect(await calls(page)).toEqual([{ key: a, wake: true, reason: "interaction", aborted: false }]);
+    } finally { await page.close(); }
+  });
+
   it("does not wake when a chat is restored with the cursor in its box, and wakes at the first real key", async () => {
     const page = await fixture(a, 10);
     try {

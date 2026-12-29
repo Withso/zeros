@@ -318,8 +318,8 @@ function ActiveCloudWorkspaceLifecycle() {
         const target = parseCloudWorkspaceKey(key), doc = target && cloudWorkspaceDocument(target);
         // A keydown can delete text, move the cursor or be cancelled. The
         // composer reports actual insertions, including those without a key.
-        if (doc?.wakesOnUseUntil !== undefined && (event instanceof KeyboardEvent ||
-            (doc.status === "stopped" && (!doc.capabilities.canStart || startError(doc))))) return;
+        if (doc?.wakesOnUseUntil !== undefined && doc.status === "stopped" &&
+            (event instanceof KeyboardEvent || !doc.capabilities.canStart || startError(doc))) return;
       }
       // Saving a file asks for the machine itself, however long it has slept.
       const saves = used === "tab" && event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s";
