@@ -203,13 +203,12 @@ export function staffRoleApprovalText(
   ].join(":");
 }
 
-export async function manageStaffRole(
-  pool: pg.Pool,
-  request: ValidatedStaffRoleRequest,
-): Promise<StaffRoleChangeResult> {
+async function staffTransaction<T extends { state: string }>(
+  pool: pg.Pool, run: (client: pg.PoolClient, principal: string) => Promise<T>,
+): Promise<T> {
   const client = await pool.connect();
   try {
-    await client.query("BEGIN");
+    await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
     await client.query("SET LOCAL lock_timeout = '10s'");
     await client.query("SET LOCAL statement_timeout = '30s'");
     // The hosted migration owner is intentionally not a superuser. The users
@@ -254,6 +253,25 @@ export async function manageStaffRole(
       );
     }
 
+    // Serialize the staff check with every operator role change. A waiter reads
+    // the staff list in a new statement after the previous writer has committed.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('zeros.staff.roles', 0))");
+    const result = await run(client, owner.principal);
+    await client.query(result.state === "changed" ? "COMMIT" : "ROLLBACK");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function manageStaffRole(
+  pool: pg.Pool,
+  request: ValidatedStaffRoleRequest,
+): Promise<StaffRoleChangeResult> {
+  return staffTransaction<StaffRoleChangeResult>(pool, async (client, principal) => {
     if (request.ownerOrganizationId) {
       const organizations = await client.query<{
         is_personal: boolean;
@@ -325,7 +343,6 @@ export async function manageStaffRole(
           "Staff role is already at the requested value; generate a fresh plan",
         );
       }
-      await client.query("ROLLBACK");
       return {
         state: "unchanged",
         subjectUserId: subject.id,
@@ -339,7 +356,6 @@ export async function manageStaffRole(
     }
 
     if (!request.execute) {
-      await client.query("ROLLBACK");
       return {
         state: "planned",
         subjectUserId: subject.id,
@@ -357,47 +373,7 @@ export async function manageStaffRole(
       );
     }
 
-    const updated = await client.query<{ auth_revision: string | number }>(
-      `UPDATE users
-       SET staff_role = $2::staff_role,
-           auth_revision = auth_revision + 1
-       WHERE id = $1
-       RETURNING auth_revision`,
-      [subject.id, request.nextRole],
-    );
-    const nextRevision = Number(updated.rows[0]!.auth_revision);
-    await client.query(
-      `INSERT INTO staff_role_changes (
-         subject_user_id, actor_user_id, previous_role, next_role,
-         account_revision, deployment_channel, target_fingerprint,
-         database_principal, reason
-       ) VALUES ($1, $2, $3::staff_role, $4::staff_role, $5, $6, $7, $8, $9)`,
-      [
-        subject.id,
-        actor.id,
-        previousRole,
-        request.nextRole,
-        nextRevision,
-        request.channel,
-        request.targetFingerprint,
-        owner.principal,
-        request.reason,
-      ],
-    );
-    await client.query(
-      `INSERT INTO security_events (
-         kind, user_id, account_revision, payload
-       ) VALUES (
-         'account.authorization_changed', $1, $2,
-         jsonb_build_object(
-           'reason', 'staff_role_changed',
-           'previous_role', $3::text,
-           'next_role', $4::text
-         )
-       )`,
-      [subject.id, nextRevision, previousRole, request.nextRole],
-    );
-    await client.query("COMMIT");
+    const nextRevision = await writeStaffRole(client, principal, request, previousRole);
     return {
       state: "changed",
       subjectUserId: subject.id,
@@ -408,12 +384,152 @@ export async function manageStaffRole(
       approval: null,
       accountRevision: nextRevision,
     };
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw error;
-  } finally {
-    client.release();
+  });
+}
+
+async function writeStaffRole(
+  client: pg.PoolClient, principal: string, request: ValidatedStaffRoleRequest, previousRole: StaffRole | null,
+) {
+  const updated = await client.query<{ auth_revision: string | number }>(
+    `UPDATE users
+     SET staff_role = $2::staff_role,
+         auth_revision = auth_revision + 1
+     WHERE id = $1
+     RETURNING auth_revision`,
+    [request.subjectUserId, request.nextRole],
+  );
+  const nextRevision = Number(updated.rows[0]!.auth_revision);
+  await client.query(
+    `INSERT INTO staff_role_changes (
+       subject_user_id, actor_user_id, previous_role, next_role,
+       account_revision, deployment_channel, target_fingerprint,
+       database_principal, reason
+     ) VALUES ($1, $2, $3::staff_role, $4::staff_role, $5, $6, $7, $8, $9)`,
+    [
+      request.subjectUserId,
+      request.actorUserId,
+      previousRole,
+      request.nextRole,
+      nextRevision,
+      request.channel,
+      request.targetFingerprint,
+      principal,
+      request.reason,
+    ],
+  );
+  await client.query(
+    `INSERT INTO security_events (
+       kind, user_id, account_revision, payload
+     ) VALUES (
+       'account.authorization_changed', $1, $2,
+       jsonb_build_object(
+         'reason', 'staff_role_changed',
+         'previous_role', $3::text,
+         'next_role', $4::text
+       )
+     )`,
+    [request.subjectUserId, nextRevision, previousRole, request.nextRole],
+  );
+  return nextRevision;
+}
+
+export interface FirstStaffRequest {
+  change: "grant" | "remove";
+  channel: "production";
+  databaseUrl: string;
+  expectedEmail: string;
+  developerEmail: string;
+  reason: string;
+  execute: boolean;
+  approval?: string;
+  productionConfirmed?: string;
+}
+
+// Only fixed messages are safe to return to the public workflow.
+export const firstStaffRefusals = {
+  firstAccount: "The first account must match exactly one active account.",
+  secondAccount: "The second account must match exactly one active account.",
+  firstIdentity: "The first account needs a confirmed WorkOS sign-in with the same address.",
+  secondIdentity: "The second account needs a confirmed WorkOS sign-in with the same address.",
+  different: "The two accounts must have different addresses.",
+  outsideStaff: "Another account already has a staff role.",
+  secondOwner: "The second account is already a platform owner.",
+  removal: "Removal requires the exact pair of platform owner and developer.",
+  approvalChanged: "The approval no longer matches. Create a fresh plan.",
+} as const;
+
+export class FirstStaffRefusal extends StaffManagementError {
+  constructor(readonly code: keyof typeof firstStaffRefusals) {
+    super(firstStaffRefusals[code]);
   }
+}
+
+function staffAddress(value: string, account: "firstAccount" | "secondAccount") {
+  const address = EmailSchema.safeParse(value);
+  if (!address.success) throw new FirstStaffRefusal(account);
+  return address.data.toLowerCase();
+}
+
+export async function manageFirstStaff(pool: pg.Pool, input: FirstStaffRequest) {
+  if (input.channel !== "production" || !["grant", "remove"].includes(input.change)) {
+    throw new StaffManagementError("Invalid first staff request");
+  }
+  const first = staffAddress(input.expectedEmail, "firstAccount");
+  const second = staffAddress(input.developerEmail, "secondAccount");
+  if (first === second) throw new FirstStaffRefusal("different");
+  return staffTransaction(pool, async (client, principal) => {
+    const accounts = await client.query<{ id: string; email: string; staff_role: StaffRole | null; auth_revision: string }>(
+      `SELECT id, email, staff_role, auth_revision FROM users
+       WHERE (email=$1 OR email=$2) AND auth_status='active' AND deleted_at IS NULL ORDER BY id FOR UPDATE`,
+      [first, second],
+    );
+    const resolve = async (address: string, position: "first" | "second") => {
+      const matches = accounts.rows.filter(row => row.email.toLowerCase() === address);
+      if (matches.length !== 1) throw new FirstStaffRefusal(position === "first" ? "firstAccount" : "secondAccount");
+      const account = matches[0]!;
+      const links = await client.query<{ id: string; verified: string }>(
+        `SELECT id, (extract(epoch FROM email_verified_at)*1000000)::bigint::text AS verified
+         FROM user_identities WHERE user_id=$1 AND provider='workos' AND status='active'
+           AND email_at_link=$2 AND email_verified_at IS NOT NULL FOR SHARE`,
+        [account.id, address],
+      );
+      if (links.rows.length !== 1) throw new FirstStaffRefusal(position === "first" ? "firstIdentity" : "secondIdentity");
+      return { ...account, link: links.rows[0]! };
+    };
+    const owner = await resolve(first, "first"), developer = await resolve(second, "second");
+    const others = await client.query(
+      "SELECT 1 FROM users WHERE staff_role IS NOT NULL AND id NOT IN ($1,$2) LIMIT 1", [owner.id, developer.id],
+    );
+    if (others.rows.length) throw new FirstStaffRefusal("outsideStaff");
+    const remove = input.change === "remove";
+    if (remove && (owner.staff_role !== "platform_owner" || developer.staff_role !== "developer")) {
+      throw new FirstStaffRefusal("removal");
+    }
+    if (!remove && developer.staff_role === "platform_owner") throw new FirstStaffRefusal("secondOwner");
+
+    const change = (account: typeof owner, role: "platform_owner" | "developer") => {
+      const request = validateStaffRoleRequest({
+        ...input, subjectUserId: account.id, actorUserId: owner.id,
+        expectedEmail: account.email, nextRole: remove ? "none" : role,
+      });
+      return {
+        request, roles: { previousRole: account.staff_role, nextRole: request.nextRole },
+        binding: [staffRoleApprovalText(request, account.staff_role), account.auth_revision, account.link.id, account.link.verified],
+      };
+    };
+    const a = change(owner, "platform_owner"), b = change(developer, "developer");
+    const changes = [a, b].filter(item => item.roles.previousRole !== item.roles.nextRole);
+    const roles = { first: a.roles, second: b.roles };
+    // Bind both accounts, including an already-correct one. The approval stays in memory.
+    const approval = createHash("sha256").update(JSON.stringify(["first-owner", a.binding, b.binding])).digest("hex");
+    if (!input.execute) {
+      return changes.length ? { state: "planned" as const, ...roles, approval }
+        : { state: "unchanged" as const, ...roles, approval: null };
+    }
+    if (!changes.length || input.approval !== approval) throw new FirstStaffRefusal("approvalChanged");
+    for (const item of changes) await writeStaffRole(client, principal, item.request, item.roles.previousRole);
+    return { state: "changed" as const, ...roles, approval: null };
+  });
 }
 
 async function runCli(): Promise<void> {
