@@ -82,16 +82,25 @@ function minutesLater(root: string, ended: number, original = new Map<string, nu
   }
   for (const name of lockNames) {
     const file = join(root, name);
-    if (!fs.existsSync(file)) continue;
-    const lock = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (lock.pid !== ended) throw new Error(`${name} belongs to PID ${lock.pid}, expected the interrupted process ${ended}`);
-    if (worker && after) {
-      const made = new Date(lock.at).toISOString();
-      process.stdout.write(`${name} made ${made}, PID ${worker.pid} ${worker.name} started ${worker.start}, after exit ${checkInterruption(worker, after, lock.at)}\n`);
+    let fd: number;
+    try { fd = fs.openSync(file, "r+"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
     }
-    const at = lock.at - 600_000;
-    original.set(name + ":" + ended + ":" + at, lock.at);
-    fs.writeFileSync(file, JSON.stringify({ ...lock, at }));
+    try {
+      const lock = JSON.parse(fs.readFileSync(fd, "utf8"));
+      if (lock.pid !== ended) throw new Error(`${name} belongs to PID ${lock.pid}, expected the interrupted process ${ended}`);
+      if (worker && after) {
+        const made = new Date(lock.at).toISOString();
+        process.stdout.write(`${name} made ${made}, PID ${worker.pid} ${worker.name} started ${worker.start}, after exit ${checkInterruption(worker, after, lock.at)}\n`);
+      }
+      const at = lock.at - 600_000;
+      original.set(name + ":" + ended + ":" + at, lock.at);
+      const bytes = Buffer.from(JSON.stringify({ ...lock, at }));
+      if (fs.writeSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) throw new Error("Short lock write");
+      fs.ftruncateSync(fd, bytes.length);
+    } finally { fs.closeSync(fd); }
   }
 }
 
@@ -121,6 +130,23 @@ it("distinguishes a reused number from a surviving worker or child before moving
   expect(evidence(later)).toBe("reused");
   expect(() => evidence(worker)).toThrow("still running");
   expect(() => evidence(null, [{ ...worker, name: "child", pid: 72 }])).toThrow("child");
+});
+
+it("leaves a replacement lock untouched when the name changes hands after reading", () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "exchange-locks-"));
+  const file = join(root, "install.lock");
+  const replacement = JSON.stringify({ pid: process.pid, at: Date.now() });
+  const times = new Map<string, number>();
+  try {
+    fs.writeFileSync(file, JSON.stringify({ pid: 71, at: Date.now() }));
+    vi.spyOn(times, "set").mockImplementationOnce(() => {
+      fs.renameSync(file, file + ".old");
+      fs.writeFileSync(file, replacement);
+      return times;
+    });
+    minutesLater(root, 71, times);
+    expect(fs.readFileSync(file, "utf8")).toBe(replacement);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 it("ages only locks belonging to the ended worker", () => {
