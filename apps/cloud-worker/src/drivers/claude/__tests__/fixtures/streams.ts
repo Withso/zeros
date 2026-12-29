@@ -8,6 +8,8 @@ const output = (id: string, content: unknown, fields: Frame = {}): Frame => ({ t
 const result = (fields: Frame = {}): Frame => ({ type: "result", subtype: "success", session_id: nativeId, uuid: "root-result", result: "", user_message_uuid: "@input", ...fields });
 const stream = (event: Frame): Frame => ({ type: "stream_event", session_id: nativeId, event });
 const text = (text: string): Frame => ({ type: "text", text });
+/** Claude Code's result for a command that `backgroundTasks` moved. */
+export const movedText = "Command was manually backgrounded by user with ID: tests. Output is being written to: /private/tasks/tests.output. If it is still running after 30m in the background, it will be stopped and you will be notified.";
 const init = system("init", { model: "claude-sonnet-4-6", tools: ["Read", "Bash", "Edit"], slash_commands: [] });
 
 /** Synthetic native SDK/CLI frames; no credentials, user data or model calls. */
@@ -60,6 +62,18 @@ export const streams: Array<{ name: string; frames: Frame[] }> = [
     system("task_notification", { task_id: "tests", status: "completed", summary: "All tests passed" }),
     assistant("report", [text("All tests passed.")]),
     result({ uuid: "background-result", result: "All tests passed.", origin: { kind: "task_notification" }, user_message_uuid: undefined }),
+  ] },
+  { name: "a command moved by Send now becomes ordinary background work without the kit's words", frames: [init,
+    assistant("tests", [tool("moved", "Bash", { command: "pnpm test", description: "Run all the tests" }), tool("printed", "Bash", { command: "cat log", description: "Read the log" })]),
+    system("task_started", { task_id: "tests", tool_use_id: "moved", task_type: "local_bash", description: "Run all the tests", is_backgrounded: false }),
+    system("task_updated", { task_id: "tests", patch: { is_backgrounded: true } }),
+    system("background_tasks_changed", { tasks: [{ task_id: "tests", task_type: "local_bash", description: "Run all the tests" }] }),
+    output("moved", movedText, { tool_use_result: { stdout: "Started 3 suites", stderr: "", backgroundTaskId: "tests", backgroundedByUser: true } }),
+    output("printed", movedText, { tool_use_result: { stdout: movedText, stderr: "" } }),
+    result({ result: "The docs are fine." }),
+    system("task_notification", { task_id: "tests", status: "completed", summary: "All tests passed" }),
+    assistant("report", [text("All tests passed.")]),
+    result({ uuid: "moved-result", result: "All tests passed.", origin: { kind: "task_notification" }, user_message_uuid: undefined }),
   ] },
   { name: "compaction, retry feedback and unknown failed tools remain inspectable", frames: [init,
     system("status", { status: "compacting" }),

@@ -162,6 +162,7 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
     for (const request of [
       { type: "AGENT_PROMPT", executionId: "execution-1", prompt: [] },
       { type: "AGENT_STEER", executionId: "execution-1", prompt: [] },
+      { type: "AGENT_STEER", executionId: "execution-1", prompt: [], sendNow: true },
       { type: "AGENT_CANCEL", executionId: "execution-1" },
       { type: "AGENT_COMPACT", executionId: "execution-1" },
       { type: "AGENT_CLOSE_SESSION", executionId: "execution-1" },

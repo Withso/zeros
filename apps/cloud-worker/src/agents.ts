@@ -592,7 +592,7 @@ export class Agents {
           const joined = !this.acting || await this.leaseSteer(route, entry, assigned);
           if (route.closed || stopping !== route.stopping) outcome = "interrupted";
           else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveSettings() || route.interactions?.blocking) outcome = "queued";
-          else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)));
+          else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)), { sendNow: true });
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
         if (outcome === "delivered") await this.update(route, { sessionId: route.id,
@@ -2027,7 +2027,7 @@ export class Agents {
             let outcome: SteerOutcome = "queued";
             if (route.closed) outcome = "interrupted";
             else if (accepting && route.active === accepting && route.stopping === stopping && route.driver) {
-              try { outcome = await route.driver.steer(expandVisualize(message.prompt)); } catch { outcome = "interrupted"; }
+              try { outcome = await route.driver.steer(expandVisualize(message.prompt), { sendNow: message.sendNow === true }); } catch { outcome = "interrupted"; }
             }
             await this.store.update(route.chatId, (draft) => {
               draft.steers.find((value) => value.executionId === route.id && value.attemptId === attemptId)!.outcome = outcome;

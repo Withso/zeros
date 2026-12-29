@@ -1018,6 +1018,8 @@ it.each(["delivered", "queued"] as const)("durably steers an active turn, retain
   const second = delivery(randomUUID(), "chat", "0", "2");
   f.relay.enqueue({ prompts: [{ ...second, payload: { ...second.payload, mode: "steer" } } as Delivery], stops: [] });
   await until(() => f.driver.steers.length).toBe(1);
+  // Every message that asks to be read now, from the app or through the API, is a Send now.
+  expect(f.driver.steerOptions).toEqual([{ sendNow: true }]);
   expect(f.driver.prompts).toHaveLength(1);
   if (outcome === "delivered") {
     await until(() => f.relay.calls.some(call => call.op === "outcome" && call.body.userMessageId === second.receipt.userMessageId && call.body.state === "completed")).toBe(true);
