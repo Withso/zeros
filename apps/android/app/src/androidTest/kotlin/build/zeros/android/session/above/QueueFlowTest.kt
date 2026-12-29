@@ -1,5 +1,7 @@
 package build.zeros.android.session.above
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -370,7 +372,24 @@ class QueueFlowTest : AboveFlow() {
     private val reason: String
         get() = compose.activity.getString(SessionR.string.workspace_details_failed_execution_first_boot_failed)
 
-    private fun count(words: String) = compose.onAllNodesWithText(words).fetchSemanticsNodes().size
+    /** One place says it, with one button. [where] names the place when it isn't so. */
+    private fun assertPlace(
+        where: String,
+        why: Int,
+        wake: Int,
+        tryAgain: Int,
+        reason: String,
+    ) {
+        compose.mainClock.advanceTimeBy(3_000)
+        compose.waitForIdle()
+        val shown =
+            compose
+                .onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true)
+                .fetchSemanticsNodes()
+                .flatMap { node -> node.config[SemanticsProperties.Text].map { it.text } }
+        val counts = listOf(reason, "Wake workspace", "Try again").map { words -> shown.count { it == words } }
+        assertEquals("$where: $shown", listOf(why, wake, tryAgain), counts)
+    }
 
     @Test
     fun whyItDidNotStartStandsInOnePlaceWithOneButton() {
@@ -384,9 +403,7 @@ class QueueFlowTest : AboveFlow() {
         app.waitUntil { asleep.state == WorkspaceState.Starting }
         compose.runOnIdle { app.cloud.fail(asleep) }
         waitFor(hasText(why))
-        compose.mainClock.advanceTimeBy(3_000)
-        compose.waitForIdle()
-        assertEquals("the row", listOf(1, 1, 0), listOf(why, "Wake workspace", "Try again").map(::count))
+        assertPlace("the row", why = 1, wake = 1, tryAgain = 0, reason = why)
         Screenshots.save(compose.pictureWithDialogs(), "session-wake-reason")
 
         send("Good morning")
@@ -394,9 +411,7 @@ class QueueFlowTest : AboveFlow() {
         app.waitUntil { asleep.state == WorkspaceState.Starting }
         compose.runOnIdle { app.cloud.fail(asleep) }
         waitFor(hasText("Try again"))
-        compose.mainClock.advanceTimeBy(3_000)
-        compose.waitForIdle()
-        assertEquals("the message", listOf(1, 0, 1), listOf(why, "Wake workspace", "Try again").map(::count))
+        assertPlace("the message", why = 1, wake = 0, tryAgain = 1, reason = why)
         Screenshots.save(compose.pictureWithDialogs(), "session-wake-reason-message")
         press("Try again")
         app.waitUntil { asleep.state == WorkspaceState.Starting }

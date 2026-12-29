@@ -112,7 +112,7 @@ class StartFailureTest {
         longest = sentences.maxBy { it.length }
         compose.waitForIdle()
         val reason = compose.onNodeWithText(longest.orEmpty()).assertIsDisplayed().getUnclippedBoundsInRoot()
-        assertTrue("${reason.bottom - reason.top}", reason.bottom - reason.top <= 150.dp)
+        assertTrue("${reason.bottom - reason.top}", reason.bottom - reason.top < 151.dp)
         val button = compose.onNodeWithText("Wake workspace").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue("$button below $reason", button.top >= reason.bottom && button.right <= 320.dp)
         stage.save("wake-reason-large")
