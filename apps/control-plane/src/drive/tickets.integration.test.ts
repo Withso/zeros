@@ -158,6 +158,25 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
     await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE user_id=$1", [me]);
     expect((await server.repositories(mac(), { repositories })).matches).toEqual([]);
   });
+  it.each([false, true])(
+    "rechecks the repository mapping in a new transaction (keeps changing %s)",
+    async (unstable) => {
+      const server = new DriveTickets(pool, settings);
+      const issue = server.desktop.bind(server);
+      let attempts = 0;
+      vi.spyOn(server, "desktop").mockImplementation(async (user, request, tx) => {
+        const result = await issue(user, request, tx);
+        if (++attempts === 1 || unstable)
+          await tx!.query("UPDATE cloud_projects SET name='changed' WHERE id=$1", [project]);
+        return result;
+      });
+      const answer = server.repositories(mac(), { repositories: [{ repository: "1" }] });
+      if (unstable) await expect(answer).rejects.toMatchObject({ status: 503 });
+      else expect((await answer).matches).toMatchObject([{ project, projectName: "x" }]);
+      expect(attempts).toBe(2);
+      expect((await pool.query("SELECT * FROM drives")).rowCount).toBe(unstable ? 0 : 2);
+    },
+  );
   it("reports a person without projects separately from a repository that did not match", async () => {
     const input = { repositories: [{ repository: "90210" }] };
     expect((await issuer.repositories(mac(), input)).noProjects).not.toBe(true);

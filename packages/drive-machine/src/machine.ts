@@ -205,7 +205,7 @@ class Replica {
       this.connecting = undefined;
     }));
   }
-  private expire() {
+  expire(notify = true) {
     if (this.expired || this.stopped) return;
     this.expired = true;
     this.intake = !!this.options.keepOffline && !!this.db.cursor();
@@ -213,7 +213,7 @@ class Replica {
     clearTimeout(this.retry);
     this.socket?.close();
     this.pump();
-    this.options.report?.(this.drive, "expired");
+    if (notify) this.options.report?.(this.drive, "expired");
   }
   private remaining() {
     return this.deadline - performance.now();
@@ -668,6 +668,11 @@ export class DriveMachine {
   }
   stop() {
     return this.all((r) => r.stop());
+  }
+  // Keep collecting local edits while the host refreshes its sign-in.
+  // The host already scheduled the retry, so no expiry notification.
+  suspend() {
+    for (const replica of this.replicas.values()) replica.expire(false);
   }
   renew(ticket: string | null) {
     return this.all((r) => r.renew(ticket));

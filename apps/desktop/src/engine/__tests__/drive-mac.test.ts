@@ -598,3 +598,102 @@ it("keeps an unmarked Personal folder with files Local even when the server answ
     await room.close();
   }
 }, 10000);
+
+it("keeps both projects after a refused renewal and revokes only a missing project on a successful retry", async () => {
+  const two = add("two", "456"),
+    second = randomUUID();
+  const projects = [project, second];
+  const good: Discovery = {
+    ambiguous: [],
+    matches: projects.map((id, index) => ({
+      index,
+      project: id,
+      organization,
+      organizationName: "Team",
+      projectName: "Docs" + index,
+      shared: true,
+    })),
+    grant: {
+      origin: "http://127.0.0.1:1",
+      ticket: Buffer.from(JSON.stringify({ access: {} })).toString("base64url") + ".x",
+      expires: Date.now() + 3600000,
+      refused: [],
+      drives: projects.flatMap((project) => [
+        { id: randomUUID(), project, kind: "project" as const },
+        { id: randomUUID(), project, kind: "private" as const },
+      ]),
+    },
+  };
+  result = good;
+  await runtime.configure(true, account);
+  const f = driveFolders()!;
+  await Promise.all([repo, two].map((path) => f.open(null, path)));
+  const state = () => openZerosDb().prepare("SELECT revoked FROM drive_rooms ORDER BY project_name").pluck().all();
+  expect(state()).toEqual([0, 0]);
+  const tick = () => new Promise<void>((done) => setImmediate(done));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+  try {
+    const advance = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await tick();
+      await tick();
+    };
+    result = "denied";
+    f.mac!["schedule"](10);
+    await advance(10);
+    expect(requests).toHaveLength(2);
+    expect(state()).toEqual([0, 0]);
+    await advance(59999);
+    expect(requests).toHaveLength(2);
+    await advance(1);
+    expect(requests).toHaveLength(3);
+    expect(state()).toEqual([0, 0]);
+    result = { ...good, matches: good.matches.slice(0, 1) };
+    await advance(119999);
+    expect(requests).toHaveLength(3);
+    await advance(1);
+    expect(requests).toHaveLength(4);
+    expect(state()).toEqual([0, 3]);
+  } finally {
+    vi.useRealTimers();
+  }
+}, 15000);
+
+it("holds edits after a denied renewal, then sends them on the next valid ticket", async () => {
+  const room = await projectRoom();
+  try {
+    result = room.grant;
+    await runtime.configure(true, account);
+    const f = driveFolders()!;
+    await f.open(null, repo);
+    const dir = join(repo, ".context/drive");
+    await vi.waitFor(() => expect(read(join(dir, "report"))).toBe("shared"), { timeout: 3500 });
+    result = "denied";
+    f.mac!["schedule"](1);
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    const end = await f.begin(null, repo, { chatId: "queued" });
+    writeFileSync(join(dir, "note"), "pending");
+    await vi.waitFor(
+      async () =>
+        expect(await f.command(repo, undefined, "queued", "codex", "drive.status", {}, () => {})).toMatchObject({
+          pending: 1,
+        }),
+      { timeout: 2500 },
+    );
+    await end?.();
+    await new Promise((done) => setTimeout(done, 1300));
+    expect(await room.counter()).toBe(1);
+    result = room.grant;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61000);
+    try {
+      f.mac!["schedule"](1);
+      await vi.waitFor(() => expect(requests).toHaveLength(3));
+    } finally {
+      clock.mockRestore();
+    }
+    await vi.waitFor(async () => expect(await room.counter()).toBe(2), { timeout: 5000 });
+    expect(read(join(dir, "note"))).toBe("pending");
+  } finally {
+    await room.close();
+  }
+}, 16000);

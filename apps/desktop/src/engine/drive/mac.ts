@@ -32,6 +32,7 @@ export class MacDrives {
   private timer?: NodeJS.Timeout;
   private deadline = Infinity;
   private retry = 1000;
+  private deniedRetry = 60_000;
   private stopped = false;
   private quietUntil = 0;
   private interested = new Map<string, { ws: Target; key: string }>();
@@ -134,7 +135,8 @@ export class MacDrives {
       return;
     }
     if (this.quietUntil > Date.now()) {
-      for (const [, done] of batch) done("blocked");
+      this.schedule(this.quietUntil - Date.now());
+      for (const [{ q }, done] of batch) done(this.catalog.prior(q) ?? "blocked");
       return;
     }
     const answer = await this.pipe.ask(batch.map(([slot]) => slot.q));
@@ -142,17 +144,20 @@ export class MacDrives {
       for (const [, done] of batch) done("blocked");
       return;
     }
-    const quiet = answer === "unconfigured" || answer === "denied" || (typeof answer === "object" && answer.noProjects);
-    if (quiet) {
-      this.quietUntil = Date.now() + 6 * 3600_000;
+    const quiet = answer === "unconfigured" || (typeof answer === "object" && answer.noProjects);
+    if (quiet || answer === "denied") {
+      const delay = quiet ? 6 * 3600_000 : this.deniedRetry;
+      if (answer === "denied") this.deniedRetry = Math.min(3600_000, this.deniedRetry * 2);
+      this.quietUntil = Date.now() + delay;
       clearTimeout(this.timer);
       this.deadline = Infinity;
-      this.schedule(6 * 3600_000);
+      this.schedule(delay);
     } else if (answer === "offline") {
       this.schedule(this.retry);
       this.retry = Math.min(this.retry * 2, 60000);
     } else if (typeof answer !== "string") {
       this.retry = 1000;
+      this.deniedRetry = 60_000;
       this.schedule(3600000);
     }
     const renewed = new Set<string>();
@@ -190,22 +195,24 @@ export class MacDrives {
                 void this.open(ws).catch(() => {});
             }
           });
-        } else if (answer === "offline") {
-          if (prior && prior.revoked !== 3) this.start(prior, "", renewed);
+        } else if (typeof answer === "string") {
+          // A failed batch is no evidence about any individual membership.
+          if (prior && prior.revoked !== 3) {
+            this.start(prior, "", renewed);
+            if (answer !== "offline") {
+              this.sessions.get(prior.drive)?.suspend();
+              this.sessions.get(prior.private_drive)?.suspend();
+            }
+          }
           done(prior ?? "blocked");
         } else {
-          if (typeof answer === "object" && answer.ambiguous.includes(index))
-            this.suggestions.set(identity(q), "ambiguous");
+          if (answer.ambiguous.includes(index)) this.suggestions.set(identity(q), "ambiguous");
           else this.suggestions.delete(identity(q));
           if (prior) {
             this.catalog.revoke(q);
             this.remove(prior);
           }
-          done(
-            typeof answer === "object" && !answer.ambiguous.includes(index) && !this.catalog.known(q)
-              ? "local"
-              : "blocked",
-          );
+          done(!answer.ambiguous.includes(index) && !this.catalog.known(q) ? "local" : "blocked");
         }
       } catch {
         done("blocked");

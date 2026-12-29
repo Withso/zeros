@@ -45,6 +45,7 @@ type Match = {
   shared: boolean;
 };
 type Request = z.infer<typeof DriveRequest>;
+class MappingChanged extends Error {}
 const denied = () => new HttpError(403, "drive_unavailable", "Drive unavailable");
 
 // A visibility decision comes from the resource's own check. The two destructive
@@ -168,7 +169,22 @@ export class DriveTickets {
     this.seal = signer(settings);
   }
 
-  async repositories(user: Pick<AuthedUser, "id" | "authentication">, { repositories }: z.infer<typeof MacRequest>) {
+  async repositories(user: Pick<AuthedUser, "id" | "authentication">, input: z.infer<typeof MacRequest>) {
+    // Roll back any grants and repeat the complete lookup once. A second
+    // race is transient, never evidence that the session lost access.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.lookup(user, input);
+      } catch (error) {
+        if (!attempt && error instanceof MappingChanged) continue;
+        // Driver diagnostics can contain bound parameters.
+        if (error instanceof HttpError && error.status === 403) throw denied();
+        throw new HttpError(503, "drive_unavailable", "Drive lookup unavailable");
+      }
+    }
+  }
+
+  private async lookup(user: Pick<AuthedUser, "id" | "authentication">, { repositories }: z.infer<typeof MacRequest>) {
     const { sessionId, clientKind, machinePass } = user.authentication;
     if (!sessionId || machinePass || clientKind !== "desktop") throw denied();
     return withRetryableSystemTx(this.pool, async (tx) => {
@@ -233,18 +249,13 @@ export class DriveTickets {
       const grant = await this.desktop(user, { projects }, tx);
       // Issuance takes the project locks. Reject a changed membership or
       // repository mapping rather than applying a stale selection.
-      if (JSON.stringify(await read()) !== JSON.stringify(rows)) throw denied();
+      if (JSON.stringify(await read()) !== JSON.stringify(rows)) throw new MappingChanged();
       return {
         matches: matches.filter((r) => !grant.refused.includes(r.project)),
         ambiguous,
         grant,
         noProjects: false,
       };
-    }).catch((error: unknown) => {
-      // Driver diagnostics can contain bound parameters. Preserve only
-      // the authorization decision after transaction retries are exhausted.
-      if (error instanceof HttpError && error.status === 403) throw denied();
-      throw new HttpError(503, "drive_unavailable", "Drive lookup unavailable");
     });
   }
 
