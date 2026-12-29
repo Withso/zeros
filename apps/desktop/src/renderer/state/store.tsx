@@ -4,6 +4,7 @@ import type { AgentTextMessageAttachment } from "../features/agent/use-agent-ses
 import type { WorkbenchScopeMap } from "../shell/workbench/tab-model";
 import type { WorkspaceListFilter } from "./workspace-list-filter";
 import type { Workspace } from "../platform/git";
+import type { StatusNote } from "./status-note";
 import type {
   ProviderBinding,
   ProviderMetadata,
@@ -526,4 +527,7 @@ export type ChatThread = {
   parentChatId?: string;
   /** The top of this chat's tree; set together with `parentChatId`. */
   rootChatId?: string;
+  /** The agent's own few words. The engine or worker writes it without moving
+   * `updatedAt`; read from the chat list, never written back. */
+  statusNote?: StatusNote;
 };

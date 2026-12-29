@@ -54,7 +54,8 @@ import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import { useRemoteActivity } from "../features/remote-hosts/remote-activity";
 import { useRemoteUnnamedLabel } from "../features/remote-hosts/remote-computer-expired";
 import { useCloudWorkspaceAsleep, useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
-import { SidebarPlacementIcon, sidebarRowStatus, sidebarStatusDot } from "./sidebar-workspace-row-meta";
+import { SidebarPlacementIcon, sidebarRowStatus, sidebarStatusDot, sidebarStatusText } from "./sidebar-workspace-row-meta";
+import { useStatusNoteOf } from "../features/agent/chat-status-note";
 import { useShellTabHotkeys } from "./shell-tab-hotkeys";
 import type { ShellTab } from "./shell-tabs-model";
 import {
@@ -522,6 +523,7 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   const cloudAsleep = useCloudWorkspaceAsleep(cloud ? folder : null);
   const cloudSending = useAnyChatCloudSendInFlight(chatIds);
   const finished = useAnyChatFinished(chatIds);
+  const note = useStatusNoteOf(chatIds);
   const status = sidebarRowStatus({
     archiving: false,
     setupFailed: workspace ? setupFailureShown(workspace, setupAcknowledged) : false,
@@ -531,10 +533,11 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
     // As the sidebar row: a stopped machine runs nothing unless this Mac is waking it or holds a send.
     working: activity !== null && (!cloudAsleep || cloudSending),
     unread,
+    note,
   });
   const dot = sidebarStatusDot(status);
   if (status?.tone === "working" && activity) return <AgentActivityIndicator activity={activity} />;
-  if (dot) return <span className={cn(STATUS_DOT_BASE_CLS, dot)} role="img" aria-label={status?.label} data-shell-tab-mark="status" />;
+  if (dot) return <span className={cn(STATUS_DOT_BASE_CLS, dot)} role="img" aria-label={status ? sidebarStatusText(status) : undefined} data-shell-tab-mark="status" />;
   // Finished and read: the unread dot has gone, the check stays.
   if (!status && finished) {
     return <Check className="text-green-text size-3.5 shrink-0" strokeWidth={1.75} role="img" aria-label="Done" data-shell-tab-mark="done" />;

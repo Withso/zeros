@@ -21,6 +21,7 @@ export function dockBadgeCount(
       awaiting: signal.awaiting,
       working: signal.working,
       unread: signal.unread,
+      note: signal.note,
     })?.tone;
     if (tone === "attention" || tone === "done") count += 1;
   }
@@ -42,6 +43,7 @@ export function anyWorkspaceNeedsYou(
       awaiting: signal.awaiting,
       working: signal.working,
       unread: signal.unread,
+      note: signal.note,
     })?.tone === "attention";
   });
 }
