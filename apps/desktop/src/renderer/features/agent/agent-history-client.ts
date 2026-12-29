@@ -31,6 +31,7 @@ import {
   bridgeChatList,
   bridgeChatSnapshot,
   bridgeChatDelete,
+  bridgeChatDeleteUnused,
   bridgeChatClearProviderIdentity,
   bridgeChatSwitchAgent,
   bridgeChatBulkUpsert,
@@ -626,6 +627,11 @@ export async function dbChatSnapshot(): Promise<ChatSnapshotWire> {
 
 export async function dbDeleteChat(id: string): Promise<void> {
   await bridgeChatDelete(requireBridge("delete the chat"), id);
+}
+
+/** Local only: see bridgeChatDeleteUnused. */
+export async function dbDeleteUnusedChat(id: string, draft = false): Promise<void> {
+  await bridgeChatDeleteUnused(requireBridge("close the chat"), id, draft);
 }
 
 export async function dbClearChatProviderIdentity(input: {

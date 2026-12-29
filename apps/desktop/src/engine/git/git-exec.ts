@@ -55,6 +55,10 @@ const execFileAsync = promisify(execFile);
 
 export type GitProbeOperation = "policy_config" | "rev_parse" | "check_ignore" | "worktree_list" | "ls_files";
 
+/** Newer versions of Git have their own sentence for a `.git` file whose target is gone. */
+export const saysNoRepository = (stderr: string): boolean =>
+  /not a git repository|not a repository|gitfile does not point to a valid repository/i.test(stderr);
+
 /** Child-process errors include argv and stderr in their message/cause. Keep
  * probe diagnostics closed, including serialization and console inspection. */
 export function gitProbeFailure(operation: GitProbeOperation, cause: unknown): GitError {
@@ -62,7 +66,7 @@ export function gitProbeFailure(operation: GitProbeOperation, cause: unknown): G
   const stderr = String(error?.stderr ?? "");
   const reason = /dubious ownership|unsafe repository/i.test(stderr) ? "dubious_ownership"
     : error?.code === "EACCES" || error?.code === "EPERM" || /permission denied|operation not permitted/i.test(stderr) ? "permission_denied"
-    : /not a git repository|not a repository/i.test(stderr) ? "not_a_repository"
+    : saysNoRepository(stderr) ? "not_a_repository"
     : /must be run in a work tree|cannot be used without a working tree/i.test(stderr) ? "worktree_required"
     : /bad config|invalid config|invalid key|bad boolean config/i.test(stderr) ? "invalid_configuration"
     : error?.code === "ENOENT" ? "process_unavailable"

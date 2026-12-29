@@ -23,7 +23,7 @@ const shown = () => useWorkspaceStore.getState().chats.find(chat => chat.id === 
 /** The window's list of chats and what it writes back, as the app's own persistence joins them. */
 function open(chat: ChatThread) {
   const written: Array<{ title: string; updatedAt: number }> = [];
-  const mirror = new ChatEngineMirror({ persist: async rows => { written.push(...rows.map(({ title, updatedAt }) => ({ title, updatedAt }))); }, deleteChat: async () => {},
+  const mirror = new ChatEngineMirror({ persist: async rows => { written.push(...rows.map(({ title, updatedAt }) => ({ title, updatedAt }))); },
     hasPendingEdit: () => false, canSyncCloud: () => true, metrics: { pushed: () => {} }, warn: () => {} });
   useWorkspaceStore.setState({ chats: [chat] });
   onTestFinished(useWorkspaceStore.subscribe((state, before) => { if (state.chats !== before.chats) queueMicrotask(() => mirror.pushAhead(useWorkspaceStore.getState().chats)); }));

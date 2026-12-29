@@ -13,7 +13,7 @@ vi.mock("../../platform/bridge/workspace-bridge", () => ({
 }));
 vi.mock("../cloud-workspace-catalog", () => ({ getCloudProjects: () => [] }));
 
-import { commitProjectMove, loadProjects, removeProject, refreshNativeProjectOrigins, syncProjectsToEngine, upsertProject } from "../projects-store";
+import { commitProjectMove, loadProjects, removeProject, removeProjectFromEngine, refreshNativeProjectOrigins, syncProjectsToEngine, upsertProject } from "../projects-store";
 
 const local = { id: "saved-repository", repoRoot: "/repo/local", repoSlug: "local",
   name: "Local repository", originUrl: null as string | null, addedAt: 1 };
@@ -38,6 +38,12 @@ describe("native project recovery after an empty renderer cache", () => {
     expect(loadProjects()[0]).toMatchObject({ repoRoot: "/link", registeredRoot: local.repoRoot });
     removeProject(project.id);
     expect(mocks.remove).toHaveBeenCalledWith(mocks.bridge, local.repoRoot);
+    mocks.upsert.mockResolvedValueOnce(local);
+    const again = upsertProject({ repoRoot: "/link" });
+    await Promise.resolve();
+    // The chats carry the folder as it was opened.
+    await removeProjectFromEngine(again, ["shown"]);
+    expect(mocks.remove).toHaveBeenLastCalledWith(mocks.bridge, local.repoRoot, { folder: "/link", keep: ["shown"] });
   });
 
   it("replaces the linked registration when its real folder moves", async () => {
@@ -48,6 +54,13 @@ describe("native project recovery after an empty renderer cache", () => {
     expect(loadProjects()).toMatchObject([{ id: old.id, repoRoot: "/moved" }]);
     removeProject(old.id);
     expect(mocks.remove).toHaveBeenCalledWith(mocks.bridge, "/moved");
+  });
+
+  it("removes a moved repository with its chats at its new place", async () => {
+    const old = upsertProject({ repoRoot: "/repo/old" });
+    commitProjectMove(old.repoRoot, { ...local, repoRoot: "/moved" });
+    await removeProjectFromEngine(old, []);
+    expect(mocks.remove).toHaveBeenLastCalledWith(mocks.bridge, "/moved", { folder: "/moved", keep: [] });
   });
 
   it("recovers a linked registration when the move reply was lost", async () => {
