@@ -231,7 +231,9 @@ export class EnrolledHost {
       const before = this.letIn;
       this.letIn = this.listed();
       if (this.letIn === false && before !== false) void this.tell();
-      return (this.send ??= askDirectoryAt(this.people!.read()!.origin))(question, signal);
+      return (this.send ??= askDirectoryAt(this.people!.read()!.origin, {
+        reportRoom: () => { void this.named?.requested().catch(() => {}); },
+      }))(question, signal);
     },
   };
 

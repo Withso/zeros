@@ -67,3 +67,28 @@ it("uses one request for 200 computers and keeps the latest selection last acros
     state.report.mockClear();
   }
 });
+
+it("retries a failed selection once per reconnection and leaves a successful selection alone", async () => {
+  const root = createRoot(document.createElement("div"));
+  state.enabled = true;
+  state.organization = { id: "selected", isPersonal: false };
+  state.report.mockClear().mockRejectedValueOnce(Error("offline")).mockRejectedValueOnce(Error("still offline"));
+  const render = (connected: boolean) => act(async () => root.render(createElement(RemoteUsage, { hosts: "laptop", online: String(connected) })));
+  try {
+    await render(true);
+    await render(true);
+    await render(false);
+    expect(state.report).toHaveBeenCalledTimes(1);
+    await render(true);
+    await render(true);
+    expect(state.report).toHaveBeenCalledTimes(2);
+    await render(false);
+    await render(true);
+    await render(false);
+    await render(true);
+    expect(state.report.mock.calls).toEqual(Array(3).fill([["mine"], "selected"]));
+  } finally {
+    await act(async () => root.unmount());
+    state.report.mockClear();
+  }
+});

@@ -64,10 +64,11 @@ async function takeRoom(tx: Tx, machine: MachineRow, room: MachineRoom | null): 
 export async function admitMachineToRelay(tx: Tx, userId: string, { hostId, profileId }: { hostId: string; profileId: string }, room?: MachineRoom, countUsage = false): Promise<void> {
   const machine = (await tx.query<MachineRow>(`${OF_HOST} FOR UPDATE`, [hostId, profileId])).rows[0];
   if (countUsage && machine?.org_id && !machine.released_at && room) {
-    // An administrator can reserve a room for a computer enrolled by somebody else.
-    await tx.query(`INSERT INTO remote_usage_rooms(machine_id, registered_by)
-      SELECT $1, user_id FROM organization_members WHERE user_id=$2 AND org_id=$3 AND role IN ('owner','admin')
-      ON CONFLICT (machine_id) DO UPDATE SET registered_by=excluded.registered_by`, [machine.id, userId, machine.org_id]);
+    // Only a signed room statement can put this ticket into use.
+    await tx.query(`INSERT INTO remote_usage_rooms(machine_id, pending_by, pending_room_id, pending_slot)
+      SELECT $1, user_id, $4, $5 FROM organization_members WHERE user_id=$2 AND org_id=$3 AND role IN ('owner','admin')
+      ON CONFLICT (machine_id) DO UPDATE SET pending_by=excluded.pending_by, pending_room_id=$4, pending_slot=$5`,
+    [machine.id, userId, machine.org_id, room.roomId, room.slot]);
     return;
   }
   if (machine?.owner_user_id !== userId) return;
@@ -168,7 +169,8 @@ export class RemoteMachines {
    * machine that was released still hears so for 30 days, as a directory that
    * names no device.
    */
-  async directory(question: SignedText, signal: AbortSignal, proven: (machineId: string) => void = () => undefined): Promise<RemoteDirectoryReply> {
+  async directory(question: SignedText, signal: AbortSignal, proven: (machineId: string) => void = () => undefined,
+    requestRoom?: () => void): Promise<RemoteDirectoryReply> {
     const parsed = RemoteDirectoryRequestSchema.safeParse((() => { try { return JSON.parse(question.payload) as unknown; } catch { return null; } })());
     if (!parsed.success) throw new HttpError(400, "invalid_request", "That is not a directory request");
     const request = parsed.data;
@@ -177,19 +179,34 @@ export class RemoteMachines {
     if (request.formats.oldest > REMOTE_DIRECTORY_FORMATS.newest || request.formats.newest < REMOTE_DIRECTORY_FORMATS.oldest)
       throw new HttpError(409, "machine_update_required", "Update Zeros on this computer");
 
+    let reply: RemoteDirectoryReply;
     const waiting = this.signals.open(scope);
     const until = performance.now() + (this.options.holdMs ?? HOLD_MS);
     try {
       for (;;) {
         const directory = await this.current(scope, request);
-        if (directory) return { state: "directory", directory: this.signer.sign(directory), keys: this.signer.links(request.keySequence) ?? [] };
+        if (directory) {
+          reply = { state: "directory", directory: this.signer.sign(directory), keys: this.signer.links(request.keySequence) ?? [] };
+          break;
+        }
         const left = until - performance.now();
-        if (left <= 0 || signal.aborted || waiting.over()) return { state: "unchanged" };
+        if (left <= 0 || signal.aborted || waiting.over()) {
+          reply = { state: "unchanged" };
+          break;
+        }
         await heldOpen(waiting.wait(left, signal));
       }
     } finally {
       waiting.close();
     }
+    // Optional accounting must never change the access decision or its signed body.
+    if (requestRoom && this.options.countUsage && row.org_id && !row.released_at && !signal.aborted) {
+      const missing = await withSystemTx(this.pool, async tx => (await tx.query(`SELECT 1 FROM remote_machines m
+        WHERE m.id=$1 AND m.released_at IS NULL AND NOT EXISTS
+        (SELECT 1 FROM remote_usage_rooms r WHERE r.machine_id=m.id AND r.reported)`, [row.id])).rowCount).catch(() => 0);
+      if (missing) requestRoom();
+    }
+    return reply;
   }
 
   /**

@@ -43,5 +43,5 @@ export function RemoteAttention({ watch = watchHosts }: { watch?: (hostIds: stri
     });
     // Said again with each connection: main may have started afresh.
   }, [active, watch, watched, connections, focus, visible]);
-  return active && watched ? createElement(RemoteUsage, { hosts: watched }) : null;
+  return active && watched ? createElement(RemoteUsage, { hosts: watched, online }) : null;
 }

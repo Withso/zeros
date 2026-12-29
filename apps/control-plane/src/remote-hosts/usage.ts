@@ -10,7 +10,7 @@ import { slot, type RelayIssuer } from "./relay-issuer.js";
 
 const totals = z.strictObject({ counterId: slot, messages: z.number().int().safe().nonnegative(), bytes: z.number().int().safe().nonnegative() });
 type Read = (account: string, room: MachineRoom) => Promise<z.infer<typeof totals>>;
-const interval = 3 * 60_000;
+const interval = 10 * 60_000;
 
 export function usageReader(issuer: RelayIssuer, origin: string): Read {
   return async (account, room) => {
@@ -26,11 +26,26 @@ export function usageReader(issuer: RelayIssuer, origin: string): Read {
 
 /** Only a host with a verified signature can identify its organization's room. Personal rooms already have a home. */
 export async function organizationRoom(tx: Tx, id: string, room: MachineRoom | null) {
-  await tx.query(`INSERT INTO remote_usage_rooms (machine_id, registered_by, room_id, slot)
-    SELECT id, enrolled_by, $2, $3 FROM remote_machines WHERE id=$1 AND org_id IS NOT NULL AND enrolled_by IS NOT NULL
-    ON CONFLICT (machine_id) DO UPDATE SET room_id=excluded.room_id, slot=excluded.slot, claim=NULL, seen_at=NULL, next_at='-infinity'
-    WHERE remote_usage_rooms.slot IS DISTINCT FROM excluded.slot OR remote_usage_rooms.room_id IS DISTINCT FROM excluded.room_id`,
-  [id, room?.roomId ?? null, room?.slot ?? null]);
+  // The caller holds the machine lock, also taken when a ticket is requested.
+  const previous = (await tx.query<{ registered_by: string | null; same: boolean; pending: string | null }>(`
+    SELECT registered_by, reported AND room_id IS NOT DISTINCT FROM $2 AND slot IS NOT DISTINCT FROM $3 AS same,
+      CASE WHEN pending_room_id=$2 AND pending_slot=$3 THEN pending_by END AS pending
+    FROM remote_usage_rooms WHERE machine_id=$1 FOR UPDATE`, [id, room?.roomId ?? null, room?.slot ?? null])).rows[0];
+  if (previous?.same && (previous.registered_by || !previous.pending)) return;
+  // An existing installation may predate ticket tracking. A re-enrollment can reuse the same room.
+  let account = previous?.pending ?? null;
+  if (room && !account) {
+    account = (await tx.query<{ account: string | null }>(`SELECT coalesce((
+      SELECT r.registered_by FROM remote_machines old JOIN remote_usage_rooms r ON r.machine_id=old.id
+      WHERE old.host_id=m.host_id AND old.profile_id=m.profile_id AND old.host_key=m.host_key
+        AND old.released_at IS NOT NULL AND r.room_id=$2 AND r.slot=$3 ORDER BY old.released_at DESC LIMIT 1
+    ), u.id) AS account FROM remote_machines m LEFT JOIN users u ON u.id=m.enrolled_by AND u.auth_status <> 'deleted'
+    WHERE m.id=$1`, [id, room.roomId, room.slot])).rows[0]?.account ?? null;
+  }
+  await tx.query(`INSERT INTO remote_usage_rooms(machine_id, reported, registered_by, room_id, slot)
+    VALUES ($1,true,$2,$3,$4) ON CONFLICT (machine_id) DO UPDATE SET reported=true,
+      registered_by=$2, room_id=$3, slot=$4, claim=NULL, seen_at=NULL, next_at='-infinity', delay_minutes=0,
+      pending_by=NULL, pending_room_id=NULL, pending_slot=NULL`, [id, account, room?.roomId ?? null, room?.slot ?? null]);
 }
 
 async function memberships(tx: Tx, owner: string) {
@@ -75,7 +90,7 @@ async function add(tx: Tx, machine: string, org: string | null, user: string | n
       bytes=remote_usage_months.bytes+excluded.bytes`, [org, org ? null : user, month(0), month(1), messages, bytes]);
 }
 
-type Claim = { id: string; room_id: string; slot: string; registered_by: string; seen: string };
+type Claim = { id: string; room_id: string; slot: string; registered_by: string; seen: string; delay_minutes: number };
 async function includePersonalRooms(tx: Tx) {
   // Existing personal installations need no new ticket and no new client.
   await tx.query(`INSERT INTO remote_usage_rooms (machine_id, registered_by)
@@ -86,9 +101,9 @@ async function includePersonalRooms(tx: Tx) {
 
 async function claimRooms(tx: Tx, token: string, now: number) {
   return (await tx.query<Claim>(`WITH due AS (
-    SELECT m.id, coalesce(m.room_id,r.room_id) AS room_id, coalesce(m.room_slot,r.slot) AS slot, r.registered_by,
+    SELECT m.id, coalesce(m.room_id,r.room_id) AS room_id, coalesce(m.room_slot,r.slot) AS slot, r.registered_by, r.delay_minutes,
       m.last_answered_at::text AS seen FROM remote_usage_rooms r JOIN remote_machines m ON m.id=r.machine_id
-    WHERE r.next_at <= $1 AND m.released_at IS NULL AND coalesce(m.room_id,r.room_id) IS NOT NULL
+    WHERE r.next_at <= $1 AND r.registered_by IS NOT NULL AND m.released_at IS NULL AND coalesce(m.room_id,r.room_id) IS NOT NULL
       AND m.last_answered_at > coalesce(r.seen_at, '-infinity')
     ORDER BY r.next_at, m.id LIMIT 10 FOR UPDATE OF r SKIP LOCKED
   ) UPDATE remote_usage_rooms r SET claim=$2, next_at=$3 FROM due WHERE r.machine_id=due.id RETURNING due.*`,
@@ -102,22 +117,31 @@ async function record(tx: Tx, token: string, room: Claim, now: number, total: z.
       AND m.released_at IS NULL AND coalesce(m.room_id,r.room_id)=$4 AND coalesce(m.room_slot,r.slot)=$5
     RETURNING m.org_id, m.owner_user_id, r.selected_org_id`, [room.id, token, room.seen, room.room_id, room.slot])).rows[0];
   if (!source) return;
-  await tx.query("INSERT INTO remote_usage_counters(counter_id,machine_id,messages,bytes) VALUES ($1,$2,0,0) ON CONFLICT DO NOTHING", [total.counterId, room.id]);
+  await tx.query("INSERT INTO remote_usage_counters(counter_id,messages,bytes) VALUES ($1,0,0) ON CONFLICT DO NOTHING", [total.counterId]);
   const old = (await tx.query<{ messages: string; bytes: string }>(
-    "SELECT messages, bytes FROM remote_usage_counters WHERE counter_id=$1 AND machine_id=$2 FOR UPDATE", [total.counterId, room.id])).rows[0];
-  if (!old) return;
+    "SELECT messages, bytes FROM remote_usage_counters WHERE counter_id=$1 FOR UPDATE", [total.counterId])).rows[0]!;
   const messages = total.messages - Number(old.messages), bytes = total.bytes - Number(old.bytes);
-  if (messages <= 0 || bytes < 0) return;
+  const changed = messages > 0 && bytes >= 0;
+  const delay = changed ? 10 : Math.min(60, Math.max(10, room.delay_minutes * 2));
+  await tx.query("UPDATE remote_usage_rooms SET delay_minutes=$2, next_at=$3 WHERE machine_id=$1",
+    [room.id, delay, new Date(now + delay * 60_000)]);
+  if (!changed) return;
   const org = source.org_id ?? await attributedTo(tx, source.owner_user_id!, source.selected_org_id);
   await add(tx, room.id, org, source.owner_user_id, now, messages, bytes);
   await tx.query("UPDATE remote_usage_counters SET messages=$2, bytes=$3 WHERE counter_id=$1", [total.counterId, total.messages, total.bytes]);
 }
 
-export async function collectUsage(pool: pg.Pool, read: Read, now = Date.now()) {
+export async function collectUsage(pool: pg.Pool, read: Read, now = Date.now(), stopped = () => false) {
   const token = randomUUID();
-  await withSystemTx(pool, includePersonalRooms);
+  const missing = await withSystemTx(pool, async tx => {
+    await includePersonalRooms(tx);
+    return (await tx.query<{ count: number }>(`SELECT count(*)::int AS count FROM remote_machines m
+      WHERE m.org_id IS NOT NULL AND m.released_at IS NULL AND m.last_answered_at >= clock_timestamp()-interval '10 minutes'
+        AND NOT EXISTS (SELECT 1 FROM remote_usage_rooms r WHERE r.machine_id=m.id AND r.reported)`)).rows[0]!.count;
+  });
+  console.info("[remote-machines] missing_usage_rooms", missing);
   let failed = 0;
-  for (;;) {
+  while (!stopped()) {
     const rooms = await withSystemTx(pool, tx => claimRooms(tx, token, now));
     if (!rooms.length) break;
     await Promise.all(rooms.map(async room => {
@@ -133,12 +157,12 @@ export async function collectUsage(pool: pg.Pool, read: Read, now = Date.now()) 
 }
 
 export function startUsage(pool: pg.Pool, read: Read) {
-  let working: Promise<void> | undefined;
+  let working: Promise<void> | undefined, stopped = false;
   const tick = () => {
-    working ??= collectUsage(pool, read).catch(() => console.error("[remote-machines] usage_poll_failed")).finally(() => { working = undefined; });
+    working ??= collectUsage(pool, read, Date.now(), () => stopped).catch(() => console.error("[remote-machines] usage_poll_failed")).finally(() => { working = undefined; });
   };
   const timer = setInterval(tick, interval);
   timer.unref();
   tick();
-  return async () => { clearInterval(timer); await working; };
+  return async () => { stopped = true; clearInterval(timer); await working; };
 }

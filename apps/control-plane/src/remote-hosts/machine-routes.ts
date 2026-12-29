@@ -67,7 +67,8 @@ export function createRemoteDirectoryRoute(machines: Pick<RemoteMachines, "direc
       }
     });
   };
-  signed(DIRECTORY_PATH, "remote-directory", async (c, question, proven) => c.json(await machines.directory(question, c.req.raw.signal, proven)));
+  signed(DIRECTORY_PATH, "remote-directory", async (c, question, proven) =>
+    c.json(await machines.directory(question, c.req.raw.signal, proven, () => c.header("X-Zeros-Report-Room", "1"))));
   signed(ROOM_PATH, "remote-room", async (c, statement, proven) => {
     await machines.room(statement, proven);
     return c.body(null, 204);
