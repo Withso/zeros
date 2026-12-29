@@ -261,3 +261,28 @@ it("does not grant a fresh five seconds to an upload when capture used part of t
     expect(f.row.slots).toBeUndefined();
   } finally { timer.mockRestore(); }
 });
+
+it("does not resurrect expired slots if use resumes before cleanup", async () => {
+  const f = setup();
+  writeFileSync(join(f.main, "note"), "expired");
+  await f.write();
+  f.row.lastUse += 14 * 86_400_000;
+  const time = vi.spyOn(Date, "now").mockReturnValue(f.row.lastUse);
+  try {
+    await expect(f.read()).rejects.toThrow(/^backup_inconsistent$/);
+    f.next();
+    writeFileSync(join(f.main, "note"), Buffer.alloc(5_100_000));
+    expect(await f.write()).toBe("saved");
+    expect((await f.read()).older).toBeUndefined();
+  } finally { time.mockRestore(); }
+});
+
+it("captures the stop identity at admission even if the same row object is updated", async () => {
+  const f = setup(), pause = pausePut(f);
+  const writing = f.write();
+  await pause.entered;
+  f.row.stop!.generation++;
+  pause.resume();
+  await expect(writing).rejects.toThrow(/^backup_inconsistent$/);
+  expect(f.row.slots).toBeUndefined();
+});

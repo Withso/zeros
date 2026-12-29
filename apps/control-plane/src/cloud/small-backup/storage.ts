@@ -14,7 +14,7 @@ type Snapshot = { latest: string | undefined; older: string | undefined; lastUse
 export type Row = Access & {
   authorized: boolean; deleted?: boolean; lastUse: number; stop?: Stop;
   pending?: Address; publishedAttempt?: string;
-  slots?: { latest: Pointer; older?: Pointer };
+  slots?: { latest: Pointer; older?: Pointer; expiresAt: number };
 };
 
 // Only the test has an implementation. atomic must resolve current rights
@@ -32,8 +32,15 @@ function verify(bytes: Buffer, pointer: Pointer) {
     createHash("sha256").update(bytes).digest("hex") === pointer.digest);
 }
 
+// Resuming use after a full idle period must not bring back an object
+// that's already expired but still waiting for physical removal.
+function active(row: Row) {
+  return row.slots && row.lastUse < row.slots.expiresAt ? row.slots : undefined;
+}
+
 function current(row: Row, snapshot: Snapshot) {
-  check(row.slots?.latest.object === snapshot.latest && row.slots?.older?.object === snapshot.older &&
+  const slots = active(row);
+  check(slots?.latest.object === snapshot.latest && slots?.older?.object === snapshot.older &&
     row.lastUse === snapshot.lastUse);
 }
 
@@ -44,7 +51,8 @@ function addressOf({ workspace, object, version, madeAt }: Address): Address {
 // Server side. Only ciphertext, object identities and a choice between the
 // two known slots cross back from the machine.
 export function backupService(storage: Storage, keys: CloudAgentCredentialKeys) {
-  function session(access: Access, budget: Budget, stop?: Stop) {
+  function session(access: Access, budget: Budget, claim?: Stop) {
+    const stop = claim && { ...claim };
     const { workspace, revision } = access;
     const { signal } = budget;
     function atomic<T>(use: (row: Row) => T) {
@@ -61,7 +69,8 @@ export function backupService(storage: Storage, keys: CloudAgentCredentialKeys) 
 
     async function load(object: string) {
       const pointer = await atomic(row => {
-        const slot = row.slots?.latest.object === object ? row.slots.latest : row.slots?.older;
+        const slots = active(row);
+        const slot = slots?.latest.object === object ? slots.latest : slots?.older;
         check(slot && slot.object === object && slot.workspace === workspace);
         binding(slot);
         return slot;
@@ -70,7 +79,8 @@ export function backupService(storage: Storage, keys: CloudAgentCredentialKeys) 
       const bytes = await storage.get(object, signal);
       verify(bytes, pointer);
       return atomic(row => {
-        check(row.slots?.latest.object === object || row.slots?.older?.object === object);
+        const slots = active(row);
+        check(slots?.latest.object === object || slots?.older?.object === object);
         return { address: addressOf(pointer), key: unlockKey(pointer, pointer.envelope, keys), bytes };
       });
     }
@@ -97,9 +107,10 @@ export function backupService(storage: Storage, keys: CloudAgentCredentialKeys) 
           await atomic(row => {
             current(row, snapshot);
             check(row.pending?.object === pointer.object);
-            const older = keep === snapshot.latest ? row.slots?.latest : row.slots?.older;
+            const slots = active(row);
+            const older = keep === snapshot.latest ? slots?.latest : slots?.older;
             check(keep === undefined || (older && keep === older.object));
-            row.slots = keep && older ? { latest: pointer, older } : { latest: pointer };
+            row.slots = { latest: pointer, ...(keep && older && { older }), expiresAt: expiresAfterUse(row.lastUse) };
             row.publishedAttempt = stop.attempt;
             delete row.pending;
           });
@@ -108,14 +119,16 @@ export function backupService(storage: Storage, keys: CloudAgentCredentialKeys) 
     }
 
     return {
-      snapshot: (): Promise<Snapshot> => atomic(row => ({
-        latest: row.slots?.latest.object, older: row.slots?.older?.object, lastUse: row.lastUse,
-      })),
+      snapshot: (): Promise<Snapshot> => atomic(row => {
+        const slots = active(row);
+        return { latest: slots?.latest.object, older: slots?.older?.object, lastUse: row.lastUse };
+      }),
       load, begin,
       finish: (snapshot: Snapshot) => atomic(row => {
         current(row, snapshot);
         if (stop) {
-          check(snapshot.latest);
+          check(snapshot.latest && row.slots);
+          row.slots.expiresAt = expiresAfterUse(row.lastUse);
           row.publishedAttempt = stop.attempt;
           delete row.pending;
         }
