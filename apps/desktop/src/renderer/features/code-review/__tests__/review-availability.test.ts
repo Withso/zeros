@@ -20,7 +20,8 @@ beforeEach(() => {
   f.connected.mockReset().mockReturnValue(() => {}); f.on.mockReset().mockReturnValue(() => {});
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
-it.each([[folder, "fixture"], ["/checkout", folder], ["/checkout", scoped]])("keeps cloud comments unavailable for cwd=%s workspaceId=%s", async (cwd, workspaceId) => {
+const elsewhere = "remote://33333333-3333-4333-8333-333333333333/22222222-2222-4222-8222-222222222222";
+it.each([[folder, "fixture"], ["/checkout", folder], ["/checkout", scoped], [elsewhere, elsewhere], [`${elsewhere}/web`, elsewhere]])("keeps comments unavailable for cwd=%s workspaceId=%s", async (cwd, workspaceId) => {
   const { useCodeReview } = await import("../use-code-review");
   const { useInlineReview } = await import("../use-inline-review");
   const review = useCodeReview({ cwd, workspaceId, active: true, external: { threads: [], loading: true, error: "Old unsupported error" } });
@@ -28,7 +29,7 @@ it.each([[folder, "fixture"], ["/checkout", folder], ["/checkout", scoped]])("ke
   const cleanups = f.effects.splice(0).map(effect => effect());
   await review.refresh(); await review.loadMore?.(); await vi.advanceTimersByTimeAsync(120_000);
   expect(f.list).not.toHaveBeenCalled(); expect(f.connected).not.toHaveBeenCalled(); expect(f.on).not.toHaveBeenCalled();
-  expect(vi.getTimerCount()).toBe(0); expect(review.loading).toBe(false); expect(review.external).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0); expect(review.loading).toBe(false); expect(review.external).toBeUndefined(); expect(review.commentsAvailable).toBe(false);
   expect(inline.options.enableGutterUtility).toBe(false); expect(inline.options.enableLineSelection).toBe(false);
   cleanups.forEach(cleanup => cleanup?.());
 });

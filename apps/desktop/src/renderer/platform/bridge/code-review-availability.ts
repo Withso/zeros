@@ -49,8 +49,9 @@ export function useCodeReviewAvailable({ cwd, workspaceId }: ReviewContext, acti
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
-/** Published GitHub discussions are independent of private workspace comments. */
+/** Published GitHub discussions are independent of private workspace comments. A workspace on another computer has neither. */
 export function githubReviewAvailable({ cwd, workspaceId }: { cwd?: string | null; workspaceId?: string | null }): boolean {
+  if (namesRemote(cwd) || namesRemote(workspaceId)) return false;
   try {
     const folder = cloudTargetForValue(cwd), workspace = cloudTargetForValue(workspaceId);
     if (folder && workspace && (folder.workspaceId !== workspace.workspaceId || folder.organizationId !== workspace.organizationId)) return false;
