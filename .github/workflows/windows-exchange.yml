@@ -1,0 +1,54 @@
+name: Windows exchange
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-exchange.yml
+      - apps/desktop/electron/remote-hosts/internal-installer.ts
+      - apps/desktop/src/engine/host/exchange-schedule.ts
+      - apps/desktop/src/engine/host/host-update.ts
+      - apps/desktop/src/engine/host/installation-exchange.ts
+      - apps/desktop/src/engine/host/windows-exchange.ts
+      - apps/desktop/src/engine/host/__tests__/exchange-schedule.test.ts
+      - apps/desktop/src/engine/host/__tests__/installation-files.test.ts
+      - apps/desktop/src/engine/host/__tests__/windows-exchange.test.ts
+      - apps/desktop/src/engine/host/__tests__/windows-installation.test.ts
+      - scripts/__tests__/exchange-files.test.ts
+      - scripts/__tests__/windows-exchange-workflow.test.ts
+      - scripts/__tests__/windows-start-file.test.ts
+      - scripts/exclusive-file-lock.mjs
+      - scripts/internal-release/exchange-files.mjs
+      - scripts/internal-release/standalone.mjs
+      - scripts/internal-release/windows-program.mjs
+      - scripts/packages/build.mjs
+
+permissions:
+  contents: read
+concurrency:
+  group: windows-exchange-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  exchange:
+    name: Exchange the launcher on Windows
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check replacement and recovery
+        run: >-
+          pnpm exec vitest run
+          apps/desktop/src/engine/host/__tests__/exchange-schedule.test.ts
+          apps/desktop/src/engine/host/__tests__/installation-files.test.ts
+          apps/desktop/src/engine/host/__tests__/windows-exchange.test.ts
+          apps/desktop/src/engine/host/__tests__/windows-installation.test.ts
+          scripts/__tests__/exchange-files.test.ts
+          scripts/__tests__/windows-start-file.test.ts
