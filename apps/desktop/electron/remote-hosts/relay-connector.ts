@@ -86,13 +86,14 @@ function completion() {
   const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-type Link = { socket: Duplex; first?: Buffer; attached: boolean; admitted?: boolean; queued: Write[] };
+type Link = { info: StreamInfo; socket: Duplex; first?: Buffer; attached: boolean; admitted?: boolean; queued: Write[] };
 type Write = { value: string | Buffer; link?: Link; bytes: number; lane: "control" | "bulk" };
 
 /** One connector run. Closing either side ends every associated stream.
  * The supervisor must explicitly authorize a fresh run after any failure. */
 export class RelayConnector {
   private many = false;
+  private manyPasses = false;
   private pace?: RelayPace;
   private admitted = 0;
   private controlTurns = 0;
@@ -280,6 +281,7 @@ export class RelayConnector {
       if (notice.kind !== "ready") throw unavailable();
       const { roomKey, roomId, token } = this.options;
       const ready = notice;
+      this.manyPasses = ready.features?.includes("many-passes") ?? false;
       this.many = ready.features?.includes("many") ?? false;
       if (this.many && ready.rates === "split") this.pace = new RelayPace(RELAY_SPLIT_RATE_SHARE);
       this.publisher = new PassPublisher(roomKey, roomId, notice.epoch, notice.challenge);
@@ -313,6 +315,14 @@ export class RelayConnector {
           const publication = this.publisher!.issue(body.scope, now, body.until);
           const { pass } = publication;
           this.request("published:" + pass.passId, { id, pass }, publication);
+        } else if (body.kind === "keep") {
+          const { session, reentry } = body.pair, now = Date.now();
+          if (!this.manyPasses || session.exp <= now || reentry.exp <= now ||
+              ![...this.links.values()].some(({ info }) => info.scope === "session" && info.passId === session.passId))
+            return sendLocal(control, { kind: "refused", id });
+          sendLocal(control, { kind: "ack", id, pair: {
+            session: this.publisher!.keep("session", session, now), reentry: this.publisher!.keep("reentry", reentry, now),
+          } });
         } else if (body.kind === "revoke") {
           this.request("revoked:" + body.passId, { id }, body);
         } else if (body.kind === "restore") {
@@ -354,12 +364,14 @@ export class RelayConnector {
       link?.socket.destroy();
       return;
     }
-    if (notice.kind === "restore-refused") {
-      const key = "restored:" + notice.passId;
+    if (notice.kind === "restore-refused" || notice.kind === "publish-refused") {
+      if (notice.kind === "publish-refused" && !this.manyPasses) throw unavailable();
+      const key = (notice.kind === "restore-refused" ? "restored:" : "published:") + notice.passId;
       const reply = this.replies.get(key);
       if (!reply) throw unavailable();
       this.replies.delete(key);
-      for (const item of reply.waiting) sendLocal(this.control!, { kind: "refused", id: item.id, reason: notice.reason });
+      for (const item of reply.waiting) sendLocal(this.control!, notice.kind === "publish-refused"
+        ? { kind: "pass-limit", id: item.id } : { kind: "refused", id: item.id, reason: notice.reason });
       return;
     }
     if (this.pace && notice.kind === "admitted") {
@@ -374,7 +386,8 @@ export class RelayConnector {
     const reply = this.replies.get(key);
     if (!reply) throw unavailable();
     this.replies.delete(key);
-    for (const item of reply.waiting) sendLocal(this.control!, { kind: "ack", ...item });
+    const livePasses = this.manyPasses && notice.kind === "pairing-verified" ? notice.livePasses : undefined;
+    for (const item of reply.waiting) sendLocal(this.control!, { kind: "ack", ...item, livePasses });
   }
 
   private request(key: string, reply: Reply, command: object, link?: Link) {
@@ -387,7 +400,9 @@ export class RelayConnector {
       else sendLocal(this.control!, { kind: "refused", id: reply.id });
       return;
     }
-    if (this.replies.size >= 32) return sendLocal(this.control!, { kind: "refused", id: reply.id });
+    // Keep the last place for the host's serial revocation drain.
+    const limit = this.manyPasses && !key.startsWith("revoked:") ? 31 : 32;
+    if (this.replies.size >= limit) return sendLocal(this.control!, { kind: "refused", id: reply.id });
     this.replies.set(key, { command: wire, waiting: [reply] });
     this.send(wire, link);
   }
@@ -406,7 +421,7 @@ export class RelayConnector {
       if (link.first) sendPacket(s, info, link.first);
       link.first = undefined;
     });
-    const link: Link = { socket, attached: false, queued: [] };
+    const link: Link = { info, socket, attached: false, queued: [] };
     this.links.set(key, link);
     socket.on("data", records(socket, packet => {
       if (keyOf(packetRoute(packet)) !== key) throw unavailable();

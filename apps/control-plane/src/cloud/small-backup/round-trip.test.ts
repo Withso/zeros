@@ -1,5 +1,6 @@
-import { createHash } from "node:crypto";
-import { gunzipSync } from "node:zlib";
+import { randomBytes, randomUUID } from "node:crypto";
+import { openArchive, sealArchive } from "./archive.js";
+import { objectFor } from "./object.js";
 import type { SmallBackup } from "./format.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -9,20 +10,12 @@ import { captureSmallBackup } from "./capture.js";
 import { available, remember } from "./retention.js";
 import { restoreBranches, restoreEdits, restoreProjectFiles } from "./restore.js";
 
-// Decode only this fixture's compressed bytes, so a missing manifest field
-// can't be masked by restoring from the original in-memory objects.
-function unpack({ packed, fingerprint }: SmallBackup): SmallBackup {
-  const bytes = gunzipSync(packed);
-  expect(createHash("sha256").update(bytes).digest("hex")).toBe(fingerprint);
-  let offset = bytes.indexOf(10) + 1;
-  const { parts, ...manifest } = JSON.parse(bytes.toString("utf8", 0, offset));
-  const data: SmallBackup["data"] = new Map();
-  for (const [id, type, length] of parts) {
-    data.set(id, { type, bytes: bytes.subarray(offset, offset + length) });
-    offset += length;
-  }
-  expect(offset).toBe(bytes.length);
-  return { ...manifest, packed, data, fingerprint };
+async function unpack(input: SmallBackup) {
+  const workspace = randomUUID(), key = randomBytes(32);
+  const address = { version: 2 as const, workspace, object: objectFor(workspace, randomUUID()), madeAt: input.madeAt };
+  const save = await openArchive(sealArchive(input, address, key), address, key);
+  expect(save.fingerprint).toBe(input.fingerprint);
+  return save;
 }
 
 it("recovers two independent indexes and working folders, other branches and the whole stash log", async () => {
@@ -47,7 +40,7 @@ it("recovers two independent indexes and working folders, other branches and the
     writeFileSync(join(tree, ".context", "note"), value);
   }
   const before = git(main, "show-ref");
-  const save = unpack(await captureSmallBackup([source]));
+  const save = await unpack(await captureSmallBackup([source]));
   expect(save.version).toBe(2);
   expect(save.omitted).toEqual([]);
   expect(git(main, "show-ref")).toBe(before);
@@ -79,7 +72,7 @@ it("preserves a paused rebase's original tip, conflict bytes and all three index
   expect(() => git(second, "rebase", "main")).toThrow();
   const stages = git(second, "ls-files", "--unmerged");
   expect(stages.split("\n")).toHaveLength(3);
-  const save = unpack(await captureSmallBackup([source]));
+  const save = await unpack(await captureSmallBackup([source]));
   const target = fresh();
   const recovery = await restoreBranches(save, "repo", target);
   const branch = "recovered/detached-" + git(second, "rev-parse", "HEAD").slice(0, 12);
@@ -93,7 +86,7 @@ it("preserves a paused rebase's original tip, conflict bytes and all three index
 
 it("stops before changing a destination with a missing prerequisite or existing work", async () => {
   const { source, fresh, root } = fixture();
-  const save = unpack(await captureSmallBackup([source]));
+  const save = await unpack(await captureSmallBackup([source]));
   git(root, "init", "-q", "missing");
   await expect(restoreBranches(save, "repo", join(root, "missing"))).rejects.toThrow("backup_git_failed");
   expect(git(join(root, "missing"), "branch", "--list")).toBe("");

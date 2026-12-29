@@ -57,7 +57,7 @@ export const ORGANIZATION_PLANS = {
   max: {
     cloudMinutesPerMonth: 200_000,
     largestMachineCpus: 16,
-    cloudMemoryGbAtOnce: 256,
+    cloudMemoryGbAtOnce: 512,
     otherComputers: null,
     connectionMessagesPerMonth: 500_000_000,
     storageBytes: 250 * GB,
@@ -67,7 +67,7 @@ export const ORGANIZATION_PLANS = {
   ultra: {
     cloudMinutesPerMonth: 420_000,
     largestMachineCpus: 16,
-    cloudMemoryGbAtOnce: 512,
+    cloudMemoryGbAtOnce: 1_024,
     otherComputers: null,
     connectionMessagesPerMonth: 1_000_000_000,
     storageBytes: 1_000 * GB,

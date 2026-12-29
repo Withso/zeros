@@ -1682,6 +1682,29 @@ describe("connecting again by itself", () => {
     expect(service.setEnabled(OWNER, true)).toEqual({ enabled: true });
   };
 
+  it("keeps a paired computer after a temporary Relay refusal and tries again with growing pauses", async () => {
+    const { service, c } = await setup();
+    service.setEnabled(OWNER, true);
+    const connect = vi.spyOn(c.controller, "connect").mockResolvedValue({
+      ok: false, reading: { state: "unreachable", cause: "relay-unavailable" },
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(await service.connect(OWNER, HOST)).toEqual({ ok: false, reason: "not-connected" });
+      for (const [before, pause] of [[1, 2000], [2, 10_000], [3, 30_000]] as const) {
+        await vi.advanceTimersByTimeAsync(pause - 1);
+        expect(connect).toHaveBeenCalledTimes(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(connect).toHaveBeenCalledTimes(before + 1);
+      }
+      expect(listed(service)).toBe(true);
+    } finally {
+      service.disconnect(OWNER, HOST);
+      vi.useRealTimers();
+      connect.mockRestore();
+    }
+  });
+
   it("connects what the person left connected, and nothing they only paired", async () => {
     const { service, opened } = await setup();
     service.setEnabled(OWNER, true);
