@@ -451,7 +451,9 @@ it("keeps both writers over 100 interleavings of typing, agent edits and delayed
     if (seed % 3 === 0) draft.receive(await read(result.newest!.id));
     const saving = draft.flush();
     lines[0] += "b";
-    draft.type(draft.snapshot().text.replace("\n", "b\n"));
+    const { text } = draft.snapshot();
+    const lineEnd = text.indexOf("\n");
+    draft.type(text.slice(0, lineEnd) + "b" + text.slice(lineEnd));
     if (seed % 2 === 0) draft.receive(await read(result.newest!.id));
     await saving;
     lines[2] = agent[2];
