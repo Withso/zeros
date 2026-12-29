@@ -90,6 +90,8 @@ export class HostGroups {
   private began = 0;
   /** From the last look that got through. */
   private most?: Most;
+  /** When all programs were last read because nothing could be ended. */
+  private again = 0;
   /** Each is tried once. `sent`: when the signal went through. */
   private tried: (Program & { sent?: number })[] = [];
 
@@ -131,10 +133,11 @@ export class HostGroups {
           short = false;
           return next;
         }
-        this.most = undefined;
+        // Another group may hold most by now, so all is read again at once, and then not for half a minute, whatever the reason was.
+        if (this.began - this.again > GONE_MS) this.again = this.began;
       }
       // The more the host reads by now, the later the kernel gets to end something. So what is known is kept for a while.
-      if (lacks > 0 && this.most && this.began - this.most.at <= GONE_MS) return next;
+      if (lacks > 0 && this.again !== this.began && this.most && this.began - Math.max(this.most.at, this.again) <= GONE_MS) return next;
       const most = this.most = left < Math.min(total / 4, 4 * GB) ? await this.findMost() : undefined;
       // Until none is found: one may have started from a program that still had the mark.
       for (const group of this.marked) if (group !== most?.group && !await this.score(group, FIRST_TO_GO, WORKLOAD_OOM_SCORE)) this.marked.delete(group);

@@ -302,25 +302,60 @@ it("looks for others when one that it may not end stays, or one that it ended is
   const now = builds();
   now.memory(8_192, 60);
   now.refuses.add(25).add(26);
+  await now.looks(1);
+  now.program(now.group, 27, 22, { holds: 400 }); now.holds(now.group, 1_863);
   await now.looks(2);
-  now.program(join(now.work, "agent-10-2"), 33, 32, { holds: 1_500 }); now.holds(join(now.work, "agent-10-2"), 1_500);
-  await now.looks(3);
-  expect(now.ended).toEqual([25, 26, 33]);
+  expect(now.ended).toEqual([25, 26, 27]);
+});
+
+/** How often all programs were read, seen at the group that holds most. */
+const walks = (c: ReturnType<typeof builds>, group = c.group) => vi.mocked(readFileSync).mock.calls.filter(([file]) => file === join(group, "cgroup.procs")).length;
+
+it.each<[string, (c: ReturnType<typeof builds>) => void, number[]]>([
+  ["it has only small commands", c => { for (const pid of [25, 26]) c.program(c.group, pid, 22, { holds: 1 }); c.gone(33); }, []],
+  ["none of them may be ended", c => { c.refuses.add(25).add(26); }, [25, 26]],
+])("reads all programs once at once where nothing could be ended, and then not for half a minute: %s", async (_name, change, tried) => {
+  const c = builds();
+  change(c);
+  c.memory(8_192, 1_000);
+  await c.looks(1);
+  c.memory(8_192, 60);
+  vi.mocked(readFileSync).mockClear();
+  await c.looks(2, 0.04, 0.31);
+  expect(walks(c)).toBe(1);
+  await c.looks(15, 0.04, 0.31);
+  expect(walks(c)).toBe(1);
+  await c.looks(13, 0.04, 0.31);
+  expect(walks(c)).toBe(2);
+  expect(c.ended).toEqual(tried);
 });
 
 /** Another agent's command has grown to more than the build holds. */
 const overtakes = (c: ReturnType<typeof builds>) => { c.program(join(c.work, "agent-10-2"), 33, 32, { holds: 1_800 }); c.holds(join(c.work, "agent-10-2"), 1_802); };
 
-it("ends nothing where another group holds more by now, and looks again properly", async () => {
+it("ends nothing where another group holds more by now, reads all once, and then ends the right one", async () => {
   const c = builds();
   c.memory(8_192, 60);
   await c.looks(1);
   overtakes(c);
-  // This look doesn't get through.
-  await c.fails(file => { if (file.endsWith("31/stat")) c.later(6_000, 0); }, () => c.looks(1));
-  expect(c.ended).toEqual([]);
+  vi.mocked(readFileSync).mockClear();
   await c.looks(1);
-  expect(c.ended).toEqual([]);
+  expect([c.ended, walks(c, join(c.work, "agent-10-2"))]).toEqual([[], 1]);
+  await c.looks(1);
+  expect([c.ended, walks(c, join(c.work, "agent-10-2"))]).toEqual([[33], 1]);
+});
+
+it("also waits half a minute where that one time didn't get through", async () => {
+  const c = builds();
+  c.memory(8_192, 60);
+  await c.looks(1);
+  overtakes(c);
+  await c.fails(file => { if (file.endsWith("31/stat")) c.later(6_000, 0); }, () => c.looks(1));
+  vi.mocked(readFileSync).mockClear();
+  await c.looks(12);
+  expect([c.ended, walks(c, join(c.work, "agent-10-2"))]).toEqual([[], 0]);
+  await c.looks(1);
+  expect([c.ended, walks(c, join(c.work, "agent-10-2"))]).toEqual([[], 1]);
   await c.looks(1);
   expect(c.ended).toEqual([33]);
 });
@@ -414,16 +449,16 @@ it("ends them with few reads and with what it knows, when reading takes long bec
 
 it("reads the programs only every half minute once memory is gone, so that the kernel gets to act too", async () => {
   for (const little of [false, true]) {
-    const c = builds(), walks = () => vi.mocked(readFileSync).mock.calls.filter(([file]) => file === join(c.group, "cgroup.procs")).length;
+    const c = builds();
     if (little) { for (const pid of [25, 26]) c.program(c.group, pid, 22, { holds: 1 }); c.gone(33); }
     c.memory(8_192, 1_000);
     await c.looks(1);
     c.memory(8_192, 60);
     vi.mocked(readFileSync).mockClear();
     await c.looks(15, 0.02, 0.1);
-    expect(walks()).toBe(0);
+    expect(walks(c)).toBe(0);
     await c.looks(15, 0.02, 0.1);
-    expect(walks()).toBe(1);
+    expect(walks(c)).toBe(1);
     expect(c.ended).toEqual([]);
   }
 });
