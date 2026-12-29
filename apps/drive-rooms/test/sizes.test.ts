@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, it, expect } from "vitest";
-import { connect, entry, start, type Harness } from "./harness";
+import { connect, entry, start, ticket, type Harness } from "./harness";
 let h: Harness;
 beforeAll(async () => {
   h = await start();
@@ -269,4 +269,44 @@ it("backs off failed reports up to an hour and stops on organization deletion", 
   expect(await account.trigger(at, "gone")).toHaveLength(7);
   expect(await account.trigger(at + 2 * 86400000)).toHaveLength(7);
   c.close();
+});
+
+it("resumes reporting once a newer ticket confirms organization restoration", async () => {
+  const org = "returning",
+    account = h.organization(org),
+    now = Date.now();
+  const options = { org, limit: 1000, revision: 7 };
+  const drive = "returning-a";
+  const active = await connect(h, drive, "mac", options);
+  const quiet = await connect(h, "returning-b", "mac", options);
+  for (const c of [active, quiet]) {
+    c.send("save", { entries: [entry("one", "x")] });
+    await c.next("answers");
+  }
+  quiet.close();
+  const room = h.inspect(drive);
+  await room.trigger(now + 70000);
+  await h.inspect("returning-b").trigger(now + 70000);
+  expect((await account.trigger(now + 80000))[0].drives).toHaveLength(2);
+  active.send("save", { entries: [entry("two", "x")] });
+  await active.next("answers");
+  await room.trigger(now + 150000);
+  expect((await account.trigger(now + 380000, "gone"))[1].drives).toEqual([{ drive, used: 2 }]);
+
+  const renew = async (revision: number) => {
+    active.send("renew", { ticket: ticket(drive, "mac", { ...options, revision }) });
+    await active.next("renewed");
+    await room.trigger(now + 460000);
+  };
+  await renew(7);
+  expect(await account.nextReport()).toBeNull();
+  await renew(8);
+  expect(await account.nextReport()).toBe(now + 680000);
+  expect((await account.trigger(now + 680000))[2]?.drives).toEqual([
+    { drive, used: 2 },
+    { drive: "returning-b", used: 1 },
+  ]);
+  await renew(9);
+  expect(await account.trigger(now + 980000)).toHaveLength(3);
+  active.close();
 });

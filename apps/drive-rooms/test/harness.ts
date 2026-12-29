@@ -119,6 +119,7 @@ export async function start(configured = true) {
       }),
     organization: (org: string) =>
       groups.get(groups.idFromName(org)) as unknown as {
+        nextReport(): Promise<number | null>;
         historyBudget(drive: string, bytes: number): Promise<number>;
         calls(): Promise<{ n: number; rows: number; reads: number; reports: number }>;
         trigger(

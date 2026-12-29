@@ -56,6 +56,9 @@ export class Organization extends RealOrganization {
     this.deliveries.push(body);
     return this.reject === true ? false : this.reject === false ? true : this.reject;
   }
+  nextReport() {
+    return this.ctx.storage.getAlarm();
+  }
   async trigger(now: number, reject: boolean | "gone" | string[] = false) {
     this.reject = reject;
     await this.report(now);

@@ -68,6 +68,7 @@ export class Organization extends DurableObject<Reporting> {
     const active = kv.get<Account>("plan");
     if (active && active.org !== account.org) throw Error("Wrong organization");
     const plan = !active || account.revision > active.revision ? account : active;
+    const resumed = plan !== active && kv.get("gone") === true;
     const limit = plan.limit ?? unlimited;
     const result = storage.transactionSync(() => {
       const prev = storage.sql
@@ -79,6 +80,10 @@ export class Organization extends DurableObject<Reporting> {
       const grace = plan.limit === null ? unlimited : Math.max(0, limit + Math.floor(limit / 20) - others);
       const available = edit ? grace : ordinary;
       if (plan !== active) kv.put("plan", plan);
+      if (resumed) {
+        kv.delete("gone");
+        kv.put("full", Date.now() + period);
+      }
       if (need > available || (transition && !transition.binned && used > ordinary)) {
         return { normal: 0, maximum: 0, available: { ordinary, grace } };
       }
@@ -104,7 +109,7 @@ export class Organization extends DurableObject<Reporting> {
       if (dirty) kv.put("generation", changed);
       return { normal, maximum };
     });
-    if (result.available === undefined) await this.schedule(Date.now());
+    if (resumed || result.available === undefined) await this.schedule(Date.now());
     return result;
   }
   async alarm() {
@@ -155,8 +160,16 @@ export class Organization extends DurableObject<Reporting> {
       const answer = await this.publish(JSON.stringify({ org: plan.org, observed: now, drives: rows }));
       if (!answer) return;
       if (answer === "gone") {
-        kv.put("gone", true);
-        await storage.deleteAlarm();
+        kv.delete("delay");
+        kv.put("next", now + period);
+        // A newer ticket can arrive while the old report is in flight.
+        if (kv.get<Account>("plan")!.revision > plan.revision) {
+          kv.put("full", now + period);
+          await storage.setAlarm(now + period);
+        } else {
+          kv.put("gone", true);
+          await storage.deleteAlarm();
+        }
         return;
       }
       if (Array.isArray(answer)) {

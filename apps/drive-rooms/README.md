@@ -81,8 +81,9 @@ deletion protections still apply.
 
 The organization reports changed Drives at most once every five minutes
 and refreshes the full snapshot daily. The server records known Drives
-in one statement and names unknown IDs for removal. HTTP 410 ends reports
-for a deleted organization. Other failures, including missing settings,
+in one statement and names unknown IDs for removal. HTTP 410 pauses reports
+until a newer ticket proves the organization is active again. The next
+report includes all Drives. Other failures, including missing settings,
 back off from five minutes to one hour. The room needs
 `USAGE_URL` for the server's `POST /drive/usage` route and `USAGE_KEY`, the
 base64url HMAC-SHA256 of `drive-usage-key-v1` under the server signing seed.

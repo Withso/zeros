@@ -94,6 +94,8 @@ export class Quota {
     this.refused = undefined;
     this.state = {
       recount: now + day,
+      // Forward the new revision even when the Drive stays read-only after restoration.
+      report: now + 60000,
       ...this.state,
       account: { drive, org, revision, limit },
     };
