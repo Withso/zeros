@@ -49,6 +49,22 @@ describe("a person's answer", () => {
     expect(questionResponse(request([question(), question({ id: "q2" })]), { text: "yes" })).toEqual(dismissed);
   });
 
+  it("restores native ids without splitting labels or notes at commas", () => {
+    const asked = request([question({ multiSelect: false, allowOther: true, options: [{ id: "o0", label: "Postgres, managed" }] })]);
+    const text = "only for new tables, please";
+    expect(questionResponse(asked, { answers: [{ choices: [0], text }] })).toEqual({
+      outcome: { outcome: "answered", answers: [{ questionId: "q1", selectedOptionIds: ["o0"], freeText: text }] },
+    });
+  });
+
+  it("accepts an older app's full-length note alongside multiple choices", () => {
+    const asked = request([question({ multiSelect: true, allowOther: true })]);
+    const text = "x".repeat(REMOTE_QUESTION_LIMITS.answer);
+    expect(questionResponse(asked, { answers: [{ choices: [0, 1], text }] })).toEqual({
+      outcome: { outcome: "answered", answers: [{ questionId: "q1", selectedOptionIds: ["o1", "o2"], freeText: text }] },
+    });
+  });
+
   it("counts only when it answers every question as it was asked", () => {
     const one = { prompt: "?", choices: [{ label: "A" }, { label: "B" }], several: false, other: false };
     const fits = (questions: Array<Partial<typeof one>>, answers: Parameters<typeof answersRemoteQuestions>[1]) => answersRemoteQuestions(questions.map(over => ({ ...one, ...over })), answers);
@@ -63,7 +79,7 @@ describe("a person's answer", () => {
     expect(fits([{}], [{ choices: [], text: "own" }])).toBe(false);
     expect(fits([{ other: true }], [{ choices: [], text: "own" }])).toBe(true);
     expect(fits([{ other: true }], [{ choices: [], text: "  " }])).toBe(false);
-    expect(fits([{ other: true }], [{ choices: [0], text: "own" }])).toBe(false);
+    expect(fits([{ other: true }], [{ choices: [0], text: "own" }])).toBe(true);
     expect(fits([{ other: true, several: true }], [{ choices: [0], text: "own" }])).toBe(true);
   });
 });
