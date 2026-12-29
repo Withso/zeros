@@ -9,7 +9,7 @@ import { pullRequestTarget, type PullRequestSeen, type WatchedWorkspace } from "
 /** Starts that failed for a commit before it is left alone. */
 const STARTS = 3;
 /** The agent's account stopped the turn, so it was no try. */
-const ACCOUNT_FAILURES: ReadonlySet<string> = new Set(["rate-limited", "auth-required", "verification-required", "cloud-credentials-unavailable"]);
+export const ACCOUNT_FAILURES: ReadonlySet<string> = new Set(["rate-limited", "auth-required", "verification-required", "cloud-credentials-unavailable"]);
 
 export interface AutoFixChat {
   /** `no-turn`: closed or in plan mode. `later`: a question waits for the person, or the turn is stopping. */

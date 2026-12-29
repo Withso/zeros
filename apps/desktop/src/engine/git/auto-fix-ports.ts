@@ -8,12 +8,10 @@ import { getTurn, hasTurnDuring } from "../db/turns";
 import type { LocalEnginePorts } from "../local-orchestration/engine-ports";
 import { chatModeOf, resolveChildSettings } from "../local-orchestration/spawn-settings";
 import { opSettingsResolve } from "../settings/ops";
-import type { AutoFixChat, AutoFixDependencies, AutoFixNote, AutoFixSent } from "./auto-fix";
+import { ACCOUNT_FAILURES, type AutoFixChat, type AutoFixDependencies, type AutoFixNote, type AutoFixSent } from "./auto-fix";
 import { runGitRead } from "./git-exec";
 import { pushedHead, watchedWorkspaces } from "./pull-request-watch-ports";
 import { forkPushError, workspacePushTarget } from "./push-target";
-
-const ACCOUNT_FAILURES: ReadonlySet<string> = new Set(["auth-required", "verification-required", "cloud-credentials-unavailable", "rate-limited"]);
 
 const MADE_COMMIT = /^(?:(?:commit|revert|am)\b|cherry-pick: (?!fast-forward$)|(?:rebase|pull\b.*) ?\((?:pick|reword|edit|squash|fixup|continue)\):)|: Merge made by /;
 /** How far back a checkout's own history is read for the moment a commit was made. */
