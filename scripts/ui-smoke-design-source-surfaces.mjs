@@ -722,10 +722,11 @@ async function runOverviewEditorDemandChecks({ page, check, sourceReadySelector 
     const { useDesignLayerDisclosureStore } = await import('/apps/desktop/src/renderer/features/design-workspace/state/design-layer-disclosure.ts');
     useDesignLayerDisclosureStore.getState().updateFrame('ws_design_harness', 'surface-1.html', current => ({ ...current, treeExpanded: true }));
   });
-  const cameraX = () => page.locator('[data-design-canvas-world]').evaluate(
-    world => Math.round(new DOMMatrixReadOnly(getComputedStyle(world).transform).e),
-  );
-  const beforeLayers = await cameraX();
+  const storedCamera = () => page.evaluate(() => {
+    const { zoom, panX, panY } = window.__zerosHarnessDesignSurface.ui.getState().byWorkspace.ws_design_harness;
+    return { zoom, panX, panY };
+  });
+  const beforeLayers = await storedCamera();
   await expandSurface();
   await expect(editors).toHaveCount(0);
   await openLayersDrawer(page);
@@ -734,8 +735,9 @@ async function runOverviewEditorDemandChecks({ page, check, sourceReadySelector 
   await expect(page.locator('[data-design-frame="surface-1.html"] iframe[data-design-document-buffer]')).toHaveCount(1);
   await closeLayersCard(page);
   await expect(editors).toHaveCount(0);
-  // Let the card give the camera its space back before setting a new zoom.
-  await expect.poll(cameraX).toBe(beforeLayers);
+  // The canvas glides back when the card closes and stores its place only at
+  // the end. A zoom stored before that would be overwritten by the glide.
+  await expect.poll(storedCamera).toEqual(beforeLayers);
   await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setViewport('ws_design_harness', { zoom: .4, panX: 32, panY: 96 }));
   await page.locator('[data-design-frame="home.html"]').click({ position: { x: 130, y: 80 } });
   await expect(page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]')).toHaveCount(1);

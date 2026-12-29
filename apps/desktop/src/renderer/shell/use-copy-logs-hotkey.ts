@@ -7,7 +7,6 @@
 import { useEffect } from "react";
 
 import { nativeInvoke, useNativeRuntime } from "../platform/runtime";
-
 import { toast } from "../shared/ui/primitives/elements";
 import { copyToClipboardWithFallback } from "../shared/lib/clipboard";
 import { matchesShortcutLetter } from "../shared/lib/shortcut-letter";
