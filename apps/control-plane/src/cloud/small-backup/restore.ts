@@ -97,3 +97,11 @@ export async function restoreEdits({ root, trees }: Restored, branch: string) {
     });
   }
 }
+
+export async function restoreProjectFiles(save: SmallBackup, root: string) {
+  for (const { path, oid } of save.project) {
+    const payload = save.data.get(oid);
+    check(payload?.type === "blob" && privateFile(path) && !drive(path));
+    withParent(root, path, true, target => writeFileSync(target, payload.bytes, { mode: 0o600, flag: "wx" }));
+  }
+}

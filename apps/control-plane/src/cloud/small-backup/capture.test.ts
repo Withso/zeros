@@ -58,10 +58,10 @@ it("distinguishes an intentional clean stop and ignores touches without byte cha
 it("drops the attempt when a wake is already waiting or arrives during capture", async () => {
   const { source } = fixture();
   const pending = new AbortController();
-  const capture = captureSmallBackup([source], pending.signal);
+  const capture = captureSmallBackup([source], { wake: pending.signal });
   pending.abort();
   await expect(capture).rejects.toThrow(/^backup_wake$/);
-  await expect(captureSmallBackup([source], pending.signal)).rejects.toThrow(/^backup_wake$/);
+  await expect(captureSmallBackup([source], { wake: pending.signal })).rejects.toThrow(/^backup_wake$/);
 });
 
 it("enforces the 15 second budget over the entire capture", async () => {

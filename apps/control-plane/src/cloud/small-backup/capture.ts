@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { setImmediate } from "node:timers/promises";
-import { readFile } from "./files.js";
+import { projectFiles, readFile } from "./files.js";
 import { blobId, WORKSPACE_LIMIT, type Source, type SmallBackup, type Repository, type Tree, type Omission } from "./format.js";
 import { check, git } from "./git.js";
 import { inventory } from "./inventory.js";
@@ -11,9 +12,26 @@ import { Contents } from "./objects.js";
 
 type Inventory = Awaited<ReturnType<typeof inventory>>;
 
-async function collect(items: Inventory[], signal: AbortSignal, limit: number) {
+type Survey = { items: Inventory[]; shared?: { root: string; files: ReturnType<typeof projectFiles> } };
+
+async function collect({ items, shared }: Survey, signal: AbortSignal, limit: number) {
   const contents = new Contents(limit);
   const omitted: Omission[] = [];
+  const project: SmallBackup["project"] = [];
+  if (shared) {
+    for (const { path, file } of shared.files) {
+      signal.throwIfAborted();
+      check(file);
+      if (typeof file === "string") {
+        omitted.push({ repository: "", tree: "project", path, reason: file });
+        continue;
+      }
+      const bytes = readFile(shared.root, path, file);
+      const oid = blobId(bytes, items[0]!.trees[0]!.head);
+      if (contents.add(oid, { type: "blob", bytes })) project.push({ path, oid });
+      else omitted.push({ repository: "", tree: "project", path, reason: "workspace_limit" });
+    }
+  }
   const repositories: Repository[] = [];
   const contexts = items.map(({ source, branches, stashes, trees }) => {
     const repo: Repository = { id: source.id, bases: source.bases, trees: [], branches: [], stashes: [], objects: [] };
@@ -83,7 +101,7 @@ async function collect(items: Inventory[], signal: AbortSignal, limit: number) {
     for (const [i, hash] of stashes.entries()) if (await include("stash@{" + i + "}", hash)) repo.stashes.push(hash);
     repo.objects = [...objects];
   }
-  const manifest = { version: 2 as const, repositories, omitted };
+  const manifest = { version: 2 as const, project, repositories, omitted };
   const header = Buffer.from(JSON.stringify({ ...manifest, parts: [...contents.data].map(([id, p]) => [id, p.type, p.bytes.length]) }) + "\n");
   const digest = createHash("sha256");
   let size = 0;
@@ -100,16 +118,18 @@ async function collect(items: Inventory[], signal: AbortSignal, limit: number) {
   return { save: { ...manifest, data: contents.data, fingerprint: digest.digest("hex") }, size };
 }
 
-export async function captureSmallBackup(sources: Source[], wake?: AbortSignal): Promise<SmallBackup> {
+export async function captureSmallBackup(sources: Source[], { wake, projectRoot }: { wake?: AbortSignal; projectRoot?: string } = {}): Promise<SmallBackup> {
   const deadline = performance.now() + 15_000;
   const timeout = AbortSignal.timeout(15_000);
   const signal = wake ? AbortSignal.any([wake, timeout]) : timeout;
   try {
     check(sources.length && new Set(sources.map(s => s.id)).size === sources.length);
-    const scan = async () => {
+    if (projectRoot) check(realpathSync(projectRoot) === projectRoot && sources.every(s =>
+      s.root.startsWith(projectRoot + "/") && (s.workspaceRoot === projectRoot || projectRoot.startsWith(s.workspaceRoot + "/"))));
+    const scan = async (): Promise<Survey> => {
       const items = [];
       for (const source of sources) items.push(await inventory(source, signal));
-      return items;
+      return projectRoot ? { items, shared: { root: projectRoot, files: projectFiles(projectRoot, signal) } } : { items };
     };
     for (let attempt = 0; attempt < 2; attempt++) {
       const before = await scan();

@@ -1,6 +1,6 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync } from "node:fs";
 import { check } from "./git.js";
-import { FILE_LIMIT } from "./format.js";
+import { drive, privateFile, FILE_LIMIT } from "./format.js";
 
 const directory = constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY;
 
@@ -56,4 +56,30 @@ export function readFile(root: string, path: string, info: Exclude<ReturnType<ty
   });
   check(bytes);
   return bytes;
+}
+
+// The shared project directory is not itself a checkout. Never descend into
+// sibling repositories, even when a checkout has been placed inside .context.
+export function projectFiles(root: string, signal: AbortSignal) {
+  const files: { path: string; file: ReturnType<typeof inspectFile> }[] = [];
+  function walk(directoryPath: string, prefix: string) {
+    const fd = openSync(directoryPath, directory);
+    try {
+      const base = "/proc/self/fd/" + fd;
+      const names = readdirSync(base, { encoding: "buffer" }).map(name =>
+        new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(name)).sort();
+      if (names.includes(".git")) return;
+      for (const name of names) {
+        signal.throwIfAborted();
+        const path = prefix + name;
+        if (drive(path) || (!prefix && name !== ".context" && !privateFile(name))) continue;
+        const next = base + "/" + name;
+        if (lstatSync(next).isDirectory()) {
+          if (prefix || name === ".context") walk(next, path + "/");
+        } else files.push({ path, file: inspectFile(root, path) });
+      }
+    } finally { closeSync(fd); }
+  }
+  walk(root, "");
+  return files;
 }

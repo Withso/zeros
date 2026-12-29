@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { fixture, git } from "./fixture.test-helper.js";
 import { captureSmallBackup } from "./capture.js";
 import { remember } from "./retention.js";
-import { restoreBranches, restoreEdits } from "./restore.js";
+import { restoreBranches, restoreEdits, restoreProjectFiles } from "./restore.js";
 
 it("recovers two independent indexes and working folders, other branches and the whole stash log", async () => {
   const { main, second, fresh, source } = fixture();
@@ -117,4 +117,28 @@ it("can keep the newest partial beside a complete save without reviving intentio
   const empty = remember(pair, await captureSmallBackup([source]), "beside");
   expect(empty.older).toBeUndefined();
   expect(empty.latest.data.size).toBe(0);
+});
+
+it("keeps project files separate from identically named repository files and ignores both Drive folders", async () => {
+  const { root, source, main, fresh } = fixture();
+  for (const dir of [root, main]) {
+    for (const folder of ["drive", "drive-private"]) {
+      mkdirSync(join(dir, ".context", folder), { recursive: true });
+      writeFileSync(join(dir, ".context", folder, "ignored"), "excluded");
+    }
+    writeFileSync(join(dir, ".context/note"), dir === root ? "project" : "checkout");
+  }
+  writeFileSync(join(root, ".env"), "project-only");
+  const save = await captureSmallBackup([source], { projectRoot: root });
+  expect([...save.data.values()].some(p => p.bytes.includes("excluded"))).toBe(false);
+  const output = join(root, "project-recovery");
+  mkdirSync(output);
+  const target = fresh("project-recovery/first");
+  const branches = await restoreBranches(save, source.id, target);
+  await restoreEdits(branches, "recovered/main");
+  await restoreProjectFiles(save, output);
+  expect(readFileSync(join(target, ".context/note"), "utf8")).toBe("checkout");
+  expect(readFileSync(join(output, ".context/note"), "utf8")).toBe("project");
+  expect(readFileSync(join(output, ".env"), "utf8")).toBe("project-only");
+  await expect(restoreProjectFiles(save, output)).rejects.toThrow();
 });
