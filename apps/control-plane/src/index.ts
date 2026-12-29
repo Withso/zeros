@@ -1,3 +1,4 @@
+import { DriveRemovals } from "./drive/removals.js";
 // Config → pools → migrations → HTTP and the v2 relay. Account background
 // queues and cloud VM lifecycle run only in worker/combined processes.
 import { serve } from "@hono/node-server";
@@ -108,6 +109,7 @@ if (workosSync) {
 }
 const runtimeReady = !config.databaseMaintenanceMode && migrationResult.status.state === "current";
 const cloudV2Lifecycle = processRole === "worker" || processRole === "combined";
+const driveRemovals = runtimeReady && workerPool && config.drive ? new DriveRemovals(workerPool, config.drive) : undefined;
 const stopRemovedMcpPurge = runtimeReady && workerPool ? startRemovedMcpPurge(workerPool) : () => {};
 const stopRemovedPurge = runtimeReady && workerPool ? startRemovedPurge(workerPool, !!config.cloudV2?.agentHandovers && !!config.remoteMachines) : async () => {};
 const stopUnlinkedCredentials = runtimeReady && workerPool ? startUnlinkedCredentialCleanup(workerPool) : async () => {};
@@ -156,9 +158,11 @@ const server = serve({ fetch: app.fetch, port: config.port, ...(config.host ? { 
     const publisher = new SecurityEventPublisher(workerPool, console, { ...workerPollingOptions(config.workerPollIntervalsMs, "security"),
       ...(workerWakes ? { wakes: workerWakes } : {}) });
     stopSecurityEventPublisher = publisher.start();
+    driveRemovals?.notify();
     // deliveryProof: one query pool per listener, and the cloud consumers already beat on cloudPool (the worker pool here).
     stopWorkerNotifications = startWorkerNotifications(listenerPool, {
       security: () => publisher.notify(),
+      ...(driveRemovals ? { drive: () => driveRemovals.notify() } : {}),
       ...(workosSync ? { workos: () => workosSync.notify() } : {}),
       ...(workerWakes && cloudV2 && cloudV2Lifecycle ? { executionDue: (at: number) => cloudV2.execution.maintenance.dueAt(at) } : {}),
     }, console, workerWakes, workerWakes ? { pool: cloudPool } : undefined);
@@ -210,7 +214,7 @@ function stop(deadline: ReturnType<typeof setTimeout>): void {
     stopRevocations?.() ?? Promise.resolve(), stopRemovedPurge(), stopUnlinkedCredentials(),
     stopLocalCommands(),
     stopAuthority(),
-    stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),
+    driveRemovals?.stop(), stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),
     cloudV2?.promptChanges?.stop() ?? Promise.resolve(), cloudV2?.receiptChanges?.stop() ?? Promise.resolve(), cloudV2?.accountStreamChanges?.stop() ?? Promise.resolve(), cloudV2?.lifecycleChanges?.stop() ?? Promise.resolve(),
     workosSync?.stop() ?? Promise.resolve(), securityEventBroker.stop(), stopSecurityEventPublisher(),
     signInVerdicts?.stop() ?? Promise.resolve(),

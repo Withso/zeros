@@ -3,7 +3,7 @@ import { checkPath, pathKey, Refusal } from "@zeros/protocol/drive/names";
 import type { Entry, Writer } from "@zeros/protocol/drive/decide";
 import type { Operation } from "@zeros/protocol/drive/rules";
 import { Storage, limits, content, type Sweep, type Start } from "./storage";
-import { verify, type Ticket } from "./ticket";
+import { maxTicket, removal, verify, type Ticket } from "./ticket";
 
 interface Env {
   ROOMS: DurableObjectNamespace<Room>;
@@ -24,12 +24,22 @@ function authorize(request: Request, env: Env) {
 }
 export default {
   async fetch(request: Request, env: Env) {
+    if (request.method === "POST" && new URL(request.url).pathname === "/revoke") {
+      const r = removal(
+        env.TICKET_KEY,
+        request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? null,
+        Date.now(),
+      );
+      if (!r) return deny();
+      await env.ROOMS.getByName(r.drive).revoke(r.machine, r.revision);
+      return new Response(null, { status: 204 });
+    }
     const grant = authorize(request, env);
     if (!grant) return deny();
     return env.ROOMS.getByName(grant.drive).fetch(request);
   },
 };
-type Session = Omit<Ticket, "drives"> & {
+type Session = Ticket & {
   drive: string;
   cursor: number;
   sent?: number;
@@ -45,15 +55,6 @@ function send(ws: WebSocket, type: string, fields: object = {}) {
   const message = JSON.stringify({ v: 1, type, ...fields });
   if (encoder.encode(message).length > maxFrame) throw Error("frame");
   ws.send(message);
-}
-function grant(ticket: Ticket) {
-  return {
-    expires: ticket.expires,
-    person: ticket.person,
-    write: ticket.write,
-    machine: ticket.machine,
-    organization: ticket.organization,
-  };
 }
 function str(value: unknown, max = 128) {
   if (typeof value !== "string" || !value || value.length > max) throw Error("invalid");
@@ -108,16 +109,21 @@ export class Room extends DurableObject<Env> {
     });
   }
   // Only a trusted binding can call these. The public Worker forwards
-  // WebSocket upgrades exclusively. Restore orchestration must rotate the
+  // WebSocket upgrades and separately signed removal instructions. Restore orchestration must rotate the
   // sign before reopening admission, even if the counter still looks valid.
   resetAfterRestore() {
     this.pages.clear();
     this.store.rotate();
     for (const ws of this.ctx.getWebSockets()) ws.close(1012, "compare");
   }
-  revoke(machine: string) {
-    this.ctx.storage.kv.put("revoked:" + machine, Date.now() + 65 * minute);
-    for (const ws of this.ctx.getWebSockets(machine)) ws.close(4003, "removed");
+  revoke(machine: string, revision: number) {
+    const key = "revoked:" + machine;
+    const prior = this.ctx.storage.kv.get<number>(key) ?? 0;
+    if (revision > prior) this.ctx.storage.kv.put(key, revision);
+    for (const ws of this.ctx.getWebSockets(machine)) if (session(ws).revision <= revision) ws.close(4003, "removed");
+  }
+  private revoked(ticket: Ticket) {
+    return ticket.revision <= (this.ctx.storage.kv.get<number>("revoked:" + ticket.machine) ?? 0);
   }
   protected writeTime(now: number) {
     return now;
@@ -126,9 +132,7 @@ export class Room extends DurableObject<Env> {
     const auth = authorize(request, this.env);
     if (!auth || !this.env.ROOMS.idFromName(auth.drive).equals(this.ctx.id)) return deny();
     const { ticket, drive } = auth;
-    const revoked = this.ctx.storage.kv.get<number>("revoked:" + ticket.machine);
-    if (revoked && revoked > Date.now()) return deny();
-    if (revoked) this.ctx.storage.kv.delete("revoked:" + ticket.machine);
+    if (this.revoked(ticket)) return deny();
     let window = Date.now(),
       count = 0,
       queries = 0;
@@ -138,15 +142,7 @@ export class Room extends DurableObject<Env> {
     }
     const [client, ws] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(ws, [ticket.machine]);
-    ws.serializeAttachment({
-      ...grant(ticket),
-      drive,
-      cursor: 0,
-      ready: false,
-      window,
-      count,
-      queries,
-    } satisfies Session);
+    ws.serializeAttachment({ ...ticket, drive, cursor: 0, ready: false, window, count, queries } satisfies Session);
     await this.schedule();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -342,12 +338,18 @@ export class Room extends DurableObject<Env> {
       const msg = JSON.parse(raw) as Fields;
       if (msg.v !== 1) return send(ws, "update");
       if (msg.type === "renew") {
-        const ticket = verify(this.env.TICKET_KEY, str(msg.ticket, 8192), s.drive, now);
-        if (!ticket || ticket.machine !== s.machine) {
+        const ticket = verify(this.env.TICKET_KEY, str(msg.ticket, maxTicket), s.drive, now);
+        if (
+          !ticket ||
+          ticket.machine !== s.machine ||
+          ticket.org !== s.org ||
+          ticket.revision < s.revision ||
+          this.revoked(ticket)
+        ) {
           ws.close(4003, "refused");
           return;
         }
-        Object.assign(s, grant(ticket));
+        Object.assign(s, ticket);
         ws.serializeAttachment(s);
         await this.schedule();
         return send(ws, "renewed");

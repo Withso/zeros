@@ -12,7 +12,9 @@ import type { Entry, Version } from "@zeros/protocol/drive/decide";
 export const key = ed25519.keygen();
 export function ticket(drive: string, machine = "mac", options: Partial<Ticket> = {}) {
   const data: Ticket = {
-    drives: [drive],
+    org: "local",
+    limit: null,
+    revision: 1,
     machine,
     person: false,
     write: true,
@@ -20,7 +22,11 @@ export function ticket(drive: string, machine = "mac", options: Partial<Ticket> 
     organization: false,
     ...options,
   };
-  const body = encode(new TextEncoder().encode(JSON.stringify(data)));
+  const body = encode(
+    new TextEncoder().encode(
+      JSON.stringify({ ...data, access: { [drive]: [data.org, data.limit, data.organization] } }),
+    ),
+  );
   return body + "." + encode(ed25519.sign(new TextEncoder().encode("drive-v1." + body), key.secretKey));
 }
 export function entry(path: string, text: string, base: string | null = null, saveId: string = randomUUID()) {
@@ -37,7 +43,7 @@ export type Inspector = {
     timed: boolean;
   }>;
   setTime: (when: number) => Promise<void>;
-  revoke: (machine: string) => Promise<void>;
+  revoke: (machine: string, revision: number) => Promise<void>;
   trim: (bytes: number) => Promise<{ phase: string; more: boolean; reads: number }>;
   trigger: (when: number) => Promise<void>;
   cleanup: (when: number) => Promise<void>;

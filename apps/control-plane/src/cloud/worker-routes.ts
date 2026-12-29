@@ -1,3 +1,4 @@
+import { DriveRequest, type DriveTickets } from "../drive/tickets.js";
 import type { InstalledRuntime } from "./installed-runtime.js";
 import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, workerBehavior, type RuntimeMcpServer, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_ALWAYS_ALLOW_WORKER_FEATURE, MCP_TOOL_ACCOUNT_WORKER_FEATURE, AGENT_HANDOVERS_WORKER_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
@@ -431,7 +432,7 @@ async function applyTurnEvents(deps: CloudV2WorkerRouteDeps, tx: Tx, auth: { tok
 
 /** Mounted before user authentication. Every request is scoped by the worker
  * credential and current boot, never by an id supplied in the body. */
-export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
+export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps, tickets?: Pick<DriveTickets,"cloud">): Hono {
   const busy = new BusyLog(deps.logger);
   const app = new Hono();
   const logins = deps.execution?.deps.logins;
@@ -465,6 +466,10 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   };
   app.use(`${CLOUD_V2_WORKER_API}/*`, bodyLimit({ maxSize: CLOUD_V2_MAX_FRAME_BYTES, onError: c => c.json({ error: { code: "payload_too_large" } }, 413) }));
   app.use(`${CLOUD_V2_WORKER_API}/*`, async (c, next) => { bearer(c); c.header("Cache-Control", "no-store"); await next(); });
+  if (tickets) app.post(`${CLOUD_V2_WORKER_API}/drive/ticket`, async c => {
+    const { workspace } = await session(c, deps);
+    return c.json(await tickets.cloud(workspace, await body(c, DriveRequest)));
+  });
   if (deps.execution) {
     const execution = deps.execution;
     app.post(`${CLOUD_V2_WORKER_API}/execution-leases/boot-clean`, async c => {
