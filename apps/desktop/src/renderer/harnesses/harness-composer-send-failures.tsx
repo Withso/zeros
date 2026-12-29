@@ -8,7 +8,7 @@ import { AgentChat } from "../features/agent/agent-chat";
 import { ActionsCtx, type SessionsActions } from "../features/agent/sessions-context";
 import { useChatSession } from "../features/agent/sessions-hooks";
 import type { AgentTextMessage } from "../features/agent/use-agent-session";
-import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
+import { BLANK, buildQuestionStamp, useSessionsStore } from "../features/agent/sessions-store";
 import { closeActivityForSession } from "../features/agent/session-close-lifecycle";
 import { getLiveChatDraft } from "../features/agent/composer-live-drafts";
 import { warmCloudAgentRegistry } from "../features/agent/workspace-agent-registry";
@@ -158,7 +158,9 @@ const actions = {
   cancel: async chatId => { questionEnds.push(`stop ${chatId}`); await cloudRuntime?.stop(chatId); },
   respondToQuestion: (chatId, response) => {
     questionEnds.push(response.outcome.outcome);
-    useSessionsStore.getState().patchSession(chatId, { pendingQuestions: [] });
+    const store = useSessionsStore.getState(), request = store.sessions[chatId]?.pendingQuestions[0]?.request;
+    if (request?.toolCallId) store.stampQuestionAnswer(chatId, request.toolCallId, buildQuestionStamp(request, response.outcome));
+    store.patchSession(chatId, { pendingQuestions: [] });
   },
   resolveCloudPlanReview: (chatId, reviewId, choice) => { planDecisions.push({ chatId, reviewId, choice }); },
   sendPrompt: async (chatId, text, displayText, attachments, bubbleAttachments, segments, autoAction, onAccepted, _cloudQueue, _wakeIntent, followUpBehavior, onCommitted) => {

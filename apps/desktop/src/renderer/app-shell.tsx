@@ -1027,7 +1027,6 @@ function MainShellBody({
   const botsActive = activeHomePageId === "bots";
   const driveTab = useDriveTab(
     activeHomePageId === "drive",
-    isRemoteDestinationValue(activeWorkspaceFolder),
     useActiveOrganization()?.isPersonal,
   );
   // Home and Customize have no sidebar (Shell-Icon-Rail, 16 Dec): the island

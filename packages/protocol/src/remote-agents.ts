@@ -64,6 +64,7 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * `questions`: a question may carry its choices, and several may be asked at once (remote-questions.ts).
  * `agent-modes`: an agent's row names every mode this person may choose, and the one their next chat with it starts in.
  * Every other session knows only the ones that ask.
+ * `question-notes`: a single choice can travel with the person’s own text.
  * `permission-options`: a permission request may carry the choices it takes, and an answer then names one of them.
  * `chat-rewinds`: pages of a chat come without what somebody took back, and say so (remote-rewinds.ts).
  *
@@ -71,7 +72,7 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * One announcement names at most eight. A session may send a second one before it resumes; a host from before
  * `questions` refuses that one alone, so what such a host needs stands in the first.
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests', 'questions', 'agent-modes', 'permission-options', 'chat-rewinds', 'chat-focus', 'interruptions']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests', 'questions', 'agent-modes', 'permission-options', 'chat-rewinds', 'chat-focus', 'question-notes', 'interruptions']);
 /** One connection's complete selection. Null restores unrestricted delivery, [] leaves only status and decisions live. */
 const chatAddress = z.strictObject({ workspaceId: z.uuid(), chatId: z.uuid() });
 export const RemoteChatFocusSchema = z.array(chatAddress).max(64).nullable();

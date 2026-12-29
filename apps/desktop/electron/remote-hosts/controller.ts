@@ -87,7 +87,7 @@ import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/hos
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
 import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
 import { RemoteRewindResultSchema, RemoteRewoundEventSchema, RemoteRewoundSchema, RemoteUndoRewindResultSchema } from "@zeros/protocol/remote-rewinds";
-import { answersRemoteQuestions, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
+import { answersRemoteQuestions, remoteAnswerText, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
@@ -2366,6 +2366,7 @@ export class RemoteHostSession {
   /** Set once, before catching up, from the host's answer to `session.capabilities`. */
   private agentSessionsAccepted = false;
   private focusAccepted = false;
+  private questionNotesAccepted = false;
   private selection: RemoteChatFocus = null;
   private desired: RemoteChatFocus = null;
   private changing?: Promise<boolean>;
@@ -2806,6 +2807,7 @@ export class RemoteHostSession {
     const accepted = result.ok ? RemoteSessionCapabilitiesResultSchema.safeParse(result.result).data?.accepted ?? [] : [];
     if (accepted.some(name => !announce.includes(name))) return true;
     this.focusAccepted ||= accepted.includes("chat-focus");
+    this.questionNotesAccepted ||= accepted.includes("question-notes");
     this.agentSessionsAccepted ||= accepted.includes("agent-sessions");
     this.transcriptBindingAccepted ||= accepted.includes("transcript-binding");
     this.relayRecoveryAccepted ||= accepted.includes("relay-recovery");
@@ -3450,6 +3452,15 @@ export class RemoteHostSession {
     const grant = this.authorizeLocally("AGENT_PROMPT", { kind: "workspace", hostId: destination.hostId, workspaceId: destination.workspaceId });
     if (grant) return grant;
     let sent: typeof reply.data & { publish?: RemotePublishConsent } = reply.data;
+    // Older hosts count text as another choice on single-select questions.
+    if (!this.questionNotesAccepted && "answers" in data && shown.kind === "question" && shown.questions) {
+      const questions = shown.questions;
+      sent = { answers: data.answers.map((answer, index) => {
+        const question = questions[index]!;
+        return !question.several && answer.choices.length && answer.text
+          ? { choices: [], text: remoteAnswerText(question, answer) } : answer;
+      }) };
+    }
     if (shown.kind === "permission" && shown.publish && "decision" in reply.data && reply.data.decision === "allow") {
       const agreed = await this.consentTo(shown.publish, { kind: "workspace", hostId: destination.hostId, workspaceId: destination.workspaceId }, ask);
       if (!("consent" in agreed)) return agreed;
