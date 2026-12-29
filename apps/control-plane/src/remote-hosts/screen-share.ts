@@ -1,8 +1,9 @@
 import type pg from "pg";
 import { withSystemTx } from "../db.js";
+import { organizationUsage } from "../organization-usage.js";
 import { organizationPlan } from "../organization-plan.js";
 import { ORGANIZATION_PLANS } from "../plans.js";
-import { attributedTo } from "./usage.js";
+import { attributedTo, usageMonth } from "./usage.js";
 
 /** One place per computer, no matter how many people or chats it serves. */
 export function screenShare(pool: pg.Pool, machine: string, visible: boolean, now: number) {
@@ -20,8 +21,10 @@ export function screenShare(pool: pg.Pool, machine: string, visible: boolean, no
     if (!org) return clear();
     const plan = await organizationPlan(tx, org);
     const limit = plan.basis === "given" ? ORGANIZATION_PLANS[plan.plan].connectionMessagesPerMonth : null;
-    if (!limit || !(await tx.query(`SELECT 1 FROM remote_usage_months WHERE org_id=$1
-      AND period_start <= $2 AND period_end > $2 AND messages >= $3`, [org, new Date(now), limit])).rowCount) return clear();
+    if (!limit) return clear();
+    const { from, until } = usageMonth(now);
+    const { connectionMessages } = await organizationUsage(tx, org, from, until);
+    if (connectionMessages < BigInt(limit)) return clear();
     await tx.query(`INSERT INTO remote_usage_screens(machine_id, org_id, until_at) VALUES ($1,$2,$3)
       ON CONFLICT (machine_id) DO UPDATE SET org_id=excluded.org_id, until_at=excluded.until_at`,
     [machine, org, new Date(now + 30_000)]);

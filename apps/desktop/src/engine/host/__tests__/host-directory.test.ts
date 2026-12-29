@@ -1812,7 +1812,11 @@ it.each([false, true])("reports the room only when asked by the directory server
       reports.push(JSON.parse(JSON.parse(String(init!.body)).payload).room);
       return kept ? new Response(null, { status: 204 }) : Response.json({ error: { code: "not_personal" } }, { status: 409 });
     }
-    return Response.json({ state: "unchanged" }, { headers: requested ? { "X-Zeros-Report-Room": "1" } : {} });
+    const showing = new Headers(init?.headers).get("X-Zeros-Chat-View");
+    return Response.json({ state: "unchanged" }, { headers: {
+      ...(requested && { "X-Zeros-Report-Room": "1" }),
+      ...(showing === "1" && { "X-Zeros-Chat-Pace": "0/1@200" }),
+    } });
   });
   try {
     ensureHostIdentity(db);
@@ -1834,6 +1838,7 @@ it.each([false, true])("reports the room only when asked by the directory server
     now += 600_000;
     await check();
     expect(reports).toEqual(requested ? [room, room, room] : [room]);
+    expect(await host.directory.ask({} as never, signal, true)).toEqual({ answer: { state: "unchanged" }, pace: "0/1@200" });
   } finally {
     clock.mockRestore();
     network.mockRestore();

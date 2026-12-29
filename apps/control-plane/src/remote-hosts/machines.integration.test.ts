@@ -296,6 +296,14 @@ suite("computers people control from another device", () => {
     expect(read).toHaveBeenCalledTimes(10);
   });
 
+  async function reachLimit(orgId: string, observed: number) {
+    const { withSystemTx } = await import("../db.js");
+    const { recordUsage } = await import("../organization-usage.js");
+    await withSystemTx(pool, tx => recordUsage(tx, {
+      orgId, kind: "connection_messages", scope: randomUUID(), amount: 100_000_000, observedAt: new Date(observed),
+    }));
+  }
+
   it.each([1, 20, 21, 200])("shares ten updates between %i computers with a visible chat", async count => {
     const w = await setup({ countUsage: true, slowUsage: true });
     const { screenShare } = await import("./screen-share.js");
@@ -304,9 +312,8 @@ suite("computers people control from another device", () => {
     const { rows } = await pool.query<{ id: string }>(`INSERT INTO remote_machines(id,owner_user_id,host_id,profile_id,host_key,name,offline_history)
       SELECT gen_random_uuid(),$1,gen_random_uuid(),gen_random_uuid(),$2,'computer','allowed'
       FROM generate_series(1,$3) n RETURNING id`, [w.priya, w.host.key, count]);
-    const now = w.now();
-    await pool.query(`INSERT INTO remote_usage_months(org_id,period_start,period_end,messages,bytes)
-      VALUES ($1,$2,$3,100000000,1)`, [w.org, new Date(now - 1000), new Date(now + 120000)]);
+    const now = usageStart();
+    await reachLimit(w.org, now);
     const view = (id: string, visible = true, time = now) => screenShare(pool, id, visible, time);
     for (const { id } of rows) await view(id);
     const all = async () => (await Promise.all(rows.map(({ id }) => view(id)))).sort((a,b) => a!.position - b!.position);
@@ -333,6 +340,9 @@ suite("computers people control from another device", () => {
     await withPlanOperator(pool, w.owner, client => client.query("INSERT INTO organization_plans(org_id,plan) VALUES ($1,'lite')", [w.org]));
     expect(await look()).toBeNull();
     expect(await look("0")).toBe("normal");
+    // Personal and transfer totals cannot slow an organization. Only the shared ledger can.
+    expect(await look("1")).toBe("normal");
+    await reachLimit(w.org, w.now());
     expect(await look("1")).toBe("0/1");
     const plan = (id: string) => withPlanOperator(pool, w.owner, client => client.query("UPDATE organization_plans SET plan=$2 WHERE org_id=$1", [w.org,id]));
     for (const id of ["pro","internal","free"]) {
@@ -341,7 +351,8 @@ suite("computers people control from another device", () => {
     }
     await plan("lite");
     expect(await look("1")).toBe("0/1");
-    w.advance(60_000);
+    const today = new Date(w.now());
+    w.advance(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1) - w.now());
     expect(await look("1")).toBe("normal");
   });
 
@@ -363,10 +374,10 @@ suite("computers people control from another device", () => {
     await read(100000000, start);
     expect(await screenShare(pool, id, true, start)).toEqual({ position: 0, count: 1 });
     expect((await withUserTx(pool, w.priya, tx => tx.query("SELECT * FROM remote_usage_screens"))).rowCount).toBe(0);
-    await read(100000070, start + 180000);
+    await read(100000070, start + 600_000);
     expect((await pool.query("SELECT messages FROM remote_usage_months WHERE org_id=$1", [w.org])).rows).toEqual([{ messages: "100000070" }]);
     await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [w.org, w.priya]);
-    expect(await screenShare(pool, id, true, start + 180001)).toBeNull();
+    expect(await screenShare(pool, id, true, start + 600_001)).toBeNull();
     expect((await pool.query("SELECT * FROM remote_usage_screens")).rowCount).toBe(0);
   });
 
