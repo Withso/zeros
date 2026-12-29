@@ -27,6 +27,7 @@ import { workspaceCommandWaits } from "./local-commands/workspace-targets.js";
 import type { OrganizationLimits } from "../organization-limits.js";
 import { memberOnHoldSql } from "../organization-seats.js";
 import { assertNoExecutionTransition } from "./execution/activation-state.js";
+import { returnSteer } from "./execution/declined-steer.js";
 import { ExecutionActive } from "./execution/errors.js";
 import { CLOUD_RECOVERY_TURN_HOLD, assertRecoveryTurnReady } from "./recovery-state.js";
 import { cacheCounter } from "./history-cache.js";
@@ -65,7 +66,7 @@ type Workspace = { id: string; org_id: string; repository: string; state: CloudV
 type Row = { user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
   payload_hash: string; payload: CloudV2Prompt | null; receipt: CloudV2PromptReceipt; state: CloudV2PromptState;
   created_by_session_id: string | null;
-  cancel_requested: boolean; delivery_id: string | null; worker_boot_id: string | null; dispatch_id: string | null; start_failed?: boolean;
+  cancel_requested: boolean; delivery_id: string | null; worker_boot_id: string | null; dispatch_id: string | null; execution_parent_context_id?: string | null; start_failed?: boolean;
   cancel_cause?: CloudV2PromptCancelCause | null; stopped_by_user_id?: string | null; begun?: boolean; model_overloaded?: boolean | null };
 type WorkerSnapshot = Workspace & { expiredBot: boolean; org_id: string; bot_parent: { id: string; chatId: string } | null; handoff: boolean; recoveryHeld: boolean; prompt?: Row; chatEpoch: string | null; chatDeleted: boolean };
 const notFound = () => new HttpError(404, "not_found", "Cloud workspace not found");
@@ -614,11 +615,18 @@ export class CloudV2PromptOutbox {
     return row;
   }
 
-  async ack(token: string, bootId: string, input: { userMessageId: string; deliveryId: string }): Promise<{ state: CloudV2PromptState }> {
+  async ack(token: string, bootId: string, input: { userMessageId: string; deliveryId: string; declinedDispatchId?: string | undefined }): Promise<{ state: CloudV2PromptState }> {
     return withSystemTx(this.pool, async tx => {
       const workspace = await this.worker(tx, token, bootId, input.userMessageId), row = this.row(workspace);
       if (terminal(row.state)) return { state: row.state };
+      const declined = input.declinedDispatchId;
+      // Taken back already, and its delivery is named after the declined dispatch: the answer was lost.
+      if (declined && row.worker_boot_id === bootId && row.delivery_id === declined) return { state: row.state };
       if (row.worker_boot_id !== bootId || row.delivery_id !== input.deliveryId) throw conflict();
+      // A steer that no turn has, or that is still linked to the one that declined it. One that began as a turn of its own stays.
+      if (declined && !row.cancel_requested && (!row.dispatch_id || row.state === "dispatching" && row.dispatch_id === declined &&
+          !!row.execution_parent_context_id && row.payload?.mode === "steer"))
+        return { state: await returnSteer(tx, workspace.id, input.userMessageId, declined) };
       if (row.state === "queued") await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='inboxed',updated_at=clock_timestamp()
         WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId]);
       return { state: row.state === "queued" ? "inboxed" : row.state };
