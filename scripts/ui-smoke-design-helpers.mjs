@@ -1,5 +1,15 @@
 import { expect } from "@playwright/test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 /* global document, innerWidth, innerHeight, window */
+
+/** An icon of the Design set names itself nowhere in its markup, so its own
+ * drawing at the large size of an empty state finds it. */
+export function designEmptyStateIcon(scope, Icon) {
+  const [, drawing] = renderToStaticMarkup(createElement(Icon, { size: 24 })).match(/ d="([^"]+)"/);
+  return scope.locator(`svg:has(path[d="${drawing}"])`);
+}
+
 export async function designFrameElementBox(iframe, element) {
   // Playwright's cross-frame boundingBox applies iframe CSS zoom twice. Map
   // the authored viewport into the actual outer rectangle, including the

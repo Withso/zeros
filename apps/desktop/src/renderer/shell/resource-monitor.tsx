@@ -38,7 +38,6 @@ import {
 } from "../platform/process-metrics";
 import { ptyProcessCensus, onPtyTerminalsChanged } from "../platform/pty";
 import { useNativeRuntime } from "../platform/runtime";
-
 import {
   getActiveBridge,
   onActiveBridgeChange,

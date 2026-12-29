@@ -344,7 +344,6 @@ describe("recovery and retry", () => {
 });
 
 
-
 it("dates an offline conversation only when it isn't from today", () => {
   const now = new Date(2026, 11, 27, 18, 0).getTime();
   const at = (day: number) => offlineLabel(new Date(2026, 11, day, 10, 24).getTime(), now);

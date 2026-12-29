@@ -63,7 +63,6 @@ import {
 import { cloudOrganizationFor } from "./cloud-owner";
 import { adoptDeviceSelectionsForDefaultOrganization } from "./default-organization-migration";
 
-
 export type TeamStoreStatus = "idle" | "loading" | "ready" | "error";
 
 export type TeamStoreState = {
