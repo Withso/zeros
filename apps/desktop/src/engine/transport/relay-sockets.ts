@@ -6,7 +6,7 @@ import type { Pass } from "@zeros/protocol/relay/passes";
 import type { RelayChildLink } from "./relay-child";
 import { preparePrivateSocket, assertPrivateSocket } from "./remote-host";
 import {
-  connectorReply, controlHello, dataHello, relayChannels, relayStreams, keyOf, localFrames, packetRoute, records, RelayRestoreRefused, RelayPassLimit, type HeldPair,
+  connectorReply, controlHello, dataHello, relayChannels, relayRequestLimit, relayStreams, keyOf, localFrames, packetRoute, records, RelayRestoreRefused, RelayPassLimit, type HeldPair,
   sendLocal, sendPacket, streamInfo, type StreamInfo,
 } from "./relay-link";
 import { type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
@@ -46,7 +46,6 @@ type Question = {
   reject(error: Error): void;
   timer: NodeJS.Timeout;
 };
-const MAX_QUESTIONS = 32;
 const offline = () => new Error("relay-connector-offline");
 const matches = (a: string, b: string) => timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
@@ -179,7 +178,7 @@ export class HostRelaySockets {
           promote: async stage => {
             if (socket.destroyed || socket.writableEnded || this.control !== control || promoted ||
               (stage === "pairing-verified" ? route.scope !== "pairing" : route.scope !== "session")) throw offline();
-            if (this.questions.size >= MAX_QUESTIONS) throw offline();
+            if (this.questions.size >= relayRequestLimit(control.manyPasses, false)) throw offline();
             promoted = true;
             const answer = await this.ask({ kind: stage, stream: route.stream, generation: route.generation });
             if (socket.destroyed || socket.writableEnded || this.control !== control) throw offline();
@@ -197,8 +196,7 @@ export class HostRelaySockets {
 
   private async ask(command: { kind: string; [key: string]: unknown }) {
     const c = this.control;
-    const limit = c?.manyPasses && command.kind !== "revoke" ? MAX_QUESTIONS - 1 : MAX_QUESTIONS;
-    if (!c || c.socket.destroyed || this.questions.size >= limit) throw offline();
+    if (!c || c.socket.destroyed || this.questions.size >= relayRequestLimit(c.manyPasses, command.kind === "revoke")) throw offline();
     const id = randomUUID();
     return new Promise<Answer>((resolve, reject) => {
       const timer = setTimeout(() => {

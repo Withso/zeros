@@ -3,28 +3,40 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: Protected channel for the audited owner grant
+        description: Protected channel for the audited owner change
         required: false
         type: choice
         options: [production]
         default: production
       mode:
-        description: Plan the audited grant or apply a freshly revalidated plan
+        description: Plan the audited change or apply a freshly revalidated plan
         required: true
         type: choice
         options: [plan, apply]
         default: plan
+      basis:
+        description: Use a reviewed organization or the first verified owner and developer
+        required: false
+        type: choice
+        options: [organization, first-owner]
+        default: organization
+      change:
+        description: Remove is available only for the first-owner basis
+        required: false
+        type: choice
+        options: [grant, remove]
+        default: grant
       subject_user_id:
-        description: Exact reviewed channel Zeros subject UUID
-        required: true
+        description: Subject UUID for organization only. Leave empty for first-owner.
+        required: false
         type: string
       actor_user_id:
-        description: Accountable active channel Zeros operator UUID
-        required: true
+        description: Active actor UUID for organization only. Leave empty for first-owner.
+        required: false
         type: string
       owner_organization_id:
-        description: Exact active nonpersonal channel Organization UUID owned by the subject
-        required: true
+        description: Active nonpersonal organization UUID owned by the subject. Leave empty for first-owner.
+        required: false
         type: string
       reason:
         description: Nonpersonal audit reason (16 to 512 characters)
@@ -92,11 +104,6 @@ jobs:
       PLANETSCALE_DATABASE: ${{ vars.PLANETSCALE_DATABASE }}
       PLANETSCALE_BRANCH: ${{ vars.PLANETSCALE_BRANCH }}
       STAFF_BOOTSTRAP_MODE: ${{ inputs.mode }}
-      STAFF_SUBJECT_USER_ID: ${{ inputs.subject_user_id }}
-      STAFF_ACTOR_USER_ID: ${{ inputs.actor_user_id }}
-      STAFF_OWNER_ORGANIZATION_ID: ${{ inputs.owner_organization_id }}
-      STAFF_REASON: ${{ inputs.reason }}
-      STAFF_BOOTSTRAP_CONFIRM: ${{ inputs.confirm }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -113,6 +120,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           STAFF_EXPECTED_EMAIL: ${{ secrets.STAFF_EXPECTED_EMAIL }}
+          STAFF_DEVELOPER_EMAIL: ${{ secrets.STAFF_DEVELOPER_EMAIL }}
           PLANETSCALE_SERVICE_TOKEN_ID: ${{ secrets.PLANETSCALE_SERVICE_TOKEN_ID }}
           PLANETSCALE_SERVICE_TOKEN: ${{ secrets.PLANETSCALE_SERVICE_TOKEN }}
         run: pnpm exec tsx scripts/release/staff-owner-bootstrap-cli.ts --prepare
@@ -125,10 +133,11 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 90
-      - name: Plan or apply the audited owner role
+      - name: Plan or apply the audited staff change
         env:
           GH_TOKEN: ${{ github.token }}
           STAFF_EXPECTED_EMAIL: ${{ secrets.STAFF_EXPECTED_EMAIL }}
+          STAFF_DEVELOPER_EMAIL: ${{ secrets.STAFF_DEVELOPER_EMAIL }}
           PLANETSCALE_SERVICE_TOKEN_ID: ${{ secrets.PLANETSCALE_SERVICE_TOKEN_ID }}
           PLANETSCALE_SERVICE_TOKEN: ${{ secrets.PLANETSCALE_SERVICE_TOKEN }}
           STAFF_BOOTSTRAP_INTENT_ARTIFACT_ID: ${{ steps.intent.outputs.artifact-id }}
