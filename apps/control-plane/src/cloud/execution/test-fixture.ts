@@ -28,6 +28,8 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   workerEventScheduling?: boolean;
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED. */
   silentWorkerStop?: boolean;
+  /** CLOUD_V2_FAST_WAKE_ENABLED. */
+  fastWake?: boolean;
   /** Let the builder make Zeros's shared base (one builder machine): off by default, so a suite's Boat calls are its own. */
   sharedBase?: boolean;
   /** CLOUD_V2_HISTORY_GZIP_ENABLED. */
@@ -51,6 +53,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
       ...(options.readyCopies ? { readyCopies: true } : {}),
       ...(options.botsEnabled ? { botsEnabled: true } : {}),
       ...(options.silentWorkerStop ? { silentWorkerStop: true } : {}),
+      ...(options.fastWake ? { fastWake: true } : {}),
       ...(options.historyGzip ? { historyGzip: true } : {}),
       ...(options.agentHandovers ? { agentHandovers: true } : {}), ...(options.agentHandoverResults === undefined ? {} : { agentHandoverResults: options.agentHandoverResults }),
       ...(options.environmentReloadQuiet ? { environmentReloadQuiet: true } : {}),
