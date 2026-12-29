@@ -666,6 +666,7 @@ export async function runDesignCompletedCanvasGesturesSmoke({ page, check }) {
 
 export async function runDesignNoopCanvasResizeSmoke({ page, check }) {
   await openCanvasFixture(page, "");
+  await showPropertiesTab(page);
   await selectForGesture(page, "home-heading");
   // W shows the measured number live; its sizing word carries Fill.
   const width = page.getByRole("textbox", { name: "W", exact: true });
