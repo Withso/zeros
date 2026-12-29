@@ -1,5 +1,6 @@
 import type { Omission, Repository, SmallBackup } from "./format.js";
 
+export const expiresAfterUse = (lastUse: number) => lastUse + 14 * 86_400_000;
 export type Saves = { latest: SmallBackup; older?: SmallBackup; expiresAt: number };
 
 export function available(saves: Saves | undefined, now: number) {
@@ -10,7 +11,7 @@ export function available(saves: Saves | undefined, now: number) {
 // never starts a new fourteen-day period.
 export function remember(previous: Saves | undefined, latest: SmallBackup, lastUse: number): Saves {
   const current = available(previous, lastUse);
-  const result: Saves = { latest, expiresAt: lastUse + 14 * 86_400_000 };
+  const result: Saves = { latest, expiresAt: expiresAfterUse(lastUse) };
   if (!current || !latest.omitted.length) return result;
   let best = 0;
   for (const candidate of [current.latest, current.older]) {

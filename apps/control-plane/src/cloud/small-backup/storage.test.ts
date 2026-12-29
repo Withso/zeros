@@ -1,0 +1,221 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { cloudV2CheckpointObject, cloudV2CheckpointStorage } from "../checkpoint.js";
+import { fixture } from "./fixture.test-helper.js";
+import { restoreBranches, restoreEdits } from "./restore.js";
+import { readSmallBackup, writeSmallBackup } from "./transfer.js";
+import { backupService, removeRetired, type Row, type Storage } from "./storage.js";
+
+function setup() {
+  const f = fixture();
+  const workspace = randomUUID(), access = { workspace, revision: 1 };
+  const stop = { machine: "fixture", generation: 1, attempt: randomUUID() };
+  const row: Row = { workspace, authorized: true, revision: 1, lastUse: Date.now(), stop };
+  const objects = new Map<string, Buffer>();
+  const storage: Storage = {
+    async atomic(id, signal, use) {
+      signal.throwIfAborted();
+      return use(id === workspace ? row : undefined);
+    },
+    async put(object, bytes) {
+      if (objects.has(object) || row.pending?.object !== object) throw new Error("unregistered upload");
+      objects.set(object, Buffer.from(bytes));
+    },
+    async get(object) {
+      const bytes = objects.get(object);
+      if (!bytes) throw new Error("missing object");
+      return Buffer.from(bytes);
+    },
+    async remove(object) { objects.delete(object); },
+  };
+  const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
+  const service = backupService(storage, keys);
+  const next = () => { row.stop = { ...stop, generation: row.stop!.generation + 1, attempt: randomUUID() }; };
+  const write = (wake?: AbortSignal) => writeSmallBackup(service, { enabled: true, supported: true, access, stop: row.stop!, sources: [f.source], wake });
+  const read = () => readSmallBackup(service, access);
+  return { ...f, workspace, access, row, storage, objects, next, write, read, service };
+}
+
+it("touches nothing when off or when the installed worker predates the helper", async () => {
+  const f = setup();
+  const lookup = vi.spyOn(f.storage, "atomic");
+  const options = { access: f.access, stop: f.row.stop!, sources: [f.source] };
+  for (const flags of [{}, { enabled: false, supported: true }, { enabled: true }, { enabled: true, supported: false }]) {
+    expect(await writeSmallBackup(f.service, { ...options, ...flags })).toBe("skipped");
+  }
+  expect(lookup).not.toHaveBeenCalled();
+  expect(f.objects.size).toBe(0);
+});
+
+it("publishes only ciphertext and fixed metadata, reuses exact bytes, then supersedes with a clean stop", async () => {
+  const f = setup();
+  const file = join(f.main, "private-name");
+  writeFileSync(file, "private contents");
+  expect(await f.write()).toBe("saved");
+  const before = f.row.slots!.latest;
+  expect(JSON.stringify(f.row)).not.toMatch(/private-name|private contents/);
+  expect(f.objects.size).toBe(1);
+  expect((await f.read()).latest.madeAt).toBe(before.madeAt);
+  f.next();
+  expect(await f.write()).toBe("unchanged");
+  expect(f.objects.size).toBe(1);
+  expect(f.row.slots!.latest.madeAt).toBe(before.madeAt);
+  f.next();
+  rmSync(file);
+  expect(await f.write()).toBe("saved");
+  const saved = await f.read();
+  expect(saved.latest.data.size).toBe(0);
+  expect(saved.older).toBeUndefined();
+});
+
+it("passes the sealed original date through recovery for weeks, with both slots expiring from last use", async () => {
+  const f = setup(), day = 86_400_000;
+  const original = Date.UTC(2026, 11, 3);
+  const now = vi.spyOn(Date, "now").mockReturnValue(original);
+  try {
+    f.row.lastUse = original;
+    writeFileSync(join(f.main, ".env"), "older");
+    await f.write();
+    writeFileSync(join(f.main, ".env"), Buffer.alloc(5_100_000));
+    for (const days of [10, 20, 30]) {
+      f.next();
+      f.row.lastUse = original + days * day;
+      now.mockReturnValue(f.row.lastUse + 500);
+      writeFileSync(join(f.main, "file"), String(days));
+      await f.write();
+    }
+    expect(f.row.slots!.older?.madeAt).toBe(original);
+    now.mockReturnValue(f.row.lastUse + 14 * day - 1);
+    const pair = await f.read();
+    const target = f.fresh();
+    const restored = await restoreBranches(pair.latest, f.source.id, target, pair.older);
+    expect(restored.olderMadeAt).toBe(original);
+    await restoreEdits(restored, "recovered/older-main");
+    expect(readFileSync(join(target, ".env"), "utf8")).toBe("older");
+    now.mockReturnValue(f.row.lastUse + 14 * day);
+    await expect(f.read()).rejects.toThrow(/^backup_inconsistent$/);
+  } finally { now.mockRestore(); }
+});
+
+function pausePut(f: ReturnType<typeof setup>) {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const put = f.storage.put;
+  vi.spyOn(f.storage, "put").mockImplementationOnce(async (...args) => {
+    await put(...args);
+    entered.resolve();
+    await release.promise;
+  });
+  return { entered: entered.promise, resume: () => release.resolve() };
+}
+
+it.each(["newer save", "workspace deleted", "access revoked", "machine replaced", "retry"] as const)(
+  "ignores an upload completed after %s", async change => {
+    const f = setup();
+    await f.write();
+    f.next();
+    writeFileSync(join(f.main, "file"), "late");
+    const pause = pausePut(f), late = f.write();
+    await pause.entered;
+    if (change === "newer save") {
+      f.next();
+      writeFileSync(join(f.main, "file"), "newer");
+      expect(await f.write()).toBe("saved");
+    } else if (change === "workspace deleted") {
+      f.row.deleted = true;
+      delete f.row.slots;
+      delete f.row.pending;
+    } else if (change === "access revoked") {
+      f.row.authorized = false;
+      f.row.revision++;
+    } else if (change === "machine replaced") f.row.stop = { ...f.row.stop!, machine: "other" };
+    else f.row.stop = { ...f.row.stop!, attempt: randomUUID() };
+    const before = JSON.stringify(f.row);
+    pause.resume();
+    await expect(late).rejects.toThrow(/^backup_inconsistent$/);
+    expect(JSON.stringify(f.row) === before).toBe(true);
+    if (change === "newer save") {
+      expect([...(await f.read()).latest.data.values()].some(p => p.bytes.toString() === "newer")).toBe(true);
+    }
+  });
+
+it("rejects corrupted confirmation and hides storage errors while keeping the preceding save", async () => {
+  const f = setup();
+  await f.write();
+  const object = f.row.slots!.latest.object;
+  f.next();
+  writeFileSync(join(f.main, "private-name"), "changed");
+  const get = f.storage.get;
+  vi.spyOn(f.storage, "get").mockImplementation(async (id, signal) => {
+    const bytes = await get(id, signal);
+    if (id !== object) bytes[42] = bytes[42]! ^ 1;
+    return bytes;
+  });
+  await expect(f.write()).rejects.toThrow(/^backup_inconsistent$/);
+  expect(f.row.slots!.latest.object).toBe(object);
+  vi.spyOn(f.storage, "put").mockRejectedValueOnce(new Error("private-name"));
+  f.next();
+  await expect(f.write()).rejects.toThrow(/^backup_inconsistent$/);
+  expect((await f.read()).latest.data.size).toBe(0);
+});
+
+it("checks access again before returning an in-flight read", async () => {
+  const f = setup();
+  await f.write();
+  const get = f.storage.get;
+  vi.spyOn(f.storage, "get").mockImplementationOnce(async (...args) => {
+    const bytes = await get(...args);
+    f.row.revision++;
+    return bytes;
+  });
+  await expect(f.read()).rejects.toThrow(/^backup_inconsistent$/);
+});
+
+it("leaves a stuck upload immediately on wake and ignores its eventual reply", async () => {
+  const f = setup(), wake = new AbortController();
+  const pause = pausePut(f), writing = f.write(wake.signal);
+  await pause.entered;
+  wake.abort(new Error("private-name"));
+  await expect(writing).rejects.toThrow(/^backup_wake$/);
+  pause.resume();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(f.row.slots).toBeUndefined();
+});
+
+it("checks the same five-second clock inside the final transaction after a slow confirmation", async () => {
+  const f = setup();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+  const atomic = f.storage.atomic;
+  try {
+    vi.spyOn(f.storage, "atomic").mockImplementation((...args) => {
+      if (f.objects.size) clock.mockReturnValue(5100);
+      return atomic(...args);
+    });
+    await expect(f.write()).rejects.toThrow(/^backup_timeout$/);
+    expect(f.row.slots).toBeUndefined();
+  } finally { clock.mockRestore(); }
+});
+
+it("keeps the old reader and cleanup isolated from new objects, and the new ones from old objects", async () => {
+  const f = setup();
+  const old = cloudV2CheckpointObject(f.workspace, randomUUID());
+  f.objects.set(old, Buffer.from("legacy"));
+  await f.write();
+  const current = f.row.slots!.latest;
+  const get = vi.spyOn(f.storage, "get");
+  f.row.slots!.latest = { ...current, object: old };
+  await expect(f.read()).rejects.toThrow();
+  expect(get).not.toHaveBeenCalled();
+  f.row.slots!.latest = current;
+  await removeRetired(f.storage, f.workspace, [old, current.object.replace(f.workspace, randomUUID())]);
+  expect(f.objects.has(old)).toBe(true);
+  const legacy = cloudV2CheckpointStorage({ async send({ input }: { input: { Key?: string } }) {
+    if (input.Key) { f.objects.delete(input.Key); return {}; }
+    return { Contents: [...f.objects.keys()].map(Key => ({ Key })) };
+  } } as never, { bucket: "fixture" });
+  await expect(legacy.size(f.workspace, current.object)).rejects.toThrow();
+  await legacy.prune(f.workspace);
+  expect([...f.objects.keys()]).toEqual([current.object]);
+  expect((await f.read()).latest.madeAt).toBe(current.madeAt);
+});
