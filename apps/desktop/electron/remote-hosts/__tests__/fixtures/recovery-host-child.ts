@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { runRelayHost } from "../../../../src/engine/host/relay-host";
 import { RealHostEnginePort } from "../../../../src/engine/host/engine-port";
 import { runInternalHost } from "../../../../src/engine/host/internal-launch";
+import { RelayPace } from "../../../../src/engine/transport/relay-wire";
 import { HostReceiptLedger } from "../../../../src/engine/host/receipt-ledger";
 
 const dir = process.env.ZEROS_TEST_RECOVERY_DIR!;
@@ -50,6 +51,20 @@ async function startRelay() {
 // fork() passes the module path. A compiled Bun executable also supplies its own entry.
 const [kind, ...args] = process.argv.slice(process.argv[2] === process.argv[1] ? 3 : 2);
 if (process.env.ZEROS_TEST_RECOVERY_BUN && !process.versions.bun) throw new Error("Expected a Bun process");
+// Leave the final pairing reply waiting in the connector when the engine finishes.
+// Only the test connector runs at this slower control rate.
+if (kind === "connector" && process.env.ZEROS_TEST_PACE_PAIRING) {
+  const { wait, spend } = RelayPace.prototype;
+  let next = 0;
+  RelayPace.prototype.wait = function (lane, size) {
+    return Math.max(wait.call(this, lane, size), lane === "control" ? Math.ceil(next - performance.now()) : 0);
+  };
+  RelayPace.prototype.spend = function (lane, size) {
+    spend.call(this, lane, size);
+    if (lane === "control") next = performance.now() + 250;
+  };
+}
+
 const run = kind === "host" ? startRelay()
   : kind === "connector" ? runRelayHost(args.slice(2), {
     secret: async () => process.env.ZEROS_TEST_RECOVERY_PHRASE!,

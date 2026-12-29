@@ -32,6 +32,14 @@ async function world(route: Route) {
   return w;
 }
 
+it.runIf(process.env.ZEROS_TEST_RECOVERY_BUN)("delivers approval when the engine finishes before the connector can send it", async () => {
+  vi.stubEnv("ZEROS_TEST_PACE_PAIRING", "1");
+  try {
+    const w = await recoveryWorld("relay");
+    expect(await w.pair()).toBeTruthy();
+  } finally { vi.unstubAllEnvs(); }
+});
+
 describe.skipIf(process.platform !== "linux").each(["direct", "relay"] as const)("a write that fails partway, over %s", route => {
   it("settles every kind of write whose reply was lost from the host's receipt, having run once", async () => {
     const w = await world(route);
