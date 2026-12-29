@@ -47,6 +47,18 @@ final class SessionToolsTests: SessionAsksCase {
         XCTAssertTrue(eventually(10) { !line.exists && row.exists && row.label.hasSuffix("Connected") })
     }
 
+    @MainActor func testAsleepForLongThenLive() {
+        let app = open("asleep", "-fixture-asleep", "-fixture-wake-button")
+        let row = words(app, "Calendar"), line = words(app, "The workspace is asleep")
+        // The chat under the sheet has the same button above its message field.
+        let button = app.buttons.matching(NSPredicate(format: "label == 'Wake workspace' AND identifier != 'session-wake'")).firstMatch
+        XCTAssertTrue(eventually { row.exists && line.exists && button.exists })
+        XCTAssertFalse(app.buttons["Start"].exists)
+        shoot(app, "composer-73-wake-button")
+        press(button)
+        XCTAssertTrue(eventually(10) { !line.exists && row.exists && row.label.hasSuffix("Connected") })
+    }
+
     @MainActor func testNewChat() {
         let app = open("new-chat")
         XCTAssertTrue(words(app, "Calendar").waitForExistence(timeout: 5))
