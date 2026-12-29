@@ -87,6 +87,8 @@ export class ListedPairings {
 }
 
 const LIMITS = "host-limits.json";
+const EXTENSION_MS = 5 * 60_000;
+const COUNTDOWN_DRIFT_MS = 10_000;
 const Limit = z.tuple([z.string().regex(PAIRING_ALIAS), z.number().int().positive()]);
 const Limits = z.array(Limit.optional().catch(undefined)).max(PAIRED_HOSTS_LIMIT);
 
@@ -100,6 +102,7 @@ export class OverdueList {
   /** Holds also when it could not be written. */
   private held: readonly string[] | null | undefined;
   private readonly limits: Map<string, number>;
+  private written: ReadonlyMap<string, number>;
   constructor(private readonly root: string) {
     this.file = new PairingFile(root, "overdue.json");
     try {
@@ -108,6 +111,7 @@ export class OverdueList {
     } catch {
       this.limits = new Map();
     }
+    this.written = new Map(this.limits);
   }
 
   /** Only after sign-out removed the saved pages and names. Keep unrelated refusals. */
@@ -122,12 +126,16 @@ export class OverdueList {
   until(alias: string): number | undefined { return this.limits.get(alias); }
 
   answered(alias: string, until: number | undefined): void {
-    if (this.until(alias) === until) return;
     if (until === undefined) this.limits.delete(alias);
     else this.limits.set(alias, until);
+    // Use the exact answer here. Compare with the last successful write so small renewals add up.
+    const before = this.written.get(alias);
+    if (before === until) return;
+    if (before !== undefined && until !== undefined && until - before < EXTENSION_MS && before - until <= COUNTDOWN_DRIFT_MS) return;
     try {
       if (!this.limits.size) removePrivateFile(this.root, LIMITS);
       else writePrivateFile(this.root, LIMITS, JSON.stringify([...this.limits]), { exclusive: false });
+      this.written = new Map(this.limits);
     } catch { /* The answer still holds in this window. */ }
   }
 

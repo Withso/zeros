@@ -535,7 +535,7 @@ describe("chats kept on this device", () => {
     const open = vi.spyOn(c.controller, "openHistoryCache").mockReturnValue(cache);
     const renew = vi.spyOn(cache, "renew").mockResolvedValue(undefined);
     onTestFinished(() => { open.mockRestore(); renew.mockRestore(); });
-    h.clock.now += 60_000;
+    h.clock.now += 6 * 60_000;
     await world.update(permissions, allowed);
     world.tell();
     await until(() => !!renew.mock.calls.length, "the later answer");

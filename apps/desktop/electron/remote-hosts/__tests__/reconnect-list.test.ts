@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -62,17 +62,47 @@ describe("the computers that have to answer first", () => {
   beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), "zeros-overdue-")); });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it("writes a repeated deadline once and keeps it apart from another pairing and another account", () => {
+  it("writes a countdown with millisecond differences once and keeps it apart from another pairing and another account", () => {
     const list = new OverdueList(root), until = 1_800_000_000_000;
     list.answered(alias(1), until);
     const file = path.join(root, "host-limits.json");
     utimesSync(file, 1, 1);
-    for (let i = 0; i < 100; i++) list.answered(alias(1), until);
+    for (let i = 1; i < 100; i++) list.answered(alias(1), until + i * 3);
+    expect(list.until(alias(1))).toBe(until + 297);
     expect(statSync(file).mtimeMs).toBe(1_000);
     const restarted = new OverdueList(root);
     expect(restarted.until(alias(1))).toBe(until);
     expect(restarted.until(alias(2))).toBeUndefined();
     expect(new OverdueList(mkdtempSync(path.join(root, "account-"))).until(alias(1))).toBeUndefined();
+  });
+
+  it("measures an extension or a shorter deadline from the last write", () => {
+    const list = new OverdueList(root), key = alias(1), first = 1_800_000_000_000;
+    const saved = () => new OverdueList(root).until(key);
+    list.answered(key, first);
+    list.answered(key, first + 299_999);
+    expect([list.until(key), saved()]).toEqual([first + 299_999, first]);
+    const later = first + 300_000;
+    list.answered(key, later);
+    expect(saved()).toBe(later);
+    list.answered(key, later - 10_000);
+    expect([list.until(key), saved()]).toEqual([later - 10_000, later]);
+    list.answered(key, later - 10_001);
+    expect(saved()).toBe(later - 10_001);
+    list.answered(key, undefined);
+    expect(saved()).toBeUndefined();
+  });
+
+  it("tries a failed deadline write again on the next answer", () => {
+    const list = new OverdueList(root), key = alias(1), until = 1_800_000_000_000;
+    const file = path.join(root, "host-limits.json");
+    mkdirSync(file);
+    list.answered(key, until);
+    expect(list.until(key)).toBe(until);
+    rmSync(file, { recursive: true });
+    expect(new OverdueList(root).until(key)).toBeUndefined();
+    list.answered(key, until);
+    expect(new OverdueList(root).until(key)).toBe(until);
   });
 
   it("keeps the other deadlines when one entry is damaged", () => {
