@@ -188,3 +188,18 @@ it("preserves good project files around a name that cannot be represented", asyn
   expect(save.omitted.map(o => o.path)).toEqual([".context/\\xfe"]);
   await recover(save);
 });
+
+it("keeps a neighboring edit when a regular file can be listed but cannot be read", async () => {
+  const { main, source, recover } = edited();
+  writeFileSync(join(main, "unreadable"), "skip");
+  const files = await import("./files.js"), original = files.readFile;
+  const read = vi.spyOn(files, "readFile").mockImplementation((root, path, info) => {
+    if (path === "unreadable") throw new Error("fixture read failure");
+    return original(root, path, info);
+  });
+  try {
+    const save = await captureSmallBackup([source]);
+    expect(save.omitted).toContainEqual({ repository: "repo", tree: "main", path: "unreadable", reason: "unreadable" });
+    await recover(save);
+  } finally { read.mockRestore(); }
+});

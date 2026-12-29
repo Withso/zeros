@@ -46,6 +46,17 @@ function attempt(context: Context, contents: Contents, name: string, signal: Abo
   return { run, include, objects, skip, accept, contents };
 }
 
+function workingVersion(tree: Scan, { path, file }: Scan["files"][number], { contents, skip }: ReturnType<typeof attempt>) {
+  if (typeof file === "string") { skip(path, file); return; }
+  if (!file) return null;
+  let bytes: Buffer;
+  try { bytes = readFile(tree.root, path, file); }
+  catch { skip(path, "unreadable"); return; }
+  const oid = blobId(bytes, tree.head);
+  if (!contents.add(oid, { type: "blob", bytes })) { skip(path, "workspace_limit"); return; }
+  return { oid, mode: file.mode, kind: file.kind };
+}
+
 async function captureTree(repo: Repository, tree: Scan, part: ReturnType<typeof attempt>, signal: AbortSignal) {
   const { name, head, original } = tree;
   const { run, objects, include, skip, contents } = part;
@@ -65,25 +76,26 @@ async function captureTree(repo: Repository, tree: Scan, part: ReturnType<typeof
   const saved: Tree = { name, head: base, edits: [] };
   if (original && await include(original)) saved.original = original;
   let count = 0;
-  for (const { path, index, file } of files) {
+  for (const item of files) {
+    const { path, index } = item;
     if (++count % 64 === 0) await setImmediate(undefined, { signal });
     signal.throwIfAborted();
     let staged = index;
     if (index) {
       const ids = [...new Set(index.filter(e => e.mode !== "160000").map(e => e.oid))];
-      if (await contents.importObjects(run, ids, (_, reason) => skip(path, reason))) {
-        for (const id of ids) objects.add(id);
-      } else staged = undefined;
+      const loaded = await contents.importObjects(run, ids, (_, reason) => skip(path, reason)).catch(() => {
+        signal.throwIfAborted();
+        skip(path, "unreadable");
+        return null;
+      });
+      if (loaded) for (const id of ids) objects.add(id);
+      else staged = undefined;
     }
-    if (typeof file !== "string") {
-      const bytes = file && readFile(tree.root, path, file);
-      const oid = bytes && blobId(bytes, head);
-      if (!bytes || !oid || contents.add(oid, { type: "blob", bytes })) {
-        saved.edits.push({ path, ...(staged && { index: staged }), file: file && oid ? { oid, mode: file.mode, kind: file.kind } : null });
-        continue;
-      }
-      skip(path, "workspace_limit");
-    } else skip(path, file);
+    const file = workingVersion(tree, item, part);
+    if (file !== undefined) {
+      saved.edits.push({ path, ...(staged && { index: staged }), file });
+      continue;
+    }
     // Even if the working copy won't fit, keep its independent staged version.
     if (staged) {
       const entry = staged.find(e => e.stage === 0 && e.mode !== "160000");
@@ -125,7 +137,9 @@ function captureProject(root: string, head: string, signal: AbortSignal, content
       omitted.push({ repository: "", tree: "project", path, reason: file });
       continue;
     }
-    const bytes = readFile(root, path, file);
+    let bytes: Buffer;
+    try { bytes = readFile(root, path, file); }
+    catch { omitted.push({ repository: "", tree: "project", path, reason: "unreadable" }); continue; }
     const oid = blobId(bytes, head);
     if (contents.add(oid, { type: "blob", bytes })) project.push({ path, oid, kind: file.kind });
     else omitted.push({ repository: "", tree: "project", path, reason: "workspace_limit" });
