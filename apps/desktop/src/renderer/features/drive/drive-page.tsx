@@ -9,6 +9,8 @@ import { Button, Input } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { useInternalFeatureActive } from "../settings/internal-features";
+import { localWorkShowsEverywhere } from "../team/organization-capabilities";
+import { LOCAL_ORGANIZATION_LABEL } from "../team/organization-switcher";
 
 import { RetryRow, DriveList, PathHeader, type Actions } from "./drive-list";
 import { folderKey, refreshDrive, useDrives } from "./drive-data";
@@ -24,8 +26,10 @@ export function useDriveTab(active: boolean, personal: boolean | undefined) {
 
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const [selection, select] = useState<Selection | null>(() => readTree().selected);
-  const note = personal ? null : "Drives for organizations come later.";
-  const known = personal !== undefined;
+  // These drives are this Mac's, so they show wherever its projects do.
+  const shown = localWorkShowsEverywhere() || personal;
+  const note = shown ? null : `Drives for organizations come later. Your own are under ${LOCAL_ORGANIZATION_LABEL}.`;
+  const known = shown !== undefined;
   const open = active && enabled && known && !note && !!selection;
   return {
     open,

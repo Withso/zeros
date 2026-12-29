@@ -213,7 +213,7 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await expect(button(crumbs, "planning")).toBeVisible();
   await expect(page.locator("header")).toContainText("You · now");
   check("Narrow paths keep the last folder and file", true);
-  await open("scene=organization");
+  await open("scene=organization&feature-off=unified-workspaces");
   await rail.click();
   await expect(page.getByText("Drives for organizations come later.")).toBeVisible();
   expect(await requests()).toHaveLength(0);

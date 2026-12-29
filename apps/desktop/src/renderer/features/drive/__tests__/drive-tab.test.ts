@@ -4,6 +4,9 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ files: 0 }));
 vi.mock("../../settings/internal-features", () => ({ useInternalFeatureActive: () => true }));
+const everywhere = vi.hoisted(() => vi.fn(() => false));
+vi.mock("../../team/organization-capabilities", () => ({ localWorkShowsEverywhere: everywhere }));
+vi.mock("../../team/organization-switcher", () => ({ LOCAL_ORGANIZATION_LABEL: "Local" }));
 vi.mock("../../../state/use-projects", () => ({ useProjects: () => ({ projects: [] }) }));
 vi.mock("../../../shell/add-project-provider", () => ({ useAddProject: () => ({ openProject: () => {} }) }));
 vi.mock("../drive-data", async (original) => ({
@@ -29,7 +32,13 @@ it("shows this Mac's drives whichever workspace was open last", () => {
 });
 
 it("says in an organization that its drives come later", () => {
-  expect(page(false)).toContain("Drives for organizations come later.");
+  expect(page(false)).toContain("Drives for organizations come later. Your own are under Local.");
   expect(page(false)).not.toContain("data-drive-entry");
   expect(page(undefined)).toBe("");
+});
+
+it("shows them in an organization that lists this Mac's projects", () => {
+  everywhere.mockReturnValue(true);
+  for (const personal of [false, undefined]) expect(page(personal)).toContain("data-drive-entry");
+  everywhere.mockReturnValue(false);
 });
