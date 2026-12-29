@@ -10,7 +10,7 @@ import { prune, sizes } from "./retention";
 import { decide, type Writer, type Version, type Entry, type Edit, type Outcome } from "./decide";
 export type { Writer, Version, Entry } from "./decide";
 
-export type Answer = { newest: Entry | null; saved: Version | null } & (
+export type Answer = { replaced?: Entry; beside?: Entry; newest: Entry | null; saved: Version | null } & (
   | { result: Outcome }
   | { result: "refused"; code: RefusalCode }
 );
@@ -27,6 +27,7 @@ interface Request {
   writer: Writer;
   base: string | null;
   mark?: Mark;
+  explicit?: boolean;
 }
 
 type Db = Database.Database;
@@ -135,6 +136,12 @@ export class DriveStore {
   read(id: string) {
     return this.enqueue("read:" + id, () => this.blobs.read(this.version(id)));
   }
+  preview(id: string) {
+    return this.enqueue("read:" + id, () => this.blobs.preview(this.version(id)));
+  }
+  forgetCopy(place: string, file: string) {
+    this.db.prepare("DELETE FROM drive_copies WHERE place=? AND file_id=?").run(place, file);
+  }
   sizes(scope: Parameters<typeof sizes>[1]) {
     return sizes(this.db, scope);
   }
@@ -154,7 +161,7 @@ export class DriveStore {
       .run(place, version.file_id, id, version.bytes, mtimeMs, path, ctimeMs);
   }
 
-  private byPath(drive: string, path: string) {
+  byPath(drive: string, path: string) {
     return this.db
       .prepare(entries + " WHERE f.drive_id=? AND f.path_key=? AND f.deleted_at IS NULL")
       .get(drive, pathKey(path)) as Entry | undefined;
@@ -233,7 +240,13 @@ export class DriveStore {
         )
         .run(saveId, drive, req.request, result, file, saved?.id ?? null, now);
       if (mark && saved) this.recordCopy(mark.place, saved.id, mark.mtimeMs, mark.path, mark.ctimeMs);
-      return { result, saved: saved ? this.version(saved.id) : null, newest: this.head(file, drive) };
+      return {
+        result,
+        saved: saved ? this.version(saved.id) : null,
+        newest: this.head(file, drive),
+        ...(req.explicit && result === "saved" && head?.deleted_at === null && { replaced: head }),
+        ...(req.explicit && result === "both" && { beside: this.head(rows[0].file_id, drive) }),
+      };
     })();
   }
   private attempt(drive: string, work: () => Promise<Answer> | Answer, latest: () => Entry | undefined) {
@@ -269,12 +282,13 @@ export class DriveStore {
     writer: Writer,
     saveId: string,
     mark?: Mark,
+    mode?: "explicit" | "before-delete",
   ) {
     return this.attempt(
       drive,
       async () => {
         if (data.length > maxBytes) throw new Refusal("size", "Drive files can be at most 100 MB.");
-        return this.write(drive, checkPath(path), await snapshot(data), base, writer, saveId, mark);
+        return this.write(drive, checkPath(path), await snapshot(data), base, writer, saveId, mark, mode);
       },
       () => this.byPath(drive, path),
     );
@@ -287,11 +301,26 @@ export class DriveStore {
     writer: Writer,
     saveId: string,
     mark?: Mark,
+    mode?: "explicit" | "before-delete",
   ) {
     const sha256 = await digest(data, true);
-    const req = { drive, saveId, writer, base, mark, request: JSON.stringify(["save", path, base, sha256]) };
+    const req = {
+      drive,
+      saveId,
+      writer,
+      base,
+      mark,
+      explicit: mode === "explicit",
+      request: JSON.stringify(["save", path, base, sha256]),
+    };
     const replay = this.replay(req);
     if (replay) return replay;
+    if (mode === "explicit" && !base && this.byPath(drive, path))
+      throw new Refusal("taken", "The Drive already has this file.");
+    if (mode === "before-delete") {
+      const current = this.byPath(drive, path);
+      if (current?.id !== base) return { result: "kept" as const, saved: null, newest: current ?? null };
+    }
     const start = base
       ? (this.db
           .prepare(

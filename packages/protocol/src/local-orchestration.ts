@@ -12,6 +12,7 @@ export const LOCAL_ORCHESTRATION_ENV = {
   url: "ZEROS_LOCAL_URL",
   token: "ZEROS_LOCAL_TOKEN",
   cli: "ZEROS_LOCAL_CLI",
+  drive: "ZEROS_LOCAL_DRIVE",
   waitMs: "ZEROS_LOCAL_WAIT_MS",
   skill: "ZEROS_LOCAL_SKILL",
   /** Bearer for the `zeros_local` provider tool (MCP header from env). */
@@ -47,6 +48,14 @@ export const LOCAL_COMMANDS = [
   "whoami",
   "models",
   "repo.list",
+  "drive.list",
+  "drive.search",
+  "drive.get",
+  "drive.save",
+  "drive.delete",
+  "drive.history",
+  "drive.restore",
+  "drive.status",
   "workspace.list",
   "workspace.status",
   "workspace.create",
@@ -74,6 +83,10 @@ export type LocalCallCommand = (typeof LOCAL_CALL_COMMANDS)[number];
 /** Commands that change state. Plan/read-only callers may run only the reads,
  * plus `card.answer` for questions and denials (the engine checks the rest). */
 export const LOCAL_MUTATING_COMMANDS: ReadonlySet<LocalCommand> = new Set([
+  "drive.get",
+  "drive.save",
+  "drive.delete",
+  "drive.restore",
   "workspace.create",
   "workspace.rename",
   "workspace.set-status",
@@ -506,7 +519,18 @@ export const LOCAL_MAX_SEARCH_CHARS = 1000;
 export const LOCAL_FOLLOW_EVENTS = ["done", "question", "permission"] as const;
 export type LocalFollowEvent = (typeof LOCAL_FOLLOW_EVENTS)[number];
 
+const drivePath = z.string().min(1).max(1023);
+const driveFile = z.object({ file: drivePath }).strict();
+
 export const localArgsSchemas = {
+  "drive.list": z.object({ folder: drivePath.optional(), page: z.number().int().min(1).max(50).optional() }).strict(),
+  "drive.search": z.object({ query: z.string().trim().min(1).max(LOCAL_MAX_SEARCH_CHARS) }).strict(),
+  "drive.get": driveFile,
+  "drive.save": driveFile.extend({ as: drivePath.optional() }),
+  "drive.delete": driveFile,
+  "drive.history": driveFile,
+  "drive.restore": driveFile.extend({ version: z.string().min(1).max(64) }),
+  "drive.status": z.object({}).strict(),
   tools: workspaceToolRequest.omit({ requestId: true }),
   whoami: z.object({}).strict(),
   models: z.object({ agent: z.string().min(1).max(64).optional() }).strict(),

@@ -1,4 +1,5 @@
 import { expandVisualize } from "@zeros/protocol/visualize-tools";
+import { driveFolders } from "../drive/folders";
 import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
 import { ProviderDeviceSession } from "./adapters/codex/provider-device";
 import { gatewayRegistration, MCP_GATEWAY_CAPABILITY_ENV, MCP_GATEWAY_SERVER_NAME, type McpGatewayEndpoint } from "./gateway/capability";
@@ -1792,6 +1793,7 @@ export class AgentGateway {
       customInstructions?: string;
       designDirectory?: string;
       designDirectories?: string[];
+      driveGuide?: string;
       agentRole?: "code" | "design";
     }
   >();
@@ -5833,6 +5835,9 @@ export class AgentGateway {
       ),
       agentRole: "code" as const,
     };
+    if (this.isNativeCodeActor("agent-code")) {
+      instructionCtx.driveGuide = await driveFolders()?.opening(opts.workspaceId, cwd);
+    }
     const systemInstruction = this.nativeInstructionFor(
       adapter,
       cwd,
@@ -6157,6 +6162,9 @@ export class AgentGateway {
       territory?.designDirectory,
       territory?.protectedDesignDirectories,
     );
+    if (this.isNativeCodeActor("agent-code")) {
+      instructionCtx.driveGuide = await driveFolders()?.opening(opts.workspaceId, cwd);
+    }
     const systemInstruction = this.nativeInstructionFor(
       adapter,
       cwd,
@@ -6498,6 +6506,9 @@ export class AgentGateway {
       territory?.designDirectory,
       territory?.protectedDesignDirectories,
     );
+    if (this.isNativeCodeActor("agent-code")) {
+      instructionCtx.driveGuide = await driveFolders()?.opening(opts.workspaceId, cwd);
+    }
     const systemInstruction = this.nativeInstructionFor(
       adapter,
       cwd,
@@ -6862,6 +6873,7 @@ export class AgentGateway {
     customInstructions?: string;
     designDirectory?: string;
     designDirectories?: string[];
+    driveGuide?: string;
     agentRole?: "code" | "design";
   } {
     const e = env ?? {};
@@ -6921,6 +6933,7 @@ export class AgentGateway {
       customInstructions: ctx.customInstructions ?? null,
       designDirectory: ctx.designDirectory ?? null,
       designDirectories: ctx.designDirectories,
+      driveGuide: ctx.driveGuide,
       agentRole: ctx.agentRole ?? "code",
     });
     return body || undefined;
@@ -6968,6 +6981,7 @@ export class AgentGateway {
       customInstructions: ctx?.customInstructions ?? null,
       designDirectory: ctx?.designDirectory ?? null,
       designDirectories: ctx?.designDirectories,
+      driveGuide: ctx?.driveGuide,
       agentRole: ctx?.agentRole ?? "code",
     });
     const block = wrapSystemInstruction(body);

@@ -4,7 +4,12 @@ import { projectForRoot } from "../db/projects";
 import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, worktreesRoot } from "../git/state";
 import type { Workspace } from "../git/types";
 import { openDriveStore, type DriveStore, type Writer } from "./store";
-import { relativeDrive, type Place, absent } from "./folder-io";
+import { relativeDrive, type Place, absent, prepare, readMark } from "./folder-io";
+import { runDriveCommand, type DriveCommand } from "./commands";
+import { LocalOrchestrationError, LOCAL_MUTATING_COMMANDS } from "@zeros/protocol/local-orchestration";
+import { DriveError, explanation, Refusal } from "./names";
+import { driveGuide } from "./instructions";
+import { lstat } from "node:fs/promises";
 import { watchFinder } from "./watch";
 import { Reconciler, type Options } from "./reconcile";
 
@@ -87,6 +92,22 @@ export class DriveFolders {
     this.places.set(ws.id, place);
     return place;
   }
+  async opening(id: string | undefined, cwd: string) {
+    return this.safely(async () => {
+      const ws = local(id, cwd);
+      if (!ws || getWorkspaceLifecycle(ws.id)) return;
+      const place = await this.bind(ws);
+      if (!place || !(await prepare(place))) return;
+      const mark = await readMark(place.root);
+      if (mark && mark.id !== place.drive) return;
+      const exists = async (name: string) => {
+        const stat = await lstat(join(place.root, name)).catch(() => undefined);
+        if (stat) return stat.isFile() && stat.nlink === 1;
+        return !!this.store.byPath(place.drive, name);
+      };
+      return driveGuide(await exists("MEMORY.md"), await exists("AGENTS.md"));
+    });
+  }
   private writer(place: Place): Writer {
     if (!place.workspace) return { who: "person" };
     const authors = this.pending.get(place.key);
@@ -98,12 +119,15 @@ export class DriveFolders {
     return { who: "app", workspaceId: place.key };
   }
   // Lock one physical place only. Never hold that lock while visiting peers.
-  private async scan(place: Place, options: Scan = {}) {
-    const previous = this.tails.get(place.key) ?? Promise.resolve();
-    const work = previous.then(() => {
+  private scan(place: Place, options: Scan = {}) {
+    return this.exclusive(place, async () => {
       if (place.workspace && !this.places.has(place.key)) return { changed: false, stored: new Map() };
       return this.inspect(place, options);
     });
+  }
+  private async exclusive<T>(place: Place, task: () => Promise<T>) {
+    const previous = this.tails.get(place.key) ?? Promise.resolve();
+    const work = previous.then(task);
     const done = work.then(
       () => {},
       () => {},
@@ -204,6 +228,75 @@ export class DriveFolders {
         return this.update(place, options);
       }
     });
+  }
+  async command(
+    root: string,
+    id: string | undefined,
+    chatId: string,
+    author: string,
+    command: DriveCommand,
+    args: Record<string, unknown>,
+    active: () => void,
+    signal?: AbortSignal,
+  ) {
+    const ws = local(id, root);
+    const place = ws && this.places.get(ws.id);
+    if (!ws || !place || ws.path !== root || ws.organizationId || (id && id !== ws.id))
+      throw new LocalOrchestrationError("NOT_LOCAL", "This chat has no project Drive.");
+    const verify = () => {
+      active();
+      if (
+        this.places.get(ws.id) !== place ||
+        ![...(this.turns.get(ws.id) ?? [])].some((turn) => turn.chatId === chatId) ||
+        getWorkspaceLifecycle(ws.id)
+      )
+        throw new LocalOrchestrationError("NO_CAPABILITY", "The active chat no longer owns this folder.");
+    };
+    try {
+      const execute = async () => {
+        verify();
+        if (!place.exclusion?.() || (await readMark(place.root))?.id !== place.drive)
+          throw new DriveError("The Drive folder is unavailable.");
+        return runDriveCommand(
+          {
+            place,
+            workspace: root,
+            store: this.store,
+            refused: this.refused(place.key),
+            writer: { who: "agent", author, chatId, workspaceId: place.key },
+            active: verify,
+            signal,
+          },
+          command,
+          args,
+        );
+      };
+      // A search may read thousands of immutable versions. Only edits need
+      // the same lock as folder intake and publication.
+      if (!LOCAL_MUTATING_COMMANDS.has(command)) {
+        const result = await execute();
+        verify();
+        return result;
+      }
+      const result = await this.exclusive(place, execute);
+      this.background(
+        this.safely(async () => {
+          await this.finderScan(this.finder(place.drive));
+          await this.distribute(place.drive, "");
+        }),
+      );
+      return result;
+    } catch (error) {
+      if (error instanceof LocalOrchestrationError) throw error;
+      throw new LocalOrchestrationError(
+        "UNAVAILABLE",
+        error instanceof Refusal
+          ? explanation(error.code)
+          : error instanceof DriveError
+            ? error.message
+            : "Could not complete the Drive command.",
+      );
+    }
   }
   async release(id: string) {
     this.places.delete(id);

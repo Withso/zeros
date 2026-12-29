@@ -20,6 +20,8 @@ export interface ParsedLocalCliArgs {
 }
 
 const options = {
+  "--as": ["NAME", "Destination path in the project Drive."],
+  "--page": ["N", "Page number, starting at 1. Each page holds 200 files."],
   "--input": ["JSON", "Workspace operation input or - for stdin. For schemas use tools catalog --input '{\"name\":\"session.create\"}'."],
   "--json": ["", "Print the protocol envelope as JSON."],
   "--request-id": ["ID", "Reuse the same ID and arguments when retrying a create or send."],
@@ -62,7 +64,7 @@ type Option = keyof typeof options;
 const globals: readonly Option[] = ["--json", "--request-id", "--help"];
 const chatOptions: readonly Option[] = ["--agent", "--model", "--effort", "--fast", "--no-fast", "--mode", "--title", "--notify"];
 const messageOptions: readonly Option[] = ["--message", "--message-file"];
-const groups = ["repo", "workspace", "chat", "message", "card"] as const;
+const groups = ["drive", "repo", "workspace", "chat", "message", "card"] as const;
 type Group = (typeof groups)[number];
 
 interface CommandHelp {
@@ -75,6 +77,14 @@ interface CommandHelp {
 }
 
 const commands: Record<LocalCallCommand, CommandHelp> = {
+  "drive.list": { usage: "drive list [folder] [--page N]", description: "List shared files, their first line and local availability.", flags: ["--page"], operand: "folder", min: 0 },
+  "drive.search": { usage: "drive search <words>", description: "Find up to 50 matching names or lines.", flags: [], operand: "query", max: Infinity },
+  "drive.get": { usage: "drive get <file>", description: "Fetch the newest copy into .context/drive, preserving local edits first.", flags: [], operand: "file" },
+  "drive.save": { usage: "drive save <file> [--as NAME]", description: "Save a workspace-relative file in the project Drive.", flags: ["--as"], operand: "file" },
+  "drive.delete": { usage: "drive delete <file>", description: "Move a shared file to the bin.", flags: [], operand: "file" },
+  "drive.history": { usage: "drive history <file>", description: "List saved versions of a file.", flags: [], operand: "file" },
+  "drive.restore": { usage: "drive restore <file> <version>", description: "Restore a saved version by number.", flags: [], operand: "file", min: 2, max: 2 },
+  "drive.status": { usage: "drive status", description: "Show refused files and conflict copies.", flags: [] },
   tools: { usage: "tools <operation> [--input JSON] [--request-id ID]", description: "Run a shared workspace operation. Start with tools catalog.", flags: ["--input"], operand: "operation" },
   whoami: { usage: "whoami", description: "Show your chat, workspace, family and effective settings.", flags: [] },
   models: { usage: "models [--agent A]", description: "List model IDs, efforts, Fast support and account availability.", flags: ["--agent"] },
@@ -100,7 +110,11 @@ const commands: Record<LocalCallCommand, CommandHelp> = {
   link: { usage: "link <chat|workspace>", description: "Get a navigation-only link for a visible chat or workspace.", flags: [], operand: "target" },
 };
 
-export function localCliHelp(topic?: LocalCallCommand | Group): string {
+export function localDriveEnabled(env: Readonly<Record<string, string | undefined>> = process.env) {
+  return env.ZEROS_DRIVE_ENABLED === "1" && env.ZEROS_HOST_PROFILE === undefined;
+}
+
+export function localCliHelp(topic?: LocalCallCommand | Group, drive = localDriveEnabled()): string {
   const lines = ["Zeros Local CLI — coordinate agents in Personal Local workspaces.", ""];
   if (topic && topic in commands) {
     const spec = commands[topic as LocalCallCommand];
@@ -112,6 +126,7 @@ export function localCliHelp(topic?: LocalCallCommand | Group): string {
   } else {
     lines.push("Usage: zeros local " + (topic ? topic + " <command>" : "<command>") + " [options]", "", "Commands:");
     for (const name of LOCAL_CALL_COMMANDS) {
+      if (!drive && name.startsWith("drive.")) continue;
       if (topic && !name.startsWith(topic + ".")) continue;
       lines.push("  " + commands[name].usage, "      " + commands[name].description);
     }
@@ -127,7 +142,7 @@ function usage(message: string): never {
 }
 
 /** Pure argv parsing, shared by the shell CLI and provider tools. */
-export function parseLocalCliArgs(argv: readonly string[]): ParsedLocalCliArgs {
+export function parseLocalCliArgs(argv: readonly string[], drive = localDriveEnabled()): ParsedLocalCliArgs {
   const flags = new Map<Option, string | true>();
   const words: string[] = [];
   let literal = false;
@@ -157,12 +172,13 @@ export function parseLocalCliArgs(argv: readonly string[]): ParsedLocalCliArgs {
   const requestId = flags.get("--request-id") as string | undefined;
   const globalResult = { json, ...(requestId === undefined ? {} : { requestId }) };
   const first = words.shift();
+  if (!drive && (first === "drive" || first?.startsWith("drive."))) usage("Unknown command drive. Run zeros local --help.");
   if (!first || (groups.includes(first as Group) && !words.length)) {
     for (const flag of flags.keys()) {
       if (!globals.includes(flag)) usage(flag + " requires a command.");
     }
     if (first && !flags.has("--help")) usage("Choose a " + first + " command. Run zeros local " + first + " --help.");
-    return { args: {}, ...globalResult, help: localCliHelp(first as Group | undefined) };
+    return { args: {}, ...globalResult, help: localCliHelp(first as Group | undefined, drive) };
   }
   const name = groups.includes(first as Group) ? first + "." + words.shift() : first;
   if (!Object.hasOwn(commands, name)) usage("Unknown command " + name.replace(".", " ") + ". Run zeros local --help.");
@@ -171,7 +187,7 @@ export function parseLocalCliArgs(argv: readonly string[]): ParsedLocalCliArgs {
   for (const flag of flags.keys()) {
     if (!globals.includes(flag) && !spec.flags.includes(flag)) usage(flag + " is not valid for " + name.replace(".", " ") + ".");
   }
-  if (flags.has("--help")) return { command, args: {}, ...globalResult, help: localCliHelp(command) };
+  if (flags.has("--help")) return { command, args: {}, ...globalResult, help: localCliHelp(command, drive) };
   const min = spec.min ?? (spec.operand ? 1 : 0);
   const max = spec.max ?? (spec.operand ? 1 : 0);
   if (words.length < min) usage(name.replace(".", " ") + " requires <" + spec.operand + ">.");
@@ -200,12 +216,15 @@ export function parseLocalCliArgs(argv: readonly string[]): ParsedLocalCliArgs {
     try { args.input = JSON.parse(String(flags.get("--input"))); }
     catch { usage("--input must be a JSON object."); }
   }
-  if (command === "chat.search") args.query = words.join(" ");
+  if (command === "chat.search" || command === "drive.search") args.query = words.join(" ");
   else if (spec.operand && words.length && command !== "chat.wait") args[spec.operand] = words[0];
   const copy = (target: Record<string, unknown>, flag: Option, key: string) => {
     if (flags.has(flag)) target[key] = flags.get(flag);
   };
   for (const key of ["repo", "base", "name", "status", "workspace", "tree", "after", "limit", "events", "option", "text", "deny"] as const) copy(args, ("--" + key) as Option, key);
+  if (command === "drive.restore") args.version = words[1];
+  if (flags.has("--page")) args.page = Number(flags.get("--page"));
+  copy(args, "--as", "as");
   copy(args, "--include-tools", "includeTools");
   if (command === "chat.create" || command === "workspace.create" || command === "message.send") {
     const chat: Record<string, unknown> = command === "workspace.create" ? {} : args;
