@@ -40,6 +40,11 @@ Apache License 2.0. `apps/android/gradle/wrapper/gradle-wrapper.jar` and the
 `gradlew` scripts come from [Gradle](https://github.com/gradle/gradle) under the
 same license. Gradle packages are not included in the pnpm license inventory.
 
+It reads Markdown with [commonmark-java](https://github.com/commonmark/commonmark-java)
+0.33.0 (BSD-2-Clause) and its [autolink-java](https://github.com/robinst/autolink-java)
+0.12.0 (MIT). Both [license texts](apps/android/core/src/main/resources/licenses)
+ship in the app.
+
 ## Release-blocking vendor terms
 
 The desktop application currently depends on and packages runtime components

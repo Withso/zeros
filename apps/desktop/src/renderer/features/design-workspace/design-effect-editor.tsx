@@ -819,7 +819,7 @@ export function DesignTransformSection({
             {empty && !open ? <DesignPanelAddRow label="Transform" disabled={disabled} onAdd={() => setOpen(true)} /> : (
               <DesignCardRow label="Transform">
                 <Button variant="ghost" size="compact" className="zd-field zd-card-word min-w-0 shrink" disabled={disabled} aria-label="Edit transform"
-                  aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+                  aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
                   <span className="truncate">{empty ? "None" : transform}</span>
                 </Button>
                 {empty ? null : <DesignPanelMark kind="remove" label="Transform" disabled={disabled} onClick={remove} />}
@@ -1036,6 +1036,7 @@ function DesignTransformEditor({
       side={popoverSide}
       size="sm"
       rows
+      opener={() => anchorRef.current}
       actions={
         <InspectorIconButton
           label="Reset transform"

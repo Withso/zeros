@@ -79,6 +79,7 @@ import { McpServerDrawerContent, statusLine, type McpServerDrawerActions } from 
 import { McpNoBrowserSignInDialog } from "./mcp-no-browser-sign-in";
 import { McpAddDrawerContent } from "./mcp-add-drawer";
 import { ListSection } from "./list-section";
+import { CUSTOMIZE_ROW, CUSTOMIZE_ROW_QUIET_TEXT } from "./row-text";
 import { NoticeCard } from "./notice-card";
 import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { MCP_THIS_COMPUTER_LOGO_PLACE, mcpCustomLogos, mcpOrganizationLogoPlace, mcpRepositoryLogoPlace } from "./mcp-custom-logos";
@@ -1383,6 +1384,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         <ListRow
           ref={(node) => { if (node) rowButtons.current.set(row.key, node); else rowButtons.current.delete(row.key); }}
           variant="settings"
+          className={CUSTOMIZE_ROW}
           selected={selected}
           aria-haspopup="dialog"
           aria-expanded={selected}
@@ -1397,8 +1399,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           {/* Saved settings offline: the row greyed, as its switch (Cust-MCP-Page-states #2). */}
           <span className={cn("shrink-0", saved && "opacity-50")}><McpLogo server={row.server} size="tile" custom={row.customLogo ?? null} /></span>
           <span className="flex min-w-0 flex-1 flex-col gap-px">
-            <span data-customize-row-name="" className={cn("truncate text-xs leading-4.5", saved ? "text-fg3" : "text-fg1")}>{name}</span>
-            <span className="text-fg3 flex min-w-0 items-center gap-1.5 text-3xxs leading-4">
+            <span data-customize-row-name="" className={cn("truncate text-xs leading-4.5", saved ? CUSTOMIZE_ROW_QUIET_TEXT : "text-fg1")}>{name}</span>
+            <span className={cn("flex min-w-0 items-center gap-1.5 text-3xxs leading-4", CUSTOMIZE_ROW_QUIET_TEXT)}>
               <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", dot)} />
               <span className="truncate">
                 {waiting ? "Waiting for the browser…" : row.storage === "found" ? row.source
@@ -1591,11 +1593,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                           {restRows.map(renderRow)}
                           {shownRemoved && view === "org" ? (
                             // Until the member closes its drawer, the removed server keeps its place, greyed.
-                            <ListRow variant="settings" selected aria-haspopup="dialog" aria-expanded data-customize-removed-row="">
+                            <ListRow variant="settings" className={CUSTOMIZE_ROW} selected aria-haspopup="dialog" aria-expanded data-customize-removed-row="">
                               <span className="opacity-50"><McpLogo server={shownRemoved.server} size="tile" custom={shownRemoved.customLogo ?? null} /></span>
                               <span className="flex min-w-0 flex-1 flex-col gap-px">
-                                <span className="text-fg3 truncate text-xs leading-4.5">{mcpDisplayName(shownRemoved.server) || "(unnamed)"}</span>
-                                <span className="text-fg3 flex min-w-0 items-center gap-1.5 text-3xxs leading-4">
+                                <span className={cn("truncate text-xs leading-4.5", CUSTOMIZE_ROW_QUIET_TEXT)}>{mcpDisplayName(shownRemoved.server) || "(unnamed)"}</span>
+                                <span className={cn("flex min-w-0 items-center gap-1.5 text-3xxs leading-4", CUSTOMIZE_ROW_QUIET_TEXT)}>
                                   <span aria-hidden="true" className="bg-fg3 size-1.5 shrink-0 rounded-full" />
                                   <span className="truncate">Removed by an admin</span>
                                 </span>
@@ -1604,9 +1606,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                           ) : null}
                           {view === "org" && canAdd && !locked ? (
                             // Admins add from the end of the list too (Cust-MCP-Scope #3).
-                            <ListRow variant="settings" data-customize-add-row="" disabled={busy} onClick={() => openAdd()}>
+                            <ListRow variant="settings" className={CUSTOMIZE_ROW} data-customize-add-row="" disabled={busy} onClick={() => openAdd()}>
                               <span aria-hidden="true" className="text-fg3 flex size-7 shrink-0 items-center justify-center"><Plus className="size-3.5" /></span>
-                              <span className="text-fg3 text-xs leading-4.5">Add a shared server</span>
+                              <span className={cn("text-xs leading-4.5", CUSTOMIZE_ROW_QUIET_TEXT)}>Add a shared server</span>
                             </ListRow>
                           ) : null}
                         </>)}

@@ -1,4 +1,5 @@
 import {
+  type DesignMatrix2D,
   invertDesignMatrix,
   multiplyDesignMatrices,
   transformDesignPoint,
@@ -66,6 +67,10 @@ function matrix(value: DesignRuntimeCoordinateSpace | null) {
   return { a, b, c, d, e, f };
 }
 
+function isTranslation({ a, b, c, d }: DesignMatrix2D): boolean {
+  return [a - 1, b, c, d - 1].every((value) => Math.abs(value) < 1e-6);
+}
+
 /** Place a layer at `origin` under `parent`, carrying the inherited values
  * it would otherwise lose there. `destination` is the drop parent's measured
  * relocation context (`sameDocument` when it is in the layer's own frame):
@@ -96,11 +101,10 @@ export function designNodeRelocation(
   });
   // An upright layer lands on whole pixels of its new parent, like a moved
   // one; a turned or scaled layer keeps the exact pose it was dropped in.
-  const upright = [local.a - 1, local.b, local.c, local.d - 1].every((value) => Math.abs(value) < 1e-6);
   return designRelocationSchema.parse({
     width: details.box.width,
     height: details.box.height,
-    matrix: upright
+    matrix: isTranslation(local)
       ? [1, 0, 0, 1, Math.round(local.e) + 0, Math.round(local.f) + 0]
       : [local.a, local.b, local.c, local.d, local.e, local.f],
     inheritedStyles: designRelocationInheritedStyles(context, destination, sameDocument),
@@ -173,6 +177,8 @@ export function designRelocatedBorderStyles(input: {
   parent: DesignRuntimeCoordinateSpace;
   delta: { x: number; y: number };
   margin: { x: number; y: number };
+  /** Snap a drop in the new parent. Ungrouping keeps the exact position. */
+  snapToPixels?: boolean;
 }): Record<string, string> {
   const border = matrix(input.border);
   const local = multiplyDesignMatrices(
@@ -185,9 +191,10 @@ export function designRelocatedBorderStyles(input: {
   );
   const number = (value: number) =>
     String(Math.round(value * 100_000_000) / 100_000_000 || 0);
+  const offset = input.snapToPixels && isTranslation(local) ? Math.round : number;
   return {
-    left: `${number(local.e - input.margin.x)}px`,
-    top: `${number(local.f - input.margin.y)}px`,
+    left: `${offset(local.e - input.margin.x)}px`,
+    top: `${offset(local.f - input.margin.y)}px`,
     transform: `matrix(${[local.a, local.b, local.c, local.d, 0, 0].map(number).join(",")})`,
     "transform-origin": "0 0",
     rotate: "none",

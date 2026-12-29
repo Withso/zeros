@@ -2,10 +2,11 @@
 // row shows and where it says it runs are tested without rendering.
 //
 // Groups follow the sidebar's Group › Status (sidebar-view-model.ts
-// agentStatusOf): Needs you holds a question, a plan, a setup failure, a cloud
-// error and an unread finish; then Working, Idle and Archived, in that order.
+// agentStatusOf): Needs you holds a question, a plan, an agent that says it
+// waits, a setup failure, a cloud error and an unread finish; then Working, Idle and Archived, in that order.
 
 import { sidebarRowStatus, type SidebarRowStatus } from "../../sidebar-workspace-row-meta";
+import type { StatusNote } from "../../../state/status-note";
 import type { ChatThread } from "../../../state/store";
 import type { ChatAwaitingKind } from "../../../features/agent/sessions-store";
 
@@ -30,6 +31,8 @@ export interface AgentsRowSignal {
    *  running status is stale (agentsChildCloudAsleep). */
   cloudAsleep?: boolean;
   archived?: boolean;
+  /** Its agent's own words. */
+  note?: StatusNote;
 }
 
 /** The status word a row shows, in the sidebar's priority and colours; null
@@ -43,12 +46,13 @@ export function agentsRowStatus(signal: AgentsRowSignal): SidebarRowStatus | nul
     awaiting: signal.status === "running" || signal.status === "idle" ? null : signal.status,
     working: signal.status === "running" && !signal.cloudAsleep,
     unread: signal.unread,
+    note: signal.note,
   });
 }
 
 export function agentsGroupOf(signal: AgentsRowSignal): AgentsGroupId {
   if (signal.archived) return "archived";
-  if (signal.setupFailed || signal.cloudError) return "needs-you";
+  if (signal.setupFailed || signal.cloudError || signal.note?.waiting) return "needs-you";
   if (signal.status === "running") {
     // A stopping or stopped machine runs nothing; its stale running chat groups as the row reads (agentsRowStatus).
     if (!signal.cloudAsleep) return "working";
@@ -123,6 +127,7 @@ export function agentsRowSignal(
     errorFolders: ReadonlySet<string>;
     asleepFolders: ReadonlySet<string>;
     sending: boolean;
+    note?: StatusNote;
   },
 ): AgentsRowSignal {
   return {
@@ -132,6 +137,7 @@ export function agentsRowSignal(
     setupFailed: input.setupFailed,
     cloudError: agentsChildCloudError(input.place, chat.folder, input.errorFolders),
     cloudAsleep: agentsChildCloudAsleep(input.place, chat.folder, input.asleepFolders, input.sending),
+    ...(input.note ? { note: input.note } : {}),
   };
 }
 

@@ -20,6 +20,7 @@ import type { BridgeMessage } from "../../platform/bridge/messages";
 import type { CloudPromptReceiptEvent } from "../../platform/bridge/workspace-runtime-client";
 import { accountPresentationOwner, getAccountPresentationOwner } from "../../platform/account-presentation-cache";
 import { noteLocalChatPrompt } from "./chat-transcript-summaries-cache";
+import { isResumedMessageId, noteCloudMessageSent, type ResumedMessage } from "./limit-resume";
 import { permissionModesAvailable } from "./chat-feature-availability";
 import { permissionModeIdForDisplay } from "./permission-mode-display";
 import { watchStoredProgress } from "./cloud-stored-progress";
@@ -154,7 +155,9 @@ export class CloudPromptRuntime {
     const pendingId = view.pendingId && !cloudTurnEnding({ ...slot, ...patch }, view.pendingId) ? view.pendingId : null;
     // One publication owns both the saved bubble and its first-frame pending
     // turn. Never consume a legacy sender's independent pending owner.
-    const ownsPending = !state.pendingLocalTurns[chatId] || view.rows.some(row => row.id === state.pendingLocalTurns[chatId]);
+    const localTurn = state.pendingLocalTurns[chatId];
+    // A resumed message is only ever this outbox's, also once the server refused it and it is gone.
+    const ownsPending = !localTurn || view.rows.some(row => row.id === localTurn) || isResumedMessageId(localTurn);
     state.patchSession(chatId, patch, ownsPending ? pendingId : undefined);
     const channel = this.channels.get(promptOwnerKey(record.owner));
     if (channel) for (const [id, value] of Object.entries(patch.cloudTurnPresentations ?? {})) {
@@ -196,7 +199,7 @@ export class CloudPromptRuntime {
     // survive unknown support and be refused rather than silently broadened.
     return exact && permissionModesAvailable(slot.cwd, slot.availableModes) ? "bypass" : undefined;
   }
-  async send(chatId: string, input: QueuedEditPayload, options: { id?: string; autoAction?: string; mode?: "prompt" | "steer"; accepted?: () => void; committed?: () => void; deferDelivery?: boolean; planReview?: CloudV2Prompt["planReview"] } = {}): Promise<void> {
+  async send(chatId: string, input: QueuedEditPayload, options: { id?: string; autoAction?: string; mode?: "prompt" | "steer"; accepted?: (sequence?: string) => void; committed?: () => void; deferDelivery?: boolean; planReview?: CloudV2Prompt["planReview"] } = {}): Promise<void> {
     const owner = this.context(chatId); if (!owner) throw new Error("Cloud message delivery is unavailable for this conversation.");
     const chat = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId), state = useSessionsStore.getState();
     const slot = state.sessions[chatId], agentId = chat?.agentId ?? slot?.agentId;
@@ -225,6 +228,7 @@ export class CloudPromptRuntime {
         bubble: { retryText: prepared.text, displayText: prepared.displayText ?? prepared.text, attachments: prepared.bubbleAttachments,
           segments: prepared.segments, ...(options.autoAction ? { autoAction: options.autoAction } : {}) } });
     }, { cancelOnStop: !!input.cloudQueue || !!options.planReview });
+    noteCloudMessageSent(chatId, savedId, cloudWorkspaceDocument(owner)?.personStoppedAt);
     if (this.coordinator.owns(channel)) {
       const saved = channel.snapshot.entries.find(entry => entry.payload.userMessageId === savedId)?.payload;
       if (saved && getAccountPresentationOwner() === accountPresentationOwner(owner.backend, owner.accountId))
@@ -239,7 +243,8 @@ export class CloudPromptRuntime {
     // Only a committed receipt is cloud acceptance; a lost reply keeps the
     // exact private attempt visibly unconfirmed until same-id repair succeeds.
     await this.coordinator.flush(channel);
-    if (channel.snapshot.entries.find(entry => entry.payload.userMessageId === savedId)?.receipt) options.accepted?.();
+    const receipt = channel.snapshot.entries.find(entry => entry.payload.userMessageId === savedId)?.receipt;
+    if (receipt) options.accepted?.(receipt.sequence);
   }
   async stop(chatId: string): Promise<boolean> {
     const owner = this.context(chatId); if (!owner) return false;
@@ -293,7 +298,7 @@ export class CloudPromptRuntime {
       return await Promise.race([confirmation, new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 15_000); })]);
     } finally { done = true; clearTimeout(timer); }
   }
-  async recover(chatId: string, messageId: string, retry = false): Promise<boolean> {
+  async recover(chatId: string, messageId: string, retry = false, resumeAs?: ResumedMessage): Promise<boolean> {
     const owner = this.context(chatId); if (!owner) return false;
     const chat = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId), permissionMode = this.permissionMode(chatId, owner);
     // A retry runs on the chat's current agent, which an in-place switch may have changed.
@@ -308,9 +313,14 @@ export class CloudPromptRuntime {
     }
     if (entry.state === "completed") return true;
     if (!retry) return false;
+    // Nobody is there to notice a second copy: a later message, from any of this person's devices, ends the resume.
+    if (resumeAs && (!entry.receipt || BigInt(channel.snapshot.cursor) > BigInt(entry.receipt.sequence) ||
+        channel.snapshot.entries.some(other => other.order > entry.order && !other.receipt))) return true;
     const { permissionMode: _previousMode, ...payload } = entry.payload;
     const retrySelection = payload.planReview ? {} : { ...selection, model: selection.model ?? payload.model };
-    await channel.enqueue(async () => ({ ...payload, ...retrySelection, userMessageId: crypto.randomUUID(), startedAt: Date.now(), mode: "prompt" }));
+    const id = resumeAs?.id ?? crypto.randomUUID(), lastStop = resumeAs?.lastStop;
+    await channel.enqueue(async () => ({ ...payload, ...retrySelection, userMessageId: id, startedAt: Date.now(), mode: "prompt" }), { lastStop });
+    noteCloudMessageSent(chatId, id, lastStop === undefined ? cloudWorkspaceDocument(owner)?.personStoppedAt : lastStop);
     this.coordinator.wake(channel); return true;
   }
   refresh(chatId: string): void { const owner = this.context(chatId); if (owner) this.coordinator.wake(this.channel(owner), true, "focus"); }

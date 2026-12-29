@@ -77,12 +77,21 @@ export class DatabaseCloudAgentCredentialService {
     return withSystemTx(this.pool,tx=>acknowledgeCloudAgentCredentialRemoteRemoval(tx,userId,outcome.operationId,receipt));
   }
 
-  private async owner(tx:Tx,userId:string,requirePro=false):Promise<void>{
+  private async owner(tx:Tx,userId:string,requirePro=false,organizationId?:string):Promise<void>{
     if(!uuid.safeParse(userId).success)unavailable();
-    const account=await tx.query<{pro_missing:boolean}>(`SELECT ($2::boolean AND NOT account_pro_user_live(account.id)) AS pro_missing
+    if(organizationId!==undefined&&!uuid.safeParse(organizationId).success)invalid();
+    const account=await tx.query<{pro_missing:boolean}>(`SELECT $2::boolean AND NOT CASE
+      WHEN $3::uuid IS NULL THEN account_pro_user_live(account.id) OR EXISTS (
+        SELECT 1 FROM organization_members m JOIN organizations o ON o.id=m.org_id
+        WHERE m.user_id=account.id AND o.deleted_at IS NULL AND o.lifecycle_status='active'
+          AND organization_cloud_start_allowed(o,account.id,false))
+      ELSE coalesce((SELECT organization_cloud_start_allowed(o,account.id,account_pro_user_live(account.id))
+        FROM organization_members m JOIN organizations o ON o.id=m.org_id
+        WHERE m.user_id=account.id AND o.id=$3 AND o.deleted_at IS NULL),account_pro_user_live(account.id))
+      END AS pro_missing
       FROM users account WHERE account.id=$1 AND account.auth_status='active' AND account.deleted_at IS NULL
       AND EXISTS(SELECT 1 FROM user_identities identity WHERE identity.user_id=account.id AND identity.provider='workos'
-        AND identity.status='active' AND identity.email_verified_at IS NOT NULL) FOR KEY SHARE OF account SKIP LOCKED`,[userId,requirePro]);
+        AND identity.status='active' AND identity.email_verified_at IS NOT NULL) FOR KEY SHARE OF account SKIP LOCKED`,[userId,requirePro,organizationId??null]);
     if(account.rowCount!==1)unavailable();
     // The caller's own plan is no secret to them; a missing account still reads as unavailable.
     if(account.rows[0]!.pro_missing)throw new HttpError(403,"pro_required","Connecting an agent login requires Pro");
@@ -167,7 +176,7 @@ export class DatabaseCloudAgentCredentialService {
     const models=input.credentialId?[...new Set(input.models)].sort():[];
     const allModels=input.credentialId!==null&&input.allModels===true;
     return withSystemTx(this.pool,async tx=>{
-      await this.owner(tx,ownerUserId,input.credentialId!==null);
+      await this.owner(tx,ownerUserId,input.credentialId!==null,organizationId);
       await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,837412)) /*lock_purpose='agent-credential-owner'*/",[ownerUserId]);
       await this.requireOrganizationMembership(tx,ownerUserId,organizationId);
       if (input.credentialId) await assertCloudAgentCredentialMutationAllowed(tx,ownerUserId,{credentialId:input.credentialId,organizationId});
@@ -245,7 +254,7 @@ export class DatabaseCloudAgentCredentialService {
     if(input.organizationId)hashValues.push(input.organizationId.toLowerCase());
     const hash=createHash("sha256").update(JSON.stringify(hashValues)).digest();
     return withSystemTx(this.pool,async tx=>{
-      await this.owner(tx,input.ownerUserId,true);
+      await this.owner(tx,input.ownerUserId,true,input.organizationId);
       if(input.organizationId)await this.requireOrganizationMembership(tx,input.ownerUserId,input.organizationId);
       // A per-owner transaction lock bounds concurrent creation without taking
       // mutable user authorization locks or allowing duplicate count checks.

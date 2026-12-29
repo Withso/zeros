@@ -2,6 +2,9 @@ import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_
 import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
+import { setTimeout as sleep } from "node:timers/promises";
+import { stopKeepingWrites } from "./boat-disk.js";
+import type { CloudV2Compute } from "./boat.js";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
 import type { CloudPromptPollBoot } from "./prompt-signals.js";
@@ -13,7 +16,7 @@ import { HttpError } from "../authz.js";
 import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
 import type { Tx } from "../db.js";
-import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, DIRECT_GITHUB_FEATURE, CloudV2CheckoutFailureSchema, CloudV2TurnFailureSchema, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
+import { PLAN_USAGE_FEATURE, CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, DIRECT_GITHUB_FEATURE, CloudV2CheckoutFailureSchema, CloudV2TurnFailureSchema, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, INTERACTION_RESULT_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
 import type { AuthorityPull } from "./execution/authority-pull.js";
 import { SHARED_TURN_CONTEXT_HEADER, SHARED_TURN_FOLLOW_UPS_FEATURE, STOPPED_BY_PERSON_HEADER } from "./contract.js";
 import { workerRuntimeMcpServers } from "../mcp/model.js";
@@ -22,7 +25,7 @@ import { HotPathMetrics } from "./hot-path-metrics.js";
 import type { CloudV2Store, CloudV2WorkerSession, CloudV2Workspace } from "./store.js";
 import { isCloudV2Token, hashCloudV2Token } from "./tokens.js";
 import type { LiveRecoveryProofBinding } from "./live-recovery-signals.js";
-import { CLOUD_PROMPT_ACTIVITY_FEATURE, CLOUD_PROMPT_BEGIN_ACK_FEATURE, CLOUD_PROMPT_SENDER_NAME_FEATURE, CLOUD_V2_PROMPT_POLL_MS, CloudV2PromptAckSchema, CloudV2PromptBeginSchema, CloudV2PromptOutcomeSchema, CloudV2PromptPullSchema, CloudV2PromptStopReplySchema, CloudV2PromptStopSchema, type CloudV2PromptPullReply } from "./prompt-contract.js";
+import { MODEL_OVERLOADED_HEADER, CLOUD_PROMPT_ACTIVITY_FEATURE, CLOUD_PROMPT_BEGIN_ACK_FEATURE, CLOUD_PROMPT_SENDER_NAME_FEATURE, CLOUD_PROMPT_SPEED_FEATURE, CLOUD_V2_PROMPT_POLL_MS, CloudV2PromptAckSchema, CloudV2PromptBeginSchema, CloudV2PromptOutcomeSchema, CloudV2PromptPullSchema, CloudV2PromptStopReplySchema, CloudV2PromptStopSchema, CloudV2PromptCounterSchema, type CloudV2PromptPullReply } from "./prompt-contract.js";
 import { CloudGithubCheckoutSchema, type CloudGithubCheckout } from "./github-pr-contract.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
 import { cloudGithubFailure } from "./github-failure.js";
@@ -70,13 +73,14 @@ export type CloudV2WorkerRouteDeps = {
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
   /** One Boat read about 75 s after each hello (cloud/provider-stop.ts). */
   providerStop?: Pick<ProviderStopCheck, "afterWake">;
+  compute?: Pick<CloudV2Compute, "inspect" | "stop">;
   recovery?: {
     pull(token: string, bootId: string, id: string): Promise<{ hold: boolean; hint?: CloudRecoveryHint }>;
     request(token: string, bootId: string, input: CloudRecoveryRequest): Promise<CloudRecoveryReply>;
     hello(token: string, bootId: string, runtime: string, capable: boolean, id: string): Promise<boolean>;
     setup(token: string, bootId: string, id: string, report: z.infer<typeof CloudV2SetupStatusSchema>): Promise<void>;
   };
-  store: Pick<CloudV2Store, "beginWorkerHello" | "acceptWorkerHello" | "workerSession" | "accessEpoch" | "loginRevision" | "markActive" | "writeWorkerHistory" | "failWorkerCheckout"> & Partial<Pick<CloudV2Store, "prompts" | "workerHelloIdentity" | "chatEdits" | "reportWorkerSetup" | "workerHistoryDigests" | "refuseWorkerRuntime" | "writeWorkerHistoryBatch" | "workerSessionIn" | "workerActivity">>;
+  store: Pick<CloudV2Store, "beginWorkerHello" | "acceptWorkerHello" | "workerSession" | "accessEpoch" | "loginRevision" | "markActive" | "writeWorkerHistory" | "failWorkerCheckout"> & Partial<Pick<CloudV2Store, "prompts" | "workerHelloIdentity" | "chatEdits" | "reportWorkerSetup" | "workerHistoryDigests" | "refuseWorkerRuntime" | "refuseWorkerConfiguration" | "refusedBootCurrent" | "writeWorkerHistoryBatch" | "workerSessionIn" | "workerActivity">>;
   runtimeSha256: string;
   /** R2: new active boots that advertise message-authority-v1 take it (CLOUD_V2_MESSAGE_AUTHORITY_ENABLED). */
   messageAuthority?: boolean;
@@ -366,10 +370,12 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         loginRevision: revision, ...(features.has("history-replace-v1") ? { historyReplacement: 1 } : {}),
         ...(features.has("history-replace-v1") && features.has(HISTORY_DIGEST_FEATURE) && deps.store.workerHistoryDigests ? { historyDigest: 1 } : {}),
         ...(features.has(HISTORY_BATCH_FEATURE) && deps.store.writeWorkerHistoryBatch ? { historyBatch: 1 } : {}),
+        ...(features.has(INTERACTION_RESULT_FEATURE) ? { interactionResults: 1 } : {}),
         ...(turnEventsOffered(deps, features) ? { turnEvents: 1 } : {}),
         ...(deps.historyCadence && features.has(HISTORY_CADENCE_FEATURE) ? { historyCadence: "turn-30s" as const } : {}),
         ...(historyGzipOffered(deps, features) ? { historyGzip: 1 } : {}),
         ...(liveWaitingOffered(deps, features) ? { liveWaiting: 1 } : {}),
+        ...(!before.botParent && deps.store.workerActivity && features.has(PLAN_USAGE_FEATURE) ? { planUsage: 1 } : {}),
         ...workerGitIdentity(config, features.has("git-identity-v1"), features.has("creator-commit-identity-v1")),
         ...(features.has("code-review-v1") && codeReview ? { codeReview } : {}),
         ...(features.has("github-user-token-v1") && githubUserTokens === 1 ? { githubUserTokens } : {}),
@@ -691,7 +697,29 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       return bound;
     });
     const configStarted = Date.now();
-    const config = await configuration(deps, workspace, token, input.bootId, workerFeatures(c), "admission", undefined, workspace);
+    let config: ConfigFrame;
+    try {
+      config = await configuration(deps, workspace, token, input.bootId, features, "admission", undefined, workspace);
+    } catch (error) {
+      if (workspace.state === "creating" || workspace.state === "starting") {
+        const failed = await deps.store.refuseWorkerConfiguration?.(workspace, token, input.bootId, error, previous && input.runtimeSha256 !== runtimeSha256);
+        const { compute, store } = deps;
+        if (failed && compute && workspace.boatSandboxId) {
+          // The failure is already visible. Check again after waiting for the disk, immediately before Stop.
+          const superseded = new Error("Workspace start superseded the stop");
+          void stopKeepingWrites({
+            inspect: id => compute.inspect(id),
+            stop: async id => {
+              if (!await store.refusedBootCurrent?.(workspace.id, id, input.bootId)) throw superseded;
+              await compute.stop(id);
+            },
+          }, workspace.boatSandboxId, { sleep }).catch(reason => {
+            if (reason !== superseded) deps.logger?.warn("[cloud-v2] could not confirm stop after a refused boot");
+          });
+        }
+      }
+      throw error;
+    }
     const configMs = Math.max(0, Date.now() - configStarted);
     const ready = await transaction(async tx => {
       const accepted = await deps.store.acceptWorkerHello(token, input.bootId, {
@@ -806,7 +834,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
     const { t: _t, bootId, sequence, ...history } = input;
     await measureHistory(bootId, [history], () => deps.store.writeWorkerHistory(auth.token, bootId, sequence, history,
-      workerFeatures(c).has(HISTORY_DIGEST_FEATURE) && workerFeatures(c).has("history-replace-v1")));
+      workerFeatures(c).has(HISTORY_DIGEST_FEATURE) && workerFeatures(c).has("history-replace-v1"), workerFeatures(c).has(INTERACTION_RESULT_FEATURE)));
     return c.json({ sequence });
   });
   /** Batches being read or written, per worker token and boot, in this process. */
@@ -833,7 +861,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       if (events.length && !turnEventsOffered(deps, features)) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
       const completed: BotCompletion[] = [];
       const results = await measureHistory(input.bootId, input.frames, () => deps.store.writeWorkerHistoryBatch!(auth.token, input.bootId, input.sequence, input.frames, digests,
-        events.length ? tx => applyTurnEvents(deps, tx, auth, events, features, completed) : undefined));
+        events.length ? tx => applyTurnEvents(deps, tx, auth, events, features, completed) : undefined, features.has(INTERACTION_RESULT_FEATURE)));
       for (const bot of completed) await deps.botConversations?.advance(bot);
       return c.json({ sequence: input.sequence + input.frames.length - 1, ...(results ? { events: results } : {}) });
     } finally { historyBatches.delete(slot); }
@@ -865,11 +893,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const { token, bootId } = credentials(c), report = await body(c, CloudV2WorkerActivitySchema);
       // live-waiting-v1: a set this worker was not offered is ignored and left unconfirmed; the worker keeps it pending.
       const waiting = report.waiting && liveWaitingOffered(deps, workerFeatures(c)) ? report.waiting : undefined;
-      const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting);
+      const readings = report.planUsage && workerFeatures(c).has(PLAN_USAGE_FEATURE) ? report.planUsage : undefined;
+      const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting, readings);
       if (!workspace) return privateActivity(token, bootId);
       credentialVerified(c);
       const loginRevision = workspace.executionMode === "active" ? await refreshLogins?.(workspace) : null;
-      return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state, ...(waiting ? { waiting: waiting.seq } : {}) });
+      return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state,
+        ...(readings ? { prompts: workspace.promptsPending } : {}), ...(waiting ? { waiting: waiting.seq } : {}) });
     }
     const auth = await session(c, deps), { idle } = await body(c, CloudV2WorkerActivitySchema);
     if (!idle) await deps.store.markActive(auth.workspace.id);
@@ -1134,7 +1164,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         if (auth.workspace.botParent && read.prompts.length) {
           if (!deps.botConversations || !supportsParent(features, auth.workspace.botParent)) throw unauthorized();
           try {
-            await deps.botConversations.assignment(auth.workspace);
+            await deps.botConversations.assignment(auth.workspace, read.prompts);
           } catch (error) {
             if (!(error instanceof HttpError) || ![401, 403, 404, 409, 422].includes(error.status)) throw error;
             for (const { payload, deliveryId } of read.prompts)
@@ -1148,7 +1178,9 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         if (!features.has(CLOUD_PROMPT_SENDER_NAME_FEATURE)) batch = { ...batch, prompts: batch.prompts.map(({ senderName: _name, ...item }) => item) };
         const prompts: CloudV2PromptPullReply["prompts"] = [];
         for (const item of batch.prompts) {
-          if (item.payload.planReview && (!features.has("plan-review-v1") || !features.has("agent-interactions-v1"))) {
+          // Even explicit Off cannot be stripped: an older worker would inherit the chat's previous speed.
+          if (item.payload.speed !== undefined && !features.has(CLOUD_PROMPT_SPEED_FEATURE) ||
+              item.payload.planReview && (!features.has("plan-review-v1") || !features.has("agent-interactions-v1"))) {
             await outbox.outcome(auth.token, auth.bootId, { userMessageId: item.payload.userMessageId, deliveryId: item.deliveryId, state: "failed" });
             continue;
           }
@@ -1260,7 +1292,10 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     app.post(`${CLOUD_V2_WORKER_API}/prompts/outcome`, async c => {
       const auth = credentials(c);
       let completed: BotCompletion | undefined;
-      const result = await outbox.outcome(auth.token, auth.bootId, await body(c, CloudV2PromptOutcomeSchema),
+      const outcome = await body(c, CloudV2PromptOutcomeSchema);
+      const result = await outbox.outcome(auth.token, auth.bootId, {
+        ...outcome, ...(outcome.state === "failed" && c.req.header(MODEL_OVERLOADED_HEADER) === "1" ? { modelOverloaded: true } : {}),
+      },
         workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE), bot => { completed = bot; });
       if (completed) await deps.botConversations?.advance(completed);
       return c.json(result);
@@ -1270,9 +1305,12 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       await outbox.ackStop(auth.token, auth.bootId, await body(c, CloudV2PromptStopReplySchema));
       return c.json({ ok: true });
     });
+    const workerStop = CloudV2PromptStopSchema.extend({
+      expectedSequence: CloudV2PromptCounterSchema.optional(), checkOnly: z.literal(true).optional(),
+    }).refine(value => !value.checkOnly || value.expectedSequence !== undefined);
     app.post(`${CLOUD_V2_WORKER_API}/prompts/stop`, async c => {
       const auth = credentials(c);
-      return c.json(await outbox.stopWorker(auth.token, auth.bootId, await body(c, CloudV2PromptStopSchema), c.req.header(STOPPED_BY_PERSON_HEADER) === "1"));
+      return c.json(await outbox.stopWorker(auth.token, auth.bootId, await body(c, workerStop), c.req.header(STOPPED_BY_PERSON_HEADER) === "1"));
     });
   }
   return app;

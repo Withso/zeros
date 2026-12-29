@@ -31,7 +31,9 @@ Use the current shared primitives, token sources, and the checked-in frames in
    Switch, Slider, Tabs, DropdownMenu, ContextMenu, Command, Popover, Dialog,
    Tooltip, Kbd, Badge, Pill, PanelHeader, ListRow, …), the layout blocks
    in `shared/ui/layout/` (`Inline`, `Stack`, `Surface`) and `WorkbenchTabFrame`
-   for every tab body. Missing a variant? Extend the primitive in `shared/ui/`
+   for every tab body. ⌘F in a chat or a terminal opens the shared `FindBar`
+   (`shared/ui/find-bar.tsx`) at its top right, with matches marked by
+   `shared/ui/find-highlights.ts`. Missing a variant? Extend the primitive in `shared/ui/`
    with a test; never hand-build a `<button>`, `<input>`, `<select>` or
    `<textarea>` in feature code, and never restyle a primitive from a caller.
 3. **Tokens only.** Color comes from token utilities (`bg-bg1`, `text-fg2`,

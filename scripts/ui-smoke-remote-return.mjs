@@ -179,8 +179,7 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
   await expect(page.getByRole("button", { name: "Open login.png" })).toBeVisible();
   await expect(header("Add attachment")).toBeVisible();
   await expect(tab).not.toHaveText(/Connecting|Offline/, { timeout: 20_000 });
-  await box.click();
-  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.keyboard.press("Meta+U")]);
+  const chooser = await openAttachmentPicker(page, box);
   await chooser.setFiles([{ name: "plan.png", mimeType: "image/png", buffer: Buffer.from(PICTURE, "base64") }]);
   const pill = box.locator("[data-attachment-pill]");
   await expect(pill).toHaveText("plan.png");
@@ -218,4 +217,14 @@ export async function runRemoteReturnSmoke({ page, check, harnessBase }) {
   await shot("refused");
   check("An account that may no longer use other computers sees and keeps nothing of them", true);
   check("No errors in the window", !errors.length);
+}
+
+export async function openAttachmentPicker(page, box) {
+  // Playwright enables file dialog interception asynchronously. Give Chromium
+  // the existing focus click to process that request before the shortcut.
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    box.click().then(() => page.keyboard.press("Meta+U")),
+  ]);
+  return chooser;
 }

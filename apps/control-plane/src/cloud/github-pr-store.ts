@@ -169,7 +169,7 @@ export class CloudGithubPrStore {
   repository(
     context: CloudGithubPrContext,
     identity: Pick<CloudGithubRepositoryIdentity, "repositoryId" | "repository">,
-    observation?: { at: Date; assertCurrent(tx: Tx): Promise<void> },
+    observation?: { at: Date; generation?: string; assertCurrent(tx: Tx): Promise<void> },
     transaction?: Tx,
   ): Promise<void> {
     const write = async (tx: Tx) => {
@@ -177,28 +177,41 @@ export class CloudGithubPrStore {
       const current = await this.assertContext(tx, context);
       if (current.repositoryId && current.repositoryId !== identity.repositoryId)
         throw new HttpError(409, "github_repository_changed", "The saved GitHub repository identity changed.");
+      // Direct checks only need to change a matching binding if a newer
+      // source observation currently gives history a different name.
+      const values = [context.workspaceId, identity.repositoryId, identity.repository, observation?.at ?? null,
+        observation?.generation ?? null, context.organizationId, context.actorUserId ?? context.creatorUserId];
+      const newer = `(saved.repository_observed_at IS NULL OR
+        (saved.repository_observed_at < EXCLUDED.repository_observed_at AND (
+          saved.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository OR $5::text IS NULL OR EXISTS (
+            SELECT 1 FROM cloud_github_source_verifications v
+            WHERE v.org_id=$6 AND v.owner_user_id=$7 AND v.repository_id=$2 AND v.fingerprint=$5
+              AND v.failure_code IS NULL AND v.verified_at >= saved.repository_observed_at
+              AND v.canonical_repository <> EXCLUDED.canonical_repository
+          )
+        )))`;
       if (current.other) {
-        // A repository after the first: its identity was verified at create; only its current name is kept.
-        await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories(workspace_id,repository_id,canonical_repository) VALUES($1,$2,$3)
+        await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories AS saved
+          (workspace_id,repository_id,canonical_repository,repository_observed_at)
+          VALUES($1,$2,$3,coalesce($4::timestamptz,clock_timestamp()))
           ON CONFLICT(workspace_id,repository_id) DO UPDATE SET canonical_repository=EXCLUDED.canonical_repository,
-            updated_at=CASE WHEN cloud_v2_github_workspace_repositories.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository
-              THEN clock_timestamp() ELSE cloud_v2_github_workspace_repositories.updated_at END`,
-          [context.workspaceId, identity.repositoryId, identity.repository]);
+            repository_observed_at=EXCLUDED.repository_observed_at,
+            updated_at=CASE WHEN saved.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository
+              THEN clock_timestamp() ELSE saved.updated_at END
+          WHERE ${newer}`, values);
         return;
       }
       const result = await tx.query(
-        `INSERT INTO cloud_v2_github_workspaces(workspace_id,repository_id,canonical_repository,repository_observed_at)
+        `INSERT INTO cloud_v2_github_workspaces AS saved (workspace_id,repository_id,canonical_repository,repository_observed_at)
         VALUES($1,$2,$3,coalesce($4::timestamptz,clock_timestamp())) ON CONFLICT(workspace_id) DO UPDATE SET repository_id=EXCLUDED.repository_id,
           canonical_repository=EXCLUDED.canonical_repository,
           repository_observed_at=EXCLUDED.repository_observed_at,
-          repository_aliases=ARRAY(SELECT DISTINCT alias FROM unnest(cloud_v2_github_workspaces.repository_aliases ||
-            ARRAY[cloud_v2_github_workspaces.canonical_repository,EXCLUDED.canonical_repository]) alias WHERE alias IS NOT NULL ORDER BY alias LIMIT 100),
-          updated_at=CASE WHEN cloud_v2_github_workspaces.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository
-            THEN clock_timestamp() ELSE cloud_v2_github_workspaces.updated_at END
-        WHERE (cloud_v2_github_workspaces.repository_id IS NULL OR cloud_v2_github_workspaces.repository_id=EXCLUDED.repository_id)
-          AND (cloud_v2_github_workspaces.repository_observed_at IS NULL OR cloud_v2_github_workspaces.repository_observed_at<EXCLUDED.repository_observed_at)
-        RETURNING workspace_id`,
-        [context.workspaceId, identity.repositoryId, identity.repository, observation?.at ?? null],
+          repository_aliases=ARRAY(SELECT DISTINCT alias FROM unnest(saved.repository_aliases ||
+            ARRAY[saved.canonical_repository,EXCLUDED.canonical_repository]) alias WHERE alias IS NOT NULL ORDER BY alias LIMIT 100),
+          updated_at=CASE WHEN saved.canonical_repository IS DISTINCT FROM EXCLUDED.canonical_repository
+            THEN clock_timestamp() ELSE saved.updated_at END
+        WHERE (saved.repository_id IS NULL OR saved.repository_id=EXCLUDED.repository_id) AND ${newer}
+        RETURNING workspace_id`, values,
       );
       if (result.rowCount && current.repository !== identity.repository) {
         await tx.query(
@@ -343,6 +356,44 @@ export class CloudGithubPrStore {
         input.headSha, keep, keepPr, input.upstreamSha ?? null, input.upstreamSha !== undefined]);
   }
 
+  async mergedPulls(tx: Tx, context: CloudGithubPrContext, generation: string, repository?: string, before?: number) {
+    // Resolve and display the same observation. Only configured checkouts with a
+    // verified source ID are candidates (at most ten), never other readable sources.
+    const { rows: sources } = await tx.query<{
+      position: number; repository_id: string; configured: string; bound: string | null; canonical: string;
+    }>(
+      `SELECT r.position, s.repository_id::text, r.repository AS configured,
+         coalesce(g.canonical_repository, o.canonical_repository) AS bound,
+         coalesce(CASE WHEN v.verified_at >= coalesce(g.repository_observed_at, o.repository_observed_at, '-infinity')
+                       THEN v.canonical_repository END, g.canonical_repository, o.canonical_repository, r.repository) AS canonical
+       FROM cloud_v2_workspace_repositories r
+       JOIN cloud_v2_github_sources s ON s.workspace_id=r.workspace_id AND s.source_repository=lower(r.repository)
+         AND (r.repository_id IS NULL OR r.repository_id=s.repository_id)
+       JOIN cloud_github_source_verifications v ON v.repository_id=s.repository_id AND v.org_id=$2
+         AND v.owner_user_id=$3 AND v.fingerprint=$4 AND v.failure_code IS NULL AND v.verified_at IS NOT NULL
+       LEFT JOIN cloud_v2_github_workspaces g ON r.position=0 AND g.workspace_id=r.workspace_id AND g.repository_id=s.repository_id
+       LEFT JOIN cloud_v2_github_workspace_repositories o ON r.position>0 AND o.workspace_id=r.workspace_id AND o.repository_id=s.repository_id
+       WHERE r.workspace_id=$1`,
+      [context.workspaceId, context.organizationId, context.actorUserId ?? context.creatorUserId, generation]);
+    const name = repository?.toLowerCase();
+    const current = sources.filter(row => name === undefined ? row.position === 0 : row.canonical.toLowerCase() === name);
+    // A verified transfer can reuse a different checkout's original name.
+    // Prefer the current owner of the name and reject ambiguous matches.
+    const matches = name === undefined || current.length ? current : sources.filter(row =>
+      row.configured.toLowerCase() === name || row.bound?.toLowerCase() === name);
+    if (matches.length !== 1) throw new HttpError(404, "not_found", "This repository is not part of this workspace.");
+    const source = matches[0]!;
+    const { rows } = await tx.query<{ number: number; merged_at: Date; head_sha: string }>(
+      `SELECT pr_number AS number, merged_at, head_sha FROM cloud_v2_merged_pulls
+       WHERE workspace_id=$1 AND repository_id=$2 AND pr_number < $3::bigint
+       ORDER BY pr_number DESC LIMIT 101`,
+      [context.workspaceId, source.repository_id, before ?? 2_147_483_648]);
+    const items = rows.slice(0, 100).map(row => ({
+      repository: source.canonical, number: row.number, mergedAt: row.merged_at.getTime(), headSha: row.head_sha,
+    }));
+    return { items, nextBefore: rows.length > 100 ? items[99]!.number : null };
+  }
+
   recordPr(
     context: CloudGithubPrContext,
     pr: CloudGithubPullRequest | null,
@@ -351,6 +402,12 @@ export class CloudGithubPrStore {
   ): Promise<void> {
     const write = async (tx: Tx) => {
       await this.assertContext(tx, context);
+      // A branch name can be reused. Only a verified merge of this checkout's head belongs in its history.
+      if (context.repositoryId && pr?.state === "merged" && pr.mergedAt !== null && pr.headRepository && pr.headSha === context.headSha) {
+        await tx.query(`INSERT INTO cloud_v2_merged_pulls(workspace_id,repository_id,repository,pr_number,merged_at,head_sha)
+          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+          [context.workspaceId, context.repositoryId, pr.headRepository, pr.number, new Date(pr.mergedAt), pr.headSha]);
+      }
       if (context.other) {
         await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories(workspace_id,repository_id,canonical_repository,pr_number,pr_state,pr_url,pr_connection_generation,pr_title)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(workspace_id,repository_id) DO UPDATE SET pr_number=EXCLUDED.pr_number,pr_state=EXCLUDED.pr_state,

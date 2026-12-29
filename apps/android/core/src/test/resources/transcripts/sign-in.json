@@ -1,0 +1,18 @@
+{
+  "title": "Signing in",
+  "exportedAt": 1790000300000,
+  "messages": [
+    {"msgId":"t1","kind":"text","createdAt":1790000020000,"payload":{"id":"t1","kind":"text","createdAt":1790000020000,"role":"user","text":"Hello"}},
+    {"msgId":"t2","kind":"text","createdAt":1790000040000,"payload":{"id":"t2","kind":"text","createdAt":1790000040000,"role":"agent","text":"Not logged in · Please run /login","turnId":"t1"}},
+    {"msgId":"t3","kind":"text","createdAt":1790000060000,"payload":{"id":"t3","kind":"text","createdAt":1790000060000,"role":"user","text":"Again?","authRecovery":{"text":"Again?"}}},
+    {"msgId":"e4","kind":"error_notice","createdAt":1790000080000,"payload":{"id":"e4","kind":"error_notice","createdAt":1790000080000,"severity":"error","message":"OAuth session expired. Sign in again.","recoverable":false,"turnId":"t3","turnFailure":{"turnId":"t3","kind":"auth-required"}}},
+    {"msgId":"t5","kind":"text","createdAt":1790000100000,"payload":{"id":"t5","kind":"text","createdAt":1790000100000,"role":"user","text":"And now?"}},
+    {"msgId":"t6","kind":"tool","createdAt":1790000120000,"payload":{"id":"t6","kind":"tool","createdAt":1790000120000,"toolCallId":"call-6","title":"Model switch","toolKind":"model_switch","status":"completed","rawInput":{"fromModel":"claude-opus-5-6","toModel":"<synthetic>"},"turnId":"t5"}},
+    {"msgId":"t7","kind":"text","createdAt":1790000140000,"payload":{"id":"t7","kind":"text","createdAt":1790000140000,"role":"agent","text":"Failed to authenticate. API Error: 401","turnId":"t5"}},
+    {"msgId":"t8","kind":"text","createdAt":1790000160000,"payload":{"id":"t8","kind":"text","createdAt":1790000160000,"role":"user","text":"Try once more"}},
+    {"msgId":"t9","kind":"text","createdAt":1790000180000,"payload":{"id":"t9","kind":"text","createdAt":1790000180000,"role":"agent","text":"Hello! What can I do?","turnId":"t8"}},
+    {"msgId":"t10","kind":"text","createdAt":1790000200000,"payload":{"id":"t10","kind":"text","createdAt":1790000200000,"role":"user","text":"Read the notes"}},
+    {"msgId":"t11","kind":"tool","createdAt":1790000220000,"payload":{"id":"t11","kind":"tool","createdAt":1790000220000,"toolCallId":"call-11","title":"Reading notes.md","toolKind":"read","status":"completed","rawInput":{"file_path":"notes.md"},"content":[{"type":"content","content":{"type":"text","text":"Nothing"}}],"turnId":"t10"}},
+    {"msgId":"e12","kind":"error_notice","createdAt":1790000240000,"payload":{"id":"e12","kind":"error_notice","createdAt":1790000240000,"severity":"error","message":"Unauthorized","recoverable":false,"turnId":"t10","turnFailure":{"turnId":"t10","kind":"auth-required"},"cloud":{"source":"provider","provider":"claude","reason":"auth-required","loginRequiredFrom":"self"}}}
+  ]
+}

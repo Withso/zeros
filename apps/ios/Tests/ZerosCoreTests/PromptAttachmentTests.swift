@@ -50,15 +50,18 @@ struct PromptAttachmentTests {
             from: CloudPendingSend(request("Plain", [])).body)).attachments.isEmpty)
     }
 
-    @Test func theLimitIsTheServersRequestLimit() throws {
-        let limit = PromptAttachment.maxRequestBytes
+    @Test func aNewWorkspacesMessageHoldsMoreThanTheServerTakesInOneRequest() throws {
+        let limit = PromptAttachment.maxHeldBytes
         let fits = PromptAttachment(id: "c", name: "big.jpg", content: .image(Data(count: limit / 4 * 3 - 128 * 1024), mimeType: "image/jpeg"))
         let over = PromptAttachment(id: "d", name: "huge.jpg", content: .image(Data(count: limit / 4 * 3), mimeType: "image/jpeg"))
         #expect(PromptAttachment.fit([fits], text: "Look"))
         #expect(!PromptAttachment.fit([over], text: "Look"))
         #expect(!PromptAttachment.fit([fits, fits], text: "Look"))
-        #expect(throws: CloudPromptValidationError.tooLarge) { try CloudPendingSend(request("Look", [over])) }
-        _ = try CloudPendingSend(request("Look", [fits]))
+        // The server refuses a request over 256 KB, whatever its route says.
+        #expect(PromptAttachment.maxRequestBytes == 256 * 1024)
+        #expect(throws: CloudPromptValidationError.tooLarge) { try CloudPendingSend(request("Look", [fits])) }
+        let small = PromptAttachment(id: "s", name: "small.jpg", content: .image(Data(count: 180 * 1024), mimeType: "image/jpeg"))
+        _ = try CloudPendingSend(request("Look", [small]))
     }
 
     @Test func aPhotoOnlyMessageHasNoEmptyTextBlock() throws {
@@ -71,13 +74,13 @@ struct PromptAttachmentTests {
     }
 
     @Test func theTextCountsOnceForEachPlaceTheRequestCarriesIt() throws {
-        // Prompt, retryText and displayText each carry the text, so 3 MB of text can't go with even a tiny file.
-        let long = String(repeating: "a", count: 3 * 1024 * 1024)
-        #expect(!PromptAttachment.fit([notes], text: long))
+        // Prompt, retryText and displayText each carry the text, so 90 KB of text can't go with even a tiny file.
+        let long = String(repeating: "a", count: 90 * 1024)
         #expect(throws: CloudPromptValidationError.tooLarge) { try CloudPendingSend(request(long, [notes])) }
-        let shorter = String(repeating: "a", count: 2 * 1024 * 1024)
-        #expect(PromptAttachment.fit([notes], text: shorter))
-        _ = try CloudPendingSend(request(shorter, [notes]))
+        _ = try CloudPendingSend(request(String(repeating: "a", count: 80 * 1024), [notes]))
+        // A new workspace's message holds more, by the same count, until its files can go up.
+        #expect(!PromptAttachment.fit([notes], text: String(repeating: "a", count: 3 * 1024 * 1024)))
+        #expect(PromptAttachment.fit([notes], text: String(repeating: "a", count: 2 * 1024 * 1024)))
     }
 
     @Test func aMessageCarriesAtMostAHundredAttachments() throws {
@@ -90,7 +93,7 @@ struct PromptAttachmentTests {
 
     @Test func aSmallFileStillFitsAfterALargeOneThatDoesNot() {
         let large = PromptAttachment(id: "l", name: "large.jpg",
-                                     content: .image(Data(count: PromptAttachment.maxRequestBytes / 4 * 3), mimeType: "image/jpeg"))
+                                     content: .image(Data(count: PromptAttachment.maxHeldBytes / 4 * 3), mimeType: "image/jpeg"))
         #expect(PromptAttachment.fitting([photo, large, notes], text: "Look") == [true, false, true])
     }
 }

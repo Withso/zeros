@@ -147,7 +147,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
       {diskAlmostFull && <p className="mt-2 text-xs text-yellow-text">{DISK_WARNING}. Agents may fail soon.</p>}
       {workspace.capabilities.canStart && ["stopped", "failed"].includes(workspace.status) && (
         <Button className="mt-3" disabled={changing} onClick={() => onChange(cloudStartOperation(workspace))}>
-          {changing ? "Starting…" : "Start workspace"}
+          {changing ? "Starting…" : workspace.wakesOnUseUntil !== undefined ? "Wake workspace" : "Start workspace"}
         </Button>
       )}
       {cloudWorkspaceCanStop(workspace) && (

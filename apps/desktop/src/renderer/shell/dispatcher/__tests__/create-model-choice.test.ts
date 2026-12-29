@@ -18,7 +18,11 @@ const s = vi.hoisted(() => ({
   menu: null as null | { onSelect(id: string): void; onNewProject?(): void },
   created: null as null | ((project: object) => void),
   chosen: null as string | null,
-  picker: null as never as { value: { agentId: string; model: string | null } | null; effort: string; speed: string; onChange(next: object): void; onConfigure(next: object): void },
+  cloudFailed: false,
+  noCloud: false,
+  retryCloud: vi.fn(),
+  loadAgents: vi.fn(async () => []),
+  picker: null as never as { agents: object[] | null; agentsFailed?: boolean; onOpen?(): void; value: { agentId: string; model: string | null } | null; effort: string; speed: string; onChange(next: object): void; onConfigure(next: object): void },
   unread: false,
   /** The last read of the list failed, or it is an older copy. */
   stale: false,
@@ -27,6 +31,9 @@ const s = vi.hoisted(() => ({
   dispatch: vi.fn(),
   createCloud: vi.fn(),
   createLocal: vi.fn(async (_input: object) => ({})),
+  /** Resolves once this Mac has a place for the new workspace. */
+  prepared: undefined as Promise<void> | undefined,
+  machines: [] as object[],
 }));
 vi.mock("../agent-model-picker", () => ({ AgentModelPicker: (props: typeof s.picker) => { s.picker = props; return null; } }));
 vi.mock("../cloud-project-picker", async original => ({ ...(await original<object>()), CloudProjectPicker: (props: NonNullable<typeof s.menu>) => { s.menu = props; return null; } }));
@@ -39,12 +46,14 @@ vi.mock("../../../platform/settings", () => ({
   setSetting: (key: string, value: unknown) => s.settings.set(key, value),
 }));
 vi.mock("../../../config/release-channel", async original => ({ ...(await original<object>()), isFeatureEnabled: () => true }));
-vi.mock("../../../features/remote-hosts/remote-workspaces-sync", () => ({ useRemoteMachines: () => [], remoteMachines: () => [] }));
+vi.mock("../../../features/remote-hosts/remote-workspaces-sync", () => ({ useRemoteMachines: () => s.machines, remoteMachines: () => s.machines }));
+vi.mock("../../../features/remote-hosts/remote-create-here", async original => ({ ...(await original<object>()), pickForCreate: () => {}, machineOwner: () => "11111111-1111-4111-8111-111111111111" }));
+vi.mock("../create-computer-page", () => ({ CreateComputerPage: () => createElement("main", { "data-remote": "" }) }));
 vi.mock("../../../platform/team-sharing-state", async original => ({ ...(await original<object>()), useMyUserId: () => "me" }));
 vi.mock("../../../state/cloud-workspace-create", () => ({ createCloudWorkspaceWithPending: (...args: unknown[]) => s.createCloud(...args) }));
 vi.mock("../cloud-create-outcome", async original => ({ ...(await original<object>()), watchCloudCreateOutcome: () => {} }));
 vi.mock("../../../platform/git", async original => ({ ...(await original<object>()),
-  workspacePrepareCreate: async () => ({ workspaceId: "ws", path: "/code/workspaces/ws", branch: "zeros/task", repoSlug: "one" }), workspaceCreate: s.createLocal }));
+  workspacePrepareCreate: async () => (await s.prepared, { workspaceId: "ws", path: "/code/workspaces/ws", branch: "zeros/task", repoSlug: "one" }), workspaceCreate: s.createLocal }));
 vi.mock("../../../state/use-organization-projects", () => {
   const projects = ["one", "two"].map(id => ({ id, name: id, repoRoot: `/code/${id}`, repoSlug: id }));
   return { useOrganizationProjects: () => ({ projects }) };
@@ -56,8 +65,8 @@ vi.mock("../../../features/team/team-store", async original => {
     getActiveOrganizationSnapshot: () => organization, useActiveOrganization: () => organization };
 });
 vi.mock("../../../state/store", async original => ({ ...(await original<object>()), useWorkspaceDispatch: () => s.dispatch, useChats: () => [], useActiveChatId: () => null }));
-vi.mock("../../../features/agent/agents-cache", async original => ({ ...(await original<object>()), useAgentsSnapshot: () => s.agents, loadAgents: async () => [] }));
-vi.mock("../cloud-create-agents", async original => ({ ...(await original<object>()), useCloudCreateAgents: () => s.cloudAgents }));
+vi.mock("../../../features/agent/agents-cache", async original => ({ ...(await original<object>()), useAgentsSnapshot: () => s.agents, loadAgents: s.loadAgents }));
+vi.mock("../cloud-create-agents", async original => ({ ...(await original<object>()), useCloudCreateAgents: () => ({ agents: s.cloudAgents, failed: s.cloudFailed, retry: s.retryCloud }) }));
 vi.mock("../../../features/agent/sessions-hooks", () => ({ useAgentSessions: () => ({ listAgents: vi.fn() }) }));
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridgeStatus: () => "disconnected" }));
 vi.mock("../../../platform/runtime", async original => ({ ...(await original<object>()), useNativeRuntime: () => ({ ready: false, expectedElectron: false }) }));
@@ -68,9 +77,9 @@ vi.mock("../cloud-create", () => ({
     const project = s.projects ? s.projects.find(({ id }) => id === s.chosen) ?? s.projects[0]! : s.project;
     const computerMode = placement === "cloud", row = project ? { id: project.repositories[0]!.repository, owner: "acme", name: "web", defaultBranch: "main" } : s.repositories?.find(({ id }) => id === s.chosen) ?? s.repositories?.[0] ?? null;
     const list = s.projects && !s.unread ? { projects: s.projects, limits: {}, canCreateOrganization: true } : undefined, choose = (id: string) => { s.chosen = id; };
-    return { reason: null, checking: false, organization: { id: ORG, name: "Acme" }, cloudOrganization: { id: ORG }, computerMode, computerOwner: JSON.stringify(["member", s.organization]),
+    return { reason: null, checking: false, organization: { id: ORG, name: "Acme" }, cloudOrganization: { id: ORG }, computerMode, computerOwner: s.noCloud ? null : JSON.stringify(["member", s.organization]),
       repository: computerMode && row ? { owner: row.owner, repo: row.name } : null, baseBranch: null, computerRepository: computerMode ? row : null, rememberedRepositoryId: null,
-      computerRepositories: s.repositories ?? undefined, listRead: !s.unread && !s.stale && s.repositories !== null, selectComputerRepository: choose, selectProject: choose, projects: computerMode ? list ?? null : null, project: computerMode ? project : null, projectBases: {},
+      computerRepositories: s.repositories ?? undefined, listRead: !s.unread && !s.stale && s.repositories !== null, selectComputerRepository: choose, selectProject: choose, projects: computerMode ? list ?? null : null, project: computerMode ? project : null, projectBases: {}, restoreProjectBases: () => {},
       githubLevels: { key: "levels", connections: s.unread ? undefined : list ? {} : null, projects: list, refresh: () => {} }, sourceOwner: computerMode && row ? "owner" : null, computerBase: null, defaultBranch: "main",
       refreshComputer: () => {}, recoverComputerError: () => null, isCurrentComputerSource: () => true, warm: () => {}, warmAccess: () => {}, warmRepositoryAccess: () => {},
       computerRequired: false, computerReason: null, canManageComputer: false, warmComputer: () => {} };
@@ -116,7 +125,7 @@ beforeEach(async () => {
   localStorage.clear();
   s.settings.clear();
   s.settings.set("create:placement:v1", "local");
-  Object.assign(s, { agents: [agent("claude"), agent("codex"), agent("cursor")], cloudAgents: [agent("claude"), agent("codex"), agent("cursor")], repositories: [web], project: null, projects: null, menu: null, created: null, chosen: null, unread: false, stale: false, organization: ORG });
+  Object.assign(s, { agents: [agent("claude"), agent("codex"), agent("cursor")], cloudAgents: [agent("claude"), agent("codex"), agent("cursor")], repositories: [web], project: null, projects: null, menu: null, created: null, chosen: null, unread: false, stale: false, organization: ORG, cloudFailed: false, noCloud: false, prepared: undefined, machines: [] });
   s.createCloud.mockReset();
   s.createLocal.mockClear();
   container = document.body.appendChild(document.createElement("div"));
@@ -409,6 +418,28 @@ it("takes words along that came from This Mac to a project that is removed later
 });
 
 const site = { id: "88888888-8888-4888-8888-888888888883", name: "Site", repositories: [{ repository: "acme/site" }, { repository: "acme/docs" }] };
+it("recovers a removed Cloud project's other text only after a current read", async () => {
+  s.settings.set("create:placement:v1", "cloud");
+  Object.assign(s, { projects: [shop, site], chosen: shop.id, repositories: [web] });
+  await show(null);
+  await write("For Shop");
+  leave();
+  s.chosen = site.id;
+  await show("cloud-project:x:project:" + site.id);
+  await write("For Site");
+  await restart();
+  Object.assign(s, { projects: [site], stale: true });
+  await show(null);
+  expect(text()).toBe("For Site");
+  s.stale = false;
+  await show(null);
+  expect(text()).toBe("For Site");
+  expect(texts()).toHaveLength(2);
+  await act(async () => { box().editor.commands.clearContent(true); });
+  expect(texts()).toEqual(["For Shop"]);
+  expect(text()).toBe("For Shop");
+});
+
 const api: Row = { ...web, id: "acme/api", name: "api" };
 const pages = { ...site, id: "88888888-8888-4888-8888-888888888884", name: "Pages" };
 const link = async (repository: string) => { const { requestCreateLink } = await import("../create-link-request"); await act(async () => requestCreateLink({ repository, branch: null })); };
@@ -480,4 +511,207 @@ it("moves no words while their workspace is being created, and none that were se
   await act(async () => done({ id: "33333333-3333-4333-8333-333333333333", organizationId: ORG }));
   await show(null);
   expect(texts()).toEqual([]);
+});
+
+it("reads this Mac's agents again when the model menu is opened after they couldn't be read", async () => {
+  s.agents = [];
+  await show();
+  s.loadAgents.mockClear();
+  act(() => s.picker.onOpen?.());
+  expect(s.loadAgents).toHaveBeenCalledOnce();
+  expect(s.retryCloud).not.toHaveBeenCalled();
+});
+
+it("reads the cloud's agents again when the model menu is opened after they couldn't be read", async () => {
+  s.settings.set("create:placement:v1", "cloud");
+  s.cloudAgents = null;
+  s.retryCloud.mockClear();
+  await show(null);
+  expect([s.picker.agents, s.picker.agentsFailed]).toEqual([null, false]);
+  act(() => s.picker.onOpen?.());
+  expect(s.retryCloud).not.toHaveBeenCalled();
+  leave();
+  s.cloudFailed = true;
+  await show(null);
+  expect(s.picker.agentsFailed).toBe(true);
+  act(() => s.picker.onOpen?.());
+  expect(s.retryCloud).toHaveBeenCalledOnce();
+});
+
+it("waits for no agents where there is no cloud to have them", async () => {
+  s.settings.set("create:placement:v1", "cloud");
+  Object.assign(s, { cloudAgents: null, noCloud: true });
+  await show(null);
+  expect(s.picker.agents).toEqual([]);
+});
+
+/** Two sections of the person's own, and what Create's picker and box show. */
+async function withSections() {
+  const [sections, choice] = await Promise.all([import("../../../state/sidebar-sections"), import("../create-section")]);
+  const make = (name: string) => {
+    const made = sections.createOwnSection("local", name);
+    if (!made.ok) throw new Error(made.reason);
+    return made.value.id;
+  };
+  const shown = () => [container.querySelector("[data-create-section-trigger]")?.getAttribute("aria-label")?.replace("Section: ", ""), text()];
+  return { ...choice, sections, week: make("This week"), later: make("Later"), shown };
+}
+
+it("keeps a prompt's section when its words move to the project that Create finds or makes", async () => {
+  const { openCreateSection, week, shown } = await withSections();
+  Object.assign(s, { repositories: null, unread: true });
+  openCreateSection(week);
+  await show(null);
+  await write("Plan it");
+  await flip("Cloud");
+  expect(shown()).toEqual(["This week", "Plan it"]);
+  // The cloud's list arrives.
+  Object.assign(s, { repositories: [web], unread: false });
+  await show(null);
+  expect(shown()).toEqual(["This week", "Plan it"]);
+  // Its project is removed somewhere else.
+  const shop = { id: "88888888-8888-4888-8888-888888888881", name: "Shop", repositories: [{ repository: "acme/shop" }, { repository: "acme/api" }] };
+  Object.assign(s, { projects: [shop], repositories: [] });
+  await show(null);
+  expect(shown()).toEqual(["This week", "Plan it"]);
+});
+
+it("opens another repository's prompt with its own section, while one is on screen", async () => {
+  const { openCreateSection, week, later, shown } = await withSections();
+  const open = (project: string, id?: typeof week | null) => act(async () => { openCreateSection(id); await show(project); });
+  await open("one", later);
+  await write("For one");
+  await open("two", week);
+  expect(shown()).toEqual(["This week", ""]);
+  await write("For two");
+  await open("one");
+  expect(shown()).toEqual(["Later", "For one"]);
+  await open("two", null);
+  expect(shown()).toEqual(["None", "For two"]);
+  await open("one");
+  expect(shown()).toEqual(["Later", "For one"]);
+});
+
+it("leaves this Mac's prompt alone when a + leads to another computer", async () => {
+  const { openCreateSection, week, shown } = await withSections();
+  const hostId = "33333333-3333-4333-8333-333333333333";
+  s.machines = [{ hostId, pairing: "pair-a", name: "Studio", connected: true }];
+  await show("one");
+  await write("For one");
+  await act(async () => { openCreateSection(week); await show(`remote://${hostId}/44444444-4444-4444-8444-444444444444`); });
+  expect(container.querySelector("[data-remote]")).not.toBeNull();
+  leave();
+  s.machines = [];
+  openCreateSection();
+  await show("one");
+  expect(shown()).toEqual(["None", "For one"]);
+});
+
+it("leaves the section of the next workspace alone when this Mac answers late", async () => {
+  const { openCreateSection, week, later, shown, sections } = await withSections();
+  let ready!: () => void;
+  s.prepared = new Promise(resolve => { ready = resolve; });
+  openCreateSection(week);
+  await show();
+  await write("Fix the menu");
+  await create();
+  leave();
+  const { useWorkspaceStore } = await import("../../../state/store");
+  useWorkspaceStore.setState({ activePage: "create" });
+  openCreateSection(later);
+  await show("two");
+  await act(async () => ready());
+  await settle();
+  expect(sections.ownSections("local").map(section => section.workspaceIds)).toEqual([["ws"], []]);
+  expect(shown()).toEqual(["Later", ""]);
+});
+
+it("puts a new Local workspace in its section, and gives the section back with the prompt when it can't be made", async () => {
+  const { openCreateSection, week, sections, shown } = await withSections();
+  const pending = await import("../../../state/pending-workspaces");
+  const placed = () => sections.ownSections("local")[0]!.workspaceIds;
+  const label = () => shown()[0];
+  let refuse!: (error: Error) => void;
+  s.createLocal.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+  openCreateSection(week);
+  await show();
+  await write("Fix the menu");
+  expect(label()).toBe("This week");
+  await create();
+  expect(placed()).toEqual(["ws"]);
+  expect(pending.usePendingWorkspacesStore.getState().creates).toMatchObject([{ sectionId: week }]);
+  // The next one starts at None.
+  leave();
+  await show();
+  expect(label()).toBe("None");
+  await act(async () => refuse(new Error("Refused")));
+  await settle();
+  expect([placed(), pending.usePendingWorkspacesStore.getState().creates]).toEqual([[], []]);
+  expect(label()).toBe("This week");
+  leave();
+  await show();
+  expect(label()).toBe("This week");
+});
+
+it("comes back to the last unsent prompt with its section, or with the one whose + was pressed", async () => {
+  const { openCreateSection, week, later, shown } = await withSections();
+  const { reopenCreateDraft } = await import("../../../state/create-draft-target");
+  // What the sidebar's + and a section's + do.
+  const reopen = (id?: typeof week) => act(async () => { reopenCreateDraft(); openCreateSection(id); await show(null); });
+  openCreateSection(week);
+  await show("one");
+  await write("For one");
+  openCreateSection();
+  await show("two");
+  expect(shown()).toEqual(["None", ""]);
+  await reopen();
+  expect(shown()).toEqual(["This week", "For one"]);
+  await reopen(later);
+  expect(shown()).toEqual(["Later", "For one"]);
+  leave();
+  await reopen();
+  expect(shown()).toEqual(["Later", "For one"]);
+  // Its repository is removed while another one is on screen: the words come along, and so does their section.
+  openCreateSection();
+  await show("two");
+  await act(async () => app.createComposerDrafts.removeLocalProject(root => root === "/code/one"));
+  await reopen();
+  expect([...shown(), app.createComposerDrafts.keysFor("local", "local").map(key => app.parseCreateComposerDraftKey(key)?.project)]).toEqual(["Later", "For one", ["/code/two"]]);
+});
+
+it("keeps the section whose + was pressed when the prompt's project is gone by then", async () => {
+  const { openCreateSection, week, later, shown } = await withSections();
+  const { reopenCreateDraft } = await import("../../../state/create-draft-target");
+  s.settings.set("create:placement:v1", "cloud");
+  for (const [before, pressed, after] of [[null, week, "This week"], [later, week, "This week"], [later, undefined, "Later"]] as const) {
+    s.repositories = [web, api];
+    openCreateSection(before);
+    await show(null);
+    await write("For web");
+    leave();
+    s.repositories = [api];
+    await act(async () => { reopenCreateDraft(); openCreateSection(pressed); await show(null); });
+    expect(shown()).toEqual([after, "For web"]);
+    await act(async () => { box().editor.commands.clearContent(true); });
+    leave();
+    app.createComposerDrafts.prune(() => true);
+  }
+});
+
+it("gives a text that comes back to an emptied box its own section", async () => {
+  const { openCreateSection, week, later, shown } = await withSections();
+  for (const [own, name] of [[later, "Later"], [null, "None"]] as const) {
+    openCreateSection(own);
+    await show("one");
+    await write("For one");
+    openCreateSection(week);
+    await show("two");
+    await write("For two");
+    await act(async () => app.createComposerDrafts.removeLocalProject(root => root === "/code/one"));
+    expect(shown()).toEqual(["This week", "For two"]);
+    await act(async () => { box().editor.commands.clearContent(true); });
+    expect(shown()).toEqual([name, "For one"]);
+    leave();
+    app.createComposerDrafts.prune(() => true);
+  }
 });

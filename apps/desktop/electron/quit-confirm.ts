@@ -26,6 +26,8 @@ export interface QuitEngineHost {
 
 export interface QuitConfirmHost {
   engine?: QuitEngineHost;
+  /** How many agents the engine has at work, for when the window can't say. */
+  engineAgents?(): number;
   /** Shows the confirm for this many working agents; stopFailed after the engine refused to stop. */
   ask(working: number, stopFailed?: boolean): Promise<QuitConfirmAnswer>;
   /** Starts the quit again once the person chose Quit. */
@@ -36,7 +38,8 @@ export interface QuitConfirmHost {
 
 let host: QuitConfirmHost | null = null;
 let asking = true;
-let working = 0;
+/** What the window last said; null while it is gone, or loaded and not yet heard from. */
+let working: number | null = null;
 let skipping = false;
 let proceeding = false;
 let dialogOpen = false;
@@ -62,6 +65,18 @@ export function installQuitConfirmHost(next: QuitConfirmHost, initiallyAsking: b
 
 export function reportWorkingAgents(count: number): void {
   working = Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
+
+/** The window that counted is gone or loading again. */
+export function forgetWorkingAgents(): void {
+  working = null;
+}
+
+const workingAgents = () => working ?? host?.engineAgents?.() ?? 0;
+
+/** Past the question: the app is closing, or its engine is stopping first. False again if that is given up. */
+export function quitUnderway(): boolean {
+  return proceeding || stopping || skipping;
 }
 
 export function isAskingBeforeQuit(): boolean {
@@ -93,7 +108,7 @@ export function holdQuitForConfirm(event: { preventDefault(): void }): boolean {
     return true;
   }
   // A second Cmd-Q while the confirm is open is the answer.
-  const unasked = dialogOpen || skipping || !asking || working === 0 || !host;
+  const unasked = dialogOpen || skipping || !asking || workingAgents() === 0 || !host;
   if (host?.engine && !dialogOpen && !skipping) {
     const remembered = host.engine.remembered();
     if (unasked && remembered === "keep") {
@@ -112,7 +127,7 @@ export function holdQuitForConfirm(event: { preventDefault(): void }): boolean {
   const current = host;
   event.preventDefault();
   dialogOpen = true;
-  void current.ask(working).then((answer) => {
+  void current.ask(workingAgents()).then((answer) => {
     dialogOpen = false;
     if (!answer.quit || proceeding) return;
     if (answer.dontAskAgain) setAskingBeforeQuit(false);
@@ -128,7 +143,7 @@ async function askEngine(current: QuitConfirmHost, engine: QuitEngineHost, stopF
   dialogOpen = true;
   let answer: QuitConfirmAnswer;
   try {
-    answer = await current.ask(working, stopFailed);
+    answer = await current.ask(workingAgents(), stopFailed);
   } catch {
     return;
   } finally {
@@ -159,7 +174,7 @@ export function resetQuitConfirmForTests(): void {
   stopping = false;
   host = null;
   asking = true;
-  working = 0;
+  working = null;
   skipping = false;
   proceeding = false;
   dialogOpen = false;

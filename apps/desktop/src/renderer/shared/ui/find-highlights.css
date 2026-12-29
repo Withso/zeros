@@ -1,0 +1,15 @@
+/* Matches of the find bar, in the washes of the code editor's search. A
+   highlight is registered at runtime, so only a stylesheet can style it. The
+   current match sits on an opaque wash with its own text colour, readable over
+   code colours, bubbles and diffs, and its line tells it apart where many
+   matches meet. */
+::highlight(zeros-find-match) {
+  background-color: color-mix(in srgb, var(--yellow-wash) 35%, transparent);
+  color: var(--fg1);
+}
+
+::highlight(zeros-find-current) {
+  background-color: color-mix(in srgb, var(--yellow-wash) 54%, var(--bg1));
+  color: var(--fg1);
+  text-decoration: underline 2px var(--yellow-wash);
+}

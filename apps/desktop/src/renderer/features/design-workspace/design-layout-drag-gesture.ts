@@ -91,7 +91,8 @@ export function startDesignLayoutDrag(input: {
     canWrite: () => boolean,
     /** The pointer at release, in the source frame's coordinates. */
     pointer: { x: number; y: number },
-    duplicateNodeId?: string,
+    duplicateNodeId: string | undefined,
+    frame: DesignCanvasFrameWire,
   ) => Promise<boolean>;
 }): (() => void) | null {
   const { event, workspaceId } = input;
@@ -142,19 +143,18 @@ export function startDesignLayoutDrag(input: {
     h: frame.height,
     z: frame.z,
   };
+  const currentFrame = () => designWorkspaceSnapshotCache
+    .peekSnapshot(workspaceId)
+    .data?.frames.find((item) => item.file === frame.file);
+  const sameGeometry = (current: DesignCanvasFrameWire) =>
+    current.x === frame.x &&
+    current.y === frame.y &&
+    current.width === frame.width &&
+    current.height === frame.height &&
+    current.z === frame.z;
   const frameIsCurrent = () => {
-    const current = designWorkspaceSnapshotCache
-      .peekSnapshot(workspaceId)
-      .data?.frames.find((item) => item.file === frame.file);
-    return (
-      !!current &&
-      current.sourceVersion === sourceVersion &&
-      current.x === frame.x &&
-      current.y === frame.y &&
-      current.width === frame.width &&
-      current.height === frame.height &&
-      current.z === frame.z
-    );
+    const current = currentFrame();
+    return !!current && current.sourceVersion === sourceVersion && sameGeometry(current);
   };
   let revision =
     useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[
@@ -282,14 +282,18 @@ export function startDesignLayoutDrag(input: {
   };
   const flush = async (): Promise<void> => {
     if (inFlight) return inFlight;
+    if (refreshing) return refreshing;
     if (!dirty || !targets || stopped) return Promise.resolve();
-    assertCurrent();
+    if (!isCurrent() || cancelled) {
+      await refreshFrame();
+      assertCurrent();
+    }
     if (duplicateNodeId) {
       if (!copyPreview) inFlight = copyPreview = runtime.previewStructure!({ previewId: transactionId,
         operations: [{ type: "duplicate", nodeId: originalDetails.oid, duplicateNodeId }],
       }).then(() => {
         details = { ...originalDetails, oid: duplicateNodeId };
-        resolveDrop = createDesignLayoutDropResolver(details, targets!, { zoom: input.zoom, preserveFreePosition: freePosition });
+        resolveDrop = createDesignLayoutDropResolver(details, targets!, { zoom: input.zoom, preserveFreePosition: freePosition, copyOf: originalDetails.oid });
         if (stopped) void runtime.clearPreviewStructure?.(transactionId).catch(() => {});
       }).finally(() => { inFlight = null; });
       await copyPreview;
@@ -457,13 +461,13 @@ export function startDesignLayoutDrag(input: {
     else animation = requestAnimationFrame(update);
   };
   let ready: Promise<void> | null = null;
-  const prepare = () =>
+  const prepare = (refresh = false) =>
     (ready ??= (async () => {
       await previousSave;
       await input.previous;
       const measure = async () => {
         frame = await prepareDesignMovementFrame(workspaceId, frame, undoing);
-        const currentRuntime = unsettled ? await settledDesignRuntime(workspaceId, frame) : designFrameRuntime(workspaceId, frame.file);
+        const currentRuntime = unsettled || refresh ? await settledDesignRuntime(workspaceId, frame) : designFrameRuntime(workspaceId, frame.file);
         if (!currentRuntime || (!accepted && !ownsPointer()) || cancelled)
           throw new Error("The layer move no longer owns its editing context.");
         const currentRevision =
@@ -514,8 +518,14 @@ export function startDesignLayoutDrag(input: {
       // destinations, including the cancellation baseline and pointer anchor.
       const current =
         measured ?? targets.find((target) => target.oid === details.oid);
-      if (current && !stopped) {
-        details = current;
+      if (refresh && (!current || current.tag !== originalDetails.tag ||
+        current.layout?.parentId !== originalDetails.layout?.parentId ||
+        ["position", "left", "top", "order", "transform", "translate"].some(
+          name => current.styles[name] !== originalDetails.styles[name],
+        )))
+        throw new Error("The layer changed during the move. Try the gesture again.");
+      if (current && !stopped) details = current;
+      if (current && !stopped && !refresh) {
         grab.x = (start.x - bounds.left) / initialZoom - current.rect.x;
         grab.y = (start.y - bounds.top) / initialZoom - current.rect.y;
       }
@@ -537,8 +547,38 @@ export function startDesignLayoutDrag(input: {
         zoom: input.zoom,
         preserveFreePosition: freePosition,
       });
-      if (moved && !stopped) schedule();
+      if (moved && !stopped && !refresh) schedule();
     })());
+  // A source write can replace the document while the pointer is down.
+  // Measure its own drop targets and keep the original grab point. The
+  // eventual write still checks the exact version we measured.
+  let refreshing: Promise<void> | null = null;
+  const refreshFrame = async () => {
+    if (refreshing) return refreshing;
+    const next = currentFrame();
+    if (!next || next.sourceVersion === sourceVersion || !sameGeometry(next) ||
+      designWorkspaceView(workspaceId).activeTheme !== selection.activeTheme ||
+      !isCurrentDesignPageOwner(pageOwner) || !ownsPointer() || cancelled) return;
+    refreshing = (async () => {
+      await restore();
+      if (cancelled || stopped) return;
+      room = null;
+      presentation = null;
+      capturing = suppressed = false;
+      copyPreview = null;
+      previewed.clear();
+      cutting.clear();
+      givenBack.length = 0;
+      lastKey = "";
+      latest = null;
+      details = originalDetails;
+      frame = next;
+      ready = null;
+      dirty = true;
+      await prepare(true);
+    })().finally(() => { refreshing = null; });
+    return refreshing;
+  };
   const move = (pointer: PointerEvent) => {
     if (pointer.pointerId !== event.pointerId || stopped) return;
     if (
@@ -737,6 +777,11 @@ export function startDesignLayoutDrag(input: {
     }
     const save = (async () => {
       await prepare();
+      if (refreshing || !frameIsCurrent()) {
+        await inFlight;
+        await refreshFrame();
+        assertCurrent();
+      }
       const settle = async () => {
         await inFlight;
         await flush();
@@ -761,6 +806,7 @@ export function startDesignLayoutDrag(input: {
           isCurrent,
           { ...point },
           duplicateNodeId,
+          frame,
         );
         if (duplicateNodeId) await runtime.clearPreviewStructure?.(transactionId).catch(() => {});
         if (!transferred) await restore();

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { linuxWorkload } from "./linux-workload";
 import { spawnPty } from "./host-pty";
 import type {
   RemoteAgentSignIn, RemoteAgentSignInOutcome, RemoteAgentSignInState, RemoteAgentsList,
@@ -177,9 +178,9 @@ export async function prepareHostSignIn(provider: HostSignInProvider, target: Ho
   const shell: IsolatedShell = (cwd, size) => {
     verify(runtime);
     if (runtime.interpreter) verify(runtime.interpreter);
-    const pty = runtime.interpreter
-      ? spawn(runtime.interpreter.executable, [runtime.executable, ...args], { cwd, env, ...size })
-      : spawn(runtime.executable, args, { cwd, env, ...size });
+    const command = runtime.interpreter?.executable ?? runtime.executable;
+    const argv = runtime.interpreter ? [runtime.executable, ...args] : args;
+    const pty = spawn(...linuxWorkload(command, argv, options.platform), { cwd, env, ...size });
     observed.started = true;
     let tail = "";
     return {
@@ -505,8 +506,11 @@ export class HostSignIns {
     return answer;
   }
 
-  get activeForUpdate(): boolean {
-    return this.running.size > 0 || this.unended.size > 0 || this.linkEnds.size > 0;
+  get activeForUpdate(): boolean { return this.updateCount > 0; }
+
+  get updateCount(): number {
+    // The same sign-in can be in the provider map and awaiting its terminal or link exit.
+    return Math.max(this.running.size, this.unended.size + this.linkEnds.size);
   }
 
   async stop(): Promise<void> {

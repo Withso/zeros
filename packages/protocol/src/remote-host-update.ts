@@ -10,12 +10,19 @@ export const HostVersionSchema = z.string().regex(/^[0-9A-Za-z][0-9A-Za-z .+-]{0
 export const HostUpdateOutcomeSchema = z.enum(['updated', 'no-space', 'download-failed', 'not-started', 'failed']);
 export type HostUpdateOutcome = z.infer<typeof HostUpdateOutcomeSchema>;
 
+const count = z.int().nonnegative();
+export const HostUpdateBlockersSchema = z.strictObject({
+  terminals: count, agents: count, signIns: count, installations: count,
+});
+export type HostUpdateBlockers = z.infer<typeof HostUpdateBlockersSchema>;
+
 export const HostUpdateSchema = z.strictObject({
   version: HostVersionSchema,
   /** The newest release its own signed feed has, when it is newer. */
   available: HostVersionSchema.optional(),
   /** `waiting`: asked for by a person or their app, and something still runs there. `by-hand`: nothing on that computer installs updates. */
   state: z.enum(['idle', 'waiting', 'updating', 'by-hand']),
+  blockers: HostUpdateBlockersSchema.optional(),
   lastUpdate: z.strictObject({ outcome: HostUpdateOutcomeSchema, at: z.int().nonnegative(), version: HostVersionSchema }).optional(),
 });
 export type HostUpdate = z.infer<typeof HostUpdateSchema>;
@@ -32,6 +39,6 @@ export const HOST_UPDATE_CHANGES = {
 } as const;
 export type HostUpdateChange = keyof typeof HOST_UPDATE_CHANGES;
 export const HOST_UPDATE_READS = {
-  'hostUpdate.show': { params: z.strictObject({}), result: HostUpdateSchema },
+  'hostUpdate.show': { params: z.strictObject({ includeBlockers: z.literal(true).optional() }), result: HostUpdateSchema },
 } as const;
 export type HostUpdateRead = keyof typeof HOST_UPDATE_READS;

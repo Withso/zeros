@@ -10,6 +10,7 @@ vi.mock("../../features/auth/auth-store", () => ({ getSession: async () => ({ ac
 vi.mock("../../features/team/team-store", () => ({ getOrganizationStoreGeneration: () => 0 }));
 vi.mock("../../features/team/control-plane", () => ({ CONTROL_PLANE_URL: "https://api.example.test", ControlPlaneError: class extends Error {} }));
 
+import { publishCloudRepositoryLayouts } from "../bridge/cloud-repository-routing";
 import { REMOTE_UNAVAILABLE_MESSAGE } from "../bridge/cloud-runtime-wire";
 import { createWorkspaceMediaReader, readWorkspaceFile, readWorkspaceImageThumbnail, writeWorkspaceFile } from "../files";
 import { listIgnoredEntries, listWorkspaceFiles, workspaceClone, workspaceInitRepo, workspaceInspectFolder } from "../git";
@@ -40,7 +41,10 @@ beforeEach(() => {
   mocks.bridge.send.mockReset();
   resetLocalCommandApprovalsForTests();
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  publishCloudRepositoryLayouts(new Map());
+  vi.unstubAllGlobals();
+});
 
 /** Zero native IPC, zero Local engine or relay frames, zero control-plane calls. */
 function untouched() {
@@ -107,6 +111,7 @@ describe("native file, Git, skill and Finder calls refuse remote values", () => 
     });
 
   it.each(["remote:notes.md", "REMOTE:x"])("treats %s as an ordinary file name in a Cloud workspace", async name => {
+    publishCloudRepositoryLayouts(new Map([[CLOUD_KEY, null]]));
     mocks.bridge.request.mockImplementation(async (message: { op?: string }) => ({
       type: "WORKSPACE_RESPONSE", ok: true,
       result: message.op === "file.write" ? { ok: true } : { kind: "text", path: name, bytes: 1, content: "x" },

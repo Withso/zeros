@@ -794,3 +794,58 @@ describe("gateway native system-instruction routing", () => {
     );
   });
 });
+it.each(["codex", "claude", "cursor"])(
+  "routes only Local Drive guidance to %s without embedding shared contents",
+  async (agentId) => {
+    const { upsertRepoByRoot } = await import("../../db/projects");
+    const { mkdirSync, writeFileSync, existsSync } = await import("node:fs");
+    const { buildFirstTurnInstructionBody, wrapSystemInstruction } =
+      await import("@zeros/protocol/system-instructions");
+    upsertRepoByRoot({ repoRoot: CWD });
+    const instruction = async (nativeLocal = true) => {
+      const gw = makeGateway(nativeLocal ? { ...testExecutionBoundary(), backend: "none" } : testExecutionBoundary());
+      const c = calls();
+      (gw as unknown as GwInternals).adapters.set(
+        agentId,
+        fakeAdapter({ agentId, native: agentId !== "cursor", sessionId: "drive", calls: c }),
+      );
+      try {
+        const session = await gw.newSession(agentId, { cwd: CWD });
+        if (agentId !== "cursor") return String(c.newSessionOpts[0]!.systemInstruction);
+        await gw.prompt(agentId, session.executionId, [text("hello")]);
+        return (c.prompts[0][0] as { text: string }).text;
+      } finally {
+        await gw.dispose();
+      }
+    };
+    const regular = buildFirstTurnInstructionBody({ workspaceDir: CWD });
+    const unchanged = agentId === "cursor" ? wrapSystemInstruction(regular) : regular;
+    try {
+      vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+      expect(await instruction()).toBe(unchanged);
+      vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+      expect(await instruction(false)).toBe(unchanged);
+      vi.stubEnv("ZEROS_HOST_PROFILE", "host");
+      expect(await instruction()).toBe(unchanged);
+      vi.stubEnv("ZEROS_HOST_PROFILE", undefined);
+      const dir = path.join(CWD, ".context/drive");
+      expect(await instruction()).toContain("There is no .context/drive/MEMORY.md yet");
+      expect(existsSync(path.join(dir, "MEMORY.md"))).toBe(false);
+      mkdirSync(dir, { recursive: true });
+      for (const file of ["MEMORY.md", "AGENTS.md"]) writeFileSync(path.join(dir, file), "INERT_SHARED_CONTENT");
+      const guide = await instruction();
+      expect(guide).toContain("Read .context/drive/MEMORY.md first");
+      expect(guide).toContain(".context/drive/AGENTS.md");
+      expect(guide).toContain("when you may write files");
+      expect(guide).toContain("normal file tools");
+      expect(guide).toContain("already in the Drive");
+      expect(guide).toContain("8 KB");
+      expect(guide).not.toContain("INERT_SHARED_CONTENT");
+      expect(guide).not.toContain("suggest adding it");
+      writeFileSync(path.join(dir, ".zeros-drive"), "another");
+      expect(await instruction()).toBe(unchanged);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);

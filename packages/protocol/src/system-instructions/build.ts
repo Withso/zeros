@@ -8,6 +8,7 @@ import {
   SYSTEM_INSTRUCTION_CLOSE,
   SYSTEM_INSTRUCTION_OPEN,
   WORKSPACE_PREAMBLE,
+  WORKSPACE_DOCS_NOTICE,
   WORKSPACE_REPOSITORIES_TARGET_LINE,
   WORKSPACE_TARGET_BRANCH_LINE,
 } from "./templates";
@@ -23,6 +24,7 @@ export interface FirstTurnInstructionInput {
   targetBranch?: string | null;
   /** Two or more replace the single target branch (a cloud workspace of several repositories). */
   repositories?: readonly WorkspaceRepositoryTarget[];
+  driveGuide?: string;
   /** /add-dir grants additional directories separately from this awareness notice. */
   additionalDirectories?: readonly string[];
   /** Read from [prompts] general through the send path. */
@@ -58,6 +60,7 @@ export function buildWorkspacePreamble(input: {
   workspaceDir: string;
   targetBranch?: string | null;
   repositories?: readonly WorkspaceRepositoryTarget[];
+  driveGuide?: string;
 }): string {
   const branch = input.targetBranch?.trim() || "origin/main";
   const repositories = input.repositories ?? [];
@@ -73,7 +76,8 @@ export function buildWorkspacePreamble(input: {
             .join(", "),
         )
       : WORKSPACE_TARGET_BRANCH_LINE.split("{TARGET_BRANCH}").join(branch);
-  return WORKSPACE_PREAMBLE.split("{TARGET_BRANCH_LINE}")
+  const preamble = input.driveGuide ? WORKSPACE_PREAMBLE.split(WORKSPACE_DOCS_NOTICE).join(input.driveGuide) : WORKSPACE_PREAMBLE;
+  return preamble.split("{TARGET_BRANCH_LINE}")
     .join(targetLine)
     .split("{WORKSPACE_DIR}")
     .join(input.workspaceDir);

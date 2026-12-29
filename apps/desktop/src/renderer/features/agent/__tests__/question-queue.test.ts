@@ -253,6 +253,13 @@ describe("buildQuestionStamp", () => {
     });
   });
 
+  it("tells a stopped turn's question from a skipped one", () => {
+    expect(buildQuestionStamp(request, { outcome: "dismissed", stopped: true })).toEqual({
+      outcome: "skipped",
+      stopped: true,
+    });
+  });
+
   it("retains an explicit decline as a distinct transcript outcome", () => {
     expect(buildQuestionStamp(request, { outcome: "declined" })).toEqual({
       outcome: "declined",

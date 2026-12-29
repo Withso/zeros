@@ -3,8 +3,9 @@ import type { DesignOperation } from "@zeros/design-core";
 import { designIntrinsicPlacementStyles } from "@zeros/protocol/design-relocation";
 import { borderSize, cssSize, designIntrinsicSizing, designLayoutConstraint, designLayoutMode } from "./design-layout-values";
 import { designComponentPartOf, designComponentSlotOf } from "@zeros/protocol/design-runtime";
+import { designLayersStand, designWrapFlowOperations, isDesignListEntry } from "./design-flow-wrap";
 import { designRelocatedBorderStyles } from "./design-movement-geometry";
-import { designRuntimeLayerLabel } from "./design-layer-label";
+import { designRuntimeLayerLabel, isDesignTextTag } from "./design-layer-label";
 
 type Point = { x: number; y: number };
 
@@ -22,12 +23,13 @@ export function designWrapInFlow(parent: DesignRuntimeNodeDetails, nodes: readon
     (!canInsertDesignFrame(parent) && parent.tag !== "body") || nodes.some(n => n.layout?.parentId !== parent.oid ||
       !n.layout || !Number.isFinite(n.layout.x) || !Number.isFinite(n.layout.y) || designComponentPartOf(n.oid) || n.shadow))
     throw new Error("Select editable layers with the same parent to wrap in flow.");
-  const pos = nodes.map(n => ({ n, x: n.layout!.x, y: n.layout!.y, w: borderSize(n, "x"), h: borderSize(n, "y") }));
+  const pos = nodes.map(n => ({ n, x: n.layout!.x, y: n.layout!.y, w: n.box?.width ?? n.rect.width, h: borderSize(n, "y") }));
   const left = Math.min(...pos.map(n => n.x)), top = Math.min(...pos.map(n => n.y));
   const column = Math.max(...pos.map(n => n.y)) - top > Math.max(...pos.map(n => n.x)) - left;
   pos.sort((a, b) => column ? a.y - b.y : a.x - b.x);
   const gaps = pos.slice(1).map((v, i) => column ? v.y - pos[i]!.y - pos[i]!.h : v.x - pos[i]!.x - pos[i]!.w);
-  const gap = gaps.length ? Math.max(0, Math.round(gaps.reduce((a,b) => a+b, 0) / gaps.length)) : 0;
+  const space = gaps.length ? Math.round(gaps.reduce((a,b) => a+b, 0) / gaps.length) : 0;
+  const gap = Math.max(0, space);
   // Layers that still reserve their space (block or flex flow alike) hand
   // that slot to the wrapper; only an all-free selection stays free.
   const inFlow = !nodes.every(n => n.styles.position === "absolute" || n.styles.position === "fixed");
@@ -49,44 +51,46 @@ export function designWrapInFlow(parent: DesignRuntimeNodeDetails, nodes: readon
   const reanchors = staticParent && (dx === null || dy === null);
   const placement = inFlow ? "position:relative;"
     : `position:absolute;left:${Math.round(left + (reanchors ? 0 : dx ?? 0))}px;top:${Math.round(top + (reanchors ? 0 : dy ?? 0))}px;`;
-  const style = `${placement}display:flex;flex-direction:${column ? "column" : "row"};gap:${gap}px;align-items:flex-start;width:max-content;height:max-content;`;
+  const style = `${placement}display:flex;flex-direction:${column ? "column" : "row"};gap:${gap}px;align-items:flex-start;width:max-content;height:max-content;box-sizing:border-box;`;
   const ops: DesignOperation[] = [];
   const update = (nodeId: string, styles: Record<string, string>) => ops.push({ type: "node.set-styles", operationId: crypto.randomUUID(),
     nodeId, styles, scope: "inline", responsiveContext: "base", stateContext: "default" });
   if (reanchors) update(parent.oid, { position: "relative" });
   ops.push({ type: "node.set-html", operationId: crypto.randomUUID(), nodeId: parent.oid, mode: "append", html: `<div data-oid="${id}" style="${style}"></div>` },
     { type: "node.move", operationId: crypto.randomUUID(), nodeId: id, parentId: parent.oid, beforeId: slot.oid });
-  for (const { n, w, h } of pos) {
+  // The gap already holds the margins between two layers. Layers that overlap
+  // have no gap, there the margins stay.
+  const counted = (n: DesignRuntimeNodeDetails, at: number): Record<string, string> => Object.fromEntries(space < 0 ? [] : [
+    ...at > 0 ? [column ? "Top" : "Left"] : [], ...at < pos.length - 1 ? [column ? "Bottom" : "Right"] : [],
+  ].flatMap((side) => Number.parseFloat(n.styles[`margin${side}`] ?? "") ? [[`margin-${side.toLowerCase()}`, "0px"]] : []));
+  for (const [at, { n, w, h }] of pos.entries()) {
     ops.push({ type: "node.move", operationId: crypto.randomUUID(), nodeId: n.oid, parentId: id, beforeId: null });
     update(n.oid, { position: "relative", left: "auto", top: "auto", right: "auto", bottom: "auto", order: "0", flex: "0 0 auto",
-      width: cssSize(n, "x", w), height: cssSize(n, "y", h), ...designIntrinsicPlacementStyles(designIntrinsicSizing(n)) });
+      width: cssSize(n, "x", w, true), height: cssSize(n, "y", h), ...counted(n, at), ...designIntrinsicPlacementStyles(designIntrinsicSizing(n)) });
   }
   return ops;
 }
 
-/** Wrap free selected layers in a transparent group or frame without moving
- * what is painted. Flow children are deliberately rejected: their auto-layout
- * parent owns their position. */
+/** Wrap the selected layers in a transparent group or frame without moving
+ * what is painted. */
 export function designWrapSelectionOperations(
   parent: DesignRuntimeNodeDetails,
   nodes: readonly DesignRuntimeNodeDetails[],
   id: string,
   kind: "group" | "frame",
+  /** All layers of the parent, for those that stand in its row or column. */
+  siblings: readonly DesignRuntimeNodeDetails[] = nodes,
 ): DesignOperation[] {
+  if (nodes.some(isDesignListEntry)) throw new Error("Select the whole list or table, or layers inside one entry.");
+  const stand = designLayersStand(nodes);
   if (
-    !nodes.length ||
+    stand === null ||
+    nodes[0]!.layout!.parentId !== parent.oid ||
     !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
-    (!canInsertDesignFrame(parent) && parent.tag !== "body") ||
-    nodes.some(
-      (node) =>
-        node.layout?.parentId !== parent.oid ||
-        !node.layout ||
-        node.shadow ||
-        designComponentPartOf(node.oid) !== null ||
-        node.styles.position !== "absolute",
-    )
+    (!canInsertDesignFrame(parent) && parent.tag !== "body")
   )
-    throw new Error("Select freely positioned layers with the same parent to group.");
+    throw new Error("Select layers of one row or column, or free layers with the same parent.");
+  if (stand === "flow") return designWrapFlowOperations(parent, nodes, id, kind, siblings);
   const boxes = nodes.map((node) => ({
     node,
     x: node.layout!.x,
@@ -189,6 +193,14 @@ export function designUngroupOperations(
   const joinsFlow = group.styles.position === "relative" || group.styles.position === "static";
   const space = group.parentCoordinateSpace === undefined ? parent.childCoordinateSpace : group.parentCoordinateSpace;
   for (const child of children) {
+    if (joinsFlow && !transformed && !["absolute", "fixed"].includes(child.styles.position ?? "")) {
+      // It was in the group's row, and goes on in the row around it.
+      operations.push({ type: "node.move", operationId: crypto.randomUUID(), nodeId: child.oid, parentId: parent.oid, beforeId: group.oid });
+      const order = group.styles.order || "0";
+      if ((child.styles.order || "0") !== order) operations.push({ type: "node.set-styles", operationId: crypto.randomUUID(), nodeId: child.oid,
+        styles: { order }, scope: "inline", responsiveContext: "base", stateContext: "default" });
+      continue;
+    }
     const margin = {
       x: Number.parseFloat(child.styles.marginLeft ?? "") || 0,
       y: Number.parseFloat(child.styles.marginTop ?? "") || 0,
@@ -266,7 +278,7 @@ export function canInsertDesignFrame(
   parent: DesignRuntimeNodeDetails,
 ): boolean {
   return canMoveDesignLayersIn(parent) && parent.styles.display !== "contents" &&
-    (designComponentSlotOf(parent.oid) !== null || designRuntimeLayerLabel(parent) === "Frame");
+    (designComponentSlotOf(parent.oid) !== null || designRuntimeLayerLabel(parent) === "Frame" && !isDesignTextTag(parent.tag));
 }
 
 /** Whether the layers inside can change places. */

@@ -9,6 +9,8 @@ import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuShortcut,
 } from "../../shared/ui/primitives/context-menu";
 import { Braces, BringToFront, Check, Component, Copy, Duplicate, Eye, EyeClosed, Frame, Image, Search, SendToBack, Spline, Type } from "./design-icons";
+import { requestAppPalette } from "../../shell/palette-requests";
+import { useShortcutText } from "../../state/shortcuts";
 import { designCommand, pressDesignKeys } from "./design-palette";
 import { DesignComponentSign } from "./design-component-sign";
 import type { DesignLayerLabel } from "./design-layer-label";
@@ -42,15 +44,16 @@ export function designMenuTarget(input: {
 
 interface Row { label: string; Icon: ComponentType; shortcut?: string; run(): void }
 
-export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, hiding, canvas, main, onClose, onSelectLayer, onSelectFrame, onMakeComponent, onShowCode, onDuplicateIndependent }: {
+export function DesignCanvasMenu({ open, anchor, frame, layers, selected, stands, hiding, canvas, main, onClose, onSelectLayer, onSelectFrame, onMakeComponent, onShowCode, onDuplicateIndependent }: {
   open: boolean;
   anchor: MenuAnchor;
   frame: { title: string };
   layers: readonly DesignCanvasMenuLayer[];
   /** The selected layers of the frame; none for the frame itself. */
   selected: readonly string[];
-  /** They can be wrapped in a frame, and change places front to back. */
-  free: boolean;
+  /** How they stand in their parent: free ones change places front to back,
+   * and those of a row or a column can be put in a frame too. */
+  stands: "free" | "flow" | null;
   hiding: DesignSelectionHiding | null;
   canvas: RefObject<HTMLElement>;
   /** The way from an instance to its main component. */
@@ -63,6 +66,7 @@ export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, 
   onDuplicateIndependent: (() => void) | null;
 }) {
   const chosen = useRef<(() => void) | null>(null);
+  const commandsKeys = useShortcutText("command-palette");
   const command = (id: string, Icon: Row["Icon"], name?: string): Row => {
     const { label, shortcut, press } = designCommand(id);
     return { label: name ?? label, shortcut, Icon, run: () => { if (canvas.current) pressDesignKeys(canvas.current, press); } };
@@ -75,14 +79,14 @@ export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, 
       ...(onDuplicateIndependent ? [{ label: "Duplicate as independent frame", Icon: Duplicate, run: onDuplicateIndependent }] : []),
       ...(hiding ? [command("hide", hiding.hidden ? Eye : EyeClosed, hiding.hidden ? "Show" : "Hide")] : []),
     ],
-    free || selected.length === 0 ? [command("front", BringToFront), command("back", SendToBack)] : [],
+    stands === "free" || selected.length === 0 ? [command("front", BringToFront), command("back", SendToBack)] : [],
     [
       ...(main ? [{ label: main.label, Icon: Component, run: main.open }] : []),
       ...(onMakeComponent ? [{ label: "Make component", Icon: Component, run: onMakeComponent }] : []),
-      ...(free ? [command("frame-selection", Frame)] : []),
+      ...(stands ? [command("frame-selection", Frame)] : []),
       ...(onShowCode ? [{ label: "Show the code", Icon: Braces, run: onShowCode }] : []),
     ],
-    [{ label: "All commands", shortcut: "⌘K", Icon: Search, run: () => { if (canvas.current) pressDesignKeys(canvas.current, { key: "k", meta: true }); } }],
+    [{ label: "All commands", shortcut: commandsKeys, Icon: Search, run: () => requestAppPalette("commands") }],
   ];
   return (
     <ContextMenu open={open} anchor={anchor} modal={false} onOpenChange={(next) => { if (!next) onClose(); }}>

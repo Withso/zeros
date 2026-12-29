@@ -26,6 +26,25 @@ export class GithubTemporaryError extends HttpError {
   }
 }
 
+const BACKOFF_MAX_MS = 15 * 60_000, BACKOFF_ENTRIES = 1_000;
+/** Once GitHub limits what is asked under a key, asks nothing more under it until the pause GitHub named is over. */
+export class GithubBackoff {
+  private readonly paused = new Map<string, number>();
+  async run<T>(key: string, ask: () => Promise<T>): Promise<T> {
+    const until = this.paused.get(key) ?? 0;
+    if (until > Date.now()) throw new GithubTemporaryError("github_rate_limited", until - Date.now());
+    try { return await ask(); }
+    catch (error) {
+      if (error instanceof GithubTemporaryError && error.code === "github_rate_limited") {
+        const now = Date.now();
+        for (const [entry, at] of this.paused) if (at <= now || this.paused.size >= BACKOFF_ENTRIES) this.paused.delete(entry);
+        this.paused.set(key, now + Math.min(error.retryAfterMs, BACKOFF_MAX_MS));
+      }
+      throw error;
+    }
+  }
+}
+
 export function githubRetryAfter(response: Response, now = Date.now()): number {
   const value = response.headers.get("retry-after");
   const seconds = value && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) * 1000 : NaN;

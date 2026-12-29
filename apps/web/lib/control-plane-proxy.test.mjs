@@ -244,3 +244,15 @@ test("a non-JSON upstream response is released before proxy rejection", async ()
   assert.equal(await jsonContentTypeOrCancel(response), null);
   assert.equal(cancelled, true);
 });
+
+test("only Ops can use the four exact plan operations", () => {
+  const base = "/v1/ops/organizations";
+  for (const [path, allowed] of [["/find", "POST"], ["/internal", "GET"], [`/${ORG}/plan/preview`, "POST"], [`/${ORG}/plan`, "PUT"]]) {
+    for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
+      assert.equal(allowedOpsControlPlaneRoute(method, base + path), method === allowed);
+      assert.equal(allowedControlPlaneRoute(method, base + path), false);
+      assert.equal(allowedOpsControlPlaneRoute(method, base + path + "/extra"), false);
+    }
+  }
+  assert.equal(allowedOpsControlPlaneRoute("PUT", base + "/other/plan"), false);
+});

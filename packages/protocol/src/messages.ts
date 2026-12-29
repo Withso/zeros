@@ -38,6 +38,8 @@ import type {
 } from "./containment";
 import type { CloudFailure, CloudProviderFailure } from "./cloud-failure";
 
+export const LOCAL_QUEUE_CAPABILITY = "local.chatQueue.v1";
+
 export type MessageSource = "browser" | "engine";
 
 // Browser-visible registry fields, redeclared so the browser bundle never
@@ -99,6 +101,8 @@ export interface BridgeRegistryAgent {
   apiKeySource?: ProviderApiKeySource;
   /** Active Local Claude route. AWS credentials stay with the CLI. */
   bedrockRegion?: string;
+  /** The same for Google Cloud Vertex AI. Google credentials stay with the CLI. */
+  vertexRegion?: string;
   /** Present when Zeros could not execute the authentication probe. This is an
    * infrastructure result, not proof that the provider rejected credentials;
    * `authenticated` is intentionally absent in this state. */
@@ -154,6 +158,8 @@ export interface EnrichedRegistryAgent extends RegistryAgent {
   apiKeySource?: ProviderApiKeySource;
   /** Active Local Claude route. AWS credentials stay with the CLI. */
   bedrockRegion?: string;
+  /** The same for Google Cloud Vertex AI. Google credentials stay with the CLI. */
+  vertexRegion?: string;
   /** See BridgeRegistryAgent.authenticationUnavailableReason. */
   authenticationUnavailableReason?: string;
   /** See BridgeRegistryAgent.runtimeUnavailableReason — set when the agent's own
@@ -214,6 +220,8 @@ export interface WorkspaceResourcesMessage extends BaseMessage {
 export interface DbChangedMessage extends BaseMessage {
   type: "DB_CHANGED";
   kinds: string[];
+  /** A queued edit being undone. Leave all other waiting prompts in place. */
+  undoneEditId?: string;
   reviewDeletion?: import("./code-review-contract").CodeReviewDeletion;
   /** For a "workspaces" change: opaque engine workspace ids whose Git/file
    * state changed. Omitted when the producer cannot identify an exact row
@@ -299,7 +307,7 @@ export interface EngineErrorMessage extends BaseMessage {
 export interface ConnectedMessage extends BaseMessage {
   type: "CONNECTED";
   capabilities: string[];
-  /** Client's bridge protocol version. Absent = legacy, assumed compatible. */
+  /** Bridge version required by this greeting. Absent = legacy, assumed compatible. */
   protocolVersion?: number;
   /** Access token for account-binding (relay clients; engine-verified post-
    *  decryption so the relay stays blind). */
@@ -564,6 +572,8 @@ export interface AgentSteerMessage extends BaseMessage {
   /** Renderer's local user-message id — same contract as
    *  AGENT_PROMPT.userMessageId. */
   userMessageId?: string;
+  /** Local reload only. A missing attempt must never start a new delivery. */
+  receiptOnly?: boolean;
   /** Stable across retries of one steering attempt, new after a queued receipt. */
   attemptId?: string;
 }
@@ -913,6 +923,9 @@ export interface AgentSessionsListMessage extends BaseMessage {
 
 export interface AgentSessionLoadedMessage extends BaseMessage {
   type: "AGENT_SESSION_LOADED";
+  actingUserId?: string;
+  /** Cloud context-compact-v1, sampled at session adoption. */
+  canCompact?: boolean;
   requestId: string;
   agentId: string;
   sessionId: string;
@@ -936,6 +949,8 @@ export interface AgentAgentsListMessage extends BaseMessage {
 
 export interface AgentSessionCreatedMessage extends BaseMessage {
   type: "AGENT_SESSION_CREATED";
+  /** Cloud context-compact-v1, sampled at session adoption. */
+  canCompact?: boolean;
   requestId: string;
   agentId: string;
   session: NewSessionResponse;
@@ -1004,6 +1019,7 @@ export interface AgentBoundaryPortOpenedMessage extends BaseMessage {
 
 export interface AgentPermissionRequestMessage extends BaseMessage {
   type: "AGENT_PERMISSION_REQUEST";
+  actingUserId?: string;
   agentId: string;
   permissionId: string;
   request: RequestPermissionRequest;
@@ -1025,6 +1041,8 @@ export interface CardAnsweredBy {
  * exists and advance any concurrently queued helper gate. */
 export interface AgentPermissionSettledMessage extends BaseMessage {
   type: "AGENT_PERMISSION_SETTLED";
+  permission?: import("./cloud-v2-relay").PermissionRecord;
+  result?: import("./cloud-v2-relay").InteractionResult;
   agentId: string;
   permissionId: string;
   sessionId: string;
@@ -1039,6 +1057,7 @@ export interface AgentPermissionSettledMessage extends BaseMessage {
  *  and answers via AGENT_QUESTION_RESPONSE. */
 export interface AgentQuestionRequestMessage extends BaseMessage {
   type: "AGENT_QUESTION_REQUEST";
+  actingUserId?: string;
   agentId: string;
   questionId: string;
   request: QuestionRequest;
@@ -1055,6 +1074,7 @@ export interface AgentQuestionRequestMessage extends BaseMessage {
  *  already dequeued by answering. */
 export interface AgentQuestionSettledMessage extends BaseMessage {
   type: "AGENT_QUESTION_SETTLED";
+  result?: import("./cloud-v2-relay").InteractionResult;
   agentId: string;
   questionId: string;
   outcome: QuestionOutcome;
@@ -1155,6 +1175,8 @@ export interface BridgeAgentFailure {
   advice?: string;
   /** Epoch ms when a provider rate limit resets, when the provider said. */
   retryAt?: number;
+  /** Epoch ms when the person's own usage limit resets, when the provider said. */
+  limitResetsAt?: number;
   exit?: {
     code: number | null;
     signal: string | null;
@@ -1202,6 +1224,7 @@ export interface WorkspaceErrorMessage extends BaseMessage {
   context?: { archiveInUse: true } | { unpushedHead: string } | {
     /** Submodules with files or commits an archive can't keep. Answer with `confirmedSubmodules`. */
     unsavedSubmodules: string[];
+    archiveLoss?: import("./remote-archive").ArchiveLoss;
   } | {
     /** Local only: GitHub over SSH was blocked and HTTPS can be offered. Answer with `git.githubHttps`. */
     githubHttpsOffer: string;
@@ -1298,6 +1321,9 @@ export interface PtyWriteMessage extends BaseMessage {
   data: string;
   /** Older clients omit this field, and their writes count as person activity. */
   inputSource?: "user" | "auto";
+  /** Clear the terminal's screen, history and saved output before writing `data`. Sent with empty `data` and no
+   *  `inputSource`: an older engine or worker then writes nothing, and the relay never joins it to typed input. */
+  clear?: true;
 }
 export interface PtyResizeMessage extends BaseMessage {
   type: "PTY_RESIZE";
@@ -1316,6 +1342,8 @@ export interface PtyDataMessage extends BaseMessage {
   /** Cloud: the stream offset at the end of `data`, counted in UTF-16 code units of every PTY_DATA of this
    *  stream. Only offsets a frame carried can be resumed from. */
   outputOffset?: number;
+  /** The terminal was cleared at this point of its output; `data` is empty. */
+  clear?: true;
 }
 /** Infrastructure failures are distinct from a shell that ran and exited.
  *  Optional for backward compatibility with older engines/clients, where an
@@ -1433,6 +1461,7 @@ export type BridgeMessage =
   | AgentSetModeMessage
   | AgentSetModelMessage
   | AgentCompactMessage
+  | (BaseMessage & { type: "LOCAL_CHAT_QUEUE_STATE"; chatId: string; pending: boolean })
   | AgentUpdateConfigMessage
   | AgentMemorySettingsReadMessage
   | AgentMemorySettingsUpdateMessage

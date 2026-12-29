@@ -12,12 +12,14 @@ const openInput = {
   sessionId: "execution-1", cwd: process.cwd(), model: "fixture-model",
   proxy: { baseUrl: "http://127.0.0.1:1/v1", token: "offline-placeholder" },
 };
-function setup({ modelListUnavailable, ...options }: {
+function setup({ modelListUnavailable, steerReceipts, ...options }: {
+  steerReceipts?: boolean;
   requestTimeoutMs?: number; interruptTimeoutMs?: number; environment?: NodeJS.ProcessEnv; modelListUnavailable?: boolean;
 } = {}) {
   const driver = new CodexDriver({
     command: process.execPath,
-    args: [fileURLToPath(new URL("./fixtures/app-server.mjs", import.meta.url)), ...(modelListUnavailable ? ["--fixture-model-list-unavailable"] : [])],
+    args: [fileURLToPath(new URL("./fixtures/app-server.mjs", import.meta.url)), ...(modelListUnavailable ? ["--fixture-model-list-unavailable"] : []),
+      ...(steerReceipts ? ["--steer-receipts"] : [])],
     environment: {},
     ...options,
   });
@@ -377,6 +379,28 @@ describe("Codex driver with an offline app-server process", () => {
     expect(await pending).toMatchObject({ stopReason: "cancelled" });
   });
 
+  it.each(["read", "before ack", "stop", "read at stop", "end"])(
+    "confirms only the identified steer in the active turn (%s)", async action => {
+      const { driver, events } = setup({ steerReceipts: true });
+      await driver.open(openInput);
+      const turn = driver.prompt(content("wait"));
+      await expect.poll(() => prose(events)).toBe("working");
+      const outcomes: string[] = [];
+      const send = (value: string) => driver.steer(content(value)).then(result => outcomes.push(result));
+      const first = send(action);
+      const second = send("hold");
+      const read = action === "read" || action === "before ack";
+      if (action !== "end") {
+        await expect.poll(() => prose(events)).toBe(read ? "working accepted accepted" : "working accepted");
+        expect(outcomes).toEqual(read ? ["delivered"] : []);
+        await driver.interrupt();
+      }
+      await Promise.all([turn, first, second]);
+      expect(outcomes).toEqual([read || action === "read at stop" ? "delivered" : "queued", "queued"]);
+      expect(prose(events)).toBe(read ? "working accepted accepted" : "working accepted");
+    },
+  );
+
   it("steers an active turn and does not claim delivery when idle or stopping", async () => {
     const { driver, events } = setup();
     await driver.open(openInput);
@@ -478,6 +502,17 @@ it("holds a string-id native question while streaming notifications and returns 
   expect(prose(events)).toBe('waiting{"answers":{"route":{"answers":["B","custom"]}}}');
 });
 
+it("interrupts Codex before it releases the open question of a stopped turn", async () => {
+  const { driver, events } = setup();
+  await driver.open({ ...openInput, onQuestion: () => new Promise<QuestionResponse>(() => {}) });
+  const turn = driver.prompt(content("question-roundtrip"));
+  await expect.poll(() => prose(events)).toContain("waiting");
+  const write = vi.spyOn((driver as unknown as { rpc: { write(frame: { method?: string; result?: unknown }): void } }).rpc, "write");
+  await driver.interrupt();
+  await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
+  expect(write.mock.calls.map(([frame]) => frame.method ?? frame.result).slice(0, 2)).toEqual(["turn/interrupt", { answers: { route: { answers: [] } } }]);
+});
+
 it("asks an MCP server's form in the chat's question card and sends the answer back (D47)", async () => {
   const { driver, events } = setup();
   let answer!: (response: QuestionResponse) => void;
@@ -485,9 +520,11 @@ it("asks an MCP server's form in the chat's question card and sends the answer b
   await driver.open({ ...openInput, onQuestion });
   const turn = driver.prompt(content("elicitation-roundtrip"));
   await expect.poll(() => prose(events)).toContain("waiting");
+  expect(onQuestion).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+    expect.objectContaining({ requestedSchema: expect.objectContaining({ required: ["file"] }) }));
   expect(onQuestion).toHaveBeenCalledOnce();
   expect(onQuestion.mock.calls[0]![0]).toMatchObject({ toolCallId: "mcp-elicitation:request-elicitation", nativeRequestId: "request-elicitation",
-    blocking: true, allowDecline: true, questions: [{ id: "file", header: "Figma" }] });
+    blocking: true, allowDecline: true, questions: [{ id: "file", header: "Figma", mcpField: { type: "string" } }] });
   answer({ outcome: { outcome: "answered", answers: [{ questionId: "file", selectedOptionIds: [], freeText: "Design system v2" }] } });
   await turn;
   expect(prose(events)).toBe('waiting{"action":"accept","content":{"file":"Design system v2"},"_meta":null}');

@@ -8,7 +8,7 @@ import { isIP } from "node:net";
 import type pg from "pg";
 
 import type { Config } from "./config.js";
-import { configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessOpen, configureRemoteAccessPaused } from "./db-context.js";
+import { configureOrganizationPlans, configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessOpen, configureRemoteAccessPaused } from "./db-context.js";
 import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
@@ -69,6 +69,7 @@ import { RailwayWorkOSProvider } from "./workos-provider.js";
 import { createAccountRecoveryRoutes } from "./account-recovery.js";
 import { createDeletionLifecycleRoutes } from "./deletion-lifecycle.js";
 import { createOpsRoutes } from "./ops.js";
+import { createOpsPlanRoutes } from "./ops-plans.js";
 import {
   PostgresSecurityEventBroker,
   createSecurityEventRoutes,
@@ -117,7 +118,7 @@ const cloudTokenBucket = createPrivateRateLimitKey();
 // upstream or request data. Diagnostics admit only known causes.
 const CLOUD_DIAGNOSTIC_CODES = new Set([
   "agent_credentials_unavailable",
-  "auth_unavailable", "authentication_temporarily_unavailable", "boat_credit_limit",
+  "auth_unavailable", "authentication_temporarily_unavailable", "boat_credit_limit", "bot_source_unverified",
   "cloud_agent_credential_busy", "cloud_github_unavailable", "configuration_changing",
   "github_bad_response", "github_cloud_not_configured", "github_invalid_response", "github_not_configured",
   "github_oauth_failed", "github_refresh_pending", "github_refresh_uncertain", "github_repository_invalid",
@@ -140,6 +141,7 @@ export function createApp(
   dependencies: CreateAppDependencies = {},
 ): ControlPlaneApp {
   configureCloudTeamOwnership(pool, config.cloudV2?.teamOwnership === true);
+  configureOrganizationPlans(pool, config.organizationPlans === true);
   configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
   configureRemoteAccessPaused(pool, config.remoteMachines?.paused === true);
   configureRemoteAccessOpen(pool, config.remoteMachines?.everyone === true);
@@ -528,15 +530,8 @@ export function createApp(
   if (iosScheme) app.route("/", createIosPushRoutes(pool, iosScheme, pushKeys));
   app.route("/", createDeletionLifecycleRoutes(pool));
   if (config.workos?.opsOrigin) {
-    app.route(
-      "/",
-      createOpsRoutes(
-        pool,
-        config.deploymentChannel === "development"
-          ? "development"
-          : config.deploymentChannel,
-      ),
-    );
+    app.route("/", createOpsPlanRoutes(pool, config.organizationPlanOps === true));
+    app.route("/", createOpsRoutes(pool, config.deploymentChannel, config));
   }
   app.route(
     "/",
@@ -577,6 +572,8 @@ export function createApp(
         console.error("[cloud-v2] request failed", { code: CLOUD_DIAGNOSTIC_CODES.has(err.code) ? err.code : "unclassified", status: err.status });
         if (err.status === 503 && err.code === "agent_credentials_unavailable")
           return c.json({ error: { code: "agent_credentials_unavailable", message: "Execution credentials are temporarily unavailable" } }, 503);
+        if (err.status === 503 && err.code === "bot_source_unverified")
+          return c.json({ error: { code: "bot_source_unverified", message: "Couldn’t verify repository access. Try again." } }, 503);
         return c.json({ error: { code: "cloud_workspace_unavailable", message: "The cloud workspace is temporarily unavailable" } }, err.status);
       }
       return c.json(

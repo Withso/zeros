@@ -12,10 +12,17 @@ import { clearSavedTerminalHistory, clearTerminalFolders, startTerminalHistory, 
 
 const transport = vi.hoisted(() => ({
   create: vi.fn(),
-  exit: undefined as ((event: { sessionId: string; exitCode: number; signal: null }) => void) | undefined,
+  exit: undefined as ((event: { sessionId: string; exitCode: number | null; signal: null; idle?: boolean }) => void) | undefined,
   replies: vi.fn(),
-  data: undefined as ((event: { sessionId: string; data: string }) => void) | undefined,
+  clear: vi.fn(),
+  data: undefined as ((event: { sessionId: string; data: string; clear?: true }) => void) | undefined,
   openUrl: vi.fn(),
+  info: vi.fn(() => "notice"),
+}));
+
+vi.mock("../../../shared/ui/primitives/elements/toast", async (original) => ({
+  ...await original<typeof import("../../../shared/ui/primitives/elements/toast")>(),
+  toast: { info: transport.info, isShown: () => true },
 }));
 
 vi.mock("@xterm/xterm", async () => {
@@ -47,10 +54,16 @@ vi.mock("@xterm/xterm", async () => {
       }
       keepsKey(options: KeyboardEventInit) {
         const event = new KeyboardEvent("keydown", { cancelable: true, ...options });
-        return { forwarded: this.keyHandler?.(event) !== false, event };
+        let forwarded = false;
+        const shell = () => { forwarded = this.keyHandler?.(event) !== false; };
+        this.host.addEventListener("keydown", shell);
+        this.host.dispatchEvent(event);
+        this.host.removeEventListener("keydown", shell);
+        return { forwarded, event };
       }
       refresh() {}
       focus() {}
+      hasSelection() { return false; }
       onKey(listener: () => void) {
         this.keys.add(listener);
         return { dispose: () => this.keys.delete(listener) };
@@ -79,6 +92,7 @@ vi.mock("../../../platform/pty", () => ({
   ptyKill: async () => {},
   ptyResize: async () => {},
   ptyWrite: transport.replies,
+  ptyClear: transport.clear,
   onPtyExit: async (listener: typeof transport.exit) => {
     transport.exit = listener;
     return () => {};
@@ -193,8 +207,9 @@ async function prepareToQuit() {
   await Promise.all([...quitPreparers].map((prepare) => prepare()));
 }
 
-describe.each(placements)("terminal interactions in %s", (_placement, folder) => {
-  it("activates wrapped plain links and OSC 8 links through the host browser on Command-click", async () => {
+const remote = cloud.replace("cloud:", "remote:");
+describe.each([...placements, ["Remote fixture", remote] as const])("terminal links in %s", (_placement, folder) => {
+  it("routes wrapped links and hidden destinations from the terminal’s own workspace", async () => {
     const id = createSession(folder);
     const term = await mount(folder, id, { pid: 1, prompt: "" });
     const url = `http://localhost:5173/${"path/".repeat(16)}page`;
@@ -210,9 +225,24 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
     handler.activate(click, "https://example.org/docs", range);
     handler.activate(click, "file:///Users/test/private", range);
     handler.activate(click, "https://user:secret@example.org/", range);
-    expect(transport.openUrl.mock.calls).toEqual([[url], ["https://example.org/docs"]]);
+    handler.activate(click, "http://[::1]:5173/private?query", range);
+    handler.activate(new MouseEvent("mouseup", { button: 1 }), "http://0.0.0.0:5173/", range);
+    const elsewhere = folder === cloud || folder === remote;
+    expect(transport.openUrl.mock.calls).toEqual(elsewhere ? [["https://example.org/docs"]] :
+      [[url], ["https://example.org/docs"], ["http://[::1]:5173/private?query"]]);
+    if (elsewhere) {
+      const machine = folder === cloud ? "the cloud machine" : "another computer";
+      const description = folder === cloud ? "Previews aren’t available in cloud workspaces yet" : "Previews aren’t available on other computers yet";
+      const options = expect.objectContaining({ description });
+      expect(transport.info).toHaveBeenCalledWith(`localhost:5173 runs on ${machine}`, options);
+      expect(transport.info).toHaveBeenCalledWith(`[::1]:5173 runs on ${machine}`, options);
+      expect(transport.info).toHaveBeenCalledWith(`0.0.0.0:5173 runs on ${machine}`, options);
+      expect(transport.info).toHaveBeenLastCalledWith(`0.0.0.0:5173 runs on ${machine}`, { description, id: "notice" });
+    } else expect(transport.info).not.toHaveBeenCalled();
   });
+});
 
+describe.each(placements)("terminal interactions in %s", (_placement, folder) => {
   it("shows the destination of an OSC 8 link while hovering", async () => {
     const id = createSession(folder);
     const term = await mount(folder, id, { pid: 1, prompt: "" });
@@ -232,6 +262,23 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
       const { forwarded, event } = term.keepsKey({ key: "Tab", code: "Tab", ctrlKey: true, shiftKey });
       expect(forwarded).toBe(true);
       expect(event.defaultPrevented).toBe(false);
+    }
+  });
+
+  it("copies the selected output on Command+C and leaves Control+Command+C to Copy link", async () => {
+    const term = await mount(folder, createSession(folder));
+    Object.assign(term, { hasSelection: () => true, getSelection: () => "selected output" });
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    try {
+      const press = (modifiers: KeyboardEventInit) => term.keepsKey({ key: "c", code: "KeyC", ...modifiers });
+      expect(press({ metaKey: true, ctrlKey: true }).event.defaultPrevented).toBe(false);
+      expect(writeText).not.toHaveBeenCalled();
+      expect(press({ metaKey: true }).forwarded).toBe(false);
+      expect(press({ ctrlKey: true }).forwarded).toBe(false);
+      expect(writeText.mock.calls).toEqual([["selected output"], ["selected output"]]);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 
@@ -389,6 +436,112 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
   });
 });
 
+const clearKey = { key: "k", code: "KeyK", metaKey: true };
+
+describe.each(placements)("clearing a terminal in %s", (_placement, folder) => {
+  it("keeps only the line being typed, tells the machine that keeps the terminal, and leaves Control+K to the shell", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id, { pid: 7, prompt: "" });
+    for (let line = 0; line < 60; line++) write(id, `secret ${line}\r\n`);
+    write(id, "$ git st");
+    await rendered(term);
+    transport.replies.mockClear();
+    expect(term.keepsKey({ key: "k", code: "KeyK", ctrlKey: true }).forwarded).toBe(true);
+    expect(term.keepsKey({ ...clearKey, repeat: true }).forwarded).toBe(true);
+    expect(transport.clear).not.toHaveBeenCalled();
+    expect(await rendered(term)).toContain("secret");
+
+    const { forwarded, event } = term.keepsKey(clearKey);
+    write(id, "atus\r\nclean");
+    expect([forwarded, event.defaultPrevented]).toEqual([false, true]);
+    expect(transport.clear).toHaveBeenCalledExactlyOnceWith({ sessionId: id });
+    expect(await rendered(term)).toBe("$ git status\nclean");
+    expect(term.buffer.active.baseY).toBe(0);
+    expect(transport.replies).not.toHaveBeenCalled();
+  });
+
+  it("follows a clear made in another view", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id, { pid: 7, prompt: "" });
+    write(id, "secret\r\n$ ");
+    transport.data?.({ sessionId: id, data: "", clear: true });
+    write(id, "ls\r\nREADME");
+    expect(await rendered(term)).toBe("$ ls\nREADME");
+    expect(transport.clear).not.toHaveBeenCalled();
+  });
+});
+
+describe("clearing a Local terminal", () => {
+  it.each([local, other])("brings nothing back after a reload or an app restart in %s", async (folder) => {
+    const id = createSession(folder), key = recordKey(folder, id), mirror = new TerminalMirror(80, 24);
+    const print = (data: string) => { mirror.write(data); write(id, data); };
+    const reload = async () => mount(folder, id, { pid: 7, prompt: "", replay: (await mirror.snapshot()).data });
+    let term = await mount(folder, id, { pid: 7, prompt: "" });
+    transport.clear.mockImplementation(async () => { mirror.clear(); transport.data?.({ sessionId: id, data: "", clear: true }); });
+    print("secret\r\n$ ");
+    await rendered(term);
+    await quit();
+    expect(records.get(key)?.text).toContain("secret");
+
+    term = await reload();
+    await vi.waitFor(async () => expect(await rendered(term)).toContain("secret"));
+    term.keepsKey(clearKey);
+    await vi.waitFor(() => expect(records.has(key)).toBe(false));
+    print("ls\r\nREADME\r\n$ ");
+    expect(await rendered(term)).toBe("$ ls\nREADME\n$");
+    await quit();
+    term = await reload();
+    await vi.waitFor(async () => expect(await rendered(term)).toBe("$ ls\nREADME\n$"));
+    await quit();
+    expect(records.get(key)?.text).toBe("$ ls\nREADME\n$ ");
+
+    const restarted = await rendered(await mount(folder, id, { pid: 8 }));
+    expect(restarted).toContain("README");
+    expect(restarted).not.toContain("secret");
+    mirror.dispose();
+  });
+
+  it("applies in turn with output held back while the view attaches", async () => {
+    const id = createSession(local);
+    transport.create.mockImplementationOnce(async () => {
+      write(id, "secret\r\n$ ");
+      transport.data?.({ sessionId: id, data: "", clear: true });
+      write(id, "ls");
+      return { sessionId: id, pid: 7, cwd: local, cols: 80, rows: 24, reattached: true, replay: "older secret\r\n" };
+    });
+    const term = await mount(local, id);
+    await vi.waitFor(async () => expect(await rendered(term)).toBe("$ ls"));
+  });
+
+  it("saves what the terminal shows again after the saved history was cleared in Settings", async () => {
+    const id = createSession(local), key = recordKey(local, id);
+    const term = await mount(local, id, { pid: 7, prompt: "" });
+    write(id, "secret\r\n$ ");
+    await rendered(term);
+    await clearSavedTerminalHistory();
+    term.keepsKey(clearKey);
+    write(id, "ls\r\nREADME\r\n");
+    await rendered(term);
+    await quit();
+    expect(records.get(key)?.text).toBe("$ ls\nREADME");
+  });
+
+  it("leaves Command+K to the command palette in a sign-in or one-time terminal", async () => {
+    for (const props of [{ ephemeral: true }, { ephemeral: true, loginProvider: "claude" as const }]) {
+      unmount();
+      const id = createSession(local);
+      transport.create.mockResolvedValueOnce({ sessionId: id, pid: 7, cwd: local, cols: 80, rows: 24 });
+      let term: InputTerminal | undefined;
+      root = createRoot(document.body.appendChild(document.createElement("div")));
+      flushSync(() => root?.render(h(TerminalSessionView, { sessionId: id, cwd: local, visible: true, ...props,
+        onTerminalReady: (value) => { term ??= value as unknown as InputTerminal; } })));
+      expect(term!.keepsKey(clearKey).forwarded).toBe(true);
+      expect(term!.host.matches("[data-clearable-terminal]")).toBe(false);
+    }
+    expect(transport.clear).not.toHaveBeenCalled();
+  });
+});
+
 beforeEach(() => {
   localStorage.clear();
   records.clear();
@@ -397,6 +550,8 @@ beforeEach(() => {
   let generation = 0;
   transport.create.mockReset();
   transport.replies.mockReset().mockResolvedValue(undefined);
+  transport.clear.mockReset().mockResolvedValue(undefined);
+  transport.info.mockClear();
   transport.openUrl.mockReset().mockResolvedValue(undefined);
   window.__ZEROS_NATIVE__ = {
     invoke: vi.fn(async (_command, args) => {
@@ -416,7 +571,10 @@ beforeEach(() => {
         return mirror ? [mirror] : [];
       });
       if (args?.action === "remove") {
-        for (const { folder, id } of argsWithKeys.keys) records.delete(recordKey(folder, id));
+        for (const { folder, id } of argsWithKeys.keys) {
+          records.delete(recordKey(folder, id));
+          cleared.delete(recordKey(folder, id));
+        }
       }
       if (args?.action === "retain") {
         const keys = new Set(argsWithKeys.keys.map(({ folder, id }) => recordKey(folder, id)));
@@ -792,4 +950,14 @@ describe("Local terminal output at app restart", () => {
     expect(await rendered(await mount(folder, id))).toBe("fresh prompt $");
     expect(transport.create.mock.lastCall?.[0].restore).toBe(folder === cloud ? true : undefined);
   });
+});
+
+it("shows only the dim closure line after a remote idle exit", async () => {
+  const folder = cloud.replace("cloud:", "remote:");
+  const id = createSession(folder);
+  const term = await mount(folder, id);
+  transport.exit?.({ sessionId: id, exitCode: null, signal: null, idle: true });
+  const output = await rendered(term);
+  expect(output).toContain("Zeros closed this idle terminal.");
+  expect(output).not.toContain("process exited");
 });

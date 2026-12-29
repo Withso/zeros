@@ -12,7 +12,9 @@ import type { BackgroundTaskOutput, SteerOutcome } from "@zeros/protocol/message
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
 import { isCuratedModel } from "../shared/curated-models";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
-import { bedrockCatalogModel, claudeSdkModel, claudeUsesBedrock, isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
+import { isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
+import { CLAUDE_ROUTE_NAMES, claudeCatalogModel, claudeRoute, claudeSdkModel } from "@zeros/protocol/claude-route";
+import { isVertexAccessError, isVertexCredentialError } from "@zeros/protocol/claude-vertex";
 import { exactModelFallbackError, requireExplicitModel } from "../shared/exact-model-selection";
 import { isZerosControlShellCommand } from "./zeros-control-commands";
 import {
@@ -69,6 +71,7 @@ import * as path from "node:path";
 import { personalRepoRoot } from "../../../settings/personal-repo";
 import { readClaudeConnectors, readClaudeDiscovery } from "./extensions";
 import { homedir } from "node:os";
+import { networkChanged, readSessionNetwork, type SessionNetwork } from "../shared/session-network";
 
 import {
   query,
@@ -837,6 +840,7 @@ interface SdkSession {
   idleTeardownTimer: ReturnType<typeof setTimeout> | null;
   /** Start of the current uninterrupted eligible-idle interval. */
   idleSince: number | null;
+  lastNetwork?: SessionNetwork;
   /** prompt() calls admitted but not fully unwound, including boundary waits. */
   pendingPromptCalls: number;
   /** Locally queued turnless runs (currently /compact) awaiting a result. */
@@ -913,17 +917,31 @@ interface SdkSession {
 
 const SDK_SESSION_FILE = "claude-sdk.json";
 
+/** Another server's fault says nothing about Anthropic's own service. Claude's
+ * settings file can choose that server unseen, but its words name what to check. */
+function anthropicServes(message: string, env?: Record<string, string>): boolean {
+  if (/\bif it persists, check (?!https:\/\/status\.(?:claude|anthropic)\.com\b)/i.test(message)) return false;
+  const base = (env?.ANTHROPIC_BASE_URL ?? process.env.ANTHROPIC_BASE_URL)?.trim();
+  return !base || /^https:\/\/api\.anthropic\.com\/?$/i.test(base);
+}
+
 function normalizeClaudeError(error: unknown, env?: Record<string, string>) {
-  const normalized = normalizeProviderError("claude", error);
-  if (!claudeUsesBedrock(env?.CLAUDE_CODE_USE_BEDROCK)) return normalized;
-  // Bedrock's HTTP body may omit AWS and its exception name. Keep the route
-  // with the failure so persisted history still offers the correct repair.
+  const native = normalizeProviderError("claude", error);
+  const route = claudeRoute(env);
+  const { limitResetsAt } = (error ?? {}) as { limitResetsAt?: number };
+  const normalized = { ...native, limitResetsAt, ...(!route && anthropicServes(native.message, env) ? {} : { outage: undefined }) };
+  if (!route) return normalized;
+  const detail = `${error instanceof Error ? error.name : ""} ${normalized.code ?? ""} ${normalized.message}`;
+  const credentials = normalized.category === "cloud-credentials-unavailable" ||
+    (route === "bedrock" ? isBedrockCredentialError(detail) : isVertexCredentialError(detail));
+  // Claude tags Google's 403 as a failed sign-in, but a new sign-in changes nothing.
+  const refused = route === "vertex" && normalized.category === "auth-required" && isVertexAccessError(detail);
+  // The provider's HTTP body may omit its own name. Keep the route with the
+  // failure so persisted history still offers the correct repair.
   return {
     ...normalized,
-    category: normalized.category === "cloud-credentials-unavailable" ||
-      isBedrockCredentialError(`${error instanceof Error ? error.name : ""} ${normalized.code ?? ""} ${normalized.message}`)
-      ? "auth-required" as const : normalized.category,
-    message: `Amazon Bedrock: ${normalized.message}`,
+    category: refused ? "protocol-error" as const : credentials ? "auth-required" as const : normalized.category,
+    message: `${CLAUDE_ROUTE_NAMES[route]}: ${normalized.message}`,
   };
 }
 
@@ -1223,7 +1241,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       const infos = await q.supportedModels();
       const models: AdvertisedModel[] = (infos ?? []).map((mi) => {
         const wire = mi.resolvedModel?.trim() || mi.value;
-        const value = claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK) ? bedrockCatalogModel(wire) : wire;
+        const value = claudeCatalogModel(wire, state.env);
         const baseValue = value.replace(/\[1m\]$/i, "").replace(/-\d{8}$/, "");
         const curated = modelCatalogJson.families.claude.find(
           (model) => model.value.replace(/\[1m\]$/i, "") === baseValue,
@@ -1461,9 +1479,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         onLog: this.providerLog(zerosSessionId),
         emit: (n) => {
           const state = this.sessions.get(zerosSessionId);
-          if (n.update.sessionUpdate === "model_fallback" && claudeUsesBedrock(state?.env?.CLAUDE_CODE_USE_BEDROCK)) {
-            n = { ...n, update: { ...n.update, toModel: bedrockCatalogModel(n.update.toModel),
-              ...(n.update.fromModel ? { fromModel: bedrockCatalogModel(n.update.fromModel) } : {}) } };
+          if (n.update.sessionUpdate === "model_fallback") {
+            n = { ...n, update: { ...n.update, toModel: claudeCatalogModel(n.update.toModel, state?.env),
+              ...(n.update.fromModel ? { fromModel: claudeCatalogModel(n.update.fromModel, state?.env) } : {}) } };
           }
           const update = n.update;
           if (state && update.sessionUpdate === "model_fallback") {
@@ -1586,7 +1604,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
    * wake-ups, queued input, provider-owned work, and approval/question gates
    * keep the process alive. A conversation needs a resumable SDK id; an empty
    * control connection opened by Tools can be discarded without losing input. */
-  private canDetachIdleQuery(state: SdkSession): boolean {
+  private canDetachIdleQuery(state: SdkSession, reservedPrompts = 0): boolean {
     return Boolean(
       !state.disposed &&
       state.query &&
@@ -1594,7 +1612,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       (state.claudeSessionId || !state.sawFirstTurnOutput) &&
       state.turn === null &&
       state.turnIdle === null &&
-      state.pendingPromptCalls === 0 &&
+      state.pendingPromptCalls === reservedPrompts &&
       state.turnlessRunsPending === 0 &&
       !state.providerRunActive &&
       state.scheduledWakeupStop === null &&
@@ -1777,6 +1795,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           response: { stopReason: "cancelled" } as PromptResponse,
         };
       }
+      const network = readSessionNetwork();
+      if (state.claudeSessionId && networkChanged(state.lastNetwork, network) && this.canDetachIdleQuery(state, 1))
+        this.detachIdleQuery(state);
       this.ensureQuery(state);
 
       const review = opts.prompt.length === 1 && opts.prompt[0]?.type === "text" && opts.prompt[0].text.trim() === "/review"
@@ -1852,6 +1873,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           uuid: userMessageUuid,
         } as SDKUserMessage);
         const { stopReason, usage, apiDurationMs } = await turn.promise;
+        if (network && stopReason === "end_turn") state.lastNetwork = network;
         // Prefer the session's configured model. Claude's perModel list is
         // sorted priciest-first for the usage popover and can lead with an
         // expensive subagent/fallback instead of the foreground turn model.
@@ -1941,6 +1963,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       }
     }
     state.pendingRestart = false;
+    state.lastNetwork = undefined;
     this.finishPendingSteers(state, "interrupted");
     state.queryCapabilities.clear();
     state.turnlessRunsPending = 0;
@@ -2624,8 +2647,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           if (terminalError) {
             reportedStartupFailure = typeof m.startup_failure_reason === "string" && m.startup_failure_reason.trim().length > 0;
             const native = normalizeClaudeError(state.translator.terminalFailure, state.env);
-            if (native.category === "auth-required" && claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK)) {
-              // Rerun the AWS credential chain on Retry, including external processes.
+            if (native.category === "auth-required" && claudeRoute(state.env)) {
+              // Rerun the cloud's credential chain on Retry, including external processes.
               state.pendingRestart = true;
             }
             if (native.category === "session-expired") {
@@ -2884,7 +2907,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   // ── cancel / setMode ──────────────────────────────────
 
   private stopUnexpectedExactModel(state: SdkSession, model: string): boolean {
-    const observed = claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK) ? bedrockCatalogModel(model) : model;
+    const observed = claudeCatalogModel(model, state.env);
     const failure = exactModelFallbackError(state.env, "ANTHROPIC_MODEL", observed);
     if (!failure) return false;
     state.exactModelFailure ??= failure;
@@ -2895,7 +2918,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     return true;
   }
 
-  async cancel(opts: { sessionId: string }): Promise<void> {
+  async cancel(opts: { sessionId: string; foregroundPrompt?: boolean }): Promise<void> {
     const state = this.sessions.get(opts.sessionId);
     if (!state) return;
     this.markSessionBusy(state);
@@ -2903,7 +2926,15 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     state.cancelRequested = true;
     state.cancelSeq += 1;
     state.pendingModelControlStop?.();
-    state.translator.endActivity();
+    const supportsQueueCancellation = state.queryCapabilities.has(
+      "interrupt_cancel_queued_v1",
+    );
+    // A successful interrupt keeps the query and its shell processes alive.
+    // If the receipt fails, detachIdleQuery ends the remaining commands too.
+    state.translator.endActivity({
+      keepCommands: !this.ctx.onHost && !!state.query && supportsQueueCancellation &&
+        (!!state.turn || state.pendingPromptCalls > 0 || opts.foregroundPrompt === true),
+    });
     // Release any OPEN permission gate so a turn blocked inside canUseTool
     // unwinds immediately. interrupt() alone does NOT reliably cancel an
     // outstanding can_use_tool control request (the per-tool AbortSignal is
@@ -2921,13 +2952,6 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         } as RequestPermissionResponse);
       }
     }
-    // Release any parked questions so a blocked turn unwinds.
-    for (const questionId of [...state.pendingQuestions.keys()]) {
-      this.settleQuestion(state, questionId, { outcome: "dismissed" });
-    }
-    for (const questionId of [...state.pendingElicitations.keys()]) {
-      this.settleElicitation(state, questionId, { outcome: "dismissed" });
-    }
     // Cancel the local side first; interrupt's native receipt cannot account
     // for input the SDK has not pulled yet. A buffered original prompt also
     // needs local settlement because no native result will ever arrive for it.
@@ -2939,9 +2963,6 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     }
     const query = state.query;
     const cancelSeq = state.cancelSeq;
-    const supportsQueueCancellation = state.queryCapabilities.has(
-      "interrupt_cancel_queued_v1",
-    );
     const operation = (async () => {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -3014,6 +3035,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       }
     })();
     state.cancelOperation = operation;
+    // The interrupt is on its way, and only now is a parked question let go: a
+    // refusal that comes first would tell Claude to carry on without an answer.
+    for (const questionId of [...state.pendingQuestions.keys()]) {
+      this.settleQuestion(state, questionId, { outcome: "dismissed", stopped: true });
+    }
+    for (const questionId of [...state.pendingElicitations.keys()]) {
+      this.settleElicitation(state, questionId, { outcome: "dismissed", stopped: true });
+    }
     try {
       await operation;
     } finally {
@@ -3710,6 +3739,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         // rule survives across chats/CLI AND the session stops re-prompting.
         // "Allow once"/"Allow for this chat" just allow. Cancelled / unknown /
         // timeout / abort → deny.
+        const unanswered = () => finish({ behavior: "deny", message: "Nobody answered." });
         const settle = (response: RequestPermissionResponse) => {
           const outcome = (
             response as { outcome?: { outcome?: string; optionId?: string } }
@@ -3719,7 +3749,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           // Validate at the adapter too: a stale renderer choice must not
           // restore a broader grant that this particular ask never offered.
           if (!request.options.some((option) => option.optionId === optionId)) {
-            deny();
+            unanswered();
             return;
           }
           if (optionId === "allow_project") {
@@ -3729,26 +3759,20 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             if (toolName === "ExitPlanMode") state.planApprovedAt = Date.now();
             allow();
           } else {
+            if (optionId === "reject_once") state.translator.noteCommandDenied(options.toolUseID, this.ctx.onHost);
             deny();
           }
         };
-
-        // Auto-deny if the user never answers (window closed / dropped UI)
-        // so a tool call can't block the turn forever.
-        const timer = setTimeout(() => {
-          if (!state.pendingPermissions.has(permissionId)) return;
-          state.pendingPermissions.delete(permissionId);
-          deny();
-        }, PERMISSION_RESPONSE_TIMEOUT_MS);
-        timer.unref?.();
 
         // If the whole query aborts (cancel/dispose) while we're waiting,
         // release the gate so the SDK can unwind.
         const onAbort = () => {
           if (!state.pendingPermissions.has(permissionId)) return;
           state.pendingPermissions.delete(permissionId);
-          deny();
+          unanswered();
         };
+        const timer = this.ctx.onHost ? setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS) : undefined;
+        timer?.unref?.();
         options.signal.addEventListener("abort", onAbort, { once: true });
 
         state.pendingPermissions.set(permissionId, Object.assign(settle, { requiresExplicitApproval: requiresExplicitApproval || toolName === "ExitPlanMode" }));
@@ -3849,9 +3873,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           behavior: "deny",
           message: "User denied this browser action.",
         });
+      const unanswered = () => finish({ behavior: "deny", message: "Nobody answered." });
       const settle = (response: RequestPermissionResponse) => {
         const outcome = response.outcome;
-        if (outcome.outcome !== "selected") return deny();
+        if (outcome.outcome !== "selected") return unanswered();
         if (outcome.optionId === "allow_once") {
           return finish({ behavior: "allow", updatedInput: input });
         }
@@ -3864,17 +3889,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         }
         deny();
       };
-      const timer = setTimeout(() => {
-        if (!state.pendingPermissions.has(permissionId)) return;
-        state.pendingPermissions.delete(permissionId);
-        deny();
-      }, PERMISSION_RESPONSE_TIMEOUT_MS);
-      timer.unref?.();
       const onAbort = () => {
         if (!state.pendingPermissions.has(permissionId)) return;
         state.pendingPermissions.delete(permissionId);
-        deny();
+        unanswered();
       };
+      const timer = this.ctx.onHost ? setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS) : undefined;
+      timer?.unref?.();
       options.signal.addEventListener("abort", onAbort, { once: true });
       state.pendingPermissions.set(permissionId, Object.assign(settle, { requiresExplicitApproval }));
       if (options.signal.aborted) {
@@ -4101,18 +4122,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         );
         resolve(result);
       };
-      const timer = setTimeout(() => {
-        if (!state.pendingPermissions.has(permissionId)) return;
-        state.pendingPermissions.delete(permissionId);
-        finish({ behavior: "cancelled" });
-      }, PERMISSION_RESPONSE_TIMEOUT_MS);
-      timer.unref?.();
       const onAbort = () => {
         if (!state.pendingPermissions.has(permissionId)) return;
         state.pendingPermissions.delete(permissionId);
         clearTimeout(timer);
         finish({ behavior: "cancelled" });
       };
+      const timer = this.ctx.onHost ? setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS) : undefined;
+      timer?.unref?.();
       signal?.addEventListener("abort", onAbort, { once: true });
       state.pendingPermissions.set(permissionId, (response) => {
         clearTimeout(timer);
@@ -4232,9 +4249,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // the tool is ALWAYS denied (never allowed to run its native dialog in
       // a headless process); a parked dialog is cancelled alongside.
       pq.dialogResolve?.({ behavior: "cancelled" });
+      const { stopped = false, unanswerable = false } = outcome.outcome === "dismissed" ? outcome : {};
       pq.toolResolve?.({
         behavior: "deny",
-        message: outcome.outcome === "dismissed" && outcome.unanswerable
+        ...(stopped && { interrupt: true }),
+        message: stopped
+          ? "The user stopped you without answering. Wait for their next message."
+          : unanswerable
           ? "The user can't answer this here. Go on with your best judgment, and say in your reply what is still open."
           : "The user dismissed the question without answering; proceed with your best judgment or ask again if essential.",
       });
@@ -4891,7 +4912,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
               ),
           }
         : {}),
-      ...(this.oauthTokenProvider && !claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK) && !hasExplicitClaudeCredential(state.env) &&
+      ...(this.oauthTokenProvider && !claudeRoute(state.env) && !hasExplicitClaudeCredential(state.env) &&
         (!state.env?.CLAUDE_CONFIG_DIR || state.env.CLAUDE_CONFIG_DIR === process.env.CLAUDE_CONFIG_DIR)
         ? {
             // The pinned CLI emits this control request only when it needs an
@@ -4990,6 +5011,31 @@ export class ClaudeSdkAdapter implements AgentAdapter {
                   state.translator.clearScheduledWakeups();
                   state.providerRunActive = true;
                   this.markSessionBusy(state);
+                }
+                return {};
+              },
+            ],
+          },
+        ],
+        // Claude waits for this before it confirms the compaction. The
+        // translator ignores it after a Stop; `ownsActivity` would also drop
+        // it for a Compact now that follows one. A subagent's own compaction
+        // has no row here.
+        PostCompact: [
+          {
+            timeout: LISTENING_HOOK_LIMIT,
+            hooks: [
+              async (input) => {
+                if (
+                  input.hook_event_name === "PostCompact" &&
+                  !input.agent_id && !state.disposed &&
+                  state.abort === queryAbort && !queryAbort.signal.aborted
+                ) {
+                  try {
+                    state.translator.noteCompactionSummary(input.compact_summary);
+                  } catch {
+                    /* the compaction itself still stands */
+                  }
                 }
                 return {};
               },

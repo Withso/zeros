@@ -15,7 +15,7 @@ import type { AgentToolMessage } from "../use-agent-session";
 import { EventRow, type EventMeta } from "./event-row";
 import type { Renderer } from "./types";
 
-function taskLabel(message: AgentToolMessage, status: string | null): string {
+export function taskLabel(message: AgentToolMessage, status: string | null): string {
   if (message.toolKind === "task_create") return "Task Created";
   if (status === "in_progress") return "Task Started";
   if (status === "completed") return "Task Completed";
@@ -58,11 +58,11 @@ function TaskChecklist({ todos }: { todos: unknown[] }) {
           <status.icon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-fg2" />
           <span className="sr-only">{status.label}</span>
           <span className="min-w-0 flex-1 wrap-anywhere text-fg1">{content}</span>
-          {priority && <span className="shrink-0 text-fg3">{priority}</span>}
+          {priority && <span data-find-skip="" className="shrink-0 text-fg3">{priority}</span>}
         </li>
       ))}
     </ul>
-  ) : <p className="px-3 py-2 text-xs text-fg3">No plan tasks</p>;
+  ) : <p data-find-skip="" className="px-3 py-2 text-xs text-fg3">No plan tasks</p>;
 }
 
 export const TaskToolRecord: Renderer<AgentToolMessage> = memo(
@@ -98,7 +98,7 @@ export const TaskToolRecord: Renderer<AgentToolMessage> = memo(
               <strong className="text-fg1 font-medium">{subject}</strong>
             ) : null}
             {description ? (
-              <span className="text-fg2 break-words">{description}</span>
+              <span data-find-part="" className="text-fg2 break-words">{description}</span>
             ) : null}
             {status ? <InfoRow label="Status" value={status} /> : null}
             <InfoRow label="Task ID" value={taskId ?? "Unknown"} mono />
@@ -120,7 +120,7 @@ function InfoRow({
 }) {
   return (
     <div className="grid min-w-0 grid-cols-[88px_minmax(0,1fr)] gap-2">
-      <span className="text-fg3">{label}</span>
+      <span data-find-skip="" className="text-fg3">{label}</span>
       <span
         className={
           mono

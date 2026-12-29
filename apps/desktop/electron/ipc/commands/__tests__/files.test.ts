@@ -122,6 +122,22 @@ describe("write_file", () => {
   const write = (args: Record<string, unknown>) =>
     (writeFile as unknown as (a: Record<string, unknown>) => { kind: string; error?: string })({ cwd: dir, ...args });
 
+  it("reads and saves a file in an older encoding", () => {
+    const save = (args: Record<string, unknown>) => (writeFile as unknown as (a: Record<string, unknown>) => unknown)({ cwd: dir, path: "a.txt", ...args });
+    const bytes = () => readFileSync(path.join(dir, "a.txt")).toString("latin1");
+    writeFileSync(path.join(dir, "a.txt"), Buffer.from("café", "latin1"));
+    expect(call({ cwd: dir, path: "a.txt" })).toEqual({ kind: "text", path: "a.txt", bytes: 4, content: "café", encoding: "windows-1252" });
+    expect(save({ content: "café " })).toMatchObject({ kind: "error" });
+    expect(save({ encodedText: "café →", encoding: "windows-1252", expectedContent: "café" })).toMatchObject({ kind: "error", missingCharacter: "→" });
+    for (const request of [{ encodedText: "x" }, { encodedText: "x", encoding: "windows-1252" }, { content: "x", encodedText: "x", encoding: "windows-1252", expectedContent: "café" }])
+      expect(save(request)).toMatchObject({ kind: "error" });
+    expect(bytes()).toBe("café");
+    expect(save({ encodedText: "caf", encoding: "windows-1252", expectedContent: "café" })).toEqual({ kind: "success", path: "a.txt", bytes: 3 });
+    expect(call({ cwd: dir, path: "a.txt", encoding: "windows-1252" })).toMatchObject({ content: "caf", encoding: "windows-1252" });
+    expect(save({ encodedText: "café →", encoding: "windows-1252", expectedContent: "caf", convert: true })).toMatchObject({ kind: "success" });
+    expect(call({ cwd: dir, path: "a.txt" })).toEqual({ kind: "text", path: "a.txt", bytes: 9, content: "café →" });
+  });
+
   it("replaces a file only while it holds the text the caller expects", () => {
     writeFileSync(path.join(dir, "conflict.txt"), "shown\n");
     expect(write({ path: "conflict.txt", content: "accepted\n", expectedContent: "shown\n" })).toMatchObject({ kind: "success" });

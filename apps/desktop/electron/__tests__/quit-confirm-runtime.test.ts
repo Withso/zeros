@@ -24,6 +24,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 beforeEach(() => {
   resetQuitConfirmForTests();
+  mock.contents = { mainFrame: {}, on: vi.fn(), once: vi.fn() };
   mock.settings.clear();
   vi.resetAllMocks();
 });
@@ -81,4 +82,23 @@ it("uses the remembered answer, including resetting it to Ask from Machines", as
   await settle();
   expect(invoke("get")).toEqual({ enabled: false, engine: "keep" });
   expect(stop).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["crashes", "render-process-gone", {}],
+  ["is loaded again", "did-start-navigation", { isMainFrame: true, isSameDocument: false }],
+])("asks with the engine's number when the window %s, until it reports again", async (_name, event, details) => {
+  const agents = { count: 2 };
+  installQuitConfirm(undefined, () => agents.count);
+  invoke("report", { working: 1 });
+  const fire = mock.contents.on.mock.calls.find(([name]) => name === event)![1] as (details: object) => void;
+  mock.dialog.mockResolvedValue({ response: 1, checkboxChecked: false });
+  fire(details);
+  quit();
+  await settle();
+  expect(mock.dialog.mock.calls[0]![1]).toMatchObject({ detail: "2 agents are still working. Quitting stops them." });
+  invoke("report", { working: 1 });
+  quit();
+  await settle();
+  expect(mock.dialog.mock.calls[1]![1]).toMatchObject({ detail: "1 agent is still working. Quitting stops it." });
 });

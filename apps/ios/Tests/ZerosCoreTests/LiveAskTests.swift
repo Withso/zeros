@@ -38,7 +38,7 @@ struct LiveAskTests {
         let automatic = permission.replacingOccurrences(of: #""options":"#, with: #""autoResolution":"allow_once","options":"#)
         #expect(try frame(automatic) == .ignored)
         #expect(try frame(#"{"type":"AGENT_QUESTION_SETTLED","chatId":"chat","questionId":"question","outcome":"answered"}"#)
-            == .settled(chatId: "chat", askID: "q:question"))
+            == .settled(chatId: "chat", askID: "q:question", outcome: .answered))
         #expect(try frame(#"{"type":"WORKSPACE_RESPONSE","requestId":"r","op":"AGENT_QUESTION_RESPONSE","result":{"accepted":true}}"#)
             == .accepted(requestId: "r"))
         #expect(try frame(#"{"type":"SOMETHING_NEW"}"#) == .ignored)
@@ -68,15 +68,34 @@ struct LiveAskTests {
         #expect(approval.detail == #"tool 'a b' 'it'\''s' ''"#)
     }
 
-    @Test func leavesANonBlockingQuestionToTheMac() throws {
+    @Test func answersAQuestionTheAgentDidNotWaitOnAndWordsTheNextMessage() throws {
         var session = LiveAskSession(chatId: "chat", agentId: "codex")
         _ = session.receive(.ready(capabilities: []))
         let later = question.replacingOccurrences(of: #""blocking":true"#, with: #""blocking":false"#)
         guard case .ask(let ask) = try frame(later), case .question(let asked) = ask else { Issue.record("no ask"); return }
         _ = session.receive(.ask(ask))
         #expect(session.asks.count == 1)
-        #expect(session.send(.answer(asked, [LiveAnswer(questionId: "route", selectedOptionIds: ["A"])]), requestId: "r") == nil)
-        #expect(session.send(.decline(asked), requestId: "r") == nil)
+        let answers = [LiveAnswer(questionId: "route", selectedOptionIds: ["B"], freeText: "but not on Friday")]
+        #expect(session.send(.answer(asked, answers), requestId: "r") == .answer(asked, answers))
+        #expect(asked.followUp(answers) == "Answering your question(s):\n- Choose a route → B, but not on Friday")
+    }
+
+    @Test func theRunningUserBelongsToThisExecutionOnly() throws {
+        var session = LiveAskSession(chatId: "chat", agentId: "claude")
+        _ = session.receive(try frame(#"{"type":"AGENT_SESSION_LOADED","executionId":"exec","actingUserId":"me"}"#))
+        #expect(session.actingUserId == "me")
+        _ = session.receive(.turn(chatId: "other", executionId: "exec", actingUserId: nil))
+        _ = session.receive(.turn(chatId: "chat", executionId: "old", actingUserId: nil))
+        #expect(session.actingUserId == "me")
+        _ = session.receive(try frame(#"""
+        {"type":"AGENT_SESSION_UPDATE","chatId":"chat","executionId":"exec",
+         "notification":{"update":{"sessionUpdate":"turn_state","state":"completed","actingUserId":"me"}}}
+        """#))
+        #expect(session.actingUserId == nil)
+        _ = session.receive(.turn(chatId: "chat", executionId: "exec", actingUserId: "other"))
+        #expect(session.actingUserId == "other")
+        session.reset()
+        #expect(session.actingUserId == nil)
     }
 
     @Test func connectsLoadsAnswersOnceAndClearsWhenSettled() throws {
@@ -109,7 +128,7 @@ struct LiveAskTests {
         else { Issue.record("no asks"); return }
         let connected = try decoded(BridgeClientFrame.connected.encoded(id: "c", at: at))
         #expect(connected["type"] == .string("CONNECTED") && connected["protocolVersion"] == .integer(22)
-            && connected["source"] == .string("browser") && connected["timestamp"] == .integer(1_700_000_000_000))
+            && connected["capabilities"] == .array([]) && connected["source"] == .string("browser") && connected["timestamp"] == .integer(1_700_000_000_000))
         let load = try decoded(BridgeClientFrame.load(agentId: "claude", chatId: "chat").encoded(id: "l", at: at))
         #expect(load["adoptOnly"] == .bool(true) && load["chatId"] == .string("chat") && load["agentId"] == .string("claude"))
         let allow = try decoded(BridgeClientFrame.approve(approval, optionId: "a1").encoded(id: "p", at: at))

@@ -3,6 +3,7 @@
 public protocol CloudPromptFormat: Sendable {
     associatedtype Agent: Codable & Sendable
     associatedtype Audience: Codable & Sendable
+    associatedtype Speed: Codable & Sendable
     associatedtype Mode: Codable & Sendable
     associatedtype PermissionMode: Codable & Sendable
     associatedtype AttachmentKind: Codable & Sendable
@@ -17,6 +18,7 @@ public protocol CloudPromptFormat: Sendable {
 public enum CloudOutgoingPromptFormat: CloudPromptFormat {
     public typealias Agent = CloudAgentID
     public typealias Audience = CloudPromptAudience
+    public typealias Speed = CloudPromptSpeed
     public typealias Mode = CloudPromptMode
     public typealias PermissionMode = CloudPromptPermissionMode
     public typealias AttachmentKind = CloudPromptAttachmentKind
@@ -31,6 +33,7 @@ public enum CloudOutgoingPromptFormat: CloudPromptFormat {
 public enum CloudStoredPromptFormat: CloudPromptFormat {
     public typealias Agent = CloudResponseValue<CloudAgentID>
     public typealias Audience = CloudResponseValue<CloudPromptAudience>
+    public typealias Speed = CloudResponseValue<CloudPromptSpeed>
     public typealias Mode = CloudResponseValue<CloudPromptMode>
     public typealias PermissionMode = CloudResponseValue<CloudPromptPermissionMode>
     public typealias AttachmentKind = CloudResponseValue<CloudPromptAttachmentKind>

@@ -105,7 +105,7 @@ export async function runSidebarArchiveFlow({ page, check, harnessBase }) {
   await archive();
   await expect(tabs).toHaveCount(1);
   await finish({ unsavedSubmodules: ["lib"] });
-  const question = toasts.filter({ hasText: "Archive workspace with unsaved work in lib?" });
+  const question = toasts.filter({ hasText: "Archive with unsaved work in lib?" });
   await expect(question).toBeVisible();
   await expect(toasts).toHaveCount(1);
   await expect.poll(strip).toEqual(before);
@@ -136,4 +136,62 @@ export async function runSidebarArchiveFlow({ page, check, harnessBase }) {
   await expect(question).toBeVisible();
   await expect.poll(strip).toEqual(["boston", "atlanta*"]);
   check("An archive that asks first keeps the workspace in its own tab, in front; its question replaces the Archived toast", true);
+
+  await runArchiveKey({ page, check, harnessBase });
+}
+
+// ⇧⌘A archives the open workspace from the message box too. A held key takes
+// one, and an open menu keeps the key to itself.
+async function runArchiveKey({ page, check, harnessBase }) {
+  const harness = `${harnessBase}/harness-app-sidebar.html?archive-flow&conversation`;
+  await page.goto(harness, { waitUntil: "networkidle" });
+  await page.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+  await page.goto(harness, { waitUntil: "networkidle" });
+  const row = (id) => page.locator(`[data-workspace-tab][data-workspace-id="${id}"]`);
+  const folder = () => page.evaluate(() => window.appSidebarState().folder);
+  const asked = () => page.evaluate(() => window.appSidebarRequests.filter(({ op }) => op === "workspace.archive").length);
+  const toasts = page.locator("[data-sonner-toast]");
+  const composer = page.locator(".composer-pm:visible");
+  await row("ws-atlanta").click();
+  await page.getByRole("button", { name: "New tab" }).click();
+  await row("ws-boston").click();
+  await expect.poll(folder).toBe("/fixture-workspaces/zeros/boston");
+
+  await row("ws-atlanta").click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Archive" })).toBeVisible();
+  await page.keyboard.press("Meta+Shift+KeyA");
+  expect(await asked()).toBe(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  await composer.click();
+  await page.keyboard.type("half a thought");
+  await page.keyboard.down("Meta");
+  await page.keyboard.down("Shift");
+  // Pressed again without a release, a key repeats.
+  for (let press = 0; press < 30; press++) {
+    await page.keyboard.down("KeyA");
+    await page.waitForTimeout(30);
+  }
+  for (const key of ["KeyA", "Shift", "Meta"]) await page.keyboard.up(key);
+  await expect(row("ws-boston")).toHaveCount(0);
+  await expect(row("ws-atlanta")).toBeVisible();
+  await expect.poll(folder).toBe("/fixture-workspaces/zeros/atlanta");
+  expect(await asked()).toBe(1);
+  await expect(toasts).toHaveCount(1);
+  await expect(toasts).toContainText(/Archived "/);
+  check("Shift+Command+A archives the open workspace from the message box, held it takes only one, and an open menu keeps the key", true);
+
+  await page.evaluate(() => window.appSidebarFinishArchive("ws-boston"));
+  await toasts.getByRole("button", { name: "Undo" }).click();
+  await expect(row("ws-boston")).toBeVisible();
+  await expect.poll(folder).toBe("/fixture-workspaces/zeros/boston");
+  await expect(composer).toHaveText("half a thought");
+  await page.evaluate(() => window.appSidebarNavigate("dashboard"));
+  await page.keyboard.press("Meta+Shift+KeyA");
+  expect(await asked()).toBe(1);
+  check("Undo brings the workspace back in front, with the text in its message box; on Home the key does nothing", true);
 }

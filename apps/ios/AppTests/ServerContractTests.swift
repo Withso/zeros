@@ -17,6 +17,96 @@ import ZerosCore
     private static let names = [org: "{organizationId}", workspace: "{workspaceId}", request: "{requestId}",
                                 "contract-chat": "{chatId}", "example/project": "{repository}", "contract-model": "{model}"]
 
+    @Test(arguments: [429, 503, 0, 409, 403])
+    func onlyARefusalClearsComments(_ status: Int) async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let key = OrganizationKey(account: account, organizationID: Self.org).workspace(Self.workspace)
+        let pull = PullRequestWork(workspace: key, transport: transport, now: Date.init) { nil }
+        wire.pull(head: "a", base: "b")
+        await pull.read()
+        let reviews = ReviewWork()
+        await reviews.read(pull, transport: ReviewScript())
+        try #require(reviews.page(pull)?.rows.count == 2)
+
+        let code = status == 503 ? "maintenance" : status == 429 ? "rate_limited" : "github_authorization_expired"
+        wire.answer(Data(#"{"error":{"code":"\#(code)"}}"#.utf8), status: status)
+        await reviews.read(pull, transport: transport)
+        #expect(wire.sent()?.url?.lastPathComponent == "github")
+        if status == 409 || status == 403 {
+            #expect(reviews.page(pull) == nil)
+        } else {
+            #expect(reviews.page(pull)?.rows.map(\.id) == ["github:T1", "review:2"])
+        }
+    }
+
+    @Test(arguments: ["head", "base"])
+    func checksMovingToAnotherRevisionRetireInlineRows(_ change: String) async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let key = OrganizationKey(account: account, organizationID: Self.org).workspace(Self.workspace)
+        let pull = PullRequestWork(workspace: key, transport: transport, now: Date.init) { nil }
+        wire.pull(head: "a", base: "b")
+        await pull.read()
+        let reviews = ReviewWork()
+        await reviews.read(pull, transport: ReviewScript())
+        let held = try #require(reviews.page(pull)?.rows.first)
+        #expect(held.id == "github:T1")
+        #expect(reviews.canAdd(held, to: pull))
+
+        let head = change == "head" ? "new" : "a", base = change == "base" ? "new" : "b"
+        wire.pull(head: head, base: base)
+        await pull.read()
+        try #require(pull.pull?.headSha == "new" || pull.pull?.baseSha == "new")
+        #expect(reviews.page(pull)?.rows.map(\.id) == ["review:2"])
+        #expect(!reviews.canAdd(held, to: pull))
+        let next = ReviewScript(head: head, base: base)
+        for _ in 0..<2 { await reviews.read(pull, transport: next, ifChanged: true) }
+        #expect(await next.calls.count == 2)
+        let fresh = try #require(reviews.page(pull)?.rows.first)
+        #expect(fresh.id == held.id)
+        #expect(reviews.canAdd(fresh, to: pull))
+        #expect(!reviews.canAdd(held, to: pull))
+    }
+
+    @Test func agentOptionsAndPromptsAskForOptionalFieldFeatures() async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let key = OrganizationKey(account: account, organizationID: Self.org).workspace(Self.workspace)
+        func features() -> [String] {
+            (wire.sent()?.value(forHTTPHeaderField: "X-Zeros-Client-Features") ?? "")
+                .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        wire.answer(try JSONEncoder().encode(sample("workspaces.agent-options")))
+        _ = try await transport.agentOptions(key)
+        #expect(features().contains("plan-usage-v1"))
+        #expect(features().contains("prompt-speed-v1"))
+        let chat = ChatCacheKey(workspace: key, chatID: "contract-chat")
+        let request = CloudPromptRequest(chatId: chat.chatID, userMessageId: Self.request, agentId: .claude, speed: .fast,
+                                         prompt: [.text(text: "Hello", annotations: nil)], startedAt: 1)
+        wire.answer(Data(#"{"error":{"code":"prompt_speed_unavailable"}}"#.utf8), status: 503)
+        let outcome = await transport.send(chat, body: try CloudPendingSend(request).body)
+        #expect(features().contains("prompt-speed-v1"))
+        #expect(outcome == .refused("prompt_speed_unavailable"))
+        wire.answer(try JSONEncoder().encode(sample("prompts.list")))
+        _ = try await transport.prompts(chat, query: .init(chatId: chat.chatID, includePayload: .omitted))
+        #expect(features().contains("prompt-speed-v1"))
+    }
+
+    @Test func reviewReadsNeedTheRepository() throws {
+        for id in ["gh.prReviews", "gh.prInlineReview"] {
+            let answer = try sample(id)
+            var fields = try #require(answer.objectValue)
+            fields["authority"] = [:]
+            let data = try JSONEncoder().encode(CloudJSONValue.object(fields))
+            if id == "gh.prReviews" {
+                #expect(throws: DecodingError.self) { try JSONDecoder().decode(CloudGithubReply<[CloudReviewEvent]>.self, from: data) }
+            } else {
+                #expect(throws: DecodingError.self) { try JSONDecoder().decode(CloudGithubReply<CloudReviewThreads>.self, from: data) }
+            }
+        }
+    }
+
     @Test func theServerTestsKnowWhatThisAppSendsAndReads() async throws {
         let contract = try await CloudJSONValue.object(["version": .integer(1), "client": .string("ios"), "entries": .array(entries())])
         if ProcessInfo.processInfo.environment["UPDATE_CLIENT_CONTRACT"] == "1" {
@@ -40,7 +130,9 @@ import ZerosCore
                                         effort: options.effort, permissionMode: options.permissionMode,
                                         prompt: PromptAttachment.prompt(text: "Hello", attachments: [photo]), startedAt: 1,
                                         bubble: PromptAttachment.bubble(text: "Hello", attachments: [photo]))
-        let body = try CloudPendingSend(prompt).body
+        let pending = try CloudPendingSend(prompt)
+        var delayed = QueuedSend(pending, id: Self.request, text: "Hello", createdAt: Date())
+        delayed.expectedStopCount = "0.0.0"
 
         func entry<Answer: Decodable>(_ id: String, _ answer: Answer.Type, _ call: () async throws -> Void) async throws -> CloudJSONValue {
             let sample = try sample(id)
@@ -72,18 +164,40 @@ import ZerosCore
             entry("repositories.list", RepositoryListing.self) { _ = try await transport.repositories(owner) },
             entry("repositories.icons", RepositoryIconList.self) { _ = try await transport.repositoryIcons(owner) },
             entry("repositories.branches", CloudSourceBranches.self) { _ = try await transport.branches(owner, repository: "example/project") },
-            entry("prompts.send", CloudPromptReply.self) { _ = await transport.send(chat, body: body) },
+            entry("prompts.send", CloudPromptReply.self) { _ = await transport.send(chat, body: pending.body) },
+            entry("prompts.delayed", CloudPromptReply.self) { _ = await transport.send(chat, body: try delayed.guardedBody()) },
+            entry("prompts.start", LiveTransport.WakeReply.self) { try await transport.wake(chat, count: "0.0.0", recover: false) },
+            entry("prompts.recover", LiveTransport.WakeReply.self) { try await transport.wake(chat, count: "0.0.0", recover: true) },
             entry("prompts.list", CloudPromptListResponse.self) {
                 _ = try await transport.prompts(chat, query: .init(chatId: chat.chatID, includePayload: .omitted))
             },
             entry("prompts.stop", CloudPromptStopReply.self) {
-                _ = try await transport.stop(chat, .init(chatId: chat.chatID, throughEpoch: "0"))
+                _ = try await transport.stop(chat, .init(chatId: chat.chatID, throughEpoch: "0",
+                                                         expectedSequence: "1", expectedUserMessageId: Self.request))
             },
             entry("history.sessions", CloudHistoryReply<CloudChatListResult>.self) { _ = try await transport.sessions(key) },
             entry("history.range", CloudHistoryReply<TranscriptRange>.self) {
                 _ = try await transport.range(chat, request: .range(chatId: chat.chatID, fromIndex: 0, toIndex: CloudHistoryRequest.rangeLimit))
             },
             entry("history.since", CloudHistoryReply<CloudMessageDeltaResult>.self) { _ = try await transport.since(chat, revision: 1) },
+            entry("history.prompts", CloudHistoryReply<CloudSentMessages>.self) { _ = try await transport.sentMessages(chat) },
+            entry("chats.tools", CloudChatTools.self) { _ = try await transport.chatTools(chat) },
+            entry("chats.rename", CloudChatEditReply.self) { _ = try await transport.editChat(chat, .rename("Example title")) },
+            entry("chats.suggestTitle", CloudChatEditReply.self) { _ = try await transport.editChat(chat, .suggestTitle("Example title")) },
+            entry("chats.close", CloudChatEditReply.self) { _ = try await transport.editChat(chat, .closed(true)) },
+            entry("workspaces.archive", CloudWorkspaceResponse.self) {
+                _ = try await transport.archiveWorkspace(key, idempotencyKey: Self.request)
+            },
+            entry("repositories.behavior", RepositoryPrompts.self) {
+                _ = try await transport.repositoryPrompts(owner, repository: "example/project")
+            },
+            entry("organization.members", CloudMembers.self) { _ = try await transport.members(owner) },
+            entry("gh.prInlineReview", CloudGithubReply<CloudReviewThreads>.self) {
+                let _: CloudGithubReply<CloudReviewThreads> = try await transport.github(key, .inlineReview(7, repository: "example/project"))
+            },
+            entry("gh.prReviews", CloudGithubReply<[CloudReviewEvent]>.self) {
+                let _: CloudGithubReply<[CloudReviewEvent]> = try await transport.github(key, .reviews(7, repository: "example/project"))
+            },
         ]
     }
 
@@ -189,17 +303,24 @@ private extension CloudJSONValue {
 /// Answers sign-in as the provider does, and any other request with the answer set last.
 private final class Wire: Sendable {
     let client = UUID().uuidString
-    private struct State { var answer = Data(), sent: URLRequest? }
+    private struct State { var answer = Data(), status = 200, sent: URLRequest? }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    func answer(_ data: Data) { state.withLock { $0 = State(answer: data) } }
+    func answer(_ data: Data, status: Int = 200) { state.withLock { $0 = State(answer: data, status: status) } }
+    func pull(head: String, base: String) {
+        answer(Data(#"""
+        {"authority":{"repository":"org/api"},"result":{"number":7,"state":"ready","headSha":"\#(head)","baseSha":"\#(base)","checks":[]}}
+        """#.utf8))
+    }
     func sent() -> URLRequest? { state.withLock { $0.sent } }
 
     func respond(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
         let url = try #require(request.url)
         let ok = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
         guard url.path == "/user_management/authenticate" else {
-            return (state.withLock { $0.sent = request; return $0.answer }, ok)
+            let reply = state.withLock { $0.sent = request; return $0 }
+            guard reply.status != 0 else { throw URLError(.timedOut) }
+            return (reply.answer, try #require(HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: nil, headerFields: nil)))
         }
         let subject = UUID().uuidString
         let claims = try JSONSerialization.data(withJSONObject: [

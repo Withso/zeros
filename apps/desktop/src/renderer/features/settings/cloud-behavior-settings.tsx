@@ -164,7 +164,7 @@ function CloudPromptFields({ saved, disabled, save }: {
       return <SettingsField key={key} htmlFor={id} label={<span className="flex flex-col gap-0.5">
         {label}<span className="text-fg2 text-xs font-normal">{hint}</span></span>}>
         <Textarea id={id} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={placeholder}
-          rows={rows} maxLength={2000} spellCheck={false} className="font-mono" disabled={disabled} />
+          rows={rows} maxLength={2000} spellCheck={false} className="font-code" disabled={disabled} />
       </SettingsField>;
     })}
   </SettingsGroup>

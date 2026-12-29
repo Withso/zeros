@@ -1,5 +1,5 @@
 import type { BotReply, BotSource } from "./bot-parent";
-import { CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "@zeros/protocol/cloud-v2-prompts";
+import { MODEL_OVERLOADED_HEADER, CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "@zeros/protocol/cloud-v2-prompts";
 import { NotifyUserWorkerRequestSchema, type NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
 import type { NotifyUserDelivery } from "./notify-user/service";
 import { randomInt, randomUUID } from "node:crypto";
@@ -9,7 +9,7 @@ import type { CommandTarget, LocalCommandInput } from "@zeros/protocol/local-com
 import { requestLocalCommand, requestLocalCommandTargets, type LocalCommandCall } from "./local-commands/client";
 import type { AgentHandoverCall } from "./handovers";
 import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
-import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
+import { type CloudPlanObservation, CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
   CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent, type CloudV2TurnFailure, CloudV2TurnFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { InboundBridge, type SyncContexts, type SyncLayout } from "./inbound-bridge";
 import { readWorkerToken, WORKER_TOKEN_FILE } from "./worker-token";
@@ -121,6 +121,8 @@ export class HybridTransport implements Transport {
   private waitingSeq = 0;
   private waitingSent: number | null = null;
   private waitingConfirmed: number | null = null;
+  private planUsageEnabled = false;
+  private readonly planUsage = new Map<string, CloudPlanObservation>();
   private readonly queuedEvents: QueuedTurnEvent[] = [];
   private eventsTimer: ReturnType<typeof setTimeout> | undefined;
   /** A control plane refused a batch carrying events (an N-1 schema, a withdrawn offer): no more events this boot. */
@@ -334,7 +336,8 @@ export class HybridTransport implements Transport {
 
   async promptRequest(operation: PromptOperation, body: unknown, signal?: AbortSignal, reuseContextId?: string): Promise<unknown> {
     // turn-events-v1: an outcome rides in the next history batch (401 is handled where the batch settles).
-    if (operation === "outcome" && this.eventsEnabled()) {
+    const overloaded = operation === "outcome" && (body as { modelOverloaded?: unknown } | null)?.modelOverloaded === true;
+    if (operation === "outcome" && !overloaded && this.eventsEnabled()) {
       const event = CloudV2TurnEventSchema.safeParse({ t: "outcome", outcome: body });
       if (event.success) return this.enqueueEvent(event.data, signal);
     }
@@ -349,6 +352,11 @@ export class HybridTransport implements Transport {
       const pullMs = Math.min(CLOUD_V2_PROMPT_PUSH_POLL_MS, typeof waitMs === "number" && Number.isFinite(waitMs) ? Math.max(0, waitMs) : CLOUD_V2_PROMPT_POLL_MS) + 10_000;
       // begin (with its lease) runs several transactions: on a saturated database a 10 s deadline turned into a retry
       // that cost them all again (Alpha load, 2026-11-17). A retry is still safe; it is just rarer.
+      if (overloaded) {
+        // A header on a batch would attribute one turn's failure to every turn in it.
+        const { modelOverloaded: _overloaded, ...outcome } = body as { modelOverloaded: true };
+        return await this.request("prompts/outcome", outcome, lifetime, 10_000, undefined, false, { [MODEL_OVERLOADED_HEADER]: "1" });
+      }
       if (operation === "stop") {
         const { byPerson, ...stop } = body as { byPerson?: boolean };
         return await this.request("prompts/stop", stop, lifetime, 10_000, undefined, false, byPerson ? { [STOPPED_BY_PERSON_HEADER]: "1" } : undefined);
@@ -420,7 +428,22 @@ export class HybridTransport implements Transport {
     return this.request(path, body);
   }
 
-  /** turn-events-v1: on only with history batches; off for good once the control plane refused a batch or its events. */
+  reportPlanUsage(reading: CloudPlanObservation): void {
+    if (!this.planUsageEnabled || this.stopped) return;
+    // A sparse Codex update can omit the plan or a sibling window. Give each its own timestamp.
+    const queue = (field: string, value: CloudPlanObservation) => {
+      const key = reading.provider + "/" + field;
+      const prior = this.planUsage.get(key);
+      if (prior && (prior.loginRevision === reading.loginRevision ? prior.observedAt > reading.observedAt
+        : BigInt(prior.loginRevision) > BigInt(reading.loginRevision))) return;
+      if (!prior && this.planUsage.size >= 8) this.planUsage.delete(this.planUsage.keys().next().value!);
+      this.planUsage.set(key, value);
+    };
+    if (reading.plan) queue("plan", { ...reading, windows: null });
+    else if (!reading.windows) queue("login", reading);
+    for (const window of reading.windows ?? []) queue("window/" + window.id, { ...reading, plan: null, windows: [window] });
+  }
+
   setLiveWaiting(on: boolean): void {
     if (on === this.liveWaiting) return;
     this.liveWaiting = on; this.waitingSent = this.waitingConfirmed = null;
@@ -761,6 +784,8 @@ export class HybridTransport implements Transport {
   private async configuration(value: Record<string, unknown>): Promise<void> {
     const frame = WorkerConfigReplySchema.parse(value).config;
     if (frame.t !== "config") throw new Error("Invalid worker configuration.");
+    this.planUsageEnabled = frame.planUsage === 1;
+    if (!this.planUsageEnabled) this.planUsage.clear();
     this.bootTimings = frame.bootTimings === 1; this.flushBootMarks();
     await this.control(frame);
   }
@@ -797,13 +822,28 @@ export class HybridTransport implements Transport {
         if (!idle) this.lastBusy = Date.now();
         const waiting = this.waitingDue() ? { seq: this.waitingSeq, chats: this.waiting } : undefined;
         if (waiting) this.waitingSent = waiting.seq;
-        const { pushed, reply } = await (async () => {
-          const pushed = await this.listener.activity(idle, waiting);
-          return { pushed, reply: pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(idle, waiting))) };
+        const reply = await (async () => {
+          // Only the private HTTP route carries readings. Keep them until its reply confirms this exact batch.
+          const pending = [...this.planUsage];
+          if (!pending.length) {
+            const pushed = await this.listener.activity(idle, waiting);
+            if (pushed) return pushed;
+          }
+          let response;
+          try { response = await this.request("activity", activityBody(idle, waiting, pending.map(([, reading]) => reading))); }
+          catch (error) {
+            if (!pending.length || !(error instanceof HttpFailure) || error.status !== 400) throw error;
+            this.planUsageEnabled = false;
+            this.planUsage.clear();
+            response = await this.request("activity", activityBody(idle, waiting));
+          }
+          const reply = CloudV2WorkerActivityReplySchema.parse(response);
+          for (const [key, reading] of pending) if (this.planUsage.get(key) === reading) this.planUsage.delete(key);
+          return reply;
         })().catch(error => { if (!idle) this.lastBusy = reported; throw error; });
         if (waiting && reply.waiting === waiting.seq) this.waitingConfirmed = waiting.seq;
         if (this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
-        if (pushed?.prompts) await this.handlers!.frame({ t: "prompts" });
+        if (reply.prompts) await this.handlers!.frame({ t: "prompts" });
         if (["stopped", "failed", "deleting", "deleted"].includes(reply.state)) { this.options.onStatus?.("stopped"); return; }
         // Even when the configuration read below fails, a new revision has been seen (github-token-hold-v2).
         this.handlers!.loginRevision?.(reply.loginRevision);

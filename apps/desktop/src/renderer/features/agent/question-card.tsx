@@ -56,7 +56,8 @@ import { MCP_OPTIONAL_OMIT_ID } from "@zeros/protocol/mcp-elicitation";
 import { McpChatLogo } from "./mcp-chat-logo";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import { createImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
-import { isInFocusedPane } from "./pane-focus";
+import { escapeBelongsElsewhere, isInFocusedPane } from "./pane-focus";
+import { enterSends, getSendKey, useSendKeyNames } from "../settings/send-key";
 import { cachedBrowserFavicon } from "../browser/browser-session-activity-store";
 import type {
   QuestionAnswer,
@@ -68,6 +69,10 @@ import type {
 interface QuestionCardProps {
   request: QuestionRequest;
   onRespond: (response: QuestionResponse) => void;
+  /** Stops the agent, as the chat's Stop button does. Left out where the chat can't stop it. */
+  onStop?: () => void;
+  /** The agent is stopped when the time runs out, instead of going on by itself. */
+  expiryStops?: boolean;
   /** Why no answer can be given now. Only the structured card shows it. */
   disabledReason?: string;
 }
@@ -90,6 +95,7 @@ function isMulti(q: QuestionSpec): boolean {
  *  — a clock ticking the whole time would read as pressure; the final
  *  5 minutes is the "answer now or the agent proceeds without you" window. */
 const SKIP_COUNTDOWN_WINDOW_MS = 5 * 60_000;
+const STOPS_AT_EXPIRY = "Stops the agent when it runs out";
 
 function formatCountdown(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
@@ -174,18 +180,23 @@ function isAnswered(q: QuestionSpec, s: QState): boolean {
   return false;
 }
 
-export function QuestionCard({ request, onRespond, disabledReason }: QuestionCardProps) {
+export function QuestionCard({ request, onRespond, onStop, expiryStops: stops, disabledReason }: QuestionCardProps) {
   const approval = oneClickApproval(request);
+  // No turn waits for an optional question, so its end stops nothing.
+  const expiryStops = stops && request.blocking;
   return approval ? (
     <OneClickApprovalCard
       request={request}
       question={approval}
       onRespond={onRespond}
+      expiryStops={expiryStops}
     />
   ) : isMcpForm(request) ? (
-    <McpFormCard request={request} onRespond={onRespond} />
+    <McpFormCard request={request} onRespond={onRespond} expiryStops={expiryStops} />
   ) : (
-    <StructuredQuestionCard request={request} onRespond={onRespond} disabledReason={disabledReason} />
+    <StructuredQuestionCard request={request} onRespond={onRespond} expiryStops={expiryStops} disabledReason={disabledReason}
+      // A tool's own request (sign-in, a link) keeps its Cancel, and an optional question isn't waited for.
+      onStop={request.blocking && !request.allowDecline ? onStop : undefined} />
   );
 }
 
@@ -226,7 +237,7 @@ export function mcpFieldAnswer(question: QuestionSpec, value: McpFieldValue): Qu
 /** Cust-MCP-Chat #4 (D47): the server's logo, its message, "Asked during this
  * turn · <server>", one labelled field per form field, then Decline / Send.
  * Escape cancels the request, as the question card's dismiss does. */
-function McpFormCard({ request, onRespond }: QuestionCardProps) {
+function McpFormCard({ request, onRespond, expiryStops }: QuestionCardProps) {
   const questions = request.questions;
   const server = request.mcpForm?.server ?? questions[0]?.header;
   // The server's site, from its configured address (Cust-MCP-Chat #4).
@@ -272,7 +283,7 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
   };
 
   useEffect(() => arming.arm(), [arming]);
-  // Enter in a field sends (Shift+Enter is a new line, and the Enter that
+  // The send key in a field sends (Shift+Enter is a new line, and the Enter that
   // confirms an IME composition is the IME's); Escape cancels. Keys aimed
   // outside the card (the composer, another pane, an open menu) are theirs.
   const actionsRef = useRef({ send, dismiss });
@@ -290,7 +301,7 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
       if (event.key === "Escape") {
         event.preventDefault();
         actionsRef.current.dismiss();
-      } else if (event.key === "Enter" && !event.shiftKey && active instanceof HTMLTextAreaElement && inCard) {
+      } else if (event.key === "Enter" && !event.shiftKey && enterSends(event) && active instanceof HTMLTextAreaElement && inCard) {
         event.preventDefault();
         actionsRef.current.send();
       }
@@ -317,7 +328,7 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
             ) : null}
           </div>
           {showCountdown ? (
-            <Tooltip label="Cancels when it runs out">
+            <Tooltip label={expiryStops ? STOPS_AT_EXPIRY : "Cancels when it runs out"}>
               <span
                 className={cn(
                   "text-xxs flex shrink-0 items-center gap-1 pt-0.5 font-mono tracking-wide uppercase tabular-nums",
@@ -327,7 +338,7 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
                 aria-live="off"
               >
                 <Clock className="size-2.5" aria-hidden="true" />
-                Skips in {formatCountdown(skipRemainingMs)}
+                {expiryStops ? "Stops" : "Skips"} in {formatCountdown(skipRemainingMs)}
               </span>
             </Tooltip>
           ) : null}
@@ -401,7 +412,7 @@ function McpFormCard({ request, onRespond }: QuestionCardProps) {
   );
 }
 
-function StructuredQuestionCard({ request, onRespond: respond, disabledReason }: QuestionCardProps) {
+function StructuredQuestionCard({ request, onRespond: respond, onStop, expiryStops, disabledReason }: QuestionCardProps) {
   const onRespond = useCallback((response: QuestionResponse) => { if (!disabledReason) respond(response); }, [disabledReason, respond]);
   const questions = request.questions;
   const [index, setIndex] = useState(0);
@@ -413,6 +424,8 @@ function StructuredQuestionCard({ request, onRespond: respond, disabledReason }:
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
   const ime = imeRef.current ??= createImeEnterGuard();
+
+  const sendKey = useSendKeyNames();
 
   const q = questions[Math.min(index, questions.length - 1)];
   const qs = answers[q.id] ?? blankState(q);
@@ -519,23 +532,31 @@ function StructuredQuestionCard({ request, onRespond: respond, disabledReason }:
     onRespond({ outcome: { outcome: "declined" } });
   }, [onRespond]);
 
-  // "Skips in m:ss" — visible for the last stretch before the engine's
-  // auto-skip so the timeout is never a surprise. When it hits zero the
-  // engine settles the question and AGENT_QUESTION_SETTLED evicts this card.
+  // × and Esc. Stop is sent alone: a dismissal beside it would tell the agent to go on.
+  const close = useCallback(() => {
+    if (!onStop) dismiss();
+    else if (!disabledReason) onStop();
+  }, [disabledReason, dismiss, onStop]);
+  const closeLabel = onStop ? "Stop agent" : request.allowDecline ? "Cancel request"
+    : request.blocking ? "Dismiss (agent proceeds with its default)" : "Dismiss (agent keeps working)";
+
+  // "Skips in m:ss" (in Cloud "Stops in") — visible for the last stretch before
+  // the engine settles the question, so the timeout is never a surprise. At
+  // zero AGENT_QUESTION_SETTLED evicts this card.
   const skipRemainingMs = useSkipCountdown(request.expiresAt);
   const showCountdown = skipRemainingMs !== null && skipRemainingMs > 0;
 
   // Keyboard: digits pick rows (0 = free-text), ←/→ page questions, Enter
-  // submits, Esc dismisses. Keys aimed at any OTHER control (an input, an
+  // submits, Esc is ×. Keys aimed at any OTHER control (an input, an
   // open menu/dialog, any focused element outside this card) belong to that
   // control, not this card — without the guard a stray Enter/Escape anywhere
-  // in the app would submit/dismiss the question (same guards as
+  // in the app would submit the question or stop the agent (same guards as
   // PermissionCard: outside-target, auto-repeat, and a short arming delay
   // that absorbs the keystroke already in flight when the card lands above
   // the composer mid-typing). Keys typed into the composer stay the
   // composer's: that is how the user steers while the card waits. The card's
   // OWN textarea is exempt: Enter submits
-  // and Esc dismisses from inside it, while digits and arrows still
+  // and Esc is × from inside it, while digits and arrows still
   // type/move the caret there. Bound once.
   const rootRef = useRef<HTMLDivElement | null>(null);
   const optionsRef = useRef<HTMLDivElement | null>(null);
@@ -590,20 +611,27 @@ function StructuredQuestionCard({ request, onRespond: respond, disabledReason }:
       // never submit from a global Enter/Escape outside the question itself.
       if (!request.blocking && !rootRef.current?.contains(el)) return;
       const inCardInput = el === inputRef.current;
-      const aimedElsewhere =
-        !inCardInput &&
-        el instanceof HTMLElement &&
-        el !== document.body &&
-        el !== document.documentElement &&
-        !rootRef.current?.contains(el);
+      // Its target too: a menu that closed on this key is already gone, and focus with it.
+      const aimedElsewhere = [el, e.target].some((at) =>
+        at instanceof HTMLElement &&
+        at !== document.body &&
+        at !== document.documentElement &&
+        !rootRef.current?.contains(at));
       if (aimedElsewhere || arming.tooEarly(e) || e.repeat) return;
       if (ime.shouldIgnoreKeyDown(e)) return;
       if (e.key === "Escape") {
+        if (escapeBelongsElsewhere()) return;
         e.preventDefault();
-        dismiss();
+        // A half-typed answer outlives the first Esc: Stop takes the card away.
+        if (onStop && inCardInput && inputRef.current?.value) inputRef.current.blur();
+        else close();
         return;
       }
       if (e.key === "Enter" && !e.shiftKey) {
+        // Enter presses the button that has focus, such as Skip. On an option it submits.
+        if (el instanceof HTMLButtonElement && !optionsRef.current?.contains(el)) return;
+        // A secret is one value, so Enter still ends it.
+        if (inCardInput && !stateRef.current.q.secret && !enterSends(e)) return;
         e.preventDefault();
         submit();
         return;
@@ -642,7 +670,7 @@ function StructuredQuestionCard({ request, onRespond: respond, disabledReason }:
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [arming, chooseOther, dismiss, ime, submit, toggleOption, request.blocking]);
+  }, [arming, chooseOther, close, ime, onStop, submit, toggleOption, request.blocking]);
 
   return (
     <div ref={rootRef} className="flex w-full min-w-0 flex-col gap-1.5">
@@ -670,7 +698,7 @@ function StructuredQuestionCard({ request, onRespond: respond, disabledReason }:
             ) : null}
           </div>
           {showCountdown ? (
-            <Tooltip label="Skips to default">
+            <Tooltip label={expiryStops ? STOPS_AT_EXPIRY : "Skips to default"}>
               <span
                 className={cn(
                   "text-xxs flex shrink-0 items-center gap-1 pt-0.5 font-mono tracking-wide uppercase tabular-nums",
@@ -682,19 +710,22 @@ function StructuredQuestionCard({ request, onRespond: respond, disabledReason }:
                 aria-live="off"
               >
                 <Clock className="size-2.5" aria-hidden="true" />
-                Skips in {formatCountdown(skipRemainingMs)}
+                {expiryStops ? "Stops" : "Skips"} in {formatCountdown(skipRemainingMs)}
               </span>
             </Tooltip>
           ) : null}
-          <IconButton
-            size="compact"
-            onMouseDown={suppressFocusOnClick}
-            onClick={dismiss}
-            label="Dismiss (agent proceeds with its default)"
-            className="hover:bg-bg1-raised-hover -my-1 -mr-1.5"
-          >
-            <X />
-          </IconButton>
+          <Tooltip label={onStop && disabledReason ? disabledReason : closeLabel} shortcut={request.blocking && !disabledReason ? "Esc" : undefined}>
+            <IconButton
+              size="compact"
+              onMouseDown={suppressFocusOnClick}
+              onClick={close}
+              label={closeLabel}
+              aria-disabled={!!disabledReason || undefined}
+              className="hover:bg-bg1-raised-hover -my-1 -mr-1.5"
+            >
+              <X />
+            </IconButton>
+          </Tooltip>
         </div>
 
         {/* Option rows: the card's main scroller (only a very long question
@@ -814,7 +845,7 @@ function StructuredQuestionCard({ request, onRespond: respond, disabledReason }:
           ) : null}
         </div>
 
-        {/* Footer: carousel (left) · submit (right) */}
+        {/* Footer: carousel (left) · skip or a tool's Cancel/Decline, submit (right) */}
         <div data-question-footer className="flex shrink-0 items-center justify-between">
           {questions.length > 1 ? (
             <div className="text-fg2 -ml-1 flex items-center gap-1">
@@ -883,9 +914,23 @@ function StructuredQuestionCard({ request, onRespond: respond, disabledReason }:
                 </Button>
               </>
             ) : null}
+            {onStop ? (
+              <Tooltip label={disabledReason ?? (questions.length > 1 ? "Skip all questions and let the agent decide" : "Let the agent decide")}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onMouseDown={suppressFocusOnClick}
+                  onClick={dismiss}
+                  aria-disabled={!!disabledReason || undefined}
+                  aria-label={questions.length > 1 ? "Skip all questions and let the agent decide" : "Skip and let the agent decide"}
+                >
+                  Skip
+                </Button>
+              </Tooltip>
+            ) : null}
             <Tooltip
               label={disabledReason ?? (allAnswered ? "Submit" : "Answer all questions")}
-              shortcut={allAnswered && !disabledReason ? "↵" : undefined}
+              shortcut={allAnswered && !disabledReason ? (qs.otherActive && !q.secret ? sendKey.glyph : "↵") : undefined}
             >
               <Button
                 type="button"
@@ -917,6 +962,7 @@ function OneClickApprovalCard({
   request,
   question,
   onRespond,
+  expiryStops,
 }: QuestionCardProps & { question: QuestionSpec }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const respondedRef = useRef(false);
@@ -990,7 +1036,8 @@ function OneClickApprovalCard({
         return;
       }
       if (event.key !== "Enter") return;
-      const persistent = allowAlways ?? allowSession;
+      // The press may have been meant to send a message (permission-card.tsx).
+      const persistent = getSendKey() === "enter" ? allowAlways ?? allowSession : undefined;
       const choice = event.metaKey || event.ctrlKey ? persistent : allowOnce;
       if (!choice) return;
       event.preventDefault();
@@ -1032,7 +1079,7 @@ function OneClickApprovalCard({
               )}
               role="timer"
             >
-              Skips in {formatCountdown(skipRemainingMs)}
+              {expiryStops ? "Stops" : "Skips"} in {formatCountdown(skipRemainingMs)}
             </span>
           ) : null}
         </div>

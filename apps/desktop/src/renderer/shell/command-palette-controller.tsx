@@ -32,6 +32,7 @@ import {
   useActiveOrganization,
   useTeams,
 } from "../features/team/team-store";
+import { openAppFailure } from "./open-app-actions";
 import { canOpenPathLocally, revealInFinder } from "../platform/app";
 import { remoteTargetForValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
@@ -78,9 +79,14 @@ import {
   getCloudWorkspaceDocuments,
   subscribeCloudWorkspaces,
 } from "../state/cloud-workspace-catalog";
+import { workspaceCanManage } from "../state/cloud-workspace-creators";
 import { requestCloudWorkspaceOpen } from "../state/cloud-workspace-open-intent";
 import { useLiveVisible } from "../state/live-workspace-selectors";
 import { usePendingWorkspacesStore } from "../state/pending-workspaces";
+import { moveToSection, removeFromSection, setSectionsOff, startNewSection, useShownSections } from "../state/sidebar-section-actions";
+import { useArrangedOwnSections, useSectionLayout } from "../state/sidebar-section-layout";
+import { ownSectionLookup, sectionWorkspaceId } from "../state/sidebar-sections";
+import { workspacePinned } from "../state/cloud-workspace-creators";
 import { spawnNewChatTab } from "../state/spawn-default-chat";
 import { spawnTerminalTab } from "../state/spawn-terminal-tab";
 import {
@@ -128,12 +134,15 @@ import {
   designActionEntries,
   filePaletteEntries,
   messagePaletteEntries,
+  openableLocalChatIds,
   openInPaletteEntries,
+  sectionPaletteEntries,
   paletteCapabilities,
   paletteWorkspaceForFolder,
   paletteWorkspacesForOwner,
   projectPaletteEntries,
   projectSettingsPaletteEntries,
+  searchTextPaletteEntries,
   settingsPaletteEntries,
   unopenedMachineWorkspaces,
   workspacePaletteEntries,
@@ -145,15 +154,17 @@ import {
 import { prepareChatView } from "./conversation/chat-intent";
 import { requestCreateFromSource } from "./dispatcher/create-source-request";
 import { openNextChatNeedingYou } from "./next-chat-needs-you";
+import { requestTextSearch } from "./palette-requests";
 import { requestFeedbackDialog } from "./feedback-controller";
 import { prefetchWorkspaceSurface } from "./prefetch-workspace-surface";
 import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-store";
+import { toggleBothSides } from "./both-sides";
 import { toggleSidebar, useSidebarOnPage } from "./sidebar-peek";
 import { sidebarWorkspaceActivity } from "./sidebar-workspace-activity";
 import { canRequestRun, requestRun } from "./terminal/run-shortcut-request";
 import { addWorkbenchTerminal } from "./workbench/open-terminal";
 import { workspaceLabel } from "./workspace-tabs";
-import { buildDirectFileOpenAction } from "./workbench/direct-file-open";
+import { openWorkspaceFile } from "./workbench/open-workspace-file";
 import {
   createChangesTab,
   createEmptyFilesTab,
@@ -199,26 +210,23 @@ export function commandPaletteIdentity(): string {
 
 const openElsewhere = (key: string) => void openRemoteWorkspace(key);
 
-/** Team sharing: only people who can manage a cloud workspace archive or
- * restore it, as in its right-click menu. Other rows are the account's own. */
-function workspaceCanManage(workspace: Workspace): boolean {
-  const target = parseCloudWorkspaceKey(workspace.path);
-  const document = target ? cloudWorkspaceDocument(target) : undefined;
-  return !document?.sharing || document.capabilities.canManage;
-}
-
 function joinPath(folder: string, path: string): string {
   return path ? `${folder.replace(/\/+$/, "")}/${path}` : folder;
 }
 
-export function CommandPaletteController(props: Props) {
-  // Subscriptions belong to the open overlay only. The key resets its search,
-  // async consumers and selection synchronously on every destination change.
+/** The identity as it changes. As a key it resets a palette's search, async
+ * consumers and selection synchronously on every destination change. */
+export function usePaletteIdentity(): string {
   useTeams();
   useActiveOrganization();
   useActivePage();
   useWorkspaceStore(selectActiveFolder);
-  const identity = commandPaletteIdentity();
+  return commandPaletteIdentity();
+}
+
+export function CommandPaletteController(props: Props) {
+  // Subscriptions belong to the open overlay only.
+  const identity = usePaletteIdentity();
   return (
     <CommandPaletteSession key={identity} identity={identity} {...props} />
   );
@@ -466,11 +474,13 @@ function CommandPaletteSession({
     () => chatPaletteEntries([...chats, ...elsewhere.chats], [...visible, ...elsewhere.rows], [...allWorkspaces, ...elsewhere.rows], openedAt),
     [chats, elsewhere, visible, allWorkspaces, openedAt],
   );
+  const localChatIds = useMemo(() => openableLocalChatIds(chatEntries), [chatEntries]);
   const messages = useCommandPaletteMessages(
     query,
     category === "all" || category === "chats",
     visible,
     answering,
+    localChatIds,
   );
   const messageEntries = useMemo(
     () => messagePaletteEntries(messages.hits, chats, [...visible, ...elsewhere.rows], [...allWorkspaces, ...elsewhere.rows]),
@@ -505,6 +515,11 @@ function CommandPaletteSession({
         : [],
     [filesEnabled, active.folder, files.files, query, recentFiles],
   );
+  const { owner: sectionOwner, onPage: listOnPage } = useShownSections();
+  const sections = useArrangedOwnSections(sectionOwner);
+  const { off: sectionsOff } = useSectionLayout(sectionOwner);
+  const placedIn = ownedActive && !sectionsOff && !workspacePinned(ownedActive) ? ownSectionLookup(sections)(ownedActive) : null;
+  const currentSection = sections.find((section) => section.id === placedIn) ?? null;
   const entries = [
     ...designEntries,
     ...workspaceEntries,
@@ -512,7 +527,21 @@ function CommandPaletteSession({
     ...chatEntries,
     ...messageEntries,
     ...fileEntries,
+    ...(category === "files" && capabilities.searchText && files.files.length > 0
+      ? searchTextPaletteEntries(query, fileEntries.length > 0)
+      : []),
     ...actionPaletteEntries(capabilities),
+    ...sectionPaletteEntries({
+      sections,
+      current: currentSection,
+      off: sectionsOff,
+      movable: !!ownedActive && page === "workspace" && !workspaceIsReadOnly(ownedActive) && sectionWorkspaceId(ownedActive) !== null,
+      nameable: listOnPage,
+      create: () => startNewSection(sectionOwner),
+      move: (section) => ownedActive && moveToSection(sectionOwner, ownedActive, section),
+      remove: (section) => ownedActive && removeFromSection(sectionOwner, ownedActive, section),
+      setOff: (off) => setSectionsOff(sectionOwner, off),
+    }),
     ...(capabilities.macFolder ? openInPaletteEntries(openInApps) : []),
     ...settingsPaletteEntries(settingsAvailability),
     ...projectSettingsEntries,
@@ -522,10 +551,8 @@ function CommandPaletteSession({
   const openIn = async (app: DetectedOpenApp, path: string) => {
     try {
       await openPathWithApp(app.id, path);
-    } catch {
-      toast.error(`Couldn't open in ${app.name}`);
-      // Most likely a stale detection (app uninstalled): re-probe.
-      void refreshDetectedOpenApps();
+    } catch (error) {
+      openAppFailure(app, "folder", error);
     }
   };
   const unarchive = (workspace: Workspace) =>
@@ -556,6 +583,8 @@ function CommandPaletteSession({
         return dispatch({ type: "SET_ACTIVE_PAGE", page: "customize" });
       case "shortcuts":
         return onShowShortcuts();
+      case "search-text":
+        return requestTextSearch();
       case "feedback":
         return requestFeedbackDialog();
       case "open-folder":
@@ -567,7 +596,7 @@ function CommandPaletteSession({
       case "new-chat":
         return folder && spawnNewChatTab({ folder, sessions, dispatch });
       case "new-terminal-agent":
-        return folder && spawnTerminalTab({ folder, dispatch });
+        return folder && !isRemoteDestinationValue(folder) && spawnTerminalTab({ folder, dispatch });
       case "new-terminal": {
         if (!folder) return;
         addWorkbenchTerminal(folder, "tab", scope);
@@ -653,6 +682,8 @@ function CommandPaletteSession({
         return toggleSidebar();
       case "toggle-workbench":
         return toggleWorkbench();
+      case "toggle-both-sides":
+        return toggleBothSides();
       case "toggle-all-steps":
         return toggleActiveChatSteps();
       default: {
@@ -709,6 +740,8 @@ function CommandPaletteSession({
       (!currentCapabilities.workspace || target.folder !== active.folder)
     )
       return false;
+    if (target.type === "search-text" && !currentCapabilities.searchText)
+      return false;
     if (
       target.type === "settings" &&
       !settingsPaletteEntries({
@@ -757,19 +790,11 @@ function CommandPaletteSession({
           return;
         }
         case "file": {
-          const scope = workbenchScopeForFolder(target.folder);
-          const state =
-            useWorkspaceStore.getState().workbenchByScope[scope] ??
-            defaultScopeFor(scope);
-          dispatch(
-            buildDirectFileOpenAction(state.tabs, target.path, {
-              scope,
-              literalPath: true,
-              preferredExistingTabId: state.activeId,
-            }),
-          );
+          openWorkspaceFile(dispatch, target.folder, target.path);
           return revealWorkbench();
         }
+        case "search-text":
+          return requestTextSearch(target.words);
         case "project":
           return addProject.openDispatcher(target.projectId);
         case "project-settings":
@@ -788,7 +813,8 @@ function CommandPaletteSession({
         case "open-in":
           return macFolder && openIn(target.app, macFolder);
         case "design":
-          // Its keys go to the canvas, which has them again once this dialog is gone.
+        case "section":
+          // Its keys go to the canvas, or to a new section's name field, which has them once this dialog is gone.
           window.setTimeout(target.run);
           return;
       }

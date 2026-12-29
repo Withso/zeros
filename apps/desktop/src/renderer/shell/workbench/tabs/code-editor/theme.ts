@@ -4,7 +4,7 @@
 //
 // Chrome only — background, gutter, cursor, active line, selection, and the
 // bracket/selection-match tints. It rides the Zeros CSS variables (--bg*/--fg*/
-// --font-mono…) so the editor matches the surrounding Files-tab surface, with
+// --code-stack…) so the editor matches the surrounding Files-tab surface, with
 // color-mix overlays keeping the tints subtle and theme-agnostic.
 //
 // TOKEN COLOR is owned entirely by the Shiki layer (shiki-highlight.ts) for
@@ -49,7 +49,9 @@ const chrome = (dark: boolean, baseFg: string | null): Extension =>
         fontSize: `${EDITOR_FONT_SIZE_PX}px`,
       },
       ".cm-scroller": {
-        fontFamily: "var(--font-mono)",
+        fontFamily: "var(--code-stack)",
+        fontVariantLigatures: "none",
+        fontSynthesis: "var(--code-synthesis, initial)",
         lineHeight: String(EDITOR_LINE_HEIGHT),
         overflow: "auto",
       },

@@ -103,13 +103,20 @@ export async function runCustomProvidersSmoke({ page, harnessBase, check }) {
     await open(`claude&theme=${theme}`);
     await expect(
       section.getByText(
-        "Connect Amazon Bedrock with AWS credentials from this computer.",
+        "Connect Amazon Bedrock or Google Cloud Vertex AI with credentials from this computer.",
       ),
     ).toBeVisible();
     await add.click();
     await expect(
-      sheet.getByRole("button", { name: /gateway|Vertex AI|Runtime/ }),
+      sheet.getByRole("button", { name: /gateway|Runtime/ }),
     ).toHaveCount(0);
+    await sheet.getByRole("button", { name: /Vertex AI/ }).click();
+    await expect(sheet.getByLabel("Project ID")).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Copy command" })).toBeVisible();
+    await sheet
+      .locator('[data-slot="sheet-header"]')
+      .getByRole("button", { name: "Back" })
+      .click();
     await sheet.getByRole("button", { name: /Amazon Bedrock/ }).click();
     await expect(
       sheet.getByLabel("AWS profile", { exact: false }),

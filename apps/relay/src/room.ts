@@ -2,12 +2,17 @@ import { duration as stagingDuration } from "./staging-proof";
 import { advance, address, flow, type Flow } from "./flow";
 import {
   buckets,
+  counted,
+  elapsed,
+  hostBulk,
   initialLedger,
   charge,
+  reachedDaily,
   openMeter,
   settle,
   spend,
   untilReset,
+  type Devices,
   type Progress,
   type Ledger,
 } from "./meter";
@@ -50,6 +55,8 @@ const introduces = (scope: Pass["scope"]) => scope === "reentry" || scope === "r
 type Base = { slot: string; policy: number; epoch: number };
 type Host = Base & {
   role: "host";
+  /** Absent if this connection keeps the original daily close. */
+  slow?: boolean;
   nonce: string;
   published: number;
   since: number;
@@ -59,9 +66,12 @@ type Host = Base & {
   split?: true;
   /** The host asked for recovery passes, so it can restore them and accept their streams. */
   recovery?: true;
+  /** Asked for `many` where the Relay serves many: what it may send grows with its devices. */
+  devices?: Devices;
 };
 type Client = Base & {
   role: "client";
+  pace?: true;
   hostNonce: string;
   ended?: boolean;
   flow: Flow;
@@ -75,6 +85,8 @@ type Client = Base & {
   rates?: ReturnType<typeof buckets>;
   /** Asked for `split-rates`: it may pace to its own buckets and is told `quota-daily`. */
   split?: true;
+  /** Asked for `many` where the Relay serves many: it is told `full`. */
+  many?: true;
 };
 type Attachment = Host | Client;
 type Certificate = Record<string, unknown> & { generation: number; notAfter: number };
@@ -82,6 +94,8 @@ const minute = 60_000;
 /** Passes a room holds at once. Revoked recovery passes, kept until they expire, have their own limit. */
 const passLimit = 256;
 const revokedLimit = 256;
+/** Devices connected at once, those still at their handshake, and what all of them try in a minute. */
+const usual = { admitted: 4, pending: 4, attempts: 30 }, many = { admitted: 32, pending: 16, attempts: 120 };
 const recent = (times: number[], now: number, span = minute) =>
   times.filter((t) => t > now - span);
 const send = (ws: WebSocket, value: unknown) => ws.send(JSON.stringify(value));
@@ -131,6 +145,13 @@ export class Room extends DurableObject<Bindings> {
   }
   private clients() {
     return this.sockets("client");
+  }
+  private admitted() {
+    return this.clients().filter((ws) => (meta(ws) as Client).stage === "admitted").length;
+  }
+  /** The room remembers what its computer can serve: the devices also try while that is away. */
+  private most() {
+    return this.env.MANY_DEVICES === "1" && this.kv.get("many") ? many : usual;
   }
   private allPasses() {
     return Array.from(this.kv.list<PassState>({ prefix: "pass:" }));
@@ -261,10 +282,20 @@ export class Room extends DurableObject<Bindings> {
         deadline = Math.max(deadline, p.exp);
     return Math.min(deadline, r.deadline ?? Infinity);
   }
+  private pace(host: WebSocket, h: Host, slow: boolean, now: number) {
+    h.slow = slow;
+    host.serializeAttachment(h);
+    const notice = { kind: "pace", slow, ...(slow && { resetIn: untilReset(now) }) };
+    send(host, notice);
+    for (const client of this.clients()) if ((meta(client) as Client).pace) send(client, notice);
+  }
+
   private async schedule() {
     const r = this.binding();
     if (!r || r.retiring) return;
     let next = this.retention(r);
+    const host = this.host(), now = this.now();
+    if (host && (meta(host) as Host).slow) next = Math.min(next, now + untilReset(now));
     for (const ws of this.clients())
       next = Math.min(next, (meta(ws) as Client).until);
     if ((await this.ctx.storage.getAlarm()) !== next)
@@ -274,6 +305,8 @@ export class Room extends DurableObject<Bindings> {
     const r = this.binding();
     if (!r) return;
     const now = this.now();
+    const host = this.host(), h = host && meta(host) as Host;
+    if (host && h?.slow && !reachedDaily(this.usage(), h.progress, now)) this.pace(host, h, false, now);
     for (const ws of this.clients())
       if ((meta(ws) as Client).until <= now) end(ws, "pass-expired");
     if (!r.retiring && now < (r.deadline ?? Infinity) && now >= this.retention(r) && this.host()) {
@@ -309,6 +342,7 @@ export class Room extends DurableObject<Bindings> {
       const asked = new Set(req.headers.get("X-Relay-Features")?.split(",") ?? []);
       const split = asked.has("split-rates") ? { split: true as const } : {};
       const now = this.now();
+      const serves = this.env.MANY_DEVICES === "1" && asked.has("many");
       const base = { slot: r.slot, policy: policy.epoch, epoch: r.epoch };
       if (path === "/certificate") {
         const p = this.pass(proof.passId);
@@ -327,15 +361,15 @@ export class Room extends DurableObject<Bindings> {
           : empty(404);
       }
       // The host counts apart, and a device once its pass is accepted.
-      const counted = (name: "attempts" | "hostAttempts") => {
+      const attempt = (name: "attempts" | "hostAttempts", most: number) => {
         const times = recent(this.kv.get<number[]>(name) ?? [], now);
-        if (times.length >= 30) return false;
+        if (times.length >= most) return false;
         this.kv.put(name, [...times, now]);
         return true;
       };
       let attachment: Attachment;
       if (path === "/host") {
-        if (!counted("hostAttempts")) return empty(429);
+        if (!attempt("hostAttempts", usual.attempts)) return empty(429);
         const seen = (
           this.kv.get<{ at: number; nonce: string }[]>("seen") ?? []
         ).filter((x) => x.at > now - 30_000);
@@ -354,6 +388,11 @@ export class Room extends DurableObject<Bindings> {
           : (this.kv.get<Host["rates"]>("rates") ?? buckets(now));
         const nonce = crypto.randomUUID();
         this.kv.put("live", nonce);
+        // An older computer loses everybody when too many are connected, so it has to say that it can serve them.
+        if (serves !== !!this.kv.get("many")) {
+          if (serves) this.kv.put("many", true);
+          else this.kv.delete("many");
+        }
         attachment = {
           ...base,
           role: "host",
@@ -363,7 +402,9 @@ export class Room extends DurableObject<Bindings> {
           progress,
           rates,
           ...split,
+          ...(this.env.SLOW_AFTER_DAILY === "1" && asked.has("slow") && { slow: reachedDaily(this.usage(), progress, now) }),
           ...(asked.has("recovery") ? { recovery: true as const } : {}),
+          ...(serves && { devices: { since: now, most: 0, before: 0 } }),
         };
       } else {
         const pass = proof as Pass;
@@ -378,7 +419,7 @@ export class Room extends DurableObject<Bindings> {
         )
           return empty(403);
         const window = recent(p.upgrades ?? [], now);
-        if (window.length >= 10 || !counted("attempts")) return empty(429);
+        if (window.length >= 10 || !attempt("attempts", this.most().attempts)) return empty(429);
         p.upgrades = [...window, now];
         this.kv.put("pass:" + pass.passId, p);
         const currentHost = this.host();
@@ -409,7 +450,7 @@ export class Room extends DurableObject<Bindings> {
           clients.filter(
             (ws) =>
               ws !== duplicate && (meta(ws) as Client).stage === "pending",
-          ).length >= 4
+          ).length >= this.most().pending
         )
           return empty(429);
         if (duplicate) {
@@ -432,6 +473,7 @@ export class Room extends DurableObject<Bindings> {
         attachment = {
           ...base,
           role: "client",
+          ...(asked.has("slow") && { pace: true as const }),
           hostNonce: (meta(this.host()) as Host).nonce,
           flow: flow(),
           passId: pass.passId,
@@ -443,6 +485,7 @@ export class Room extends DurableObject<Bindings> {
           // Full, unlike a replaced host's: a client's first record is its handshake.
           rates: buckets(now),
           ...split,
+          ...(serves && { many: true as const }),
         };
       }
       const [peer, ws] = Object.values(new WebSocketPair());
@@ -450,10 +493,13 @@ export class Room extends DurableObject<Bindings> {
       ws.serializeAttachment(attachment);
       this.kv.put("binding", { ...r, lastUse: now });
       const rates = attachment.split ? { rates: "split" } : {};
-      if (attachment.role === "host")
-        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce, ...rates,
-          ...(attachment.recovery ? { features: ["recovery"] } : {}) });
-      else {
+      const slow = attachment.role === "host" ? attachment.slow : attachment.pace && (meta(this.host()!) as Host).slow;
+      const pace = slow ? { slow: true, resetIn: untilReset(now) } : {};
+      if (attachment.role === "host") {
+        const granted = [...(attachment.recovery ? ["recovery"] : []), ...(attachment.devices ? ["many"] : [])];
+        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce, ...rates, ...pace,
+          ...(granted.length ? { features: granted } : {}) });
+      } else {
         const { stream, generation, passId, scope } = attachment;
         send(this.host()!, {
           kind: "stream",
@@ -462,7 +508,7 @@ export class Room extends DurableObject<Bindings> {
           passId,
           scope,
         });
-        send(ws, { kind: "stream", stream, generation, ...rates });
+        send(ws, { kind: "stream", stream, generation, ...rates, ...pace });
       }
       await this.schedule();
       return new Response(null, { status: 101, webSocket: peer });
@@ -517,12 +563,11 @@ export class Room extends DurableObject<Bindings> {
         return this.closeStream(client, "paused");
       const pairing = input.kind === "pairing-verified";
       const stage = pairing ? "pairing" : "admitted";
-      if (
-        a.scope !== (pairing ? "pairing" : "session") ||
-        clients.filter((w) => (meta(w) as Client).stage === stage).length >=
-          (pairing ? 1 : 4)
-      )
+      const others = clients.filter((w) => (meta(w) as Client).stage === stage).length;
+      if (a.scope !== (pairing ? "pairing" : "session"))
         return this.closeStream(client, "quota");
+      if (others >= (pairing ? 1 : this.most().admitted))
+        return this.closeStream(client, "quota", !pairing && a.many ? "full" : "quota");
       if (pairing) {
         p.verifiedUntil ??= Math.min(now + 6 * minute, p.exp);
         if (p.verifiedUntil <= now)
@@ -534,6 +579,10 @@ export class Room extends DurableObject<Bindings> {
       a.stage = stage;
       a.until = p.verifiedUntil ?? Math.min(p.exp, now + day);
       client.serializeAttachment(a);
+      if (!pairing && host.devices) {
+        host.devices = counted(host.devices, others + 1, now);
+        ws.serializeAttachment(host);
+      }
       send(ws, input);
     } else if (input.kind === "publish" && exact(input, ["kind", "sequence", "salt", "pass"])) {
       const pass = input.pass;
@@ -700,18 +749,25 @@ export class Room extends DurableObject<Bindings> {
     const lane = advance(c.flow, a.role, c.stage, packet);
     // Each socket spends its own buckets: a client's records never use up the host's, nor another client's.
     const rates = a.role === "client" ? (c.rates ??= buckets(now)) : h.rates;
-    if (!lane || !spend(rates[lane], lane, now, packet.byteLength))
+    const grows = a.role === "host" && lane === "bulk" && h.devices;
+    if (grows && elapsed(grows, now)) h.devices = counted(grows, this.admitted(), now);
+    const limit = grows ? hostBulk(Math.max(h.devices!.most, h.devices!.before)) : undefined;
+    if (!lane || !spend(rates[lane], lane, now, packet.byteLength, limit))
       return this.closeStream(client, "quota");
-    // The room's daily allowance, shared by every socket. It returns at 00:00 UTC.
-    if (
-      !charge(this.usage(), h.progress, now, packet.byteLength, (next) =>
-        this.kv.put("usage", next),
-      )
-    )
-      return this.closeStream(client, "quota-daily", c.split ? "quota-daily" : "quota");
-    host.serializeAttachment(h);
+    // Only an opted-in host can keep the room open. Older clients never receive a new notice.
+    const enabled = h.slow !== undefined && this.env.SLOW_AFTER_DAILY === "1";
+    let ledger = this.usage();
+    if (!charge(ledger, h.progress, now, packet.byteLength, next => {
+      this.kv.put("usage", next);
+      ledger = next;
+    }, enabled)) return this.closeStream(client, "quota-daily", c.split ? "quota-daily" : "quota");
+    const slow = enabled && reachedDaily(ledger, h.progress, now);
+    const changed = slow !== !!h.slow;
+    if (changed) this.pace(host, h, slow, now);
+    else host.serializeAttachment(h);
     client.serializeAttachment(c);
     (a.role === "client" ? host : client).send(packet);
+    if (changed) return this.schedule();
   }
   webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
     return this.ctx.blockConcurrencyWhile(async () => {
@@ -734,7 +790,7 @@ export class Room extends DurableObject<Bindings> {
         if (a.role === "host" && a.nonce !== this.kv.get("live"))
           return end(ws, "replaced");
         if (typeof data !== "string")
-          return this.forward(ws, a, data, this.now());
+          return await this.forward(ws, a, data, this.now());
         if (a.role !== "host") return this.closeStream(ws, "paused");
         if (
           data.length > 1024 ||

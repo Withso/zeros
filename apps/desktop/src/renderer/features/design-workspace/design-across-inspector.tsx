@@ -3,7 +3,9 @@ import { designComponentSlotOf, type DesignRuntimeNodeDetails } from "@zeros/pro
 import { useShallow } from "zustand/react/shallow";
 
 import { IconButton, PanelHeader, PanelHeaderActions, PanelHeaderTitle, ScrollArea, Tooltip, toast } from "../../shared/ui/primitives";
+import { popoverBoundaryProps } from "../../shared/ui/popover-boundary";
 import { DesignAddableSections, DesignCardAdd } from "./design-addable-sections";
+import { DesignBesideCards } from "./design-card-beside";
 import { DesignColorField } from "./design-color-picker";
 import { DesignFieldOriginsContext, designFieldOrigins, designFieldOriginsWithControls, designResetStyles, useDesignStyleOriginsContext } from "./design-field-origins";
 import { StylePanel } from "./design-icons";
@@ -66,31 +68,35 @@ export function DesignAcrossInspector({ workspaceId, targets, frames, active, fo
     <DesignCardContext.Provider value={form}>
       <DesignAddableSections selectionKey={selectionKey} active={form === "card"}>
         <aside data-design-inspector="" data-design-across-inspector="" data-design-inspector-view={form || undefined}
-          className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {form === "card" ? (
-            <PanelHeader size="panel" divider={false} data-design-inspector-header="">
-              <PanelHeaderTitle data-design-inspector-title="">{title}</PanelHeaderTitle>
-              <PanelHeaderActions>
-                {refusal ? null : <DesignCardAdd disabled={!active} />}
-                <Tooltip label="All properties" shortcut="⇧S">
-                  <IconButton label="All properties" onClick={() => useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: true })}>
-                    <StylePanel />
-                  </IconButton>
-                </Tooltip>
-              </PanelHeaderActions>
-            </PanelHeader>
-          ) : (
-            <DesignSelectionHeader type="Layers">
-              <span data-design-inspector-title="" className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">{title}</span>
-              <DesignPanelClose workspaceId={workspaceId} />
-            </DesignSelectionHeader>
-          )}
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="zd-card-rows">
-              {refusal ? <p className="text-fg3 text-xs">{refusal}</p>
-                : <AcrossFields key={selectionKey} workspaceId={workspaceId} layers={layers} files={files} frames={frames} active={active} ownerKey={selectionKey} />}
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          <DesignBesideCards workspaceId={workspaceId}>
+            <div {...(form === "panel" ? popoverBoundaryProps : null)} className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl">
+              {form === "card" ? (
+                <PanelHeader size="panel" divider={false} data-design-card-head="" data-design-inspector-header="">
+                  <PanelHeaderTitle data-design-inspector-title="">{title}</PanelHeaderTitle>
+                  <PanelHeaderActions>
+                    {refusal ? null : <DesignCardAdd disabled={!active} />}
+                    <Tooltip label="All properties" shortcut="⇧S">
+                      <IconButton label="All properties" onClick={() => useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: true })}>
+                        <StylePanel />
+                      </IconButton>
+                    </Tooltip>
+                  </PanelHeaderActions>
+                </PanelHeader>
+              ) : (
+                <DesignSelectionHeader type="Layers">
+                  <span data-design-inspector-title="" className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">{title}</span>
+                  <DesignPanelClose workspaceId={workspaceId} />
+                </DesignSelectionHeader>
+              )}
+              <ScrollArea className="min-h-0 flex-1">
+                <div className="zd-card-rows">
+                  {refusal ? <p className="text-fg3 text-xs">{refusal}</p>
+                    : <AcrossFields key={selectionKey} workspaceId={workspaceId} layers={layers} files={files} frames={frames} active={active} ownerKey={selectionKey} />}
+                </div>
+              </ScrollArea>
             </div>
-          </ScrollArea>
+          </DesignBesideCards>
         </aside>
       </DesignAddableSections>
     </DesignCardContext.Provider>

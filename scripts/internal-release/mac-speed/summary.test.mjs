@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { compare, configurations, schedule, summarize } from "./summary.mjs";
+import { compare, configurations, schedule, summarize, switchTimes } from "./summary.mjs";
 
 test("excludes one warm-up per build, rotates five default and three independent rounds, and keeps one five-minute reading", () => {
   const rows = schedule();
@@ -15,7 +15,8 @@ test("excludes one warm-up per build, rotates five default and three independent
   assert.ok(rows.every((row, index) => row.id.split("-")[0] !== rows[index-1]?.id.split("-")[0]));
   const samples = rows.map(({ id, round }) => {
     const value = round === 0 ? 99999 : round + (id === "C" ? 150 : 100);
-    return { id, round, startMs: value, openMs: value, switchMs: value, idleMiB: value };
+    return { id, round, startMs: value, openMs: value, firstShortMs: value, returnShortMs: value, returnLongMs: value,
+      legacyOpenMs: value, legacySwitchMs: value, idleMiB: value };
   });
   const result = summarize(samples.reverse());
   assert.equal(result.default.A.startMs.median, 103);
@@ -41,4 +42,16 @@ test("counts detached engine descendants, attached engines once, and no unrelate
   const rows = [{ pid: 5, parent: 4 }, { pid: 1, parent: 0 }, { pid: 2, parent: 1 }, { pid: 3, parent: 0 }, { pid: 4, parent: 0 }];
   assert.deepEqual(tree(rows, [1, 4]).map(p => p.pid), [5, 1, 2, 4]);
   assert.deepEqual(tree(rows, [1, 2]).map(p => p.pid), [1, 2]);
+});
+
+test("separates first visits from both returns and keeps the old ten-click clock separate", () => {
+  const clicks = [2, 3, 4, 5, 6, 7, 8, 9, 0, 1].map((index, i) => ({
+    index, pressMs: 10 * index + 1, automationMs: 300 + i,
+  }));
+  assert.deepEqual(switchTimes(clicks), {
+    firstShortMs: 56, returnShortMs: 1, returnLongMs: 11, legacySwitchMs: 304.5,
+  });
+  assert.throws(() => switchTimes(clicks.slice(1)));
+  assert.throws(() => switchTimes(clicks.toReversed()));
+  assert.throws(() => switchTimes(clicks.with(9, { ...clicks[9], pressMs: undefined })));
 });

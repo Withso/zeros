@@ -49,6 +49,7 @@ import { openDesignFramePreview } from "../../platform/bridge/design-context-bri
 import { shellOpenUrl } from "../../platform/app";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { cn } from "../../shared/ui/cn";
+import { popoverBoundaryProps } from "../../shared/ui/popover-boundary";
 import {
   Button,
   IconButton,
@@ -57,7 +58,6 @@ import {
   PanelHeader,
   PanelHeaderActions,
   PanelHeaderTitle,
-  PopoverPages,
   ScrollArea,
   Select,
   SelectContent,
@@ -78,7 +78,6 @@ import {
   isNativeHistoryTarget,
   registerDesignHistoryCommand,
 } from "./state/design-history-commands";
-import { useDesignWordsStore } from "./state/design-words";
 import { useDesignHistoryStep } from "./use-design-history-step";
 import { designShiftAConvertsInPlace } from "./design-frame-insertion";
 import {
@@ -114,7 +113,7 @@ import {
 } from "./design-token-picker";
 import { DesignFieldOverlays, readDesignCardField } from "./design-style-card";
 import { DesignShowCodeContext } from "./design-show-code";
-import { designInputResetsOnAltBackspace, useDesignFieldOverlays, type DesignFieldOverlaysApi } from "./design-field-overlays";
+import { designInputResetsOnAltBackspace, finishDesignFieldInput, inspectorCanvasViewport, useDesignFieldOverlays, type DesignFieldOverlaysApi } from "./design-field-overlays";
 import { designComputedValueBrief, designControlBoundValueBrief, designCreateComponentBrief, designForcedValueBrief } from "./design-agent-brief";
 import { DesignStyledByLine } from "./design-styled-by";
 import { DesignHeldStateNote, DesignStateVariantNote, useDesignHeldReadOnly } from "./design-state-picker";
@@ -148,7 +147,6 @@ import {
 } from "./design-style-provenance";
 import {
   DesignCardContext,
-  DesignCardPagesContext,
   DesignCardRow,
   type DesignCalmForm,
   InspectorGlyph,
@@ -184,6 +182,7 @@ import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { designContainerUpdates } from "./design-canvas-editing";
 import { DesignStyleEditor } from "./design-style-editor";
 import { DesignCardAround, designLayoutAround } from "./design-card-around";
+import { DesignBesideCards } from "./design-card-beside";
 import { DesignPanelGroup } from "./design-style-panel";
 import { DesignAddableSections, DesignCardAdd } from "./design-addable-sections";
 import { DesignColorRevalidatingContext } from "./design-color-picker";
@@ -445,17 +444,6 @@ export function designStyleTargetNodeId({
   if (!frameSelected) return null;
   return explicitFrameIdentityNodeId ?? legacyExactInstanceNodeId ??
     (details && details.oid === layoutRootId ? details.oid : null);
-}
-
-/** Where the keys go after a value: the text whose words it styles, else the canvas. */
-function inspectorCanvasViewport(from: Element): HTMLElement | null {
-  if (from.closest('[data-design-card="words"]')) return useDesignWordsStore.getState().edit?.field.element ?? null;
-  return (from.closest("[data-design-workspace-surface]") ?? document.querySelector("[data-design-workspace-surface]:not([inert])"))
-    ?.querySelector<HTMLElement>("[data-design-canvas-viewport]") ?? null;
-}
-
-function focusInspectorCanvasViewport(from: Element): void {
-  inspectorCanvasViewport(from)?.focus({ preventScroll: true });
 }
 
 /** In a row of the style card the value has the box, not the whole field. */
@@ -1151,9 +1139,7 @@ export function InspectorEditField({
               event.preventDefault();
               const input = event.currentTarget;
               void commit();
-              // Fields inside a popover keep it open, like the unit menu beside them.
-              if (input.closest("[data-design-popover]")) input.blur();
-              else focusInspectorCanvasViewport(input);
+              finishDesignFieldInput(input);
             } else if ((event.key === "ArrowUp" || event.key === "ArrowDown") && mixed && mixedSteps) {
               event.preventDefault();
               const current = mixedStepsRef.current ?? { steps: 0, fine: false };
@@ -2061,7 +2047,6 @@ export const DesignInspector = React.memo(function DesignInspector({
     rememberDesignInspectorSelectionTab(tabPreferencesRef.current, key, tabSimilarityKeyRef.current, value);
     setTabPreference({ key, value });
   }, []);
-  const [cardPages, setCardPages] = useState<HTMLElement | null>(null);
   const inspectorRef = useRef<HTMLElement | null>(null);
   const inspectorId = workspaceId
     ? `design-style-panel-${workspaceId}`
@@ -3952,8 +3937,21 @@ export const DesignInspector = React.memo(function DesignInspector({
   const componentSign = componentHeader ? "instance"
     : optionsTarget?.kind === "main" ? shownVariant ? "variant" : "main"
     : missingComponent ? "main" : null;
+  // The small card leaves the frame's findings to the full panel and ⌘K.
+  const findings = !playing && !card && frame && workspaceId && folder ? (
+    <DesignFrameLintBadge
+      title={frame.title}
+      icon={panelForm}
+      violations={frameFindings}
+      onSelectLayer={(nodeId) => {
+        void selectDesignNode({ workspaceId, folder, frame, nodeId, owner: captureDesignPageOwner(workspaceId) }).catch((selectionError) => {
+          toast.error("Couldn’t select that design layer", { description: errorMessage(selectionError) });
+        });
+      }}
+    />
+  ) : null;
   const inspectorSelectionHeader = (
-    <section className={cn("shrink-0", !panelForm && "border-border1 border-b")}>
+    <section className={cn("relative shrink-0", !panelForm && "border-border1 border-b")}>
       <DesignSelectionHeader type={selectionName}
         component={componentHeader ? componentHeader.slot !== null ? "slot" : componentHeader.part ? "part" : "instance" : undefined}>
         {playing ? (
@@ -4044,21 +4042,9 @@ export const DesignInspector = React.memo(function DesignInspector({
             </Tooltip>
           ) : null}
         </>}
-        {panelForm ? <DesignPanelClose workspaceId={workspaceId} /> : null}
+        {panelForm ? <div className="flex shrink-0 items-center gap-0.5">{findings}<DesignPanelClose workspaceId={workspaceId} /></div> : null}
       </DesignSelectionHeader>
-      {/* The frame's findings: one quiet row, not a chip beside the name. The
-       * small card leaves them to the full panel and ⌘K. */}
-      {!playing && !card && frame && workspaceId && folder ? (
-        <DesignFrameLintBadge
-          title={frame.title}
-          violations={frameFindings}
-          onSelectLayer={(nodeId) => {
-            void selectDesignNode({ workspaceId, folder, frame, nodeId, owner: captureDesignPageOwner(workspaceId) }).catch((selectionError) => {
-              toast.error("Couldn’t select that design layer", { description: errorMessage(selectionError) });
-            });
-          }}
-        />
-      ) : null}
+      {panelForm ? null : findings}
       {missingComponent ? (
         <MessageRow
           tone="error"
@@ -4076,7 +4062,7 @@ export const DesignInspector = React.memo(function DesignInspector({
     : componentHeader?.identity ?? (optionsTarget?.kind === "main" ? componentIdentity : missingComponent ? `zd-${missingComponent}` : null)
       ?? selectionTitle ?? selectionName;
   const cardHead = (
-    <PanelHeader size="panel" divider={false} data-design-inspector-header="" data-design-selection-type={selectionName}>
+    <PanelHeader size="panel" divider={false} data-design-card-head="" data-design-inspector-header="" data-design-selection-type={selectionName}>
       {componentSign ? <DesignComponentSign kind={componentSign} className="size-3.5" /> : null}
       <PanelHeaderTitle data-design-inspector-title=""
         className={componentHeader || optionsTarget?.kind === "main" ? "text-violet-text" : undefined}>{cardTitle}</PanelHeaderTitle>
@@ -4188,6 +4174,7 @@ export const DesignInspector = React.memo(function DesignInspector({
                       : undefined
                   }
                   renderField={styleField}
+                  ready={() => currentStyleOwnerRef.current === styleOwner && styleEditContextRef.current.active}
                   onLayoutAction={commitLayoutAction}
                   frameSelected={
                     frameStyleTarget || details.oid === layoutRootId
@@ -4321,7 +4308,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           renderField={(field) => (
             <InspectorStyleField key={field.property} workspaceId={workspaceId} frame={frame.file} active={active} originLabel={styleOriginLabel} {...field} />
           )}
-          onFlow={(flow) => commitLayoutAction({ type: "auto-layout", flow }, { nodeIds: [aroundId] })}
+          onFlow={(flow) => commitLayoutAction({ type: "auto-layout", flow, drawn: true }, { nodeIds: [aroundId] })}
           onAskAgent={askAgentToChange}
           onSelect={() => void selectDesignTargets({ workspaceId, folder, targets: [{ frame: frame.file, ...(aroundId === layoutRootId ? {} : { nodeId: aroundId }) }] })
             .catch((error) => toast.error("Couldn’t select that layer", { description: errorMessage(error) }))}
@@ -4428,7 +4415,6 @@ export const DesignInspector = React.memo(function DesignInspector({
   // that holds this inspector and, under its Layers tab, the Layers tree.
   return (
     <DesignCardContext.Provider value={form}>
-    <DesignCardPagesContext.Provider value={form ? cardPages : null}>
     <DesignAddableSections selectionKey={styleOwnerKey} active={card}>
     <aside
       ref={inspectorRef}
@@ -4438,10 +4424,11 @@ export const DesignInspector = React.memo(function DesignInspector({
       data-design-state-held={heldState ?? undefined}
       data-design-inspector-view={layersShown ? "layers" : form || undefined}
       data-design-inspector-behind={card && handed ? "" : undefined}
-      className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      className={cn("relative flex min-h-0 min-w-0 flex-1 flex-col", !form && "bg-bg1 overflow-hidden")}
     >
-      {form ? <PopoverPages ref={setCardPages} /> : null}
+      <DesignBesideCards workspaceId={form ? workspaceId : null}>
       <Tabs
+        {...(form === "panel" ? popoverBoundaryProps : null)}
         value={shownTab ?? "layers"}
         onValueChange={(value) => {
           if (value === "layers") {
@@ -4451,7 +4438,7 @@ export const DesignInspector = React.memo(function DesignInspector({
           onLayersShownChange?.(false);
           selectInspectorTab(value as DesignInspectorTab);
         }}
-        className="flex min-h-0 flex-1 flex-col"
+        className={cn("flex min-h-0 flex-1 flex-col", form && "overflow-hidden rounded-xl")}
       >
         {/* S4: the selection's header first, then the tabs. Under Layers the
             tree starts right under the tabs, with no header above them. */}
@@ -4605,9 +4592,9 @@ export const DesignInspector = React.memo(function DesignInspector({
         </InertTabsContent>
         ) : null}
       </Tabs>
+      </DesignBesideCards>
     </aside>
     </DesignAddableSections>
-    </DesignCardPagesContext.Provider>
     </DesignCardContext.Provider>
   );
 });

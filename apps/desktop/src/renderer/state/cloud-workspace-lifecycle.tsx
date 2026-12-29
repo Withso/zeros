@@ -10,6 +10,7 @@ import { requestCloudWorkspaceOpen, subscribeCloudWorkspaceOpens } from "./cloud
 import { watchFirstOrganization } from "./first-organization";
 import { startAccountStream } from "./cloud-account-stream";
 import type { AccountStreamLiveSnapshot, AccountStreamState } from "../../../shared/cloud-account-stream";
+import { cloudWakeAllowed, type CloudWakeBy } from "./cloud-wake-rules";
 import { canOpenCloudWorkspace } from "./cloud-workspace-wake";
 import { getSession, getStoredAuthUser, onAuthStateChange, onStoredIdentityChange, type AuthSessionInfo } from "../features/auth/auth-store";
 import { getTeamStoreState, subscribeOrganizationSnapshots } from "../features/team/team-store";
@@ -286,19 +287,19 @@ function ActiveCloudWorkspaceLifecycle() {
     };
     // Only the selected workspace of a focused window starts (Conductor's keep-alive rule): an open that arrives
     // unfocused, such as a link handled in the background, waits for focus and lapses if the view changes first.
-    let deferred: string | undefined;
-    const off = subscribeCloudWorkspaceOpens((target, wakeIntent, reason) => {
+    let deferred: { key: string; by: CloudWakeBy } | undefined;
+    const off = subscribeCloudWorkspaceOpens((target, wakeIntent, by) => {
       changed();
       const key = cloudWorkspaceKey(target), bridge = runtime();
       if (!bridge || !ownsView(key) || pending?.key === key || !hasCloudWorkspaceAccountAccess(target.organizationId) ||
-          !canOpenCloudWorkspace(target)) return;
-      if (document.hasFocus?.() === false) { deferred = key; return; }
+          !canOpenCloudWorkspace(target) || !cloudWakeAllowed(cloudWorkspaceDocument(target), by, Date.now())) return;
+      if (by !== "button" && document.hasFocus?.() === false) { deferred = { key, by }; return; }
       deferred = undefined;
       cancel();
       const intent = { key, target, account: cloudCatalogGeneration(), owner: cloudWorkspaceOwnerGeneration(target),
         stopVersion: cloudWorkspaceStopVersion(target), controller: new AbortController() };
       pending = intent;
-      void bridge.openWorkspace(target, { signal: intent.controller.signal, wakeIntent, ...(reason ? { reason } : {}) })
+      void bridge.openWorkspace(target, { signal: intent.controller.signal, wakeIntent, ...(by === "open" ? {} : { reason: "interaction" }) })
         .then(() => { if (!intent.controller.signal.aborted && ownsView(key)) clearWorkbenchConnectionFailure(key); })
         .catch(error => { if (!intent.controller.signal.aborted && ownsView(key)) recordCloudOpenFailure(key, error); })
         .finally(() => { if (pending === intent) pending = undefined; });
@@ -306,14 +307,19 @@ function ActiveCloudWorkspaceLifecycle() {
     const interact = (event: Event) => {
       if (!event.isTrusted || !(event.target instanceof Element)) return;
       if (event instanceof KeyboardEvent && !wakingKey(event)) return;
-      if (event.target.closest('[inert], [hidden], [aria-hidden="true"]')) return;
+      // A find bar searches what is already on this computer.
+      if (event.target.closest('[inert], [hidden], [aria-hidden="true"], [data-find-bar]')) return;
       const key = event.target.closest("[data-cloud-workspace-surface]")?.getAttribute("data-cloud-workspace-surface");
-      if (key && ownsView(key)) requestCloudWorkspaceOpen(key, "interaction");
+      if (!key || !ownsView(key)) return;
+      const used = event.target.closest("[data-workspace-use]")?.getAttribute("data-workspace-use");
+      // Saving a file asks for the machine itself, however long it has slept.
+      const saves = used === "tab" && event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s";
+      requestCloudWorkspaceOpen(key, saves ? "button" : used ? "use" : "look");
     };
     const focused = () => {
-      const key = deferred;
+      const waited = deferred;
       deferred = undefined;
-      if (key && ownsView(key)) requestCloudWorkspaceOpen(key);
+      if (waited && ownsView(waited.key)) requestCloudWorkspaceOpen(waited.key, waited.by);
     };
     window.addEventListener("focus", focused);
     const offSelection = useWorkspaceStore.subscribe(changed);

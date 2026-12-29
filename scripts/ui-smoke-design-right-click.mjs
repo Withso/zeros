@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
 
 // The new Design tab (a staff switch, off by default): the right-click menu,
 // and ⌘., which leaves only the canvas until it is asked back.
@@ -29,9 +30,11 @@ export async function runDesignRightClickSmoke({ page, check }) {
     const { selectedFrame, selectedNodeIds, frameSelected } = window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id];
     return { frame: selectedFrame, layers: selectedNodeIds, frameSelected };
   }, ID);
-  const layer = (id) => page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]').locator(`[data-oid="${id}"]`);
-  const point = async (id) => {
-    const box = await layer(id).boundingBox();
+  const home = page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]');
+  const layer = (id) => home.contentFrame().locator(`[data-oid="${id}"]`);
+  const point = async (id, selector) => {
+    const target = layer(id);
+    const box = await designFrameElementBox(home, selector ? target.locator(selector) : target);
     return [box.x + box.width / 2, box.y + box.height / 2];
   };
   const rightClick = async (at) => {
@@ -51,7 +54,7 @@ export async function runDesignRightClickSmoke({ page, check }) {
   await shot("1-layer");
   check("a right-click selects the layer pointed at and marks it", (await selection()).layers.join() === "home-heading" &&
     await menu.locator('[data-design-menu-layer="home-heading"]').getAttribute("aria-current") === "true");
-  check("the few usual things, and the way to all of them", (await names()).join("|").includes("Copy⌘C|Duplicate⌘D|Hide⇧H|Make component|Show the code|All commands⌘K"), await names());
+  check("the few usual things, and the way to all of them", (await names()).join("|").includes("Copy⌘C|Duplicate⌘D|Hide⇧H|Make component|Put in a frame⌥⌘G|Show the code|All commands⌘K"), await names());
   await row(/^Duplicate/).click();
   await expect.poll(async () => (await selection()).layers.join()).toMatch(/^home-heading-copy-/);
   await expect(canvas).toBeFocused();
@@ -78,8 +81,18 @@ export async function runDesignRightClickSmoke({ page, check }) {
   await row(/^Hide/).click();
   await expect.poll(hidden).toBe(true);
   await expect(canvas).toBeFocused();
+  // It has no place, so it gets no box and no handles. Its tools stand at its frame.
+  const box = page.locator('[data-design-element-overlay="home-heading"]'), tools = page.locator("[data-design-selection-tools]");
+  await expect(box).toHaveCount(0);
+  const frameBox = await page.locator('[data-design-frame="home.html"]').boundingBox();
+  await expect.poll(async () => {
+    const place = await tools.boundingBox();
+    return !!place && Math.abs(place.x + place.width / 2 - frameBox.x - frameBox.width / 2) < 2;
+  }).toBe(true);
+  check("a hidden layer has no selection box", (await selection()).layers.join() === "home-heading");
   await page.keyboard.press("Shift+H");
   await expect.poll(hidden).toBe(false);
+  await expect(box).toHaveCount(1);
   check("Hide takes a layer out of view, and its key brings it back", (await selection()).layers.join() === "home-heading");
 
   const label = await page.locator('[data-design-frame="home.html"] [data-design-frame-label]').boundingBox();
@@ -90,12 +103,12 @@ export async function runDesignRightClickSmoke({ page, check }) {
   await expect(canvas).toBeFocused();
 
   await open("styleOrigins&componentOptions", 0.7);
-  await rightClick([380, 652]);
+  await rightClick(await point("home-composer", "[data-zd-root]"));
   await shot("2-instance");
   check("an instance leads to its main component", (await selection()).layers.join() === "home-composer" &&
     await row("Go to main component").count() === 1 && await row("Make component").count() === 0, await names());
   await close();
-  const chip = [390, 564];
+  const chip = await point("home-composer", '[data-zd-part="cc-chip"]');
   await page.keyboard.down("ControlOrMeta");
   await page.mouse.click(...chip);
   await page.keyboard.up("ControlOrMeta");

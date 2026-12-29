@@ -341,10 +341,12 @@ it("asks an MCP server's form in the chat's question card and sends the answer b
     requestedSchema: { type: "object", properties: { file: { type: "string", title: "File" } }, required: ["file"] } };
   const pending = query.args.options.onElicitation!(form as never, { signal: new AbortController().signal } as never);
   await tick();
+  expect(onQuestion).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+    expect.objectContaining({ requestedSchema: expect.objectContaining({ required: ["file"] }) }));
   expect(onQuestion).toHaveBeenCalledOnce();
   const request = onQuestion.mock.calls[0]![0];
   expect(request).toMatchObject({ toolCallId: "mcp-elicitation:figma-1", nativeRequestId: "figma-1", blocking: true, allowDecline: true,
-    questions: [{ id: "file", header: "Figma" }] });
+    questions: [{ id: "file", header: "Figma", mcpField: { type: "string" } }] });
   // The question's row in the transcript is the same tool call the card answers.
   expect(events.some(event => event.update.sessionUpdate === "tool_call" && event.update.toolCallId === "mcp-elicitation:figma-1")).toBe(true);
   answer({ outcome: { outcome: "answered", answers: [{ questionId: "file", selectedOptionIds: [], freeText: "Design system v2" }] } });
@@ -710,13 +712,67 @@ it.each([true, "projectless"] as const)("confines Bot parent %s to its private M
     mcpServers: { zeros_workspace: { type: "http", url: "http://127.0.0.1:1", headers: {} } } });
   const turn = driver.prompt(text("inspect the tests")), query = queries[0]!, sent = await query.read();
   const options = query.args.options;
-  expect(options).toMatchObject({ tools: [], strictMcpConfig: true, settingSources: [], permissionMode: "plan",
+  expect(options).toMatchObject({ tools: [], strictMcpConfig: true, settingSources: [], permissionMode: "dontAsk",
     systemPrompt: expect.stringContaining("ReplyToOwner") });
   const names = ["ListProjectFiles", "ReadProjectFile", "ReplyToOwner"];
   if (botParent === "projectless") names.unshift("ListProjects");
   expect(options.allowedTools).toEqual(names.map(name => "mcp__zeros_workspace__" + name));
   expect(String(options.systemPrompt).includes("ListProjects")).toBe(botParent === "projectless");
+  expect(options.systemPrompt).toMatch(/attachment.*file\.name.*file\.markdown/s);
   expect(await options.canUseTool!("Bash", {}, {} as never)).toMatchObject({ behavior: "deny" });
   expect(options.env).not.toHaveProperty("GIT_ASKPASS");
+  expect(options.env).not.toHaveProperty("CLAUDE_CODE_SIMPLE");
+  expect(options.env).toMatchObject({ HOME: input.cwd, TMPDIR: input.cwd, CLAUDE_CODE_TMPDIR: input.cwd,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
+  await expect(driver.setMode("bypass")).rejects.toThrow("Invalid parent mode");
+  await driver.setMode("plan");
+  expect(query.modes).toEqual(["dontAsk"]);
   query.push(result(sent.uuid)); await turn;
+});
+
+it("does not intercept an ordinary Claude session ending", async () => {
+  const { driver, queries } = setup();
+  await driver.open(input);
+  const turn = driver.prompt(text("ok")), query = queries[0]!, sent = await query.read();
+  expect(query.args.options.hooks?.Stop).toBeUndefined();
+  query.push(result(sent.uuid));
+  await turn;
+});
+
+it.each(["interrupt", "dispose"] as const)("settles live commands before detaching on %s", async end => {
+  const { driver, queries } = setup(), events: SessionNotification[] = [];
+  driver.onEvent(event => events.push(event));
+  await driver.open(input);
+  const turn = driver.prompt(text("test")), query = queries[0];
+  await query.read();
+  query.push({ type: "assistant", session_id: nativeId, message: { role: "assistant", content: ["failed", "one", "two"].map(id =>
+    ({ type: "tool_use", name: "Bash", id, input: { command: id } })) } });
+  query.push({ type: "user", session_id: nativeId, message: { role: "user", content: [
+    { type: "tool_result", tool_use_id: "failed", is_error: true, content: "Permission denied" },
+  ] } });
+  await tick();
+  await driver[end]();
+  await turn;
+  const results = events.map(e => e.update).filter(u => u.sessionUpdate === "tool_call_update");
+  const failed = { status: "failed", rawOutput: "Permission denied" };
+  const stopped = { status: "completed", rawOutput: { _zerosToolCompletion: "stopped" }, content: [] };
+  expect(results).toMatchObject([failed, stopped, stopped]);
+});
+
+it("keeps an explicit No when Stop arrives before Claude sends the denial result", async () => {
+  const { driver, queries } = setup(), events: SessionNotification[] = [];
+  driver.onEvent(event => events.push(event));
+  await driver.open({ ...input, modeId: "plan", onPermission: async () => ({ outcome: { outcome: "selected", optionId: "reject_once" } }) });
+  const turn = driver.prompt(text("test")), query = queries[0];
+  await query.read();
+  query.push({ type: "assistant", session_id: nativeId, message: { role: "assistant", content: [
+    { type: "tool_use", name: "Bash", id: "test", input: { command: "pnpm test" } },
+  ] } });
+  await tick();
+  const decision = await query.args.options.canUseTool!("Bash", { command: "pnpm test" },
+    { signal: new AbortController().signal, toolUseID: "test" } as never);
+  expect(decision?.behavior).toBe("deny");
+  await driver.interrupt();
+  await turn;
+  expect(events.map(e => e.update).filter(u => u.sessionUpdate === "tool_call_update")).toMatchObject([{ status: "failed" }]);
 });

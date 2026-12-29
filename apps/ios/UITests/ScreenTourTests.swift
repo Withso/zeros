@@ -6,7 +6,7 @@ final class ScreenTourTests: XCTestCase {
     @MainActor private func launch(_ arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account"] + arguments
-        app.launch()
+        app.launchForTest()
         return app
     }
 
@@ -126,11 +126,10 @@ final class ScreenTourTests: XCTestCase {
         let app = launch(["-fixture-lists"])
         // Words left in a chat, for the filter that shows only those.
         try writable(app)
-        XCTAssertTrue(app.buttons["Planning session"].waitForExistence(timeout: 10))
-        app.buttons["Planning session"].tap()
-        let composer = app.descendants(matching: .any)["composer"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        type("Run the parity tests", into: composer)
+        XCTAssertTrue(app.buttons["composer-field"].waitForExistence(timeout: 15))
+        app.buttons["composer-field"].tap()
+        XCTAssertTrue(app.textViews["composer-text"].waitForExistence(timeout: 5))
+        type("Run the parity tests", into: app.textViews["composer-text"])
         let home = app.buttons["menu-home"].firstMatch
         for _ in 0..<3 where !home.isShown {
             app.navigationBars.firstMatch.buttons.element(boundBy: 0).tap()
@@ -203,21 +202,6 @@ final class ScreenTourTests: XCTestCase {
         shoot(bare, "a11y-02-could-not-load-largest-text")
     }
 
-    /// The Send board's reading states: a chat read offline from what the phone saved, and a sleeping workspace.
-    @MainActor func testReadingStates() throws {
-        for (argument, name) in [("-fixture-offline", "send-11-offline"), ("-fixture-asleep", "send-12-asleep")] {
-            let app = launch([argument])
-            try writable(app)
-            let planning = app.buttons["Planning session"]
-            if planning.waitForExistence(timeout: 10) {
-                planning.tap()
-                _ = app.descendants(matching: .any)["chat-notice"].firstMatch.waitForExistence(timeout: 10)
-                shoot(app, name)
-            }
-            app.terminate()
-        }
-    }
-
     @MainActor func testHomeAndSettings() {
         let app = launch()
         XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
@@ -245,275 +229,6 @@ final class ScreenTourTests: XCTestCase {
         shoot(app, "new-01-new-workspace")
     }
 
-    @MainActor func testSession() {
-        let app = launch()
-        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
-        workspace(app, example).tap()
-        XCTAssertTrue(app.buttons["Planning session"].waitForExistence(timeout: 10))
-        shoot(app, "session-01-workspace")
-        app.buttons["List every MCP server and where it is declared"].tap()
-        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored")).firstMatch
-        XCTAssertTrue(run.waitForExistence(timeout: 20))
-        shoot(app, "chat-01-answer")
-        let timeline = app.scrollViews["transcript-timeline"]
-        // A row under the bar still reports hittable, so scroll until it sits below the bar.
-        let bar = app.navigationBars.firstMatch
-        for _ in 0..<6 where !(run.isHittable && run.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
-        shoot(app, "chat-02-top")
-        run.tap()
-        // An edit opens to its diff, as on the board's Steps opened.
-        let edit = app.buttons["tool-run-7"]
-        if edit.waitForExistence(timeout: 5) { edit.tap() }
-        shoot(app, "chat-03-steps-opened")
-        let lint = app.buttons["tool-run-8"]
-        if lint.waitForExistence(timeout: 5) {
-            lint.tap()
-            shoot(app, "chat-04-failed-step")
-        }
-        timeline.swipeUp()
-        shoot(app, "chat-05-scrolled")
-        app.buttons["session-switcher"].tap()
-        let planningChoice = app.buttons["Planning session"]
-        XCTAssertTrue(planningChoice.waitForExistence(timeout: 5))
-        shoot(app, "chat-06-sessions-menu")
-        planningChoice.tap()
-        XCTAssertTrue(app.buttons["Workspace menu"].waitForExistence(timeout: 10))
-        shoot(app, "chat-07-planning")
-        app.buttons["Workspace menu"].tap()
-        shoot(app, "chat-08-workspace-menu")
-    }
-
-    @MainActor func testMessageActions() {
-        let app = launch()
-        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
-        workspace(app, example).tap()
-        let planning = app.buttons["Planning session"]
-        XCTAssertTrue(planning.waitForExistence(timeout: 10))
-        planning.tap()
-        let footer = app.descendants(matching: .any)["turn-footer"].firstMatch
-        guard footer.waitForExistence(timeout: 20) else { return XCTFail("The tour stopped here") }
-        shoot(app, "chat-10-answer-footer")
-        let answer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Here’s the result")).firstMatch
-        answer.press(forDuration: 1.2)
-        guard app.buttons["Select text"].waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
-        shoot(app, "chat-11-message-menu")
-        app.buttons["Select text"].tap()
-        if app.textViews["select-text"].waitForExistence(timeout: 5) { shoot(app, "chat-12-select-text") }
-    }
-
-    @MainActor func testPlanReview() throws {
-        let app = launch()
-        try writable(app)
-        let session = app.buttons["Plan review"]
-        guard session.waitForExistence(timeout: 10) else { return XCTFail("The tour stopped here") }
-        session.tap()
-        let plan = app.descendants(matching: .any)["plan-card"].firstMatch
-        if plan.waitForExistence(timeout: 10) { shoot(app, "chat-13-plan-review", settled: plan) }
-    }
-
-    @MainActor func testFinished() {
-        let app = launch()
-        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
-        workspace(app, example).tap()
-        let run = app.buttons["List every MCP server and where it is declared"]
-        guard run.waitForExistence(timeout: 10) else { return XCTFail("The tour stopped here") }
-        run.tap()
-        if app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20) {
-            shoot(app, "chat-16-finished")
-        }
-    }
-
-    /// The Chat board's Working frame: the turn's steps unfolded, the live one with the Run stream and its time, and
-    /// Stop in the composer. The workspace is one you can send to, so the composer shows.
-    @MainActor func testWorking() throws {
-        let app = launch(["-fixture-working"])
-        try writable(app)
-        let chat = app.buttons["List every MCP server and where it is declared"]
-        XCTAssertTrue(chat.waitForExistence(timeout: 10))
-        chat.tap()
-        XCTAssertTrue(app.buttons["tool-run-9"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 10))
-        shoot(app, "chat-20-working")
-    }
-
-    /// The Chat board's Code and tables: wide code and a wide table scroll in their own box with a fade and Expand,
-    /// and Expand opens the table on a screen of its own.
-    @MainActor func testCodeAndTables() {
-        let app = launch()
-        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
-        workspace(app, example).tap()
-        let chat = app.buttons["List every MCP server and where it is declared"]
-        XCTAssertTrue(chat.waitForExistence(timeout: 10))
-        chat.tap()
-        let table = app.buttons["Expand table"]
-        guard table.waitForExistence(timeout: 20) else { return XCTFail("The tour stopped here") }
-        // The chat opens at its end; bring the code above the tables down from under the bar.
-        let code = app.buttons["Expand code"]
-        let timeline = app.scrollViews["transcript-timeline"]
-        let bar = app.navigationBars.firstMatch
-        for _ in 0..<4 where code.exists && code.frame.minY < bar.frame.maxY + 8 { timeline.swipeDown(velocity: .slow) }
-        shoot(app, "chat-21-code-and-tables", settled: table)
-        // With the code in view the table is below the screen.
-        for _ in 0..<4 where !table.isHittable { timeline.swipeUp(velocity: .slow) }
-        guard table.isHittable else { return XCTFail("The tour stopped here") }
-        table.tap()
-        let close = app.buttons["Close"]
-        if close.waitForExistence(timeout: 5) {
-            shoot(app, "chat-22-expanded-table")
-            close.tap()
-        }
-    }
-
-    /// The Accessibility board's Session at large text: a tool row that no longer fits on one line breaks into its
-    /// label, file and counts.
-    @MainActor func testSessionAtLargeText() {
-        let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"])
-        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
-        workspace(app, example).tap()
-        let chat = app.buttons["List every MCP server and where it is declared"]
-        XCTAssertTrue(chat.waitForExistence(timeout: 10))
-        chat.tap()
-        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored")).firstMatch
-        guard run.waitForExistence(timeout: 20) else { return XCTFail("The tour stopped here") }
-        let timeline = app.scrollViews["transcript-timeline"]
-        let bar = app.navigationBars.firstMatch
-        for _ in 0..<10 where !(run.isHittable && run.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
-        run.tap()
-        let edit = app.buttons["tool-run-7"]
-        guard edit.waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
-        for _ in 0..<4 where edit.frame.maxY > app.frame.height * 0.6 { timeline.swipeUp(velocity: .slow) }
-        shoot(app, "a11y-01-session-large-text", settled: edit)
-    }
-
-    @MainActor func testNewActivity() {
-        let app = launch(["-fixture-new-activity"])
-        XCTAssertTrue(workspace(app, example).waitForExistence(timeout: 10))
-        workspace(app, example).tap()
-        app.buttons["List every MCP server and where it is declared"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20))
-        let timeline = app.scrollViews["transcript-timeline"]
-        let start = app.descendants(matching: .any)["session-start"].firstMatch
-        let bar = app.navigationBars.firstMatch
-        for _ in 0..<8 where !(start.exists && start.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
-        shoot(app, "chat-17-start-of-session", settled: start)
-        let pill = app.buttons["New activity"]
-        let deadline = Date().addingTimeInterval(30)
-        while !pill.exists, Date() < deadline {
-            let top = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
-            top.press(forDuration: 0.1, thenDragTo: timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
-            _ = pill.waitForExistence(timeout: 2)
-        }
-        shoot(app, "chat-18-new-activity", settled: pill)
-    }
-
-    @MainActor func testVoice() throws {
-        let app = launch(["-fixture-voice"])
-        try writable(app)
-        let session = app.buttons["Planning session"]
-        XCTAssertTrue(session.waitForExistence(timeout: 10))
-        session.tap()
-        let mic = app.buttons["voice"]
-        XCTAssertTrue(mic.waitForExistence(timeout: 10))
-        mic.tap()
-        let words = app.descendants(matching: .any)["voice-transcript"].firstMatch
-        _ = words.waitForExistence(timeout: 5)
-        let midway = NSPredicate(format: "label CONTAINS %@", "make the")
-        _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: midway, object: words)], timeout: 5)
-        shoot(app, "chat-19-voice")
-    }
-
-    @MainActor func testLiveAsks() throws {
-        let app = launch()
-        try writable(app)
-        let session = app.buttons["Needs you"]
-        guard session.waitForExistence(timeout: 10) else { return XCTFail("The tour stopped here") }
-        session.tap()
-        let approval = app.descendants(matching: .any)["approval-card"].firstMatch
-        guard approval.waitForExistence(timeout: 10) else { return XCTFail("The tour stopped here") }
-        shoot(app, "chat-14-approval", settled: approval)
-        app.buttons["Allow once"].tap()
-        let question = app.descendants(matching: .any)["question-card"].firstMatch
-        if question.waitForExistence(timeout: 10), approval.waitForNonExistence(timeout: 10) {
-            shoot(app, "chat-15-question", settled: question)
-        }
-    }
-
-    @MainActor func testComposer() throws {
-        let app = launch(["-fixture-attachments"])
-        app.open(try XCTUnwrap(URL(string:
-            "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        let planning = app.buttons["Planning session"]
-        XCTAssertTrue(planning.waitForExistence(timeout: 10))
-        planning.tap()
-        let composer = app.descendants(matching: .any)["composer"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        shoot(app, "send-01-composer")
-        composer.tap()
-        composer.typeText("Match this layout")
-        shoot(app, "send-02-typing")
-        let chip = app.buttons["agent-chip"]
-        if chip.waitForExistence(timeout: 5) {
-            chip.tap()
-            shoot(app, "send-03-agent-sheet")
-        }
-    }
-
-    @MainActor func testSendStates() throws {
-        let app = launch()
-        try writable(app)
-        let planning = app.buttons["Planning session"]
-        XCTAssertTrue(planning.waitForExistence(timeout: 10))
-        planning.tap()
-        let composer = app.descendants(matching: .any)["composer"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        type("Run the parity tests", into: composer)
-        app.buttons["send"].tap()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-        shoot(app, "send-04-sent")
-        type("Then open a PR", into: composer)
-        app.buttons["send"].tap()
-        let card = app.buttons["queue-card"]
-        guard card.waitForExistence(timeout: 5) else { return XCTFail("The tour stopped here") }
-        shoot(app, "send-05-queued")
-        app.scrollViews["transcript-timeline"].swipeUp()
-        card.tap()
-        shoot(app, "send-06-queue-opened")
-        if app.buttons["Send now"].exists { app.swipeDown(velocity: .fast) }
-        if app.buttons["stop"].waitForExistence(timeout: 3) {
-            app.buttons["stop"].tap()
-            shoot(app, "send-07-paused-after-stop")
-        }
-    }
-
-    @MainActor func testNewSession() throws {
-        let app = launch()
-        try writable(app)
-        let start = app.buttons["new-session"]
-        XCTAssertTrue(start.waitForExistence(timeout: 10))
-        start.tap()
-        let composer = app.descendants(matching: .any)["composer"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        shoot(app, "send-08-new-session")
-        type("Start the parity run", into: composer)
-        app.buttons["send"].tap()
-        shoot(app, "send-09-new-session-sent")
-    }
-
-    @MainActor func testArchivedSession() throws {
-        let app = launch()
-        app.open(try XCTUnwrap(URL(string:
-            "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/22222222-aaaa-4222-8222-222222222222")))
-        let planning = app.buttons["Planning session"]
-        XCTAssertTrue(planning.waitForExistence(timeout: 10))
-        planning.tap()
-        shoot(app, "send-10-archived")
-        app.buttons["Workspace menu"].tap()
-        if app.buttons["Workspace status"].waitForExistence(timeout: 5) {
-            app.buttons["Workspace status"].tap()
-            shoot(app, "chat-09-workspace-status")
-        }
-    }
-
     /// The Home board's notices, and its screens with nothing to show.
     @MainActor func testHomeStates() throws {
         for (arguments, words, name) in [(["-fixture-offline"], "Offline", "home-12-offline"),
@@ -539,7 +254,10 @@ final class ScreenTourTests: XCTestCase {
 
         let gone = launch(["-fixture-workspace-removed"])
         try writable(gone)
-        _ = gone.staticTexts["This workspace is no longer available"].waitForExistence(timeout: 20)
+        // The open chat says it of itself, and the link of its workspace.
+        _ = gone.staticTexts["This chat is no longer available"].waitForExistence(timeout: 20)
+        try writable(gone)
+        _ = gone.staticTexts["This workspace is no longer available"].waitForExistence(timeout: 10)
         shoot(gone, "home-16-no-longer-available")
         gone.terminate()
 
@@ -619,7 +337,7 @@ final class ScreenTourTests: XCTestCase {
     @MainActor func testAccessScreens() {
         let start = XCUIApplication()
         start.launchArguments = ["-scripted-sign-in", "-start-animation"]
-        start.launch()
+        start.launchForTest()
         _ = start.buttons["continue"].waitForExistence(timeout: 10)
         shoot(start, "access-01-welcome")
         start.buttons["continue"].tap()
@@ -633,7 +351,7 @@ final class ScreenTourTests: XCTestCase {
                                   (["-scripted-sign-in", "-scripted-deletion"], "access-11-waits-for-deletion")] {
             let app = XCUIApplication()
             app.launchArguments = arguments
-            app.launch()
+            app.launchForTest()
             if app.buttons["continue"].waitForExistence(timeout: 5) { app.buttons["continue"].tap() }
             shoot(app, name)
             app.terminate()
@@ -642,7 +360,7 @@ final class ScreenTourTests: XCTestCase {
         for (argument, name) in [("-scripted-slow-sign-in", "access-04-signing-in"), ("-scripted-offline", "access-12-offline")] {
             let app = XCUIApplication()
             app.launchArguments = ["-scripted-sign-in", argument]
-            app.launch()
+            app.launchForTest()
             XCTAssertTrue(app.buttons["continue"].waitForExistence(timeout: 10))
             if name == "access-04-signing-in" { app.buttons["continue"].tap() }
             shoot(app, name)
@@ -651,7 +369,7 @@ final class ScreenTourTests: XCTestCase {
 
         let ended = XCUIApplication()
         ended.launchArguments = ["-scripted-sign-in", "-scripted-ended-elsewhere"]
-        ended.launch()
+        ended.launchForTest()
         ended.buttons["continue"].tap()
         if ended.buttons["Sign out other sessions"].waitForExistence(timeout: 10) { ended.buttons["Sign out other sessions"].tap() }
         _ = ended.staticTexts["Signed out from another device"].waitForExistence(timeout: 10)

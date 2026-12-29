@@ -115,6 +115,8 @@ function sameBackgroundTasks(
       task.taskId === other.taskId &&
       task.name === other.name &&
       task.taskType === other.taskType &&
+      task.canOpen === other.canOpen &&
+      task.canStop === other.canStop &&
       task.startedAt === other.startedAt &&
       task.updatedAt === other.updatedAt &&
       task.command === other.command &&
@@ -1108,6 +1110,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
       availableCommands?: AvailableCommand[];
       availableSubagents?: AvailableSubagent[];
       tasks?: BackgroundTask[];
+      stoppedTaskIds?: string[];
       workflows?: WorkflowProgress[];
       waiting?: boolean;
       activity?: AgentSessionState["backgroundActivity"];
@@ -1474,7 +1477,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         if (!slot || (slot.executionId ?? slot.sessionId) !== (notification.executionId ?? notification.sessionId)) return state;
         const tasks = incomingTasks.slice(0, MAX_BACKGROUND_TASKS_PER_CHAT);
         const activity = upd.activity ?? null;
-        const endedCodexTerminals = endCodexTerminals(slot.backgroundTasks, tasks, slot.endedCodexTerminals, Date.now());
+        const endedCodexTerminals = endCodexTerminals(slot.backgroundTasks, tasks, slot.endedCodexTerminals, Date.now(), upd.stoppedTaskIds);
         const waitingSince = waiting
           ? activity?.startedAt ?? slot.activeTurnStartedAt ?? (slot.waitingForBackgroundTasks &&
             typeof slot.backgroundTasksWaitingSince === "number"

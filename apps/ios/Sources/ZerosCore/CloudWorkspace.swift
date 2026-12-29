@@ -118,6 +118,8 @@ public struct CloudWorkspaceDocument: Codable, Sendable {
     public let creatorUserId: String?
     public let readOnly: Bool?
     public let canExecute: Bool?
+    /// Active shared execution needs the acting user's identity for each turn.
+    public let teamWriting: Int?
     public let canManage: Bool?
     public let viewerRole: CloudResponseValue<CloudViewerRole>?
     /// Whether you follow this workspace and whether you pinned it. Only with team sharing.
@@ -172,6 +174,35 @@ public struct CloudWorkspaceDocument: Codable, Sendable {
     public let version: Int
     public let chatEdits: Int?
     public let capabilities: CloudWorkspaceCapabilities
+    /// Only where the server runs the sleep rules. Without it a workspace wakes as before them.
+    public let wakesOnUseUntil: CloudWakesOnUse?
+}
+
+/// Whether using a sleeping workspace wakes it. `never` says nothing about its state: the server also sends it while the
+/// workspace runs, starts or failed.
+public enum CloudWakesOnUse: Codable, Sendable, Equatable {
+    case until(String)
+    case never
+
+    public init(from decoder: any Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        self = try value.decodeNil() ? .never : .until(value.decode(String.self))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var value = encoder.singleValueContainer()
+        switch self {
+        case .until(let time): try value.encode(time)
+        case .never: try value.encodeNil()
+        }
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// Swift's own reads a null as no field, and here those are two answers.
+    func decodeIfPresent(_ type: CloudWakesOnUse.Type, forKey key: Key) throws -> CloudWakesOnUse? {
+        try contains(key) ? decode(type, forKey: key) : nil
+    }
 }
 
 public struct CloudSetupStatus: Codable, Sendable {

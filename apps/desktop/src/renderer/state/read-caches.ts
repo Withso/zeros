@@ -22,6 +22,7 @@ import type {
   Workspace,
 } from "../platform/git";
 import type { GithubAuthSnapshot } from "@zeros/protocol/github-auth";
+import type { GithubIssueList } from "@zeros/protocol/github-issues";
 import type {
   AgentMemorySettings,
   AgentProviderQuota,
@@ -110,6 +111,10 @@ export const computerBranchesCache = new KeyedAsyncCache<GithubBranch[]>({
 export const computerPrsCache = new KeyedAsyncCache<CloudSourcePr[]>({
   maxEntries: 32, reconcile: (previous, next) => JSON.stringify(previous) === JSON.stringify(next) ? previous! : next,
 });
+
+/** Create's issues, by [the key of where they are read, what was searched]. Neither
+ * place shares another's: This Mac's is an address, the others name the account too. */
+export const githubIssuesCache = new KeyedAsyncCache<GithubIssueList>(32);
 
 /** Composer results belong to an exact checkout, origin and cloud account
  * generation. Identical origins must not share Local/cloud authorization. */
@@ -449,6 +454,7 @@ export function invalidateAllEngineReadCaches(): void {
   openPrsCache.invalidateAll();
   computerBranchesCache.invalidateAll();
   computerPrsCache.invalidateAll();
+  githubIssuesCache.invalidateAll();
   composerPrsCache.invalidateAll();
   pickerWorkspacesCache.invalidateAll();
   ghAuthStatusCache.invalidateAll();

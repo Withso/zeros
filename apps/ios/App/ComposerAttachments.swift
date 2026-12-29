@@ -128,17 +128,13 @@ nonisolated enum AttachmentImport {
     }
 }
 
-/// A composer that carries photos and files with its text: a chat's, or Home's for a new workspace.
+/// A composer that carries photos and files with its text: Home's for a new workspace. A chat's is `ComposerModel`.
 @MainActor protocol AttachmentComposer: AnyObject, Sendable {
     var attachments: [DraftAttachment] { get set }
     /// The text the attachments must fit beside in one message.
     var composedText: String { get }
     /// Where a photo or file this composer started reading lands once it is read: here, unless it moved on.
     func imported(_ attachment: DraftAttachment)
-}
-
-extension ChatStore: AttachmentComposer {
-    var composedText: String { draft }
 }
 
 extension AttachmentComposer {
@@ -365,24 +361,6 @@ struct AttachmentStrip<Composer: AttachmentComposer>: View {
         }
     }
 }
-
-#if DEBUG
-extension AttachmentComposer {
-    /// UI tests can't drive the photo picker, so a fixture launch starts the composer with a photo and a text file.
-    func addFixtureAttachments() {
-        guard let context = CGContext(data: nil, width: 1200, height: 900, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-        else { return }
-        context.setFillColor(CGColor(red: 0.25, green: 0.3, blue: 0.4, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 1200, height: 900))
-        guard let image = context.makeImage(), let data = UIImage(cgImage: image).pngData() else { return }
-        addCameraPhoto(data)
-        if let notes = AttachmentImport.text(Data("# Parity run\n".utf8), name: "notes.md", id: "fixture-notes") {
-            attachments.append(DraftAttachment(id: notes.id, name: notes.name, state: .ready(notes)))
-        }
-    }
-}
-#endif
 
 /// The system camera, for one photo.
 struct CameraPicker: UIViewControllerRepresentable {

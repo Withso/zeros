@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { agentProviderHas } from "@zeros/protocol/agent-providers";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import type {
@@ -159,6 +159,11 @@ export function useWorkspaceAgents(
   folder?: string | null,
   active = true,
 ): BridgeRegistryAgent[] | null {
+  return useWorkspaceAgentsRead(folder, active).agents;
+}
+/** The agents, and for a cloud workspace why there are none yet: it isn't ready (`waking`), or its worker's list
+ * couldn't be read (`failed`). Neither: the list is on its way. */
+export function useWorkspaceAgentsRead(folder?: string | null, active = true) {
   const local = useAgentsSnapshot();
   const target = parseCloudWorkspaceKey(folder);
   // Follows catalog detail publication too, which changes the authority key.
@@ -177,5 +182,14 @@ export function useWorkspaceAgents(
     enabled: active && ready,
     maxAgeMs: 30_000,
   });
-  return key ? (snapshot.data ?? null) : local;
+  // A retry clears the cache's error before it has an answer; the failure stands until then.
+  const last = useMemo(() => ({ key, failed: false }), [key]);
+  if (snapshot.error || !snapshot.loading) last.failed = !!snapshot.error;
+  const unknown = key !== null && snapshot.data === undefined;
+  return {
+    agents: key ? (snapshot.data ?? null) : local,
+    waking: unknown && !ready,
+    failed: unknown && ready && last.failed,
+    retry: snapshot.refresh,
+  };
 }

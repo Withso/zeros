@@ -7,6 +7,9 @@ export type GitErrorCode =
   | "BRANCH_IN_USE"
   | "NOT_AUTHENTICATED"
   | "NETWORK_ERROR"
+  | "CLONE_TIMEOUT"
+  | "CLONE_DISK_FULL"
+  | "CLONE_PERMISSION"
   | "NOT_A_REPO"
   | "WORKTREE_NOT_FOUND"
   // The workspace row exists but its worktree FOLDER is gone from disk. Distinct
@@ -53,7 +56,12 @@ export type GitErrorCode =
   | "MCP_SERVER_NAME_TAKEN"
   // Removing a This computer server's only sign-in account: sign out of it instead.
   | "MCP_ACCOUNT_ONLY"
-  | "SETTINGS_REMOTE_SECRET_ENV";
+  // Searching text in files (packages/protocol/src/file-search.ts).
+  | "FILE_SEARCH_ENDED"
+  | "FILE_SEARCH_PATTERN"
+  | "SETTINGS_REMOTE_SECRET_ENV"
+  // Undo or redo in Design: what the step wrote was changed since by something else. Nothing was changed.
+  | "DESIGN_STEP_LOST";
 
 export interface GitErrorOptions {
   code: GitErrorCode;

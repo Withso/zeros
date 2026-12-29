@@ -95,6 +95,20 @@ function bridge<C extends RemoteHostCommands = ReturnType<typeof commands>>(
   return { instance, fake };
 }
 
+it.each([1, 2])("asks before sending an archive to an older computer (revision %i)", async revision => {
+  const operate = vi.fn(async () => ({ ok: true, result: { workspaceId: WS, archivedAt: 1 } }));
+  const { instance } = bridge({ commands: commands({
+    operations: async () => ({ ok: true, result: { operations: [{ operation: "workspace.archive", revision, state: "available" }] } }),
+    operate,
+  }) });
+  if (revision === 1) {
+    expect(await instance.archiveWorkspace(remoteKey, {})).toBeNull();
+    expect(operate).not.toHaveBeenCalled();
+  }
+  expect(await instance.archiveWorkspace(remoteKey, {}, revision === 1)).toMatchObject({ archivedAt: 1 });
+  expect(operate.mock.calls[0] as unknown[]).toContainEqual(revision === 1 ? {} : { details: true });
+});
+
 function client() {
   const request = vi.fn(async (message: Record<string, unknown>) =>
     ({ type: "WORKSPACE_RESPONSE", op: message.op, result: { chats: [], chatDeletions: [] } }));

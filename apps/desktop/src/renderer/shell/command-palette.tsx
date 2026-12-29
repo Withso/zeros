@@ -19,6 +19,7 @@ import {
   Home,
   Image,
   Keyboard,
+  LayoutList,
   MessageCircle,
   Monitor,
   Moon,
@@ -33,6 +34,7 @@ import {
   SquareArrowOutUpRight,
   Sun,
   Terminal,
+  TextSearch,
   Type,
   type LucideIcon,
 } from "lucide-react";
@@ -73,10 +75,12 @@ import {
   type PaletteWorkspaceFilter,
   type PaletteWorkspaceMeta,
 } from "./command-palette-model";
-import { resolveNavigationShortcut } from "../shared/lib/navigation-shortcuts";
+import { isShortcut } from "../state/shortcuts";
+import { usePaletteFocus } from "./palette-focus";
 
 const ICONS: Record<PaletteIcon, LucideIcon | typeof CustomizeIcon | null> = {
   workspace: Folder,
+  section: LayoutList,
   cloud: Cloud,
   remote: Server,
   chat: MessageCircle,
@@ -104,6 +108,7 @@ const ICONS: Record<PaletteIcon, LucideIcon | typeof CustomizeIcon | null> = {
   open: SquareArrowOutUpRight,
   update: Download,
   news: Sparkles,
+  "search-text": TextSearch,
   frame: Frame,
   text: Type,
   image: Image,
@@ -211,8 +216,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const searchRef = useRef<HTMLInputElement>(null);
   const [selection, setSelection] = useState("");
-  const priorFocus = useRef(document.activeElement);
-  const restoreFocus = useRef(true);
+  const focus = usePaletteFocus();
   const rows = useMemo(
     () => selectPaletteEntries(entries, category, query),
     [entries, category, query],
@@ -246,16 +250,7 @@ export function CommandPalette({
       }}
       title="Command palette"
       description="Find workspaces, chats, files, actions, and settings. Use arrow keys to navigate and Enter to open."
-      onCloseAutoFocus={(event) => {
-        event.preventDefault();
-        if (
-          restoreFocus.current &&
-          priorFocus.current instanceof HTMLElement &&
-          priorFocus.current.isConnected
-        ) {
-          priorFocus.current.focus({ preventScroll: true });
-        }
-      }}
+      onCloseAutoFocus={focus.onCloseAutoFocus}
     >
       <PaletteCommand
         shouldFilter={false}
@@ -272,15 +267,15 @@ export function CommandPalette({
             event.preventDefault();
             event.stopPropagation();
             if (onSecondarySelect?.(secondary)) {
-              restoreFocus.current = false;
+              focus.leave();
               onDismiss();
             }
             return;
           }
           // App shortcuts stand down inside dialogs, so ⌘N and ⇧⌘N would be
           // swallowed here. Run the palette's own Create action instead.
-          const kind = resolveNavigationShortcut(event.nativeEvent)?.kind;
-          if (kind !== "create-workspace" && kind !== "create-workspace-from-source") return;
+          const kind = (["create-workspace", "create-workspace-from-source"] as const).find((id) => isShortcut(event.nativeEvent, id));
+          if (!kind) return;
           const create = entries.find(
             (entry) => entry.target.type === "action" && entry.target.action === kind,
           );
@@ -288,7 +283,7 @@ export function CommandPalette({
           event.preventDefault();
           event.stopPropagation();
           if (onSelect(create)) {
-            restoreFocus.current = false;
+            focus.leave();
             onDismiss();
           }
         }}
@@ -302,6 +297,7 @@ export function CommandPalette({
         <CommandInput
           ref={searchRef}
           autoFocus
+          data-search-words=""
           showSearchIcon={false}
           value={query}
           onValueChange={(value) => {
@@ -447,14 +443,14 @@ export function CommandPalette({
                     onFocus={() => onIntent?.(entry)}
                     onSelect={() => {
                       if (onSelect(entry)) {
-                        restoreFocus.current = false;
+                        focus.leave();
                         onDismiss();
                       }
                     }}
                     className="min-h-9 gap-2.5 rounded-md px-2.5 py-2 data-[selected=true]:bg-[var(--selected-glass)]"
                   >
                     <EntryIcon entry={entry} />
-                    <span className="text-fg1 min-w-0 flex-1 truncate text-sm">
+                    <span title={entry.target.type === "open-in" ? entry.label : undefined} className="text-fg1 min-w-0 flex-1 truncate text-sm">
                       <MatchedText
                         text={entry.label}
                         from={hintFrom}

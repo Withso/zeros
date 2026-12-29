@@ -1,8 +1,11 @@
 import type { ChangesHistory } from "@zeros/protocol/changes-history";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
+import type { FileSearchPage, FileSearchParams } from "@zeros/protocol/file-search";
+import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues";
 import type { RemotePullRequestAction } from "@zeros/protocol/remote-github";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
+import type { CloneSnapshot } from "../../../shared/clone-progress";
 import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 import type {
   GithubAuthMethod,
@@ -24,6 +27,8 @@ import type {
   WorkspaceFileListing,
 } from "./bridge/workspace-bridge";
 import {
+  workspaceOp,
+  bridgeFileSearch,
   bridgeFileTree,
   bridgeWorkspaceFileListing,
   bridgeIgnoredEntries,
@@ -78,10 +83,15 @@ import {
   bridgeGhPrMerge,
   bridgeGhPrAutoMerge,
   bridgeGhPrComment,
+  bridgeGhIssueGet,
+  bridgeGhIssueList,
   bridgeGhPrList,
   bridgeGhBranchList,
   bridgeGhRepoList,
   bridgeWorkspaceCreate,
+  bridgeWorkspaceBaseRefresh,
+  bridgeWorkspaceForkCheck,
+  type WorkspaceForkCheckWire,
   bridgeWorkspaceGet,
   bridgeWorkspaceRename,
   bridgeWorkspaceLifecycleStatus,
@@ -90,7 +100,7 @@ import {
   bridgeWorkspaceListSnapshot,
   type WorkspaceListSnapshot,
   bridgeWorkspaceDelete,
-  bridgeWorkspaceArchive,
+  bridgeWorkspaceArchive, type WorkspaceArchiveArgs,
   bridgeWorkspaceSetMode,
   bridgeWorkspaceSetStatus,
   bridgeWorkspaceReassignLocalOrganization,
@@ -455,6 +465,7 @@ export interface PrLabel {
 }
 
 export interface CreatedWorkspace {
+  baseRefresh?: string;
   workspaceId: string;
   branch: string;
   path: string;
@@ -496,6 +507,9 @@ export type CreateWorkspaceArgs = {
   preparedBranch?: string;
   /** Local rollback removes only this optimistic chat if creation never publishes. */
   optimisticChatId?: string;
+  /** Copy this Local workspace: its commit, base branch and uncommitted files.
+   *  `leaveBehind` names the repositories inside it the person agreed to do without. */
+  fork?: { workspaceId: string; leaveBehind: string[] };
 };
 
 export interface AuthStatusResult {
@@ -538,6 +552,10 @@ export async function workspacePrepareCreate(args: {
   );
 }
 
+export function workspaceBaseRefresh(workspaceId: string, receipt: string, retry: boolean, shown = false) {
+  return bridgeWorkspaceBaseRefresh(requireBridge("refresh the workspace base"), workspaceId, receipt, retry, shown);
+}
+
 export async function workspaceCreate(
   args: CreateWorkspaceArgs,
 ): Promise<CreatedWorkspace> {
@@ -548,6 +566,14 @@ export async function workspaceCreate(
   // Refresh detected apps after creation without delaying navigation.
   void refreshDetectedOpenApps();
   return created;
+}
+
+/** What a fork of this workspace leaves behind; rejects when it can't be forked now. */
+export async function workspaceForkCheck(
+  workspaceId: string,
+  options: { agentsOnly?: true } = {},
+): Promise<WorkspaceForkCheckWire> {
+  return bridgeWorkspaceForkCheck(requireBridge("fork the workspace"), { workspaceId, ...options });
 }
 
 export async function workspaceReassignLocalOrganization(args: {
@@ -1024,6 +1050,10 @@ export async function workspaceListSnapshot(
 }
 
 /** See create-journal rows hidden from lists to distinguish provisioning from rollback. */
+export async function workspaceArchiveCheck(args: WorkspaceArchiveArgs): Promise<void> {
+  await bridgeWorkspaceGet(requireBridge("check the workspace"), args.workspaceId, args);
+}
+
 export async function workspaceGet(workspaceId: string): Promise<Workspace> {
   return bridgeWorkspaceGet(requireBridge("read the workspace"), workspaceId);
 }
@@ -1076,10 +1106,31 @@ export async function workspaceCreateFromBranchStatus(args: {
   );
 }
 
+export async function repositoryRemovalWorkspaces(repoRoot: string, registeredRoot?: string) {
+  return await workspaceOp(requireBridge("list workspaces"), "project.removalWorkspaces", { repoRoot, registeredRoot }, 5000) as {
+    workspaces: Workspace[];
+    aliases?: string[];
+    entryOnly?: boolean;
+    retainedRoots?: string[];
+    retainedChatIds?: string[];
+  };
+}
+
+export async function repositoryRemovalChanges(repoRoot: string, workspaceId: string) {
+  const result = await workspaceOp(requireBridge("check workspace changes"), "project.removalChanges",
+    { repoRoot, workspaceId }, 5000) as { uncommitted: number };
+  return result.uncommitted;
+}
+
 export async function workspaceDelete(args: {
   workspaceId: string;
   includeBranch: boolean;
+  expectedRepoRoot?: string;
+  registeredRoot?: string;
+  expectedUncommitted?: number | null;
   missingOnly?: boolean;
+  /** Chats that the window shows in another workspace. The others are deleted for good with this one. */
+  keepChats?: string[];
 }): Promise<void> {
   return bridgeWorkspaceDelete(requireBridge("delete the workspace"), args);
 }
@@ -1091,7 +1142,8 @@ export async function workspaceRecover(args: {
 }
 
 export interface WorkspaceRecoveryInfo {
-  action: "restore" | "locate" | "none";
+  action: "restore" | "locate" | "repository" | "none";
+  disk?: string;
   snapshotAt: number | null;
   /** Older Local engines omit this; only an explicit true enables deletion. */
   deletable?: boolean;
@@ -1104,6 +1156,18 @@ export function workspaceRecoveryInfo(
     requireBridge("check workspace recovery"),
     workspaceId,
   );
+}
+
+export type ReconnectedRepository = {
+  status: "repaired";
+  project: import("../state/projects-store").Project;
+  workspaces: Workspace[];
+  count: number;
+};
+
+export async function workspaceReconnectRepository(workspaceId: string, path: string) {
+  return await workspaceOp(requireBridge("locate the workspace"), "workspace.reconnectRepository",
+    { workspaceId, path }, 60_000) as ReconnectedRepository | { status: "different" } | { status: "working"; workspace: Workspace };
 }
 
 export function workspaceLocate(args: {
@@ -1150,10 +1214,7 @@ export interface RestoreResult {
 }
 
 /** Default the legacy stashUncommitted wire flag on so older engines preserve uncommitted files. */
-export async function workspaceArchive(args: {
-  workspaceId: string;
-  keepBranch?: boolean; confirmedUnpushedHead?: string; confirmedSubmodules?: string[]; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean;
-}): Promise<ArchiveResult> {
+export async function workspaceArchive(args: WorkspaceArchiveArgs): Promise<ArchiveResult> {
   return bridgeWorkspaceArchive(requireBridge("archive the workspace"), {
     stashUncommitted: true,
     ...args,
@@ -1374,8 +1435,17 @@ export interface CloneRepoResult {
   defaultBranch: string;
 }
 
+export async function listWorkspaceClones() {
+  return isNativeRuntime() ? nativeInvoke<(CloneRepoArgs & { resumeId: string })[]>("workspace_clone_list") : [];
+}
+
+export function forgetWorkspaceClone(id: string) {
+  if (isNativeRuntime()) void nativeInvoke("workspace_clone_forget", { id }).catch(() => {});
+}
+
 export async function workspaceClone(
-  args: CloneRepoArgs,
+  args: CloneRepoArgs & { resumeId?: string },
+  watch?: { id?: string; signal: AbortSignal; onProgress: (state: CloneSnapshot) => void },
 ): Promise<CloneRepoResult> {
   if (!isNativeRuntime()) {
     throw new Error(
@@ -1383,7 +1453,20 @@ export async function workspaceClone(
     );
   }
   refuseRemoteValues(args.parentFolder);
-  return nativeInvoke<CloneRepoResult>("workspace_clone", args);
+  if (!watch) return nativeInvoke<CloneRepoResult>("workspace_clone", args);
+  const id = watch.id ?? crypto.randomUUID();
+  const unlisten = await nativeListen<{ id: string; progress: CloneSnapshot }>("workspace-clone-progress", event => {
+    if (event.id === id) watch.onProgress(event.progress);
+  });
+  const cancel = () => { void nativeInvoke("workspace_clone_cancel", { id }).catch(() => {}); };
+  try {
+    watch.signal.throwIfAborted();
+    watch.signal.addEventListener("abort", cancel, { once: true });
+    return await nativeInvoke<CloneRepoResult>("workspace_clone", { ...args, id });
+  } finally {
+    watch.signal.removeEventListener("abort", cancel);
+    unlisten();
+  }
 }
 
 export interface InspectFolderResult {
@@ -1581,6 +1664,15 @@ export async function listWorkspaceFileListing(
     return bridgeWorkspaceFileListing(requireBridge("list repository files"), cwd, limit, true);
   }
   return readWorkspaceFileListing(cwd, limit, true);
+}
+
+/** The next page of a search in the text of a workspace's files, or its first without a cursor. */
+export async function searchWorkspaceText(
+  cwd: string,
+  search: Omit<FileSearchParams, "workspaceId">,
+): Promise<FileSearchPage> {
+  const bridge = requireBridge("search the files");
+  return bridgeFileSearch(bridge, { ...search, workspaceId: await bridgeWorkspaceIdFor(bridge, cwd) });
 }
 
 async function readWorkspaceFileListing(
@@ -2231,6 +2323,13 @@ export async function ghBranchList(args: { owner: string; repo: string }): Promi
   return bridgeGhBranchList(requireBridge("list GitHub branches"), args);
 }
 
+export async function ghIssueList(args: { originUrl: string; search?: string }): Promise<GithubIssueList> {
+  return bridgeGhIssueList(requireBridge("list GitHub issues"), args);
+}
+export async function ghIssueGet(args: { originUrl: string; number: number }): Promise<GithubIssue> {
+  return bridgeGhIssueGet(requireBridge("read a GitHub issue"), args);
+}
+
 export async function ghPrList(args: {
   workspaceId?: string;
   owner?: string;
@@ -2342,6 +2441,14 @@ export interface PrDeployment {
   url: string | null;
 }
 
+/** A check list read without GitHub's Checks API: GitHub Actions jobs and commit statuses only. */
+export interface PrChecksPartial {
+  /** Permissions the token is missing; each would add checks to the list. */
+  refused: Array<"actions" | "statuses">;
+  /** Required checks missing from the list: not reported yet, or not readable with this token. */
+  unseen: string[];
+}
+
 export interface PrChecksResult {
   checks: PrCheck[];
   deployments: PrDeployment[];
@@ -2349,8 +2456,10 @@ export interface PrChecksResult {
   passed: number;
   failed: number;
   pending: number;
-  /** Required checks that have not reported for the head commit yet. */
+  /** Required checks that have not reported for the head commit yet. Absent from a partial list, which cannot tell. */
   expected?: Array<{ name: string }>;
+  /** Present when the token cannot read every check. */
+  partial?: PrChecksPartial;
 }
 
 export interface PrCommitAuthor {

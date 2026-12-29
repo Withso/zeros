@@ -103,6 +103,8 @@ describe("removeProject — backup recovery", () => {
     for (const key of [owned, nested, cloud]) createComposerDrafts.set(key, { text: "unsent", attachments: [], json: null });
     removeProject(parent.id);
     expect(createComposerDrafts.get(owned)).toBeUndefined();
+    const pending = createComposerDraftKey({ owner: "local", placement: "local", project: null });
+    expect(createComposerDrafts.get(pending)?.draft.text).toBe("unsent");
     expect(createComposerDrafts.get(nested)?.draft.text).toBe("unsent");
     expect(createComposerDrafts.get(cloud)?.draft.text).toBe("unsent");
   });
@@ -141,4 +143,20 @@ describe("removeProject — backup recovery", () => {
     expect(loadProjects().map((p) => p.repoRoot)).toEqual(["/repo/fresh"]);
     expect(b.repoRoot).toBe("/repo/fresh");
   });
+});
+
+it.each(["zeros-projects-v1", BACKUP_KEY])("keeps a failed removal retryable when %s cannot be saved", key => {
+  const target = upsertProject({ repoRoot: "/work/api" });
+  const other = upsertProject({ repoRoot: "/private/api" });
+  const write = localStorage.setItem.bind(localStorage);
+  const fail = vi.spyOn(localStorage, "setItem").mockImplementation((name, value) => {
+    if (name === key) throw new Error("full");
+    write(name, value);
+  });
+  expect(() => removeProject(target.id)).toThrow();
+  expect(JSON.parse(localStorage.getItem(BACKUP_KEY)!)).toEqual([other, target]);
+  expect(loadProjects()).toEqual([other, target]);
+  fail.mockRestore();
+  removeProject(target.id);
+  expect(loadProjects()).toEqual([other]);
 });

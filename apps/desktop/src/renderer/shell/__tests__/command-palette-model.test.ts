@@ -11,6 +11,7 @@ import {
   paletteCapabilities,
   paletteWorkspacesForOwner,
   selectPaletteEntries,
+  searchTextPaletteEntries,
   settingsPaletteEntries,
   unopenedMachineWorkspaces,
   workspacePaletteEntries,
@@ -234,6 +235,30 @@ describe("supported command availability", () => {
     expect(ids).not.toContain("action:feedback");
   });
 
+  it("offers to search the text of the files where that works", () => {
+    const row = (input: Partial<Parameters<typeof paletteCapabilities>[0]>) =>
+      actionPaletteEntries(paletteCapabilities({ ...capabilityInput, ...input })).find((entry) => entry.id === "action:search-text");
+    const offered = { label: "Search text in files", group: "Workspace actions", shortcut: "⇧⌘F" };
+    expect(row({})).toMatchObject(offered);
+    const inCloud = { workspace: cloud, folder: cloud.path, localOwner: false };
+    expect(row({ ...inCloud, cloudStatus: "ready" })).toMatchObject(offered);
+    const remote = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    for (const input of [
+      { onWorkspacePage: false },
+      { loading: true },
+      { ...inCloud, cloudStatus: "stopped" },
+      { workspace: workspace(remote, { path: remote, repoRoot: remote }), folder: remote },
+    ]) expect(row(input)).toBeUndefined();
+  });
+
+  it("passes the words on below the files, and says so when no file has the name", () => {
+    expect(searchTextPaletteEntries(" cookie ", true)).toMatchObject([
+      { category: "files", group: "Files", label: "Search text in files for “cookie”", shortcut: "⇧⌘F", target: { type: "search-text", words: "cookie" } },
+    ]);
+    expect(searchTextPaletteEntries("cookie", false)[0]!.group).toBe("No file has this name");
+    expect(searchTextPaletteEntries("  ", false)).toEqual([]);
+  });
+
   it("names another computer's workspace by that computer, and offers only what works there", async () => {
     const { publishRemoteProject, forgetRemoteProject } = await import("../../state/remote-workspace-catalog");
     const path = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -411,6 +436,9 @@ describe("supported command availability", () => {
       "settings:general",
     );
     expect(ids({ computerUseSectionActive: false })).toContain("settings:general");
+    for (const unified of [false, true])
+      for (const query of ["send messages with", "send key", "enter"])
+        expect(selectPaletteEntries(settingsPaletteEntries({ ...context, unified }), "settings", query)[0]?.id).toBe("settings:general");
     // Local Storage describes this Mac for every owner, and only in the Mac app.
     expect(localIds).toContain("settings:local-storage");
     expect(cloudIds).toContain("settings:local-storage");
@@ -480,6 +508,9 @@ describe("command search", () => {
       ),
     ).toContain("settings:appearance");
     expect(selectPaletteEntries(entries, "actions", "font")).toEqual([]);
+    for (const word of ["change", "remap", "keys"]) {
+      expect(selectPaletteEntries(entries, "all", word).map(({ label }) => label)).toContain("Keyboard shortcuts");
+    }
     expect(selectPaletteEntries(entries, "all", "zzzz-absent")).toEqual([]);
     expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length);
   });
@@ -764,4 +795,13 @@ describe("Design in ⌘K", () => {
     if (target.type === "design") target.run();
     expect(ran).toEqual(["copy"]);
   });
+});
+
+it("offers terminal agents in Local and Cloud but only ordinary terminals on another computer", () => {
+  const remote = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  for (const folder of [local.path, cloud.path, remote]) {
+    const ids = actionPaletteEntries(paletteCapabilities({ ...capabilityInput, folder, terminalAgents: true, cloudStatus: "ready" })).map(entry => entry.id);
+    expect(ids.includes("action:new-terminal-agent")).toBe(folder !== remote);
+    expect(ids).toContain("action:new-terminal");
+  }
 });

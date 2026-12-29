@@ -1,6 +1,7 @@
 import { botParentRole, BOT_TOOLS, PROJECT_TOOLS, requireBotGrant } from "../bot-parent";
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
+import { claudePlanUsage } from "../plan-usage";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult, ElicitationRequest, ElicitationResult } from "@anthropic-ai/claude-agent-sdk";
@@ -78,7 +79,7 @@ interface Process {
   autoCompactWindow?: number;
   contextReadAt?: number;
 }
-interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean }
+interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean; botFailed?: boolean }
 interface Receipt extends Deferred<SteerOutcome> { timer?: ReturnType<typeof setTimeout> }
 /** Local's edit family: the SDK suggests only a mode change for these, so the
  * workspace choice saves one explicit allow rule per edit tool. Bash and other
@@ -155,8 +156,12 @@ export class ClaudeDriver implements Driver {
    * directory from this same value: application variables can never set HOME or
    * CLAUDE_CONFIG_DIR (reserved names), and a context's own Git identity sets only GIT_*. */
   private childEnvironment(session: DriverOpen): NodeJS.ProcessEnv {
+    // Simple mode skips SDK Stop hooks and ignores setup tokens. Keep configuration and scratch
+    // inside the private provider home, with automatic context and background traffic disabled.
     if (session.botParent) return { ...agentEnvironment(session.oauthToken ? { agent: "claude", oauthToken: session.oauthToken }
-      : { agent: "claude", apiKey: session.apiKey! }, { HOME: session.cwd, PATH: "/usr/bin:/bin" }), CLAUDE_CODE_SIMPLE: "1" };
+      : { agent: "claude", apiKey: session.apiKey! }, { HOME: session.cwd, PATH: "/usr/bin:/bin", TMPDIR: session.cwd }),
+      CLAUDE_CODE_TMPDIR: session.cwd, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" };
     return agentEnvironment(session.oauthToken ? { agent: "claude", oauthToken: session.oauthToken } : { agent: "claude", apiKey: session.apiKey! },
       this.options.environment, session.gitEnvironment ? mergeGitEnvironment(this.options.gitEnvironment, session.gitEnvironment) : this.options.gitEnvironment,
       session.application?.variables, session.zerosEnvironment);
@@ -187,7 +192,7 @@ export class ClaudeDriver implements Driver {
     return false;
   }
 
-  async prompt(content: ContentBlock[]): Promise<PromptResponse> {
+  async prompt(content: ContentBlock[], frozenSpeed?: "fast" | "off"): Promise<PromptResponse> {
     // The SDK loads on the first turn, not at worker start. A Stop or dispose
     // while it loads cancels this turn before it starts, as it would a running
     // one. Checks follow the await, so a concurrent prompt meets the active turn.
@@ -203,6 +208,8 @@ export class ClaudeDriver implements Driver {
     const configured = this.input?.reviewModel;
     const reviewModel = content.length === 1 && content[0]?.type === "text" && content[0].text.trim() === "/review" && configured?.startsWith("claude-")
       ? configured : undefined;
+    if (frozenSpeed && (frozenSpeed === "fast") !== (reviewModel && this.input?.reviewFast ? true : this.fast))
+      throw new WorkspaceError("agent-unavailable", "This Claude session cannot use the selected Fast setting. Try again with another setting.");
     const process = this.ensureQuery(start, reviewModel), uuid = randomUUID();
     const turn: Turn = { ...createDeferred<PromptResponse>(), uuids: new Set([uuid]), model: reviewModel ?? this.model };
     this.active = turn; this.mapper!.beginTurn();
@@ -282,6 +289,11 @@ export class ClaudeDriver implements Driver {
     if (changed) this.effort = undefined;
   }
 
+  // Our Bot grant stays in Plan. Native Plan tells Claude not to call even the reply tool.
+  private nativeMode(mode: "plan" | "bypass") {
+    return this.input?.botParent ? "dontAsk" : claudePermissionMode(mode);
+  }
+
   async setMode(modeId: string): Promise<void> {
     this.ready();
     if (this.input?.botParent && modeId !== "plan") throw new Error("Invalid parent mode.");
@@ -291,7 +303,7 @@ export class ClaudeDriver implements Driver {
     if (this.active && process) {
       if (!process.query.setPermissionMode) throw new Error("Claude cannot change mode during this turn.");
       if (modeId === "bypass" && process.modeId === "plan") await this.leavePlan(process, () => revision === this.modeRevision);
-      else await process.query.setPermissionMode(claudePermissionMode(modeId));
+      else await process.query.setPermissionMode(this.nativeMode(modeId));
       if (this.process !== process || this.disposed) throw new Error("Claude session changed during mode selection.");
     }
     if (revision !== this.modeRevision) return;
@@ -433,12 +445,13 @@ export class ClaudeDriver implements Driver {
     const options: Options = {
       cwd: session.cwd, ...(model ? { model } : {}),
       ...(session.mcpServers ? { mcpServers: session.mcpServers } : {}),
-      settings: { ...claudeSettings(effort, fast), ...(this.outputStyle ? { outputStyle: this.outputStyle } : {}),
+      settings: { ...claudeSettings(effort, fast), ...(session.botParent ? { syncClaudeAiPlugins: false } : {}),
+        ...(this.outputStyle ? { outputStyle: this.outputStyle } : {}),
         ...(this.autoCompactWindow !== undefined ? { autoCompactWindow: this.autoCompactWindow } : {}) },
       ...(effort?.trim() === "max" ? { effort: "max" as const } : {}),
       ...(this.resumed ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
       env: this.childEnvironment(session),
-      permissionMode: claudePermissionMode(this.modeId),
+      permissionMode: this.nativeMode(this.modeId),
       ...(fullAccessQuestions ? { permissionPromptToolName: "stdio" } : {}),
       ...(this.modeId === "bypass" ? { allowDangerouslySkipPermissions: true } : {
         canUseTool: (name, input, options) => process && this.process === process
@@ -495,6 +508,13 @@ export class ClaudeDriver implements Driver {
           }
           return {};
         }] }],
+        // Claude waits for this before it confirms the compaction. A subagent's own compaction has no row here.
+        PostCompact: [{ timeout: 600, hooks: [async (hook) => {
+          if (process && this.process === process && !this.disposed && hook.hook_event_name === "PostCompact" && !hook.agent_id) {
+            try { this.mapper!.noteCompactionSummary(hook.compact_summary); } catch { /* the compaction itself still stands */ }
+          }
+          return {};
+        }] }],
       },
       pathToClaudeCodeExecutable: this.options.executable ?? pinnedExecutable(),
       // Stdin keeps settings.env off the command line; an injected executable's version is unknown.
@@ -503,7 +523,16 @@ export class ClaudeDriver implements Driver {
     if (session.botParent) {
       requireBotGrant({ ...session, modeId: this.modeId });
       const allowedTools = (session.botParent === "projectless" ? PROJECT_TOOLS : BOT_TOOLS).map(name => "mcp__zeros_workspace__" + name);
+      // StopFailure and Interrupt are separate SDK events. A stale Stop must never reopen a retired turn.
+      options.hooks!.Stop = [{ hooks: [async (hook, _id, { signal }) => {
+        if (hook.hook_event_name !== "Stop" || hook.stop_hook_active || hook.agent_id || signal.aborted ||
+            !process || process !== this.process || process.abort.signal.aborted || this.disposed || this.stopping ||
+            !this.active || this.active.botFailed) return {};
+        const reason = session.botReplyReminder?.();
+        return reason ? { decision: "block", reason } : {};
+      }] }];
       options.systemPrompt = botParentRole(session.botParent);
+      options.extraArgs = { "disable-slash-commands": null };
       options.tools = [];
       options.settingSources = [];
       options.strictMcpConfig = true;
@@ -542,13 +571,13 @@ export class ClaudeDriver implements Driver {
     const session = this.input!, questionId = randomUUID();
     const nativeRequestId = native.elicitationId || `${native.serverName || "mcp"}:${questionId}`;
     const request = buildMcpElicitationQuestion({ sessionId: session.sessionId, questionId, nativeRequestId,
-      toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
+      toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, fieldHints: true, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
     request.toolCallId = this.mapper!.emitBlockingQuestionToolCall(request.toolCallId!, "MCP input requested", mcpElicitationAuditInput(native), request.toolCallId);
     const combined = signal ? AbortSignal.any([signal, process.abort.signal]) : process.abort.signal;
     const dismissed = { outcome: { outcome: "dismissed" } } as QuestionResponse;
     const response = await nativeInputResponse(() => this.process === process && !this.disposed && !combined.aborted
-      ? session.onQuestion!(cleanInteraction(request, session), combined) : Promise.resolve(dismissed), combined, dismissed);
-    const answer = answerMcpElicitation(native, response);
+      ? session.onQuestion!(cleanInteraction(request, session), combined, native) : Promise.resolve(dismissed), combined, dismissed);
+    const answer = answerMcpElicitation(native, response, true);
     // The cloud can't open a link on the person's device; an accepted link request is cancelled.
     if (answer.openUrl) return { action: "cancel" };
     return { action: answer.response.action, ...(answer.response.content ? { content: answer.response.content as ElicitationResult["content"] } : {}) };
@@ -610,6 +639,7 @@ export class ClaudeDriver implements Driver {
       }
       return { behavior: "allow", updatedInput: payload };
     }
+    if (optionId === "reject_once") this.mapper!.noteCommandDenied(options.toolUseID);
     return { behavior: "deny", message: "User denied this tool call." };
   }
 
@@ -620,6 +650,12 @@ export class ClaudeDriver implements Driver {
       for await (const raw of process.query) {
         if (this.process !== process || this.disposed) break;
         const frame = record(raw), root = !frame.parent_tool_use_id && !frame.agent_id;
+        if (root && frame.type === "rate_limit_event" && this.input?.onPlanUsage) {
+          const reading = claudePlanUsage(frame.rate_limit_info);
+          if (reading) this.input.onPlanUsage(reading);
+        }
+        if (this.input?.botParent && this.active && root && (frame.type === "assistant" && frame.error ||
+            frame.type === "rate_limit_event" && record(frame.rate_limit_info).status === "rejected")) this.active.botFailed = true;
         if (frame.type === "system" && frame.subtype === "init") {
           if (frame.session_id !== this.nativeSessionId) throw new Error("Claude resumed a different native session.");
           driverTiming(this.input, "process_ready");
@@ -632,7 +668,8 @@ export class ClaudeDriver implements Driver {
           this.publishCommands(process, frame.commands);
         }
         if (root && frame.type === "system" && typeof frame.permissionMode === "string") {
-          const inPlan = frame.permissionMode === "plan", modeId = inPlan || process.fullAccess === "refused" ? "plan" : "bypass";
+          const inPlan = frame.permissionMode === this.nativeMode("plan");
+          const modeId = inPlan || process.fullAccess === "refused" ? "plan" : "bypass";
           if (this.modeId === "plan" && !inPlan && !process.planExitApproved) throw new Error("Claude did not retain the requested Plan mode.");
           if (modeId !== this.modeId) {
             // Claude went back into Plan by itself.

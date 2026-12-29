@@ -43,6 +43,9 @@ process.on("message", raw => {
           if (typeof params.cwd !== "string" || !params.cwd.startsWith("/") || !validSelection(params) ||
               (params.nativeSessionId !== undefined && typeof params.nativeSessionId !== "string")) throw new Error("Invalid Cursor session request.");
           value = await host.open(params as unknown as OpenParams); break;
+        case "summarize":
+          if (typeof params.turnId !== "string" || !params.turnId) throw new Error("Invalid Cursor compaction request.");
+          value = await host.prompt({ turnId: params.turnId, summarize: true }); break;
         case "prompt":
           if (typeof params.turnId !== "string" || !validSelection(params) || typeof record(params.content).text !== "string") throw new Error("Invalid Cursor prompt request.");
           value = await host.prompt(params as unknown as PromptParams); break;

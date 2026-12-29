@@ -42,6 +42,7 @@ export interface CloudGithubPrDependencies {
     context: CloudGithubPrContext,
     identity: CloudGithubRepositoryIdentity,
     access: CloudGithubPrAccess,
+    startedAt: Date,
   ): Promise<void>;
   recordPr(
     context: CloudGithubPrContext,
@@ -70,12 +71,15 @@ export function assertCloudGithubPrContext(expected: CloudGithubPrContext, curre
     (current.repositoryId && current.repositoryId !== expected.repositoryId)) throw changed();
 }
 
+/** What the requesting app understands beyond the first contract (X-Zeros-Client-Features). */
+export type CloudGithubPrClient = { partialChecks: boolean; mergedPulls?: boolean };
+
 /** All published PR data uses HTTPS and the creator's selected user credential.
  * Neither reads nor GitHub API writes start a worker or touch its checkout. */
 export class CloudGithubPrService {
   constructor(private readonly deps: CloudGithubPrDependencies) {}
 
-  async execute(workspaceId: string, userId: string, value: unknown) {
+  async execute(workspaceId: string, userId: string, value: unknown, client: CloudGithubPrClient = { partialChecks: false }) {
     // A workspace of several repositories names the repository a request is for.
     const named = value && typeof value === "object" && "repository" in value ? (value as { repository: unknown }).repository : undefined;
     if (named !== undefined && (typeof named !== "string" || !/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(named)))
@@ -91,21 +95,22 @@ export class CloudGithubPrService {
     const request = parsed.data;
     return CLOUD_GITHUB_PR_WRITES.has(request.op)
       ? this.deps.mutate(workspaceId, userId, () =>
-          this.run(workspaceId, userId, request, named),
+          this.run(workspaceId, userId, request, client, named),
         named)
-      : this.run(workspaceId, userId, request, named);
+      : this.run(workspaceId, userId, request, client, named);
   }
 
   private async run(
     workspaceId: string,
     userId: string,
     request: CloudGithubPrRequest,
+    client: CloudGithubPrClient,
     repository?: string,
   ) {
     const open = () => repository ? this.deps.open(workspaceId, userId, { checkout: true }, repository) : this.deps.open(workspaceId, userId);
     const initial = await open();
     try {
-      return await this.perform(workspaceId, userId, request, initial);
+      return await this.perform(workspaceId, userId, request, client, initial);
     } catch (error) {
       if (CLOUD_GITHUB_PR_WRITES.has(request.op) || !(error instanceof HttpError) ||
         error.status !== 503 || error.code !== "github_verification_expired") throw error;
@@ -115,7 +120,7 @@ export class CloudGithubPrService {
       assertCloudGithubPrContext(initial.context, current.context);
       if (current.access.generation !== initial.access.generation ||
         current.context.repositoryId !== initial.context.repositoryId) throw changed();
-      return this.perform(workspaceId, userId, request, current);
+      return this.perform(workspaceId, userId, request, client, current);
     }
   }
 
@@ -123,6 +128,7 @@ export class CloudGithubPrService {
     workspaceId: string,
     userId: string,
     request: CloudGithubPrRequest,
+    client: CloudGithubPrClient,
     { context, access }: Awaited<ReturnType<CloudGithubPrDependencies["open"]>>,
   ) {
     if (context.workspaceId !== workspaceId || (context.actorUserId ?? context.creatorUserId) !== userId)
@@ -139,6 +145,7 @@ export class CloudGithubPrService {
       branch: context.branch,
       baseBranch: context.baseBranch,
     };
+    const startedAt = new Date();
     const identity = await access.api.repository(target);
     const authority: CloudGithubPrAuthority = {
       connectionGeneration: access.generation,
@@ -157,7 +164,7 @@ export class CloudGithubPrService {
       )
     )
       throw changed();
-    await this.deps.repository(context, identity, access);
+    await this.deps.repository(context, identity, access, startedAt);
     const assertCurrent = () => access.assertCurrent();
     const canonical = {
       ...target,
@@ -219,7 +226,7 @@ export class CloudGithubPrService {
         result = await api.list(canonical, request.params.state);
         break;
       case "gh.prChecks":
-        result = await api.checks(canonical, request.params.prNumber);
+        result = await api.checks(canonical, request.params.prNumber, { partial: client.partialChecks });
         break;
       case "gh.prCheckAnnotations":
         result = await api.checkAnnotations(canonical, request.params.prNumber, request.params.checkRunId);
@@ -288,6 +295,11 @@ export class CloudGithubPrService {
           request.params.prNumber,
           request.params,
         );
+        // The merge reply only names the resulting commit. A later sync can repair a missing observation.
+        if (client.mergedPulls) {
+          const merged = await api.get(canonical, request.params.prNumber).catch(() => null);
+          if (merged?.state === "merged" && merged.headSha === request.params.headSha) remembered = merged;
+        }
         break;
       case "gh.prComment": {
         const p = request.params;

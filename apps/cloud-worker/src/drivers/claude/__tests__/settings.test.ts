@@ -10,6 +10,13 @@ function setup() {
   drivers.push(driver); return { driver, ...h };
 }
 
+it("refuses a frozen speed mismatch before Claude starts a query", async () => {
+  const { driver, queries } = setup();
+  await driver.open({ ...input, fast: false });
+  await expect(driver.prompt(text("one"), "fast")).rejects.toThrow(/Fast.*try again/i);
+  expect(queries).toHaveLength(0);
+});
+
 it("applies effort and Fast to a running query, clears them explicitly, and retains the next send", async () => {
   const { driver, queries } = setup();
   await driver.open({ ...input, effort: "low", fast: true });

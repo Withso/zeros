@@ -1,6 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { AuthenticationNotice } from "../features/agent/authentication-notice";
+import { LimitAwareFailureCard } from "../features/agent/limit-aware-failure-card";
+import { LIMIT_RESUME_TICK_MS, LimitResumes, setLimitResumes } from "../features/agent/limit-resume";
+import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
 import { TurnFailureCard } from "../features/agent/turn-failure-card";
 import { turnFailureForCard } from "../features/agent/turn-failure";
 import { EventRowRenderer } from "../features/agent/renderers/event-row-renderer";
@@ -56,6 +60,83 @@ const setupFailures = [
   events: [], turnId: "setup-prompt", recoveryFailure: { kind, message }, status: "failed",
 })!);
 
+const outages = (["claude", "codex", "cursor"] as const).flatMap((provider) => [
+  { place: "local", provider, folder: "/fixture/app" },
+  { place: "cloud", provider, folder: "cloud://fixture/app" },
+]).map(({ place, provider, folder }) => {
+  const name = { claude: "Claude", codex: "Codex", cursor: "Cursor" }[provider];
+  return {
+    place, provider, folder,
+    failure: turnFailureForCard({
+      events: [{
+        id: `outage-${place}-${provider}`, kind: "error_notice", createdAt: 5, severity: "error", recoverable: false,
+        message: place === "cloud"
+          ? "The provider could not be reached or is temporarily unavailable. Try again later."
+          : `${name} is temporarily unavailable: ${provider === "claude"
+            ? "API Error: 529 Overloaded. If this persists, check https://status.claude.com"
+            : provider === "codex" ? "Selected model is at capacity. Please try a different model." : "Service unavailable"}`,
+        ...(place === "cloud"
+          ? { cloud: { source: "provider", provider, reason: "provider-unavailable" } }
+          : { code: PROVIDER_OUTAGE_CODE }),
+        turnFailure: { turnId: "outage-prompt", kind: place === "local" && provider === "codex" ? "rate-limited" : "transport-closed" },
+      }],
+      turnId: "outage-prompt", provider, status: "failed",
+    })!,
+  };
+});
+
+const LIMIT_RESETS_AT = Date.now() + 140 * 60_000;
+const limited = (["local", "cloud"] as const).map((place) => {
+  const provider = place === "local" ? "claude" : "codex", chatId = `limited-${place}`;
+  const folder = place === "local" ? "/fixture/app" : "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  const messages: AgentMessage[] = [
+    { id: "limit-prompt", kind: "text", role: "user", text: "Fix the race", createdAt: 1 },
+    {
+      id: "limit-notice", kind: "error_notice", createdAt: 2, severity: "error", recoverable: false, limitResetsAt: LIMIT_RESETS_AT,
+      message: place === "local" ? "Claude rate limit: You've hit your session limit" : "The provider's usage or rate limit was reached. Try again later.",
+      ...(place === "cloud" ? { cloud: { source: "provider", provider, reason: "rate-limited" } as const } : {}),
+      turnFailure: { turnId: "limit-prompt", kind: "rate-limited" },
+    },
+  ];
+  return { place, provider, chatId, folder, messages, failure: turnFailureForCard({ events: messages, turnId: "limit-prompt", provider, status: "failed" })! };
+});
+
+/** The real card and the real wait, over chats that only exist here. */
+function UsageLimitFixture() {
+  const [sent, setSent] = useState<string[]>([]);
+  useEffect(() => {
+    const store = useSessionsStore.getState();
+    for (const { chatId, folder, provider, messages } of limited) store.setSession(chatId, {
+      ...BLANK, agentId: provider, cwd: folder, status: "ready", transcriptState: "resident", messages,
+      cloudOutbox: { rows: [], states: { "limit-prompt": "failed" }, pendingCount: 0, waiting: false },
+    });
+    const resumes = new LimitResumes({
+      now: Date.now, settingOn: () => false, account: () => "person", lastStop: () => null, reachable: () => true, idle: () => true, closed: () => false,
+      chat: (id) => {
+        const chat = limited.find((candidate) => candidate.chatId === id);
+        return chat && { id, folder: chat.folder, agentId: chat.provider, agentName: null, model: null, effort: "high", permissionMode: "tool-approval",
+          title: "Fix the race", createdAt: 1, updatedAt: 1 };
+      },
+      session: (id) => useSessionsStore.getState().sessions[id], sessions: () => useSessionsStore.getState().sessions,
+      prepare: async () => true,
+      retry: async (chatId, _stop, message) => { setSent((all) => [...all, `${chatId}:${message.id}`]); },
+    }, 0);
+    setLimitResumes(resumes);
+    const timer = setInterval(() => void resumes.tick(), LIMIT_RESUME_TICK_MS);
+    return () => { clearInterval(timer); setLimitResumes(null); };
+  }, []);
+  return (
+    <section id="usage-limit-failures" className="mx-auto w-full max-w-3xl">
+      {limited.map(({ place, chatId, folder, failure }) => (
+        <div key={place} data-usage-limit={place}>
+          <LimitAwareFailureCard resumeChatId={chatId} failure={failure} folder={folder} onRetry={() => {}} onRetryNewChat={place === "local" ? () => {} : undefined} />
+        </div>
+      ))}
+      <output id="usage-limit-sent" className="sr-only">{sent.join(",")}</output>
+    </section>
+  );
+}
+
 export function AgentNoticeFixture({ ctx }: { ctx: RendererContext }) {
   const [retries, setRetries] = useState(0);
   const [freshRetries, setFreshRetries] = useState(0);
@@ -103,6 +184,14 @@ export function AgentNoticeFixture({ ctx }: { ctx: RendererContext }) {
         />
         <output id="custom-binary-settings" className="sr-only">{binarySettings.join(",")}</output>
       </section>
+      <section id="provider-outage-failures" className="mx-auto w-full max-w-3xl">
+        {outages.map(({ place, provider, folder, failure }) => (
+          <div key={`${place}-${provider}`} data-outage={`${place}-${provider}`}>
+            <TurnFailureCard failure={failure} folder={folder} onRetry={() => {}} onRetryNewChat={() => {}} />
+          </div>
+        ))}
+      </section>
+      <UsageLimitFixture />
     </>
   );
 }

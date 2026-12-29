@@ -1,61 +1,20 @@
+import { TransferPacer, RELAY_TRANSFER_PACE, wireBytes } from "../../src/engine/transport/transfer-pace";
 import { createHash, randomUUID } from "node:crypto";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { base64Bytes, DEFAULT_BINARY_READ_BYTES, MAX_RESUMABLE_BYTES, MAX_TRANSFER_BYTES } from "../../shared/remote-checkout-contract";
 import type { RemoteCallResult, RemoteHostSession } from "./controller";
 
-type TransferSession = Pick<RemoteHostSession, "operate" | "read" | "statusOf" | "retry"> & { readonly host?: { readonly carrier: string } };
+type TransferSession = Pick<RemoteHostSession, "operate" | "read" | "statusOf" | "retry"> & { readonly slow?: boolean; readonly host?: { readonly carrier: string } };
+export { TransferPacer, RELAY_TRANSFER_PACE } from "../../src/engine/transport/transfer-pace";
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 // A host drops an upload after a day without chunks, or its bytes not matching. Starting over more often means it can't progress.
 const RESTARTS = 2;
 
-/**
- * The Relay meters each host's room at 2 MiB/s with an 8 MiB burst, across
- * every peer and both directions, and ends a stream that overspends. Its
- * bucket may be nearly empty when a transfer starts, so transfers on one
- * connection start with nothing saved and earn at half its rate, up to half
- * its burst: they never overtake the Relay's refill.
- */
-export const RELAY_TRANSFER_PACE = Object.freeze({ bytesPerSecond: 1024 * 1024, burstBytes: 4 * 1024 * 1024 });
-
-/** A token bucket of wire bytes, empty at first. `take` resolves once the bytes fit. */
-export class TransferPacer {
-  private tokens = 0;
-  private at: number;
-  private queue: Promise<void> = Promise.resolve();
-  constructor(private readonly pace: { bytesPerSecond: number; burstBytes: number },
-    private readonly now: () => number = Date.now,
-    private readonly sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))) {
-    this.at = now();
-  }
-
-  take(bytes: number): Promise<void> {
-    const turn = this.queue.then(async () => {
-      const cost = Math.min(bytes, this.pace.burstBytes);
-      this.refill();
-      if (this.tokens < cost) {
-        await this.sleep(Math.ceil((cost - this.tokens) / this.pace.bytesPerSecond * 1000));
-        this.refill();
-      }
-      this.tokens -= cost;
-    });
-    this.queue = turn.catch(() => {});
-    return turn;
-  }
-
-  private refill() {
-    const now = this.now();
-    this.tokens = Math.min(this.pace.burstBytes, this.tokens + Math.max(0, now - this.at) / 1000 * this.pace.bytesPerSecond);
-    this.at = now;
-  }
-}
-
 const pacers = new WeakMap<object, TransferPacer>();
-/** What a chunk costs on the wire: its base64 text and room for the envelope and records around it. */
-const wireBytes = (chunk: number) => Math.ceil(chunk / 3) * 4 + 4096;
 function pacerFor(session: TransferSession): TransferPacer | null {
   if (session.host?.carrier !== "relay") return null;
   let pacer = pacers.get(session);
-  if (!pacer) pacers.set(session, pacer = new TransferPacer(RELAY_TRANSFER_PACE));
+  if (!pacer) pacers.set(session, pacer = new TransferPacer(RELAY_TRANSFER_PACE, Date.now, undefined, () => session.slow === true));
   return pacer;
 }
 

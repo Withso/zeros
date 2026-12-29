@@ -530,13 +530,19 @@ export const CheckpointRail = memo(function CheckpointRail({
       // Scroll input and repeated keypresses can precede React's next render.
       // The spy's published index includes the current explicit rail pin.
       recompute();
+      const at = publishedIndexRef.current;
+      const top = navigatingRef.current ? null : targetTopFor(rows[at].id);
+      // Reading an answer, its own prompt out of view above: that prompt is the
+      // previous one, and after the last there is no next.
+      const inAnswer = top !== null && scrollEl.scrollTop - top > 6;
+      if (direction === "next" && inAnswer && at === rows.length - 1) return true;
       const index = direction === "first" ? 0 : direction === "last" ? rows.length - 1
-        : Math.max(0, Math.min(rows.length - 1, publishedIndexRef.current + (direction === "previous" ? -1 : 1)));
+        : Math.max(0, Math.min(rows.length - 1, at + (direction === "next" ? 1 : inAnswer ? 0 : -1)));
       selectCheckpoint(rows[index]);
       return true;
     } : null;
     return () => { navigateRef.current = null; };
-  }, [active, navigateRef, recompute, scrollEl, selectCheckpoint]);
+  }, [active, navigateRef, recompute, scrollEl, selectCheckpoint, targetTopFor]);
 
   // Keep the active row visible in the popup; block:"nearest" scrolls only the
   // popup's own viewport.

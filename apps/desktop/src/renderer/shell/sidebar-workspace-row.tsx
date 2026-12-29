@@ -70,10 +70,13 @@ import {
   sidebarRowEndMark,
   sidebarRowLead,
   sidebarRowStatus,
+  sidebarStatusText,
   sidebarStatusDot,
 } from "./sidebar-workspace-row-meta";
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
 import { useAnyChatUnread, useRemoteWorkspaceUnread } from "../features/agent/chat-unread";
+import { useStatusNoteOf } from "../features/agent/chat-status-note";
+import { useAnyQueuedEdit } from "../features/agent/queued-edits";
 import { ComposerDraftIndicator } from "../features/agent/composer-draft-indicator";
 import {
   useAnyChatWorkingActivity,
@@ -93,6 +96,7 @@ import {
 import type { Project } from "../state/projects-store";
 import { useWorkspaceDispatch } from "../state/store";
 import { cn } from "../shared/ui/cn";
+import { getLastInputModality } from "../shared/ui/overlay-focus";
 import { ZerosSpinner } from "../shared/ui/loading";
 import { Button } from "../shared/ui/primitives/button";
 import {
@@ -134,7 +138,7 @@ import { useWorkspaceRename } from "./use-workspace-rename";
 // 16px icon column. `transition-none` keeps a switch from cross-fading the old
 // and new selection.
 export const SIDEBAR_WORKSPACE_ROW_CLS =
-  "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-(--surface-hover) has-focus-visible:bg-(--surface-hover) data-[active=true]:bg-(--surface-hover) data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent";
+  "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-(--surface-hover) has-focus-visible:bg-(--surface-hover) data-[active=true]:bg-(--surface-hover) data-[active=true]:text-fg1 data-dragging:bg-transparent data-dragging:opacity-40 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent";
 // Compact rows keep the one 32px line; the default row is two lines (name,
 // then placement · status · PRs · time) and an optional third for the project.
 export const SIDEBAR_WORKSPACE_COMPACT_ROW_CLS = "h-8";
@@ -158,7 +162,7 @@ const TRAILING_SLOT_CLS =
 // Hover and focus reveal Archive at the row's end over a fade of the same
 // hover fill, so the right end's marks slide under it instead of reflowing. The 24px button ends 12px in, like the headers' row actions.
 export const SIDEBAR_WORKSPACE_ACTION_OVERLAY_CLS =
-  "pointer-events-none absolute inset-y-0 right-0 z-10 flex w-12 items-center justify-end rounded-r-md bg-gradient-to-l from-(--row-fill) from-50% to-transparent pr-1 opacity-0 transition-none group-hover/workspace:opacity-100 focus-within:opacity-100";
+  "pointer-events-none absolute inset-y-0 right-0 z-10 flex w-12 items-center justify-end rounded-r-md bg-gradient-to-l from-(--row-fill) from-50% to-transparent pr-1 opacity-0 transition-none group-hover/workspace:opacity-100 focus-within:opacity-100 group-data-dragging/workspace:hidden";
 // The lead stays on fg2 in every state; the name is fg1 on every row.
 export const GLYPH_BOX_CLS =
   "inline-flex size-4 shrink-0 items-center justify-center text-fg2";
@@ -356,6 +360,8 @@ export function SidebarWorkspaceRow({
   );
   // An agent finished while its chat wasn't on screen (chat-unread.ts).
   const unread = useAnyChatUnread(chatIds);
+  const editing = useAnyQueuedEdit(chatIds);
+  const note = useStatusNoteOf(chatIds, workspace.path);
   // Its chats usually aren't loaded here, so no chat id says it.
   const remoteUnread = useRemoteWorkspaceUnread(workspace.path);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
@@ -378,7 +384,9 @@ export function SidebarWorkspaceRow({
     awaiting: archiving ? null : awaitingKind,
     working,
     compacting,
+    editing,
     unread: unread || remoteUnread,
+    note,
   });
   const pulls = workspacePullRequests(workspace, islandKind);
   const updatedAt = workspaceUpdatedAt(workspace, activeAt);
@@ -388,7 +396,7 @@ export function SidebarWorkspaceRow({
   const dotLead = repositoryLead || (depth > 0 && sameProjectAsParent);
   const lead = sidebarRowLead({ archiving, working, dotLead, statusDot: !!statusDot, folder: localFolder, design: designWorkspace });
   const endMark = sidebarRowEndMark({ archiving, working, dotLead, statusDot: !!statusDot, folder: localFolder, design: designWorkspace });
-  const statusDotLabel = rowStatus && statusDot ? rowStatus.label : undefined;
+  const statusDotLabel = rowStatus && statusDot ? sidebarStatusText(rowStatus) : undefined;
   const leadMark =
     lead === "archiving" ? <ZerosSpinner size={16} label="Archiving workspace" />
     : lead === "working" ? <AgentActivityIndicator activity={activity} />
@@ -471,11 +479,14 @@ export function SidebarWorkspaceRow({
         preview.scheduleOpen();
       }}
       onPointerLeave={preview.scheduleClose}
+      // A press opens the row or drags it (sidebar-row-drag.ts): its details would be in the way.
+      onPointerDown={(event) => { if (eventInsideOwnDom(event)) preview.close(); }}
       onFocus={(event) => {
         if (!surfaceActive || !eventInsideOwnDom(event)) return;
         if (editingName) return;
         onPrefetch(workspace);
-        preview.scheduleOpen();
+        // A press focuses the row as well, to open or to drag it.
+        if (getLastInputModality() !== "pointer") preview.scheduleOpen();
       }}
       onBlur={(event) => {
         if (event.currentTarget.contains(event.relatedTarget) || preview.contentRef.current?.contains(event.relatedTarget)) return;

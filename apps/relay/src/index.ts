@@ -30,6 +30,9 @@ export interface Bindings {
   NEXT_TICKET_PUBLIC_KEY?: string;
   NEXT_ISSUER_KEY?: string;
   ENABLED: string;
+  SLOW_AFTER_DAILY?: string;
+  /** "1": more computers for an account, and more devices for a computer that can serve them. */
+  MANY_DEVICES?: string;
   RUN_UNTIL?: string;
 }
 type Slot = Reservation & {
@@ -37,7 +40,7 @@ type Slot = Reservation & {
 };
 const HOUR = 3_600_000;
 /** One account's computers, and how often they may ask for a ticket in an hour. */
-const ROOMS_PER_OWNER = 10, TICKETS_PER_HOUR = 30;
+const usual = { rooms: 10, tickets: 30 }, many = { rooms: 200, tickets: 400 };
 
 export class OwnerRooms extends DurableObject<Bindings> {
   constructor(ctx: DurableObjectState, env: Bindings) {
@@ -79,6 +82,7 @@ export class OwnerRooms extends DurableObject<Bindings> {
       return { status: "invalid" };
     const now = Date.now();
     const sql = this.ctx.storage.sql;
+    const most = this.env.MANY_DEVICES === "1" ? many : usual;
     return this.ctx.storage.transactionSync<ReservationResult>(() => {
       sql.exec("DELETE FROM issues WHERE at<=?", now - HOUR);
       if (nonce !== undefined) {
@@ -94,7 +98,7 @@ export class OwnerRooms extends DurableObject<Bindings> {
       );
       if (
         sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM issues").one().n >=
-        TICKETS_PER_HOUR
+        most.tickets
       )
         return { status: "ticket-limit" };
       const existing = this.lookup(roomId);
@@ -105,7 +109,7 @@ export class OwnerRooms extends DurableObject<Bindings> {
         return { status: "conflict" };
       if (
         !existing &&
-        sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM slots").one().n >= ROOMS_PER_OWNER
+        sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM slots").one().n >= most.rooms
       )
         return { status: "room-limit" };
       const slot = encode(crypto.getRandomValues(new Uint8Array(16)));

@@ -47,6 +47,14 @@ export const TEST_ADAPTER: DesignTransactionAdapter<TestDesignState> = {
       affectedFiles: ["index.html"],
     };
   },
+  written: (state, inverseOperations) =>
+    Object.fromEntries(
+      inverseOperations.flatMap((operation) =>
+        operation.type === "node.set-text"
+          ? [[operation.nodeId, state.nodes[operation.nodeId] ?? ""]]
+          : [],
+      ),
+    ),
 };
 
 export function testState(): TestDesignState {

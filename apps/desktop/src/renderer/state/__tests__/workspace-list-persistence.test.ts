@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Workspace } from "../../platform/git";
 import {
@@ -203,4 +203,22 @@ describe("archived workspace persistence", () => {
     localStorage.setItem("zeros-workspace-archives:v1", JSON.stringify({ version: 1, rows: [{ id: 3 }] }));
     expect(loadPersistedArchivedWorkspaces()).toBeNull();
   });
+});
+
+it("a confirmed removal survives quitting before live and archive refreshes finish", async () => {
+  const live = workspace("api", "ws_live");
+  const archived = { ...workspace("api", "ws_archive"), archivedAt: 22, present: false };
+  const sibling = { ...archived, repoRoot: "/private/api", path: "/outside", id: "ws_other" };
+  persistWorkspaceList("api", [live]);
+  persistArchivedWorkspaces([archived, sibling]);
+  const { commitWorkspaceDeleted } = await import("../use-projects");
+  vi.stubGlobal("window", { setTimeout: vi.fn() });
+  try {
+    commitWorkspaceDeleted(live);
+    commitWorkspaceDeleted(archived);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(loadPersistedWorkspaceLists().get("api") ?? []).toEqual([]);
+  expect(loadPersistedArchivedWorkspaces()).toEqual([sibling]);
 });

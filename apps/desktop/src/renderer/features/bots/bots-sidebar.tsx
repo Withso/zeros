@@ -28,6 +28,7 @@ import { sidebarWord, type BotSessionRef } from "./bots-model";
 import { BotRetryLine } from "./bot-retry-line";
 
 export interface BotsSidebarProps {
+  /** Every Bot, archived ones too: they get no row, but an open one keeps its Sessions. */
   bots: readonly BotSummary[] | undefined;
   /** A first read failed: never shown as an empty list. */
   error: boolean;
@@ -39,11 +40,11 @@ export interface BotsSidebarProps {
   onSelect: (id: string) => void;
   onNew: () => void;
   onToggleAll: () => void;
-  /** The selected Bot's sessions; undefined while its history loads. */
-  sessions: readonly BotSessionRef[] | undefined;
+  /** The selected Bot's sessions; undefined while its history loads, null when it is closed to the owner. */
+  sessions: readonly BotSessionRef[] | null | undefined;
   sessionsError: boolean;
   onRetrySessions: () => void;
-  onOpenSession: (session: BotSessionRef) => void;
+  onOpenSession: ((session: BotSessionRef) => void) | undefined;
   /** The selected Bot's agent: its sessions carry that agent's mark. */
   agent: string | null;
 }
@@ -83,7 +84,7 @@ export function BotsSidebar(props: BotsSidebarProps) {
           </div>
           <BotRows {...props} />
         </div>
-        {selected && (
+        {selected && props.sessions !== null && (
           <div className="border-border1 mt-2 flex flex-col gap-0.5 border-t pt-2" data-bot-sessions="">
             <SidebarGroupHeader
               level="section"
@@ -160,7 +161,7 @@ function BotRow({ bot, active, onSelect }: { bot: BotSummary; active: boolean; o
 }
 
 function BotSessionRows({ sessions, sessionsError, onRetrySessions, onOpenSession, agent }: BotsSidebarProps) {
-  if (sessions === undefined) {
+  if (!sessions) {
     if (sessionsError) return <BotRetryLine cause="Couldn’t load sessions" onRetry={onRetrySessions} small />;
     return (
       <div aria-busy="true" aria-label="Loading sessions" className="flex flex-col">
@@ -187,17 +188,19 @@ function BotSessionRows({ sessions, sessionsError, onRetrySessions, onOpenSessio
 }
 
 /** The ordinary Sessions row: the whole row opens the session; no Open pill. */
-function BotSessionRow({ session, agent, onOpen }: { session: BotSessionRef; agent: string | null; onOpen: (session: BotSessionRef) => void }) {
+function BotSessionRow({ session, agent, onOpen }: { session: BotSessionRef; agent: string | null; onOpen: BotsSidebarProps["onOpenSession"] }) {
   const age = formatCompactAge(session.at);
   return (
     <div className="relative flex min-w-0 items-center" data-agents-row={session.id} data-bot-session="">
-      <Button
-        type="button"
-        variant="ghost"
-        aria-label={`Open ${session.title}`}
-        onClick={() => onOpen(session)}
-        className="hover:bg-bg2-hover focus-visible:inset-ring focus-visible:inset-ring-accent absolute inset-0 size-full rounded-lg border-0 p-0 shadow-none focus-visible:outline-none"
-      />
+      {onOpen && (
+        <Button
+          type="button"
+          variant="ghost"
+          aria-label={`Open ${session.title}`}
+          onClick={() => onOpen(session)}
+          className="hover:bg-bg2-hover focus-visible:inset-ring focus-visible:inset-ring-accent absolute inset-0 size-full rounded-lg border-0 p-0 shadow-none focus-visible:outline-none"
+        />
+      )}
       <span className="pointer-events-none relative flex w-full min-w-0 items-center gap-2 px-2 py-1.5">
         <span className="flex h-4.5 w-4 shrink-0 items-center justify-center self-start" data-agents-lead="">
           <AgentIcon agentId={agent ?? ""} iconUrl={null} size={14} />

@@ -40,9 +40,6 @@ import { prefetchWorkspaceFileRead } from "../../workspace-file-data-cache";
 import { useWorkbenchStatusSource } from "../tab-status";
 import { FileItemMenuItems } from "../file-item-menu";
 import { tagWorkspaceRowDrag } from "@/renderer/features/agent/composer-editor/folder-drop";
-import { canDownloadWorkspaceFile, downloadWorkspaceFile } from "../file-download";
-import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
-import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import {
   FILE_ICON_PALETTE_CSS,
@@ -334,6 +331,9 @@ interface WorkspaceFileTreeProps {
    *  Working-folders picker); see the search-row geometry above. Ignored without
    *  `search`. */
   searchRowAccessory?: React.ReactNode;
+  /** Whether a file or folder has the searched name; also true while there is
+   *  nothing to search yet. */
+  onSearchFound?: (found: boolean) => void;
   /** A FILE row was activated (selected). Folders are filtered out before
    *  this fires. Read through a ref so the selection effect only runs on a
    *  real selection change — not when this callback's identity churns. */
@@ -410,6 +410,7 @@ const WorkspaceFileTreeForScope = React.forwardRef<
     selectedPath,
     search,
     searchRowAccessory,
+    onSearchFound,
     onOpenFile,
     onOpenInNewTab,
     onCopyPath,
@@ -758,6 +759,15 @@ const WorkspaceFileTreeForScope = React.forwardRef<
     }
   }, [active, model, paths, trackedPaths, appliedIgnored, resetPathsSafely]);
 
+  // Without a match the tree lists every file, as if nothing was typed.
+  const listed = paths.length > 0;
+  useEffect(() => {
+    if (!onSearchFound) return;
+    const tell = () => onSearchFound(!listed || !model.getSearchValue() || model.getSearchMatchingPaths().length > 0);
+    tell();
+    return model.subscribe(tell);
+  }, [model, listed, onSearchFound]);
+
   // Selection → open; folders are skipped. onOpenFile is read through a ref, so
   // only a selection change fires this, not callback identity churn that would
   // reopen the same file.
@@ -893,6 +903,7 @@ const WorkspaceFileTreeForScope = React.forwardRef<
             path={item.path}
             context={ctx}
             isFile={item.kind === "file"}
+            deleted={fileStatuses.get(item.path) === "deleted"}
             onOpenNewTab={
               onOpenInNewTab
                 ? () => {
@@ -928,6 +939,7 @@ function TreeMenu({
   path,
   context,
   isFile,
+  deleted,
   onOpenNewTab,
   onCopyPath,
 }: {
@@ -936,6 +948,7 @@ function TreeMenu({
   path: string;
   context: ContextMenuOpenContext;
   isFile: boolean;
+  deleted: boolean;
   /** Omitted when the host doesn't want an "Open in new tab" action. */
   onOpenNewTab?: () => void;
   onCopyPath?: (path: string) => void;
@@ -986,19 +999,7 @@ function TreeMenu({
             Open in new tab
           </ContextMenuItem>
         )}
-        {/* A cloud file has no Finder copy on this Mac unless synced. */}
-        {isFile && isCloudWorkspace(owner) && canDownloadWorkspaceFile(owner) && (
-          <ContextMenuItem
-            className={TREE_MENU_ITEM_CLASS}
-            onSelect={() => {
-              void downloadWorkspaceFile(owner, path).catch(() =>
-                toast.error("Couldn't download this file."));
-            }}
-          >
-            Download
-          </ContextMenuItem>
-        )}
-        <FileItemMenuItems cwd={owner} path={path} folder={!isFile} onCopyPath={onCopyPath} itemClassName={TREE_MENU_ITEM_CLASS} />
+        <FileItemMenuItems cwd={owner} path={path} folder={!isFile} deleted={deleted} onCopyPath={onCopyPath} itemClassName={TREE_MENU_ITEM_CLASS} />
       </ContextMenuContent>
     </ContextMenu>
   );

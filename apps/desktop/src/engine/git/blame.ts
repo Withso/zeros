@@ -31,14 +31,18 @@ export async function blame(
     });
   }
   const ws = await resolveRepoForGitOp(workspaceId);
+  const [command, ...options] = GIT_BLAME_ARGS;
+  const read = (...extra: string[]) => runGitRead(ws.path, [command, ...extra, ...options, filePath], { timeoutMs: BLAME_TIMEOUT_MS });
+  const said = (error: unknown) => error instanceof GitError ? String(error.context?.stderr ?? "") : "";
   try {
-    const { stdout } = await runGitRead(ws.path, [...GIT_BLAME_ARGS, filePath], {
-      timeoutMs: BLAME_TIMEOUT_MS,
+    const { stdout } = await read().catch(error => {
+      // A person's list of commits to skip (blame.ignoreRevsFile) often names a file that only some repositories have.
+      if (/could not open object name list|invalid object name/i.test(said(error))) return read("--no-ignore-revs-file");
+      throw error;
     });
     return parseGitBlame(stdout);
   } catch (error) {
-    const stderr =
-      error instanceof GitError ? String(error.context?.stderr ?? "") : "";
+    const stderr = said(error);
     if (isGitBlameUnavailable(stderr)) return EMPTY_GIT_BLAME;
     throw error;
   }

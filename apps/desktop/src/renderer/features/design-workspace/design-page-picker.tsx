@@ -1,4 +1,4 @@
-import { DesignPageMenu } from "./design-canvas-controls";
+import { DesignPageMenu, focusDesignCanvas } from "./design-canvas-controls";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   DESIGN_MAX_PAGES,
@@ -71,6 +71,8 @@ export function DesignPagePicker({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const restoreFocusRef = useRef<(() => void) | null>(null);
+  /** A page was picked or made in the menu: the person goes on in it. */
+  const toCanvasRef = useRef(false);
   const owner = captureDesignPageOwner(workspaceId);
   const ownerKey = `${workspaceId}\0${directoryId ?? ""}\0${page.id}`;
   useLayoutEffect(() => {
@@ -251,12 +253,17 @@ export function DesignPagePicker({
             finishRename(captureRenameFocus());
           }} />
       ) : (
-        <DesignPageMenu page={page} pages={pages} switchPage={switchPage} triggerRef={triggerRef}
-          active={active} pending={pending} open={open} setOpen={setOpen}
+        <DesignPageMenu page={page} pages={pages} triggerRef={triggerRef}
+          switchPage={(id) => { toCanvasRef.current = true; switchPage(id); }}
+          active={active} pending={pending} open={open}
+          setOpen={(next) => { if (next) toCanvasRef.current = false; setOpen(next); }}
           onCloseAutoFocus={(event) => {
             if (rename) {
               event.preventDefault();
               inputRef.current?.focus();
+            } else if (toCanvasRef.current) {
+              event.preventDefault();
+              focusDesignCanvas(triggerRef.current);
             }
           }}
         >
@@ -264,7 +271,7 @@ export function DesignPagePicker({
           <DropdownMenuItem
             className="h-7"
             disabled={!canAdd}
-            onSelect={() => void create()}
+            onSelect={() => { toCanvasRef.current = true; void create(); }}
           >
             New page
           </DropdownMenuItem>
@@ -299,7 +306,7 @@ export function DesignPagePicker({
             <DialogDescription>
               Deletes its {deletion?.ids.length}{" "}
               {deletion?.ids.length === 1 ? "frame" : "frames"}. Other files in{" "}
-              <code>{deletion?.page.folder}/</code> stay.
+              <code className="font-mono">{deletion?.page.folder}/</code> stay.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

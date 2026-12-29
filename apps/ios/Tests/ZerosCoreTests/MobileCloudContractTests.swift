@@ -21,14 +21,34 @@ struct MobileCloudContractTests {
         #expect(page.teamSharing == 1)
         #expect(archived.continuation(after: try fixture("workspaces-list-empty-response", as: CloudWorkspaceListResponse.self)) == nil)
         let endpoint = try #require(URL(string: "https://example.test/v1/cloud-v2/workspaces"))
-        for request in try [next.request(to: endpoint), CloudPromptListQuery(chatId: "chat-42").request(to: endpoint)] {
+        // Reading the chat's messages also asks why one ended.
+        let title = "workspace-title-code-points"
+        for (request, features) in try [
+            (next.request(to: endpoint), title),
+            (CloudPromptListQuery(chatId: "chat-42").request(to: endpoint),
+             title + ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1, prompt-stopper-v1, prompt-speed-v1"),
+        ] {
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
-            #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == "workspace-title-code-points")
+            #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == features)
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Ownership") == nil)
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Chat-Cache") == nil)
         }
         let requestURL = try #require(next.request(to: endpoint).url)
         #expect(URLComponents(url: requestURL, resolvingAgainstBaseURL: false)?.queryItems == next.queryItems)
+    }
+
+    @Test func noWakeTimeNullAndATimeStayApartAlsoWhenSaved() throws {
+        let page = try fixture("workspaces-list-response", as: CloudWorkspaceListResponse.self)
+        var row = try JSONDecoder().decode([String: CloudJSONValue].self, from: JSONEncoder().encode(#require(page.workspaces.first)))
+        #expect(row["wakesOnUseUntil"] == nil)
+        for (sent, read) in [(nil, nil), (.null, .never), (.string("2026-01-01T00:10:00.000Z"), .until("2026-01-01T00:10:00.000Z"))]
+            as [(CloudJSONValue?, CloudWakesOnUse?)] {
+            row["wakesOnUseUntil"] = sent
+            let document = try JSONDecoder().decode(CloudWorkspaceDocument.self, from: JSONEncoder().encode(row))
+            #expect(document.wakesOnUseUntil == read)
+            let saved = try JSONDecoder().decode(CloudWorkspaceDocument.self, from: JSONEncoder().encode(document))
+            #expect(saved.wakesOnUseUntil == read)
+        }
     }
 
     @Test func sharedActionsFollowPermissionsNotRole() throws {
@@ -87,6 +107,25 @@ struct MobileCloudContractTests {
         #expect(request.outcome(for: reply) == .epochAdvanced)
     }
 
+    @Test func aStopPreservesTheTargetAndTheStoppingMember() throws {
+        let request = try decode(CloudPromptStopRequest.self, #"{"chatId":"chat","throughEpoch":"3","expectedSequence":"18","expectedUserMessageId":"target"}"#)
+        let sent = try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(request))
+        #expect(sent["expectedSequence"] == "18" && sent["expectedUserMessageId"] == "target")
+        let status = try decode(CloudPromptStatus.self, #"""
+        {"receipt":{"workspaceId":"w","chatId":"chat","userMessageId":"target","sequence":"18","epoch":"3",
+         "acceptedAt":"2026-01-01T00:00:00.000Z","workspaceState":"running"},"state":"cancelled","cancelRequested":true,
+         "cancelCause":"user","stoppedByUserId":"member","payload":null}
+        """#)
+        let kept = try JSONDecoder().decode([String: CloudJSONValue].self, from: JSONEncoder().encode(status))
+        #expect(kept["stoppedByUserId"] == .string("member"))
+    }
+
+    @Test func anUnrecognizedStopCannotAuthorizeAHistoryReset() throws {
+        let request = CloudPromptStopRequest(chatId: "chat", throughEpoch: "1", expectedSequence: "2", expectedUserMessageId: "msg")
+        let reply = try decode(CloudPromptStopReply.self, #"{"chatId":"chat","epoch":"1","result":"new_result"}"#)
+        #expect(request.outcome(for: reply) == .newerTurn)
+    }
+
     @Test func futureEpochConflictRequiresRereadAndAnotherTap() throws {
         #expect(try error("prompt_epoch_changed").stopOutcome(status: 409) == .readEpochAndOfferStop)
         let request = CloudPromptStopRequest(chatId: "chat", throughEpoch: "9")
@@ -106,6 +145,20 @@ struct MobileCloudContractTests {
         #expect(replay.value(forHTTPHeaderField: "Idempotency-Key") == nil)
         let decoded = try JSONDecoder().decode(CloudPromptRequest.self, from: #require(replay.httpBody))
         #expect(decoded.startedAt == 1_790_000_000_000 && decoded.userMessageId == original.userMessageId)
+    }
+
+    @Test func speedTravelsWithTheMessageAndItsUploads() throws {
+        let draft = WaitingUpload(target: .message, text: ComposerText("Hello"), items: [], agent: .claude, model: "opus",
+                                  effort: nil, speed: .fast, permissionMode: nil, preamble: nil)
+        let saved = try JSONDecoder().decode(WaitingUpload.self, from: JSONEncoder().encode(draft))
+        let message = CloudPromptRequest(chatId: "chat", userMessageId: "one", agentId: saved.agent, model: saved.model,
+                                         speed: saved.speed, prompt: [.text(text: "Hello", annotations: nil)], startedAt: 1)
+        let pending = try CloudPendingSend(message.steering.renamed("two", startedAt: 2))
+        let sent = try pending.request(to: #require(URL(string: "https://example.test/prompts")))
+        #expect(sent.value(forHTTPHeaderField: "X-Zeros-Client-Features") == "workspace-title-code-points, prompt-speed-v1")
+        let fields = try JSONSerialization.jsonObject(with: pending.body) as? [String: Any]
+        #expect(fields?["speed"] as? String == "fast")
+        #expect(CloudSendOutcome(status: 503, code: "prompt_speed_unavailable") == .refused("prompt_speed_unavailable"))
     }
 
     private func prompt(chat: String = "chat", message: String = "message", review: String? = nil,

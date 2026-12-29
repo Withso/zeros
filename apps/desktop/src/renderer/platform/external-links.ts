@@ -9,7 +9,12 @@
 // only the app document's own navigation reaches. Clicks inside preview
 // frames are events of their own documents and never reach this listener.
 
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { shellOpenUrl } from "./app";
+import { nativeListen } from "./runtime";
+import { handleWorkspaceLoopback } from "./workspace-links";
+import { workspaceLinkOrigin } from "./workspace-link-origin";
+import { isLoopbackUrl } from "../../../shared/loopback-url";
 
 export interface ExternalLinkActivation {
   url: string;
@@ -29,6 +34,11 @@ function anchorOf(event: LinkEvent): HTMLAnchorElement | null {
     if (node instanceof HTMLAnchorElement) return node.hasAttribute("href") ? node : null;
   }
   return null;
+}
+
+function writtenUrl(event: MouseEvent, url: string): string {
+  const href = anchorOf(event)?.getAttribute("href");
+  return href && normalizeExternalHttpUrl(href) === url ? href : url;
 }
 
 /** The app link this click activates, when it is a web address outside the
@@ -87,7 +97,14 @@ export function installExternalLinkRouter(input: {
   const listener = (event: Event) => {
     if (!(event instanceof MouseEvent) || event.defaultPrevented) return;
     const link = externalLinkActivation(event, input.target.location, input.mac);
-    if (!link?.opensWindow) return;
+    if (!link) return;
+    const folder = workspaceLinkOrigin(event);
+    if (folder && handleWorkspaceLoopback(folder, writtenUrl(event, link.url))) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (!link.opensWindow) return;
     // Decide once every handler has run: capture sees links whose handlers
     // stop propagation, and a handler that routes the link inside the app
     // prevents the default. Chromium's own popup is dropped by main.
@@ -95,14 +112,31 @@ export function installExternalLinkRouter(input: {
       if (!event.defaultPrevented) open(link.url);
     });
   };
+  // The native menu can outlive the pane it came from. Keep just the
+  // right-clicked link and its owner until the next menu or activation.
+  let menuLink: { url: string; written: string; folder?: string } | undefined;
+  const captureMenu = (event: Event) => {
+    menuLink = undefined;
+    if (!(event instanceof MouseEvent)) return;
+    const url = anchorOf(event)?.href;
+    if (url && isLoopbackUrl(url)) {
+      menuLink = { url, written: writtenUrl(event, url), folder: workspaceLinkOrigin(event) };
+    }
+  };
+  const unsubscribe = nativeListen<string>("open-loopback-link", (url) => {
+    if (!menuLink || menuLink.url !== url) return;
+    const { folder, written } = menuLink;
+    menuLink = undefined;
+    if (!handleWorkspaceLoopback(folder, written)) open(url);
+  });
+  input.target.addEventListener("contextmenu", captureMenu, true);
   input.target.addEventListener("click", listener, true);
   input.target.addEventListener("auxclick", listener, true);
   return () => {
+    menuLink = undefined;
+    void unsubscribe.then(remove => remove());
+    input.target.removeEventListener("contextmenu", captureMenu, true);
     input.target.removeEventListener("click", listener, true);
     input.target.removeEventListener("auxclick", listener, true);
   };
-}
-
-export function isMacPlatform(): boolean {
-  return typeof navigator !== "undefined" && /^Mac/i.test(navigator.platform ?? "");
 }

@@ -524,6 +524,13 @@ jobs:
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Open a workspace in a moved macOS app
+        if: runner.os == 'macOS'
+        run: pnpm exec vitest run apps/desktop/electron/__tests__/open-apps-macos.test.ts
+
+      - name: Check installed fixed-width fonts with AppKit
+        run: pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts
+
       - name: Install Playwright Chromium headless shell
         # The named containment gate also proves the real headless Design
         # export path. macOS does not need Playwright's Linux system packages.
@@ -604,6 +611,14 @@ jobs:
           apps/desktop/src/renderer/shell/__tests__/use-git-refresh-key.test.ts
           apps/desktop/src/renderer/shell/__tests__/workspace-file-data-cache.test.ts
           apps/desktop/src/renderer/state/__tests__/read-caches.test.ts
+
+      - name: Read what Git says on a Mac in German
+        # Homebrew's Git follows the Mac's language, and no Linux job has that
+        # Git. Without a Git that speaks German these tests are skipped.
+        run: >-
+          PATH="/opt/homebrew/bin:$PATH"
+          pnpm exec vitest run --config vitest.config.ts
+          apps/desktop/src/engine/git/__tests__/git-answers-language.test.ts
 
       - name: Files tab read + thumbnail contracts
         # These gates are realpath-shaped: read_file and read_image_thumbnail

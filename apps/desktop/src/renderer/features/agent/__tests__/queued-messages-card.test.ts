@@ -30,6 +30,14 @@ describe("cloud readiness in the existing queued card", () => {
     expect(html).toContain("Title for the PR");
     expect(html).toContain("Include the benchmarks");
   });
+  it("says on the row which message is being changed, where the chat asks for it", () => {
+    const messages = [props.messages[0]!, { ...props.messages[0]!, id: "next", text: "Then the tests" }];
+    const html = render({ messages, editingId: "queued", editingLabel: "Editing" });
+    expect(html.match(/>Editing</g)).toHaveLength(1);
+    expect(html).toMatch(/Inspect the checkout[\s\S]*>Editing<[\s\S]*aria-label="Save"[\s\S]*Then the tests/);
+    expect(render({ messages, editingId: "queued" })).not.toContain(">Editing<");
+    expect(render({ messages, editingLabel: "Editing" })).not.toContain(">Editing<");
+  });
   it("names the files of a message without words", () => {
     const attachments = ["plan.png", "notes.md"].map(name => ({ name, mimeType: "text/plain", size: 3, kind: "file" as const }));
     expect(render({ messages: [{ ...props.messages[0], text: "", attachments }] })).toContain(">plan.png, notes.md<");
@@ -170,6 +178,12 @@ describe("a first message waiting for its workspace", () => {
     expect(html).toMatch(/aria-label="Edit"(?![^>]*disabled)/);
     expect(html).toMatch(/aria-label="Delete"(?![^>]*disabled)/);
     expect(html).toMatch(/aria-label="Waiting for workspace"[^>]*disabled/);
+  });
+  it("names the memory that is missing, with the others to put to sleep, only while it waits for the workspace", () => {
+    const memoryFull = { usedGb: 128, limitGb: 128, running: [], onSleep: vi.fn() };
+    const html = render({ waitingForWorkspace: true, memoryFull });
+    expect(html).toContain("128 of 128 GB in use"); expect(html).toContain("Put to sleep");
+    for (const without of [render({ waitingForWorkspace: true }), render({ waiting: true, memoryFull })]) expect(without).not.toMatch(/GB in use|Put to sleep/);
   });
   it("renders nothing without a row: the parked message is never left in the composer", () => {
     expect(render({ messages: [], waitingForWorkspace: true })).toBe("");

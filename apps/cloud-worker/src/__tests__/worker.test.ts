@@ -175,6 +175,30 @@ describe("worker bridge routing through a fake relay", () => {
     expect(await op("messages.window", { chatId: "chat" })).toMatchObject({ result: { messages: [message] } });
   });
 
+  it("keeps a second device's new message when an earlier window requests a cut", async () => {
+    const { chat, op } = await setup(undefined, "codex", { historyReplacement: 1 });
+    await chat();
+    const append = (id: string, clientId: string) => op("messages.import", { chatId: "chat", messages: [
+      { msgId: id, kind: "text", createdAt: 1, payload: JSON.stringify({ id, kind: "text", role: "user", text: id, createdAt: 1 }) },
+    ] }, clientId);
+    await append("one", CLIENT_A);
+    const read = () => op("messages.window", { chatId: "chat" });
+    expect(await read()).toMatchObject({ result: { messages: [{ msgId: "one" }], historyState: { revision: 0 } } });
+    await append("two", CLIENT_B);
+    const cut = await op("messages.truncateFrom", { chatId: "chat", fromMsgId: "one", expectedHistory: { revision: 0, lastMsgId: "one" } });
+    expect(await read()).toMatchObject({ result: { messages: [{ msgId: "one" }, { msgId: "two" }], historyState: { revision: 0 } } });
+    expect(cut).toMatchObject({ type: "WORKSPACE_ERROR", code: "CHAT_HISTORY_CHANGED" });
+  });
+
+  it("announces guarded cuts only on a negotiated window", async () => {
+    const { relay, chat, op } = await setup(undefined, "codex", { historyReplacement: 1 });
+    await chat();
+    const open = { t: "open" as const, clientId: randomUUID(), cutRevision: true };
+    await relay.receive(open);
+    expect(await op("messages.window", { chatId: "chat" }, open.clientId)).toMatchObject({ result: { cutRevision: true } });
+    expect(await op("messages.window", { chatId: "chat" })).not.toHaveProperty("result.cutRevision");
+  });
+
   it("broadcasts an empty transcript replacement to all clients before returning the cut", async () => {
     const { relay, chat, op, worker } = await setup();
     await relay.receive({ ...config, historyReplacement: 1 });
@@ -199,6 +223,19 @@ describe("worker bridge routing through a fake relay", () => {
     expect(relay.response(request.id)).toMatchObject({ type: "AGENT_ERROR", code: "VALIDATION_FAILED", message: "There is nothing to compact yet." });
     expect(drivers[0].prompts).toHaveLength(0);
   });
+
+  it("keeps the busy error for a Cursor client without context compaction", async () => {
+    const { relay, drivers, chat, prompt } = await setup(undefined, "cursor");
+    const sessionId = await chat();
+    await relay.request(CLIENT_A, prompt(sessionId));
+    await expect.poll(() => drivers[0].prompts.length).toBe(1);
+    const request = browserFrame("AGENT_COMPACT", { agentId: "cursor", sessionId });
+    await relay.request(CLIENT_A, request);
+    expect(relay.response(request.id)).toMatchObject({ type: "AGENT_ERROR", code: "VALIDATION_FAILED", message: "Wait for this conversation to finish before compacting." });
+    expect(drivers[0].prompts).toHaveLength(1);
+    drivers[0].complete();
+  });
+
   it("reports the relay's later reconfiguration separately from the initial configuration", async () => {
     const directory = await mkdtemp(join(tmpdir(), "zeros-worker-retiming-"));
     const reportTiming = vi.fn(), relay = Object.assign(new FakeRelay(), { reportTiming });
@@ -510,6 +547,11 @@ describe("worker bridge routing through a fake relay", () => {
     const blocked = new Promise<void>(resolve => { unblock = resolve; });
     relay.send = async frame => { if (frame.t === "history") { writing = true; await blocked; } return original(frame); };
     drivers[0].emit({ sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "durable before stop" } });
+    drivers[0].emit({ sessionUpdate: "tool_call", toolCallId: "build", title: "Build", kind: "execute", status: "in_progress" });
+    const output = { sessionUpdate: "tool_call_update", toolCallId: "build", status: "in_progress" } as const;
+    drivers[0].emit({ ...output, rawOutput: "first" });
+    drivers[0].emit({ ...output, rawOutput: "first and last" });
+    await new Promise<void>(resolve => setImmediate(resolve));
     const id = randomUUID(), stopping = relay.receive({ t: "stop", id });
     await expect.poll(() => writing).toBe(true);
     expect(relay.frames.some(frame => frame.t === "stop-ack")).toBe(false);
@@ -517,6 +559,9 @@ describe("worker bridge routing through a fake relay", () => {
     expect(drivers[0].disposed).toBe(true);
     expect(relay.frames.at(-1)).toEqual({ t: "stop-ack", id });
     expect(relay.frames.some(frame => frame.t === "history" && frame.messages?.rows.some(row => row.payload.includes("durable before stop")))).toBe(true);
+    expect(relay.frames.some(frame => frame.t === "history" && frame.messages?.rows.some(row => row.payload.includes("first and last")))).toBe(true);
+    expect(relay.bridge("AGENT_SESSION_UPDATE").filter(({ frame }) => frame.type === "AGENT_SESSION_UPDATE" &&
+      frame.notification.update.sessionUpdate === "tool_call_update" && frame.notification.update.rawOutput === "first and last")).toHaveLength(1);
   });
   it.each([[undefined, 6_000], ["turn-30s", 30_000]] as const)("gathers a running turn's server copy at the configured cadence %s, without reconfiguring", async (historyCadence, gather) => {
     const { worker, relay, drivers, chat, prompt } = await setup();

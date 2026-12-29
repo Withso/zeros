@@ -224,6 +224,11 @@ it("renames one from its row and from the header, and its chat from the list of 
   } finally { await page.close(); }
 }, 60_000);
 
+async function acceptOlderHost(page: Page) {
+  await page.getByText("Archive without checking for unsaved work?").waitFor({ timeout: 10_000 });
+  await page.getByRole("button", { name: "Archive anyway", exact: true }).click();
+}
+
 it("archives one from its menu after the question that its computer asks, and brings it back", async () => {
   const page = await app();
   const picture = async (name: string) => {
@@ -250,6 +255,7 @@ it("archives one from its menu after the question that its computer asks, and br
     await item.waitFor({ timeout: 10_000 });
     await picture("remote-archive-menu");
     await item.press("Enter");
+    await acceptOlderHost(page);
     const question = page.getByText("Priya’s agent is working here. Archive anyway?");
     await question.waitFor({ timeout: 10_000 });
     await row.waitFor({ timeout: 10_000 });
@@ -261,6 +267,7 @@ it("archives one from its menu after the question that its computer asks, and br
 
     await row.click({ button: "right" });
     await item.press("Enter");
+    await acceptOlderHost(page);
     await page.getByRole("button", { name: "Archive", exact: true }).click({ timeout: 10_000 });
     await away.getByText("boston").waitFor({ timeout: 10_000 });
     await row.waitFor({ state: "detached", timeout: 10_000 });
@@ -275,6 +282,7 @@ it("archives one from its menu after the question that its computer asks, and br
     // From the list it comes back too, but only while its computer is there.
     await row.click({ button: "right" });
     await item.press("Enter");
+    await acceptOlderHost(page);
     await page.getByRole("button", { name: "Archive", exact: true }).click({ timeout: 10_000 });
     await away.getByText("boston").waitFor({ timeout: 10_000 });
     const falls = (silent: boolean) => page.evaluate(silent => (window as unknown as { falls(silent: boolean): void }).falls(silent), silent);
@@ -321,6 +329,7 @@ it("archives one from the Dashboard, lists it as archived there, and brings it b
     await card("boston").click({ button: "right" });
     await picture("dashboard-remote-menu");
     await item.press("Enter");
+    await acceptOlderHost(page);
     await question.waitFor({ timeout: 10_000 });
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await question.waitFor({ state: "detached", timeout: 10_000 });
@@ -338,6 +347,7 @@ it("archives one from the Dashboard, lists it as archived there, and brings it b
     await page.keyboard.press("Escape");
     await falls(false);
     await button.click({ timeout: 10_000 });
+    await acceptOlderHost(page);
     await yes.click({ timeout: 10_000 });
     await archived.waitFor({ timeout: 10_000 });
     expect(await card("boston").count()).toBe(1);

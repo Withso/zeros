@@ -54,6 +54,12 @@ describe(
         "not_a_repository",
       ],
       [
+        "rev-parse",
+        "rev_parse",
+        "fatal: gitfile does not point to a valid repository: /private/checkout/.git",
+        "not_a_repository",
+      ],
+      [
         "check-ignore",
         "check_ignore",
         "fatal: this operation must be run in a work tree: /private/checkout",

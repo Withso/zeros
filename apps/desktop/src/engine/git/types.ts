@@ -352,6 +352,8 @@ export interface CreateWorkspaceOptions {
 }
 
 export interface CreatedWorkspace {
+  /** Optional Local engine receipt, valid only for this create. */
+  baseRefresh?: string;
   workspaceId: string;
   branch: string;
   path: string;
@@ -377,6 +379,7 @@ export interface ArchiveOptions {
   confirmedUnpushedHead?: string;
   /** Submodules whose unsaved work the person agreed to lose. */
   confirmedSubmodules?: string[];
+  confirmedLoss?: import("@zeros/protocol/remote-archive").ArchiveLoss;
   mergedPullRequest?: { number: number; head: string; branch?: string };
   /** On a host: how the archive script runs for the person who archives. Null: they may not run scripts, so it is left out,
    *  and a required one stops the archive. Without it the script runs as in Local. */
@@ -429,10 +432,16 @@ export interface RestoreResult {
 }
 
 export interface DeleteOptions {
+  expectedRepoRoot?: string;
+  registeredRoot?: string;
+  expectedUncommitted?: number | null;
   workspaceId: string;
   /** Retire an unavailable workspace record without mutating its Git checkout. */
   missingOnly?: boolean;
   /** When true, also delete the local branch with `git branch -D`. The
    *  remote branch is never touched. */
   includeBranch: boolean;
+  /** A person deletes the workspace here: its chats, review comments and archived notes go for good. Left out when the
+   *  owner of another computer removes one: the chats stay. `keep` names chats that are shown elsewhere. */
+  eraseChats?: { keep: string[] };
 }

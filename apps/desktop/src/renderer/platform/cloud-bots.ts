@@ -13,8 +13,11 @@ const avatar = z.object({
   version: z.literal(1), type: shape, color, shading: shape, eyeShape: shape.optional(), blush: z.boolean().optional(),
   hat: shape.optional(), accessory: color.optional(), glasses: shape.optional(), frame: color.optional(), glowColor: color.optional(),
 });
+// Whether the Bot ever ran, and why it failed to start or wake. An older service sends
+// neither, and a reason this version doesn't know must not make the Bot unreadable.
+const outcome = { hasRun: z.boolean().optional(), failureReason: z.string().max(64).nullish() };
 const summary = z.object({
-  id: uuid, name: z.string().min(1).max(40), avatar, revision, updatedAt: time, lifecycle, activity,
+  id: uuid, name: z.string().min(1).max(40), avatar, revision, updatedAt: time, lifecycle, activity, ...outcome,
 });
 const profile = summary.extend({
   // A Bot created before project independence keeps its scoped project id; a new Bot has none.
@@ -25,8 +28,14 @@ const model = z.object({
   id: z.string().max(256), label: z.string().max(256), effortLevels: z.array(z.string().max(64)),
   defaultEffort: z.string().max(64).nullable(), supportsFast: z.boolean(),
 });
+// The model one message goes out with.
+const choice = profile.pick({ agent: true, model: true, effort: true, fast: true });
+// An older service names none, and one this version doesn't know must not make the Bot unreadable.
+const knownChoice = choice.nullish().catch(null);
 const repository = z.string().min(1).max(201);
 const options = z.object({
+  // A message may name its model, and later also another agent. An older service says neither.
+  modelChange: z.boolean().optional(), agentChange: z.boolean().optional(),
   agents: z.array(z.object({ id: agent, defaultModel: z.string(), models: z.array(model) })),
 });
 const file = z.object({ id: uuid, name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,114}\.md$/) });
@@ -34,12 +43,17 @@ const result = z.object({ id: uuid, kind: z.enum(["session", "git"]), title: z.s
 const message = z.object({
   id: z.string().min(1).max(128), role: z.enum(["user", "bot"]), text: z.string().max(32_768), createdAt: time,
   status: z.enum(["working", "waking", "answered", "failed", "interrupted", "cancelled"]).optional(),
-  file: file.optional(), results: z.array(result).max(10).optional(),
+  failureReason: outcome.failureReason, stopPending: z.boolean().optional(),
+  file: file.optional(), results: z.array(result).max(10).optional(), choice: knownChoice,
 });
-const queueItem = z.object({ id: uuid, text: z.string().max(32_768), revision, editing: z.boolean() });
+const queueItem = z.object({
+  id: uuid, text: z.string().max(32_768), revision, editing: z.boolean(),
+  choice: knownChoice, blockedReason: z.string().max(64).nullish(),
+});
 const history = z.object({
+  proRequired: z.boolean().optional(),
   messages: z.array(message).max(100), nextAfter: revision.nullable(), queue: z.array(queueItem), lifecycle, activity,
-  recovery: z.enum(["restart", "replace"]).nullable().default(null),
+  recovery: z.enum(["restart", "replace"]).nullable().default(null), ...outcome,
 });
 const receipt = z.object({ id: uuid, ordinal: revision, sentAt: time });
 const accepted = z.object({ receipt: receipt.optional(), queued: queueItem.optional() })
@@ -63,6 +77,7 @@ export type BotHistory = z.infer<typeof history>;
 export type BotQueueItem = z.infer<typeof queueItem>;
 export type BotResult = z.infer<typeof result>;
 export type BotAction = z.infer<typeof action>;
+export type BotChoice = z.infer<typeof choice>;
 export type BotCreate = Pick<BotProfile, "name" | "avatar" | "instructions" | "agent" | "model" | "effort" | "fast">;
 
 const base = (org: string) => `/v1/cloud-v2/organizations/${uuid.parse(org)}/bots`;
@@ -72,6 +87,8 @@ const profileAt = (org: string, id?: string) => z.object({
 });
 const write = (body: unknown, method: "POST" | "PATCH" | "DELETE" = "POST", idempotencyKey: string = crypto.randomUUID()) =>
   ({ body, method, idempotencyKey });
+/** Exactly what the service takes, and nothing where a request names no model. */
+const named = (chosen?: BotChoice) => (chosen ? { choice: choice.parse(chosen) } : {});
 
 export async function listBots(org: string, signal?: AbortSignal) {
   return (await cloudAccountRequest(base(org), z.object({ bots: z.array(summary) }), undefined, { signal })).bots;
@@ -95,8 +112,9 @@ export async function getBotMessages(org: string, id: string, after = 0, signal?
   return cloudAccountRequest(`${path(org, id)}/messages?after=${z.number().int().nonnegative().parse(after)}`,
     history.refine(page => page.nextAfter === null || page.nextAfter > after), undefined, { signal });
 }
-export async function sendBotMessage(org: string, id: string, text: string, key: string, signal?: AbortSignal) {
-  return cloudAccountRequest(`${path(org, id)}/messages`, accepted, write({ text }, "POST", key), { signal });
+/** The key belongs to the text and the model: repeated with another one, the service refuses it. */
+export async function sendBotMessage(org: string, id: string, text: string, key: string, chosen?: BotChoice, signal?: AbortSignal) {
+  return cloudAccountRequest(`${path(org, id)}/messages`, accepted, write({ text, ...named(chosen) }, "POST", key), { signal });
 }
 export async function getBotFile(org: string, id: string, fileId: string, signal?: AbortSignal) {
   return cloudAccountRequest(`${path(org, id)}/messages/${uuid.parse(fileId)}/file`,
@@ -112,13 +130,19 @@ export async function updateBotQueue(org: string, id: string, itemId: string,
 export async function removeBotQueueItem(org: string, id: string, itemId: string, expectedRevision: number, signal?: AbortSignal) {
   await cloudAccountRequest(`${path(org, id)}/queue/${uuid.parse(itemId)}`, ok, write({ expectedRevision }, "DELETE"), { signal });
 }
-export async function sendBotQueueItem(org: string, id: string, itemId: string, expectedRevision: number, signal?: AbortSignal) {
-  await cloudAccountRequest(`${path(org, id)}/queue/${uuid.parse(itemId)}/send`, ok, write({ expectedRevision }), { signal });
+/** Only a message held because its model is gone takes another one. */
+export async function sendBotQueueItem(org: string, id: string, itemId: string, expectedRevision: number, chosen?: BotChoice, signal?: AbortSignal) {
+  await cloudAccountRequest(`${path(org, id)}/queue/${uuid.parse(itemId)}/send`, ok, write({ expectedRevision, ...named(chosen) }), { signal });
 }
 export async function performBotAction(org: string, id: string, operation: BotAction, expectedRevision: number, signal?: AbortSignal) {
   const url = path(org, id);
   if (operation === "delete") await cloudAccountRequest(url, ok, write({ expectedRevision }, "DELETE"), { signal });
   else await cloudAccountRequest(url + "/" + action.parse(operation), ok, write({ expectedRevision }), { signal });
+}
+/** Retries the named, unstarted message once on the recovered or newly provisioned machine, with its own model or another.
+ * Plain Recover cancels that request; a service that doesn't know this refuses it. */
+export async function retryBotWake(org: string, id: string, expectedRevision: number, messageId: string, chosen?: BotChoice) {
+  await cloudAccountRequest(path(org, id) + "/recover", ok, write({ expectedRevision, retryMessageId: uuid.parse(messageId), ...named(chosen) }));
 }
 
 const activityHint = z.object({ cursor: z.string().regex(/^[a-f0-9]{64}$/) });

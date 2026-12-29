@@ -836,3 +836,8 @@ export function ackMcpChatNotices(
   );
   return db.transaction(() => keys.reduce((count, key) => count + ack.run(chatId, key.serverKey, key.reason).changes, 0))();
 }
+
+/** Joins the transaction that deletes the chat. */
+export function deleteMcpChatNotices(chatId: string): void {
+  openZerosDb().prepare("DELETE FROM mcp_chat_notices WHERE chat_id = ?").run(chatId);
+}

@@ -64,6 +64,80 @@ struct SavedCopyTests {
         #expect(unsaved.page?.value == nil)
     }
 
+    @Test func aRelaunchShowsTheSavedChatBeforeDetailAnswersAndStillRefreshesAfterNavigation() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), server = SwitchTransport()
+        let key = owner.workspace(FixtureTransport.writableID)
+        let first = WorkspaceStore(owner: owner, transport: server, now: { Self.firstLaunch }, saved: cache)
+        await first.openWorkspace(key)
+        await first.savesSettled()
+
+        let next = WorkspaceStore(owner: owner, transport: server, now: { Self.secondLaunch }, saved: cache)
+        next.showing(key.workspaceID)
+        await server.holdDetail()
+        let opening = Task { await next.openWorkspace(key) }
+        await server.waitForDetail()
+        #expect(next.detail(key)?.value != nil)
+        #expect(next.session(ChatCacheKey(workspace: key, chatID: "chat-1")) != nil)
+        #expect(next.detail(key)?.loading == true)
+        // Replacing the workspace with its chat cancels the workspace route's task.
+        opening.cancel()
+        await server.releaseDetail()
+        await opening.value
+        #expect(await server.sessionReads == 2)
+        #expect(next.sessions(in: key)?.ended == 1)
+    }
+
+    @Test func anEmptyOrDeletedSavedListCannotStartOrOpenAChatOffline() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), server = SwitchTransport()
+        let key = owner.workspace(FixtureTransport.writableID)
+        let first = WorkspaceStore(owner: owner, transport: server, now: { Self.firstLaunch }, saved: cache)
+        await first.openWorkspace(key)
+        await first.savesSettled()
+        await server.set(.unreachable)
+        let data = Data(#"{"chats":[],"chatDeletions":["gone"]}"#.utf8)
+        let list = try JSONDecoder().decode(CloudChatListResult.self, from: data)
+        await SavedCopy(journal: cache, owner: owner).save(list, of: key.workspaceID, at: Self.secondLaunch)
+        let next = WorkspaceStore(owner: owner, transport: server, now: { Self.secondLaunch }, saved: cache)
+        await next.openWorkspace(key)
+        #expect(next.sessions(in: key)?.failed == true)
+        #expect(next.sessions(in: key)?.value == nil)
+    }
+
+    @Test func theFirstReplyCanRefuseAnOrdinarySavedList() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), server = SwitchTransport()
+        let key = owner.workspace(FixtureTransport.writableID)
+        let first = WorkspaceStore(owner: owner, transport: server, now: { Self.firstLaunch }, saved: cache)
+        await first.openWorkspace(key)
+        await first.savesSettled()
+        let next = WorkspaceStore(owner: owner, transport: server, now: { Self.secondLaunch }, saved: cache)
+        await server.holdDetail()
+        let opening = Task { await next.openWorkspace(key) }
+        await server.waitForDetail()
+        #expect(next.sessions(in: key)?.value?.chats.isEmpty == false)
+        await server.setSessions(.refusing)
+        await server.releaseDetail()
+        await opening.value
+        await next.savesSettled()
+        #expect(next.sessions(in: key)?.value == nil)
+        #expect(await SavedCopy(journal: cache, owner: owner).sessions(key.workspaceID) == nil)
+    }
+
+    @Test func aShortSavedRangeStillFindsTheNewestRowsWithoutScrolling() async throws {
+        let cache = GRDBChatCache.inMemory(), owner = try await owner(), server = SwitchTransport()
+        let workspace = owner.workspace(FixtureTransport.writableID)
+        let key = ChatCacheKey(workspace: workspace, chatID: "chat-2")
+        let fresh = try await server.sessions(workspace).result.chats.first { $0.id == key.chatID }
+        let summary = try #require(fresh)
+        let count = try #require(summary.historyCache?.messageCount)
+        let base = try await cache.read(key)
+        // A range for zero rows used the count an earlier launch saved. The server already had more.
+        let empty = TranscriptSnapshot(revision: 1, messageCount: count, rows: [:], historyState: nil)
+        _ = try await cache.commit(empty, replacing: base)
+        let store = ChatStore(key: key, cache: cache, transport: server, metadata: { _ in summary })
+        await store.open()
+        #expect(store.transcript.value?.read.snapshot?.rows[count - 1] != nil)
+    }
+
     @Test func aWorkspaceAndItsSessionsOpenOnTheSavedCopyUntilTheServerAnswers() async throws {
         let cache = GRDBChatCache.inMemory(), owner = try await owner(), transport = SwitchTransport()
         let first = WorkspaceStore(owner: owner, transport: transport, now: { Self.firstLaunch }, saved: cache)
@@ -265,6 +339,38 @@ struct SavedCopyTests {
         #expect(offline.documents.map(\.id) == shown)
     }
 
+    @Test func aSavedPlanIsOnlyForReadingUntilRightsAreConfirmed() async throws {
+        let cache = GRDBChatCache.inMemory(), transport = SwitchTransport()
+        let first = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: { Self.firstLaunch }, uuid: UUID.init)
+        await first.open()
+        let scope = try #require(first.scope), workspace = scope.key.workspace(FixtureTransport.writableID)
+        let key = ChatCacheKey(workspace: workspace, chatID: "chat-6")
+        await scope.workspaces.openWorkspace(workspace)
+        let store = try #require(scope.chats.store(for: key))
+        await store.open()
+        await first.identitySaved()
+        await scope.workspaces.savesSettled()
+
+        await transport.set(.unreachable)
+        let relaunched = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                      now: { Self.secondLaunch }, uuid: UUID.init)
+        await relaunched.open()
+        let saved = try #require(relaunched.scope)
+        await saved.workspaces.openWorkspace(workspace)
+        let chat = try #require(saved.chats.store(for: key))
+        await chat.open()
+        let model = SessionModel(store: chat, scope: saved)
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        #expect(SessionAskCards.isShown(model) && model.desk.front == nil)
+
+        await transport.set(.reachable)
+        await relaunched.verified()
+        #expect(model.desk.front != nil)
+    }
+
     /// Who the account is was saved by the launch that read it; an offline launch opens Home on it.
     @Test func theAccountOpensOnWhoItWasWhileTheServerCantBeReached() async throws {
         let cache = GRDBChatCache.inMemory(), transport = SwitchTransport()
@@ -293,11 +399,19 @@ struct SavedCopyTests {
 }
 
 /// The fixture's answers, or none: no connection, a refusal, or a server error.
-private actor SwitchTransport: ShellTransport {
+actor SwitchTransport: ShellTransport {
     enum Answer { case reachable, unreachable, refusing, failing }
     private var answer = Answer.reachable
     private let fixture = FixtureTransport()
     private(set) var detailReads = 0
+    private(set) var sessionReads = 0
+    private var holding = false
+    private var held: CheckedContinuation<Void, Never>?
+
+    func holdDetail() { holding = true }
+    func waitForDetail() async { while held == nil { await Task.yield() } }
+    func releaseDetail() { holding = false; held?.resume(); held = nil }
+
     /// The account has left every organization since.
     private var left = false
     /// Session lists answer this way instead, when set.
@@ -336,10 +450,12 @@ private actor SwitchTransport: ShellTransport {
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
         try check()
         detailReads += 1
+        if holding { await withCheckedContinuation { held = $0 } }
         return try await fixture.detail(key)
     }
 
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
+        sessionReads += 1
         try check(sessionAnswer)
         return try await fixture.sessions(workspace)
     }
