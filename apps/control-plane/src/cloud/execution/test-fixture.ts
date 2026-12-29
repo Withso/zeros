@@ -37,14 +37,18 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   /** CLOUD_V2_HISTORY_GZIP_ENABLED. */
   historyGzip?: boolean;
   /** CLOUD_V2_AGENT_HANDOVERS, with connected computers unless they are switched off. */
-  agentHandovers?: boolean; noComputers?: boolean; agentHandoverResults?: boolean } = {}) {
+  agentHandovers?: boolean; noComputers?: boolean; agentHandoverResults?: boolean;
+  /** ORGANIZATION_LIMITS. */
+  organizationLimits?: "off" | "note" } = {}) {
   const seed = await teamSharingFixture(pool, { ownership: options.teamOwnership === true, personal: options.personal === true });
   const keys = { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 27).toString("base64url") } };
   const signing = generateKeyPairSync("ed25519");
   vi.stubGlobal("fetch", seed.fetcher);
   const preview = options.preview && { kind: "preview" as const, slot: "zd-1", id: "ab12cd34", lease: "0123456789ab", commit: "a".repeat(40) };
   const config = {
-    github: null, deploymentChannel: options.deploymentChannel ?? (preview ? "development" : "alpha"), ...(preview ? { development: preview } : {}), ...(options.workerEventScheduling ? { workerEventScheduling: true } : {}), inviteLinkBase: "https://app.example.test/invite",
+    github: null, deploymentChannel: options.deploymentChannel ?? (preview ? "development" : "alpha"), ...(preview ? { development: preview } : {}), ...(options.workerEventScheduling ? { workerEventScheduling: true } : {}),
+    // TEST_ORGANIZATION_LIMITS=note measures a turn, a boot and a wake with the limits asked (db-cost.measure.ts).
+    organizationLimits: (options.organizationLimits ?? process.env.TEST_ORGANIZATION_LIMITS ?? "off") as "off" | "note", inviteLinkBase: "https://app.example.test/invite",
     cloudAgentCredentials: { settingsSecretKeyV1: keys.keys[1] }, ...((options.agentHandovers || options.fileLinks) && !options.noComputers ? { remoteMachines: { secrets: [{ sequence: 1, secret: Buffer.alloc(32, 29) }] } } : {}),
     cloudV2: { boat: preview ? { preview: { id: preview.id, proof: "c".repeat(64) } } : { apiKey: "synthetic-boat-credential" },
       apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test", promptOutbox: options.preview?.promptDelivery ?? true,

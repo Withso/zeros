@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { Pass } from "@zeros/protocol/relay/passes";
 import { mf, start } from "../../../../../apps/relay/test/harness";
+import { inspect } from "../../../../../apps/relay/test/client";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import { FULL } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { MAX_QUEUED } from "../../../src/engine/transport/relay-link";
@@ -137,3 +138,32 @@ it("leaves room to renew while active devices continuously fill the control lane
   expect(stats.failures).toBe(0);
   expect([...active, added].every(device => !device.link.closed)).toBe(true);
 }, 45_000);
+
+it("keeps a working pair at capacity and frees another device's places when it is removed", async () => {
+  await mf.dispose();
+  await start("1", "dev", { MANY_DEVICES: "1", MANY_PASSES: "1" });
+  const { authority, open, h } = await relayFixture();
+  async function register(name: string) {
+    const signer = generateDeviceKey().signer;
+    const grant = h.controllers.register({ deviceKey: signer.publicKey, displayName: name, repositories: { web: FULL } });
+    return { signer, controllerId: grant.controllerId, ...await authority.issueFor(grant, () => true) };
+  }
+  const kept = await register("Laptop"), removed = await register("Desktop");
+  const room = await inspect(kept.session.roomId);
+  await room.fill(3996, false);
+  const device = await open(kept.session, kept.signer);
+  const proof = await device.authenticate({ mode: "admit", controllerId: kept.controllerId });
+  expect(proof.verify(await device.take())).toMatchObject({ type: "welcome", session: kept.session, reentry: kept.reentry });
+  device.link.admit();
+  expect(await room.ledger()).toMatchObject({ live: 4000 });
+
+  h.controllers.revoke(removed.controllerId);
+  await authority.flush();
+  await expect.poll(async () => (await room.ledger()).live).toBe(3998);
+  const passes = await room.passes();
+  expect(passes[removed.session.passId]).toBeUndefined();
+  expect(passes[removed.reentry.passId]).toBeUndefined();
+  vi.spyOn(h.adapter, "read").mockResolvedValue({ ok: true, result: { data: "ok" } });
+  await download(device, 2);
+  expect(device.link.closed).toBe(false);
+}, 20_000);

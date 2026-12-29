@@ -24,6 +24,7 @@ import type { PromptStatusFields } from "./prompt-status-query.js";
 import type { CloudExecutionContexts, PromptExecutionAdmission } from "./execution/store.js";
 import { executionIntentAuthority } from "./execution/authority.js";
 import { workspaceCommandWaits } from "./local-commands/workspace-targets.js";
+import type { OrganizationLimits } from "../organization-limits.js";
 import { memberOnHoldSql } from "../organization-seats.js";
 import { assertNoExecutionTransition } from "./execution/activation-state.js";
 import { ExecutionActive } from "./execution/errors.js";
@@ -59,7 +60,7 @@ const TEXT_EXPIRED = `p.payload IS NOT NULL AND p.terminal_at<clock_timestamp()-
 export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, chats: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
 type Limits = typeof CLOUD_V2_PROMPT_LIMITS;
 type ReceiptCache = { userId: string; queueRevision?: number | undefined };
-type Workspace = { id: string; org_id?: string; repository: string; state: CloudV2PromptReceipt["workspaceState"]; archived_at: Date | null; person_stopped_at?: Date | null;
+type Workspace = { id: string; org_id: string; repository: string; state: CloudV2PromptReceipt["workspaceState"]; archived_at: Date | null; person_stopped_at?: Date | null;
   access_epoch: string; worker_boot_id: string | null; execution_mode: string; checkout_path?: string | null; folder?: string | null; previous?: Row };
 type Row = { user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
   payload_hash: string; payload: CloudV2Prompt | null; receipt: CloudV2PromptReceipt; state: CloudV2PromptState;
@@ -101,7 +102,8 @@ export function cloudV2PromptAccessSql(person: string, parent = false): string {
 export class CloudV2PromptOutbox {
   private readonly localDevices: CloudLocalDevices;
   execution?: CloudExecutionContexts;
-  constructor(private readonly pool: pg.Pool, private readonly limits: Limits = CLOUD_V2_PROMPT_LIMITS) {
+  constructor(private readonly pool: pg.Pool, private readonly limits: Limits = CLOUD_V2_PROMPT_LIMITS,
+    private readonly organizationLimits?: OrganizationLimits) {
     this.localDevices = new CloudLocalDevices(pool);
   }
 
@@ -264,6 +266,7 @@ export class CloudV2PromptOutbox {
           WHERE p.workspace_id=$1 AND p.terminal_at IS NOT NULL AND p.payload IS NOT NULL AND ${UNSENT})
         UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0 WHERE workspace_id=$1 AND terminal_at IS NOT NULL AND payload IS NOT NULL
           AND user_message_id NOT IN (SELECT user_message_id FROM unsent WHERE bytes<=$2)`, [id, this.limits.bytes * 2 - usage.bytes - bytes]);
+      await this.organizationLimits?.ask(tx, workspace.org_id, "send");
       const sequence = (BigInt(chat.next_sequence) + 1n).toString();
       const receipt: CloudV2PromptReceipt = { workspaceId: id, chatId: payload.chatId, userMessageId: payload.userMessageId,
         sequence, epoch: chat.epoch, acceptedAt: new Date().toISOString(), workspaceState: workspace.state };
@@ -595,6 +598,7 @@ export class CloudV2PromptOutbox {
               WHERE workspace_id=$1 AND stop_acked_epoch<epoch ORDER BY chat_id LIMIT 128) pending_stops),'[]'::jsonb) AS stops`,
         [id, workspace.access_epoch, bootId, this.limits.readBytes, held ?? null, this.limits.leaseMs, workspace.execution_mode === "active", !!workspace.bot_parent]);
       const reply = result.rows[0]!;
+      if (reply.prompts.length) await this.organizationLimits?.ask(tx, workspace.org_id, "pull");
       const mode = options?.chatEdits === "due" || reply.prompts.length || reply.stops.length ? "due" : "new";
       const chatEdits = options?.chatEdits ? await offerCloudChatEdits(tx, id, bootId, mode) : undefined;
       const settled = !!options?.settle && held !== undefined && !reply.prompts.length && !reply.stops.length && !chatEdits?.length &&
@@ -710,7 +714,8 @@ export class CloudV2PromptOutbox {
   async wakePending(): Promise<void> {
     await withSystemTx(this.pool, async tx => {
       // Locked first, so that the update below sees what a Stop in the same moment has just cancelled.
-      const { rows } = await tx.query<{ id: string }>(`SELECT w.id FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_PROMPT_WAKE_PENDING.text} ORDER BY w.id FOR UPDATE OF w`);
+      const { rows } = await tx.query<{ id: string; org_id: string }>(`SELECT w.id,w.org_id FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_PROMPT_WAKE_PENDING.text} ORDER BY w.id FOR UPDATE OF w`);
+      await this.organizationLimits?.askWaking(tx, rows.map(row => row.org_id));
       if (rows.length) await tx.query(`WITH woke AS (
       UPDATE cloud_v2_workspaces w SET state='starting',attempts=0,next_attempt_at=NULL,
         worker_token_hash=NULL,worker_boot_id=NULL,archived_at=NULL,updated_at=clock_timestamp(),
