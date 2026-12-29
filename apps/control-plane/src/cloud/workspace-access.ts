@@ -12,6 +12,12 @@ export function requireArchiveManager(role: string, creatorUserId: string | null
     throw new HttpError(403, "workspace_management_denied", "Only the Creator or an administrator may archive this workspace");
 }
 
+/** The same live user check protects Bot sessions, deferred prompts and maintenance
+ * wakes after the original request and its authenticated role have gone away. */
+export const BOT_STAFF = sql`u.staff_role IN ('developer','platform_owner')`;
+export const BOT_OWNER_ALLOWED = sql`(w.bot_parent IS NULL OR EXISTS (
+  SELECT 1 FROM users u WHERE u.id=w.creator_user_id AND u.auth_status='active' AND u.deleted_at IS NULL AND ${BOT_STAFF}))`;
+
 const LIVE_CREATOR = sql`SELECT 1 FROM organization_members m
   JOIN organizations o ON o.id = m.org_id AND o.deleted_at IS NULL
   JOIN users u ON u.id = m.user_id AND u.auth_status = 'active' AND u.deleted_at IS NULL
@@ -27,10 +33,10 @@ export const CLOUD_V2_CREATOR_ACCESS_SQL = sql`EXISTS (
 
 // An active VM belongs to the organization. Personal admission is separate:
 // one person's departure must not invalidate another person's running turn.
-export const CLOUD_V2_LIVE_ACCESS_SQL = sql`(
+export const CLOUD_V2_LIVE_ACCESS_SQL = sql`(${BOT_OWNER_ALLOWED} AND (
   (w.execution_mode='active' AND EXISTS (SELECT 1 FROM organizations o
     WHERE o.id=w.org_id AND o.deleted_at IS NULL AND NOT o.is_personal AND cloud_organization_enabled(o)))
-  OR (w.execution_mode<>'active' AND ${CLOUD_V2_CREATOR_ACCESS_SQL}))`;
+  OR (w.execution_mode<>'active' AND ${CLOUD_V2_CREATOR_ACCESS_SQL})))`;
 export const CLOUD_V2_LIVE_ACCESS = CLOUD_V2_LIVE_ACCESS_SQL.text;
 
 /** Only these workspaces admit actors other than the creator or private owner. */

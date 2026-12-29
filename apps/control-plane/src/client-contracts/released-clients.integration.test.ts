@@ -12,6 +12,8 @@ import { z } from "zod";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cloudAgentModels } from "../agent-credentials/agent-models.js";
 import { executionFixture, type ExecutionFixture } from "../cloud/execution/test-fixture.js";
+import { migrateProjects } from "../cloud/projects.js";
+import { CloudV2Computers } from "../cloud/computer.js";
 import { createRoutes } from "../routes.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -98,7 +100,7 @@ for (const { name, contract } of clientContracts("desktop")) {
   database(`${name} still works against this control plane`, () => {
     let pool: pg.Pool, f: ExecutionFixture;
     beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 5000 }); });
-    beforeEach(async () => { f = await executionFixture(pool); });
+    beforeEach(async () => { f = await executionFixture(pool, { releaseDefaults: true }); });
     afterEach(async () => { await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
     afterAll(() => pool.end());
 
@@ -155,7 +157,7 @@ for (const { name, contract } of clientContracts("ios")) {
     const chatId = "contract-chat", repository = "example/project", model = cloudAgentModels("claude")[0]!;
     beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 5000 }); });
     beforeEach(async () => {
-      f = await executionFixture(pool);
+      f = await executionFixture(pool, { releaseDefaults: true });
       f.app.route("/", createRoutes(pool));
       const github = f.fetcher.getMockImplementation()!;
       f.fetcher.mockImplementation(async (value, init) => {
@@ -169,9 +171,12 @@ for (const { name, contract } of clientContracts("ios")) {
       await f.login();
       const icons = `/v1/cloud-v2/organizations/${f.organizationId}/repository-icons?repository=${repository}`;
       expect((await f.call(icons, "PUT", { icon: { kind: "lucide", value: "rocket" } })).status).toBe(200);
-      const { computers } = f.cp.routes, build = await computers.enqueue(f.organizationId, f.creator.id, { repositories: [{ repository, branch: "main" }] });
+      // Build the pre-project Cloud Computer with the previous recipe format, then run startup migration.
+      const computers = new CloudV2Computers(pool, pool, f.github.resolveRepository);
+      const build = await computers.enqueue(f.organizationId, f.creator.id, { repositories: [{ repository, branch: "main" }] });
       await computers.claim();
       await computers.activate(build.id, "contract-snapshot");
+      await migrateProjects(pool);
       await f.cp.store.writeHistory(f.workspace.id, { chatDeletions: ["deleted-chat"] });
       for (const id of ["message-1", "message-2"]) await f.cp.store.writeHistory(f.workspace.id, { chats: [{ id: chatId }], messages: { chatId,
         rows: [{ msgId: id, kind: "text", createdAt: 1, payload: JSON.stringify({ id, kind: "text", role: "user", text: id, createdAt: 1 }) }] } });
@@ -203,7 +208,7 @@ for (const { name, contract } of clientContracts("worker")) {
   database(`${name} still boots against this control plane`, () => {
     let pool: pg.Pool, f: ExecutionFixture;
     beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 5000 }); });
-    beforeEach(async () => { f = await executionFixture(pool); });
+    beforeEach(async () => { f = await executionFixture(pool, { releaseDefaults: true }); });
     afterEach(async () => { await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
     afterAll(() => pool.end());
 
@@ -230,7 +235,7 @@ for (const { name, contract } of clientContracts("desktop")) {
     let pool: pg.Pool, f: ExecutionFixture;
     beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 5000 }); });
     beforeEach(async () => {
-      f = await executionFixture(pool);
+      f = await executionFixture(pool, { releaseDefaults: true });
       await pool.query("UPDATE cloud_v2_workspaces SET checkout_path='zeros-app/api', folder='zeros-app' WHERE id=$1", [f.workspace.id]);
       await pool.query(`INSERT INTO cloud_v2_workspace_repositories (workspace_id, position, repository, folder, branch, base_branch)
         VALUES ($1, 0, $2, 'api', $3, $4) ON CONFLICT (workspace_id, position) DO UPDATE SET folder='api'`,

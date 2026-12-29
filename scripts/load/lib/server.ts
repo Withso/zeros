@@ -1,5 +1,5 @@
 // Starts the real control plane (apps/control-plane/src/index.ts) as one
-// `combined` process, as Alpha runs it, with Alpha's documented flags, the
+// `combined` process, as Alpha runs it, with the same server defaults, the
 // harness's synthetic identity, Boat and storage settings, and the egress
 // guard preloaded. The database URL reaches only this child's environment.
 import { spawn, type ChildProcess } from "node:child_process";
@@ -8,29 +8,10 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { redact } from "./options.ts";
 
-/** Alpha's control-plane flags as documented on 2026-12-10 (Run 11 handoff, run10-expectations.md, orchestrator).
- * `inferred` marks values with no record, taken from data or config defaults. */
-export const ALPHA_FLAGS: Readonly<Record<string, string>> = {
-  CLOUD_V2_RUNTIME_LIVE_UPDATES: "off", CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: "true", CLOUD_V2_HISTORY_CADENCE: "conductor",
-  CLOUD_V2_HISTORY_TAIL_RANGE: "true", CLOUD_V2_HISTORY_GZIP_ENABLED: "true", CLOUD_V2_SILENT_WORKER_STOP_ENABLED: "true",
-  CLOUD_V2_ACCOUNT_STREAM_ENABLED: "true", CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED: "true", CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED: "true",
-  CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED: "true", CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED: "true", CLOUD_V2_ACCOUNT_STREAM_WAKES: "on",
-  CLOUD_V2_AUTHORITY_REVISION_CACHE: "on", CLOUD_V2_WORKER_SESSION_CACHE: "on", CLOUD_V2_APP_ACCESS_CACHE: "on",
-  CLOUD_V2_DIRECT_READS_ENABLED: "true", CLOUD_V2_DIRECT_TERMINALS_ENABLED: "true", CLOUD_V2_DIRECT_GITHUB_ENABLED: "true",
-  CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: "true", CLOUD_V2_DEVICE_TOPIC_ENABLED: "true", CLOUD_V2_DEVICE_TOPIC_HEARTBEAT: "on",
-  CLOUD_V2_DEVICE_TOKEN_HANDOFF: "on", CLOUD_V2_DEVICE_SYNC_HINTS: "on", CLOUD_V2_DEVICE_PRESENCE_LEASE: "on",
-  CLOUD_V2_DEVICE_HELD_HEARTBEAT: "on", CLOUD_V2_DEVICE_EVENTS_PUSH: "on", CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED: "true",
-  CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED: "true", CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION: "true", CLOUD_V2_TEAM_CHANGE_PARTS: "true",
-  CLOUD_V2_DEPLOY_DRAIN_ENABLED: "true", CONTROL_PLANE_DRAIN_SECONDS: "25",
-  AUTH_EVENTS_PUSH: "on", AUTH_EVENTS_TOPIC: "on", AUTH_EVENTS_TOPIC_QUIET_RENEWAL: "on", AUTH_SESSION_VERDICTS: "on",
-  SECURITY_EVENT_SCOPED_WAKES: "on", WORKER_EVENT_SCHEDULING: "on",
-  // inferred: the outbox is live on Alpha (250 rows in 3 days); sign-in verdicts belong to Stage 1.
-  CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true", AUTH_SIGN_IN_CACHE: "on",
-};
+/** Keep the report shape. The server now supplies the deployment defaults. */
+export const ALPHA_FLAGS: Readonly<Record<string, string>> = {};
 /** Differences from Alpha the harness needs, and why. */
 export const HARNESS_ONLY: Readonly<Record<string, string>> = {
-  // No shared-base builds: Boat is simulated, and Alpha's base already exists.
-  CLOUD_V2_SHARED_BASE_SNAPSHOT: "off",
   // Token keys are served over loopback HTTP, which the config accepts outside production.
   NODE_ENV: "development",
 };
@@ -60,7 +41,8 @@ export async function startControlPlane(input: { databaseUrl: string; allowedHos
     APP_ORIGIN: "https://app.example.test", AUTH_ISSUER: "https://identity.example.test/user_management/client_web",
     AUTH_JWKS_URL: input.jwksUrl, AUTH_AUDIENCE: "https://api.example.test", AUTH_WEB_CLIENT_ID: "client_web", AUTH_DESKTOP_CLIENT_ID: "client_desktop",
     WORKOS_API_KEY: "sk_test_synthetic_load_harness", WORKOS_COOKIE_PASSWORD: randomBytes(32).toString("hex"), WORKOS_WEBHOOK_SECRET: randomBytes(16).toString("hex"),
-    CLOUD_V2_ENABLED: "true", BOAT_API_KEY: "synthetic-load-harness", CLOUD_V2_API_URL: api, CLOUD_V2_REALTIME_URL: `wss://${PUBLIC_HOST}`,
+    REMOTE_DIRECTORY_SECRETS: `1:${randomBytes(32).toString("hex")}`, REMOTE_RELAY_SECRET: randomBytes(32).toString("hex"),
+    BOAT_API_KEY: "synthetic-load-harness", CLOUD_V2_API_URL: api, CLOUD_V2_REALTIME_URL: `wss://${PUBLIC_HOST}`,
     CLOUD_V2_RUNTIME_SHA256: "b".repeat(64), CLOUD_V2_RUNTIME_STORE_ENDPOINT: "https://store.example.test", CLOUD_V2_RUNTIME_STORE_BUCKET: "load",
     CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: "load", CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY: "load",
     CLOUD_V2_WORKER_SIGNING_KEY: signing.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),

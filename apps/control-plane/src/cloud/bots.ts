@@ -5,6 +5,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { memberNotOnHoldSql } from "../organization-seats.js";
+import { BOT_STAFF } from "./workspace-access.js";
 import { CloudV2AgentSchema } from "./agent-providers.js";
 import { PROJECT_REPOSITORY_LIMIT, type CloudProject, type CloudProjectRepository } from "./projects.js";
 
@@ -147,7 +148,7 @@ export async function authorizeCloudBotOwner(tx: Tx, org: string, user: string, 
   if (!uuid.safeParse(org).success || !uuid.safeParse(user).success) throw notFound();
   const result = await tx.query<{ enabled: boolean }>(`SELECT cloud_organization_enabled(o) AS enabled, set_config('app.user_id',u.id::text,true),set_config('app.bot_org_id',o.id::text,true)
     FROM organization_members m JOIN users u ON u.id=m.user_id JOIN organizations o ON o.id=m.org_id
-    WHERE m.org_id=$1 AND m.user_id=$2 AND u.auth_status='active' AND u.deleted_at IS NULL
+    WHERE m.org_id=$1 AND m.user_id=$2 AND ${BOT_STAFF.text} AND u.auth_status='active' AND u.deleted_at IS NULL
       AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND CASE WHEN o.is_personal THEN o.created_by=m.user_id AND current_setting('app.cloud_personal',true)='1'
                ELSE cloud_organization_enabled(o) END
       AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}

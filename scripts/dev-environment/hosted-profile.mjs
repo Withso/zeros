@@ -99,7 +99,7 @@ export function hostedBackendEnvironment(state, profile, source, _worker, env = 
     GITHUB_APP_PRIVATE_KEY: Buffer.from(profile.github.privateKeyBase64, "base64").toString("utf8"),
     GITHUB_OAUTH_CALLBACK_URL: `${p.apiOrigin}/v1/github/oauth/callback`, GITHUB_COMPLETION_PAGE_URL: `${p.appOrigin}/github/connected`,
     // One Railway service serves the v2 API, worker relay and lifecycle.
-    CLOUD_V2_ENABLED: "true", CLOUD_V2_API_URL: p.apiOrigin, CLOUD_V2_REALTIME_URL: p.apiOrigin.replace(/^https:/, "wss:"),
+    CLOUD_V2_API_URL: p.apiOrigin, CLOUD_V2_REALTIME_URL: p.apiOrigin.replace(/^https:/, "wss:"),
     CLOUD_V2_RUNTIME_SHA256: cloudV2Runtime(env), CLOUD_V2_WORKER_SIGNING_KEY: cloudV2WorkerSigningKey(state),
     CLOUD_V2_RUNTIME_STORE_ENDPOINT: profile.storage.endpoint,
     CLOUD_V2_RUNTIME_STORE_BUCKET: profile.storage.bucket, CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: profile.storage.accessKeyId,

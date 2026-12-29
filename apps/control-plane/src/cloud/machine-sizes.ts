@@ -9,11 +9,32 @@ const previouslyLarge = `(SELECT cpus FROM cloud_awake_periods previous
     AND previous.ended_at IS NOT NULL AND previous.cpus_confirmed
   ORDER BY previous.ended_at DESC LIMIT 1) = 8`;
 
+/** Decide inside a fresh system transaction for each allocation or wake.
+ * No entitlement is cached and no transaction spans a call to Boat. */
+export function internalMachinePlan(pool: pg.Pool, warn: (message: string) => void = console.warn) {
+  return {
+    async has(organizationId: string): Promise<boolean> {
+      try {
+        return await withSystemTx(pool, async tx => {
+          const { rows } = await tx.query<{ large: boolean | null }>(
+            "SELECT organization_plan_at($1, now()) = 'internal' AS large", [organizationId]);
+          return rows[0]?.large === true;
+        });
+      } catch {
+        warn("[cloud-v2] plan unavailable, using the standard machine size");
+        return false;
+      }
+    },
+  };
+}
+
 export class CloudMachineSizes {
   constructor(private readonly pool: pg.Pool, private readonly compute: Pick<CloudV2Compute, "inspect">,
-    private readonly organizations: ReadonlySet<string>, private readonly warn: (message: string) => void = console.warn) {}
+    private readonly organizations: "internal" | ReadonlySet<string>, private readonly warn: (message: string) => void = console.warn) {}
 
   async resumeType(id: string, organizationId: string, machine: string): Promise<"large" | "default" | undefined> {
+    if (this.organizations === "internal")
+      return await internalMachinePlan(this.pool, this.warn).has(organizationId) ? "large" : "default";
     if (this.organizations.has(organizationId.toLowerCase())) return "large";
     try {
       const result = await withSystemTx(this.pool, tx => tx.query(
@@ -27,12 +48,14 @@ export class CloudMachineSizes {
   // a change of creator or boot without a new hello, and transient read errors.
   async confirm(workspaceId?: string): Promise<void> {
     try {
+      // The plan may already have changed again. Confirm the actual size of
+      // every new period, including a disk that Boat could not shrink.
       const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; sandbox_id: string }>(
         `SELECT p.id,p.sandbox_id FROM cloud_awake_periods p JOIN cloud_v2_workspaces w
            ON w.id=p.workspace_id AND w.boat_sandbox_id=p.sandbox_id AND w.worker_boot_id=p.worker_boot_id
          WHERE p.ended_at IS NULL AND NOT p.cpus_confirmed AND w.state='running' AND w.archived_at IS NULL
-           AND ($1::uuid IS NULL OR w.id=$1) AND (w.org_id=ANY($2::uuid[]) OR ${previouslyLarge})
-         ORDER BY random() LIMIT 20`, [workspaceId ?? null, [...this.organizations]]));
+           AND ($1::uuid IS NULL OR w.id=$1) AND ($2::uuid[] IS NULL OR w.org_id=ANY($2::uuid[]) OR ${previouslyLarge})
+         ORDER BY random() LIMIT 20`, [workspaceId ?? null, this.organizations === "internal" ? null : [...this.organizations]]));
       // No transaction spans a provider read. The function rechecks the period
       // after the read so a slow answer cannot price a subsequent wake.
       for (const row of rows) {

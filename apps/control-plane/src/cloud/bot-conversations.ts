@@ -373,7 +373,12 @@ export class CloudBotConversations {
       // for an explicit Send. Never use another client's session as a substitute.
       if (!(error instanceof HttpError) || error.status >= 500) throw error;
       await withSystemTx(this.pool, async tx => {
-        const expired = await authorizeCloudBotOwner(tx, org, user, false, "stop");
+        const expired = await authorizeCloudBotOwner(tx, org, user, false, "stop").catch(reason => {
+          // A removed owner can no longer acknowledge or advance the queue.
+          if (reason instanceof HttpError && reason.status === 404) return null;
+          throw reason;
+        });
+        if (expired === null) return;
         if (expired) {
           await tx.query(`UPDATE cloud_v2_prompt_outbox SET cancel_requested=true
             WHERE workspace_id=$1 AND user_message_id=$2 AND creator_user_id=$3 AND state='completed'

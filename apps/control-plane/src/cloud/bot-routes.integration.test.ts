@@ -151,8 +151,9 @@ database("Cloud Bot identity before compute", () => {
     expect((await (await f.call(path)).json()).queue).toEqual([{ ...held, blockedReason: "model_unavailable" }]);
   });
 
-  it("answers only engineers outside hosted previews", async () => {
-    f = await executionFixture(pool, { readyCopies: true, botsEnabled: true });
+  it.each(["development", "alpha", "production", "preview"] as const)("answers only engineers in %s", async channel => {
+    f = await executionFixture(pool, { botsEnabled: true, ...(channel === "preview" ? { preview: { promptDelivery: true } }
+      : { deploymentChannel: channel, readyCopies: true }) });
     const { creator, organizationId: org } = f;
     await f.login(creator, "cursor");
     const base = `/v1/cloud-v2/organizations/${org}/bots`;

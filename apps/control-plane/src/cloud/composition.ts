@@ -35,7 +35,7 @@ import { cloudAgentCredentialKeys } from "../agent-credentials/agent-credentials
 import type { CloudAgentCredentialMaterial } from "../agent-credentials/agent-credential-envelope.js";
 import { createCloudV2AgentLogins, createCloudV2CodexRefresh } from "./agent-logins.js";
 import { BoatCloudV2Compute } from "./boat.js";
-import { CloudMachineSizes } from "./machine-sizes.js";
+import { CloudMachineSizes, internalMachinePlan } from "./machine-sizes.js";
 import { CloudV2DeletionReceipts } from "./boat-deletions.js";
 import type { CloudV2ControlFrame } from "./contract.js";
 import { CLOUD_V2_AUTOMATIC_BASE_BUDGET, CloudV2ComputerBuilder, CloudV2Computers } from "./computer.js";
@@ -211,8 +211,8 @@ export const machineTargets = (v2: { deviceCommands?: boolean | undefined; promp
 export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boolean; lifecycle: boolean }, securityEvents?: PostgresSecurityEventBroker, listenerPool: pg.Pool = pool, lockPool: pg.Pool = pool, leasePool: pg.Pool = pool) {
   const v2 = config.cloudV2;
   if (!v2) return null;
-  // Retention's document fields and Keep routes exist only where retention runs (CLOUD_V2_RETENTION_ENABLED).
-  setCloudV2RetentionDocuments(v2.retention === true);
+  // Only advertise dates and Keep when age-based removal is active.
+  setCloudV2RetentionDocuments(v2.ageRemoval === true);
   setCloudV2SleepRuleDocuments(v2.sleepRules === true);
   const owner = cloudV2ResourceOwner(config.development);
   const preview = typeof owner === "object" ? owner : undefined;
@@ -250,7 +250,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, { channel: config.deploymentChannel, ...(previewScope ? { previewScope } : {}), cleanMachines: v2.cleanMachines ?? false,
     freeStartsOnly: v2.freeStartsOnly === true,
-    ...(largeMachines ? { largeMachines } : {}),
+    ...(largeMachines ? { largeMachines: largeMachines === "internal" ? internalMachinePlan(pool) : largeMachines } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
     unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
   const machineSizes = roles.lifecycle && largeMachines ? new CloudMachineSizes(pool, compute, largeMachines) : undefined;
@@ -343,8 +343,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     });
   };
   const proxyBase = `${v2.apiUrl}${CLOUD_V2_PROXY_PREFIX}`;
-  // Zeros's shared base for the pinned runtime (shared-base.ts): the builder makes it whatever the ready-copies switch
-  // says; CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off. Read through one resolver (cached a minute).
+  // The builder and project copies share one resolver, cached for a minute.
   const weeklyRefresh = !preview && v2.weeklyBaseRefresh === true;
   const sharedBaseScope = { channel: config.deploymentChannel, owner, weeklyRefresh };
   const sharedBases = new CloudV2SharedBases(pool);
@@ -366,7 +365,6 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       ...(v2.readyCopies === true ? { sharedBaseAvailable, runtimeSha256: runtime.sha256 } : {}),
       ...(v2.automaticBasePerHour || v2.automaticBasePerDay ? { automaticBaseBudget: { perHour: v2.automaticBasePerHour ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perHour,
         perDay: v2.automaticBasePerDay ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perDay } } : {}) });
-  // Ready copies (CLOUD_V2_READY_COPIES_ENABLED): absent while off, so creates and builds run as before.
   const readyCopies = v2.readyCopies === true ? new CloudV2ReadyCopies(pool) : null;
   const readyCopySecrets = readyCopies ? new CloudV2ReadyCopySecrets(pool, keys) : null;
   // Projects and GitHub at two levels ride the same setting.
@@ -727,7 +725,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.authorityRevisionCache === "on" || v2.authorityRevisionCache === "shadow" ? { promptGate: v2.authorityRevisionCache,
       promptGateMismatch: (id: string, reason: string) => authorityRevisions?.cache.mismatch(id, reason) } : {}),
     ...(devChatWrites ? { devChatWrites } : {}),
-    retention: v2.retention === true,
+    retention: v2.ageRemoval === true,
     actingUserDefault: v2.actingUserDefault === true,
     activeCreateRuntime,
     teamSharing,
@@ -765,7 +763,6 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         projects ? github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }) : noBotProject(),
       options: (org, user, existing) => readBotAgents(pool, org, user, claude56Ready, existing),
       // Synthetic Dev preview owners hold no staff role.
-      ...(config.deploymentChannel !== "development" ? { internalOnly: true } : {}),
     } } : {}),
     ...(projects && readyCopies ? { projectSubmodules } : {}),
     ...(readyCopies ? { readyCopies: { status: (organizationId: string, viewer?: string | null) => readyCopies.status(organizationId, viewer ?? null),
@@ -814,7 +811,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       token: route.portToken ? openPortToken(route.portToken, id, keys) : null };
   };
   const askRoute = { compute, store, sealPortToken: (token: string, id: string) => sealPortToken(token, id, keys) };
-  // A plain wake trusts the stored address (CLOUD_V2_FAST_WAKE_ENABLED): what refuses there is asked about first.
+  // A plain wake tries the stored address first.
   const confirmRoute = v2.fastWake === true ? workerRouteQuestion(askRoute) : undefined;
   const fileLinkPasses = fileLinks && roles.lifecycle ? new CloudFileLinkPasses({ store: fileLinks, route: workerRoute,
     dial: fileLinkDialer((id, boot) => signer.mint(id, boot)), ...(confirmRoute ? { confirm: route => confirmRoute(route) } : {}), mintLink: (id, boot, claims) => signer.mintLink(id, boot, claims), logger: console }) : undefined;
@@ -1238,7 +1235,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     },
     logger: console,
   }) : null;
-  if (roles.lifecycle) void prepareProjects(pool, v2.readyCopies === true, console);
+  const projectsPrepared = roles.lifecycle ? prepareProjects(pool, v2.readyCopies === true, console) : undefined;
   const lifecycle = roles.lifecycle ? new CloudV2Lifecycle({
     fastWake: v2.fastWake === true, portKeyVersion: keys.currentKeyVersion,
     starts,
@@ -1325,8 +1322,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(v2.silentWorkerStop === true ? { silentWorkerStop: true,
       silentWorkerAbsent: silentWorkerProbe({ route: workerRoute, mint: (id, boot) => signer.mint(id, boot),
         ...(confirmRoute ? { confirm: route => confirmRoute(route) } : {}) }) } : {}),
-    // Retention (CLOUD_V2_RETENTION_ENABLED): absent while off, so stops checkpoint and restores create as before.
-    ...(v2.retention === true ? { retention: true, ...(v2.backupForksPerHour ? { backupForksPerHour: v2.backupForksPerHour } : {}),
+    // Saving and maintenance wakes can run without age-based removal.
+    ...(v2.retention === true ? { retention: true, ageRemoval: v2.ageRemoval === true, ...(v2.backupForksPerHour ? { backupForksPerHour: v2.backupForksPerHour } : {}),
       ...(v2.maintenancePerHour ? { maintenancePerHour: v2.maintenancePerHour } : {}), ...(v2.maintenancePerDay ? { maintenancePerDay: v2.maintenancePerDay } : {}),
       ...(readyCopies ? { restoreSource: readyCopyRestoreSource(readyCopies) } : {}) } : {}),
     publicKeys: signer.publicKeys, workerWatchdog: v2.workerWatchdog === true, sealPortToken: (token, id) => sealPortToken(token, id, keys),
@@ -1375,7 +1372,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     },
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
-  return { store, execution, authorityBarrier, compute, routes, proxy, authorityRevisions, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
+  return { store, execution, authorityBarrier, projectsPrepared, compute, routes, proxy, authorityRevisions, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
     processLease, deployDrain, fileLinkPasses,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),

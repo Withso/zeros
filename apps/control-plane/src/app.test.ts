@@ -1,3 +1,4 @@
+import { hostedTestEnv } from "./test-hosted-env.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 import {Context} from "hono";
@@ -340,7 +341,7 @@ describe("database cutover maintenance", () => {
 function phoneConfig(channel: "alpha" | "production", only?: "ios" | "android"): Config {
   const suffix = channel === "alpha" ? "-alpha" : "";
   return loadConfig({
-    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", RAILWAY_ENVIRONMENT_NAME: channel,
+    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", ...hostedTestEnv(channel), RAILWAY_ENVIRONMENT_NAME: channel,
     APP_ORIGIN: `https://app${suffix}.zeros.build`, AUTH_AUDIENCE: `https://api${suffix}.zeros.build`,
     AUTH_ISSUER: "https://api.workos.com/user_management/client_web", AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_web",
     AUTH_IOS_CLIENT_ID: only === "android" ? "" : "client_ios", AUTH_ANDROID_CLIENT_ID: only === "ios" ? "" : "client_android",

@@ -1,3 +1,4 @@
+import { EXPIRED_WAKES_PER_DAY, MAINTENANCE_WAKES_PER_HOUR } from "./maintenance-limits.js";
 import { isDeepStrictEqual } from "node:util";
 import { keepCloudV2Machine } from "./kept-machines.js";
 import { assertPromptWake, type PromptWakeGuard } from "./prompt-wake.js";
@@ -27,7 +28,7 @@ import { HttpError } from "../authz.js";
 import { type CloudPlanObservation, CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
 import { freshAgentProgress } from "./agent-progress.js";
-import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
+import { BOT_OWNER_ALLOWED, CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
 import type { OrganizationLimits } from "../organization-limits.js";
 import { memberOnHoldSql, organizationMemberOnHold } from "../organization-seats.js";
 import { CloudV2PromptOutbox, type CloudApiPrompt } from "./prompt-outbox.js";
@@ -573,7 +574,7 @@ export const cloudV2CheckpointRetryDue = (input: { firstDelayMs: SqlFragment; wi
   budgets: SqlFragment }) => sql`FROM cloud_v2_workspaces w WHERE (
            (checkpoint_retry_fork IS NOT NULL AND state NOT IN ('deleting','deleted')
              AND coalesce(checkpoint_retry_at, '-infinity') <= clock_timestamp())
-           OR (state = 'stopped' AND boat_sandbox_id IS NOT NULL AND NOT restore_pending
+           OR (state = 'stopped' AND boat_sandbox_id IS NOT NULL AND NOT restore_pending AND ${BOT_OWNER_ALLOWED}
              AND (w.bot_parent @> '{"projectless":true}') IS NOT TRUE
              AND checkpoint_stop_generation IS DISTINCT FROM stop_generation
              -- Retention S3: an archive's final backup counts its 12 days from the archive, and goes first.
@@ -591,7 +592,7 @@ export const cloudV2CheckpointRetryDue = (input: { firstDelayMs: SqlFragment; wi
              AND ${input.budgets}))`;
 /** A sleeping workspace due a maintenance wake (CloudV2Store.claimMaintenanceWake), before its exclusions and budget. */
 export const cloudV2MaintenanceWakeDue = (staleMs: SqlFragment) => sql`FROM cloud_v2_workspaces w
-         WHERE w.state='stopped' AND w.boat_sandbox_id IS NOT NULL AND NOT w.restore_pending AND w.checkpoint_retry_fork IS NULL
+         WHERE w.state='stopped' AND w.boat_sandbox_id IS NOT NULL AND NOT w.restore_pending AND w.checkpoint_retry_fork IS NULL AND ${BOT_OWNER_ALLOWED}
            AND (w.maintenance_attempt IS NULL OR w.maintenance_started_at < clock_timestamp() - make_interval(secs => ${staleMs}::double precision / 1000))
            AND greatest(w.machine_stopped_at, w.stopped_at) IS NOT NULL
            -- A failed wake backs off an hour, and one that found the machine gone is not repeated for this stop.
@@ -2622,16 +2623,25 @@ export class CloudV2Store {
     // Release both locks before asking Boat. A free quote still needs a fresh claim under both locks.
     const claim = (checkPrice: boolean) => withSystemTx(this.pool, async tx => {
       await tx.query("/* lock_purpose='cloud-v2-maintenance-claim' */ SELECT pg_advisory_xact_lock(hashtextextended('cloud-v2-maintenance-claim',0))");
-      const budget = (await tx.query<{ hour: number; day: number }>(`SELECT
+      const budget = (await tx.query<{ hour: number; day: number; wakes: number; expired: number }>(`SELECT
+        count(*) FILTER (WHERE kind='wake' AND deadline_at <= started_at)::int AS expired,
+        count(*) FILTER (WHERE kind='wake' AND started_at > clock_timestamp() - interval '1 hour')::int AS wakes,
         count(*) FILTER (WHERE started_at > clock_timestamp() - interval '1 hour')::int AS hour, count(*)::int AS day
         FROM cloud_v2_maintenance_wakes WHERE started_at > clock_timestamp() - interval '1 day'`)).rows[0]!;
       const overBudget = budget.hour >= input.perHour || budget.day >= input.perDay;
+      // During rollout a whole backlog may already be past Boat's disk deadline.
+      // Reserve the first slots for disks we can still protect. Apply the expired
+      // allowance before LIMIT so an older disk can never block a younger one.
+      if (budget.wakes >= MAINTENANCE_WAKES_PER_HOUR) return null;
       const due = (await tx.query<{ id: string; maintenance_attempt: string | null; urgent: boolean }>(
-        `SELECT w.id, w.maintenance_attempt, greatest(w.machine_stopped_at, w.stopped_at) + interval '12 days' <= clock_timestamp() AS urgent
+        `SELECT w.id, w.maintenance_attempt, greatest(w.machine_stopped_at, w.stopped_at) + interval '12 days' <= statement_timestamp() AS urgent
          ${cloudV2MaintenanceWakeDue(SqlFragment.integer(input.staleMs, 0, Number.MAX_SAFE_INTEGER)).text}
            AND NOT (w.id = ANY($1::uuid[]))
-         ORDER BY greatest(w.machine_stopped_at, w.stopped_at) LIMIT 1 FOR UPDATE SKIP LOCKED`, [input.excludeIds ?? []])).rows[0];
-      // Oldest eligible stop first. If it can wait, so can every later one.
+           AND ($2 OR greatest(w.machine_stopped_at, w.stopped_at) + interval '14 days' > statement_timestamp())
+         ORDER BY CASE WHEN greatest(w.machine_stopped_at, w.stopped_at) + interval '14 days' <= statement_timestamp() THEN 1
+                       WHEN greatest(w.machine_stopped_at, w.stopped_at) + interval '12 days' <= statement_timestamp() THEN 0 ELSE 2 END,
+           greatest(w.machine_stopped_at, w.stopped_at)
+         LIMIT 1 FOR UPDATE SKIP LOCKED`, [input.excludeIds ?? [], budget.expired < EXPIRED_WAKES_PER_DAY])).rows[0];
       if (!due || (overBudget && !due.urgent)) return null;
       if (checkPrice && !due.urgent) return "check" as const;
       if (due.maintenance_attempt) await tx.query(`UPDATE cloud_v2_maintenance_wakes SET outcome='failed', finished_at=clock_timestamp()
@@ -2967,7 +2977,8 @@ export class CloudV2Store {
       await tx.query(`UPDATE cloud_v2_maintenance_wakes SET finished_at=clock_timestamp(), outcome=$2, worker_found_running=$3,
           changed_since_stop=coalesce($7, changed_since_stop), scrub=coalesce($8, scrub),
           snapshot_available=coalesce($4, snapshot_available), data_expired_at=coalesce($5, data_expired_at),
-          deadline_at=coalesce($5, CASE WHEN $6::timestamptz IS NOT NULL THEN $6::timestamptz + interval '14 days' END, deadline_at)
+          -- Preserve the deadline at claim for the rolling cap. The new observation is in data_expired_at.
+          deadline_at=coalesce(deadline_at, $5, $6::timestamptz + interval '14 days')
         WHERE attempt=$1 AND finished_at IS NULL`,
         [attempt, result.outcome, result.workerFoundRunning ?? false, result.snapshotAvailable ?? null, result.dataExpiredAt ?? null, result.machineStoppedAt ?? null,
           result.changedSinceStop ?? null, result.scrub ?? null]);

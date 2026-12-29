@@ -1,3 +1,5 @@
+import { CLOUD_V2_MAINTENANCE_PER_DAY } from "./maintenance-limits.js";
+export { CLOUD_V2_MAINTENANCE_PER_DAY };
 // Drives cloud v2 workspaces through their transitional states on Boat, and
 // stops idle ones. Every step is idempotent, so a crash or a lost reply only
 // repeats it: creation uses the workspace id as Boat's idempotency key, and
@@ -128,7 +130,6 @@ export const CLOUD_V2_ARCHIVE_BATCH = 200;
 const CLOUD_V2_MISSED_WAKE_NAMED = 50;
 const CLOUD_V2_ORPHAN_PAGE = 1_000;
 const CLOUD_V2_RETENTION_CLOCK_BATCH = 5_000;
-export const CLOUD_V2_MAINTENANCE_PER_DAY = 120;
 /** A maintenance wake's own lease: if our stop fails, Boat archives the machine after this. */
 export const CLOUD_V2_MAINTENANCE_LEASE_SECONDS = 300;
 /** A maintenance mark older than this belongs to a step that died; a user wake or the next claim takes over. */
@@ -324,6 +325,7 @@ export type CloudV2LifecycleDeps = {
   /** CLOUD_V2_RETENTION_ENABLED, with checkpoints configured: a stop probes instead of
    * uploading, and a smaller backup is taken later on a fork. Off, nothing here changes. */
   retention?: boolean;
+  ageRemoval?: boolean;
   /** Retention's cap on backup forks per hour; CLOUD_V2_BACKUP_FORKS_PER_HOUR by default. */
   backupForksPerHour?: number;
   /** Retention S2's shared maintenance budget; CLOUD_V2_MAINTENANCE_PER_HOUR / _PER_DAY by default. */
@@ -1529,14 +1531,18 @@ export class CloudV2Lifecycle {
     await store.retireDisconnectedCopies(CLOUD_V2_ARCHIVE_BATCH);
     if (!this.retention) return;
     await store.startRetentionClocks(CLOUD_V2_RETENTION_CLOCK_BATCH);
-    const { archived } = await store.archiveInactive({ inactiveMs: CLOUD_V2_INACTIVE_ARCHIVE_MS, limit: CLOUD_V2_ARCHIVE_BATCH });
-    if (archived.length) this.deps.logger?.warn(`[cloud-v2] archived ${archived.length} inactive workspace(s)`);
-    const removed = await this.removeBackups();
-    const projects = await store.deleteDepartedProjects(CLOUD_V2_ARCHIVE_BATCH);
-    if (projects.length) this.deps.logger?.warn(`[cloud-v2] deleted ${projects.length} departed member's personal project(s)`);
+    let archivedCount = 0, removed = 0;
+    if (this.deps.ageRemoval) {
+      const { archived } = await store.archiveInactive({ inactiveMs: CLOUD_V2_INACTIVE_ARCHIVE_MS, limit: CLOUD_V2_ARCHIVE_BATCH });
+      archivedCount = archived.length;
+      if (archivedCount) this.deps.logger?.warn(`[cloud-v2] archived ${archivedCount} inactive workspace(s)`);
+      removed = await this.removeBackups();
+      const projects = await store.deleteDepartedProjects(CLOUD_V2_ARCHIVE_BATCH);
+      if (projects.length) this.deps.logger?.warn(`[cloud-v2] deleted ${projects.length} departed member's personal project(s)`);
+    }
     await this.alertMissedWakes();
     await this.sweepOrphanBackups();
-    emitCloudV2Timing(this.deps.timing, { workspaceId: "-", phase: "archive_scan", durationMs: 0, archived: archived.length, removed });
+    emitCloudV2Timing(this.deps.timing, { workspaceId: "-", phase: "archive_scan", durationMs: 0, archived: archivedCount, removed });
   }
 
   /** Retention S4: an archived workspace's backup at its removal date. Phase one clears the row (no key is left
@@ -1589,7 +1595,7 @@ export class CloudV2Lifecycle {
       alert?.(`[cloud-v2] backup orphan sweep refused: ${page.ids.length + page.unparsed} prefix(es) listed but no workspace row exists`);
       return;
     }
-    for (const id of prunable) await storage.prune(id).catch(error =>
+    if (this.deps.ageRemoval) for (const id of prunable) await storage.prune(id).catch(error =>
       this.deps.logger?.warn(`[cloud-v2] orphan backup prune failed (${errorCode(error)}) workspace=${id.slice(0, 8)}`));
     this.orphanUnknown.count += missing.length; this.orphanUnknown.unparsed += page.unparsed;
     for (const id of missing) if (this.orphanUnknown.ids.length < 20) this.orphanUnknown.ids.push(id);

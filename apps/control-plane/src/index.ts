@@ -135,6 +135,8 @@ const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
   relay: processRole === "realtime" || processRole === "combined",
   lifecycle: cloudV2Lifecycle,
 }, securityEventBroker, listenerPool, ...(leasePool ? [computerLockPool ?? undefined, leasePool] : computerLockPool ? [computerLockPool] : [])) : null;
+// Apply the last Cloud Computer edits before this server can plan the first ready copy.
+await cloudV2?.projectsPrepared;
 const stopCloudV2Lifecycle = cloudV2?.lifecycle?.start() ?? (async () => {});
 const stopLocalCommands = cloudV2?.startLocalCommands(workerWakes) ?? (async () => {});
 const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});
