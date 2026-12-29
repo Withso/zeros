@@ -40,6 +40,7 @@ export class CursorBackgroundShells {
   private timer?: NodeJS.Timeout;
   private closed = false;
   private confirmed?: boolean;
+  private retryMs = POLL_MS;
 
   get confirmedIdle(): boolean {
     return this.confirmed === true && !this.closed && !this.running.size && !this.stopping.size && !this.flight;
@@ -107,7 +108,12 @@ export class CursorBackgroundShells {
 
   private schedule(): void {
     clearTimeout(this.timer);
-    if (this.running.size && !this.closed) this.timer = setTimeout(() => void this.look(), this.options.pollMs ?? POLL_MS).unref();
+    if (this.closed || this.options.cursor() === undefined) return;
+    const delay = this.confirmed ? this.options.pollMs ?? POLL_MS : this.retryMs;
+    this.retryMs = this.confirmed ? POLL_MS : Math.min(60_000, delay * 2);
+    if (!this.confirmed || this.running.size) this.timer = setTimeout(() => {
+      if (this.options.cursor() !== undefined) void this.look();
+    }, delay).unref();
   }
 
   private processes(): Promise<Processes> { return (this.options.processes ?? readProcesses)(); }

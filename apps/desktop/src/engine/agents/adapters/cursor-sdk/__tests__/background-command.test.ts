@@ -201,7 +201,10 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
     const row = (chat: string) => rows.get(chats.get(chat)!), output = (chat: string, taskId: string) => gateway.readBackgroundTaskOutput("cursor", chats.get(chat)!, taskId);
     for (const chat of ["one", "two"]) {
       await started(chat);
-      expect(row(chat)).toMatchObject({ waiting: true, tasks: [{ taskType: "cursor_shell", command: expect.stringContaining(file(chat)) }] });
+      // The shell can write its PIDs before Cursor finishes the terminal record.
+      await vi.waitFor(() => expect(row(chat)).toMatchObject({
+        waiting: true, tasks: [{ taskType: "cursor_shell", command: expect.stringContaining(file(chat)) }],
+      }), { timeout: 15_000 });
     }
     expect(row("three")).toBeUndefined();
     const [one, two] = ["one", "two"].map(chat => row(chat)!.tasks[0]!.taskId) as [string, string];
