@@ -11,11 +11,21 @@ type Main = {
 export class DriveControl {
   private bound?: Owner;
   private retiring = false;
+  private missingUntil = 0;
+  private emptyUntil = 0;
+  private readonly quiet = 6 * 3600_000;
   private generation = new AbortController();
   constructor(private main: Main) {}
   changed() {
     const now = this.main.user();
     if (this.bound && (now?.accountId !== this.bound.accountId || now.sessionId !== this.bound.sessionId)) this.reset();
+    if (
+      !this.bound &&
+      now &&
+      !this.retiring &&
+      this.main.write(JSON.stringify({ type: "host.drive.account", account: now.accountId }) + "\n")
+    )
+      this.bound = { accountId: now.accountId, sessionId: now.sessionId };
   }
   retire(user: Owner) {
     if (this.bound?.accountId === user.accountId && this.bound.sessionId === user.sessionId) this.reset();
@@ -27,13 +37,13 @@ export class DriveControl {
   resume() {
     if (!this.retiring) return;
     this.retiring = false;
-    const account = this.main.user()?.accountId;
-    if (account) this.main.write(JSON.stringify({ type: "host.drive.resume", account }) + "\n");
+    this.changed();
   }
   reset() {
     this.generation.abort();
     this.generation = new AbortController();
     if (this.bound) this.main.write('{"type":"host.drive.reset"}\n');
+    this.emptyUntil = 0;
     this.bound = undefined;
   }
   async receive(value: unknown) {
@@ -51,6 +61,14 @@ export class DriveControl {
     this.bound = { accountId: account, sessionId: user.sessionId };
     if (!repositories) {
       reply({});
+      return;
+    }
+    if (Date.now() < this.missingUntil) {
+      reply({ error: "unconfigured" });
+      return;
+    }
+    if (Date.now() < this.emptyUntil) {
+      reply({ data: { grant: null, matches: [], ambiguous: [], noProjects: true } });
       return;
     }
     const { signal } = this.generation;
@@ -75,8 +93,14 @@ export class DriveControl {
       });
       const data = response.ok ? discovery.parse(await response.json()) : undefined;
       this.changed();
-      if (!signal.aborted)
-        reply(data ? { data } : { error: [401, 403, 404].includes(response.status) ? "denied" : "offline" });
+      if (signal.aborted) return;
+      if (response.status === 404) {
+        this.missingUntil = Date.now() + this.quiet;
+        reply({ error: "unconfigured" });
+        return;
+      }
+      if (data?.noProjects) this.emptyUntil = Date.now() + this.quiet;
+      reply(data ? { data } : { error: [401, 403].includes(response.status) ? "denied" : "offline" });
     } catch {
       this.changed();
       if (!signal.aborted) reply({ error: "offline" });

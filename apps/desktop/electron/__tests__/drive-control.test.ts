@@ -59,7 +59,7 @@ it("retires the previous account immediately even when a ticket response arrives
   change();
   control.changed();
   expect(request.mock.calls[0][1].signal?.aborted).toBe(true);
-  expect(JSON.parse(lines.at(-1)!)).toMatchObject({ type: "host.drive.reset" });
+  expect(JSON.parse(lines.at(-2)!)).toMatchObject({ type: "host.drive.reset" });
   resolve(Response.json({ matches: [], ambiguous: [], grant: null }));
   await work;
   expect(lines.some((l) => JSON.parse(l).data)).toBe(false);
@@ -78,5 +78,39 @@ it("keeps the same account offline when refresh cannot reach the server", async 
     },
   });
   await control.receive({ type: "drive.request", id: randomUUID(), account, repositories: [{ repository: "123" }] });
-  expect(JSON.parse(lines[0]).error).toBe("offline");
+  expect(JSON.parse(lines.at(-1)!).error).toBe("offline");
+});
+
+it("announces sign-in from main and invalidates the old account before announcing the next", () => {
+  const { control, account, change, lines } = setup();
+  control.changed();
+  control.changed();
+  change();
+  control.changed();
+  expect(lines.map((line) => JSON.parse(line))).toEqual([
+    { type: "host.drive.account", account },
+    { type: "host.drive.reset" },
+    { type: "host.drive.account", account: expect.any(String) },
+  ]);
+});
+
+it.each(["missing", "no projects"])("does not ask again for six hours (%s)", async (reason) => {
+  const { control, request, ask } = setup();
+  request.mockImplementation(async () =>
+    reason === "missing"
+      ? new Response(null, { status: 404 })
+      : Response.json({ matches: [], ambiguous: [], grant: null, noProjects: true }),
+  );
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    await control.receive(ask);
+    vi.setSystemTime(Date.now() + 3599_000);
+    await control.receive({ ...ask, id: randomUUID(), repositories: [{ repository: "555" }] });
+    expect(request).toHaveBeenCalledOnce();
+    vi.setSystemTime(Date.now() + 6 * 3600_000);
+    await control.receive(ask);
+    expect(request).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

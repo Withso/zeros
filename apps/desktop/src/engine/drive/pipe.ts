@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { answer, type Discovery, type Repository } from "../../../shared/drive-control";
 
-type Result = Discovery | "ready" | "offline" | "denied";
+type Result = Discovery | "ready" | "offline" | "denied" | "unconfigured";
 export class DrivePipe {
   private pending = new Map<string, (value: Result) => void>();
   private closed = false;

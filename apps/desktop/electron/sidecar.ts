@@ -1488,6 +1488,7 @@ async function doSpawnEngine(
         // Bind the secret to the exact child generation whose pipe delivered
         // it. A stale child racing after replacement cannot overwrite state.
         if (state.child === child) state.localToken = authority;
+        driveControl.changed();
         tellOtherComputers();
         return;
       }

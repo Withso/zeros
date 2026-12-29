@@ -27,6 +27,7 @@ export const discovery = z.strictObject({
     )
     .max(100),
   ambiguous: z.array(index).max(100),
+  noProjects: z.boolean().optional(),
   grant: z
     .strictObject({
       drives: z
@@ -45,5 +46,5 @@ export const answer = z.strictObject({
   id: z.uuid(),
   account: z.uuid(),
   data: discovery.optional(),
-  error: z.enum(["denied", "offline"]).optional(),
+  error: z.enum(["denied", "offline", "unconfigured"]).optional(),
 });
