@@ -300,7 +300,7 @@ it.each([
   ["not-a-member", "Your account no longer has access to this computer. Ask its administrator."],
   ["directory-expired", "This computer has been offline too long to check who may use it. Connect it to the internet, then try again."],
   ["access-revoked", "This Mac’s access to that computer has ended. Add it again."],
-  ["relay-full", "This computer has as many devices connected as it can take. Try again when one has left."],
+  ["relay-full", ""],
   ["not-connected", "Couldn’t connect to this machine."],
 ])("says why a computer refused Connect: %s", async (reason, words) => {
   const error = vi.spyOn(toast, "error");
@@ -310,7 +310,8 @@ it.each([
   mount();
   await openMenu();
   await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent === "Connect")!.click());
-  expect(error).toHaveBeenCalledExactlyOnceWith(words);
+  if (words) expect(error).toHaveBeenCalledExactlyOnceWith(words);
+  else expect(error).not.toHaveBeenCalled();
 });
 
 it("closes when the approved host already has saved history and reconnects", async () => {
@@ -856,6 +857,9 @@ it("opens the computer another page asked for, once it is known to be this perso
 
 it.each([
   [{ cause: "relay-host-offline", lastSeen: Date.now() - 7_200_000 }, "Can’t be reached. It may be off or asleep. Last seen 2 hours ago."],
+  [{ cause: "relay-host-offline", expired: true }, "This computer has been offline too long to check who may use it. Connect it to the internet, then try again."],
+  [{ state: "relay-full", cause: "offline" }, "This computer is offline."],
+  [{ state: "relay-full", paused: true }, "Paused by Zeros"],
   [{ cause: "relay-host-stale" }, "Can’t be reached. It may be off or asleep."],
   [{ cause: "relay-unavailable" }, "Zeros can’t be reached."],
   [{ cause: "offline" }, "This computer is offline."],

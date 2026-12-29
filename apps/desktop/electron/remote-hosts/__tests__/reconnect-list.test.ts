@@ -223,11 +223,97 @@ describe("several computers", () => {
       await turn();
     }
 
-    it("keeps the long wait when just looking, with no message to send", async () => {
+    it("is tried every minute while its work is on screen, and every ten once nobody looks", async () => {
+      const world = await left(), { service, tries } = world, waits: (number | null)[] = [];
+      service.watch(OWNER, [id(1)]);
+      world.drop();
+      for (let n = 0; n < 40; n++) { waits.push(await next(world)); tries.at(-1)!.fail(); }
+      expect(waits.slice(0, 5)).toEqual([0, 2, 10, 30, 60]);
+      expect(new Set(waits.slice(5))).toEqual(new Set([60]));
+      await turn();
+      service.watch(OWNER, []);
+      expect([await next(world), tries.at(-1)!.fail(), await next(world)]).toEqual([60, undefined, 600]);
+    });
+
+    it("leaves a hidden window on the long wait when nothing is pending", async () => {
       const world = await left();
+      world.service.watch(OWNER, [id(1)], [], true);
+      await long(world);
+      expect(await next(world)).toBe(600);
+    });
+
+    it.each(["noAccess", "takenOff"] as const)("keeps ordinary waits for %s even with visible queued work", async mark => {
+      const world = await left();
+      world.controller[mark].set(alias(1), true, [alias(1)]);
+      Object.assign(world.controller, { openPromptQueue: () => ({ chats: async () => [{ workspaceId: id(2), chatId: id(3) }] }) });
       world.service.watch(OWNER, [id(1)]);
       await long(world);
       expect(await next(world)).toBe(600);
+    });
+
+    it("checks the queue again and starts short after a brief reconnection with work still waiting", async () => {
+      const world = await left();
+      const chats = vi.fn(async () => [{ workspaceId: id(2), chatId: id(3) }]);
+      Object.assign(world.controller, { openPromptQueue: () => ({ chats }) });
+      await long(world);
+      await next(world);
+      const drop = world.tries.at(-1)!.succeed();
+      await after(2_000);
+      chats.mockClear(); // Admission also reads the queue for delivery.
+      drop();
+      expect(await next(world)).toBe(0);
+      world.tries.at(-1)!.fail();
+      expect(await next(world)).toBe(2);
+      expect(chats).toHaveBeenCalledOnce();
+    });
+
+    it("counts the same failed admission once when wake, unlock and online overlap", async () => {
+      const world = await left();
+      const original = world.controller.connect.bind(world.controller);
+      const admission = original(id(1));
+      const calls = vi.spyOn(world.controller, "connect").mockReturnValue(admission);
+      world.drop();
+      await turn();
+      world.service.reconnect();
+      await turn();
+      world.service.reconnect();
+      await turn();
+      expect(calls).toHaveBeenCalledTimes(3);
+      world.tries.at(-1)!.fail({ state: "unreachable", cause: "relay-host-offline" });
+      await turn();
+      expect(world.service.hosts(OWNER).hosts[0]?.recovering).toBe(true);
+      calls.mockRestore();
+      for (const seconds of [2, 10]) {
+        await after(seconds * 1000);
+        world.tries.at(-1)!.fail({ state: "unreachable", cause: "relay-host-offline" });
+        await turn();
+      }
+      expect(world.service.hosts(OWNER).hosts[0]?.cause).toBe("relay-host-offline");
+    });
+
+    it("does not flash a capacity refusal on a brief break", async () => {
+      const world = await left();
+      world.drop({ state: "relay-full" });
+      await turn();
+      for (const seconds of [2, 10, 0]) {
+        expect(world.service.hosts(OWNER).hosts[0]?.state).not.toBe("relay-full");
+        world.tries.at(-1)!.fail({ state: "relay-full" });
+        await after(seconds * 1_000);
+      }
+      expect(world.service.hosts(OWNER).hosts[0]?.state).toBe("relay-full");
+    });
+
+    it.each(["access-expired", "access-revoked"])("shows a later %s over the previous identity warning", async state => {
+      const world = await left();
+      world.drop();
+      await turn();
+      world.tries.at(-1)!.fail({ state: "device-key-changed" });
+      await turn();
+      const attempt = world.service.connect(OWNER, id(1));
+      await turn();
+      world.tries.at(-1)!.fail({ state });
+      await attempt;
+      expect(world.service.hosts(OWNER).hosts[0]?.state).toBe(state);
     });
 
     it("tries every minute for four hours for an unsent message even when hidden", async () => {

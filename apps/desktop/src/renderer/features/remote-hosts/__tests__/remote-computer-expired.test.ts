@@ -2,6 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { heardOfUpdate } from "../updating-computers";
+import { getOrganizationStoreGeneration } from "../../team/team-store";
 import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../../../platform/bridge/remote-host-bridge";
 import { setRemoteRouter } from "../../../platform/bridge/remote-router";
@@ -65,6 +67,17 @@ it("takes the place of that computer's workspace until it answers, and of no oth
   expect(parent.textContent).toBe("Loading conversation…");
   report({ state: "unreachable", cause: "relay-unavailable" });
   expect(parent.textContent).toBe("Zeros can’t be reached.");
+  report({ state: "device-key-changed", paused: true });
+  expect.soft(parent.textContent).toContain("identity you added");
+  for (const state of ["waiting", "updating"] as const) {
+    report({ connected: true });
+    heardOfUpdate(HOST, "a", getOrganizationStoreGeneration(), { state, available: "2.0.0", version: "1.0.0" });
+    report({ reconnects: true, state: "relay-allowance-used", retryAt: Date.now() + 3600_000 });
+    expect.soft(parent.textContent).toContain("connection allowance");
+    report({ reconnects: true, state: "unreachable", cause: "relay-host-offline" });
+    expect.soft(parent.textContent).toBe(state === "waiting" ? "Can’t be reached. It may be off or asleep." : "Updating to 2.0.0…");
+  }
+  report({ connected: true });
 });
 
 it("says right after a start that it is connecting, and Offline once nobody answered", async () => {

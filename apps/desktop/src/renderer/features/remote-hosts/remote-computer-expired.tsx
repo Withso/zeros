@@ -8,7 +8,7 @@ import { useRemoteChatsKnown } from "../../state/remote-workspace-catalog";
 import { useIsNewRemoteChat } from "../../state/remote-new-chats";
 import { TRANSCRIPT_STATUS_ROW_CLS } from "../agent/composer-shell";
 import { useConnectionLine } from "./connection-line";
-import { CHAT_OFFLINE, CONNECTING, offlineLine } from "./remote-chat-words";
+import { CHAT_OFFLINE, CONNECTING, offlineLine, PAUSED_BY_ZEROS } from "./remote-chat-words";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 
 function expiredComputer(folder: string | null | undefined): string | null {
@@ -104,7 +104,7 @@ export function RemoteChatOffline({ chat, empty = true, active = true, children 
   const explanation = useConnectionLine(host, active);
   if ((!offline && host?.cause !== "offline") || isNew || host?.recovering || host?.expired) return children;
   if (children && !explanation) return children;
-  const text = host?.paused ? line(CHAT_OFFLINE) : explanation ?? (empty ? line(CHAT_OFFLINE) : null);
+  const text = explanation === PAUSED_BY_ZEROS ? line(CHAT_OFFLINE) : explanation ?? (empty ? line(CHAT_OFFLINE) : null);
   return text ? <p role="status" className={TRANSCRIPT_STATUS_ROW_CLS}>{text}</p> : null;
 }
 

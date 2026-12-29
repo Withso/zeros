@@ -8,7 +8,7 @@ import { getOrganizationStoreGeneration } from "../team/team-store";
 const LONGEST_MS = 3 * 60_000;
 
 interface Seen { version: string; pairing: string; account: number; ended?: { at: number; timer: ReturnType<typeof setTimeout> } }
-/** Computers whose last answer to this app was that an update waits or runs. */
+/** Computers whose last answer to this app was that an update is running. */
 const seen = new Map<string, Seen>();
 const listeners = new Set<() => void>();
 let stopFollowing: (() => void) | undefined;
@@ -39,9 +39,8 @@ function follow() {
 /** What a computer said of its own update, or null once this person took it back. */
 export function heardOfUpdate(hostId: string, pairing: string, account: number, said: HostUpdate | "none" | null): void {
   // At night a computer only looks for a newer version, which ends no connection.
-  const moving = said && said !== "none" && said.available && (said.state === "waiting" || said.state === "updating");
   if (account !== getOrganizationStoreGeneration()) return;
-  if (!moving || !said.available) return forget(hostId);
+  if (!said || said === "none" || said.state !== "updating" || !said.available) return forget(hostId);
   const known = seen.get(hostId);
   if (known?.pairing === pairing && known.account === account && known.version === said.available) return;
   forget(hostId);

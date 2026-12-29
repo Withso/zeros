@@ -359,7 +359,7 @@ const EXPIRY_CHECK_MS = 60_000;
 const ZEROS_ASK_MS = 5 * 60_000;
 const LISTED_WAITS_MS = [500, 1_000, 2_000, 4_000];
 const RECONNECTS_AT_ONCE = 3;
-/** Before each try to connect again. After these, and without an end, every ten minutes; every minute for pending work or while Zeros has paused connections. */
+/** Before each try to connect again. After these, and without an end, every ten minutes; every minute for visible or pending work or while Zeros has paused connections. */
 const RECONNECT_WAITS_MS = [0, 2_000, 10_000, 30_000, 120_000, 120_000, 120_000, 120_000, 120_000] as const;
 const RECONNECT_LATER_MS = 600_000, RECONNECT_PENDING_MS = 60_000;
 const PENDING_LIMIT_MS = 4 * 60 * 60_000;
@@ -1110,6 +1110,8 @@ export class RemoteHostsService {
 
   private networkTimer: NodeJS.Timeout | undefined;
   private readonly outages = new Map<string, Outage>();
+  // The controller returns the same failed outcome to every caller that joined an admission.
+  private readonly counted = new WeakSet<object>();
   private lastPublished: RemoteHostView[] | undefined;
   private stagger = 0;
 
@@ -1159,7 +1161,7 @@ export class RemoteHostsService {
     const scan = ++outage.scan;
     try {
       const host = controller.paired().find(entry => entry.pairingAlias === outage.alias);
-      if (!host) return;
+      if (!host || controller.noAccess.aliases().includes(outage.alias) || controller.takenOff.aliases().includes(outage.alias)) return;
       const chats = await controller.openPromptQueue()?.chats({ hostId, accountId, profileId: host.profileId }, {
         deviceId: host.controllerId, pairingId: outage.alias, binding: id => this.opened.get(hostId + "/" + id)?.bindingGeneration,
       });
@@ -1168,8 +1170,9 @@ export class RemoteHostsService {
       outage.queued = !!chats?.length;
       if (saved && outage.queued) outage.until = this.now() + PENDING_LIMIT_MS;
       const attempt = this.tries.get(hostId);
-      if (pending !== this.hasPendingWork(outage) && attempt?.idle !== undefined && attempt.turn >= 4 && !attempt.stop.signal.aborted)
-        this.comeBack(hostId, attempt.turn);
+      if (attempt?.idle === undefined || attempt.turn < 4 || attempt.stop.signal.aborted) return;
+      if (scan === 1 && outage.queued && !saved) this.comeBack(hostId, 0);
+      else if (pending !== this.hasPendingWork(outage)) this.comeBack(hostId, attempt.turn);
     } catch { if (outage.scan === scan) outage.scan = 0; }
   }
 
@@ -1210,6 +1213,8 @@ export class RemoteHostsService {
     this.tries.set(hostId, state);
     if (from >= 4) state.idle = this.now();
     const outage = this.outage(hostId, alias);
+    // A short-lived connection can inherit a long wait before its first new try.
+    if (from >= 4 && !outage.scan) void this.checkQueue(hostId, outage);
     const wanted = () => !signal.aborted && this.generation === generation && !this.sessions.has(hostId) &&
       controller.paired().some(host => host.pairingAlias === alias) && controller.reconnects.aliases().includes(alias);
     const pause = (ms: number) => new Promise<void>(resolve => {
@@ -1225,10 +1230,12 @@ export class RemoteHostsService {
       for (; wanted(); state.turn++) {
         const wait = RECONNECT_WAITS_MS[state.turn] ?? RECONNECT_LATER_MS;
         const pending = this.hasPendingWork(outage);
-        const spread = pending && !forEveryone && !staggered && wait > RECONNECT_PENDING_MS;
+        const fast = (pending || forEveryone || (!this.hidden && this.watched.has(hostId))) &&
+          !controller.noAccess.aliases().includes(alias) && !controller.takenOff.aliases().includes(alias);
+        const spread = fast && pending && !forEveryone && !staggered && wait > RECONNECT_PENDING_MS;
         const delay = spread ? (this.stagger++ % 10) * 1_000 : 0;
         if (spread) staggered = true;
-        if (wait && !controller.status(hostId).reading?.retryAt) await pause(forEveryone || pending ? Math.min(wait, RECONNECT_PENDING_MS - delay) : wait);
+        if (wait && !controller.status(hostId).reading?.retryAt) await pause(fast ? Math.min(wait, RECONNECT_PENDING_MS - delay) : wait);
         for (let until = 0; wanted() && (until = controller.status(hostId).reading?.retryAt ?? 0) > this.now();) {
           state.turn = 0;
           await pause(until - this.now());
@@ -1690,7 +1697,10 @@ export class RemoteHostsService {
       const connected = status.connected && this.sessions.has(host.hostId);
       const prior = this.outages.get(host.hostId);
       const outage = prior?.alias === host.pairingAlias ? prior : undefined;
-      const recovering = !connected && outage?.recovering && !this.offline;
+      const state = status.reading?.state;
+      const ended = state === "access-revoked" || state === "access-expired";
+      const transientFull = state === "relay-full" && (outage?.failures ?? 0) < 3;
+      const recovering = !connected && !ended && outage?.recovering && !this.offline;
       const cause = host.carrier === "local" ? undefined : this.offline ? "offline" : !connected ? outage?.cause : undefined;
       return {
         hostId: host.hostId,
@@ -1702,7 +1712,7 @@ export class RemoteHostsService {
         lastSeen: host.lastSeen,
         repositoryLabels: controller.repositoryLabels(host.hostId),
         connected,
-        state: connected ? null : outage?.warning ?? status.reading?.state ?? null,
+        state: connected ? null : ended ? state : outage?.warning ?? (transientFull ? "unreachable" : state ?? null),
         ...(recovering && { recovering: true as const }),
         ...(cause && { cause }),
         ...(!connected && reconnects.includes(host.pairingAlias) && status.reading?.retryAt !== undefined ? { retryAt: status.reading.retryAt } : {}),
@@ -2030,11 +2040,12 @@ export class RemoteHostsService {
       return refuse("revalidating");
     }
     if (!outcome.ok) {
-      if (host.carrier !== "local") {
+      if (host.carrier !== "local" && !this.counted.has(outcome)) {
+        this.counted.add(outcome);
         const outage = this.outage(hostId, host.pairingAlias);
         const { state, cause } = outcome.reading;
         if (state === "device-key-changed" || state === "ssh-key-changed") outage.warning = state;
-        if (state !== "unreachable" || remoteHostRefused(outcome.reading) || cause === "remote-access-paused" || ++outage.failures >= 3) {
+        if ((state !== "unreachable" && state !== "relay-full") || remoteHostRefused(outcome.reading) || cause === "remote-access-paused" || ++outage.failures >= 3) {
           outage.recovering = false;
           if (cause === "relay-host-offline" || cause === "relay-host-stale" || cause === "relay-unavailable" || cause === "relay-disconnected" || cause === "update-required")
             outage.cause = cause;
@@ -2075,7 +2086,7 @@ export class RemoteHostsService {
         if (remoteHostStateBlocksExecution(reading.state)) this.deps.notices?.lost(hostId);
         this.accessEnded(hostId, reading);
         if (host.carrier !== "local")
-          this.outage(hostId, host.pairingAlias, reading.state === "unreachable" && !remoteHostRefused(reading) && reading.cause !== "remote-access-paused");
+          this.outage(hostId, host.pairingAlias, reading.state === "relay-full" || reading.state === "unreachable" && !remoteHostRefused(reading) && reading.cause !== "remote-access-paused");
         this.kept.set(hostId, host.pairingAlias);
         this.publish();
         this.comeBack(hostId, this.now() - since < HELD_MS ? (this.tries.get(hostId)?.turn ?? -1) + 1 : 0);

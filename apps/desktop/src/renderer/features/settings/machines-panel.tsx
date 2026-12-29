@@ -113,7 +113,7 @@ function MachineRow({ machine, active, onAdd, onForget, onRemove, onOpen }: { ac
       <DropdownMenuContent align="end">
         {!machine.connected && !machine.takenOff && <DropdownMenuItem onSelect={() => {
           setBusy(true);
-          void connectMachine(machine).then(result => { if (result && !result.ok && result.reason !== "relay-allowance-used") toast.error(connectRefusal(result.reason, machine.organizationId === null)); }, () => toast.error(connectRefusal()))
+          void connectMachine(machine).then(result => { if (result && !result.ok && result.reason !== "relay-allowance-used" && result.reason !== "relay-full") toast.error(connectRefusal(result.reason, machine.organizationId === null)); }, () => toast.error(connectRefusal()))
             .finally(() => setBusy(false));
         }}>Connect</DropdownMenuItem>}
         {mayDisconnect(machine) && <EndingItem what="disconnect" onSelect={() => void disconnect(machine, setBusy)} />}
