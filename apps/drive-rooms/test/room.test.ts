@@ -361,3 +361,261 @@ it("closes old grants, allows an immediate rejoin and ignores delayed removal on
   fresh.send("renew", { ticket: ticket(id, "mac", { revision: 10 }) });
   await fresh.closed;
 });
+
+it("records only the signed account on each version, including its agent and a shared machine", async () => {
+  const drive = crypto.randomUUID(),
+    account = crypto.randomUUID(),
+    other = crypto.randomUUID();
+  const a = await connect(h, drive, "a", { account });
+  const b = await connect(h, drive, "b", { account: other, person: true });
+  const shared = await connect(h, drive, "shared");
+  try {
+    let base: string | null = null;
+    for (const client of [a, b, shared]) {
+      client.send("save", {
+        entries: [
+          {
+            ...entry("note", crypto.randomUUID(), base),
+            author: "untrusted",
+            person: true,
+            account: other,
+          },
+        ],
+      });
+      base = (await client.next("answers")).answers[0].newest.id;
+    }
+    shared.send("history", { fileId: base!.split(":")[0] });
+    expect((await shared.next("history")).versions).toMatchObject([
+      { person: null, who: "agent", author: null },
+      { person: other, who: "person", author: null },
+      { person: account, who: "agent", author: null },
+    ]);
+  } finally {
+    a.close();
+    b.close();
+    shared.close();
+  }
+});
+
+it("keeps every contributor of an addition group, even in a single minute", async () => {
+  const drive = crypto.randomUUID(),
+    account = crypto.randomUUID();
+  const first = await connect(h, drive, "mac", { account });
+  const second = await connect(h, drive, "shared");
+  for (const c of [first, second]) {
+    c.send("save", { entries: [{ ...entry("log", "message"), operation: "add", author: "Claude" }] });
+    await c.next("answers");
+  }
+  second.send("list");
+  const [file] = (await second.next("list")).files;
+  second.send("contributors", { versionId: file.id });
+  expect(await second.next("contributors")).toMatchObject({
+    pieces: [
+      { person: null, author: "Claude" },
+      { person: account, author: "Claude" },
+    ],
+  });
+  first.close();
+  second.close();
+});
+
+it("moves a folder atomically, preserving ids, replay and offline edits across restart", async () => {
+  const drive = crypto.randomUUID();
+  let c = await connect(h, drive, "a");
+  c.send("save", { entries: [entry("dir/a", "original"), entry("dir/sub/b", "b"), entry("busy", "x")] });
+  const [a, b] = (await c.next("answers")).answers.map((x) => x.newest);
+  const rename = { operation: "rename", path: "dir", name: "Notes", folder: true, saveId: crypto.randomUUID() };
+  c.send("save", { entries: [{ ...rename, name: "BUSY" }, rename] });
+  expect((await c.next("answers")).answers).toMatchObject([{ code: "taken" }, { result: "same" }]);
+  await h.inspect(drive).restart();
+  await c.closed;
+  c = await connect(h, drive, "a");
+  c.send("list", { after: 3 });
+  expect((await c.next("list")).files).toMatchObject([
+    { id: a.id, path: "Notes/a", change: 4, text: "original" },
+    { id: b.id, path: "Notes/sub/b", change: 5, text: "b" },
+  ]);
+  c.send("save", {
+    entries: [entry("dir/a", "replacement"), rename, { ...rename, name: "other" }, entry("dir/a", "edited", a.id)],
+  });
+  expect((await c.next("answers")).answers).toMatchObject([
+    { result: "saved" },
+    { result: "same" },
+    { code: "reused" },
+    { newest: { file_id: a.file_id, path: "Notes/a", number: 2 } },
+  ]);
+  c.send("read", { path: "dir/a" });
+  expect((await c.next("read")).text).toBe("replacement");
+  c.send("history", { fileId: a.file_id });
+  expect((await c.next("history")).versions).toMatchObject([{ parent_id: a.id }, { id: a.id }]);
+  c.close();
+});
+
+it("checks a single rename against the file identity and protected paths", async () => {
+  const c = await connect(h, crypto.randomUUID(), "a", { organization: true });
+  c.send("save", { entries: [entry("note", "body")] });
+  const file = (await c.next("answers")).answers[0].newest;
+  const rename = { operation: "rename", path: "note", name: "Note", fileId: file.file_id, saveId: crypto.randomUUID() };
+  c.send("save", { entries: [{ ...rename, fileId: crypto.randomUUID() }, { ...rename, name: "aGENTS.md" }, rename] });
+  expect((await c.next("answers")).answers).toMatchObject([
+    { code: "gone" },
+    { code: "rights" },
+    { newest: { path: "Note", id: file.id } },
+  ]);
+  c.close();
+});
+
+it("undoes one deletion group across batches without replacing newer files", async () => {
+  const drive = crypto.randomUUID(),
+    groupId = crypto.randomUUID();
+  const c = await connect(h, drive, "a");
+  c.send("save", { entries: ["a", "b", "c"].map((name) => entry("dir/" + name, name)) });
+  const files = (await c.next("answers")).answers.map((x) => x.newest);
+  const deletions = files.map((f) => ({
+    operation: "delete",
+    saveId: crypto.randomUUID(),
+    groupId,
+    groupFolder: "dir",
+    fileId: f.file_id,
+    base: f.id,
+  }));
+  for (const entries of [deletions.slice(0, 1), deletions.slice(1)]) {
+    c.send("save", { entries });
+    await c.next("answers");
+  }
+  c.send("list", { bin: true });
+  const bin = (await c.next("list")).files;
+  expect(bin).toMatchObject(files.map(() => ({ groupId, groupFolder: "dir", groupCount: 3 })));
+  c.send("save", {
+    entries: [entry("dir/a", "new"), { operation: "restore", versionId: bin[1].id, saveId: crypto.randomUUID() }],
+  });
+  const restored = (await c.next("answers")).answers[1].newest;
+  c.send("save", { entries: [entry("dir/b", "edited", restored.id)] });
+  await c.next("answers");
+  const reader = await connect(h, drive, "reader", { write: false });
+  reader.send("undoDelete", { groupId });
+  expect((await reader.next("error")).code).toBe("rights");
+  for (const count of [2, 0]) {
+    c.send("undoDelete", { groupId });
+    expect(await c.next("undoDelete")).toMatchObject({ count, more: false });
+  }
+  c.send("list");
+  const live = (await c.next("list")).files;
+  expect(live.map((x) => x.text).sort()).toEqual(["a", "c", "edited", "new"]);
+  expect(live.find((x) => x.path === "dir/a")?.text).toBe("new");
+  reader.close();
+  c.close();
+});
+
+it("labels desktop typing without granting permission to edit shared instructions", async () => {
+  const account = crypto.randomUUID();
+  const c = await connect(h, crypto.randomUUID(), "desktop-session", { account, organization: true });
+  c.send("save", { entries: ["note", "AGENTS.md"].map((path) => ({ ...entry(path, "text"), person: true })) });
+  expect((await c.next("answers")).answers).toMatchObject([
+    { newest: { who: "person", person: account } },
+    { code: "rights" },
+  ]);
+  c.close();
+});
+
+it("keeps one folder group across pages and resumes a partial undo after restart", async () => {
+  const drive = crypto.randomUUID(),
+    groupId = crypto.randomUUID();
+  let c = await connect(h, drive, "a");
+  for (let page = 0; page < 2; page++) {
+    c.send("save", { entries: Array.from({ length: 130 }, (_, i) => entry("many/" + page + "-" + i, "hi")) });
+    const entries = (await c.next("answers")).answers.map(({ newest: f }) => ({
+      operation: "delete",
+      fileId: f.file_id,
+      base: f.id,
+      groupId,
+      groupFolder: "many",
+      saveId: crypto.randomUUID(),
+    }));
+    c.send("save", { entries });
+    await c.next("answers");
+  }
+  c.send("list", { bin: true, after: 516 });
+  expect((await c.next("list")).files).toMatchObject(Array.from({ length: 4 }, () => ({ groupCount: 260, groupId })));
+  c.send("undoDelete", { groupId });
+  expect(await c.next("undoDelete")).toMatchObject({ count: 128, more: true });
+  await h.inspect(drive).restart();
+  await c.closed;
+  c = await connect(h, drive, "a");
+  for (const count of [128, 4]) {
+    c.send("undoDelete", { groupId });
+    expect(await c.next("undoDelete")).toMatchObject({ count, more: count === 128 });
+  }
+  c.send("list", { bin: true });
+  expect((await c.next("list")).files).toHaveLength(0);
+  c.close();
+});
+
+it("validates the last page of a rename before moving the first, then moves every page", async () => {
+  const drive = crypto.randomUUID(),
+    c = await connect(h, drive, "a");
+  const last = "d/" + ("z".repeat(240) + "/").repeat(4) + "end";
+  c.send("save", { entries: Array.from({ length: 200 }, (_, i) => entry("d/" + i, "ok")).concat(entry(last, "end")) });
+  expect((await c.next("answers")).counter).toBe(201);
+  const rename = { operation: "rename", path: "d", folder: true, saveId: crypto.randomUUID() };
+  c.send("save", { entries: [{ ...rename, name: "x".repeat(100) }] });
+  expect(await c.next("answers")).toMatchObject({ counter: 201, answers: [{ code: "name" }] });
+  c.send("save", { entries: [{ ...rename, name: "docs" }] });
+  expect((await c.next("answers")).counter).toBe(402);
+  c.send("list", { after: 201 });
+  const files = (await c.next("list")).files;
+  expect(files).toHaveLength(201);
+  expect(files.every((f) => f.path.startsWith("docs/"))).toBe(true);
+  c.close();
+});
+
+it("accepts a verified retired base after its path moved and was reused", async () => {
+  const drive = crypto.randomUUID(),
+    c = await connect(h, drive, "a");
+  const first = entry("old", "a\nb\n");
+  c.send("save", { entries: [first] });
+  const base = (await c.next("answers")).answers[0].newest;
+  c.send("save", {
+    entries: [
+      entry("old", "A\nb\n", base.id),
+      { operation: "rename", fileId: base.file_id, path: "old", name: "new", saveId: crypto.randomUUID() },
+      entry("old", "replacement"),
+    ],
+  });
+  await c.next("answers");
+  await h.inspect(drive).cleanup(Date.now() + 25 * 3600000);
+  const late = entry("old", "a\nB\n", base.id);
+  c.send("save", { entries: [late] });
+  expect((await c.next("answers")).answers[0].result).toBe("need");
+  c.send("start", { entries: [{ ...late, start: first }] });
+  expect((await c.next("answers")).answers[0]).toMatchObject({ result: "merged", newest: { path: "new" } });
+  c.send("read", { path: "new" });
+  expect((await c.next("read")).text).toBe("A\nB\n");
+  c.close();
+});
+
+it("lets the same account finish a deletion after sign-in, and refuses a different account", async () => {
+  const drive = crypto.randomUUID(),
+    account = crypto.randomUUID(),
+    groupId = crypto.randomUUID();
+  const first = await connect(h, drive, "desktop-previous", { account });
+  first.send("save", { entries: [entry("a", "a"), entry("b", "b")] });
+  const [a, b] = (await first.next("answers")).answers.map(({ newest: f }) => ({
+    operation: "delete",
+    fileId: f.file_id,
+    base: f.id,
+    saveId: crypto.randomUUID(),
+    groupId,
+  }));
+  first.send("save", { entries: [a] });
+  await first.next("answers");
+  first.close();
+  const other = await connect(h, drive, "desktop-other", { account: crypto.randomUUID() });
+  other.send("save", { entries: [b] });
+  expect((await other.next("answers")).answers[0].code).toBe("reused");
+  other.close();
+  const next = await connect(h, drive, "desktop-next", { account });
+  next.send("save", { entries: [b] });
+  expect((await next.next("answers")).answers[0].result).toBe("deleted");
+  next.close();
+});

@@ -2,6 +2,8 @@ import { encodeReceipt, findReceipt, keyBytes, pack, records, split, timestamp }
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
+  renameTarget,
+  replay,
   prepare,
   localLimits,
   combine,
@@ -36,11 +38,13 @@ type FileRow = { meta: string; path: string; deleted_at: number | null };
 function head(row: FileRow | undefined): Entry | undefined {
   if (row) return { ...JSON.parse(row.meta), path: row.path, deleted_at: row.deleted_at };
 }
-const heads = "SELECT v.meta,f.path,f.deleted_at FROM files f JOIN versions v ON v.file=f.file AND v.seq=f.seq ";
+const heads =
+  "SELECT v.meta,f.path,f.deleted_at FROM files f JOIN versions v ON v.file=f.file AND v.seq=coalesce(f.version_seq,f.seq) ";
 const listing =
-  "SELECT v.meta,f.path,f.deleted_at,typeof(v.data)='text' packed FROM files f CROSS JOIN versions v ON v.file=f.file AND v.seq=f.seq ";
-function listed(row: FileRow & { packed: number }): Entry & { packed?: true } {
+  "SELECT f.seq,v.meta,f.path,f.deleted_at,typeof(v.data)='text' packed FROM files f CROSS JOIN versions v ON v.file=f.file AND v.seq=coalesce(f.version_seq,f.seq) ";
+function listed(row: FileRow & { packed: number; seq: number }): Entry & { packed?: true } {
   const file = head(row)!;
+  file.change = row.seq;
   return row.packed ? { ...file, packed: true } : file;
 }
 const day = 86400000;
@@ -73,14 +77,25 @@ export class Storage implements DriveView {
   private cached?: { id: string; bytes: Uint8Array };
   constructor(private sql: SqlStorage) {
     for (const q of [
-      "CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY,k TEXT,path TEXT NOT NULL,seq INTEGER NOT NULL,deleted_at INTEGER,bulk INTEGER DEFAULT 0) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY,k TEXT,path TEXT NOT NULL,seq INTEGER NOT NULL,deleted_at INTEGER,bulk INTEGER DEFAULT 0,version_seq INTEGER,group_id TEXT) WITHOUT ROWID",
       "CREATE UNIQUE INDEX IF NOT EXISTS live ON files(k) WHERE k IS NOT NULL",
       "CREATE INDEX IF NOT EXISTS changed ON files(seq)",
       "CREATE TABLE IF NOT EXISTS versions(file TEXT,seq INTEGER,number INTEGER,meta TEXT,data BLOB,fragment INTEGER,anchor BLOB,PRIMARY KEY(file,seq)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS renames(file TEXT,k TEXT,seq INTEGER,PRIMARY KEY(file,k)) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS receipts(lower TEXT PRIMARY KEY,items BLOB NOT NULL) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY,sign TEXT,forgotten INTEGER)",
     ])
       sql.exec(q);
+    // A move advances the list cursor without changing the version id.
+    const columns = sql.exec("PRAGMA table_info(files)").toArray();
+    if (!columns.some((c) => c.name === "version_seq")) sql.exec("ALTER TABLE files ADD COLUMN version_seq INTEGER");
+    if (!columns.some((c) => c.name === "group_id")) {
+      sql.exec("ALTER TABLE files ADD COLUMN group_id TEXT");
+      sql.exec(
+        "UPDATE files SET group_id=(SELECT json_extract(meta,'$.save_id') FROM versions WHERE versions.file=files.file AND versions.seq=files.seq) WHERE deleted_at IS NOT NULL",
+      );
+    }
+    sql.exec("CREATE INDEX IF NOT EXISTS deleted_group ON files(group_id,seq) WHERE group_id IS NOT NULL");
     this.run("INSERT OR IGNORE INTO state VALUES(1,?,0)", crypto.randomUUID());
     const state = this.run<{ sign: string; forgotten: number }>("SELECT * FROM state")[0];
     this.sign = state.sign;
@@ -102,7 +117,7 @@ export class Storage implements DriveView {
   liveBytes() {
     return Number(
       this.run(
-        "SELECT coalesce(sum(json_extract(v.meta,'$.bytes')),0) total FROM files f CROSS JOIN versions v ON v.file=f.file AND v.seq=f.seq WHERE f.k IS NOT NULL",
+        "SELECT coalesce(sum(json_extract(v.meta,'$.bytes')),0) total FROM files f CROSS JOIN versions v ON v.file=f.file AND v.seq=coalesce(f.version_seq,f.seq) WHERE f.k IS NOT NULL",
       )[0].total,
     );
   }
@@ -120,6 +135,53 @@ export class Storage implements DriveView {
   }
   head(file: string) {
     return head(this.run<FileRow>(heads + "WHERE f.file=?", file)[0]);
+  }
+  renamed(file: string, key: string, since: number) {
+    return !!this.run("SELECT 1 FROM renames WHERE file=? AND k=? AND seq>?", file, key, since).length;
+  }
+  rename(drive: string, saveId: string, path: string, name: string, file: string | null, now: number) {
+    const request = JSON.stringify(["rename", path, name, file]);
+    const done = replay(this, { drive, saveId }, request);
+    if (done) return done;
+    const from = pathKey(path);
+    type Member = { id: string; path: string; k: string };
+    const page = (after: string) =>
+      file === null
+        ? this.run<Member>("SELECT file id,path,k FROM files WHERE k>? AND k<? ORDER BY k LIMIT 128", after, from + "0")
+        : this.run<Member>("SELECT file id,path,k FROM files WHERE file=? AND k=?", file, from);
+    const members = page(from + "/");
+    if (!members.length) throw new Refusal("gone", "The file or folder has moved.");
+    const target = renameTarget(this, path, name, file === null, members.length);
+    // Validate the entire subtree before publication. Seek the same pages
+    // again inside this transaction so memory stays bounded at 100k names.
+    function* moves(counter: number) {
+      let rows = members;
+      for (;;) {
+        for (const row of rows) yield target.move(row, ++counter);
+        if (rows.length < 128) return;
+        rows = page(rows[rows.length - 1].k);
+      }
+    }
+    for (const move of moves(this.counter)) {
+      if (move.change > this.counter + limits.files) throw new Refusal("full", "Too many files.");
+    }
+    for (const move of moves(this.counter)) {
+      if (move.key !== move.oldKey)
+        this.run("INSERT OR REPLACE INTO renames VALUES(?,?,?)", move.file, move.oldKey, move.change);
+      this.run(
+        "UPDATE files SET k=?,path=?,version_seq=coalesce(version_seq,seq),seq=? WHERE file=?",
+        move.key,
+        move.path,
+        move.change,
+        move.file,
+      );
+      this.counter = move.change;
+    }
+    this.listRevision++;
+    const first = members[0].id;
+    const receipt: Receipt = { drive_id: drive, request, result: "same", file_id: first, saved_id: null };
+    this.pending.set(saveId, { key: saveId, receipt, at: now });
+    return { result: receipt.result, newest: this.head(first), saved: null };
   }
   version(id: string, localOnly = false): Version | undefined {
     if (this.supplied?.version.id === id) return this.supplied.version;
@@ -263,17 +325,33 @@ export class Storage implements DriveView {
     );
     if (this.cached?.id === v.id) this.cached = undefined;
   }
+  deleted(groupId: string, limit: number) {
+    return this.run<FileRow>(heads + "WHERE f.group_id=? ORDER BY f.seq LIMIT ?", groupId, limit).map(
+      (row) => head(row)!,
+    );
+  }
   list(bin = false, after = 0, limit = 256) {
-    return this.run<FileRow & { packed: number }>(
+    const files = this.run<FileRow & { packed: number; seq: number }>(
       listing + "WHERE f.deleted_at IS " + (bin ? "NOT NULL" : "NULL") + " AND f.seq>? ORDER BY f.seq LIMIT ?",
       after,
       limit,
     ).map(listed);
+    if (!bin) return files;
+    const counts = new Map<string, number>();
+    return files.map((file) => {
+      const groupId = file.groupId ?? file.save_id;
+      const groupCount =
+        counts.get(groupId) ?? Number(this.run("SELECT count(*) n FROM files WHERE group_id=?", groupId)[0].n);
+      counts.set(groupId, groupCount);
+      return { ...file, groupId, groupCount };
+    });
   }
   changes(after: number, limit = 256) {
-    return this.run<FileRow & { packed: number }>(listing + "WHERE f.seq>? ORDER BY f.seq LIMIT ?", after, limit).map(
-      listed,
-    );
+    return this.run<FileRow & { packed: number; seq: number }>(
+      listing + "WHERE f.seq>? ORDER BY f.seq LIMIT ?",
+      after,
+      limit,
+    ).map(listed);
   }
   history(file: string, before = Number.MAX_SAFE_INTEGER, limit = 256) {
     return this.run(
@@ -282,6 +360,24 @@ export class Storage implements DriveView {
       before,
       limit,
     ).map((r) => JSON.parse(String(r.meta)) as Version);
+  }
+  contributors(id: string, before: number) {
+    const v = this.version(id);
+    if (v?.kind !== "added") return [];
+    // Pieces of one append group are consecutive for this file. An older
+    // version id pins the end even while another writer extends the group.
+    const pieces = [];
+    for (const row of this.run(
+      "SELECT meta,CASE WHEN typeof(data)='text' THEN json_extract(data,'$.fragment') ELSE length(data) END n FROM versions WHERE file=? AND seq<? ORDER BY seq DESC LIMIT 256",
+      v.file_id,
+      Math.min(before, v.change + 1),
+    )) {
+      const piece = JSON.parse(String(row.meta)) as Version;
+      if (piece.number !== v.number) break;
+      const { person, who, author, chat_id, workspace_id, created_at, change } = piece;
+      pieces.push({ person, who, author, chat_id, workspace_id, created_at, change, bytes: Number(row.n) });
+    }
+    return pieces;
   }
   apply(
     op: Operation,
@@ -301,6 +397,18 @@ export class Storage implements DriveView {
       const prepared = prepare(this, op, now, limits);
       if ("answer" in prepared) return prepared.answer;
       const { head: current, merge, read } = prepared;
+      if (op.operation === "delete" && op.groupId) {
+        if (op.groupFolder && !pathKey(current!.path).startsWith(pathKey(op.groupFolder) + "/"))
+          throw new Refusal("gone", "The file has moved.");
+        const [member] = this.deleted(op.groupId, 1);
+        if (
+          member &&
+          (member.groupFolder !== op.groupFolder ||
+            (!member.person && member.machine_id !== op.writer.machineId) ||
+            member.person !== op.writer.person)
+        )
+          throw new Refusal("reused", "This deletion group belongs to another operation.");
+      }
       const load = (v: Version) => (v.bytes > inline ? (objects ??= new Objects()).read(v) : this.read(v.id, objects));
       const before = merge?.current ?? (op.operation === "add" ? read : undefined);
       const previous = before ? load(before) : undefined;
@@ -347,6 +455,10 @@ export class Storage implements DriveView {
       for (const v of rows) {
         v.id = ids.get(v.id)!;
         if (v.second_parent_id) v.second_parent_id = ids.get(v.second_parent_id) ?? v.second_parent_id;
+        if (op.operation === "delete") {
+          v.groupId = op.groupId ?? op.saveId;
+          v.groupFolder = op.groupFolder;
+        }
         const payload =
           v.kind === "added"
             ? plan.addition!.fragment
@@ -384,23 +496,24 @@ export class Storage implements DriveView {
         const path = paths.get(v.file_id) ?? current!.path;
         if (v.kind === "deleted") {
           this.run(
-            "UPDATE files SET k=NULL,seq=?,deleted_at=?,bulk=? WHERE file=?",
+            "UPDATE files SET k=NULL,version_seq=NULL,seq=?,deleted_at=?,bulk=?,group_id=? WHERE file=?",
             v.change,
             now,
             Number(bulk),
+            v.groupId!,
             v.file_id,
           );
           this.live--;
         } else if (paths.has(v.file_id)) {
           this.run(
-            "INSERT INTO files VALUES(?,?,?,?,NULL,0) ON CONFLICT(file) DO UPDATE SET k=excluded.k,path=excluded.path,seq=excluded.seq,deleted_at=NULL,bulk=0",
+            "INSERT INTO files(file,k,path,seq,deleted_at,bulk) VALUES(?,?,?,?,NULL,0) ON CONFLICT(file) DO UPDATE SET k=excluded.k,path=excluded.path,seq=excluded.seq,version_seq=NULL,group_id=NULL,deleted_at=NULL,bulk=0",
             v.file_id,
             pathKey(path),
             path,
             v.change,
           );
           this.live++;
-        } else this.run("UPDATE files SET seq=? WHERE file=?", v.change, v.file_id);
+        } else this.run("UPDATE files SET version_seq=NULL,seq=? WHERE file=?", v.change, v.file_id);
       }
       if (plan.addition && saved) this.cached = { id: saved.id, bytes: combined!.bytes };
       this.counter += rows.length;
@@ -439,7 +552,7 @@ export class Storage implements DriveView {
       latest: number;
     }>(
       `
-      SELECT v.file,v.seq,v.meta,f.deleted_at,f.bulk,f.seq latest FROM versions v
+      SELECT v.file,v.seq,v.meta,f.deleted_at,f.bulk,coalesce(f.version_seq,f.seq) latest FROM versions v
       CROSS JOIN files f ON f.file=v.file WHERE (v.file,v.seq)<(?,?)
       ORDER BY v.file DESC,v.seq DESC LIMIT 80`,
       s.file,
@@ -453,6 +566,7 @@ export class Storage implements DriveView {
       delete s.expiring;
       if (!this.run("SELECT 1 FROM files WHERE file=? AND seq=?", s.file, seq).length) return;
       this.run("DELETE FROM versions WHERE file=? AND seq=?", s.file, seq);
+      this.run("DELETE FROM renames WHERE file=?", s.file);
       this.run("DELETE FROM files WHERE file=?", s.file);
       this.listRevision++;
       this.forgotten = Math.max(this.forgotten, seq);

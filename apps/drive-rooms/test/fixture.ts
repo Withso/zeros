@@ -318,7 +318,7 @@ export class Room extends Real {
           ...digest,
         };
         sql.exec("INSERT INTO versions VALUES(?,?,?,?,?,0,NULL)", file, n, 1, JSON.stringify(v), bytes);
-        sql.exec("INSERT INTO files VALUES(?,?,?,?,NULL,0)", file, path.toLowerCase(), path, n);
+        sql.exec("INSERT INTO files(file,k,path,seq,deleted_at,bulk) VALUES(?,?,?,?,NULL,0)", file, path.toLowerCase(), path, n);
       }
     });
     this.restart();

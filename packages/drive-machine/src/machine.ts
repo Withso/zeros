@@ -159,7 +159,8 @@ class Replica {
           socket.close();
           return;
         }
-        this.db.receive(msg.files, { sign: this.sign, counter: msg.counter });
+        const moved = this.db.receive(msg.files, { sign: this.sign, counter: msg.counter });
+        for (const key of moved) this.touch(key);
         for (const file of msg.files) this.touch(file.path);
         for (const [key, counter] of this.waiting)
           if (counter <= msg.counter) {

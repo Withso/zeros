@@ -523,3 +523,27 @@ it("waits for large writes to settle before journaling", async () => {
   await expect.poll(() => a.list(d).length).toBe(1);
   expect((await h.inspect(d).stats()).counter).toBe(1);
 });
+
+it("removes the old copy when several remote renames arrive together", async () => {
+  const d = "moves",
+    folder = root(d, "reader");
+  const {
+    c,
+    versions: [v],
+  } = await seed(d, "old");
+  const m = await open(d, "reader");
+  await expect.poll(() => read(join(folder, "old"))).toBe("initial");
+  const rename = (path: string, name: string) => ({
+    operation: "rename",
+    fileId: v.file_id,
+    saveId: crypto.randomUUID(),
+    path,
+    name,
+  });
+  c.send("save", { entries: [rename("old", "middle"), rename("middle", "new")] });
+  expect((await c.next("answers")).counter).toBe(3);
+  await expect.poll(() => read(join(folder, "new"))).toBe("initial");
+  await expect.poll(() => existsSync(join(folder, "old"))).toBe(false);
+  expect(m.list(d).map((x) => x.path)).toEqual(["new"]);
+  c.close();
+});

@@ -64,6 +64,7 @@ export class Journal {
       PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS cursor(sign TEXT,counter INTEGER);
       CREATE TABLE IF NOT EXISTS heads(k TEXT PRIMARY KEY, change INTEGER, value TEXT) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS identity ON heads(json_extract(value,'$.file_id'));
       CREATE TABLE IF NOT EXISTS copies(place TEXT,k TEXT,path TEXT,id TEXT,file TEXT,hash TEXT,size INTEGER,original BLOB,PRIMARY KEY(place,k)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS saves(n INTEGER PRIMARY KEY,place TEXT,k TEXT,path TEXT,uuid TEXT,hash TEXT,size INTEGER,base TEXT,file TEXT,data BLOB);
       CREATE TABLE IF NOT EXISTS installing(place TEXT,k TEXT,device INTEGER,inode INTEGER,id TEXT,file TEXT,hash TEXT,PRIMARY KEY(place,k)) WITHOUT ROWID;
@@ -113,11 +114,18 @@ export class Journal {
     });
   }
   receive(files: Head[], cursor?: { sign: string; counter: number }) {
+    const moved: string[] = [];
     this.transaction(() => {
       for (const f of files) {
         const key = pathKey(checkPath(f.path));
         const bytes = payload(f);
         if (bytes) verify(f, bytes);
+        // The room coalesces changes. A sleeping machine may miss every
+        // intermediate name, including the one just before a deletion.
+        const old = this.sql(
+          "DELETE FROM heads WHERE json_extract(value,'$.file_id')=? AND k<>? AND change<? RETURNING k",
+        ).all(f.file_id, key, f.change) as { k: string }[];
+        for (const row of old) moved.push(row.k);
         if (f.deleted_at !== null) {
           this.sql("DELETE FROM heads WHERE k=? AND change<=? AND json_extract(value,'$.file_id')=?").run(
             key,
@@ -134,6 +142,7 @@ export class Journal {
         this.sql("INSERT INTO cursor VALUES(?,?)").run(cursor.sign, cursor.counter);
       }
     });
+    return moved;
   }
   head(key: string) {
     const row = this.sql("SELECT value FROM heads WHERE k=?").get(key) as { value: string } | undefined;

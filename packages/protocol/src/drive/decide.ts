@@ -1,5 +1,6 @@
 export interface Writer {
   who: "person" | "agent" | "app";
+  person?: string | null;
   author?: string;
   chatId?: string;
   workspaceId?: string;
@@ -17,6 +18,7 @@ export interface Version extends Content {
   parent_id: string | null;
   second_parent_id: string | null;
   who: Writer["who"];
+  person?: string | null;
   author: string | null;
   chat_id: string | null;
   workspace_id: string | null;
@@ -25,6 +27,8 @@ export interface Version extends Content {
   replaced_at: number | null;
   change: number;
   save_id: string;
+  groupId?: string;
+  groupFolder?: string;
 }
 export interface Entry extends Version {
   path: string;
@@ -76,6 +80,7 @@ export function decide({ edit, head, writer, base, saveId, now, counter, ids }: 
       parent_id: parent,
       second_parent_id: second,
       who: beside ? beside.who : writer.who,
+      ...(writer.person !== undefined && { person: beside ? (beside.person ?? null) : writer.person }),
       author: beside ? beside.author : (writer.author ?? null),
       chat_id: beside ? beside.chat_id : (writer.chatId ?? null),
       workspace_id: beside ? beside.workspace_id : (writer.workspaceId ?? null),

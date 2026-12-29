@@ -7,8 +7,14 @@ export interface Ticket {
   machine: string;
   write: boolean;
   organization: boolean;
+  account?: string | null;
   person: boolean;
   expires: number;
+}
+// The issuer fixes the machine prefix. A tab edit is a history label only.
+// Protected paths still require their own write authority.
+export function canLabelPerson(ticket: Ticket) {
+  return ticket.person || (!!ticket.account && ticket.machine.startsWith("desktop-"));
 }
 export function encode(input: Uint8Array) {
   return btoa(String.fromCharCode(...input))
@@ -61,6 +67,8 @@ export function verifyUpgrade(
     !Number.isSafeInteger(t.revision) ||
     t.revision < 1 ||
     typeof t.write !== "boolean" ||
+    (t.account != null &&
+      (typeof t.account !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(t.account))) ||
     typeof t.person !== "boolean" ||
     !Number.isSafeInteger(t.expires) ||
     t.expires > now + 65 * 60000
@@ -78,6 +86,7 @@ export function verifyUpgrade(
     machine: t.machine,
     revision: t.revision,
     write: t.write,
+    account: t.account ?? null,
     person: t.person,
     expires: t.expires,
     org,
