@@ -899,7 +899,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     },
     ...(v2.fastWake === true ? { wakeSamples: starts } : {}),
     ...(v2.programActivity ? { programActivity: (workspace, boot) =>
-      recordProgramActivity(pool, workspace, boot) } : {}),
+      recordProgramActivity(pool, workspace, boot, v2.agentProgress) } : {}),
     ...(v2.agentProgress ? { agentProgress: (workspace, boot, delivery) =>
       recordAgentProgress(pool, workspace, boot, delivery) } : {}),
     recovery: recoveryStore,

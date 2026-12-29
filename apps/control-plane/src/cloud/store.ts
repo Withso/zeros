@@ -150,7 +150,7 @@ const withoutProgress = sql` AND NOT (${CLOUD_V2_LIVE_ACCESS_SQL} AND EXISTS (
   WHERE p.workspace_id=w.id AND p.worker_boot_id=w.worker_boot_id AND p.access_epoch=w.access_epoch
     AND p.epoch=c.epoch AND p.state IN ('dispatching','accepted') AND ${freshAgentProgress}))`;
 const idleRunning = (before: SqlFragment, progress = false, programs = false) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL}${progress ? withoutProgress : sql``} OR
-  coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})${programs ? withoutActiveProgram : sql``}`;
+  coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})${programs ? withoutActiveProgram(progress) : sql``}`;
 /** The idle-stop candidates (CloudV2Store.idleSince); the sweep probe (sweep-probe.ts) asks whether any exists. */
 export const cloudV2IdleWorkspaces = (before: SqlFragment, progress = false, programs = false) => sql`FROM cloud_v2_workspaces w WHERE ${idleRunning(before, progress, programs)}`;
 /** Running machines whose lease was last renewed before `before` (CloudV2Store.leasesDue). */

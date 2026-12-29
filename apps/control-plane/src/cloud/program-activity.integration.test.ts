@@ -24,10 +24,10 @@ database("program activity while a cloud workspace is unattended", () => {
     await pool.query("UPDATE cloud_v2_execution_contexts SET expires_at=now() WHERE workspace_id=$1 AND kind='bootstrap'", [f.workspace.id]);
     await age("20 minutes");
   }
-  async function checkStop(due: boolean, enabled = true) {
+  async function checkStop(due: boolean, enabled = true, progress = false) {
     const before = new Date(Date.now() - 900_000), id = f.workspace.id;
     const store = enabled ? f.cp.store : new CloudV2Store(pool);
-    const probe = cloudV2LifecycleDue(new Date(), false, enabled);
+    const probe = cloudV2LifecycleDue(new Date(), progress, enabled);
     expect((await pool.query(`SELECT ${probe.text} AS due`)).rows[0].due).toBe(due);
     expect((await store.idleSince(before)).some(w => w.id === id)).toBe(due);
     await store.stopIdle(id, before);
@@ -54,12 +54,42 @@ database("program activity while a cloud workspace is unattended", () => {
     expect(await rows()).toEqual(expired);
     await checkStop(true);
   });
-  it("at 25 hours only the live delivery of a busy build can extend the turn", async () => {
+  async function agentTurn() {
     await running(true, true);
     const turn = await f.dispatch();
     expect((await f.worker("turn-lease", turn.lease)).status).toBe(200);
-    const { userMessageId, deliveryId, dispatchId } = turn.begin;
+    const { userMessageId, dispatchId } = turn.begin;
     expect((await f.worker("prompts/outcome", { userMessageId, dispatchId, state: "accepted" })).status).toBe(200);
+    return turn;
+  }
+  it("gives a surviving program 24 hours from the last progress of a finished agent on this boot", async () => {
+    const { begin: { deliveryId } } = await agentTurn();
+    await f.worker("agent-progress", { deliveryId });
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=now() WHERE workspace_id=$1", [f.workspace.id]);
+    await age("26 hours");
+    const progressAge = (elapsed: string) => pool.query(
+      "UPDATE cloud_v2_agent_progress SET progress_at=now()-$2::interval WHERE workspace_id=$1", [f.workspace.id, elapsed]);
+    await progressAge("1 hour");
+    await report();
+    expect(await rows()).toHaveLength(1);
+    await checkStop(false, true, true);
+    const withoutAgent = new CloudV2Store(pool, undefined, undefined, false, true);
+    expect((await withoutAgent.idleSince(new Date())).some(w => w.id === f.workspace.id)).toBe(true);
+    await progressAge("24 hours");
+    await checkStop(true, true, true);
+  });
+  it("ignores agent progress on an earlier boot when dating the program deadline", async () => {
+    const { begin: { deliveryId } } = await agentTurn();
+    await f.worker("agent-progress", { deliveryId });
+    await pool.query("UPDATE cloud_v2_agent_progress SET worker_boot_id=gen_random_uuid() WHERE workspace_id=$1", [f.workspace.id]);
+    await age("26 hours");
+    await report();
+    expect(await rows()).toHaveLength(0);
+    await checkStop(true, true, true);
+  });
+  it("at 25 hours only the live delivery of a busy build can extend the turn", async () => {
+    const turn = await agentTurn();
+    const { deliveryId } = turn.begin;
     await age("25 hours");
     await pool.query("UPDATE cloud_v2_prompt_outbox SET updated_at=now()-interval '25 hours' WHERE workspace_id=$1", [f.workspace.id]);
     await report();

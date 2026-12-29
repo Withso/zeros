@@ -44,13 +44,16 @@ describe("one minute of program activity", () => {
     for (let i = 1; i <= 35; i++) await sample(i);
     expect(f.progress).toHaveBeenCalledTimes(35);
     expect(f.progress).toHaveBeenLastCalledWith("chat", "first");
-    expect(f.program).not.toHaveBeenCalled();
+    expect(f.program).toHaveBeenCalledTimes(35);
     f.turn();
     await sample(36);
     f.turn("second");
     await sample(37);
     expect(f.progress).toHaveBeenCalledTimes(35);
-    expect(f.program).toHaveBeenCalledTimes(2);
+    expect(f.program).toHaveBeenCalledTimes(37);
+    await f.sample(proc(20, 1), proc(23, 20));
+    await f.sample(proc(20, 1), proc(23, 20, 400));
+    expect(f.progress).toHaveBeenLastCalledWith("chat", "second");
   });
   it("tracks a surviving detached job only as a program, never assigns it by name or PID alone", async () => {
     const f = fixture();
@@ -70,11 +73,11 @@ describe("one minute of program activity", () => {
   });
 });
 
-it("does not infer CPU when the shell stays but a child PID was reused", async () => {
+it("counts the new child’s CPU in a surviving shell even if the child PID was reused", async () => {
   const f = fixture();
   await f.sample(proc(10, 1), proc(11, 10));
   await f.sample(proc(10, 1), proc(11, 10, 500, 111));
-  expect(f.program).not.toHaveBeenCalled();
+  expect(f.program).toHaveBeenCalledOnce();
 });
 
 it("counts redirected output of a surviving program only while the same stream advances", async () => {

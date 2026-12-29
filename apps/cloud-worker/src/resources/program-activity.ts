@@ -98,11 +98,10 @@ export class ProgramActivity {
     const next = new Map<number, Sample>();
     // Remember each descendant too. A job can survive its shell or driver
     // and be reparented to init. It then qualifies only as a program.
-    let reused = false, redirected = false;
+    let redirected = false;
     const tree = (row: JobProcess): Sample => {
       const old = this.previous.get(row.pid);
-      if (old && old.start !== row.start) reused = true;
-      if (row.streams?.some((stream, i) => {
+      if (old?.start === row.start && row.streams?.some((stream, i) => {
         const last = old?.streams?.[i];
         return stream && last && stream.inode === last.inode && stream.position > last.position;
       })) redirected = true;
@@ -120,18 +119,18 @@ export class ProgramActivity {
       const output = terminals.get(row.pid);
       const chat = agents.get(row.ppid);
       if (output === undefined && !chat && !(row.ppid === 1 && (prior || detached?.has(row.pid)))) continue;
-      reused = redirected = false;
+      redirected = false;
       const current = tree(row);
       current.output = output;
       current.chat = chat;
       const delivery = chat ? this.observers.turn(chat) : undefined;
       // A later turn in the same chat cannot inherit a background job.
       current.delivery = prior ? prior.delivery : delivery;
-      if (!prior || reused) continue;
+      if (!prior) continue;
       const printed = output !== undefined && prior.output !== undefined && output > prior.output;
       if (!printed && !redirected && current.ticks - prior.ticks < busyTicks) continue;
+      program = true;
       if (chat && chat === prior.chat && delivery && delivery === prior.delivery) this.observers.progress(chat, delivery);
-      else program = true;
     }
     this.previous = next;
     if (program) this.observers.program();
