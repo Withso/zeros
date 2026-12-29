@@ -80,6 +80,14 @@ database("start records", () => {
     expect(JSON.stringify(row)).not.toContain(delivery);
   });
 
+  it.each([300_000, 300_001, 10_800_000])("counts a first file only through five minutes after asking (%i ms)", async ms => {
+    const { asked, boot } = await running();
+    records.firstFile(id, boot, asked + ms);
+    await records.drain();
+    expect(warn).not.toHaveBeenCalled();
+    expect((await read())[0].steps.first_file).toEqual(ms <= 300_000 ? { ms } : undefined);
+  });
+
   it("leaves no first words without a message or with an older, silent worker", async () => {
     const { asked, boot } = await running();
     records.firstWords(id, boot, randomUUID(), asked + 5000);

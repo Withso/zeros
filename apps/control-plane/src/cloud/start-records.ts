@@ -135,6 +135,7 @@ export class CloudStartRecords {
       FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.worker_boot_id=$2 AND w.state='running' AND w.archived_at IS NULL
         AND r.workspace_id=w.id AND r.asked_at=w.start_requested_at AND r.maintenance_attempt IS NULL
         AND $3::bigint >= extract(epoch FROM r.asked_at)*1000
+        AND ($4 <> 'first_file' OR $3::bigint <= extract(epoch FROM r.asked_at + interval '5 minutes')*1000)
         AND (NOT r.steps ? $4 OR (r.steps->$4->>'ms')::bigint > $3::bigint-(extract(epoch FROM r.asked_at)*1000)::bigint)
         AND ($5::uuid IS NULL OR EXISTS (
           SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id AND p.worker_boot_id=w.worker_boot_id
