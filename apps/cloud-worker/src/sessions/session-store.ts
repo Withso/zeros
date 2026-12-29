@@ -1536,15 +1536,13 @@ export class SessionStore {
     });
   }
 
-  /** "blocked": a question to the person came first. The message is steered once that is answered. */
-  async finishOutboxSteer(chatId: string, requestId: string, outcome: SteerOutcome | "blocked", turnId: string, cancelled = false): Promise<void> {
+  async finishOutboxSteer(chatId: string, requestId: string, outcome: SteerOutcome, turnId: string, cancelled = false): Promise<void> {
     await this.update(chatId, draft => {
       const entry = draft.inbox.find(value => value.requestId === requestId);
       if (!entry?.outbox || entry.state !== "running") return;
       if (entry.accessEnded) entry.state = "interrupted";
       // Only a confirmed Codex read wins a race with Stop. Revocation still wins.
       else if (cancelled || (entry.cancelRequested && !(draft.chat?.agentId === "codex" && outcome === "delivered"))) entry.state = "cancelled";
-      else if (outcome === "blocked") entry.state = "queued";
       else if (outcome === "queued") { entry.state = "queued"; entry.outbox.steerDeclined = true; }
       else if (outcome === "delivered") { entry.state = "completed"; entry.outbox.accepted = true; recordUser(draft, entry, turnId); }
       else entry.state = "interrupted";

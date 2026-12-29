@@ -12,11 +12,12 @@ import { browserFrame, config, FakeDriver } from "./worker-fixtures";
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const task of cleanup.splice(0)) await task(); });
 function gate() { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve; }); return { release, promise }; }
-async function setup(provider: "codex" | "claude" = "codex") {
+async function setup(provider: "codex" | "claude" = "codex", interactions = false) {
   const f = await repositoryFixture(), store = await SessionStore.open(f.state, f.scope.key), drivers: FakeDriver[] = [];
   const frames: BridgeMessage[] = [], client = { id: "app", send: async (frame: BridgeMessage) => { frames.push(frame); } };
   const agents = new Agents(store, f.scope, { [provider]: () => { const driver = new FakeDriver(); drivers.push(driver); return driver; } },
-    { ...config, agents: { ...config.agents, claude: { oauthToken: "offline-review-placeholder" } }, workspace: f.scope.workspace }, client.send, () => {});
+    { ...config, agents: { ...config.agents, claude: { oauthToken: "offline-review-placeholder" } }, workspace: f.scope.workspace,
+      ...(interactions ? { agentInteractions: 1 as const } : {}) }, client.send, () => {});
   const chats = new ChatService(store, f.scope, id => agents.closeChat(id), agents.turns,
     { historyReplacement: () => true, mutate: agents.mutateChat.bind(agents) });
   cleanup.push(async () => { await agents.dispose(); await store.flush(); });
@@ -401,6 +402,23 @@ it("cancels an old delivery whose inbox acknowledgement arrives after the cut", 
   expect(f.store.receipt("chat", old.requestId)?.state).toBe("cancelled");
   expect(f.store.history("chat")).toEqual([]);
   expect(f.drivers).toHaveLength(1);
+});
+
+it.each(["clearing", "closing"] as const)("opens no new session when %s a chat ends its question while a message waits", async kind => {
+  const f = await setup("claude", true);
+  f.agents.setOutboxDispatch(async () => true, kind === "clearing" ? async () => "2" : undefined);
+  const asked = f.drivers[0].opened!.onPermission!({ sessionId: f.executionId, nativeRequestId: "card", toolCall: { toolCallId: "card", title: "Run", kind: "execute", status: "pending" },
+    options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }] });
+  await expect.poll(() => f.frames.some(frame => frame.type === "AGENT_PERMISSION_REQUEST")).toBe(true);
+  const waiting = delivery(f.scope.workspace.id, "waiting");
+  const entry = await f.agents.receiveOutbox({ ...waiting, payload: { ...waiting.payload, agentId: "claude", mode: "steer" } });
+  await f.store.acknowledgeOutbox("chat", entry.requestId, "inboxed"); f.agents.resumeOutbox("chat");
+  if (kind === "clearing") await f.chats.handle("messages.truncateFrom", { chatId: "chat", fromMsgId: "first" });
+  else await f.agents.closeChat("chat");
+  await expect(asked).resolves.toMatchObject({ outcome: { outcome: "cancelled" } });
+  await new Promise(resolve => setTimeout(resolve, 100)); await f.agents.flush();
+  expect(f.drivers).toHaveLength(1); expect(f.drivers[0].steers).toHaveLength(0);
+  expect(f.store.metadata("chat")).toBeDefined(); expect(f.store.metadata("chat")!.executionId).toBeUndefined();
 });
 
 it("keeps native continuation usable after a files-only mutation", async () => {

@@ -580,7 +580,7 @@ export class Agents {
         const content = await preparePromptFiles(this.scope, next.prompt);
         const entry = await this.store.prepareOutboxDispatch(chatId, next.requestId, true);
         if (!entry) return;
-        let outcome: SteerOutcome | "blocked" = "interrupted";
+        let outcome: SteerOutcome = "interrupted";
         let assigned: boolean | OutboxAssignment | undefined, revoked = false;
         try { assigned = await this.outboxDispatch?.(entry); }
         catch (error) {
@@ -593,8 +593,7 @@ export class Agents {
         if (assigned) {
           const joined = !this.acting || await this.leaseSteer(route, entry, assigned);
           if (route.closed || stopping !== route.stopping) outcome = "interrupted";
-          else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveSettings()) outcome = "queued";
-          else if (route.interactions?.blocking) outcome = "blocked";
+          else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveSettings() || route.interactions?.blocking) outcome = "queued";
           else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)), { sendNow: true });
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
@@ -1108,8 +1107,12 @@ export class Agents {
           return task;
         },
         publish: frame => this.broadcast(frame), update: event => this.update(route, event),
-        // A message that came while the person was asked waits for the answer, not for the end of the turn.
-        activity: () => { this.activity(); if (route.active && !route.interactions?.blocking) this.resumeOutbox(route.chatId); },
+        activity: () => {
+          this.activity();
+          // Claude reads a message that came while the person was asked after the answer, not after the turn.
+          if (route.agentId === "claude" && route.active && !route.closed && !this.chatMutations.has(route.chatId) && !route.interactions?.blocking)
+            this.resumeOutbox(route.chatId);
+        },
         timeout: reason => this.cancelForInput(route, reason),
       }) : undefined;
       route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set(); route.mcpServers = undefined; route.mcpConnections = new Map(); route.mcpCalls = new Map();

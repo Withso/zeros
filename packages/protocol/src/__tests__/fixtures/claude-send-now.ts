@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { query, type Options, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { expect, vi } from "vitest";
@@ -92,20 +91,20 @@ export async function expectSendNowMoves(open: Open): Promise<void> {
  * Claude Code refuses to end it. The waiting message must not start. */
 export async function expectStopEndsMove(open: Open, refuseStop = false): Promise<void> {
   let stopped: Promise<void> | undefined;
-  const run = await chat(open, () => [{ name: "Bash", input: { command: waits("go", "touch survived"), description: "Run all the tests" } }],
+  const run = await chat(open, () => [{ name: "Bash", input: { command: `echo $$ > command; ${waits("go", "true")}`, description: "Run all the tests" } }],
     { refuseStop, moving: () => { stopped ??= run.session.stop(); } });
   try {
     const turn = run.session.prompt("Run the offline fixture tools.");
     await vi.waitFor(() => expect(JSON.stringify(run.updates)).toContain("Run all the tests"), 10_000);
+    const command = await vi.waitFor(async () => { const id = Number(await readFile(join(run.fixture.directory, "command"), "utf8")); expect(id).toBeGreaterThan(0); return id; }, 10_000);
     const message = run.session.sendNow("Also check the docs.");
     await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
     await stopped; await message;
     expect(run.moves).toEqual(["toolu_fixture_1"]);
-    // A closed program has two seconds to leave, and takes the command with it.
-    if (refuseStop) await vi.waitFor(() => expect(run.fixture.running()).toBe(0), 4_000);
-    await run.release("go");
+    // Nothing here lets the command end by itself. Claude Code says that it ended a task a moment before it does. A closed
+    // program has two seconds to leave, is killed five seconds later, and takes the command with it.
+    await vi.waitFor(() => expect(() => process.kill(command, 0)).toThrow("ESRCH"), 9_000);
     await new Promise(resolve => setTimeout(resolve, 700));
-    expect(existsSync(join(run.fixture.directory, "survived"))).toBe(false);
     expect(inBackground(run.updates)).toEqual([]);
     expect(run.fixture.requests).toHaveLength(1);
   } finally { await run.close(); }

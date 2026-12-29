@@ -84,7 +84,7 @@ export async function claudeNativeApi(steps: (directory: string) => Array<Tool |
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing fixture address");
-  return { directory, executable, requests, results, spawnClaudeCodeProcess, running: () => children.size,
+  return { directory, executable, requests, results, spawnClaudeCodeProcess,
     env: { PATH: `${dirname(executable)}:${process.env.PATH}`, HOME: directory, ANTHROPIC_API_KEY: "offline-native-fixture-key",
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}`, CLAUDE_CONFIG_DIR: join(directory, ".claude"),
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1" },
