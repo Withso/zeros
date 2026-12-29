@@ -12,7 +12,14 @@ import { useInternalFeatureActive } from "../settings/internal-features";
 
 import { RetryRow, DriveList, PathHeader, type Actions } from "./drive-list";
 import { folderKey, refreshDrive, useDrives } from "./drive-data";
-import { answeredUploads, driveFileFolder, driveFileName, refusalText, uploadFailureText } from "./drive-model";
+import {
+  answeredUploads,
+  driveFileFolder,
+  driveFileName,
+  fileCount,
+  refusalText,
+  uploadFailureText,
+} from "./drive-model";
 import { readTree, remember, type Selection } from "./drive-navigation";
 import { DriveTree, type Naming } from "./drive-tree";
 import { DriveBin, FolderContents, undo } from "./drive-folder";
@@ -358,7 +365,13 @@ function LocalDrives({
               onKeep={() => ask(false)}
               onShare={({ organization }) => {
                 ask(false);
-                toast(`Sharing with ${organization}`, { action: { label: "Undo", onClick: () => ask(true) } });
+                const refused = share!.refused ?? 0;
+                toast(`Sharing with ${organization}`, {
+                  description: refused
+                    ? `${fileCount(refused)} ${refused === 1 ? "stays" : "stay"} on this Mac: too large or a key inside.`
+                    : undefined,
+                  action: { label: "Undo", onClick: () => ask(true) },
+                });
               }}
             />
           ) : null}
