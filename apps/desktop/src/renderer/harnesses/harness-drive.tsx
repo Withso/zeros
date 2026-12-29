@@ -80,6 +80,19 @@ const memories = [
   [facts[0]!, "Prices are compared in dollars."],
   ["The app is called Compass."],
 ].map(memory);
+const launchPlan = `# Launch plan
+
+Lantern opens on 20 January, first for 200 people.
+
+## Before the launch
+
+- Decide the price of the family trip.
+- Write to everybody who asked for offline maps.
+- Try the sign-up once more on a small window.
+
+## On the day
+
+`;
 const version = (id: string, number: number, kind: DriveVersion["kind"], bytes: number, age: number, who: string, chat?: string): DriveVersion =>
   ({ versionId: id, number, kind, bytes, when: now - age, who, chatId: chat ? `chat-ws-${chat}` : null });
 const histories: Record<string, DriveVersion[]> = {
@@ -107,6 +120,8 @@ function preview(versionId: string): DrivePreview {
   if (at >= 0) return text("MEMORY.md", memories[at]!);
   if (versionId.startsWith("log-") || versionId.endsWith(".log")) return text("logs/price-checks.log", log.slice(0, versionId === "log-2" ? 400 : undefined));
   if (versionId.endsWith(".png")) return { kind: "image", path: versionId.slice(8), versionId, bytes: 1_340_000, media: { mimeType: "image/png", version: "1" } };
+  if (versionId.endsWith("launch-plan.md")) return text("notes/launch-plan.md", launchPlan);
+  if (versionId.endsWith("trip-prices.csv")) return text("research/trip-prices.csv", "city,week,price,currency\nLisbon,3,212,EUR\nOslo,3,284,EUR\nKyoto,4,961,EUR\nTunis,4,198,EUR\n");
   return versionId.endsWith(".pdf") ? { kind: "binary", path: "Brand guide.pdf", versionId, bytes: 1, media: { mimeType: "application/pdf", version: "1" } }
     : text(versionId.slice(8), "Lantern\n");
 }
@@ -269,10 +284,12 @@ const scenes: Record<string, Partial<import("./drawing-drive").DriveDrawing>> = 
   "nohit": { place: { drive: lantern, path: "" }, opened: tree, query: "invoice" },
   "file": { place: { drive: lantern, path: "MEMORY.md" }, opened: tree },
   "history": { place: { drive: lantern, path: "MEMORY.md", history: true }, opened: tree },
+  "write": { place: { drive: lantern, path: "notes/launch-plan.md", write: true }, opened: tree },
+  "csv": { place: { drive: lantern, path: "research/trip-prices.csv" }, opened: [lantern, `${lantern}:research`] },
   "picture": { place: { drive: lantern, path: "pictures/sign-up-dark.png" }, opened: [lantern, `${lantern}:pictures`] },
 };
 function DriveWindow() {
-  const { column, page } = useDriveDrawing({ entries: drives, bin: bin.map((entry) => drawn(entry.path, entry.bytes, now - entry.when, entry.who)), ...scenes[drawing!] });
+  const { column, page } = useDriveDrawing({ entries: drives, bin: [{ path: "drafts", count: 12, when: now - 5 * HOUR }, ...bin.map(({ path, when }) => ({ path, count: 1, when }))], ...scenes[drawing!] });
   return (
     <div data-zeros-root="" className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
       <Toaster />

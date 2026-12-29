@@ -1,7 +1,7 @@
 // A drawing of the tab "Drive": our components, made-up drives, no engine.
 import { useMemo, useState, type ReactNode } from "react";
 import {
-  Building2, ChevronRight, CircleUser, Download, FilePlus, FileText, Folder, FolderOpen, FolderPlus, HardDrive, History, MoreHorizontal, Pencil, Plus, Search, Trash2, Upload, X,
+  Building2, ChevronRight, CircleUser, Code, Download, Eye, FilePlus, FileText, Folder, FolderOpen, FolderPlus, HardDrive, History, MoreHorizontal, Pencil, Plus, Search, Trash2, Upload, X,
 } from "lucide-react";
 
 import { AgentIcon } from "../features/agent/agent-icon";
@@ -15,7 +15,7 @@ import { RepositoryIcon } from "../features/repositories/repository-icon";
 import { cn } from "../shared/ui/cn";
 import { EmptyState } from "../shared/ui/layout/empty-state";
 import { Surface } from "../shared/ui/layout/surface";
-import { Button, IconButton, Input } from "../shared/ui/primitives";
+import { Button, IconButton, Input, Tooltip } from "../shared/ui/primitives";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "../shared/ui/primitives/context-menu";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../shared/ui/primitives/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../shared/ui/primitives/dropdown-menu";
@@ -23,6 +23,8 @@ import { toast } from "../shared/ui/primitives/elements";
 import { PanelHeader } from "../shared/ui/primitives/panel-header";
 import { ProgressBar } from "../shared/ui/primitives/progress-bar";
 import { SegmentedControl } from "../shared/ui/primitives/segmented-control";
+import { CodeEditor } from "../shell/workbench/tabs/code-editor/code-editor";
+import { useFileEditorPreferences } from "../shell/workbench/tabs/code-editor/editor-preferences";
 import { SIDEBAR_GROUP_HEADER_CLS } from "../shell/sidebar-group-header";
 import { SIDEBAR_ROW_ACTION_CLS } from "../shell/sidebar-repository-header";
 import { useChats } from "../state/store";
@@ -30,8 +32,10 @@ import type { Project } from "../state/projects-store";
 
 export type DriveKind = "project" | "private" | "private-project" | "bot" | "organization";
 export interface DriveEntry { id: string; kind: DriveKind; name: string; owner: string; files: DrawnFile[]; project?: Project }
-export interface DrawnFile { path: string; bytes: number; when: number; who: string }
-export interface Place { drive: string; path: string; history?: boolean }
+export interface DrawnFile { path: string; bytes: number; when: number; who: string; content?: string }
+/** What was deleted together. */
+export interface DrawnDeletion { path: string; count: number; when: number }
+export interface Place { drive: string; path: string; history?: boolean; write?: boolean }
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
@@ -187,8 +191,8 @@ function Hit({ text, query }: { text: string; query: string }) {
   return <>{text.slice(0, at)}<span className="text-fg1 font-semibold">{text.slice(at, at + query.length)}</span>{text.slice(at + query.length)}</>;
 }
 
-function TreeRow({ depth, icon, label, query, selected, naming, items, name, expanded, onOpen }: {
-  depth: number; icon: ReactNode; label: string; query: string; selected?: boolean; naming?: boolean;
+function TreeRow({ depth, icon, label, query, selected, naming, onNamed, items, name, expanded, onOpen }: {
+  depth: number; icon: ReactNode; label: string; query: string; selected?: boolean; naming?: boolean; onNamed?: (name: string) => void;
   items?: ReturnType<typeof itemActions>; name: string; expanded?: boolean; onOpen: () => void;
 }) {
   const row = (
@@ -200,6 +204,12 @@ function TreeRow({ depth, icon, label, query, selected, naming, items, name, exp
       <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden>{icon}</span>
       {naming ? (
         <Input size="compact" autoFocus defaultValue={label} aria-label="Name" className="ml-px min-w-0 flex-1 px-1.5"
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            // The editor takes the focus at once and would get this Enter too.
+            event.preventDefault();
+            onNamed?.(event.currentTarget.value);
+          }}
           onFocus={(event) => event.target.setSelectionRange(0, label.includes(".") ? label.lastIndexOf(".") : label.length)} />
       ) : (
         <span className="ml-2 min-w-0 flex-1 truncate"><Hit text={label} query={query} /></span>
@@ -214,8 +224,8 @@ function TreeRow({ depth, icon, label, query, selected, naming, items, name, exp
   return items && !naming ? <RightClick items={items}>{row}</RightClick> : row;
 }
 
-function DriveColumn({ entries, place, query, naming, creating, opened, onQuery, onOpen, onRemove, onToggle, onRename, onCreate, onBin }: {
-  entries: DriveEntry[]; place: Place; query: string; naming: Place | null; creating: "folder" | "file" | null; opened: ReadonlySet<string>;
+function DriveColumn({ entries, place, query, naming, creating, opened, onNamed, onQuery, onOpen, onRemove, onToggle, onRename, onCreate, onBin }: {
+  entries: DriveEntry[]; place: Place; query: string; naming: Place | null; creating: "folder" | "file" | null; opened: ReadonlySet<string>; onNamed: (path: string) => void;
   onQuery: (query: string) => void; onOpen: (place: Place) => void; onRemove: (place: Place) => void; onToggle: (key: string) => void; onRename: (place: Place) => void;
   onCreate: (kind: "folder" | "file") => void; onBin: () => void;
 }) {
@@ -238,7 +248,7 @@ function DriveColumn({ entries, place, query, naming, creating, opened, onQuery,
                 icon={open ? <FolderOpen className="size-3.5" /> : <Folder className="size-3.5" />}
                 onOpen={() => { onToggle(key); onOpen({ drive: entry.id, path }); }} />
               {open && creating && place.drive === entry.id && place.path === path ? (
-                <TreeRow depth={depth + 1} name="new" label={creating === "folder" ? "New folder" : "New file.md"} query="" naming onOpen={() => {}}
+                <TreeRow depth={depth + 1} name="new" label={creating === "folder" ? "New folder" : "New file.md"} query="" naming onOpen={() => {}} onNamed={(name) => onNamed(`${path}/${name}`)}
                   icon={creating === "folder" ? <Folder className="size-3.5" /> : <FileText className="size-3.5" />} />
               ) : null}
               {open ? branch(entry, path, depth + 1) : null}
@@ -341,8 +351,8 @@ function DriveFolder({ entry, folder, onOpen, onRemove, onRename }: { entry: Dri
 
 // ── A file ──────────────────────────────────────────────────────────
 
-function DriveFile({ entry, file, parts, history: showHistory, onOpen, onRemove, onRename }: {
-  entry: DriveEntry; file: DrawnFile; parts: { label: string; onOpen?: () => void }[]; history: boolean; onOpen: (place: Place) => void; onRemove: (place: Place) => void; onRename: (place: Place) => void;
+function DriveFile({ entry, file, parts, history: showHistory, write, onOpen, onRemove, onRename }: {
+  entry: DriveEntry; file: DrawnFile; parts: { label: string; onOpen?: () => void }[]; history: boolean; write?: boolean; onOpen: (place: Place) => void; onRemove: (place: Place) => void; onRename: (place: Place) => void;
 }) {
   const reference = { fileId: `file:${file.path}`, versionId: `version:${file.path}`, path: file.path };
   const history = useDriveHistory(reference);
@@ -353,26 +363,41 @@ function DriveFile({ entry, file, parts, history: showHistory, onOpen, onRemove,
   const version = versions[index];
   const preview = useDrivePreview(version?.versionId ?? reference.versionId);
   const [media, setMedia] = useState<HTMLElement | null>(null);
+  const markdown = /\.(md|mdx|markdown)$/i.test(file.path);
+  const older = showHistory && index > 0;
+  const content = file.content ?? (preview.data?.kind === "text" ? preview.data.content ?? "" : null);
+  const [writing, setWriting] = useState(!!write);
+  const [draft, setDraft] = useState<string | null>(null);
+  const editor = useFileEditorPreferences();
+  const editing = !older && content !== null && (writing || !markdown);
   return (
     <>
       <PathHeader parts={parts}>
         <span ref={setMedia} className="contents" />
-        {showHistory && index > 0 ? (
+        {older ? (
           <>
             <SegmentedControl aria-label="Show" value="file" onValueChange={() => {}} options={[{ value: "file", label: "File" }, { value: "changes", label: "Changes" }]} />
             <Button size="compact">Restore</Button>
           </>
         ) : (
           <span className="text-fg3 flex items-center gap-1.5 text-xs tabular-nums @max-lg/drive-file:hidden">
-            {file.who === "person" ? null : <AgentIcon agentId={file.who} iconUrl={null} size={14} />}
-            {writerName(file.who)} · {formatCompactAge(file.when)}
+            {draft !== null || file.who === "person" ? null : <AgentIcon agentId={file.who} iconUrl={null} size={14} />}
+            {draft !== null ? "You · now" : `${writerName(file.who)} · ${formatCompactAge(file.when)}`}
           </span>
         )}
+        {markdown && content !== null && !older ? (
+          <Tooltip label={writing ? "Show preview" : "Show code"}>
+            <IconButton label={writing ? "Show preview" : "Show code"} onClick={() => setWriting(!writing)}>{writing ? <Eye /> : <Code />}</IconButton>
+          </Tooltip>
+        ) : null}
         <ItemMenu name={nameOf(file.path)} items={itemActions(entry, file.path, false, { open: onOpen, rename: onRename, remove: onRemove })} />
       </PathHeader>
       <div className="flex min-h-0 flex-1">
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-          {preview.data ? <DrivePreviewBody key={preview.data.versionId} preview={preview.data} active actions={media} /> : <PreviewSkeleton />}
+          {editing ? (
+            <CodeEditor value={draft ?? content} filePath={file.path} onChange={setDraft} lineNumbers={editor.lineNumbers} lineWrapping={editor.wordWrap}
+              keybindings={editor.keybindings} ariaLabel={`Editor for ${nameOf(file.path)}`} onCreateView={(view) => { if (write) view.focus(); }} />
+          ) : preview.data ? <DrivePreviewBody key={preview.data.versionId} preview={preview.data} active actions={media} /> : <PreviewSkeleton />}
         </div>
         {showHistory ? (
           <DriveHistory listRef={null} fileId={reference.fileId} versions={versions} more={false} failed={false} onRetry={() => {}}
@@ -386,7 +411,7 @@ function DriveFile({ entry, file, parts, history: showHistory, onOpen, onRemove,
 
 // ── The bin ─────────────────────────────────────────────────────────
 
-function DriveBin({ entry, files, onClose }: { entry: DriveEntry; files: DrawnFile[]; onClose: () => void }) {
+function DriveBin({ entry, deletions, onClose }: { entry: DriveEntry; deletions: DrawnDeletion[]; onClose: () => void }) {
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent dismissable>
@@ -396,14 +421,14 @@ function DriveBin({ entry, files, onClose }: { entry: DriveEntry; files: DrawnFi
         </DialogHeader>
         <DialogBody>
           <div className="-mx-2 flex flex-col">
-            {files.map((file) => (
-              <div key={file.path} className="flex h-9 min-w-0 items-center gap-3 px-2">
-                <FileTypeIcon name={file.path} size={14} />
+            {deletions.map(({ path, count, when }) => (
+              <div key={path} className="flex h-9 min-w-0 items-center gap-3 px-2">
+                {count > 1 ? <Folder className="text-fg2 size-3.5 shrink-0" aria-hidden /> : <FileTypeIcon name={path} size={14} />}
                 <span className="flex min-w-0 items-baseline gap-3">
-                  <span className="text-fg1 min-w-0 truncate text-xs">{nameOf(file.path)}</span>
-                  <span className="text-fg3 min-w-0 shrink-2 truncate text-xs">{folderOf(file.path)}</span>
+                  <span className="text-fg1 min-w-0 truncate text-xs">{nameOf(path)}</span>
+                  <span className="text-fg3 min-w-0 shrink-2 truncate text-xs">{count > 1 ? fileCount(count) : folderOf(path)}</span>
                 </span>
-                <span className="text-fg3 ml-auto shrink-0 text-xs tabular-nums">{formatCompactAge(file.when)}</span>
+                <span className="text-fg3 ml-auto shrink-0 text-xs tabular-nums">{formatCompactAge(when)}</span>
                 <Button variant="secondary" size="compact">Restore</Button>
               </div>
             ))}
@@ -416,12 +441,13 @@ function DriveBin({ entry, files, onClose }: { entry: DriveEntry; files: DrawnFi
 
 // ── The page ────────────────────────────────────────────────────────
 
-export interface DriveDrawing { entries: DriveEntry[]; bin: DrawnFile[]; limit?: { used: number; bytes: number; label: string }; note?: string; place?: Place; query?: string; opened?: string[] }
+export interface DriveDrawing { entries: DriveEntry[]; bin: DrawnDeletion[]; limit?: { used: number; bytes: number; label: string }; note?: string; place?: Place; query?: string; opened?: string[] }
 
 export function useDriveDrawing(drawn: DriveDrawing): { column: ReactNode; page: ReactNode } {
   const [gone, setGone] = useState<readonly Place[]>([]);
   const remove = (item: Place) => setGone((now) => [...now, item]);
-  const entries = drawn.entries.map((entry) => ({ ...entry, files: entry.files.filter((file) =>
+  const [added, setAdded] = useState<readonly (Place & { file: DrawnFile })[]>([]);
+  const entries = drawn.entries.map((entry) => ({ ...entry, files: [...entry.files, ...added.filter((item) => item.drive === entry.id).map((item) => item.file)].filter((file) =>
     !gone.some((item) => item.drive === entry.id && (file.path === item.path || file.path.startsWith(`${item.path}/`)))) }));
   const [place, setPlace] = useState<Place | null>(drawn.place ?? null);
   const [query, setQuery] = useState(drawn.query ?? "");
@@ -434,6 +460,11 @@ export function useDriveDrawing(drawn: DriveDrawing): { column: ReactNode; page:
     if (!next) return;
     const parents = [next.drive, ...folderOf(next.path).split("/").filter(Boolean).map((_, index, all) => `${next.drive}:${all.slice(0, index + 1).join("/")}`)];
     setOpened((now) => new Set([...now, ...parents]));
+  };
+  const named = (path: string) => {
+    if (!place) return;
+    setAdded((now) => [...now, { drive: place.drive, path, file: { path, bytes: 0, when: Date.now(), who: "person", content: "" } }]);
+    open({ drive: place.drive, path, write: true });
   };
   const toggle = (key: string) => setOpened((now) => {
     const next = new Set(now);
@@ -462,18 +493,18 @@ export function useDriveDrawing(drawn: DriveDrawing): { column: ReactNode; page:
   ];
   return {
     column: (
-      <DriveColumn entries={entries} place={place} query={query} naming={naming} creating={creating} opened={opened} onQuery={setQuery} onOpen={open} onRemove={remove} onToggle={toggle}
+      <DriveColumn entries={entries} place={place} query={query} naming={naming} creating={creating} opened={opened} onNamed={named} onQuery={setQuery} onOpen={open} onRemove={remove} onToggle={toggle}
         onRename={(target) => { open(target.path === place.path ? target : { drive: target.drive, path: folderOf(target.path) }); setNaming(target); }} onCreate={(kind) => window.setTimeout(() => setCreating(kind), 250)} onBin={() => setBin(true)} />
     ),
     page: (
       <div className="bg-bg1 @container/drive-file flex min-h-0 min-w-0 flex-1 flex-col">
-        {file ? <DriveFile key={file.path} entry={entry} file={file} parts={parts} history={!!place.history} onOpen={open} onRemove={remove} onRename={setNaming} /> : (
+        {file ? <DriveFile key={file.path} entry={entry} file={file} parts={parts} history={!!place.history} write={place.write} onOpen={open} onRemove={remove} onRename={setNaming} /> : (
           <>
             <PathHeader parts={parts} />
             <DriveFolder entry={entry} folder={place.path} onOpen={open} onRemove={remove} onRename={setNaming} />
           </>
         )}
-        {bin ? <DriveBin entry={entry} files={drawn.bin} onClose={() => setBin(false)} /> : null}
+        {bin ? <DriveBin entry={entry} deletions={drawn.bin} onClose={() => setBin(false)} /> : null}
       </div>
     ),
   };
