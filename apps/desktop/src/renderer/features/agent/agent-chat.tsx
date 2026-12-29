@@ -234,6 +234,8 @@ import {
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { backgroundChatToast } from "../../platform/notify-user";
 import { useCloudWorkspaceCanEdit } from "../../state/use-cloud-workspace-can-edit";
+import { useCloudSleepRules } from "../../state/use-cloud-wake";
+import { CloudWakeRow } from "@/renderer/shell/cloud-wake";
 import type { ExecutionBoundaryPortStatus } from "@zeros/protocol/containment";
 import { createBrowserTab } from "@/renderer/shell/workbench/tab-model";
 import {
@@ -732,8 +734,12 @@ function AgentChatBody({
   const firstCloudMessageWaits = firstCloudMessage && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace";
   // One heading from Create until the machine runs it, before and after the send. A file of the message goes up once
   // the machine runs, and the message goes out right after it.
+  const sleepRules = useCloudSleepRules(readOnly ? null : chatThread?.folder);
   const waitingForWorkspace = !readOnly && (workspaceProvisioning && pendingAutoSend || firstCloudMessageWaits ||
-    firstCloudMessage && parkedSending && parkedTurnRows.length > 0);
+    firstCloudMessage && parkedSending && parkedTurnRows.length > 0 ||
+    sleepRules && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace");
+  const queueWaits = isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || !!session.cloudPromptPending ||
+    queuedMessages.some(message => message.queuedDelivery === "sending"));
   // Rebuilt per streamed chunk; the context sees a new list only when a
   // task's subject or state, or the latest task row, changes.
   const taskChecklistKey = useMemo(() => {
@@ -5582,7 +5588,7 @@ function AgentChatBody({
                 (!!session.backgroundTasks?.length || queuedMessages.some(message => (message as LocalQueuedPrompt).localBackgroundRestart)),
               paused: session.queuePaused,
               pauseReason: session.queuePauseReason,
-              waiting: isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending")),
+              waiting: queueWaits,
               waitingForWorkspace,
               notSent: parkedTurnNotSent || isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed",
               statusMessage: waitingForWorkspace ? undefined : parkedTurnNotSent ? parkedNotSentReason ?? "It didn’t send automatically."
@@ -5594,6 +5600,8 @@ function AgentChatBody({
               active: surfaceActive,
               agentName: steeringAgentName,
             },
+            // A waiting message says it on its own card.
+            wake: queueWaits && dockQueue.length > 0 ? null : <CloudWakeRow folder={chatThread?.folder} onWake={focusComposer} />,
             asks: (
               <>
                 {/* The only permission gate: it docks above the still-usable composer.

@@ -65,16 +65,17 @@ acceptOrganizationSnapshot({ user: { id: user.sub, email: user.email, displayNam
 setActiveOrganizationSelection(target.organizationId, false);
 
 const folder = cloudWorkspaceKey(target), text = "Start with the failing test";
-let chatId: string | undefined, version = 0;
+// The list of workspaces outlives a reload, so a later page's rows are newer.
+let chatId: string | undefined, version = Date.now();
 const listeners = new Set<() => void>();
-function publish(status: CloudWorkspaceDocument["status"]) {
-  const at = new Date(Date.UTC(2026, 9, 1, 10, 0, ++version)).toISOString();
+function publish(status: CloudWorkspaceDocument["status"], more: Partial<CloudWorkspaceDocument> = {}) {
+  const at = new Date(++version).toISOString();
   acceptCloudWorkspaceDocument({
     id: target.workspaceId, organizationId: target.organizationId, teamId: target.organizationId, createdBy: user.sub,
     name: "w-1", placement: "cloud", status, version, error: null, deletedAt: null, createdAt: "2026-10-01T10:00:00Z", updatedAt: at,
     capabilities: { canWrite: true, canStart: true, canManage: true, startUnavailableReason: null, promptOutbox: 1 },
     repository: { forge: "github.com", owner: "example", name: "project", revision: "refs/heads/main" },
-    generation: { number: 1, architecture: "x86_64", resources: { cpuMillicores: 2000, memoryMiB: 4096, storageMiB: 20480 }, observedState: "running", lastObservedAt: null },
+    generation: { number: 1, architecture: "x86_64", resources: { cpuMillicores: 2000, memoryMiB: 4096, storageMiB: 20480 }, observedState: "running", lastObservedAt: null }, ...more,
   });
   if (status === "ready") ready();
 }
@@ -107,7 +108,7 @@ Object.assign(window, { cloudFirstMessageFixture: {
   get session() { return chatId ? useSessionsStore.getState().sessions[chatId] : undefined; },
   get title() { return useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.title; },
   /** What Create does once the server has answered: the chat opens in the workspace whose machine still starts. */
-  async create({ file }: { file?: boolean } = {}) {
+  async create({ file, message = true }: { file?: boolean; message?: boolean } = {}) {
     const attachments = !file ? [] : await filesToAttachments([new File(["# Setup notes\n"], "setup-notes.md", { type: "text/markdown" })],
       { agentName: "Codex", modelId: "gpt-6.1-sol", agentSupportsImage: false, portableSources: true });
     for (const attachment of attachments) await prepareAttachmentSource(attachment);
@@ -115,9 +116,9 @@ Object.assign(window, { cloudFirstMessageFixture: {
     chatId = createDispatcherChat({ dispatch: useWorkspaceStore.getState().dispatch, repoRoot: folder, folder, validationPending: true, payload: {
       selection: { agentId: "codex", agentName: "Codex", model: "gpt-6.1-sol" }, effort: "high", fast: false,
       permissionMode: "auto", lastModeId: null, additionalDirectories: [],
-      serialized: { isEmpty: false, displayText: text, segments: [], attachments,
+      serialized: message ? { isEmpty: false, displayText: text, segments: [], attachments,
         json: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] },
-          ...attachments.map(({ id, name, mimeType, kind }) => ({ type: "paragraph", content: [{ type: "attachment", attrs: { attachmentId: id, name, mimeType, kind } }] }))] } },
+          ...attachments.map(({ id, name, mimeType, kind }) => ({ type: "paragraph", content: [{ type: "attachment", attrs: { attachmentId: id, name, mimeType, kind } }] }))] } } : null,
     } });
     for (const listener of listeners) listener();
   },

@@ -2814,6 +2814,30 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     });
   });
 
+  it("seeds awake time only from migration and keeps the earliest send without guessing first activity", async () => {
+    const index = LADDER.findIndex(file => file.endsWith("_cloud_awake_periods.sql"));
+    expect(index).toBeGreaterThan(0);
+    await applyThrough(index);
+    const user = randomUUID(), org = randomUUID(), running = randomUUID(), stopped = randomUUID();
+    await pool.query("INSERT INTO users(id,email) VALUES($1,'creator@example.test')", [user]);
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES($1,'example','Example',$2)", [org, user]);
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state,running_at,machine_person_activity_at)
+      SELECT id,$1,$2,id::text,'example/project',id::text,'main',CASE WHEN id=$3 THEN 'running' ELSE 'stopped' END,
+        now()-interval '1 day',now()-interval '1 hour' FROM unnest($4::uuid[]) u(id)`, [org, user, running, [running, stopped]]);
+    await pool.query("INSERT INTO cloud_v2_prompt_chats(workspace_id,chat_id) VALUES($1,'chat')", [stopped]);
+    const messages = await pool.query(`INSERT INTO cloud_v2_prompt_outbox
+      (workspace_id,chat_id,user_message_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload_bytes,receipt,created_at)
+      SELECT $1,'chat',n::text,$2,n,0,0,repeat('a',64),0,'{}',now()-n*interval '1 minute' FROM generate_series(1,2) n
+      RETURNING created_at`, [stopped, user]);
+    const before = (await pool.query("SELECT clock_timestamp() AS at")).rows[0].at;
+    await applyAndRecord(LADDER[index]!);
+    expect((await pool.query("SELECT workspace_id,started_at >= $1 AS fresh,ended_at FROM cloud_awake_periods", [before])).rows)
+      .toEqual([{ workspace_id: running, fresh: true, ended_at: null }]);
+    expect((await pool.query("SELECT * FROM cloud_first_uses")).rows).toEqual([{
+      org_id: org, workspace_id: stopped, first_message_at: messages.rows[1].created_at, first_person_activity_at: null,
+    }]);
+  });
+
   it("preserves account Pro, seats and Personal Cloud across organization plans", async () => {
     const index = LADDER.findIndex(file => file.endsWith("_organization_plans.sql"));
     expect(index).toBeGreaterThan(0);

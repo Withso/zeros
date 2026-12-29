@@ -221,6 +221,7 @@ describe("the steps", () => {
         "56 aa9d86bb4b96",
         "57 edf275ea05b7",
         "58 d29cbc021f6c",
+        "59 3d3a9740a4b7",
       ]
     `);
   });

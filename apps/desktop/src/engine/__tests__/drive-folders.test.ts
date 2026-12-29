@@ -1,0 +1,479 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  linkSync,
+  utimesSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { driveFolders } from "../drive/folders";
+import { openDriveStore } from "../drive/store";
+import { projectForRoot, upsertRepoByRoot, prepareGithubRemoteIdentities } from "../db/projects";
+import { openZerosDb } from "../db/database";
+import { setStateRootForTesting } from "../git/state";
+import { publish } from "../drive/folder-io";
+import { lstatSync } from "node:fs";
+
+let root: string, a: string, b: string, finder: string;
+const folder = (path: string) => join(path, ".context/drive");
+const note = (base: string) => join(base, "note");
+const text = (path: string) => readFileSync(path, "utf8");
+const write = (path: string, value: string) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, value);
+};
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+const open = (path: string) => driveFolders()!.open(null, path);
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "drive-folders-"));
+  setStateRootForTesting(join(root, "data"));
+  mkdirSync(join(root, "data/.appdata"), { recursive: true });
+  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  a = join(root, "one");
+  b = join(root, "two");
+  finder = join(root, "data/drive/one");
+  for (const repoRoot of [a, b]) {
+    mkdirSync(repoRoot);
+    upsertRepoByRoot({ repoRoot, originUrl: "https://github.com/org/one" });
+  }
+  git(a, "init", "-q");
+  const clock = Date.now;
+  vi.spyOn(Date, "now").mockImplementation(() => clock() + 5000);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  setStateRootForTesting(null);
+  rmSync(root, { recursive: true, force: true });
+});
+
+it("exchanges real files between a Git checkout, plain folder and Finder and ignores the Drive before git add", async () => {
+  write(note(folder(a)), "first");
+  await open(a);
+  await open(b);
+  expect(text(note(folder(b)))).toBe("first");
+  expect(text(note(finder))).toBe("first");
+  git(a, "add", "-A");
+  expect(git(a, "status", "--porcelain")).toBe("");
+  expect(text(join(a, ".git/info/exclude"))).toContain("/.context/drive");
+  write(note(finder), "second");
+  await driveFolders()!.poll();
+  expect(text(note(folder(a)))).toBe("first");
+  await open(a);
+  await open(b);
+  expect(text(note(folder(a)))).toBe("second");
+  expect(text(note(folder(b)))).toBe("second");
+  renameSync(note(folder(b)), join(folder(b), "new"));
+  await driveFolders()!.open(null, b, { end: true });
+  expect(existsSync(note(finder))).toBe(false);
+  expect(text(join(finder, "new"))).toBe("second");
+  await open(a);
+  expect(text(join(folder(a), "new"))).toBe("second");
+});
+
+it("holds replacements through overlapping turns, delivers new paths and records only certain authors", async () => {
+  write(note(folder(a)), "a\nb");
+  await open(a);
+  await open(b);
+  const sync = driveFolders()!;
+  const finish = await sync.begin(null, a, { chatId: "chat" });
+  write(note(folder(b)), "A\nb");
+  write(join(folder(b), "new"), "here");
+  await open(b);
+  expect(text(note(folder(a)))).toBe("a\nb");
+  expect(text(join(folder(a), "new"))).toBe("here");
+  write(note(folder(a)), "a\nB");
+  await sync.pollTurns();
+  expect(text(note(folder(a)))).toBe("a\nB");
+  expect(text(note(finder))).toBe("A\nB");
+  const other = await sync.begin(null, a, { chatId: "other" });
+  write(join(folder(a), "new"), "both");
+  await other!();
+  expect(text(note(folder(a)))).toBe("a\nB");
+  await finish!();
+  expect(text(note(folder(a)))).toBe("A\nB");
+  const store = openDriveStore()!;
+  const items = store.list(text(join(folder(a), ".zeros-drive")));
+  expect(items.find((row) => row.path === "note")?.chat_id).toBe("chat");
+  expect(items.find((row) => row.path === "new")?.chat_id).toBeNull();
+});
+it("restores mass removal and lost roots but confirms a single deletion only after five seconds", async () => {
+  write(note(folder(a)), "a");
+  write(join(folder(a), "second"), "b");
+  await open(a);
+  for (const clear of [
+    () => git(a, "clean", "-fdx"),
+    () => rmSync(join(a, ".context"), { recursive: true }),
+    () => {
+      rmSync(note(folder(a)));
+      rmSync(join(folder(a), "second"));
+    },
+  ]) {
+    clear();
+    await open(a);
+    expect(text(note(folder(a)))).toBe("a");
+    expect(text(join(folder(a), "second"))).toBe("b");
+  }
+  const now = Date.now(),
+    clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  rmSync(note(folder(a)));
+  await open(a);
+  clock.mockReturnValue(now + 4999);
+  await open(a);
+  expect(text(note(finder))).toBe("a");
+  clock.mockReturnValue(now + 5001);
+  await open(a);
+  expect(existsSync(note(finder))).toBe(false);
+  expect(openZerosDb().prepare("SELECT count(*) FROM drive_copies").pluck().get()).toBe(2);
+  rmSync(a, { recursive: true });
+  await open(a);
+  expect(text(join(finder, "second"))).toBe("b");
+});
+it("does not touch tracked, linked, disabled or differently marked places", async () => {
+  write(note(folder(a)), "tracked");
+  git(a, "add", "-f", ".context/drive/note");
+  await open(a);
+  expect(existsSync(join(folder(a), ".zeros-drive"))).toBe(false);
+  mkdirSync(join(b, ".context"));
+  symlinkSync(folder(a), folder(b));
+  await open(b);
+  expect(existsSync(join(folder(a), ".zeros-drive"))).toBe(false);
+  rmSync(folder(b));
+  write(join(folder(b), ".zeros-drive"), "other");
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await open(b);
+  await open(b);
+  expect(log).toHaveBeenCalledTimes(1);
+  expect(text(join(folder(b), ".zeros-drive"))).toBe("other");
+  vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+  expect(driveFolders()).toBeNull();
+});
+it("leaves binary and large files at the source, rejects links and nested repositories and catches late edits", async () => {
+  const dir = folder(a);
+  write(note(dir), "first");
+  write(join(dir, "image"), "\0binary");
+  write(join(dir, "large"), "a".repeat(1000001));
+  write(join(dir, "key.pem"), "private");
+  symlinkSync(note(dir), join(dir, "alias"));
+  write(join(dir, "link1"), "linked");
+  linkSync(join(dir, "link1"), join(dir, "link2"));
+  write(join(dir, "repo/file"), "outside");
+  git(join(dir, "repo"), "init", "-q");
+  write(join(dir, "x/".repeat(17), "deep"), "deep");
+  execFileSync("mkfifo", [join(dir, "pipe")]);
+  await open(a);
+  await open(b);
+  expect(text(join(finder, "image"))).toBe("\0binary");
+  expect(existsSync(join(folder(b), "image"))).toBe(false);
+  expect(existsSync(join(folder(b), "large"))).toBe(false);
+  expect(existsSync(join(finder, "repo/file"))).toBe(false);
+  const key = "main:" + projectForRoot(a)!.canonicalId;
+  expect(
+    driveFolders()!
+      .refused(key)
+      .map((row) => row.path),
+  ).toEqual(expect.arrayContaining(["alias", "pipe", "key.pem", "link1", "link2", "repo"]));
+  const stat = lstatSync(note(dir));
+  write(note(dir), "later");
+  utimesSync(note(dir), stat.atime, stat.mtime);
+  await expect(publish(dir, "note", Buffer.from("stale"), stat, () => true)).rejects.toThrow();
+  await open(a);
+  expect(text(note(finder))).toBe("later");
+});
+
+it("recovers a joined Finder folder and sleeping workspace marks after restart", async () => {
+  upsertRepoByRoot({ repoRoot: b, originUrl: "https://github.com/org/two" });
+  write(note(folder(a)), "one");
+  write(note(folder(b)), "two");
+  await open(a);
+  await open(b);
+  const old = join(root, "data/drive/two");
+  write(join(old, ".DS_Store"), "Finder");
+  write(join(old, "waiting"), "finder");
+  const mark = text(join(folder(a), ".zeros-drive"));
+  for (const repo of [a, b]) {
+    const p = projectForRoot(repo)!;
+    prepareGithubRemoteIdentities(p, [
+      { remote: "origin", url: p.originUrl!, repositoryId: "123", nodeId: "node", owner: "org", repo: "one" },
+    ]);
+    await openDriveStore()!.project(p.canonicalId);
+  }
+  setStateRootForTesting(join(root, "data"));
+  mkdirSync(join(root, "data/.appdata"), { recursive: true });
+  await open(b);
+  await open(a);
+  expect(text(join(folder(b), ".zeros-drive"))).toBe(mark);
+  expect(text(join(finder, "waiting"))).toBe("finder");
+  expect(existsSync(old)).toBe(false);
+  const store = openDriveStore()!;
+  expect(await Promise.all(store.list(mark).map(async (row) => String(await store.read(row.id))))).toEqual(
+    expect.arrayContaining(["one", "two", "finder"]),
+  );
+});
+
+it("starts a turn while a different folder is still stalled", async () => {
+  const sync = driveFolders()!;
+  await open(a);
+  await open(b);
+  const { Reconciler } = await import("../drive/reconcile");
+  const original = Reconciler.prototype.sync;
+  let release!: () => void, started!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const waiting = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  vi.spyOn(Reconciler.prototype, "sync").mockImplementation(async function (
+    this: InstanceType<typeof Reconciler>,
+    place,
+    options,
+  ) {
+    if (place.root === folder(a)) {
+      started();
+      await blocked;
+    }
+    return original.call(this, place, options);
+  });
+  const slow = open(a);
+  await waiting;
+  const start = performance.now();
+  const finish = await sync.begin(null, b, { chatId: "fast" });
+  const elapsed = performance.now() - start;
+  release();
+  await slow;
+  await finish!();
+  console.log("turn with a blocked peer ms", elapsed);
+  expect(elapsed).toBeLessThan(1000);
+});
+
+const fault = vi.hoisted(() => ({ skip: "", link: "", once: false }));
+vi.mock("node:fs/promises", async (load) => {
+  const fs = await load<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    lstat: async (path: string, ...args: []) => {
+      if (fault.skip && String(path).endsWith(fault.skip)) throw Object.assign(new Error("gone"), { code: "ENOENT" });
+      return fs.lstat(path, ...args);
+    },
+    readdir: async (path: string, ...args: []) => {
+      if (fault.once) {
+        fault.once = false;
+        throw Object.assign(new Error("try again"), { code: "EIO" });
+      }
+      return fs.readdir(path, ...args);
+    },
+  };
+});
+vi.mock("node:fs", async (load) => {
+  const fs = await load<typeof import("node:fs")>();
+  return {
+    ...fs,
+    linkSync: (from: string, to: string) => {
+      if (fault.link && to.endsWith("/note")) throw Object.assign(new Error("busy"), { code: fault.link });
+      return fs.linkSync(from, to);
+    },
+  };
+});
+afterEach(() => {
+  fault.skip = "";
+  fault.link = "";
+  fault.once = false;
+});
+
+it("takes the rest when a name vanishes between listing and stat", async () => {
+  write(note(folder(a)), "survives");
+  write(join(folder(a), "temp"), "gone");
+  fault.skip = "/temp";
+  await driveFolders()!.open(null, a, { end: true });
+  expect(text(note(finder))).toBe("survives");
+});
+it("tries the last scan again after a listing error", async () => {
+  await open(a);
+  write(note(folder(a)), "last");
+  fault.once = true;
+  await driveFolders()!.open(null, a, { archive: true, removing: true });
+  expect(text(note(finder))).toBe("last");
+});
+it("waits for writes to settle except at final intake", async () => {
+  vi.restoreAllMocks();
+  write(note(folder(a)), "half");
+  await open(a);
+  expect(existsSync(note(finder))).toBe(false);
+  write(note(folder(a)), "complete");
+  await driveFolders()!.open(null, a, { end: true });
+  expect(text(note(finder))).toBe("complete");
+});
+it("ignores operating system metadata and removes only expired staging files", async () => {
+  const stale = ".zeros-" + crypto.randomUUID(),
+    fresh = ".zeros-" + crypto.randomUUID();
+  for (const name of [
+    ".DS_Store",
+    ".localized",
+    "._name",
+    "Icon\r",
+    "Thumbs.db",
+    "desktop.ini",
+    "~$test",
+    "a.swp",
+    ".zeros-other",
+    stale,
+    fresh,
+  ])
+    write(join(folder(a), name), "hidden");
+  utimesSync(join(folder(a), stale), 1, 1);
+  await open(a);
+  expect(driveFolders()!.refused("main:" + projectForRoot(a)!.canonicalId)).toEqual([]);
+  expect(existsSync(join(folder(a), stale))).toBe(false);
+  expect(existsSync(join(folder(a), fresh))).toBe(true);
+  expect(existsSync(join(finder, "a.swp"))).toBe(false);
+});
+it("publishes without hard links, exclusively", async () => {
+  fault.link = "EOPNOTSUPP";
+  await publish(b, "note", Buffer.from("first"), undefined, () => true);
+  await expect(publish(b, "note", Buffer.from("second"), undefined, () => true)).rejects.toThrow();
+  expect(text(note(b))).toBe("first");
+});
+it("never reports a transient publication error as a refusal", async () => {
+  write(note(folder(a)), "ok");
+  fault.link = "EEXIST";
+  await driveFolders()!.open(null, a, { end: true });
+  const id = text(join(folder(a), ".zeros-drive"));
+  expect(driveFolders()!.refused("finder:" + id)).toEqual([]);
+  fault.link = "";
+  await driveFolders()!.poll();
+  expect(text(note(finder))).toBe("ok");
+});
+
+it("watches a nested Finder edit and only wakes a workspace with a running turn", async () => {
+  vi.restoreAllMocks();
+  await open(a);
+  await open(b);
+  const folders = driveFolders()!;
+  const stop = folders.start();
+  try {
+    const end = await folders.begin(null, b, { chatId: "busy" });
+    await new Promise((done) => setTimeout(done, 400));
+    write(join(finder, "inner", "from-finder"), "picked up");
+    await vi.waitFor(() => expect(existsSync(join(folder(b), "inner", "from-finder"))).toBe(true), {
+      timeout: 6000,
+      interval: 100,
+    });
+    expect(existsSync(join(folder(a), "inner", "from-finder"))).toBe(false);
+    await end!();
+    await open(a);
+    expect(text(join(folder(a), "inner", "from-finder"))).toBe("picked up");
+  } finally {
+    await stop();
+  }
+}, 10000);
+
+it("keeps every complete save through concurrent intake and Finder changes", async () => {
+  const sync = driveFolders()!;
+  await open(a);
+  await open(b);
+  const left = await sync.begin(null, a, { chatId: "left" });
+  const right = await sync.begin(null, b, { chatId: "right" });
+  const expected = new Set<string>();
+  for (let i = 0; i < 20; i++) {
+    write(join(finder, "change" + i), "start" + i);
+    expected.add("start" + i);
+  }
+  await sync.poll();
+  for (let batch = 0; batch < 4; batch++) {
+    for (let j = 0; j < 50; j++) {
+      const i = batch * 50 + j;
+      for (const [base, prefix] of [
+        [a, "left"],
+        [b, "right"],
+      ]) {
+        write(join(folder(base), prefix + i), prefix + i);
+        expected.add(prefix + i);
+      }
+      if (j < 5) {
+        const n = batch * 5 + j;
+        write(join(finder, "change" + n), "edit" + n);
+        expected.add("edit" + n);
+      }
+    }
+    await Promise.all([sync.pollTurns(), sync.poll()]);
+  }
+  await Promise.all([left!(), right!()]);
+  await open(a);
+  await open(b);
+  const drive = text(join(finder, ".zeros-drive")),
+    store = openDriveStore()!;
+  const rows = store.list(drive);
+  expect(rows).toHaveLength(420);
+  for (const row of rows) {
+    const content = String(await store.read(row.id));
+    for (const dir of [folder(a), folder(b), finder]) expect(text(join(dir, row.path))).toBe(content);
+    for (const v of store.history(row.file_id)) expected.delete(String(await store.read(v.id)));
+  }
+  expect(expected.size).toBe(0);
+}, 40000);
+
+it("never promotes restored old contents after history expiry, including on a later scan", async () => {
+  write(note(folder(a)), "newest");
+  await open(a);
+  write(note(folder(b)), "uncaptured");
+  await driveFolders()!.open(null, b, { restore: true });
+  await open(b);
+  expect(text(note(folder(b)))).toBe("newest");
+  const store = openDriveStore()!;
+  const entries = store.list(text(join(folder(b), ".zeros-drive")));
+  expect(entries).toHaveLength(2);
+  const other = entries.find((row) => row.path !== "note")!;
+  expect(String(await store.read(other.id))).toBe("uncaptured");
+});
+
+it("keeps organization Drives out of the Local Finder sweep", async () => {
+  const store = openDriveStore()!;
+  const id = await store.project(projectForRoot(a)!.canonicalId, "org");
+  await driveFolders()!.poll();
+  expect(existsSync(join(root, "data/drive", store.details(id)!.finder_name))).toBe(false);
+});
+
+it("checks Git only on first use, changes to exclusions, a lost mark or reopening", async () => {
+  const probes = vi.spyOn(await import("../git/git-exec"), "runGitProbeSync");
+  const sync = driveFolders()!;
+  await open(a);
+  const finish = await sync.begin(null, a, { chatId: "a" });
+  for (let i = 0; i < 20; i++) await sync.pollTurns();
+  expect(probes).toHaveBeenCalledTimes(3);
+  write(join(a, ".git/info/exclude"), "# changed");
+  await sync.pollTurns();
+  expect(text(join(a, ".git/info/exclude"))).toContain("/.context/drive");
+  expect(probes).toHaveBeenCalledTimes(6);
+  rmSync(join(folder(a), ".zeros-drive"));
+  await sync.pollTurns();
+  expect(probes).toHaveBeenCalledTimes(9);
+  await finish!();
+  write(note(folder(a)), "tracked");
+  git(a, "add", "-f", ".context/drive/note");
+  await open(a);
+  expect(existsSync(note(finder))).toBe(false);
+});
+
+it("leaves a folder alone when its mark is a link or a pipe", async () => {
+  write(join(root, "elsewhere"), "not ours");
+  for (const [workspace, make] of [
+    [a, (file: string) => symlinkSync(join(root, "elsewhere"), file)],
+    [b, (file: string) => execFileSync("mkfifo", [file])],
+  ] as const) {
+    write(note(folder(workspace)), "mine");
+    make(join(folder(workspace), ".zeros-drive"));
+    await open(workspace);
+  }
+  expect(text(join(root, "elsewhere"))).toBe("not ours");
+  for (const workspace of [a, b]) expect(text(note(folder(workspace)))).toBe("mine");
+  expect(existsSync(note(finder))).toBe(false);
+});

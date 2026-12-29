@@ -44,6 +44,7 @@ import * as nodePath from "node:path";
 import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
 import { GitError } from "./errors";
 import { runFile, runGit, assertSafeGitRef, saysNoRepository } from "./git-exec";
+import { storedPaths, type ArchivedDrive } from "../drive/archive";
 import { isLfsStandIn, lfsContent, lfsContentId, usesLfs } from "./lfs-files";
 import { prepareSnapshotIndex } from "./snapshot-index";
 
@@ -197,6 +198,7 @@ export async function snapshotWorkingTree(
     omitPaths?: readonly string[];
     omitForcedPaths?: readonly string[];
     keepContext?: boolean;
+    storedDrive?: ArchivedDrive;
     /** The exact files to add to HEAD's, instead of every file Git doesn't ignore. A caller that must leave out a Git
      *  repository inside the folder lists them: one without a commit fails `add -A`, and Git can silently skip files
      *  when it is told to exclude several paths. */
@@ -222,10 +224,11 @@ export async function snapshotWorkingTree(
     reusedIndex: false,
   };
   const seedStartedAt = Date.now();
+  // None of these rules is part of the snapshot cache's key, so such a capture starts from HEAD and is never reused.
   // A previous turn's tree may still track a now ignored file or a directory
   // that became a gitlink. Safety copies must discover both from scratch.
   const cached = !opts.treeOnly && !ref.startsWith("refs/zeros/resets/") &&
-    !opts.omitPaths?.length && !opts.newFiles && !opts.unchangedPaths?.length;
+    !opts.omitPaths?.length && !opts.newFiles && !opts.unchangedPaths?.length && !opts.storedDrive;
   try {
     const skipped = opts.largeFiles;
     // Share one real-index listing with the cache's attribute check. Only "?" entries need a size check.
@@ -389,6 +392,18 @@ export async function snapshotWorkingTree(
           ["update-index", "--force-remove", "--", normalized],
           { env, signal: opts.signal },
         );
+      }
+      // Archives and forks must keep private Drive files even when the
+      // service is disabled, unavailable or belongs to a different app.
+      if (opts.keepContext && (await fs.lstat(nodePath.join(cwd, ".context/drive")).catch(() => null))?.isDirectory()) {
+        const options = { env, signal: opts.signal, maxBufferBytes: 32 * 1024 * 1024 };
+        const local = await runGit(cwd, ["ls-files", "--others", "-z", "--", ".context/drive"], options);
+        await updateIndex(["--add", "--remove", "--replace"], local.stdout.split("\0").filter(name => name && !name.endsWith("/") &&
+          !skipForced.some(left => name === left || name.startsWith(left + "/"))));
+        if (opts.storedDrive?.size) {
+          const index = await runGit(cwd, ["ls-files", "--stage", "-z", "--", ".context/drive"], options);
+          await updateIndex(["--force-remove"], storedPaths(opts.storedDrive, index.stdout));
+        }
       }
       if (!opts.keepContext) await dropUntrackedContext(cwd, env, opts.signal);
       timings.forceAddMs = Date.now() - forceStartedAt;
