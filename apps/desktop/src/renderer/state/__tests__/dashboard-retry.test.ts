@@ -23,7 +23,11 @@ vi.mock("../../state/use-projects", () => ({
 }));
 vi.mock("../../state/use-organization-projects", () => ({ useOrganizationProjects: () => ({ projects: [] }) }));
 vi.mock("../../state/use-folder-workspaces", () => ({ useFolderWorkspaces: (workspaces: unknown[]) => workspaces }));
-vi.mock("../../state/store", () => ({ useActivePage: () => "dashboard", useChats: () => [] }));
+vi.mock("../../state/store", () => {
+  const state = { chats: [] };
+  const useWorkspaceStore = Object.assign((select: (value: typeof state) => unknown) => select(state), { getState: () => state, subscribe: () => () => {} });
+  return { useActivePage: () => "dashboard", useChats: () => [], useWorkspaceStore };
+});
 vi.mock("../../features/remote-hosts/remote-workspaces-sync", () => ({ useRemoteMachines: () => [] }));
 vi.mock("../../features/remote-hosts/machine-workspaces", () => ({ useMachineWorkspaceList: () => undefined }));
 vi.mock("../../features/team/team-store", () => ({

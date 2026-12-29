@@ -8,6 +8,7 @@ import type { SidebarWorkspaceSignal } from "../../shell/sidebar-view-model";
 import {
   sidebarRowStatus,
   sidebarStatusDot,
+  sidebarStatusText,
   type SidebarRowStatus,
 } from "../../shell/sidebar-workspace-row-meta";
 import {
@@ -32,6 +33,7 @@ export function dashboardAgentStatus(
     awaiting: signal.awaiting,
     working: signal.working,
     unread: signal.unread,
+    note: signal.note,
   });
   return status && status.tone !== "muted" ? status : null;
 }
@@ -66,11 +68,11 @@ export function DashboardAgentStatusMark({
   if (!status) return null;
   const dot = sidebarStatusDot(status);
   return (
-    <Tooltip label={status.label}>
+    <Tooltip label={sidebarStatusText(status)}>
       <span
         className={cn("inline-flex size-4 shrink-0 items-center justify-center", className)}
         role="img"
-        aria-label={status.label}
+        aria-label={sidebarStatusText(status)}
         data-dashboard-agent-status={status.label}
       >
         {dot ? (

@@ -243,6 +243,7 @@ import {
   stagePreviewNavigation,
 } from "@/renderer/features/browser/preview-navigation";
 import { ChatProvenance } from "./chat-provenance";
+import { ChatStatusLine } from "./chat-status-line";
 import {
   ChatTranscriptPills,
   TranscriptPickerDialog,
@@ -5408,6 +5409,7 @@ function AgentChatBody({
                 message={preparationFailure.advice ?? preparationFailure.message}
               />
             )}
+            {chatId && <ChatStatusLine chatId={chatId} />}
             {/* -mt-5 cancels the column's gap-5 so the spacer adds exactly its height
                 to scrollHeight, which the rail's reach math assumes. */}
             {checkpointSpacerPx > 0 && (
