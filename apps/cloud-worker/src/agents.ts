@@ -166,6 +166,7 @@ export class Agents {
   turnsHeld?: () => boolean;
   /** Set by the worker: the workspace's first-turn instructions for a driver that opens. */
   instructions?: () => Promise<string | undefined>;
+  firstWords?: (deliveryId: string) => void;
   setupNotice?: (previous: readonly string[]) => Promise<import("./workspace/setup-notices").SetupNotice | undefined>;
   reportPlanUsage?: (reading: import("@zeros/protocol/cloud-v2-relay").CloudPlanObservation) => void;
   private outboxDispatch?: OutboxDispatch;
@@ -1136,6 +1137,12 @@ export class Agents {
         if (!advisory && route.nativeRunning && active?.outbox && !active.outbox.accepted) {
           active.outbox.accepted = true;
           void this.store.acceptOutbox(route.chatId, active.requestId).catch(() => this.stop(route));
+        }
+        const update = notification.update;
+        if (this.firstWords && route.nativeRunning && active?.outbox && !active.cancelRequested &&
+            update.sessionUpdate === "agent_message_chunk" && !update.parentToolId &&
+            update.content.type === "text" && update.content.text.trim()) {
+          try { this.firstWords(active.outbox.deliveryId); } catch { /* An observation never interrupts the turn. */ }
         }
         let noticeCode: string | undefined;
         if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(notification.update.sessionUpdate)) route.answered = true;
