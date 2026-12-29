@@ -975,6 +975,18 @@ export function coerceLifecycleStatus(raw: unknown): WorkspaceStatus {
 // known model id, list of recently-touched paths).
 // ──────────────────────────────────────────────────────────
 
+// Older apps understand a null setup_state. Only the current checkout's
+// restore id may start setup from a restore notification.
+export const SETUP_RESTORE_KEY = "setup.restore.v1";
+
+export function recordSetupStart(workspaceId: string, save: () => void): void {
+  const db = open();
+  db.transaction(() => {
+    save();
+    db.prepare("DELETE FROM workspace_meta WHERE workspace_id = ? AND key = ?").run(workspaceId, SETUP_RESTORE_KEY);
+  })();
+}
+
 export function setWorkspaceMeta(
   workspaceId: string,
   key: string,

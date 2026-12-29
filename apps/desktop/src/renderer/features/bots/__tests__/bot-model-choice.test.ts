@@ -939,7 +939,7 @@ describe("an agent without a model left", () => {
     clearBotsScope(scope);
     await show(OTHER_BOT);
     await show();
-    expect(host.querySelector("[data-bot-turn-retry]")).not.toBeNull();
+    expect(host.querySelector("[data-bot-turn-failure] button")).not.toBeNull();
     server.options = { modelChange: true, agents: [cursor] };
     await say("Then compare them");
     expect(title()).toBe("Not sent");
@@ -947,7 +947,7 @@ describe("an agent without a model left", () => {
     await click(cardAction());
     expect(sends()).toHaveLength(3);
     act(() => discardPendingSend(key));
-    expect(host.querySelector("[data-bot-turn-retry]")).toBeNull();
+    expect(host.querySelector("[data-bot-turn-failure] button")).toBeNull();
   });
 
   it("can go on with the other agent where the service can change it, but never by itself", async () => {

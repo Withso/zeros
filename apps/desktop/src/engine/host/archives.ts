@@ -2,6 +2,7 @@ import type { RemoteArchiveQuestion, RemoteWorkspaceArchiveResult, RemoteWorkspa
 import type { RemotePerson } from "@zeros/protocol/remote-authority";
 import type { RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import { answeredScript, archiveHash as questionName } from "../git/archive-script-question";
+import { getWorkspaceMeta, SETUP_RESTORE_KEY } from "../git/state";
 import { GitError, isGitError } from "../git/errors";
 import type { HostWorkspaceBindings } from "./bindings";
 import { ArchiveFailure, lossIn, type ArchiveHow, type ArchiveScript, type HostCheckoutArchive } from "./checkout-archive";
@@ -149,7 +150,10 @@ export class HostArchives {
     return this.inTurn(binding, async () => {
       const { workspaceId, nativeWorkspaceId: native } = binding, { bindings, checkouts } = this.deps;
       if (!allowed()) throw new ArchiveFailure("access-changed");
-      if (checkouts.since(native) === null) return { workspaceId, branch: checkouts.branch(native), conflicts: 0 };
+      if (checkouts.since(native) === null) {
+        const setupRestoreId = getWorkspaceMeta(native, SETUP_RESTORE_KEY);
+        return { workspaceId, branch: checkouts.branch(native), conflicts: 0, ...(setupRestoreId && { setupRestoreId }) };
+      }
       if (full()) throw new ArchiveFailure("workspace-limit");
       bindings.setAway(binding, "returning");
       try {

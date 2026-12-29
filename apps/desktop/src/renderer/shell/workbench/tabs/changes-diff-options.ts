@@ -1,3 +1,4 @@
+import findHighlights from "@/renderer/shared/ui/find-highlights.css?inline";
 import { DEFAULT_CODE_VIEW_LAYOUT, type CodeViewOptions } from "@pierre/diffs";
 import { zerosCodeViewOptions } from "@/renderer/shared/theme/diff-theme";
 
@@ -61,7 +62,7 @@ export function changesDiffOptions<LAnnotation = undefined>(options: {
   const shared = zerosCodeViewOptions<LAnnotation>(options);
   return {
     ...shared,
-    unsafeCSS: `${shared.unsafeCSS ?? ""}\n${CHANGES_FILE_CARD_CSS}`,
+    unsafeCSS: `${shared.unsafeCSS ?? ""}\n${CHANGES_FILE_CARD_CSS}\n${findHighlights}`,
     // Pierre's layout owns the gaps and the ends of the scroll range, so its
     // estimates include them; 64px at the end keeps the final lines and fold
     // controls clear of the pane edge.

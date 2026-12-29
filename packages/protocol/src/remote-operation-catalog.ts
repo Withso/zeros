@@ -105,6 +105,9 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   'workspace.list': 2,
   // Checks separate repositories, including ignored folders. Counts only when requested.
   'workspace.archive': 2,
+  'workspace.restore': 2,
+  'workspace.setupInfo': 2,
+  'workspace.rerunSetup': 2,
 });
 
 /** What every host offers from before the catalogue. Closed: a later operation is only ever announced. */

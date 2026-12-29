@@ -1577,3 +1577,27 @@ it("opens the menu of its own page for ⇧⌘N, and leaves a request for another
   expect(peekCreateFromSourceRequest()).toBeNull();
   expect(choices().map(row => row.textContent)).toEqual(["mainDefault", "release", "topic"]);
 });
+
+it.each([
+  { provider: "codex", count: 1, command: "/review" },
+  { provider: "claude", count: 7, command: "/init" },
+  { provider: "cursor", count: 8, command: "/ask" },
+])("offers only $provider text commands before the workspace exists", async ({ provider, count, command }) => {
+  Object.assign(Range.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
+  c.agents.splice(0, c.agents.length, agent(provider));
+  await show();
+  await write("@src");
+  expect(document.querySelector("[data-composer-suggestions]")).toBeNull();
+  await write("/");
+  await settle();
+  const options = [...document.querySelectorAll("[role=option]")];
+  expect(options).toHaveLength(count);
+  expect(options.map(row => row.textContent).join()).not.toMatch(/compact|visualize|restart|add-dir|house-style/);
+  await write(command);
+  await settle();
+  await press("Enter");
+  expect(prompt().value.trim()).toBe(command);
+  expect(c.saved).toHaveLength(0);
+  await press("Enter");
+  expect(c.saved).toMatchObject([{ text: expect.stringContaining(command) }]);
+});

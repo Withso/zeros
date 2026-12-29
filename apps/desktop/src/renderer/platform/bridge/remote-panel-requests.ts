@@ -90,7 +90,7 @@ export function remotePanelRequest(message: RemoteWireRecord): ((host: PanelHost
 
 const PANEL_ANSWERS: { [O in PanelOperation]: (host: PanelHost, params: Params<O>) => Promise<unknown> } = {
   "workspace.get": async host => remoteWorkspaceRow(host.target, await host.read<RemoteRow>("workspace.get")),
-  "file.tree": async (host, { limit }) => ({ files: await listedFiles(host, Math.min(limit ?? FILE_LIMIT, FILE_LIMIT)) }),
+  "file.tree": (host, { limit }) => listedFiles(host, Math.min(limit ?? FILE_LIMIT, FILE_LIMIT)),
   // A host never names what the repository ignores.
   "file.ignored": async () => ({ entries: [] }),
   "file.read": (host, { path, includeVideo }) => readFile(host, path, includeVideo === true),
@@ -141,35 +141,39 @@ export function remoteWorkspaceRow(target: RemoteWorkspaceTarget, row: Pick<Remo
   };
 }
 
-async function listedFiles(host: PanelHost, limit: number): Promise<string[]> {
+async function listedFiles(host: PanelHost, limit: number) {
   const [tracked, untracked] = await Promise.all([trackedFiles(host, limit), untrackedFiles(host)]);
-  return [...new Set([...tracked, ...untracked])].slice(0, limit);
+  const files = [...new Set([...tracked.files, ...untracked.files])];
+  return { files: files.slice(0, limit), ...((tracked.truncated || untracked.truncated || files.length > limit) && { truncated: true }) };
 }
 
 /** None where the host doesn't name them to this person. */
-async function untrackedFiles(host: PanelHost): Promise<string[]> {
-  if (!await host.supports("git.status", 3)) return [];
-  const current = await changedFiles(host, { includeUntracked: true }).catch((error: unknown) => {
-    // Too many, or never the same between two pages while an agent makes hundreds: the files Git tracks are still worth showing.
-    if ((error as { code?: unknown } | null)?.code === "REMOTE_TOO_LARGE" || (error instanceof RemoteRefusedError && error.reason === "failed")) return null;
+async function untrackedFiles(host: PanelHost) {
+  if (!await host.supports("git.status", 3)) return { files: [], truncated: false };
+  try {
+    const current = await changedFiles(host, { includeUntracked: true });
+    return { files: current.untracked ?? [], truncated: false };
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === "REMOTE_TOO_LARGE") return { files: [], truncated: true };
+    if (error instanceof RemoteRefusedError && error.reason === "failed") return { files: [], truncated: false };
     throw error;
-  });
-  return current?.untracked ?? [];
+  }
 }
 
-async function trackedFiles(host: PanelHost, limit: number): Promise<string[]> {
+async function trackedFiles(host: PanelHost, limit: number) {
   type Listing = { paths: string[]; truncated: boolean };
   const files = new Set<string>();
   const page = (offset: number) => host.read<Listing>("checkout.list", { offset, limit: Math.min(PAGE, limit - offset) });
   const first = await page(0);
   for (const path of first.paths) files.add(path);
-  for (let offset = PAGE, more = first.truncated; more && offset < limit; offset += PAGES * PAGE) {
+  let more = first.truncated;
+  for (let offset = PAGE; more && offset < limit; offset += PAGES * PAGE) {
     const starts = Array.from({ length: PAGES }, (_, n) => offset + n * PAGE).filter(start => start < limit);
     const listings = await Promise.all(starts.map(page));
     for (const listing of listings) for (const path of listing.paths) files.add(path);
     more = listings.at(-1)!.truncated;
   }
-  return [...files];
+  return { files: [...files], truncated: more };
 }
 
 /** The most a picture or a video of a message may weigh to be shown here. */

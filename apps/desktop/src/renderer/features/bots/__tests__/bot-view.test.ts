@@ -593,7 +593,7 @@ describe("BotView", () => {
     await renderView();
     expect(wakeCard()).toBeNull();
     expect(host.querySelector("[data-bot-user-message]")?.textContent).toContain(wakeRequest.text);
-    expect(host.querySelector("[data-bot-turn-retry]")).toBeNull();
+    expect(host.querySelector("[data-bot-thread] button")).toBeNull();
     expect(host.querySelector("[data-bot-pro-ended]")).not.toBeNull();
     expect(host.querySelector("[data-bot-input]")).toBeNull();
     expect(client.sendBotMessage).not.toHaveBeenCalled();
@@ -729,7 +729,7 @@ describe("BotView", () => {
     const input = await renderView();
     const card = host.querySelector("[data-bot-pending='wake']")!;
     expect(card.textContent).toContain("Scout didn’t wake");
-    expect(host.querySelector("[data-bot-pending-action], [data-bot-turn-retry]")).toBeNull();
+    expect(host.querySelector("[data-bot-pending-action], [data-bot-turn-failure]")).toBeNull();
     typeInto(input, "And taxes");
     pressEnter(input);
     await settle();
@@ -744,11 +744,12 @@ describe("BotView", () => {
     expect(host.querySelector("[data-bot-user-message]")!.textContent).toContain("Check the refunds");
   });
 
-  it("keeps today's words with an older service", async () => {
+  it("has an error card without Retry above Recover with an older service", async () => {
     const { failureReason: _reason, ...plain } = wakeRequest;
     client.getBotMessages.mockResolvedValue({ ...lostHistory("restart"), messages: [plain] });
     await renderView();
     expect(host.querySelector("[data-bot-pending-title]")!.textContent).toBe("Scout’s machine stopped");
-    expect(host.querySelector("[data-bot-user-message]")!.textContent).toContain("No answer");
+    const card = host.querySelector("[data-bot-turn-failure]")!;
+    expect(card.textContent).toBe("The agent could not complete this request.");
   });
 });

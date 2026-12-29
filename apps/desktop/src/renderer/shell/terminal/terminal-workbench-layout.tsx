@@ -61,7 +61,7 @@ export function TerminalWorkbenchLayout({
   onConfigure(): void;
   onConfigureIntent(): void;
   onRun(actionId: string): void;
-  onRunSetup(): void;
+  onRunSetup?(): void;
   setupRunDisabled: boolean;
   onStop(actionId: string): void;
   onOpenPreview(actionId: string): void;
@@ -339,7 +339,7 @@ export function TerminalWorkbenchLayout({
                           )}
                         </span>
                       </Button>
-                      {(entry.kind === "setup" || entry.runActionId) && (
+                      {((entry.kind === "setup" && onRunSetup) || entry.runActionId) && (
                         <div
                           className="pointer-events-none absolute inset-y-0 right-1 flex items-center opacity-0 group-hover/terminal:pointer-events-auto group-hover/terminal:opacity-100 group-has-focus-visible/terminal:pointer-events-auto group-has-focus-visible/terminal:opacity-100"
                           data-terminal-row-actions=""
@@ -370,7 +370,7 @@ export function TerminalWorkbenchLayout({
                                   entry.kind === "setup" && setupRunDisabled
                                 }
                                 onClick={() => {
-                                  if (entry.kind === "setup") onRunSetup();
+                                  if (entry.kind === "setup") onRunSetup?.();
                                   else if (entry.runActionId)
                                     onRun(entry.runActionId);
                                 }}

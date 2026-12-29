@@ -103,7 +103,18 @@ const operate = async (_host: string, operation: string, _to: unknown, params: {
   record(turns, { kind: "done", stopReason: "end_turn" }); deliver({ kind: "done", turnId, stopReason: "end_turn" });
   return ok({ state: "started", turnId });
 };
-const read = async (_host: string, operation: string, _to: unknown, { before = Infinity, limit = 200, operationIds = [], attachmentId = "" }: { before?: number; limit?: number; operationIds?: string[]; attachmentId?: string }) => {
+const paths = ["src/cart/total.ts", "src/cart/total.test.ts", "src/checkout/order-total.tsx", "docs/a b.md", "docs/@x.md", 'docs/"q".md', "docs/one`name.md"];
+if (query.has("many")) for (let i = 0; i < 20_000; i++) paths.push(`lib/${i}.ts`);
+let release = () => {};
+const listing = query.has("slow") ? new Promise<void>(resolve => { release = resolve; }) : undefined;
+const pages: number[] = [];
+const read = async (_host: string, operation: string, _to: unknown, { before = Infinity, offset = 0, limit = 200, operationIds = [], attachmentId = "" }: { offset?: number; before?: number; limit?: number; operationIds?: string[]; attachmentId?: string }) => {
+  if (operation === "checkout.list") {
+    pages.push(offset);
+    if (query.has("older")) return { ok: false, reason: "not-available" };
+    await listing;
+    return ok({ paths: paths.slice(offset, offset + limit), truncated: offset + limit < paths.length });
+  }
   if (operation === "chats.attachments") return ok({ messages: operationIds.flatMap(operationId => withMessage.get(operationId)?.length ? [{ operationId, files: withMessage.get(operationId) }] : []) });
   if (operation === "chats.attachment" && arrived.has(attachmentId)) return ok({ attachmentId, digest: "d".repeat(64), size: PICTURE.size, offset: 0, encoding: "base64", base64: pictureBytes });
   if (operation === "workspace.access") {
@@ -169,7 +180,8 @@ const actions = {
   hydrateChat: show, ensureSession: async () => {}, holdQueue: () => {}, releaseQueue: () => {},
 } satisfies Partial<SessionsActions>;
 await loadAgents(actions.listAgents);
-Object.assign(window, { goingBack: { calls, over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, compacted: () => { compaction = "done"; bridge.apply({ kind: "event", hostId: HOST, stream: id(20), seq: seq += 1, order: { bootId: id(21), sequence: sequence += 1 }, event: { kind: "queue", workspaceId: WORKSPACE, chatId: CHAT, paused: null } } as never); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
+const away = () => bridge.apply({ kind: "hosts", enabled: true, hosts: hosts().map(host => ({ ...host, connected: false })) });
+Object.assign(window, { goingBack: { calls, pages, release, away, over: () => { deliver({ kind: "done", turnId: id(1_000 + turns), stopReason: "end_turn" }); }, compacted: () => { compaction = "done"; bridge.apply({ kind: "event", hostId: HOST, stream: id(20), seq: seq += 1, order: { bootId: id(21), sequence: sequence += 1 }, event: { kind: "queue", workspaceId: WORKSPACE, chatId: CHAT, paused: null } } as never); }, tooLate: () => { late = true; }, hers: () => { back(4, PRIYA); } } });
 
 function Chat() {
   const chat = useWorkspaceStore(state => state.chats.find(row => row.id === chatId))!;

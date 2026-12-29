@@ -11,6 +11,8 @@ import path from "node:path";
 import {
   closeState,
   insertWorkspace,
+  updateWorkspace,
+  setWorkspaceMeta,
   getWorkspaceById,
   setStateRootForTesting,
 } from "../state";
@@ -108,6 +110,38 @@ describe("SetupManager", () => {
     } catch {
       /* best effort */
     }
+  });
+
+  it("forgets the previous checkout's setup output and ignores stale restore buttons", async () => {
+    const workspaceId = "restored";
+    insertWorkspace(sampleWorkspace(workspaceId));
+    const { svc, created, killed } = fakePty();
+    const manager = new SetupManager(svc, () => {}, async () => ({}), testBoundaryFactory);
+    const args = { workspaceId, command: "install" };
+    await manager.start(args);
+    manager.appendData(created[0]!, "installed");
+    manager.handleExit(created[0]!, 0);
+    updateWorkspace(workspaceId, { setupState: null });
+    setWorkspaceMeta(workspaceId, "setup.restore.v1", "new");
+    expect(manager.info(workspaceId)).toMatchObject({ state: null, command: null, log: "" });
+    await manager.start({ ...args, setupRestoreId: "old" });
+    expect(created).toHaveLength(1);
+    await Promise.all([manager.start({ ...args, setupRestoreId: "new" }), manager.start({ ...args, setupRestoreId: "new" })]);
+    expect(created).toHaveLength(2);
+    await manager.start({ ...args, setupRestoreId: "new" });
+    expect(killed).not.toContain(created[1]);
+    expect(manager.info(workspaceId).state).toBe("running");
+  });
+
+  it("reports a restored setup that could not start without exposing the previous log", async () => {
+    const workspaceId = "unavailable";
+    insertWorkspace(sampleWorkspace(workspaceId));
+    const { svc, created } = fakePty();
+    const manager = new SetupManager(svc, () => {}, async () => { throw new Error("admission failed"); }, testBoundaryFactory);
+    setWorkspaceMeta(workspaceId, "setup.restore.v1", "new");
+    await expect(manager.start({ workspaceId, command: "install", setupRestoreId: "new" })).rejects.toThrow("admission failed");
+    expect(created).toHaveLength(0);
+    expect(manager.info(workspaceId)).toMatchObject({ state: "failed", log: "" });
   });
 
   it("reports rowless Local setup as busy during admission, execution and retirement", async () => {

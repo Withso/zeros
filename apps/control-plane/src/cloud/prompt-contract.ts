@@ -77,6 +77,7 @@ export const CLOUD_PROMPT_BEGUN_FEATURE = "prompt-begun-v1";
 export const CLOUD_MODEL_OVERLOAD_FEATURE = "model-overload-v1";
 /** On an individual failed outcome only. Older control planes reject extra body fields. */
 export const MODEL_OVERLOADED_HEADER = "x-zeros-model-overloaded";
+export const BOT_FAILURE_REASON_HEADER = "x-zeros-bot-failure-reason";
 /** startFailed: cancelled because the workspace failed to start, not by a Stop. cancelCause: a cancelled message's
  * recorded cause; absent when none was recorded, which reads as a Stop. begun: a failed message whose turn began, so
  * an agent ran it; absent for one refused before any agent ran (never delivered). */
