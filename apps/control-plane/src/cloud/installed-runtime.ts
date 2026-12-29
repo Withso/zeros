@@ -9,7 +9,7 @@ import { SYNC_CONTEXT_FEATURE } from "./workspace-sync/contract.js";
 // Prompt speed and Bot model admission also rely on the versions that a wake can use.
 const common = ["runtime-update-v1", "prompt-outbox-v1", "workspace-environment-v1", "repository-setup-v1",
   WORKSPACE_REPOSITORIES_FEATURE, ACTING_USER_FEATURE, SYNC_CONTEXT_FEATURE, MESSAGE_AUTHORITY_FEATURE, CLOUD_PROMPT_SPEED_FEATURE];
-const parent = [...common, "bot-parent-v1", "agent-interactions-v1", "bot-claude-56-v1"];
+const parent = [...common, "bot-parent-v1", "agent-interactions-v1", "bot-claude-56-v1", "bot-claude-reply-v1"];
 export const requiredWakeFeatures = (bot: boolean): readonly string[] => bot ? parent : common;
 
 type Hello = { sha256: string; features: ReadonlySet<string> };

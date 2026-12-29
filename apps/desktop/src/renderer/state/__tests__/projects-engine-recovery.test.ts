@@ -43,6 +43,20 @@ describe("native project recovery after an empty renderer cache", () => {
     expect(loadProjects()[0].repoSlug).toBe("api-3");
   });
 
+  it("tracks a split and a returning alias in both saved lists while the window stays open", async () => {
+    const projects = ["/work/api", "/disk/api"].map(repoRoot => upsertProject({ repoRoot, repoSlug: "api" }));
+    for (const slug of ["api-2", "api", "api-2"]) {
+      mocks.read.mockResolvedValue(projects.map((row, i) => ({
+        ...row, canonicalId: row.id, repoSlug: i ? slug : "api", originRevision: 0,
+      })));
+      expect(await refreshNativeProjectOrigins({ invalidated: true })).toBe(true);
+      const expected = [[projects[1].id, slug], [projects[0].id, "api"]];
+      expect(loadProjects().map(p => [p.id, p.repoSlug])).toEqual(expected);
+      localStorage.removeItem("zeros-projects-v1");
+      expect(loadProjects().map(p => [p.id, p.repoSlug])).toEqual(expected);
+    }
+  });
+
   it("remembers the registration of a linked project through removal", async () => {
     mocks.upsert.mockResolvedValueOnce(local);
     const project = upsertProject({ repoRoot: "/link" });

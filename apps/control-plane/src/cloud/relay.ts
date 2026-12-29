@@ -80,7 +80,7 @@ const REFUSED_BOOT_REREAD_MS = 5_000;
 const GRANT_REFUSED = new Set([401, 403, 429]);
 
 export type CloudV2RelayDeps = {
-  starts?: Pick<CloudStartRecords, "waiting">;
+  starts?: Pick<CloudStartRecords, "waiting"> & Partial<Pick<CloudStartRecords, "firstFile">>;
   execution?: CloudExecutionContexts;
   store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision"> &
     Partial<Pick<CloudV2Store, "markMachinePersonActivity">>;
@@ -953,14 +953,21 @@ export class CloudV2Relay implements PromptReceiptSink {
   private attachWorker(room: Room, ws: WebSocket): void {
     this.watch(ws);
     const binding = room.workerBinding;
-    let activityPending = false;
+    let activityPending = false, fileAnswered = false;
     type Output = Extract<ReturnType<typeof CloudV2WorkerFrameSchema.parse>, { t: "frame" }>;
     let pending: Output[] | undefined, queuedBytes = 0;
     const forward = (frame: Output) => {
       if (room.worker !== ws || room.revoked) return;
       const requestId = (frame.frame as { requestId?: unknown } | null)?.requestId;
       if (typeof requestId === "string") room.delivered.get(frame.clientId)?.delete(requestId);
-      const response = frame.frame as { type?: string; op?: string; result?: { publishedFirstCommit?: boolean; firstCommitRepository?: unknown } } | null;
+      const response = frame.frame as { type?: string; op?: string; result?: { kind?: string; files?: unknown; base64?: unknown; publishedFirstCommit?: boolean; firstCommitRepository?: unknown } } | null;
+      if (!fileAnswered && binding && response?.type === "WORKSPACE_RESPONSE" && response.result != null &&
+          ((response.op === "file.tree" && Array.isArray(response.result.files)) ||
+           (response.op === "file.read" && ["text", "image", "video", "binary"].includes(response.result.kind ?? "")) ||
+           (response.op === "file.readRange" && typeof response.result.base64 === "string"))) {
+        fileAnswered = true;
+        try { this.deps.starts?.firstFile?.(binding.workspaceId, binding.bootId, Date.now()); } catch { /* Always forward the file. */ }
+      }
       if (response?.type === "WORKSPACE_RESPONSE" && response.op === "git.push" && response.result?.publishedFirstCommit === true) {
         const named = response.result.firstCommitRepository;
         // Older workers omit the destination. Only a single-checkout workspace identifies it unambiguously.

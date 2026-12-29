@@ -13,6 +13,9 @@ const harness = vi.hoisted(() => ({
   unread: new Set<string>(),
   live: {} as Record<string, Record<string, { state: string }>>,
   readers: new Set<string>(),
+  connected: true, expired: false, computers: true, openThere: false,
+  saved: [] as { key: string; saved: { key: string }[] }[],
+  cloudAccess: vi.fn((_organizationId: string) => true),
 }));
 vi.mock("../../features/team/team-store", () => ({
   getActiveOrganizationIdSnapshot: () => harness.organizationId,
@@ -29,8 +32,15 @@ vi.mock("../../features/agent/chat-unread", () => ({
   remoteUnreadChats: (key: string) => harness.unreadElsewhere[key] ?? [],
 }));
 vi.mock("../../platform/bridge/remote-host-bridge", () => ({
-  activeRemoteHostBridge: () => ({ waitingChats: (key: string) => harness.waitingElsewhere[key] ?? [] }),
+  activeRemoteHostBridge: () => ({
+    waitingChats: (key: string) => harness.waitingElsewhere[key] ?? [],
+    connected: () => harness.connected, host: () => ({ expired: harness.expired }),
+    rows: { view: () => harness.saved },
+  }),
 }));
+vi.mock("../../features/team/cloud-workspace-account-access", () => ({ hasCloudWorkspaceAccountAccess: harness.cloudAccess }));
+vi.mock("../../features/remote-hosts/computers-gate", () => ({ computersActive: () => harness.computers }));
+vi.mock("../../state/remote-workspace-catalog", () => ({ remoteProjectForFolder: () => harness.openThere ? {} : null }));
 vi.mock("../../state/cloud-account-stream", () => ({ accountStreamLive: () => harness.live }));
 vi.mock("../../state/cloud-workspace-creators", () => ({
   cloudFolderIsReader: (path: string) => harness.readers.has(path),
@@ -53,6 +63,8 @@ beforeEach(() => {
   harness.organizationId = null;
   // The last chat asked for outlives a test, as it outlives the sidebar's list; the window has moved since.
   harness.workspace = { activePage: "workspace", activeChatId: null, chats: [], navigationVersion: harness.workspace.navigationVersion + 1 };
+  Object.assign(harness, { connected: true, expired: false, computers: true, openThere: false, saved: [] });
+  harness.cloudAccess.mockReset().mockReturnValue(true);
   harness.waitingElsewhere = {};
   harness.unreadElsewhere = {};
   harness.sessions = {};
@@ -113,6 +125,37 @@ describe("next chat that needs you", () => {
     const press = (open: ReturnType<typeof opens>, times: number) =>
       Array.from({ length: times }, () => openNextChatNeedingYou() ? open.mock.lastCall![1] : null);
 
+    it.each([null, ORG])("offers just the exact saved chat while offline for owner %s", organizationId => {
+      const row = there(10, 1), open = opens();
+      harness.organizationId = organizationId;
+      harness.connected = false;
+      harness.waitingElsewhere[row.path] = [on(10, 21)];
+      harness.unreadElsewhere[row.path] = [on(10, 22)];
+      connectNextChatNeedingYou({ organizationId, workspaces: [row], open });
+      expect(openNextChatNeedingYou()).toBe(false);
+      expect(open).not.toHaveBeenCalled();
+      harness.saved = [{ key: row.path, saved: [{ key: on(10, 22) }] }];
+      expect(press(open, 2)).toEqual([on(10, 22), null]);
+      harness.connected = true;
+      expect(press(open, 1)).toEqual([on(10, 21)]);
+    });
+
+    it("uses this window's open chat list offline and ignores expired or disabled computers", () => {
+      const row = there(10, 1), open = opens();
+      harness.connected = false;
+      harness.openThere = true;
+      harness.workspace.chats = [chat(on(10, 22), row.path, 3)];
+      harness.waitingElsewhere[row.path] = [on(10, 21), on(10, 22)];
+      connectNextChatNeedingYou({ organizationId: null, workspaces: [row], open });
+      harness.expired = true;
+      expect(openNextChatNeedingYou()).toBe(false);
+      harness.expired = false;
+      harness.computers = false;
+      expect(openNextChatNeedingYou()).toBe(false);
+      harness.computers = true;
+      expect(press(open, 1)).toEqual([on(10, 22)]);
+    });
+
     it("finds its chats by themselves, never opened here, in one order with this Mac's", () => {
       const [one, two] = [there(10, 25), there(11, 5)];
       harness.workspace.chats = [chat("waits-here", here.path, 20), chat("unread-here", here.path, 1)];
@@ -164,6 +207,40 @@ describe("next chat that needs you", () => {
       harness.workspace.navigationVersion += 1;
       expect(press(open, 1)).toEqual([on(10, 21)]);
     });
+  });
+
+  it.each([null, ORG])("checks the workspace's own cloud access on each press for owner %s", organizationId => {
+    const cloud = { path: `cloud://${ORG}/${CLOUD_WS}` } as Workspace;
+    const open = vi.fn();
+    harness.organizationId = organizationId;
+    harness.workspace.chats = [chat("ask", cloud.path, 1)];
+    harness.sessions = { ask: { awaiting: "input" } };
+    connectNextChatNeedingYou({ organizationId, workspaces: [cloud], open });
+    harness.cloudAccess.mockReturnValue(false);
+    expect(openNextChatNeedingYou()).toBe(false);
+    expect(harness.cloudAccess).toHaveBeenCalledWith(ORG);
+    expect(open).not.toHaveBeenCalled();
+    harness.cloudAccess.mockReturnValue(true);
+    expect(openNextChatNeedingYou()).toBe(true);
+    expect(open).toHaveBeenCalledWith(cloud, "ask");
+  });
+
+  it("keeps the current selection on a missed jump, moves past it once and tries it again next round", () => {
+    const local = { path: "/here" } as Workspace, cloud = { path: `cloud://${ORG}/${CLOUD_WS}` } as Workspace;
+    harness.workspace.activeChatId = "here";
+    harness.workspace.chats = [chat("here", local.path, 1), chat("missed", cloud.path, 2), chat("next", local.path, 3)];
+    harness.unread = new Set(["here", "missed", "next"]);
+    const open = vi.fn((_workspace: Workspace, chatId: string) => {
+      if (chatId !== "missed") {
+        harness.workspace.activeChatId = chatId;
+        harness.workspace.navigationVersion++;
+      }
+    });
+    connectNextChatNeedingYou({ organizationId: null, workspaces: [local, cloud], open });
+    expect(openNextChatNeedingYou()).toBe(true);
+    expect(harness.workspace.activeChatId).toBe("here");
+    for (let i = 0; i < 3; i++) openNextChatNeedingYou();
+    expect(open.mock.calls.map(([, id]) => id)).toEqual(["missed", "next", "here", "missed"]);
   });
 
   it("does nothing when no chat needs you or only the open one does", () => {

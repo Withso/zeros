@@ -23,10 +23,10 @@ import {
 } from "./authz.js";
 import { audit } from "./audit.js";
 import {
-  accountProActive,
   assertInvitationCapacity,
   assertJoinCapacity,
   memberSeatsAcross,
+  organizationCreationRights,
   organizationSeats,
   type OrganizationSeat,
 } from "./organization-seats.js";
@@ -499,8 +499,8 @@ export function createRoutes(
     );
     const withSeats = result.rows.filter((row) => !row.is_personal || row.personal_cloud).map((row) => row.id);
     const { sessionId, clientKind } = user.authentication;
-    const { pro, seats, sessionEnds } = await withSystemTx(pool, async (tx) => ({
-      pro: await accountProActive(tx, user.id),
+    const { rights, seats, sessionEnds } = await withSystemTx(pool, async (tx) => ({
+      rights: await organizationCreationRights(tx, user.id),
       seats: await memberSeatsAcross(tx, user.id, withSeats),
       // A desktop or CLI login learns when its sign-in ends, so an unattended device can warn before it stops.
       sessionEnds: clientKind !== "desktop" ? undefined : !sessionId ? null : (await tx.query<{ expires_at: Date | null }>(
@@ -526,8 +526,8 @@ export function createRoutes(
       ...(sessionEnds !== undefined && { session: { expiresAt: sessionEnds?.toISOString() ?? null } }),
       workspaceAccess: "membership",
       capabilities: {
-        createOrganization: canCreateOrganization(pro),
-        pro,
+        createOrganization: canCreateOrganization(rights),
+        pro: rights.pro,
         // The one word for both halves of the app on whether this person may use other computers. Absent is no.
         ...(options.remoteMachines && mayConnect(pool, user.staffRole) && { remoteMachines: true, ...(options.remoteUsage && { remoteUsage: true }) }),
       },
@@ -809,7 +809,7 @@ function createOrganizationRouter(
       ? null
       : requestedOrganizationId(body.slug);
     const organization = await withSystemTx(pool, async (tx) => {
-      requireOrganizationCreationCapability(await accountProActive(tx, user.id));
+      requireOrganizationCreationCapability(await organizationCreationRights(tx, user.id));
       const candidates = chosen ? [chosen] : organizationIdCandidates(name);
       let root: OrganizationRow | undefined;
       for (const slug of candidates) {
@@ -912,7 +912,7 @@ function createOrganizationRouter(
         throw new HttpError(422, "invalid_input", "Pass name or id");
       }
       const answer = await withSystemTx(pool, async (tx) => {
-        requireOrganizationCreationCapability(await accountProActive(tx, user.id));
+        requireOrganizationCreationCapability(await organizationCreationRights(tx, user.id));
         const taken = async (slugs: string[]): Promise<Set<string>> => {
           if (slugs.length === 0) return new Set();
           const result = await tx.query<{ slug: string }>(
