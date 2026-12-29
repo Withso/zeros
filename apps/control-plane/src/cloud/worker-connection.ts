@@ -6,6 +6,8 @@ import type { CloudV2Workspace } from "./store.js";
 /** Port credentials stay out of ordinary documents; only an authorized sync
  * grant may also deliver them to the person's Mac. */
 export type WorkerRoute = { workspace: CloudV2Workspace; accessEpoch: string; url: string | null; token: string | null; bootId: string | null;
+  /** Which start the route belongs to: how many stops came before it. */
+  stopGeneration?: string;
   executionMode?: "legacy" | "prepared" | "active"; recoveryAttemptId?: string; workerTokenHash?: string | null; stopBootIds?: readonly string[]; portToken?: unknown };
 const peerFeatures = new WeakMap<WebSocket, ReadonlySet<string>>();
 export const workerSupportsActingUser = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("acting-user-v1") ?? false;
@@ -43,7 +45,15 @@ export const workerSupportsHistoryCadence = (socket: WebSocket): boolean => peer
 export const workerSupportsHistoryGzip = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(HISTORY_GZIP_FEATURE) ?? false;
 export const workerSupportsHistoryDigests = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-digest-v1") ?? false;
 export const workerSupportsHistoryBatch = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-batch-v1") ?? false;
+export const workerSupportsCutRevision = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("cut-revision-v1") ?? false;
+export const workerSupportsMergePreview = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("merge-preview-v1") ?? false;
+export const workerSupportsSetupRerun = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("setup-rerun-v1") ?? false;
 export const workerSupportsLiveWaiting = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("live-waiting-v1") ?? false;
+export const workerSupportsContextCompact = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("context-compact-v1") ?? false;
+export const workerSupportsAttachmentResume = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("attachment-resume-v1") ?? false;
+export const workerSupportsFileSizes = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("file-sizes-v1") ?? false;
+export const workerSupportsInteractionResults = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("interaction-result-v1") ?? false;
+export const workerSupportsMcpFormFields = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("mcp-form-fields-v1") ?? false;
 export const workerSupportsTurnEvents = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("turn-events-v1") ?? false;
 export const workerSupportsGitIdentity = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("git-identity-v1") ?? false;
 export const workerSupportsCodeReview = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("code-review-v1") ?? false;

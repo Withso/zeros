@@ -31,3 +31,10 @@ it("probes a cold cache", async () => {
   await ensureDetectedOpenApps();
   expect(store.invoke).toHaveBeenCalledExactlyOnceWith("detect_open_apps");
 });
+
+it("refreshes a revision 2 cache", async () => {
+  store.settings.set("open-in-detected-apps", [finder]);
+  store.settings.set("open-in-detected-registry", 2);
+  await ensureDetectedOpenApps();
+  expect(store.settings.get("open-in-detected-registry")).toBe(3);
+});

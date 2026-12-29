@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { bridgeGhPrCreate, bridgeGitCommit, workspaceOp } from "../../apps/desktop/src/renderer/platform/bridge/workspace-bridge";
+import { publishCloudRepositoryLayouts } from "../../apps/desktop/src/renderer/platform/bridge/cloud-repository-routing";
 import { cloudWorkspaceKey } from "../../apps/desktop/src/renderer/platform/bridge/cloud-workspace-key";
 import type { RuntimeClient } from "../../apps/desktop/src/renderer/platform/bridge/ws-client";
 import { cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout } from "../../apps/cloud-worker/src/workspace/checkout.js";
@@ -128,6 +129,7 @@ it("uses the full runner and renderer validators for a real fixture Git checkout
       return pr(op, input);
     });
     prClient.cloudGithubPrAuthority.mockImplementation(() => authority);
+    publishCloudRepositoryLayouts(new Map([[cloudWorkspaceKey({ organizationId, workspaceId }), null]]));
     const modules: Record<string, unknown> = {
       "active-bridge": { getActiveBridge: () => bridge },
       "cloud-workspace-key": { cloudWorkspaceKey },
@@ -181,6 +183,7 @@ it("uses the full runner and renderer validators for a real fixture Git checkout
     expect(await git(remote, "rev-parse", "main")).toBe(base);
     expect(await git(remote, "rev-parse", "unrelated")).toBe(base);
   } finally {
+    publishCloudRepositoryLayouts(new Map());
     await service?.dispose();
     server.close();
     await rm(directory, { recursive: true, force: true });

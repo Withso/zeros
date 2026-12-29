@@ -1,7 +1,9 @@
 import { expect } from "@playwright/test";
 import { closeSidebarMenu, openSidebarSubmenu, selectSidebarGrouping, sidebarMenuTrigger } from "./ui-smoke/sidebar-menu.mjs";
 import { runSidebarWorkspaceFilters } from "./ui-smoke-sidebar-filters.mjs";
+import { runSidebarReorderSmoke } from "./ui-smoke-sidebar-reorder.mjs";
 import { runSidebarArchiveFlow } from "./ui-smoke-sidebar-archive.mjs";
+import { runSidebarMarkUnread } from "./ui-smoke-sidebar-unread.mjs";
 import { appSidebarRegressionChecks } from "./ui-smoke-app-sidebar-regressions.mjs";
 import { runWorkspaceHoverCards } from "./ui-smoke-workspace-hover-card.mjs";
 import { runWorkspaceShortcutsSmoke } from "./ui-smoke-workspace-shortcuts.mjs";
@@ -687,12 +689,45 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
   }
 
   await runSidebarWorkspaceFilters({ page, check, harnessBase });
+  await runSidebarReorderSmoke({ page, check, harnessBase });
   await runSidebarArchiveFlow({ page, check, harnessBase });
+  await runSidebarMarkUnread({ page, check, harnessBase });
   await runWorkspaceHoverCards({ page, check, harnessBase });
   await runWorkspaceShortcutsSmoke({ page, check, harnessBase });
   await runChatSurfacesSmoke({ page, check, harnessBase });
   await runChatWidthSmoke({ page, check, harnessBase });
   await runWorkspaceHeaderSmoke({ page, check, harnessBase });
+
+  await page.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+  await page.goto(harness + "?removal=empty", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Remove repository" }).click();
+  const empty = page.getByRole("dialog", { name: "Remove zeros-old?" });
+  await expect(empty.getByRole("button", { name: "Remove", exact: true })).toBeEnabled();
+  await expect(empty).toContainText("The folder /Users/sam/Code/zeros-old will not be modified.");
+  await expect(empty).not.toContainText("permanently deleted");
+  await empty.getByRole("button", { name: "Cancel" }).click();
+  await page.goto(harness + "?removal=long", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Remove repository" }).click();
+  const warning = page.locator('[data-slot="message-row"]');
+  await expect(warning).toContainText("has 2 uncommitted files");
+  expect(await warning.locator("strong").evaluate(name => name.scrollWidth > name.clientWidth && name.parentElement.scrollWidth <= name.parentElement.clientWidth)).toBe(true);
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await page.goto(harness + "?removal=dirty", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Remove repository" }).click();
+  const dialog = page.getByRole("dialog", { name: "Remove zeros-old?" });
+  await expect(dialog).toContainText("2 workspaces will be permanently deleted.");
+  await expect(dialog.locator('[data-slot="message-row"]')).toHaveText(["boston has 2 uncommitted files"]);
+  await dialog.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => window.appSidebarRequests.filter(r => r.op === "workspace.deleteFromRepository")
+    .map(r => r.params.workspaceId).sort())).toEqual(["ws-atlanta", "ws-boston"]);
+  const chats = (await state()).chats.map(chat => chat.id);
+  expect(chats).toContain("chat-ws-seville");
+  expect(chats).not.toContain("chat-ws-boston");
+  check("Removing one checkout keeps the other checkout's workspaces and chats", true);
 
   expect(errors).toEqual([]);
   check("app sidebar interactions have no browser exceptions", true);

@@ -6,6 +6,8 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
     case older(chatId: String, beforeMsgId: String, limit: Int? = nil)
     case range(chatId: String, fromIndex: Int, toIndex: Int)
     case since(chatId: String, revision: Int)
+    /// What people wrote in a chat, oldest first.
+    case prompts(chatId: String)
 
     public static let rangeLimit = 500
 
@@ -19,6 +21,7 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
     private enum Op: String, Codable {
         case chatsList = "chats.list", window = "messages.window"
         case older = "messages.windowOlder", range = "messages.range", since = "messages.since"
+        case prompts = "messages.prompts"
     }
 
     public init(from decoder: Decoder) throws {
@@ -36,6 +39,7 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
             self = try .older(chatId: chat, beforeMsgId: params.decode(String.self, forKey: .beforeMsgId),
                               limit: params.decodeIfPresent(Int.self, forKey: .limit))
         case .since: self = try .since(chatId: chat, revision: params.decode(Int.self, forKey: .revision))
+        case .prompts: self = .prompts(chatId: chat)
         case .range:
             self = try .range(chatId: chat, fromIndex: params.decode(Int.self, forKey: .fromIndex),
                               toIndex: params.decode(Int.self, forKey: .toIndex))
@@ -71,6 +75,9 @@ public enum CloudHistoryRequest: Codable, Equatable, Sendable {
             try body.encode(Op.since, forKey: .op)
             try params.encode(chat, forKey: .chatId)
             try params.encode(revision, forKey: .revision)
+        case let .prompts(chat):
+            try body.encode(Op.prompts, forKey: .op)
+            try params.encode(chat, forKey: .chatId)
         }
     }
 }
@@ -93,6 +100,19 @@ public struct CloudHistoryReply<Result: Codable & Sendable>: Codable, Sendable {
 public struct CloudChatListResult: Codable, Sendable {
     public let chats: [CloudChatSummary]
     public let chatDeletions: [String]
+
+    /// A limited list can omit a chat. Only an explicit deletion retires it, even if an older
+    /// list still on its way names it again.
+    public func following(_ previous: Self?) -> Self {
+        let gone = Set(chatDeletions).union(previous?.chatDeletions ?? [])
+        let listed = Set(chats.map(\.id))
+        let earlier = previous?.chats.filter { !listed.contains($0.id) } ?? []
+        return Self(chats: (chats + earlier).filter { !gone.contains($0.id) }, chatDeletions: gone.sorted())
+    }
+
+    public func deleting(_ id: String) -> Self {
+        Self(chats: chats.filter { $0.id != id }, chatDeletions: chatDeletions + [id])
+    }
 }
 
 public struct CloudChatSummary: Codable, Sendable {
@@ -185,6 +205,7 @@ private struct CloudDynamicCodingKey: CodingKey {
 }
 
 public struct CloudMessageRow: Codable, Equatable, Sendable {
+    public private(set) var contextFull: Bool?
     public let msgId: String
     public let kind: String
     public let payload: String
@@ -203,6 +224,12 @@ public struct CloudMessageWindowResult: Codable, Sendable {
 }
 
 public struct CloudIndexedMessage: Codable, Equatable, Sendable {
+    public struct Permission: Codable, Equatable, Sendable {
+        public let state: String
+    }
+    public private(set) var permission: Permission?
+    public private(set) var contextFull: Bool?
+    public private(set) var result: InteractionResult?
     public let index: Int
     public let msgId: String
     public let kind: String

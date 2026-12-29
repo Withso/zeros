@@ -1,25 +1,28 @@
 # Zeros for Android
 
 The Android team owns this native app, written in Kotlin with Jetpack Compose, and its versions, signing and
-distribution. It is a client for cloud workspaces. The app signs in and shows the list of an organization's workspaces;
-opening one follows.
+distribution. It is a client for cloud workspaces. The app signs in and shows the list of an organization's workspaces.
+Opening one is being built.
 
 ## Parts
 
-| Part     | Holds                                                                                                                                                           |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `core`   | What the server sends, what the app decides from it, and the sign-in. Plain Kotlin, no Android.                                                                 |
-| `cloud`  | The network, the file that keeps the sign-in, and one database for each account.                                                                                |
-| `design` | The colors, the type, the mark with its start animation, and the controls that screens share. A test compares the colors with `styles/tokens/base.tokens.json`. |
-| `home`   | Home and Search of a signed-in person, with their menus.                                                                                                        |
-| `app`    | The application `build.zeros.android.alpha`, named Zeros Alpha, with the screens around the sign-in.                                                            |
+| Part       | Holds                                                                                                                                                           |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `core`     | What the server sends, what the app decides from it, and the sign-in. Plain Kotlin, no Android.                                                                 |
+| `cloud`    | The network, the file that keeps the sign-in, and one database for each account.                                                                                |
+| `design`   | The colors, the type, the mark with its start animation, and the controls that screens share. A test compares the colors with `styles/tokens/base.tokens.json`. |
+| `home`     | Home and Search of a signed-in person, with their menus.                                                                                                        |
+| `composer` | The message field of a session, and what gets into it: photos and files, things from other apps, and the voice.                                                 |
+| `session`  | An open workspace: its messages, what stands above the field, and its menus and sheets.                                                                         |
+| `app`      | The application `build.zeros.android.alpha`, named Zeros Alpha, with the screens around the sign-in.                                                            |
 
 Each group of screens is a part of its own, as `home` is. A new part comes with its first content. Every part but `app`
 declares every public name (`explicitApi`), so what it offers to the others is a decision.
 
-Nothing here depends on another app's code. Three inputs are shared: the design tokens, the recorded server replies in
+Nothing here depends on another app's code. Some inputs are shared: the design tokens, the recorded server replies in
 `apps/ios/Tests/ZerosCoreTests/Fixtures`, and the boards of the working mark in `apps/ios/AppTests/PuzzleVectors.json`.
-Both phone apps are tested with the last two. A change to any of them also runs the Android checks.
+Both phone apps are tested with the last two. The rules for attachments are compared with those of the desktop in
+`packages/protocol/src/attachment-policy.ts` and `long-paste.ts`. A change to any of them also runs the Android checks.
 
 ## Build and test
 
@@ -76,6 +79,8 @@ certificate, both as PEM. Only the job that signs sees it, on a machine where ne
 - Only the server's answer that this version no longer works shows the update card. A normal update never interrupts.
 - Back leads one step up, through `ZerosBack` or `ZerosMenu`, which show where it leads while a finger swipes. A plain
   `BackHandler` shows nothing until it is too late to turn round.
+- What is not finished stays behind a constant in `app/build.gradle.kts`, because every merge reaches the testers.
+  `SENDS` is on in every build. Without it, what a person sends waits on the phone for a build that has it.
 - The app is dark only. A light look has not been designed for the phone.
 
 ## Differences from iPhone

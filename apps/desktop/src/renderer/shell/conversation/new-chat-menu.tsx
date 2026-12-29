@@ -17,7 +17,9 @@ import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import { useExperimentalFeature } from "../../features/settings/experimental-features";
 import { useChatPanesStore } from "../../state/chat-panes-store";
 import { spawnNewChatTab } from "../../state/spawn-default-chat";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { spawnTerminalTab } from "../../state/spawn-terminal-tab";
+import { useShortcutAriaKeys, useShortcutText } from "../../state/shortcuts";
 import { useWorkspaceDispatch } from "../../state/store";
 import {
   DropdownMenu,
@@ -43,7 +45,8 @@ export function NewChatMenu({
   const dispatch = useWorkspaceDispatch();
   const sessions = useAgentSessions();
   const beginAssignNextChat = useChatPanesStore((s) => s.beginAssignNextChat);
-  const [terminalAgentsEnabled] = useExperimentalFeature("terminalAgents");
+  const [terminalAgents] = useExperimentalFeature("terminalAgents");
+  const terminalAgentsEnabled = terminalAgents && !isRemoteDestinationValue(workspaceFolder);
 
   const openChat = useCallback(() => {
     // Reserve THIS pane for the chat about to be created — otherwise
@@ -62,12 +65,14 @@ export function NewChatMenu({
     spawnTerminalTab({ folder: workspaceFolder, dispatch });
   }, [dispatch, workspaceFolder, paneId, beginAssignNextChat]);
 
+  const chatKeys = useShortcutText("new-chat"), chatAriaKeys = useShortcutAriaKeys("new-chat");
+  const terminalKeys = useShortcutText("new-terminal-agent");
   const plusButton = (
     <IconButton
       size="standard"
       className="shrink-0"
       label={terminalAgentsEnabled ? "New tab" : "New chat"}
-      aria-keyshortcuts={terminalAgentsEnabled ? undefined : "Meta+T"}
+      aria-keyshortcuts={terminalAgentsEnabled ? undefined : chatAriaKeys}
       onClick={terminalAgentsEnabled ? undefined : openChat}
     >
       <Plus className="size-3.5" />
@@ -90,12 +95,12 @@ export function NewChatMenu({
           <DropdownMenuItem onSelect={openChat}>
             <MessageSquare className="text-fg2" />
             <span>Chat</span>
-            <DropdownMenuShortcut>⌘T</DropdownMenuShortcut>
+            {chatKeys && <DropdownMenuShortcut>{chatKeys}</DropdownMenuShortcut>}
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={openTerminal}>
             <TerminalIcon className="text-fg2" />
             <span>Terminal</span>
-            <DropdownMenuShortcut>⌘⇧T</DropdownMenuShortcut>
+            {terminalKeys && <DropdownMenuShortcut>{terminalKeys}</DropdownMenuShortcut>}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

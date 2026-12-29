@@ -61,6 +61,7 @@ public struct ChatCacheRead: Sendable {
     public let key: ChatCacheKey
     public let generation: UUID
     public let snapshot: TranscriptSnapshot?
+    public let senders: [String: String]
 
     public var nextRangeRequest: CloudHistoryRequest? {
         guard let snapshot, snapshot.rows.count < snapshot.messageCount else { return nil }
@@ -72,7 +73,8 @@ public struct ChatCacheRead: Sendable {
         return .range(chatId: key.chatID, fromIndex: start, toIndex: end)
     }
 
-    public init(key: ChatCacheKey, generation: UUID, snapshot: TranscriptSnapshot?) {
+    public init(key: ChatCacheKey, generation: UUID, snapshot: TranscriptSnapshot?, senders: [String: String] = [:]) {
+        self.senders = senders
         self.key = key
         self.generation = generation
         self.snapshot = snapshot
@@ -91,11 +93,16 @@ public enum ChatCacheCommit: Equatable, Sendable {
 public enum ChatCacheError: Error { case accountPurged, workspacePurged }
 
 public protocol ChatCache: Sendable {
+    /// Only for messages still in this generation. A reply after deletion cannot recreate a chat.
+    func rememberSenders(_ people: [String: String], for page: ChatCacheRead) async throws
     func read(_ key: ChatCacheKey) async throws -> ChatCacheRead
 
     /// Compare the key, generation and base snapshot (including its revision) inside the write transaction.
     /// Publish all fields or none. On a race, return the current cursor to reconcile; never retry a purged generation.
     func commit(_ next: TranscriptSnapshot, replacing base: ChatCacheRead) async throws -> ChatCacheCommit
+
+    /// Erase only these histories and fence outstanding reads. Queued messages and drafts stay.
+    func eraseTranscripts(_ ids: Set<String>, in workspace: ChatCacheKey.Workspace) async throws
 
     /// Both purges must fence outstanding reads, including those that had no cached rows yet. A workspace purge also
     /// rejects its reads and queue saves until `activate` confirms access to that workspace again.
@@ -107,4 +114,8 @@ public protocol ChatCache: Sendable {
     /// Sign-out also rejects new reads and workspace purges until sign-in explicitly activates the account.
     func purge(_ scope: ChatCacheKey.Account) async throws
     func activate(_ account: ChatCacheKey.Account) async throws
+}
+
+extension ChatCache {
+    public func rememberSenders(_ people: [String: String], for page: ChatCacheRead) async throws {}
 }

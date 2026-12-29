@@ -177,6 +177,8 @@ export interface DesignLocalHistoryCheckpoint {
   >;
   readonly lastValidState: DesignWebDocumentState | null;
   readonly bytes: number;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
 }
 
 function estimatedJsonMemory(value: unknown): number {
@@ -532,8 +534,7 @@ export class DesignApi {
     });
   }
 
-  /** Keep history across a trusted multi-document source transaction. Ordinary
-   * external edits still reconcile and invalidate history in load(). */
+  /** Keep history across a trusted multi-document source transaction. */
   async captureLocalHistory(
     documentId: string,
   ): Promise<DesignLocalHistoryCheckpoint> {
@@ -543,11 +544,14 @@ export class DesignApi {
     const exactDocumentId = validatedDocumentId(documentId);
     return this.withDocumentTurn(exactDocumentId, async () => {
       const entry = await this.load(exactDocumentId);
+      const { canUndo, canRedo } = entry.session.status();
       return {
         documentId: exactDocumentId,
         session: entry.session.checkpoint(),
         lastValidState: entry.lastValidState,
         bytes: estimatedSessionMemory(entry),
+        canUndo,
+        canRedo,
       };
     });
   }
@@ -1064,8 +1068,8 @@ export class DesignApi {
     const withSteps: string[] = [];
     for (const [documentId, entry] of this.sessions) {
       retainedBytes += estimatedSessionMemory(entry);
-      const { canUndo, canRedo } = entry.session.status();
-      (canUndo || canRedo ? withSteps : reopenable).push(documentId);
+      const { undoDepth, redoDepth } = entry.session.status();
+      (undoDepth || redoDepth ? withSteps : reopenable).push(documentId);
     }
     const overBytes = () => retainedBytes > this.maxSessionBytes;
     const drop = (documentIds: readonly string[], needed: () => boolean) => {

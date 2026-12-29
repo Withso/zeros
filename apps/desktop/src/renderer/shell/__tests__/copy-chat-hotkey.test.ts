@@ -16,7 +16,7 @@ vi.mock("../../state/store", () => ({
 }));
 
 import type { ChatThread } from "../../state/store";
-import { chatToCopy, copyActiveChat, handleCopyChatShortcut } from "../use-copy-chat-hotkey";
+import { chatToCopy, copyActiveChat } from "../use-copy-chat-hotkey";
 
 function chat(id: string, folder: string, kind?: ChatThread["kind"]): ChatThread {
   return { id, folder, kind, title: `Chat ${id}` } as ChatThread;
@@ -30,16 +30,6 @@ beforeEach(() => {
 });
 
 describe("copy chat hotkey", () => {
-  it("answers ⌥⌘C only", () => {
-    const key = { metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "KeyC", key: "c" };
-    const copy = vi.fn();
-    for (const modifiers of [{}, { shiftKey: true }, { altKey: false }, { ctrlKey: true }, { repeat: true }, { key: "t", code: "KeyT" }]) {
-      const event = Object.assign(new Event("keydown", { cancelable: true }), key, modifiers) as KeyboardEvent;
-      handleCopyChatShortcut(event, copy);
-    }
-    expect(copy).toHaveBeenCalledTimes(1);
-  });
-
   it("copies the active Local or cloud chat's full transcript", () => {
     for (const row of [chat("local", "/repo"), chat("cloud", "cloud://org-a/ws")]) {
       mocks.copyChatTranscript.mockReset();

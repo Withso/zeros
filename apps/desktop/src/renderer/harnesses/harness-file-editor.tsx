@@ -32,6 +32,7 @@ import { triggerGitRefresh } from "../shell/use-git-refresh-key";
 import { ActionsCtx } from "../features/agent/sessions-context";
 import { TooltipProvider } from "../shared/ui/primitives";
 import { setPrefs } from "../shared/theme/store";
+import { decodeAs, encodedSave, encodeText, readText } from "@zeros/protocol/text-encoding";
 
 // URL input selects a fixed fixture; it must never become persisted app data.
 const requestedOwner = new URLSearchParams(location.search).get("owner");
@@ -123,6 +124,25 @@ const initial: Record<string, string> = {
   "crlf.ts": "first\r\nsecond\r\nthird",
   "conflict.ts": CONFLICT,
 };
+const FRENCH = `# Messages de l’application
+app.titre=Zeros
+menu.préférences=Préférences
+menu.déconnexion=Déconnexion
+erreur.connexion=Échec de la connexion. Veuillez réessayer.
+erreur.réseau=Le réseau est indisponible.
+bouton.annuler=Annuler
+bouton.créer=Créer
+date.format=dd/MM/yyyy
+crédit=5\u00a0€
+`;
+const inFrench = encodeText(FRENCH, "windows-1252");
+/** Files that aren't UTF-8 are held as bytes. */
+const encodedFiles = new Map<string, Uint8Array>([
+  ["locales/fr.properties", "bytes" in inFrench ? inFrench.bytes : new Uint8Array()],
+  ["locales/messages-de-connexion.fr.properties", "bytes" in inFrench ? inFrench.bytes : new Uint8Array()],
+  ["data/export.csv", Uint8Array.from("id;nom;ville\n1;Ren\u00e9e\u0081;Orl\u00e9ans\n2;Zo\u00eb;Paris\n", (letter) => letter.charCodeAt(0))],
+]);
+for (const [path, bytes] of encodedFiles) initial[path] = readText(bytes)!.content;
 const files = new Map(
   roots.map((root) => [root, new Map(Object.entries(initial))]),
 );
@@ -267,8 +287,11 @@ class FixtureBridge extends WorkspaceRuntimeClient {
     const path = String(request.params?.path ?? request.params?.filePath ?? "");
     const current = files.get(root) ?? files.get(roots[0])!;
     let result: unknown = {};
+    const encoded = encodedFiles.get(path);
     if (request.op === "file.read")
-      result = current.has(path)
+      result = encoded
+        ? { kind: "text", path, bytes: encoded.length, ...readText(encoded, request.params?.encoding as string | undefined) }
+        : current.has(path)
         ? {
             kind: "text",
             path,
@@ -281,6 +304,13 @@ class FixtureBridge extends WorkspaceRuntimeClient {
             bytes: 0,
             error: "file no longer exists on disk",
           };
+    const save = request.op === "file.write" && encodedSave(request.params ?? {});
+    if (save) {
+      const written = save.convert ? { bytes: new TextEncoder().encode(save.encodedText) } : encodeText(save.encodedText, save.encoding);
+      const ok = encoded && decodeAs(encoded, save.encoding) === save.expectedContent && "bytes" in written;
+      if (ok) encodedFiles.set(path, written.bytes);
+      return { type: "WORKSPACE_RESPONSE", result: { kind: ok ? "success" : "error", path, bytes: 0 } } as unknown as T;
+    }
     if (request.op === "file.write") {
       const content = String(request.params?.content ?? "");
       writes.push({ root, path, content });
@@ -364,6 +394,7 @@ Object.assign(window, {
     source: () => SOURCE,
     before: () => BEFORE,
     disk: (path = "sample.ts", root = roots[0]) => files.get(root)?.get(path),
+    bytes: (path: string) => [...encodedFiles.get(path)!],
     hold: () => {
       holdWrites = true;
     },

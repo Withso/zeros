@@ -69,6 +69,7 @@ export async function runRuntimeCleanup(env: NodeJS.ProcessEnv, options: {
       let drain: ReturnType<typeof runtimeDrain> | undefined;
       const recovery: RuntimeProviderRecovery | undefined = stage ? { stage, ...(deploy ? { deploy } : {}) } : undefined;
       const provider = (services.provider ?? runtimeProvider)(config, env, storage, {
+        checkPromotion: async () => { throw new PromotionError("Runtime cleanup cannot promote a pin"); },
         fetch: options.fetch, cleanupFetch: options.fetch, record, ...(recovery ? { recovery } : {}),
         inspectDrain: lease => { requireCheck(drain, "Runtime cleanup has no database drain access"); return drain.inspectDrain(lease); },
       });

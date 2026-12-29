@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="above_five_hour_hint">%1$s%% of the 5-hour limit used</string>
+    <string name="above_weekly_hint">%1$s%% of the weekly limit used</string>
+    <string name="above_more_choices">More choices</string>
+    <string name="above_recommended">Recommended</string>
+    <string name="above_show_all">Show all</string>
+    <plurals name="above_values_more">
+        <item quantity="one">%1$d more value</item>
+        <item quantity="other">%1$d more values</item>
+    </plurals>
+
+    <string name="above_agent_unknown">The agent</string>
+    <!-- These are names, so no language changes them. -->
+    <string name="above_agent_claude" translatable="false">Claude Code</string>
+    <string name="above_agent_codex" translatable="false">Codex</string>
+    <string name="above_agent_cursor" translatable="false">Cursor</string>
+
+    <string name="above_trouble_check">Check</string>
+    <string name="above_trouble_choose_model">Choose a model</string>
+    <string name="above_trouble_compact">Compact</string>
+    <string name="above_trouble_continue_then">Continue then</string>
+    <string name="above_trouble_continue">Continue</string>
+    <string name="above_trouble_got_it">Got it</string>
+    <string name="above_trouble_show">Show</string>
+    <string name="above_trouble_sign_in">Sign in</string>
+
+    <string name="above_trouble_asleep">The workspace fell asleep</string>
+    <string name="above_trouble_chat_lost">The agent lost this chat</string>
+    <string name="above_trouble_chat_lost_note">Go on in a new one</string>
+    <string name="above_trouble_connect">%1$s has to connect %2$s</string>
+    <string name="above_trouble_creator">The creator</string>
+    <string name="above_trouble_creator_missing">An admin has to choose a new creator</string>
+    <string name="above_trouble_cut_off">The answer was cut off</string>
+    <string name="above_trouble_limit">Usage limit reached</string>
+    <string name="above_trouble_limit_day">Works again %1$s</string>
+    <string name="above_trouble_limit_today">Works again at %1$s</string>
+    <string name="above_trouble_model">%1$s isn’t available</string>
+    <string name="above_trouble_model_unknown">This model isn’t available</string>
+    <string name="above_trouble_not_delivered">Your message wasn’t delivered</string>
+    <string name="above_trouble_not_started">The workspace didn’t start</string>
+    <string name="above_trouble_not_started_new">Create a new one</string>
+    <string name="above_trouble_not_started_ever">The workspace didn’t start. Create a new one.</string>
+    <string name="above_trouble_signed_out">%1$s is signed out</string>
+    <string name="above_trouble_signed_out_note">Sign in again in Zeros on your Mac</string>
+    <string name="above_trouble_silent">The workspace stopped answering</string>
+    <string name="above_trouble_stopped">The agent stopped</string>
+    <string name="above_trouble_stopped_note">Something went wrong</string>
+    <string name="above_trouble_tool">%1$s needs you to sign in</string>
+    <string name="above_trouble_tool_unknown">A tool needs you to sign in</string>
+    <string name="above_trouble_tool_waits">The agent waits for it</string>
+    <string name="above_compact_failed">Couldn’t make room</string>
+    <string name="above_notice_attach_again">Attach the files again</string>
+    <string name="above_trouble_too_long">This chat is too long</string>
+    <string name="above_trouble_verify">%1$s needs a verification</string>
+    <string name="above_trouble_verify_note">Complete it with the provider</string>
+    <string name="above_trouble_work_backup">This workspace came back from an earlier backup. What was not pushed after it is gone. The chat is complete.</string>
+    <string name="above_trouble_work_backup_after">This workspace came back from an earlier backup. What was not pushed after %1$s is gone. The chat is complete.</string>
+    <string name="above_trouble_work_gone">What was not pushed is gone. The chat is complete.</string>
+    <string name="above_trouble_work_gone_before">What was not pushed before %1$s is gone. The chat is complete.</string>
+    <string name="above_trouble_work_lost">Some work was lost</string>
+
+    <string name="above_not_saved">Phone is full, not saved</string>
+    <string name="above_not_sure_stopped">Not sure if it stopped</string>
+    <string name="above_notice_answered">Answered on another device</string>
+    <string name="above_notice_cloud_off">Cloud workspaces are off</string>
+    <string name="above_notice_finished">Already finished</string>
+    <string name="above_notice_newer_turn">A newer turn runs</string>
+    <string name="above_notice_quote_missing">Couldn’t find this message</string>
+    <string name="above_notice_not_done">That didn’t work</string>
+    <string name="above_notice_not_stopped">Couldn’t stop</string>
+    <string name="above_notice_too_late">Too late, it has ended</string>
+    <string name="above_notice_updating">Zeros is being updated</string>
+    <string name="above_reconnecting">Reconnecting the agent…</string>
+    <string name="above_stopped_elsewhere">Stopped on another device</string>
+    <string name="above_stopped_by">Stopped by %1$s</string>
+    <string name="above_stopped_here">Stopped by you</string>
+    <string name="above_stopping">Stopping…</string>
+    <string name="above_notice_rule">Answered by a rule</string>
+</resources>

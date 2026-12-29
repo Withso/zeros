@@ -151,9 +151,18 @@ export async function runCreateComposerSmoke({ page, check, harnessBase }) {
   await expect(
     dialog.getByRole("tab", { name: "GitHub branches", exact: true }),
   ).toHaveAttribute("data-state", "active");
-  await expect(
-    dialog.getByRole("tab", { name: "Issues", exact: true }),
-  ).toBeDisabled();
+  await dialog.getByRole("tab", { name: "Issues", exact: true }).click();
+  await dialog.getByRole("searchbox", { name: "Search sources" }).fill("safari");
+  await dialog.getByRole("button", { name: /^#128 · / }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(card.locator("[data-attachment-pill]")).toHaveText("issue-128.md");
+  await expect(editor).toContainText("Work on issue #128");
+  await expect(editor).toBeFocused();
+  await expect(source).toHaveAttribute("aria-label", "Create from GitHub branch: main");
+  await editor.fill("");
+  check("An issue goes into the message and leaves the branch as it was", true);
+  await source.click();
+  await dialog.getByRole("tab", { name: "GitHub branches", exact: true }).click();
   await expect(
     dialog.getByRole("button", { name: "main Default", exact: true }),
   ).toHaveAttribute("aria-pressed", "true");
@@ -419,6 +428,10 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
   await page.route("https://api.example.test/**", async route => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
+    if (pathname.endsWith("/agent-connections")) return route.fulfill({
+      json: { credentials: [], connections: [{ provider: "claude", revision: 1, credentialId: null,
+        models: [], allModels: true, connected: true }] },
+    });
     if (pathname === `/v1/cloud-v2/organizations/${organizationId}/computer/repositories` && request.method() === "GET") {
       await route.fulfill({ json: { repositories: [{ repository: "example/project", defaultBranch: "master" }] } });
     } else if (pathname === "/v1/cloud-v2/workspaces" && request.method() === "GET") {
@@ -460,6 +473,17 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
     await editor.fill("Preserve this prompt while creation finishes");
     await card.getByRole("button", { name: "Create", exact: true }).click();
     await expect.poll(() => creates.length).toBe(1);
+    const submit = card.locator("[data-create-submit]");
+    const original = await editor.elementHandle();
+    const rail = page.locator("[data-app-rail]");
+    await rail.getByRole("button", { name: "Create workspace", exact: true }).click();
+    await expect(submit).toBeDisabled();
+    await page.keyboard.press("Meta+n");
+    await expect(submit).toBeDisabled();
+    expect(await original.evaluate(node => node.isConnected)).toBe(true);
+    await editor.press("Enter");
+    expect(creates).toHaveLength(1);
+    check("The sidebar + and ⌘N keep the pending Cloud creation and its disabled submit button", true);
     expect(creates[0].pathname).toBe("/v1/cloud-v2/workspaces");
     expect(creates[0].body).toMatchObject({ organizationId, repository: "example/project" });
     expect(creates[0].body).not.toHaveProperty("baseBranch");
@@ -475,6 +499,354 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
     check("A late Cloud creation stays in its original organization and preserves that organization's Create draft", true);
   } finally {
     releaseCreate();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+/** Create closes for Home while its Cloud request is unanswered. The draft's next page waits for that request. */
+export async function runCloudCreateReturnSmoke({ page, check, harnessBase }) {
+  const organizationId = "11111111-1111-4111-8111-111111111111", listed = ["example/project", "example/second"];
+  const answers = [], creates = [], made = [];
+  await page.route("https://api.example.test/**", async route => {
+    const request = route.request(), { pathname } = new URL(request.url());
+    if (pathname.endsWith("/computer/repositories"))
+      return route.fulfill({ json: { repositories: listed.map(repository => ({ repository, defaultBranch: "main" })) } });
+    if (pathname.endsWith("/agent-connections"))
+      return route.fulfill({ json: { credentials: [], connections: [{ provider: "claude", revision: 1, credentialId: null, models: [], allModels: true, connected: true }] } });
+    if (pathname === "/v1/cloud-v2/workspaces" && request.method() === "GET") return route.fulfill({ json: { workspaces: made } });
+    if (pathname === "/v1/cloud-v2/workspaces" && request.method() === "POST") {
+      creates.push({ body: request.postDataJSON(), key: request.headers()["idempotency-key"] });
+      const answer = await new Promise(resolve => answers.push(resolve));
+      if (answer.json.workspace) made.push(answer.json.workspace);
+      return route.fulfill(answer);
+    }
+    const workspace = made.find(row => pathname === `/v1/cloud-v2/workspaces/${row.id}`);
+    if (workspace) return route.fulfill({ json: { workspace } });
+    return route.fulfill({ status: 503, json: { error: { code: "fixture_unavailable", message: "Fixture unavailable" } } });
+  });
+  const created = (id, repository) => ({ status: 201, json: { workspace: workspaceFixture({ id, repository, name: repository, state: "creating" }) } });
+  const app = () => page.evaluate(async () => {
+    const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+    const { usePendingWorkspacesStore } = await import("/apps/desktop/src/renderer/state/pending-workspaces.ts");
+    const state = useWorkspaceStore.getState(), chats = state.chats.filter(chat => chat.folder.startsWith("cloud://"));
+    return { page: state.activePage, chats: chats.map(chat => chat.folder.split("/").at(-1)), prompts: chats.flatMap(chat => (state.parkedTurns[chat.id] ?? []).map(turn => JSON.stringify(turn))),
+      pending: usePendingWorkspacesStore.getState().creates.filter(row => row.placement === "cloud").length };
+  });
+  try {
+    await page.setViewportSize({ width: 1100, height: 780 });
+    await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled`);
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await page.evaluate(() => window.setCreateOrganization("organization"));
+    const card = page.locator("[data-dispatcher-composer]"), editor = card.locator(".composer-pm");
+    const cloud = page.getByRole("tab", { name: "Cloud", exact: true }), mac = page.getByRole("tab", { name: "This Mac", exact: true });
+    const create = card.getByRole("button", { name: "Create", exact: true }), submit = card.locator("[data-create-submit]"), waiting = submit.filter({ hasNotText: "Create" });
+    const project = page.getByRole("button", { name: "Choose project", exact: true }), rail = page.locator("[data-app-rail]");
+    const choose = async name => { await project.click(); await page.getByRole("menuitem", { name, exact: true }).click(); await expect(project).toHaveText(name); };
+    const homeAndBack = async () => {
+      await rail.getByRole("button", { name: "Home", exact: true }).click();
+      await expect(card).toHaveCount(0);
+      await rail.getByRole("button", { name: "Create workspace", exact: true }).click();
+      if (await cloud.getAttribute("aria-selected") !== "true") await cloud.click();
+      await expect(project).toHaveText(/example\//);
+    };
+    const prompt = "Repair the checkout page";
+    await cloud.click();
+    await choose("example/project");
+    await expect(create).toBeEnabled();
+    await editor.fill(prompt);
+    await create.click();
+    await expect.poll(() => creates.length).toBe(1);
+
+    await homeAndBack();
+    await expect(editor).toHaveText(prompt);
+    await page.screenshot({ path: ".context/cloud-create-return-pending.png" });
+    await submit.click({ force: true });
+    await editor.press("Enter");
+    await page.waitForTimeout(150);
+    expect(creates).toHaveLength(1);
+    await expect(waiting).toBeDisabled();
+    expect(await app()).toMatchObject({ chats: [], pending: 1 });
+    check("Home and back keeps a Cloud Create waiting: the same draft can't be sent a second time by button or Enter", true);
+
+    // Another project, and this Mac, are nobody else's request.
+    await choose("example/second");
+    await expect(editor).toBeEmpty();
+    await expect(create).toBeEnabled();
+    await mac.click();
+    await expect(waiting).toHaveCount(0);
+    await expect(editor).toBeEmpty();
+    await cloud.click();
+    await choose("example/project");
+    await expect(waiting).toBeDisabled();
+    await expect(editor).toHaveText(prompt);
+
+    // No answer says whether it was created: the retry names the same request.
+    answers[0]({ status: 503, json: { error: { code: "unavailable", message: "Zeros is unavailable" } } });
+    await expect(create).toBeEnabled();
+    await expect(page.getByText("Couldn't confirm cloud workspace creation", { exact: true })).toHaveCount(1);
+    await expect(editor).toHaveText(prompt);
+    await homeAndBack();
+    await create.click();
+    await expect.poll(() => creates.length).toBe(2);
+    expect(creates[1]).toEqual(creates[0]);
+    await homeAndBack();
+    answers[1](created("44444444-4444-4444-8444-444444444441", "example/project"));
+    await expect(card).toHaveCount(0);
+    const first = await app();
+    expect(first).toMatchObject({ page: "workspace", chats: ["44444444-4444-4444-8444-444444444441"], pending: 0 });
+    expect(first.prompts.filter(text => text.includes(prompt))).toHaveLength(1);
+    check("An unconfirmed Cloud Create is retried as the same request and hands its prompt over once", true);
+
+    // A new Create is a new request. Its answer stays out of another project and leaves newer words.
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    if (await cloud.getAttribute("aria-selected") !== "true") await cloud.click();
+    await choose("example/project");
+    await expect(editor).toBeEmpty();
+    await editor.fill("Write the release notes");
+    await create.click();
+    await expect.poll(() => creates.length).toBe(3);
+    expect(creates[2].key).not.toBe(creates[0].key);
+    await homeAndBack();
+    await choose("example/project");
+    await editor.fill("Write the release notes, shorter");
+    await choose("example/second");
+    await editor.fill("Something else");
+    answers[2](created("44444444-4444-4444-8444-444444444442", "example/project"));
+    await expect.poll(async () => (await app()).chats.length).toBe(2);
+    await expect(editor).toHaveText("Something else");
+    await choose("example/project");
+    await expect(editor).toHaveText("Write the release notes, shorter");
+    await expect(create).toBeEnabled();
+    expect(creates).toHaveLength(3);
+    check("A late Cloud Create stays out of another project's draft and keeps newer words", true);
+    await editor.fill("");
+
+    // The older layout has no place to choose: an organization's Create is always Cloud.
+    await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled&feature-off=unified-workspaces`);
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await page.evaluate(() => window.setCreateOrganization("organization"));
+    await expect(cloud).toHaveCount(0);
+    await choose("example/project");
+    await expect(create).toBeEnabled();
+    await editor.fill("Update the sign-in page");
+    await create.click();
+    await expect.poll(() => creates.length).toBe(4);
+    await rail.getByRole("button", { name: "Home", exact: true }).click();
+    await expect(card).toHaveCount(0);
+    await rail.getByRole("button", { name: "Create workspace", exact: true }).click();
+    await expect(project).toHaveText("example/project");
+    await expect(editor).toHaveText("Update the sign-in page");
+    await submit.click({ force: true });
+    await editor.press("Enter");
+    await page.waitForTimeout(150);
+    expect(creates).toHaveLength(4);
+    await expect(waiting).toBeDisabled();
+    expect(await app()).toMatchObject({ chats: [], pending: 1 });
+    answers[3](created("44444444-4444-4444-8444-444444444443", "example/project"));
+    await expect(card).toHaveCount(0);
+    const older = await app();
+    expect(older).toMatchObject({ page: "workspace", chats: ["44444444-4444-4444-8444-444444444443"], pending: 0 });
+    expect(older.prompts.filter(text => text.includes("Update the sign-in page"))).toHaveLength(1);
+    check("The older layout keeps the same Cloud Create waiting and hands its prompt over once", true);
+  } finally {
+    for (const answer of answers) answer({ status: 503, json: { error: { code: "unavailable", message: "Fixture ended" } } });
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}
+
+/** A Cloud Create that nobody answered keeps its branches for the retry, and Create shows what was sent. */
+export async function runCloudCreateBranchesSmoke({ page, check, harnessBase }) {
+  const several = "33333333-3333-4333-8333-333333333331";
+  const repositories = ["example/project", "example/second"];
+  const creates = [], answers = [];
+  let projects = false;
+  await page.route("https://api.example.test/**", async route => {
+    const request = route.request(), { pathname } = new URL(request.url());
+    if (pathname.endsWith("/computer/repositories"))
+      return route.fulfill({ json: { repositories: repositories.map(repository => ({ repository, defaultBranch: "main" })) } });
+    if (pathname.endsWith("/github/connections"))
+      return route.fulfill(projects ? { json: { organization: [], personal: [], solo: false } } : { status: 404, json: { error: { code: "not_found", message: "Not found" } } });
+    if (projects && pathname.endsWith("/cloud-projects")) return route.fulfill({ json: { personalAllowed: false, canCreateOrganization: false, limits: { personal: 1, repositories: 10 },
+      projects: [{ id: several, name: "Shop", level: "organization", ownerUserId: null, canEdit: false, readyCopy: "ready", repositories: repositories.map((repository, position) =>
+        ({ repository, repositoryId: String(position + 1), connectionId: null, defaultBranch: "main", setup: null, setupScript: null, position })) }] } });
+    if (pathname.endsWith("/agent-connections"))
+      return route.fulfill({ json: { credentials: [], connections: [{ provider: "claude", revision: 1, credentialId: null, models: [], allModels: true, connected: true }] } });
+    if (pathname === "/v1/cloud-v2/workspaces" && request.method() === "GET") return route.fulfill({ json: { workspaces: [] } });
+    if (pathname === "/v1/cloud-v2/workspaces" && request.method() === "POST") {
+      creates.push({ body: request.postDataJSON(), key: request.headers()["idempotency-key"] });
+      return route.fulfill(await new Promise(resolve => answers.push(resolve)));
+    }
+    return route.fulfill({ status: 503, json: { error: { code: "fixture_unavailable", message: "Fixture unavailable" } } });
+  });
+  const refuse = (status, code) => answers.at(-1)({ status, json: { error: { code, message: "Fixture answer" } } });
+  const card = page.locator("[data-dispatcher-composer]"), editor = card.locator(".composer-pm"), rail = page.locator("[data-app-rail]");
+  const cloud = page.getByRole("tab", { name: "Cloud", exact: true }), project = page.getByRole("button", { name: "Choose project", exact: true });
+  const create = card.getByRole("button", { name: "Create", exact: true }), submit = card.locator("[data-create-submit]");
+  const source = page.locator("[data-create-source-trigger]"), target = page.locator("[data-create-target-trigger]"), repos = page.getByRole("button", { name: "2 repositories", exact: true });
+  const pickSource = async name => {
+    await source.click();
+    const picker = page.getByRole("dialog", { name: "Create from source", exact: true });
+    await picker.getByRole("tab", { name: "Branches", exact: true }).click();
+    await picker.getByRole("button", { name: new RegExp(`^${name}`) }).click();
+  };
+  const pickTarget = async name => { await target.click(); await page.getByRole("option", { name }).click(); };
+  const showsBranches = async (from, into) => {
+    await expect(source).toContainText(from);
+    await expect(target).toHaveAccessibleName(`Merge into ${into}`);
+  };
+  const section = page.locator("[data-create-section-trigger]");
+  const pickSection = async name => { await section.click(); await page.getByRole("menuitemradio", { name, exact: true }).click(); };
+  const showsSection = name => expect(section).toHaveAccessibleName(`Section: ${name}`);
+  const showCloud = async () => { if (await cloud.count() && await cloud.getAttribute("aria-selected") !== "true") await cloud.click(); };
+  const open = async feature => {
+    await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled${feature}`);
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await page.evaluate(async () => {
+      window.setCreateOrganization("organization");
+      const renderer = "/apps/desktop/src/renderer/state", { createOwnSection, ownSections } = await import(`${renderer}/sidebar-sections.ts`);
+      const { setShownSections } = await import(`${renderer}/sidebar-section-actions.ts`);
+      if (!ownSections("fixture").length) for (const name of ["This week", "Waiting"]) createOwnSection("fixture", name);
+      setShownSections({ owner: "fixture", onPage: true, onScreen: true });
+    });
+    await showCloud();
+  };
+  const choose = async name => { await project.click(); await page.getByRole("menuitem", { name, exact: true }).click(); await expect(project).toHaveText(name); };
+  const homeAndBack = async name => {
+    await rail.getByRole("button", { name: "Home", exact: true }).click();
+    await expect(card).toHaveCount(0);
+    await rail.getByRole("button", { name: "Create workspace", exact: true }).click();
+    await showCloud();
+    await expect(project).toHaveText(name);
+  };
+  const send = async () => {
+    const sent = creates.length;
+    await create.click();
+    await expect.poll(() => creates.length).toBe(sent + 1);
+    return creates[sent];
+  };
+  try {
+    await page.setViewportSize({ width: 1100, height: 780 });
+    for (const [layout, feature] of [["current", ""], ["older", "&feature-off=unified-workspaces"]]) {
+      for (const [from, into] of [["feature/remote", null], [null, "feature/remote"], ["feature/remote", "release"]]) {
+        await open(feature);
+        await choose("example/project");
+        await expect(create).toBeEnabled();
+        await editor.fill("Repair the checkout page");
+        if (from) await pickSource(from);
+        if (into) await pickTarget(into);
+        await showsBranches(from ?? "main", into ?? "main");
+        await pickSection("This week");
+        const first = await send();
+        expect(first.body).toMatchObject({ ...(from ? { sourceBranch: from } : {}), ...(into ? { baseBranch: into } : {}) });
+        await homeAndBack("example/project");
+        await showsBranches(from ?? "main", into ?? "main");
+        await showsSection("This week");
+        // They belong to the request on its way, as on the page that sent it.
+        await expect(source).toBeDisabled();
+        await expect(target).toBeDisabled();
+        await expect(section).toBeDisabled();
+        await expect(submit).toBeDisabled();
+        refuse(503, "unavailable");
+        await expect(create).toBeEnabled();
+        if (layout === "current") {
+          // The words go along to This Mac and come back; they are still the same draft.
+          await page.getByRole("tab", { name: "This Mac", exact: true }).click();
+          await expect(editor).toHaveText("Repair the checkout page");
+          await showsSection("This week");
+          await cloud.click();
+          await expect(editor).toHaveText("Repair the checkout page");
+        }
+        await showsBranches(from ?? "main", into ?? "main");
+        await showsSection("This week");
+        expect(await send()).toEqual(first);
+        refuse(503, "unavailable");
+        await expect(create).toBeEnabled();
+        // Unanswered again, and left once more before the next try.
+        await homeAndBack("example/project");
+        await choose("example/second");
+        await showsBranches("main", "main");
+        await choose("example/project");
+        await showsBranches(from ?? "main", into ?? "main");
+        await showsSection("This week");
+        expect(await send()).toEqual(first);
+        refuse(503, "unavailable");
+        await expect(create).toBeEnabled();
+        if (layout === "current" && from && into) {
+          // A Create link brings its own source, or none, to a draft whose request is unconfirmed.
+          for (const branch of ["release", null]) {
+            await homeAndBack("example/project");
+            await choose("example/second");
+            await page.evaluate(async branch => {
+              const { requestCreateLink } = await import("/apps/desktop/src/renderer/shell/dispatcher/create-link-request.ts");
+              requestCreateLink({ repository: "example/project", branch });
+            }, branch);
+            await expect(project).toHaveText("example/project");
+            await showsBranches(branch ?? "main", into);
+            await expect(create).toBeEnabled();
+          }
+          // Another branch is another request, also after one more visit.
+          await pickSource("release");
+          await homeAndBack("example/project");
+          await showsBranches("release", into);
+          const other = await send();
+          expect(other.body).toMatchObject({ sourceBranch: "release", baseBranch: into });
+          expect(other.key).not.toBe(first.key);
+          // GitHub no longer has the branch: a clear answer, so the next Create is a new one.
+          refuse(422, "repository_branch_not_found");
+          await expect(create).toBeEnabled();
+          await showsBranches("release", into);
+          expect((await send()).key).not.toBe(other.key);
+          refuse(503, "unavailable");
+          await expect(create).toBeEnabled();
+          // A cleared draft is a new one on the next visit.
+          await editor.fill("");
+          await homeAndBack("example/project");
+          await showsBranches("main", "main");
+        }
+        await editor.fill("");
+      }
+    }
+    check("Home and back keeps the branches and section of an unanswered Cloud Create, and an unchanged retry is the same request, in both layouts", true);
+
+    projects = true;
+    await open("");
+    await expect(project).toHaveText("Shop");
+    await expect(create).toBeEnabled();
+    await editor.fill("Repair the checkout page");
+    const pickBase = async (repository, name) => {
+      await repos.click();
+      await page.getByRole("menuitem", { name: new RegExp(`^${repository}`) }).press("ArrowRight");
+      await page.getByRole("menuitem", { name, exact: true }).press("Enter");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+    };
+    const showsBases = async (first, second) => {
+      await repos.click();
+      await expect(page.getByRole("menuitem", { name: `example/project ${first}` })).toBeVisible();
+      await expect(page.getByRole("menuitem", { name: `example/second ${second}` })).toBeVisible();
+      await page.keyboard.press("Escape");
+    };
+    await pickBase("example/project", "feature/remote");
+    await pickBase("example/second", "release");
+    await showsBases("feature/remote", "release");
+    const first = await send();
+    expect(first.body).toMatchObject({ projectId: several, baseBranch: "feature/remote", repositories: [{ repository: "example/second", baseBranch: "release" }] });
+    await homeAndBack("Shop");
+    await expect(repos).toBeDisabled();
+    refuse(503, "unavailable");
+    await expect(create).toBeEnabled();
+    await showsBases("feature/remote", "release");
+    expect(await send()).toEqual(first);
+    refuse(503, "unavailable");
+    await expect(create).toBeEnabled();
+    await pickBase("example/second", "main");
+    const other = await send();
+    expect(other.body).toMatchObject({ baseBranch: "feature/remote", repositories: [{ repository: "example/second", baseBranch: "main" }] });
+    expect(other.key).not.toBe(first.key);
+    refuse(503, "unavailable");
+    await expect(create).toBeEnabled();
+    check("A project of several repositories keeps each repository's branch for an unanswered Cloud Create", true);
+  } finally {
+    for (const answer of answers) answer({ status: 503, json: { error: { code: "unavailable", message: "Fixture ended" } } });
     await page.unrouteAll({ behavior: "wait" });
   }
 }

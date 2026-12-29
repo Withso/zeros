@@ -3,6 +3,7 @@
 // modules only, loads nothing and starts nothing of the build. Production's programs are checked by Apple as well, with APPLE_ID and
 // APPLE_APP_SPECIFIC_PASSWORD, and it ends red if Apple refuses them. `--ad-hoc` takes no certificate: for a try of the rights alone.
 // `--try <build>` starts the signed Node with the parts that others wrote, in a step that has no secret.
+import { addExchangeList } from "../internal-release/exchange-files.mjs";
 import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,6 +55,7 @@ export function renewed(root) {
   writeFileSync(join(dir, "zeros.cjs"), hostLauncher(facts.platform, facts.arch, beside.map(name => [name, hash(name)])));
   writeFileSync(start, startFile(facts.platform, hash("node"), hash("manager.cjs")));
   chmodSync(start, 0o700);
+  addExchangeList(dir, facts.platform, facts.exchange);
   writeFileSync(at, JSON.stringify({ ...facts, inventory: inventory(dir, names) }));
 }
 

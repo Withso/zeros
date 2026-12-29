@@ -19,10 +19,13 @@ xcrun simctl install booted Zeros.app
 xcrun simctl launch booted build.zeros.ios.alpha -fixture-account
 ~~~
 
-Open Example workspace → Planning session, expand the tools, then use the
-title to switch to Long session or Empty session. Copy is labeled “Copy loaded
-transcript” until all indexed rows are present. The fixture account answers from
+Open Example workspace: it opens on the chat you read last. Tap a group of steps to
+see them, and the title to change to another chat. The fixture account answers from
 files in the app: what you send there reaches no server.
+
+Add `-session-sample <name>` to open one made-up chat, such as `finished`, `composer-35`
+or `asks-45`; the numbers are those of the design's frames. `SessionSample` finds them,
+and every part of the screen has its samples in a file of its own.
 Release builds do not enable the fixture account.
 
 ### Native design foundations
@@ -136,7 +139,7 @@ allows a short grace period before closing the events stream; transient failures
 retain cached data. Resume uses the last complete event ID. Clean reconnects
 do not refresh the catalog or snapshot, and the app does not poll either one.
 
-| Channel | Keychain access group | Reserved future App Group |
+| Channel | Keychain access group | App Group, with the share extension only |
 | --- | --- | --- |
 | Alpha | `$(AppIdentifierPrefix)build.zeros.ios.alpha.shared` | `group.build.zeros.ios.alpha` |
 | Production | `$(AppIdentifierPrefix)build.zeros.ios.shared` | `group.build.zeros.ios` |
@@ -155,8 +158,9 @@ The access token is memory-only. Items are add-or-update, non-synchronizable
 and `AfterFirstUnlockThisDeviceOnly`. Do not put credentials in an App Group.
 
 Future notification and Live Activity extensions share the same Keychain
-group. Reserve the App Group for an account-scoped, app-written title index
-they can read; **no App Group entitlement yet**. Push payloads contain IDs,
+group. The App Group holds the titles of the last 50 chats of the signed-in account
+and what waits to be sent from the share extension (`SharedInbox`), never a sign-in;
+its entitlement comes with the extension (see **Share extension**). Push payloads contain IDs,
 state, event kind, timestamps and counts, not titles. Once push ships, delete
 registrations before revoking; fence writers and purge the title index along
 with ChatCache on sign-out.
@@ -208,6 +212,25 @@ Release optimization; the scheme determines the channel name and bundle ID.
 Set the marketing version in `project.yml` independently of desktop releases.
 Simulator builds use the project build number; TestFlight uses its own sequence.
 
+## Share extension
+
+`ShareExtension/` is **Zeros** in the share sheet of other apps. It leaves what you share in the App Group, and the app
+sends it when it opens. The extension never signs in: the refresh token works once, so a second user of it would sign
+the app out. It also can't open the app, as Apple gives share extensions no way to.
+
+Its target is in `project-share.yml`, which `project.yml` includes only with `ZEROS_SHARE=YES`. Without it the project is
+the same as without the extension, since a device build can't be signed before the App Group and the extension's App ID
+exist at developer.apple.com. To try it in a simulator, which needs neither:
+
+```sh
+ZEROS_SHARE=YES xcodegen generate
+gh workflow run ios.yml --ref <branch> -f share=true -f tests="ZerosUITests/ShareExtensionTests"
+```
+
+Once they exist, write `enable: YES` in `project.yml` in place of `enable: ${ZEROS_SHARE}`. The next TestFlight run
+makes the two new profiles by itself. Don't switch it on before the app sends what waits (`SharedInbox.messages`): until
+then a shared message would only lie there.
+
 ## Install the simulator build
 
 The **iOS Simulator** lane tests the core on macOS, runs the app and UI tests on
@@ -220,8 +243,11 @@ xcrun simctl install booted Zeros.app
 xcrun simctl launch booted build.zeros.ios.alpha
 ```
 
-It runs on `main` after each change to the app and before a TestFlight upload, not on pull requests: it takes about an
-hour there. Before merging, run the same steps on a Mac, or this workflow on the branch, whole or for some tests only:
+The full workflow runs on six runners after each change to the app on `main` and before a TestFlight upload.
+Each runner uses one simulator so keyboard and clipboard tests can run in isolation.
+The `chat-flows` runner runs `SessionFlowTests` on its own.
+The `rest` runner covers all tests outside `composer`, `chat`, `questions`, `chat-flows` and `flows` and builds both release channels.
+Before merging, run the same steps on a Mac or start the workflow on the branch. To run selected tests on one runner, use
 
 ```sh
 gh workflow run ios.yml --ref <branch> -f tests="ZerosUITests/LaunchTests ZerosTests"

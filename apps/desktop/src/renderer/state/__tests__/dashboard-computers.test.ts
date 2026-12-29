@@ -8,7 +8,7 @@ import type { Project } from "../projects-store";
 const HOST = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", H = 3_600_000;
 const web = { id: "p1", name: "web", repoSlug: "web", repoRoot: "/r/web", originUrl: "https://github.com/acme/web" } as Project;
 const h = vi.hoisted(() => ({
-  view: "board" as "board" | "list", repo: null as string | null, by: "anyone", rows: [] as object[], machines: [] as object[], turn: null as string | null, unread: false,
+  view: "board" as "board" | "list", repo: null as string | null, by: "anyone", rows: [] as object[], machines: [] as object[], turn: null as string | null, unread: false, status: null as "yes" | "not-connected" | null,
   organization: "acme" as string | null, open: vi.fn(), openHere: vi.fn(), changes: vi.fn(), remote: vi.fn(), archive: vi.fn(),
 }));
 vi.mock("../use-projects", () => ({
@@ -37,6 +37,7 @@ vi.mock("../../features/dashboard/preferences", async original => ({
   ...await original<object>(), useDashboardRepoFilter: () => h.repo, useDashboardByState: () => [h.by, () => {}],
   useDashboardPreferences: () => ({ view: h.view, archive: "active", sort: "activity", display: { repository: true, repositoryIcon: true, lineChanges: true, cost: false, owner: true, lastActive: true } }),
 }));
+vi.mock("../use-remote-change", async original => ({ ...await original<object>(), useRemoteChange: (_path: string, change: string) => change === "workspace.setStatus" ? h.status : null }));
 vi.mock("../use-document-active", () => ({ useDocumentActive: () => true }));
 vi.mock("../../platform/team-sharing-state", async original => ({ ...await original<object>(), useMyUserId: () => "me", useSharingOrganization: () => true }));
 vi.mock("../organization-roster", () => ({ memberName: (_: unknown, id: string) => id === "sam" ? "Sam" : "A teammate", useOrganizationRoster: () => [] }));
@@ -56,7 +57,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   vi.clearAllMocks();
-  Object.assign(h, { organization: "acme", view: "board", repo: null, by: "anyone", turn: null, unread: false, machines: [machine], rows: [row(1)] });
+  Object.assign(h, { organization: "acme", view: "board", repo: null, by: "anyone", turn: null, unread: false, status: null, machines: [machine], rows: [row(1)] });
 });
 
 async function show() {
@@ -95,6 +96,25 @@ it("lists it with the same marks, and offers no Archive", async () => {
   expect(host.querySelector("[data-dashboard-agent-status]")?.getAttribute("aria-label")).toBe("Working");
   expect(host.querySelector('[aria-label="Owner: Sam"]')).toBeTruthy();
   expect(host.querySelector('[aria-label^="Archive"]')).toBeNull();
+});
+
+it("can be picked up on the board exactly when that computer takes a status", async () => {
+  Object.assign(HTMLElement.prototype, { setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false });
+  const lifts = async (status: typeof h.status, view: typeof h.view = "board") => {
+    Object.assign(h, { status, view });
+    const [card] = (await show()).cards();
+    const fire = (type: string, clientX: number) => act(async () => {
+      card!.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientX }), { pointerId: 1, pointerType: "mouse" }));
+      await new Promise(done => requestAnimationFrame(done));
+    });
+    await fire("pointerdown", 0);
+    await fire("pointermove", 20);
+    const lifted = document.querySelectorAll("[data-dashboard-lifted]").length;
+    await fire("pointercancel", 20);
+    return lifted;
+  };
+  expect([await lifts("yes"), await lifts("not-connected"), await lifts(null), await lifts("yes", "list")]).toEqual([1, 0, 0, 0]);
+  expect(document.querySelector("[data-dashboard-lifted]")).toBeNull();
 });
 
 it("shows what waits for this person there, and what is done", async () => {

@@ -91,6 +91,7 @@ jobs:
       PLANETSCALE_ORG: ${{ vars.PLANETSCALE_ORG }}
       PLANETSCALE_DATABASE: ${{ vars.PLANETSCALE_DATABASE }}
       PLANETSCALE_BRANCH: ${{ vars.PLANETSCALE_BRANCH }}
+      ORGANIZATION_PLANS_ENABLED: ${{ vars.ORGANIZATION_PLANS_ENABLED }}
       STAFF_BOOTSTRAP_MODE: ${{ inputs.mode }}
       STAFF_SUBJECT_USER_ID: ${{ inputs.subject_user_id }}
       STAFF_ACTOR_USER_ID: ${{ inputs.actor_user_id }}

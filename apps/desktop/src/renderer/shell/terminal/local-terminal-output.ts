@@ -255,6 +255,19 @@ export function startLocalTerminalOutput(
       attaching = attach(info);
       return attaching;
     },
+    /** The display holds only what the person kept, so it is what is saved from now on. */
+    clear() {
+      window.clearTimeout(timer);
+      timer = undefined;
+      const previous = cleared?.terminal;
+      previous?.write("", () => previous.dispose());
+      cleared = undefined;
+      currentStart = undefined;
+      divider = undefined;
+      status = [];
+      lastSaved = undefined;
+      removeLocalTerminalOutput(folder, id);
+    },
     dispose() {
       disposed = true;
       quitFlushes.delete(prepareQuit);

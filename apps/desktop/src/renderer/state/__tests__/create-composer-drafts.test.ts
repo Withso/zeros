@@ -1,3 +1,4 @@
+import { CreateDraftNotes } from "../create-draft-notes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CreateComposerDraftStore,
@@ -27,6 +28,41 @@ const key = (owner = "local", project = "/project", placement: "local" | "cloud"
 const draft = (text: string): ComposerDraft => ({ text, json: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }, attachments: [] });
 
 describe("Create drafts before a workspace exists", () => {
+  it("keeps only a project per organization on this device and moves it with its words", () => {
+    const disk = storage(), notes = new CreateDraftNotes(disk);
+    const store = new CreateComposerDraftStore(disk, notes);
+    stores.push(store);
+    store.set(key(), draft("Unsent prompt"));
+    notes.set("one", key());
+    notes.set("two", key("local", "/other"));
+    store.flush();
+    expect(disk.getItem("zeros:create-draft-notes:v1")).not.toContain("Unsent prompt");
+    expect(open(disk).get(key())?.draft.text).toBe("Unsent prompt");
+    expect(new CreateDraftNotes(storage()).get("one")).toBeUndefined();
+    store.removeLocalProject(root => root === "/project");
+    const destination = key("local", "/destination");
+    store.adoptPending(destination);
+    expect(new CreateDraftNotes(disk).get("one")).toBe(destination);
+    store.delete(destination);
+    const restarted = new CreateDraftNotes(disk);
+    expect(restarted.get("one")).toBeUndefined();
+    expect(restarted.get("two")).toBe(key("local", "/other"));
+  });
+
+  it("only a confirmed creation in a different project supersedes an older edit", () => {
+    const notes = new CreateDraftNotes(storage());
+    notes.set("one", key());
+    notes.onCreated("one", key())();
+    expect(notes.get("one")).toBe(key());
+    const elsewhere = key("local", "/other");
+    const complete = notes.onCreated("one", elsewhere);
+    notes.set("one", key());
+    complete();
+    expect(notes.get("one")).toBe(key());
+    notes.onCreated("one", elsewhere)();
+    expect(notes.get("one")).toBeUndefined();
+  });
+
   it("uses the same durable owner for Create and its sidebar indicator", () => {
     expect(createComposerDraftOwner({ backend: "https://alpha.example.test", userId: "a", organizationId: null })).toBe("local");
     expect(createComposerDraftOwner({ backend: null, userId: null, organizationId: null })).toBe("local");

@@ -25,7 +25,7 @@ import { designTokenGroups } from "./design-token-catalog";
 import { useDesignTokens } from "./design-token-context";
 import { checkerboardBackground, DesignColorSwatch } from "./design-color-swatch";
 import { useDesignFieldOrigin } from "./design-field-origins";
-import { designInputResetsOnAltBackspace, useDesignFieldOverlays } from "./design-field-overlays";
+import { designInputResetsOnAltBackspace, finishDesignFieldInput, useDesignFieldOverlays } from "./design-field-overlays";
 import {
   DesignTokenDetachButton,
   DesignTokenPill,
@@ -681,8 +681,9 @@ export function DesignColorPanel({
               commitHsva(next);
             }}
           >
+            {/* At an end the knob reaches over the strip, and can be taken there too. */}
             <span
-              className="pointer-events-none absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full shadow-[0_0_0_2px_white,0_0_0_3px_rgb(0_0_0/0.25)]" // check:ui ignore-line -- the picker thumb must read on every user color.
+              className="absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full before:absolute before:-inset-1 before:rounded-full shadow-[0_0_0_2px_white,0_0_0_3px_rgb(0_0_0/0.25)]" // check:ui ignore-line -- the picker thumb must read on every user color.
               style={{
                 left: `${(hsva.h / 360) * 100}%`,
                 backgroundColor: `hsl(${hsva.h} 100% 50%)`, // check:ui ignore-line -- dynamic HSV hue is user-authored color data, not app chrome.
@@ -725,7 +726,7 @@ export function DesignColorPanel({
               }}
             >
               <span
-                className="pointer-events-none absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full shadow-[0_0_0_2px_white,0_0_0_3px_rgb(0_0_0/0.25)]" // check:ui ignore-line -- the picker thumb must read on every user color.
+                className="absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full before:absolute before:-inset-1 before:rounded-full shadow-[0_0_0_2px_white,0_0_0_3px_rgb(0_0_0/0.25)]" // check:ui ignore-line -- the picker thumb must read on every user color.
                 style={{ left: `${hsva.a * 100}%`, backgroundColor: formatted }}
               />
             </div>
@@ -1251,7 +1252,7 @@ export function DesignColorValueInputs({
     (restore: () => void) => (event: React.KeyboardEvent<HTMLInputElement>) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        event.currentTarget.blur();
+        finishDesignFieldInput(event.currentTarget);
       } else if (event.key === "Escape") {
         event.preventDefault();
         skipRef.current = true;

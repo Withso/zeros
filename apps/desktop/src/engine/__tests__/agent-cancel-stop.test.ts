@@ -25,6 +25,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { applyUpdate } from "@zeros/protocol/agent-messages";
 import type { LoadSessionResponse, RequestPermissionRequest, SessionNotification } from "@zeros/protocol/agent-events";
 import type { EngineMessage } from "../types";
 import { ZerosEngine } from "../index";
@@ -33,6 +34,7 @@ import { normalizeProviderError, providerErrorFailure } from "../agents/adapters
 import { codexDisconnectedFailure } from "../agents/adapters/codex/app-server-adapter";
 import { bundledRuntimeVersion } from "../agents/registry";
 import { CLAUDE_ORGANIZATION_STARTUP_MESSAGES } from "@zeros/protocol/claude-startup-notice";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
 import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../db";
 import { windowChatMessages } from "../db/messages";
 import { engineRuntimeDir, zerosDbPath } from "../db/paths";
@@ -534,6 +536,40 @@ describe("prompt start time continuity", () => {
     },
   );
 
+  it("keeps when a usage limit resets, in the saved chat and in the answer", async () => {
+    const { state } = testEngine(29_947);
+    const { client, messages } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "claude");
+    const persisted = vi.spyOn(state, "persistSessionUpdate");
+    const limitResetsAt = Date.now() + 3_600_000;
+    vi.spyOn(state.agents, "prompt").mockRejectedValue(providerErrorFailure("claude",
+      { category: "rate-limited", message: "You've hit your session limit", limitResetsAt }, "prompt"));
+    await state.handleMessage(promptMessage({ agentId: "claude" }), client);
+    const notice = persisted.mock.calls.map(([, event]) => (event as { update: { sessionUpdate: string } }).update)
+      .find(update => update.sessionUpdate === "error_notice");
+    expect(notice).toMatchObject({ message: "Claude rate limit: You've hit your session limit", limitResetsAt });
+    expect(messages.find(message => message.type === "AGENT_PROMPT_FAILED")).toMatchObject({ failure: { limitResetsAt } });
+    expect(applyUpdate([], { sessionId: "session-1", update: notice } as never)).toMatchObject([{ kind: "error_notice", limitResetsAt }]);
+  });
+
+  it("keeps a company's outage on the saved notice, and nothing for the person's own network", async () => {
+    for (const [message, code] of [["API Error: 529 Overloaded", PROVIDER_OUTAGE_CODE], ["fetch failed", undefined]] as const) {
+      const { state } = testEngine(29_946);
+      const { client } = testClient();
+      state.router.register(client);
+      state.sessionAgent.set("session-1", "claude");
+      const persisted = vi.spyOn(state, "persistSessionUpdate");
+      vi.spyOn(state.agents, "prompt").mockRejectedValue(
+        providerErrorFailure("claude", normalizeProviderError("claude", new Error(message)), "prompt"));
+      await state.handleMessage(promptMessage({ agentId: "claude" }), client);
+      const notice = persisted.mock.calls.map(([, event]) => (event as { update: { sessionUpdate: string; code?: string } }).update)
+        .find(update => update.sessionUpdate === "error_notice");
+      expect(notice).toMatchObject({ turnFailure: { turnId: "user-1", kind: "transport-closed" } });
+      expect(notice?.code).toBe(code);
+    }
+  });
+
   it.each([
     ["claude startup reason", "claude", () => providerErrorFailure("claude", normalizeProviderError("claude", {
       subtype: "error_during_execution", startup_failure_reason: "cli_version_too_old",
@@ -696,6 +732,18 @@ describe("prompt start time continuity", () => {
 });
 
 describe("a Stop during the pre-dispatch window", () => {
+  it.each(["claude", "opencode"])("tells %s that Stop belongs to a follow-up still in engine preparation", async agentId => {
+    const { state } = testEngine(30_061);
+    const { client } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", agentId);
+    const cancel = vi.spyOn(state.agents, "cancel").mockResolvedValue(undefined);
+    const preparing = state.handleMessage(promptMessage({ agentId }), client);
+    await state.handleMessage(cancelMessage(agentId), client);
+    await preparing;
+    expect(cancel).toHaveBeenCalledWith(agentId, "session-1", { foregroundPrompt: true });
+  });
+
   it("protects prompt preparation from reload and clears the marker after Stop", async () => {
     const { state } = testEngine(30_031);
     const { client } = testClient();
@@ -926,6 +974,39 @@ describe("an adapter that never acknowledges the cancel", () => {
 });
 
 describe("explicit session close during a live turn", () => {
+  it("persists Claude's final background command status before retiring the closed chat route", async () => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-command-close-"));
+    setZerosDbPathForTesting(path.join(dbDir, "zeros.db"));
+    try {
+      openZerosDb().prepare("INSERT INTO chats (id, folder, agent_id, title) VALUES (?, ?, ?, ?)")
+        .run("chat-1", process.cwd(), "claude", "Watch");
+      const { state } = testEngine(30_062);
+      const { client } = testClient();
+      state.router.register(client);
+      state.sessionAgent.set("session-1", "claude");
+      state.sessionChat.set("session-1", "chat-1");
+      const shell = { toolCallId: "bg", kind: "background_task" as const, title: "Background Task" };
+      state.agents.events.onSessionUpdate("claude", { sessionId: "session-1", update: {
+        sessionUpdate: "tool_call", ...shell, status: "in_progress", rawInput: { taskId: "dev", command: "npm run dev" },
+      } });
+      vi.spyOn(state.agents, "endSession").mockImplementation(async () => {
+        state.agents.events.onSessionUpdate("claude", { sessionId: "session-1", update: {
+          sessionUpdate: "tool_call_update", ...shell, status: "failed", rawOutput: { status: "stopped" },
+        } });
+      });
+      await state.handleMessage(closeMessage(), client);
+      closeZerosDb();
+      expect(windowChatMessages("chat-1", 10).map(row => JSON.parse(row.payload))).toMatchObject([
+        { toolCallId: "bg", rawOutput: { status: "stopped" } },
+      ]);
+      expect(state.sessionChat.has("session-1")).toBe(false);
+    } finally {
+      closeZerosDb();
+      setZerosDbPathForTesting(null);
+      fs.rmSync(dbDir, { recursive: true, force: true });
+    }
+  });
+
   // The pre-dispatch cases below were this file's first Zeros DB readers:
   // admission resolves the chat's workspace (getChatLocation) synchronously,
   // before it registers the prompt. While every Vitest worker shared the

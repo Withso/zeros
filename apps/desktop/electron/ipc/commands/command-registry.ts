@@ -48,7 +48,8 @@ import {
   openMediaDefault,
   shellOpenUrl,
 } from "./shell";
-import { detectOpenApps, openInApp } from "./open-apps";
+import { chooseOpenApp, detectOpenApps, openInApp, removeOpenApp, undoRemoveOpenApp } from "./open-apps";
+import { listCodeFonts } from "./code-fonts";
 import {
   keychainDelete,
   keychainGet,
@@ -104,6 +105,9 @@ import {
 import {
   gitListFiles,
   workspaceClone,
+  workspaceCloneList,
+  workspaceCloneForget,
+  workspaceCloneCancel,
   workspaceInitRepo,
   workspaceInspectFolder,
 } from "./git";
@@ -122,6 +126,7 @@ import {
   ghPatRestore,
   withNativeErrors,
 } from "./github";
+import { shortcutsGet, shortcutsOpenSettings, shortcutsRecord, shortcutsSave } from "./shortcuts";
 // Detach-mode IPC removed (dead — zero renderer callers; its detach_state access
 // was the last DB-touching path in main). Engine impl stays for a future re-wire.
 import {
@@ -131,6 +136,7 @@ import {
   windowDragStart,
   windowSetBackground,
   windowZoomToggle,
+  windowClose,
 } from "./window";
 import { appInfo, appSettingGet, appSettingSet, engineRestart, localNavigationReady } from "./app";
 import { logSubmit, logsExportOpen, logsRecent } from "./logs";
@@ -200,9 +206,13 @@ export function registerAllCommands(): void {
   setCommand("open_in_terminal", openInTerminal);
   setCommand("open_agent_config", openAgentConfig);
   setCommand("open_install_terminal", openInstallTerminal);
+  setCommand("list_code_fonts", ({ selected }) => listCodeFonts(selected));
   // Topbar "Open in…" — installed-IDE probe (+ real app icons) and the
   // open-a-worktree-in-a-detected-IDE launcher. See commands/open-apps.ts.
   setCommand("detect_open_apps", detectOpenApps);
+  setCommand("choose_open_app", chooseOpenApp);
+  setCommand("remove_open_app", removeOpenApp);
+  setCommand("undo_remove_open_app", undoRemoveOpenApp);
   setCommand("native_app_icons", nativeAppIcons);
   setCommand("native_app_names", nativeAppNames);
   setCommand("tool_artwork_images", toolArtworkImages);
@@ -379,6 +389,9 @@ export function registerAllCommands(): void {
   // worktree.
   setCommand("workspace_init_repo", workspaceInitRepo);
   setCommand("workspace_clone", workspaceClone);
+  setCommand("workspace_clone_list", workspaceCloneList);
+  setCommand("workspace_clone_forget", workspaceCloneForget);
+  setCommand("workspace_clone_cancel", workspaceCloneCancel);
   setCommand("workspace_inspect_folder", workspaceInspectFolder);
   setCommand("dialog_pick_folder", dialogPickFolder);
 
@@ -392,6 +405,7 @@ export function registerAllCommands(): void {
   setCommand("window_drag_start", windowDragStart);
   setCommand("window_drag_end", windowDragEnd);
   setCommand("window_zoom_toggle", windowZoomToggle);
+  setCommand("window_close", windowClose);
   // Theme-aware native window background (see window.ts) — the
   // renderer reports the resolved --bg1 after each theme change.
   setCommand("window_set_background", windowSetBackground);
@@ -401,4 +415,9 @@ export function registerAllCommands(): void {
   setCommand("appearance_set_mode", appearanceSetMode);
   // Settings › Appearance › Zoom, kept in userData for the next launch.
   setCommand("app_zoom_set", appZoomSet);
+  // The shortcuts the person changed; main owns them for the menu.
+  setCommand("shortcuts_get", shortcutsGet);
+  setCommand("shortcuts_save", shortcutsSave);
+  setCommand("shortcuts_record", shortcutsRecord);
+  setCommand("shortcuts_open_settings", shortcutsOpenSettings);
 }

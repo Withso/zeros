@@ -13,7 +13,8 @@ import type { RemoteDraftAction } from "../platform/bridge/remote-chat-drafts";
 import { changedChoice, type RemoteChatChoice, type RemoteChoiceChange, type RemotePromptAction, type SentChoice } from "../platform/bridge/remote-chat-queues";
 import { startRemoteWorkspaces, useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
 import { controlPlane } from "../features/team/control-plane";
-import { acceptOrganizationSnapshot } from "../features/team/team-store";
+import { heardOfUpdate } from "../features/remote-hosts/updating-computers";
+import { acceptOrganizationSnapshot, getOrganizationStoreGeneration } from "../features/team/team-store";
 import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
 import { newRemoteChat } from "../state/remote-new-chats";
 import type { ChatThread } from "../state/store";
@@ -22,6 +23,7 @@ import { useWorkspaceStore } from "../state/workspace-store";
 import { CreateComputerPage } from "../shell/dispatcher/create-computer-page";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import { Toaster } from "../shared/ui/primitives/elements";
+import { issueFixture, issueList } from "./github-issue-fixture";
 
 const id = (n: number) => `22222222-2222-4222-8222-${String(n).padStart(12, "0")}`;
 const [HOST, WORKSPACE, CHAT, DEVICE, TURN, PRIYA] = [1, 2, 3, 4, 5, 6].map(id) as [string, string, string, string, string, string];
@@ -152,7 +154,7 @@ const commands = {
 } as unknown as RemoteHostCommands;
 
 /** What GitHub shows this person of the computer's repository. */
-controlPlane.remoteGithubSources = async ({ kind }) => kind === "branches"
+controlPlane.remoteGithubSources = async look => look.kind === "issues" ? issueList(look.search ?? "") : look.kind === "issue" ? issueFixture(look.number) : look.kind === "branches"
   ? { branches: [{ name: "main", isDefault: true }, ...["fix/login", "release/2.4", "topic"].map(name => ({ name, isDefault: false }))] }
   : { pullRequests: [{ number: 12, title: "Faster start of the app", isDraft: false, headBranch: "faster-start", baseBranch: "main", url: "https://github.com/acme/web/pull/12", headRepository: "acme/web" }] };
 
@@ -182,6 +184,8 @@ const fixture = {
   },
   run() { bridge.queues.event(chatKey, { kind: "message", state: "running", turnId: TURN }); },
   connect(connected: boolean) { there.connected = connected; announce(); },
+  /** What Settings last read of that computer's own update. */
+  updates() { heardOfUpdate(HOST, hosts()[0]!.pairing, getOrganizationStoreGeneration(), { version: "0.4.1", available: "0.4.2", state: "updating" }); },
   plan(plan: string) {
     useSessionsStore.setState(({ sessions }) => ({ sessions: { ...sessions, [chatKey]: { ...sessions[chatKey], messages: [
       { id: "plan", kind: "tool", toolCallId: "plan", toolKind: "switch_mode", title: "ExitPlanMode", status: "pending", createdAt: 1, rawInput: { plan } },

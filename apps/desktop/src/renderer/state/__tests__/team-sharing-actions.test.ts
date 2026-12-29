@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const me = "33333333-3333-4333-8333-333333333333", alex = "44444444-4444-4444-8444-444444444444";
 const api = vi.hoisted(() => ({ follow: vi.fn(), pin: vi.fn() }));
@@ -9,7 +9,10 @@ vi.mock("../cloud-workspace-catalog", () => ({
   cloudWorkspaceDocument: () => catalog.doc,
   acceptCloudWorkspaceDocument: (doc: Record<string, unknown>) => { catalog.doc = doc; },
 }));
-import { setCloudWorkspaceSharingFlag } from "../team-sharing-actions";
+import type { Workspace } from "../../platform/git";
+import { cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { pinnedWorkspaceIds, resetPinnedWorkspacesForTests } from "../pinned-workspaces";
+import { setCloudWorkspaceSharingFlag, setWorkspacePinned } from "../team-sharing-actions";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const sharing = () => (catalog.doc!.sharing as { following: boolean; pinned: boolean; followerIds: string[]; followerCount: number });
@@ -41,5 +44,47 @@ describe("Follow and Pin", () => {
     failFirst(new Error("network"));
     await expect(first).rejects.toThrow("network");
     expect(sharing().pinned).toBe(false);
+  });
+});
+
+describe("Pin on any workspace", () => {
+  const cloud = { id: cloudWorkspaceKey(target), path: cloudWorkspaceKey(target), placement: "cloud" } as Workspace;
+  const local = { id: "ws_local", path: "/repo/.zeros/a" } as Workspace;
+  afterEach(() => { vi.unstubAllGlobals(); resetPinnedWorkspacesForTests(); });
+
+  it("pins a cloud workspace nobody shares on its own document, at once, and puts a failure back", async () => {
+    catalog.doc = { id: target.workspaceId, pinned: false };
+    let answer!: (value: boolean) => void;
+    api.pin.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const done = setWorkspacePinned(cloud, true);
+    expect(catalog.doc).toEqual({ id: target.workspaceId, pinned: true });
+    answer(true);
+    await done;
+    expect(api.pin).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target), true);
+    expect(catalog.doc!.pinned).toBe(true);
+    api.pin.mockRejectedValueOnce(new Error("offline"));
+    await expect(setWorkspacePinned(cloud, false)).rejects.toThrow("offline");
+    expect(catalog.doc!.pinned).toBe(true);
+    expect(pinnedWorkspaceIds().size).toBe(0);
+  });
+
+  it("asks an older server, whose documents name no pin, for nothing", async () => {
+    catalog.doc = { id: target.workspaceId };
+    await expect(setWorkspacePinned(cloud, true)).rejects.toThrow();
+    expect(api.pin).not.toHaveBeenCalled();
+    expect(catalog.doc).toEqual({ id: target.workspaceId });
+  });
+
+  it("keeps a Local workspace's pin on this Mac, and says when it could not be saved", async () => {
+    const values = new Map<string, string>();
+    const setItem = vi.fn((key: string, value: string) => void values.set(key, value));
+    vi.stubGlobal("localStorage", { getItem: (key: string) => values.get(key) ?? null, setItem, removeItem: (key: string) => void values.delete(key) });
+    resetPinnedWorkspacesForTests();
+    await setWorkspacePinned(local, true);
+    expect([...pinnedWorkspaceIds()]).toEqual(["ws_local"]);
+    expect(api.pin).not.toHaveBeenCalled();
+    setItem.mockImplementation(() => { throw new Error("QuotaExceededError"); });
+    await expect(setWorkspacePinned(local, false)).rejects.toThrow();
+    expect([...pinnedWorkspaceIds()]).toEqual(["ws_local"]);
   });
 });

@@ -317,6 +317,39 @@ function autoMergeRefusal(message: string | undefined): string {
   return "GitHub couldn't turn on auto-merge for this pull request.";
 }
 
+type PrCheck = {
+  name: string;
+  checkRunId?: number;
+  status: string;
+  conclusion: string | null;
+  detailsUrl: string | null;
+  startedAt: number | null;
+  completedAt: number | null;
+  rerunnable?: boolean;
+  required?: boolean;
+  reason?: string;
+};
+// Bounds on reading a commit's checks as GitHub Actions jobs. Keep in sync with apps/desktop/src/engine/git/github.ts.
+const MAX_JOB_RUNS = 30;
+const MAX_JOB_PAGES = 3;
+const JOB_READ_CONCURRENCY = 6;
+
+const MAX_RULE_PAGES = 5;
+// Missing lists are allowed. A malformed list must not discard the other list.
+const classicCheckList = z.array(z.unknown()).max(200).nullable().catch(null).optional();
+const checkContext = z.object({ context: z.string().min(1).max(512) });
+
+/** Keep each confirmed name even if another definition in the same list is incomplete. */
+function collectRequirements(names: Set<string>, entries: unknown[]): boolean {
+  let complete = true;
+  for (const entry of entries) {
+    const check = checkContext.safeParse(entry);
+    if (check.success) names.add(check.data.context);
+    else complete = false;
+  }
+  return complete;
+}
+
 /** Stateless GitHub operations. The caller owns the connection generation,
  * workspace authorization and confirmed branch; this service never wakes a VM. */
 export class CloudGithubApi {
@@ -968,57 +1001,61 @@ export class CloudGithubApi {
     ].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
   }
 
-  /** The check names the base branch requires, from classic protection and
-   * rulesets; null when neither can be read, which never fails the checks. */
-  private async requiredCheckNames(path: string, branch: string): Promise<Set<string> | null> {
+  /** Retain positive evidence even if a later page or a neighboring rule is unreadable. */
+  private async requiredRules(path: string) {
+    const rule = z.object({
+      type: z.string().min(1).max(100),
+      parameters: z.object({ required_status_checks: z.array(z.unknown()).max(200).optional() }).nullable().optional(),
+    });
+    const names = new Set<string>();
+    let complete = true;
+    for (let page = 1; page <= MAX_RULE_PAGES; page++) {
+      const rows = await this.http.json(`${path}?per_page=100&page=${page}`, z.array(z.unknown()).max(100)).catch(() => null);
+      if (!rows) return page === 1 ? null : { names, complete: false };
+      for (const row of rows) {
+        const parsed = rule.safeParse(row);
+        if (!parsed.success) { complete = false; continue; }
+        if (parsed.data.type !== "required_status_checks") continue;
+        const checks = parsed.data.parameters?.required_status_checks;
+        if (!checks?.length || !collectRequirements(names, checks)) complete = false;
+      }
+      if (rows.length < 100) return { names, complete };
+    }
+    return { names, complete: false };
+  }
+
+  /** Either source can confirm a requirement. GitHub also identifies unprotected branches explicitly. */
+  private async requiredCheckNames(path: string, branch: string) {
     const ref = branch.split("/").map(encodeURIComponent).join("/");
-    const context = z.object({ context: z.string().max(512) });
-    const [protection, rules] = await Promise.allSettled([
+    const [classic, rules] = await Promise.all([
       this.http.json(
         `${path}/branches/${ref}`,
         z.object({
-          protection: z
-            .object({
-              required_status_checks: z
-                .object({
-                  contexts: z.array(z.string().max(512)).max(200).optional(),
-                  checks: z.array(context).max(200).optional(),
-                })
-                .nullable()
-                .optional(),
-            })
-            .nullable()
-            .optional(),
+          protected: z.boolean().optional(),
+          protection: z.object({
+            required_status_checks: z.object({
+              contexts: classicCheckList,
+              checks: classicCheckList,
+            }).nullish(),
+          }).nullish(),
         }),
-      ),
-      this.http.json(
-        `${path}/rules/branches/${ref}`,
-        z
-          .array(
-            z.object({
-              type: z.string().max(100),
-              parameters: z
-                .object({ required_status_checks: z.array(context).max(200).optional() })
-                .passthrough()
-                .nullable()
-                .optional(),
-            }),
-          )
-          .max(500),
-      ),
+      ).catch(() => null),
+      this.requiredRules(`${path}/rules/branches/${ref}`),
     ]);
-    if (protection.status === "rejected" && rules.status === "rejected") return null;
+    if (!classic && !rules) return null;
+    const required = classic?.protection?.required_status_checks;
     const names = new Set<string>();
-    if (protection.status === "fulfilled") {
-      const required = protection.value.protection?.required_status_checks;
-      for (const name of required?.contexts ?? []) names.add(name);
-      for (const check of required?.checks ?? []) names.add(check.context);
-    }
-    if (rules.status === "fulfilled")
-      for (const rule of rules.value)
-        if (rule.type === "required_status_checks")
-          for (const check of rule.parameters?.required_status_checks ?? []) names.add(check.context);
-    return names;
+    const unprotected = classic?.protected === false;
+    const valid = collectRequirements(names, [
+      ...(required?.contexts ?? []).map(context => ({ context })),
+      ...(required?.checks ?? []),
+    ]);
+    const classicComplete = valid && required?.contexts !== null && required?.checks !== null &&
+      (unprotected || required === null || required?.contexts !== undefined || required?.checks !== undefined);
+    for (const name of rules?.names ?? []) names.add(name);
+    // An explicit unprotected branch can cover a refused rules read. A partial
+    // rule list is evidence of active rules and must still be treated as incomplete.
+    return { names, complete: classicComplete && (rules?.complete ?? unprotected) };
   }
 
   /** Start the failed jobs of the head commit's failed Actions runs again. */
@@ -1120,11 +1157,7 @@ export class CloudGithubApi {
     return commit?.oid === sha ? commit.deployments?.nodes ?? [] : [];
   }
 
-  async checks(target: CloudGithubPrTarget, number: number) {
-    const { repo, pull } = await this.readPull(target, number),
-      path = repoPath(repo),
-      sha = pull.head.sha;
-    const requiredNames = this.requiredCheckNames(path, pull.base.ref).catch(() => null);
+  private async checkRuns(path: string, sha: string): Promise<PrCheck[]> {
     const check = z.object({
       id: z.number().int().positive().safe().optional().catch(undefined),
       name: z.string().max(512),
@@ -1162,28 +1195,7 @@ export class CloudGithubApi {
           "The check list is incomplete. Open it in GitHub.",
         );
     }
-    const githubDeployments = this.headDeployments(pull.node_id, sha).catch(() => []);
-    const statuses = await this.http.pages(
-      `${path}/commits/${sha}/statuses`,
-      z.object({
-        context: z.string().max(512),
-        state: z.string().max(64),
-        target_url: z.string().nullable(),
-        description: z.string().nullable(),
-      }),
-    );
-    const checks: {
-      name: string;
-      checkRunId?: number;
-      status: string;
-      conclusion: string | null;
-      detailsUrl: string | null;
-      startedAt: number | null;
-      completedAt: number | null;
-      rerunnable?: boolean;
-      required?: boolean;
-      reason?: string;
-    }[] = runs.map((row) => {
+    return runs.map((row) => {
       const reason = checkRunReason(row.conclusion, row.output);
       return {
         name: row.name,
@@ -1197,6 +1209,82 @@ export class CloudGithubApi {
         ...(reason ? { reason } : {}),
       };
     });
+  }
+
+  /** The commit's GitHub Actions jobs as checks, newest first. A job and its check run share their ID, name, status and
+   * conclusion, and jobs need only the Actions permission. */
+  private async workflowJobs(path: string, sha: string): Promise<PrCheck[]> {
+    const { workflow_runs: runs } = await this.http.json(
+      `${path}/actions/runs?head_sha=${sha}&per_page=${MAX_JOB_RUNS}`,
+      z.object({
+        workflow_runs: z.array(z.object({ id: githubId })).max(MAX_JOB_RUNS),
+      }),
+    );
+    const job = z.object({
+      id: githubId,
+      name: z.string().max(512),
+      status: z.string().max(64),
+      conclusion: z.string().max(64).nullable(),
+      html_url: z.string().nullable(),
+      started_at: githubDate.nullable().optional(),
+      completed_at: githubDate.nullable().optional(),
+    });
+    const jobs: z.infer<typeof job>[] = [];
+    const queue = runs.map((run) => run.id);
+    const read = async () => {
+      try {
+        for (let id = queue.shift(); id !== undefined; id = queue.shift())
+          for (let page = 1; page <= MAX_JOB_PAGES; page++) {
+            const data = await this.http.json(
+              `${path}/actions/runs/${id}/jobs?filter=latest&per_page=100&page=${page}`,
+              z.object({ jobs: z.array(job).max(100) }),
+            );
+            jobs.push(...data.jobs);
+            if (data.jobs.length < 100) break;
+          }
+      } catch (error) {
+        queue.length = 0;
+        throw error;
+      }
+    };
+    await Promise.all(Array.from({ length: JOB_READ_CONCURRENCY }, read));
+    return jobs.sort((a, b) => b.id - a.id).map((row) => ({
+      name: row.name,
+      checkRunId: row.id,
+      status: row.status,
+      conclusion: row.conclusion,
+      detailsUrl: row.html_url,
+      startedAt: row.started_at ? Date.parse(row.started_at) : null,
+      completedAt: row.completed_at ? Date.parse(row.completed_at) : null,
+      rerunnable: true,
+    }));
+  }
+
+  /** `partial`: the reader knows a partial list from a whole one. Released apps don't, and would take it as every check
+   * having passed, so they keep the refusal. */
+  async checks(target: CloudGithubPrTarget, number: number, options: { partial?: boolean } = {}) {
+    const { repo, pull } = await this.readPull(target, number),
+      path = repoPath(repo),
+      sha = pull.head.sha;
+    const requiredNames = this.requiredCheckNames(path, pull.base.ref).catch(() => null);
+    const refused = { checks: false, actions: false, statuses: false };
+    const allowRefusal = (read: keyof typeof refused) => (error: unknown): null => {
+      if (!options.partial || !this.http.refusedToFineGrainedToken(error)) throw error;
+      refused[read] = true;
+      return null;
+    };
+    const checks: PrCheck[] = await this.checkRuns(path, sha).catch(allowRefusal("checks")) ??
+      await this.workflowJobs(path, sha).catch(allowRefusal("actions")) ?? [];
+    const githubDeployments = this.headDeployments(pull.node_id, sha).catch(() => []);
+    const statuses = await this.http.pages(
+      `${path}/commits/${sha}/statuses`,
+      z.object({
+        context: z.string().max(512),
+        state: z.string().max(64),
+        target_url: z.string().nullable(),
+        description: z.string().nullable(),
+      }),
+    ).catch(allowRefusal("statuses")) ?? [];
     const statusDeployments: DeploymentCard[] = [],
       seen = new Set<string>();
     const required = await requiredNames;
@@ -1211,7 +1299,7 @@ export class CloudGithubApi {
           description: row.description,
           url: row.target_url,
         });
-      if (!isDeployment || required?.has(row.context))
+      if (!isDeployment || required?.names.has(row.context))
         checks.push({
           name: row.context,
           status: row.state === "pending" ? "in_progress" : "completed",
@@ -1221,12 +1309,19 @@ export class CloudGithubApi {
           completedAt: null,
         });
     }
-    let expected: { name: string }[] | undefined;
+    let missing: string[] | undefined;
     if (required) {
-      for (const row of checks) row.required = required.has(row.name);
+      for (const row of checks) {
+        if (required.names.has(row.name)) row.required = true;
+        else if (required.complete) row.required = false;
+      }
       const reported = new Set(checks.map((row) => row.name));
-      expected = [...required].filter((name) => !reported.has(name)).map((name) => ({ name }));
+      missing = [...required.names].filter((name) => !reported.has(name));
     }
+    // Without every check, "not on the list" no longer means "has not reported".
+    const partial = refused.checks || refused.statuses
+      ? { refused: (["actions", "statuses"] as const).filter((read) => refused[read]), unseen: missing ?? [] }
+      : undefined;
     const deployments = mergeDeploymentCards(statusDeployments, await githubDeployments);
     await this.sameRevision(target, repo, pull);
     const passed = checks.filter((row) =>
@@ -1250,7 +1345,7 @@ export class CloudGithubApi {
       passed,
       failed,
       pending: checks.length - passed - failed,
-      ...(expected ? { expected } : {}),
+      ...(partial ? { partial } : missing ? { expected: missing.map((name) => ({ name })) } : {}),
     };
   }
 }

@@ -1,6 +1,7 @@
 import React from "react";
 import { DESIGN_FRAME_MAX_SIZE } from "@zeros/design-core";
 
+import { popoverBoundaryProps } from "../../shared/ui/popover-boundary";
 import { PanelHeader, PanelHeaderTitle, ScrollArea } from "../../shared/ui/primitives";
 import { designFramesRow, designSharedValue, type DesignFramesChange } from "./design-frames-arrange";
 import { InspectorEditField } from "./design-inspector";
@@ -59,9 +60,10 @@ export function DesignFramesInspector({ workspaceId, frames, disabled, form }: {
   return (
     <DesignCardContext.Provider value={form}>
       <aside data-design-inspector="" data-design-frames-inspector="" data-design-inspector-view={form || undefined}
-        className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {...(form === "panel" ? popoverBoundaryProps : null)}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl">
         {form === "card" ? (
-          <PanelHeader size="panel" divider={false} data-design-inspector-header="">
+          <PanelHeader size="panel" divider={false} data-design-card-head="" data-design-inspector-header="">
             <PanelHeaderTitle data-design-inspector-title="">{title}</PanelHeaderTitle>
           </PanelHeader>
         ) : (

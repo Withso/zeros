@@ -15,7 +15,7 @@ export const designFullPanelOf = (surface: Element | null | undefined): HTMLElem
 /** The canvas edges floating chrome covers, read only when the camera moves
  * on purpose (fit, reveal, zoom about the centre): the directory pill along
  * the top, the properties panel or the warnings on the right, the tools along
- * the bottom, and the page's Layers on the left. */
+ * the bottom, and the page's Layers on the left, unless a person moved it. */
 export function measureDesignCanvasInsets(
   viewport: HTMLElement | null,
 ): DesignViewportInsets {
@@ -31,7 +31,7 @@ export function measureDesignCanvasInsets(
   );
   const panel = visibleChromeRect(designFullPanelOf(surface)) ?? visibleChromeRect(surface?.querySelector('[data-design-card="warnings"]'));
   const layers = visibleChromeRect(
-    surface?.querySelector('[data-design-card="layers"][data-design-card-page]'),
+    surface?.querySelector('[data-design-card="layers"][data-design-card-page]:not([data-moved])'),
   );
   return {
     top: pill ? Math.max(0, pill.bottom - bounds.top) : 0,
@@ -45,7 +45,7 @@ export function measureDesignCanvasInsets(
 export function measureDesignFitInsets(viewport: HTMLElement | null): DesignViewportInsets {
   const insets = measureDesignCanvasInsets(viewport);
   const card = visibleChromeRect(
-    viewport?.closest("[data-design-workspace-surface]")?.querySelector('[data-design-card="layers"]'),
+    viewport?.closest("[data-design-workspace-surface]")?.querySelector('[data-design-card="layers"]:not([data-moved])'),
   );
   return card && !insets.left ? { ...insets, left: card.width } : insets;
 }

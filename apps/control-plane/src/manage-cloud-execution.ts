@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import { z } from "zod";
 import { createMigrationPool } from "./db.js";
-import { SYSTEM_DATABASE_CONTEXT } from "./db-context.js";
+import { operatorDatabaseContext } from "./db-context.js";
 import { parseDatabaseTarget } from "./database-target.js";
 import { executionActivationDigest as hash, preparedExecutionSnapshot } from "./cloud/execution/activation-snapshot.js";
 import { executionActivationTarget } from "./cloud/execution/activation-target.js";
@@ -29,7 +29,7 @@ export async function manageCloudExecution(pool: pg.Pool, raw: unknown,
   const requestHash = hash(identity), reasonHash = hash(input.reason);
   const client = await pool.connect();
   try {
-    await client.query(`BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s'; ${SYSTEM_DATABASE_CONTEXT}`);
+    await client.query(`BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s'; ${operatorDatabaseContext(pool)}`);
     const owner = (await client.query<{ allowed: boolean; database: string; principal: string }>(`SELECT current_user AS principal,current_database() AS database,
       current_user<>'zeros_app' AND bool_and(pg_get_userbyid(relowner)=current_user) AS allowed FROM pg_class
       WHERE oid IN ('cloud_v2_execution_activations'::regclass,'cloud_v2_execution_activation_receipts'::regclass)`)).rows[0];

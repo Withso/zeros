@@ -36,6 +36,7 @@ export interface HostLinkOptions {
   accept(peer: EngineStream): RelayReceiver;
   /** Each connector run: whether the room charges this host socket only for its own records. */
   rates?(split: boolean): void;
+  slow?(slow: boolean): void;
   /** Each connector run: the registration's epoch, and whether its room keeps recovery passes. */
   connected?(room: { epoch: number; recovery: boolean }): void;
 }
@@ -118,12 +119,14 @@ export class HostRelaySockets {
         const dataToken = randomToken(32);
         const recovery = hello.features?.includes("recovery") ?? false;
         this.control = { socket, dataToken, epoch: hello.epoch, recovery };
+        this.options.slow?.(hello.slow === true);
         this.options.rates?.(hello.rates === "split");
         sendLocal(socket, { kind: "connected", token: dataToken });
         this.options.connected?.({ epoch: hello.epoch, recovery });
         return;
       }
       const reply = connectorReply.parse(value);
+      if (reply.kind === "pace") return this.options.slow?.(reply.slow);
       const question = this.questions.get(reply.id);
       if (!question) throw offline();
       this.questions.delete(reply.id);
@@ -239,6 +242,7 @@ export class HostRelaySockets {
 
   private disconnect() {
     this.control = undefined;
+    this.options.slow?.(false);
     for (const request of this.questions.values()) {
       clearTimeout(request.timer);
       request.reject(offline());

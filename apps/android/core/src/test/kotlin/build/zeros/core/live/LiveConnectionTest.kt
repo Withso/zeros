@@ -69,6 +69,7 @@ class LiveConnectionTest {
             live.follow(listOf(ONE.uppercase(), TWO))
             run()
             ready()
+            assertEquals("zeros.cloud.v2.account-stream.v1", socket.subprotocol)
             frame("""{"type":"ready","state":"live","features":[$features]}""")
         }
 

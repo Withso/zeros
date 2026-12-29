@@ -123,7 +123,7 @@ function LoadedCheckLog({ id, log, truncated }: { id?: string; log: string; trun
         aria-label="Log"
         className="focus-visible:outline-accent max-h-80 min-w-0 overflow-auto rounded-b-lg px-3 pb-2.5 focus-visible:outline-1 focus-visible:-outline-offset-1"
       >
-        <pre className="text-fg2 text-3xxs m-0 font-mono leading-4.5 break-words whitespace-pre-wrap">
+        <pre className="text-fg2 text-3xxs m-0 font-code leading-4.5 break-words whitespace-pre-wrap">
           {shown.map((line, index) => (
             <span
               key={lines.length - shown.length + index}

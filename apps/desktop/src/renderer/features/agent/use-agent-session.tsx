@@ -301,12 +301,13 @@ export interface AgentSessionControls {
     /** Ordered composer content (text + inline pills) for the sent bubble. */
     segments?: MessageContentSegment[],
     /** Called once the session provider owns this pending submission. */
-    onAccepted?: () => void,
+    onAccepted?: (sequence?: string) => void,
     cloudQueue?: import("./sessions-context").CloudQueuedPrompt,
     wakeIntent?: import("../../state/cloud-workspace-wake").CloudWorkspaceWakeIntent,
     followUpBehavior?: import("../settings/follow-up-behavior").FollowUpBehavior,
     /** Durable cloud journal committed and its bubble published; not HTTPS acceptance. */
     onCommitted?: () => void,
+    admitEdit?: () => Promise<string>,
   ): Promise<void>;
   /** Cancel the in-flight prompt (if any). */
   cancel(): Promise<void>;
@@ -344,7 +345,7 @@ export interface AgentSessionControls {
   retrySafetyReview?(retryId: string): Promise<void>;
   /** Remove a still-pending QUEUED send (by its placeholder message id)
    *  before it flushes — the user changed their mind. */
-  removeQueued?(messageId: string): void;
+  removeQueued?(messageId: string): boolean;
   /** Move a waiting QUEUED send before `beforeId` (null = last). */
   reorderQueued?(messageId: string, beforeId: string | null): boolean;
   getQueuedDraft?(messageId: string): import("./sessions-context").CloudQueuedDraft | undefined;
@@ -355,16 +356,16 @@ export interface AgentSessionControls {
   editQueued?(
     messageId: string,
     payload: import("./sessions-context").QueuedEditPayload,
-  ): void;
+  ): boolean;
   /** "Send now" for a queued message: steers it into the RUNNING turn
    *  (adapters advertising `agentCapabilities.steering`) or flushes it
    *  immediately when the chat is idle. Resolves false when refused —
    *  the message stays queued. */
   steerQueued?(messageId: string, prepareAttachments?: (payload: import("./refresh-prompt-attachments").PromptAttachments) => Promise<import("./refresh-prompt-attachments").PromptAttachments>): Promise<boolean>;
-  /** Park the send queue while a queued message is being edited, so a turn
-   *  settling mid-edit can't flush the edit target out from under the user. */
+  /** Keep the send queue when a turn fails while a queued message is open for
+   *  editing on screen. */
   holdQueue?(): void;
-  /** Release a holdQueue park; drains the queue if the chat is idle+ready. */
+  /** Undo holdQueue; drains the queue if the chat is idle+ready. */
   releaseQueue?(): void;
   /** Clear the session and return to idle. Does not kill the agent subprocess. */
   reset(): void;

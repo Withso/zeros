@@ -43,6 +43,7 @@
 //   flush-batch, fork-request        (unchanged; removals are not echoed)
 //   move-pick {direction: "up"|"down", add, index?}
 //   space-hold {held}               Space forwarded from the app chrome
+//   toggle-keys {keys}              the person's own keys for toggle-request
 //   light-pick {index|null}         stronger fill while its pill is hovered
 //   set-pins {pins: [{id, number, targets: [{selector, tag, text}], rect?}]}
 //                                   rect is in page document CSS px
@@ -80,7 +81,7 @@ export const PICKER_SCRIPT = `
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
   var PICK_COLORS = ${JSON.stringify(ANNOTATE_PICK_COLORS)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 14;
+  var PICKER_VERSION = 18;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -1812,20 +1813,27 @@ export const PICKER_SCRIPT = `
     if (spaceHeld) setSpaceHeld(false);
   }
 
-  // ⌘+Shift+D from inside the iframe — bubble to parent so the
+  // The keys of "Toggle Design Mode" when the person changed them: a press, or
+  // null while it is off. Undefined for the standard ⌘+Shift+D.
+  var toggleKeys;
+
+  // That shortcut from inside the iframe — bubble to parent so the
   // global shortcut works when focus is in the page (e.g., user
   // is reading article content). Attached unconditionally so
   // entering Annotate from a cold page works.
   function onToggleRequestKey(e) {
-    if (!e.shiftKey || e.altKey) return;
-    if (!(e.metaKey || e.ctrlKey)) return;
+    if (toggleKeys === null) return;
+    if (toggleKeys
+      ? e.shiftKey !== toggleKeys.shift || e.altKey !== toggleKeys.alt || e.metaKey !== toggleKeys.meta || e.ctrlKey !== toggleKeys.control
+      : !e.shiftKey || e.altKey || !(e.metaKey || e.ctrlKey)) return;
     // A page field and an input method keep the chord (D13), as the app's
     // own text fields do.
     if (e.isComposing || e.keyCode === 229) return;
     if (pageOwnsTyping(deepActiveElement())) return;
-    var matches = /^[a-z]$/i.test(e.key)
-      ? e.key.toLowerCase() === "d"
-      : /^\\p{L}$/u.test(e.key) && e.code === "KeyD";
+    var wanted = toggleKeys || { key: "d", code: "KeyD" };
+    var matches = /^[a-z]$/i.test(e.key) && /^[a-z]$/i.test(wanted.key)
+      ? e.key.toLowerCase() === wanted.key.toLowerCase()
+      : e.code === wanted.code && (!!toggleKeys || /^\\p{L}$/u.test(e.key));
     if (!matches) return;
     e.preventDefault();
     e.stopPropagation();
@@ -2091,11 +2099,11 @@ export const PICKER_SCRIPT = `
         try { posters[p].setAttribute("poster", new URL(poster, baseUrl).href); } catch (e) { /* */ }
       }
     }
-    var svgRefs = body.querySelectorAll("image[href], image[xlink\\:href], use[href], use[xlink\\:href]");
+    var svgRefs = body.querySelectorAll("image, use");
     for (var r = 0; r < svgRefs.length; r++) {
       var hrefAttr = svgRefs[r].hasAttribute("href") ? "href" : "xlink:href";
       var hrefVal = svgRefs[r].getAttribute(hrefAttr);
-      if (hrefVal && hrefVal.indexOf("data:") !== 0 && hrefVal.indexOf("http") !== 0) {
+      if (hrefVal && !hrefVal.startsWith("#") && hrefVal.indexOf("data:") !== 0 && hrefVal.indexOf("http") !== 0) {
         try { svgRefs[r].setAttribute(hrefAttr, new URL(hrefVal, baseUrl).href); } catch (e) { /* */ }
       }
     }
@@ -2384,11 +2392,51 @@ export const PICKER_SCRIPT = `
     });
   }
 
-  function cloneNodeWithShadow(source) {
+  // Style the pair while cloning. A shadow wrapper or a replaced canvas
+  // can put every following element at a different index in the copy.
+  function copyComputedStyle(source, clone, context) {
+    var root = source === context.root;
+    if (context.localDev && !root && source.classList.length && source.children.length) return;
+    var cs = window.getComputedStyle(source);
+    var parts = [];
+    for (var p = 0; p < FORK_FALLBACK_PROPS.length; p++) {
+      var prop = FORK_FALLBACK_PROPS[p];
+      if ((root || context.localDev) && FORK_SKIP_DIMENSION_PROPS[prop]) continue;
+      var val = cs.getPropertyValue(prop);
+      if (!val || val === "none" || val === "normal" || val === "auto" || val === "0px") continue;
+      parts.push(prop + ":" + val);
+    }
+    if (!parts.length) return;
+    var existing = clone.getAttribute("style");
+    clone.setAttribute("style", (existing ? existing + ";" : "") + parts.join(";"));
+  }
+
+  // Normally the copied stylesheet draws these. If a sheet is unreadable,
+  // keep generated content in CSS too. A real child changes flex and grid
+  // gaps and which element matches :first-child.
+  function copyPseudoRules(source, clone, rules) {
+    var id = rules.length;
+    for (var pseudo of ["::before", "::after"]) {
+      var cs = window.getComputedStyle(source, pseudo);
+      if (!cs.content || cs.content === "none" || cs.content === "normal") continue;
+      var style = document.createElement("span").style;
+      for (var prop of FORK_FALLBACK_PROPS.concat(["width", "height", "content"])) {
+        style.setProperty(prop, cs.getPropertyValue(prop));
+      }
+      clone.setAttribute("data-capture-pseudo", id);
+      rules.push(":where([data-capture-pseudo='" + id + "'])" + pseudo + "{" + style.cssText + "}");
+    }
+  }
+
+  function cloneNodeWithShadow(source, context) {
     if (!source || source.nodeType !== 1) {
       return source ? source.cloneNode(true) : null;
     }
     var clone = source.cloneNode(false);
+    try {
+      copyComputedStyle(source, clone, context);
+      if (context.pseudoRules) copyPseudoRules(source, clone, context.pseudoRules);
+    } catch (e) { /* keep the original attributes if styles are unavailable */ }
     if (source.shadowRoot) {
       var shadowHost = document.createElement("div");
       shadowHost.setAttribute("data-zeros-shadow-root", "");
@@ -2396,7 +2444,7 @@ export const PICKER_SCRIPT = `
       for (var s = 0; s < shadowKids.length; s++) {
         var sk = shadowKids[s];
         if (sk.nodeType === 1) {
-          shadowHost.appendChild(cloneNodeWithShadow(sk));
+          shadowHost.appendChild(cloneNodeWithShadow(sk, context));
         } else if (sk.nodeType === 3) {
           shadowHost.appendChild(sk.cloneNode(true));
         }
@@ -2407,84 +2455,12 @@ export const PICKER_SCRIPT = `
     for (var c = 0; c < kids.length; c++) {
       var child = kids[c];
       if (child.nodeType === 1) {
-        clone.appendChild(cloneNodeWithShadow(child));
+        clone.appendChild(cloneNodeWithShadow(child, context));
       } else if (child.nodeType === 3) {
         clone.appendChild(child.cloneNode(true));
       }
     }
     return clone;
-  }
-
-  function pseudoStylesToInline(pcs) {
-    var parts = [];
-    for (var p = 0; p < FORK_FALLBACK_PROPS.length; p++) {
-      var prop = FORK_FALLBACK_PROPS[p];
-      if (FORK_SKIP_DIMENSION_PROPS[prop]) continue;
-      var val = pcs.getPropertyValue(prop);
-      if (!val || val === "none" || val === "normal" || val === "auto" || val === "0px") continue;
-      parts.push(prop + ":" + val);
-    }
-    var content = pcs.getPropertyValue("content");
-    if (content && content !== "none" && content !== '""') {
-      parts.push("content:" + content);
-    }
-    return parts.join(";");
-  }
-
-  function materializePseudoElements(origRoot, cloneRoot) {
-    var origNodes = collectSubtreeNodes(origRoot);
-    var cloneNodes = collectSubtreeNodes(cloneRoot);
-    for (var i = 0; i < origNodes.length && i < cloneNodes.length; i++) {
-      var origEl = origNodes[i];
-      var cloneEl = cloneNodes[i];
-      if (!origEl || origEl.nodeType !== 1 || !cloneEl || cloneEl.nodeType !== 1) continue;
-      try {
-        var beforeCs = window.getComputedStyle(origEl, "::before");
-        var beforeStyle = pseudoStylesToInline(beforeCs);
-        if (beforeStyle) {
-          var beforeEl = document.createElement("span");
-          beforeEl.setAttribute("data-zeros-pseudo", "before");
-          beforeEl.setAttribute("aria-hidden", "true");
-          beforeEl.setAttribute("style", beforeStyle);
-          cloneEl.insertBefore(beforeEl, cloneEl.firstChild);
-        }
-      } catch (e) { /* */ }
-      try {
-        var afterCs = window.getComputedStyle(origEl, "::after");
-        var afterStyle = pseudoStylesToInline(afterCs);
-        if (afterStyle) {
-          var afterEl = document.createElement("span");
-          afterEl.setAttribute("data-zeros-pseudo", "after");
-          afterEl.setAttribute("aria-hidden", "true");
-          afterEl.setAttribute("style", afterStyle);
-          cloneEl.appendChild(afterEl);
-        }
-      } catch (e) { /* */ }
-    }
-  }
-
-  function inlineAllComputedStyles(origRoot, cloneRoot) {
-    var origNodes = collectSubtreeNodes(origRoot);
-    var cloneNodes = collectSubtreeNodes(cloneRoot);
-    for (var i = 0; i < origNodes.length && i < cloneNodes.length; i++) {
-      var origEl = origNodes[i];
-      var cloneEl = cloneNodes[i];
-      if (!origEl || origEl.nodeType !== 1 || !cloneEl || cloneEl.nodeType !== 1) continue;
-      try {
-        var cs = window.getComputedStyle(origEl);
-        var parts = [];
-        for (var p = 0; p < FORK_FALLBACK_PROPS.length; p++) {
-          var prop = FORK_FALLBACK_PROPS[p];
-          if (i === 0 && FORK_SKIP_DIMENSION_PROPS[prop]) continue;
-          var val = cs.getPropertyValue(prop);
-          if (!val || val === "none" || val === "normal" || val === "auto" || val === "0px") continue;
-          parts.push(prop + ":" + val);
-        }
-        if (parts.length === 0) continue;
-        var existing = cloneEl.getAttribute("style") || "";
-        cloneEl.setAttribute("style", existing ? existing + ";" + parts.join(";") : parts.join(";"));
-      } catch (e) { /* */ }
-    }
   }
 
   function dumpAllRules(rules, out, seen, budget) {
@@ -2543,36 +2519,6 @@ export const PICKER_SCRIPT = `
     }
     if (theme && body) return theme + "\\n" + body;
     return theme || body;
-  }
-
-  function applyComputedFallback(originalRoot, cloneRoot) {
-    var origNodes = collectSubtreeNodes(originalRoot);
-    var cloneNodes = collectSubtreeNodes(cloneRoot);
-    var limit = Math.min(origNodes.length, cloneNodes.length);
-    for (var i = 0; i < limit; i++) {
-      var cloneEl = cloneNodes[i];
-      var origEl = origNodes[i];
-      if (!cloneEl || !origEl) continue;
-      if (cloneEl.tagName !== origEl.tagName) break;
-      var isRoot = i === 0;
-      var hasClass = cloneEl.classList && cloneEl.classList.length > 0;
-      var isLeaf = !origEl.children || origEl.children.length === 0;
-      if (!isRoot && hasClass && !isLeaf) continue;
-      try {
-        var cs = window.getComputedStyle(origEl);
-        var parts = [];
-        for (var p = 0; p < FORK_FALLBACK_PROPS.length; p++) {
-          var prop = FORK_FALLBACK_PROPS[p];
-          if (FORK_SKIP_DIMENSION_PROPS[prop]) continue;
-          var val = cs.getPropertyValue(prop);
-          if (!val || val === "none" || val === "normal" || val === "auto" || val === "0px") continue;
-          parts.push(prop + ":" + val);
-        }
-        if (parts.length === 0) continue;
-        var existing = cloneEl.getAttribute("style") || "";
-        cloneEl.setAttribute("style", existing ? existing + ";" + parts.join(";") : parts.join(";"));
-      } catch (e) { /* */ }
-    }
   }
 
   function capCssPayload(css, localDev) {
@@ -2819,15 +2765,13 @@ export const PICKER_SCRIPT = `
   function captureComponentFork(el) {
     if (!el || !el.parentNode) return null;
     var localDev = isLocalDevPage();
-    var clone = cloneNodeWithShadow(el);
+    var unreadable = Array.from(document.styleSheets).some(function(sheet) {
+      try { return !sheet.cssRules; } catch (e) { return true; }
+    });
+    var pseudoRules = unreadable ? [] : null;
+    var clone = cloneNodeWithShadow(el, { root: el, localDev: localDev && !unreadable, pseudoRules: pseudoRules });
     if (!clone) return null;
     inlineRasterMedia(el, clone);
-    materializePseudoElements(el, clone);
-    if (localDev) {
-      applyComputedFallback(el, clone);
-    } else {
-      inlineAllComputedStyles(el, clone);
-    }
     prepareResponsiveClone(clone);
     var wrapped = wrapWithAncestorContext(el, clone);
     var mockData = extractMockData(el);
@@ -2841,6 +2785,7 @@ export const PICKER_SCRIPT = `
     // failed capture and leaves the existing variant untouched.
     if (html.length > FORK_HTML_MAX_BYTES) return null;
     var cssBody = collectCssForFork(el);
+    if (pseudoRules && pseudoRules.length) cssBody = pseudoRules.join("\\n") + "\\n" + cssBody;
     var externalLinks = collectExternalStylesheetLinks();
     var linkTags = externalLinks.map(function(href) {
       return '@import url("' + href + '");';
@@ -2895,6 +2840,7 @@ export const PICKER_SCRIPT = `
     if (d.type.indexOf(MSG_PREFIX) !== 0) return;
     var op = d.type.slice(MSG_PREFIX.length);
     if (op === "activate") activate();
+    else if (op === "toggle-keys") toggleKeys = d.keys;
     else if (op === "deactivate") deactivate();
     else if (op === "clear-selections") {
       // The parent dismissed its selection UI; it already knows, so no echo.

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="above_queue_count">
+        <item quantity="one">%1$d queued message</item>
+        <item quantity="other">%1$d queued messages</item>
+    </plurals>
+    <string name="above_queue_next">Next: %1$s</string>
+    <string name="above_queue_open">Open the list</string>
+    <string name="above_queue_fold">Close the list</string>
+
+    <!-- What a message waits for. -->
+    <string name="above_queue_soon">Sends in a moment</string>
+    <string name="above_queue_agent">Sends when the agent is done</string>
+    <string name="above_queue_workspace">Waiting for the workspace</string>
+    <string name="above_queue_connection">Waiting for connection</string>
+    <string name="above_queue_update">Waiting for Zeros</string>
+    <string name="above_queue_paused">Paused after Stop</string>
+    <string name="above_queue_editing">Being changed</string>
+    <string name="above_queue_editing_one">One is being changed</string>
+    <string name="above_queue_full">Send or delete one before you add more</string>
+
+    <!-- Why a message can’t go. The second of two stands where several wait and only one of them is meant. -->
+    <string name="above_queue_unsure">Not sure if it arrived</string>
+    <string name="above_queue_unsure_one">Not sure if one arrived</string>
+    <string name="above_queue_not_sent">Couldn’t be sent</string>
+    <string name="above_queue_fast_unavailable">Fast isn’t available right now</string>
+    <string name="above_queue_not_sent_one">One couldn’t be sent</string>
+    <string name="above_queue_not_delivered">Couldn’t be delivered</string>
+    <string name="above_queue_not_delivered_one">One couldn’t be delivered</string>
+    <string name="above_queue_too_large">Too large to send</string>
+    <string name="above_queue_too_large_one">One is too large to send</string>
+    <string name="above_queue_files">Couldn’t upload the files</string>
+    <string name="above_queue_earlier">An earlier version arrived</string>
+    <string name="above_queue_earlier_one">An earlier version of one arrived</string>
+    <string name="above_queue_no_agent">%1$s isn’t set up</string>
+    <string name="above_queue_other_agent">This chat has another agent</string>
+    <string name="above_queue_chat_deleted">This chat was deleted</string>
+    <string name="above_queue_archived">Workspace archived</string>
+    <string name="above_queue_no_access">You have no access</string>
+
+    <!-- What to do about it. -->
+    <string name="above_queue_resume">Resume</string>
+    <string name="above_queue_choose_agent">Choose an agent</string>
+    <string name="above_queue_send_anyway">Send anyway</string>
+
+    <string name="above_queue_send_now">Send now</string>
+    <string name="above_queue_more">More for this message</string>
+    <string name="above_queue_edit">Edit</string>
+    <string name="above_queue_delete">Delete</string>
+    <string name="above_queue_move_up">Move up</string>
+    <string name="above_queue_move_down">Move down</string>
+    <string name="above_queue_deleted">Message deleted</string>
+    <string name="above_queue_undo">Undo</string>
+
+    <!-- A message that has only files. -->
+    <plurals name="above_queue_pictures">
+        <item quantity="one">%1$d picture</item>
+        <item quantity="other">%1$d pictures</item>
+    </plurals>
+    <plurals name="above_queue_file_count">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+    <string name="above_queue_history_changed">Chat changed since editing began</string>
+</resources>

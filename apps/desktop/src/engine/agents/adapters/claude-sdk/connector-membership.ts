@@ -1,5 +1,5 @@
 import type { McpServerStatus } from "@anthropic-ai/claude-agent-sdk";
-import { claudeUsesBedrock } from "@zeros/protocol/claude-bedrock";
+import { claudeRoute } from "@zeros/protocol/claude-route";
 import { homedir } from "node:os";
 import path from "node:path";
 import { readBoundedUtf8File } from "../../../files/bounded-read";
@@ -198,7 +198,7 @@ export function createClaudeConnectorMembershipReader(
           "ANTHROPIC_API_KEY",
           "ANTHROPIC_AUTH_TOKEN",
           "CLAUDE_CODE_OAUTH_TOKEN",
-        ].some((key) => env[key]?.trim()) || claudeUsesBedrock(env.CLAUDE_CODE_USE_BEDROCK) ||
+        ].some((key) => env[key]?.trim()) || claudeRoute(env) ||
         (env.ANTHROPIC_BASE_URL &&
           env.ANTHROPIC_BASE_URL !== "https://api.anthropic.com")
       )

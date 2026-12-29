@@ -19,6 +19,7 @@
 // edit — the same accuracy-over-omission trade the live path makes.
 // ──────────────────────────────────────────────────────────
 
+import { observedFiles } from "@zeros/protocol/turns";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import {
   finishTurn,
@@ -91,11 +92,13 @@ export async function settleOrphanRunningTurns(
   for (const row of rows) {
     let post: string | null = null;
     let files: TurnFile[] = [];
+    const skippedFiles = row.skippedFiles ?? [];
     try {
       if (row.folder && row.preSnapshot && (await isGitWorkTree(row.folder))) {
         post = await snapshotWorkingTree(
           row.folder,
           snapshotRef(row.chatId, row.turnId, "post"),
+          { largeFiles: skippedFiles, preSnapshot: row.preSnapshot, beforeUntracked: row.beforeUntracked },
         );
         if (post) {
           // row.folder is the worktree TOP (beginTurn stores the root); the
@@ -114,17 +117,19 @@ export async function settleOrphanRunningTurns(
               post,
               authored.map((a) => a.path),
             )) as TurnFile[];
+            files = observedFiles(files, skippedFiles, new Set(authored.map(file => file.path)));
           }
         }
       }
     } catch {
       /* attribution is best-effort; the settle below must still happen */
     }
+    if (row.preSnapshot && !post) skippedFiles.push({ path: "" });
     finishTurn(row.chatId, row.turnId, {
       endedAt,
       stopReason: null,
       status: "failed",
-      postSnapshot: post,
+      postSnapshot: post, skippedFiles,
       files,
     });
   }
@@ -164,12 +169,12 @@ async function repairOneTurn(
   );
   if (authored.length === 0) return false;
   if (!(await isGitWorkTree(row.folder))) return false;
-  const files = (await turnFileDiffs(
+  const files = observedFiles(await turnFileDiffs(
     row.folder,
     row.preSnapshot,
     row.postSnapshot,
     authored.map((candidate) => candidate.path),
-  )) as TurnFile[];
+  ), row.skippedFiles ?? []) as TurnFile[];
   if (files.length === 0) return false;
   let repairedObservation = observation;
   if (observation?.postSnapshot) {

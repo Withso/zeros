@@ -3,7 +3,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFollowUpBehavior, setFollowUpBehavior } from "../../settings/follow-up-behavior";
-import { QUEUE_PAUSE_REASONS, queuedMessagesInSendOrder, SendQueue } from "../send-queue";
+import { QUEUE_PAUSE_REASONS, queuedMessagesInSendOrder, QueueHolds, SendQueue } from "../send-queue";
 import { composerSubmitState, providerFollowUpPolicy } from "../composer-submit-action";
 import { sessionOptionsBlockSend } from "../session-config-options";
 import { withoutQueueSkillMetadata } from "../composer-editor/segments";
@@ -11,11 +11,12 @@ import { CloudSendPreparation } from "../cloud-send-preparation";
 import * as lifecycle from "../session-reload-lifecycle";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog } from "../../../state/cloud-workspace-catalog";
-import { backgroundBlocksPrompt, hasBackgroundAgentWork } from "../background-task-state";
+import { backgroundBlocksPrompt, hasBackgroundAgentWork, hasRunningBackgroundCommand } from "../background-task-state";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
 import { acceptsProvisionalLocalSend } from "../local-transcript-presentation";
 import { definitiveCloudStopFailure } from "../cloud-turn-presentation";
 import { restoreDeferredLocalPrompt, takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
+import { publishLocalQueue, replayLocalQueues } from "../local-queue-presence";
 import type { LocalQueueJournal } from "../local-queue-journal";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { remoteGuardGlobals } from "./remote-guard-harness";
@@ -57,10 +58,13 @@ const names = new Set([
   "holdQueue",
   "releaseQueue",
   "editQueued",
+  "onItsWay",
   "removeQueued",
   "sendPrompt",
   "isLocalQueueChat",
+  "publishQueue",
   "saveLocalQueue",
+  "showWaiting",
   "restoreLocalQueue",
   "discardLocalQueue",
   "persistAuthPrompt",
@@ -134,18 +138,20 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
   const flush = new Map<string, QueuedPromptDispatch>();
   const dispatches: QueuedPromptDispatch[] = [];
   const context: any = {
-    cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
+    cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}), handOverToCloud: vi.fn(async () => true), cloudHandoffRef: { current: { mayChange: () => false } },
     providerFollowUpPolicy,
     sessionOptionsBlockSend,
     acceptsProvisionalLocalSend,
     localQueueJournal: () => journal,
+    publishLocalQueue,
     localQueuedPrompt,
     restoredLocalQueue,
     parseCloudScopedId: () => null,
     localQueueReadRef: { current: new Set<string>() },
+    settleQueuedEditRef: { current: vi.fn() },
     ...lifecycle,
     backgroundBlocksPrompt,
-    hasBackgroundAgentWork,
+    hasBackgroundAgentWork, hasRunningBackgroundCommand,
     takeQueuedPromptDispatch,
     askForNotifications: vi.fn(),
     restoreDeferredLocalPrompt,
@@ -182,7 +188,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     sendQueueRef: { current: queue },
     queuedMessagesInSendOrder,
     withoutQueueSkillMetadata,
-    queueHeldRef: { current: new Set() },
+    queueHeldRef: { current: new QueueHolds() },
     cancelGenerationsRef: { current: new Map() },
     cloudSendPreparationRef: { current: new CloudSendPreparation() },
     cloudSendWaitRef: { current: { cancel: vi.fn() } },
@@ -262,6 +268,46 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
 afterEach(() => {
   vi.useRealTimers();
   setFollowUpBehavior("queue");
+});
+
+it("drops an edit undone during its authoritative reload", async () => {
+  const h = setup();
+  h.context.prepareForSend.mockImplementationOnce(() => null).mockImplementationOnce(async () => {
+    lifecycle.bumpCancelGeneration(h.context.cancelGenerationsRef.current, "chat");
+    h.store.sessions.chat.messages = h.store.sessions.chat.messages.filter((row: AgentMessage) => row.id !== "edit");
+  });
+  const queued = h.queue.get("chat")!.slice(), accepted = vi.fn();
+  await h.actions.sendPrompt("chat", "edited", ...Array(5).fill(undefined), accepted, ...Array(4).fill(undefined), async () => "edit");
+  expect(accepted).toHaveBeenCalledOnce();
+  expect(h.queue.get("chat")).toEqual(queued);
+  await h.finish();
+  expect(h.sent[0]?.[1]).toBe("B");
+});
+
+it.each(["streaming", "idle"])("dispatches a replacement alone ahead of a stopped queue while %s", async status => {
+  const h = setup("claude", status);
+  h.actions.pauseQueue("chat", "stop");
+  if (status === "idle") {
+    h.store.sessions.chat.sessionId = null;
+    h.context.chatComposerEnv = () => undefined;
+    h.context.ensureSessionRef = { current: vi.fn(async () => {}) };
+  }
+  await h.actions.sendPrompt("chat", "edited", ...Array(10).fill(undefined), async () => "edit");
+  if (status === "idle") expect(h.context.ensureSessionRef.current).toHaveBeenCalledOnce();
+  await h.finish();
+  expect(h.sent.map(args => args[1])).toEqual(["edited"]);
+  await h.finish();
+  expect(h.sent).toHaveLength(1);
+  expect(h.queue.pauseReason("chat")).toBe("stop");
+  expect(h.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(["B", "C", "D"]);
+});
+
+it("keeps an admitted replacement active in front of earlier waiting prompts until dispatch", async () => {
+  const h = setup();
+  const queued = h.queue.get("chat")?.map(entry => entry.bubbleId) ?? [];
+  await h.actions.sendPrompt("chat", "edited", ...Array(10).fill(undefined), async () => "replacement");
+  expect(h.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(["replacement", ...queued]);
+  expect(h.store.sessions.chat.messages.at(-1)).toMatchObject({ id: "replacement", queuedPresentation: "active-turn" });
 });
 
 it("excludes queued skill metadata from the Local failure recovery write", async () => {
@@ -1038,6 +1084,49 @@ describe.each(["claude", "codex", "cursor"])(
 );
 
 
+it.each(["codex", "claude"])("keeps an unread Cloud Send now message in the existing paused queue for %s", async agent => {
+  const h = setup(agent);
+  h.store.sessions.chat.cwd = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  h.context.cloudComputerV2 = true;
+  await h.actions.sendPrompt("chat", "Correction", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "steer");
+  await vi.waitFor(() => expect(h.requests).toHaveLength(1));
+  const id = h.requests[0]!.message.userMessageId;
+  const stop = h.actions.cancel("chat");
+  expect(h.requests[1]!.message.type).toBe("AGENT_CANCEL");
+  h.requests[1]!.resolve({ type: "WORKSPACE_RESPONSE", result: { conversationId: "chat", state: "cancelled" } });
+  await stop;
+  h.requests[0]!.resolve({ type: "AGENT_STEERED", outcome: "queued" });
+  await vi.waitFor(() => expect(h.queue.isSending("chat")).toBe(false));
+  const slot = h.store.sessions.chat;
+  const rows = queuedTranscriptPresentation(slot.messages, slot);
+  expect(rows.visibleMessages.some(m => m.id === id)).toBe(false);
+  expect(rows.queuedMessages.filter(m => m.id === id)).toMatchObject([{ text: "Correction", queuedEditable: true }]);
+  expect(h.queue.pauseReason("chat")).toBe("stop");
+  expect(h.sent).toEqual([]);
+});
+
+it.each(["end", "reverse replies", "stop"])("keeps two unread Codex sends in order after %s", async ending => {
+  const h = setup("codex");
+  const b = h.actions.steerQueued("chat", "B");
+  const c = h.actions.steerQueued("chat", "C");
+  if (ending === "stop") await h.actions.cancel("chat");
+  await h.finish();
+  for (const i of ending === "reverse replies" ? [1, 0] : [0, 1]) {
+    h.requests[i]!.resolve({ type: "AGENT_STEERED", outcome: "queued" });
+    await (i === 0 ? b : c);
+  }
+  await Promise.resolve();
+  if (ending === "stop") {
+    expect(h.sent).toEqual([]);
+    expect(h.queue.pauseReason("chat")).toBe("stop");
+    expect(h.queue.get("chat")?.map(row => row.bubbleId)).toEqual(["B", "C", "D"]);
+    expect(h.store.sessions.chat.messages.map((row: AgentMessage) => row.id)).toEqual(["B", "C", "D"]);
+  } else {
+    await h.finish();
+    expect(h.sent.map(args => args[1])).toEqual(["B", "C"]);
+  }
+});
+
 describe("ARCH receipt-owned optimistic steering", () => {
   it("does not move or rebind an old receipt retry to a newer provider turn", async () => {
     const h = setup("claude");
@@ -1151,6 +1240,50 @@ describe("reordering queued follow-ups", () => {
 });
 
 describe("Local queued follow-ups across a restart", () => {
+  it.each(["codex", "cursor"])("replays paused, restored and cleared %s queues without sending their contents", async agent => {
+    const journal = createMemoryLocalQueueJournal();
+    const before = setup(agent, "streaming", journal);
+    before.context.localQueueReadRef.current.add("chat");
+    before.queue.pause("chat", "stop");
+    before.actions.saveLocalQueue("chat");
+    await vi.waitFor(async () => expect((await journal.read("chat")).entries).toHaveLength(3));
+    const h = setup(agent, "ready", journal);
+    h.queue.delete("chat");
+    h.store.sessions.chat.transcriptState = "resident";
+    h.store.sessions.chat.messages = [];
+    const send = vi.fn();
+    const bridge = h.context.bridge;
+    bridge.send = send;
+    const ready = vi.fn();
+    bridge.on = (_event: string, cb: () => void) => { ready.mockImplementation(cb); };
+    let connected = false;
+    bridge.supportsEngineCapability = (name: string) => connected && name === "local.chatQueue.v1";
+    h.queue.onChange = h.actions.publishQueue;
+    replayLocalQueues(bridge, h.context.localQueueReadRef.current, h.queue, h.actions.publishQueue);
+    await h.actions.restoreLocalQueue("chat");
+    expect(h.queue.isPaused("chat")).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    ready(); // An older engine never advertises the capability.
+    expect(send).not.toHaveBeenCalled();
+    connected = true;
+    ready();
+    expect(send).toHaveBeenCalledWith({ type: "LOCAL_CHAT_QUEUE_STATE", chatId: "chat", pending: true });
+    connected = false;
+    h.queue.delete("chat");
+    expect(send).toHaveBeenCalledTimes(1);
+    connected = true;
+    ready();
+    expect(send).toHaveBeenLastCalledWith({ type: "LOCAL_CHAT_QUEUE_STATE", chatId: "chat", pending: false });
+    bridge.executionIdentity.kind = "cloud";
+    ready();
+    expect(send).toHaveBeenCalledTimes(2);
+    bridge.executionIdentity.kind = "local";
+    send.mockImplementation(() => { throw new Error("socket closed"); });
+    expect(() => h.actions.publishQueue("chat")).not.toThrow();
+    h.actions.saveLocalQueue("chat");
+    await vi.waitFor(async () => expect((await journal.read("chat")).entries).toEqual([]));
+  });
+
   const restart = (journal: LocalQueueJournal) => {
     const h = setup("claude", "ready", journal);
     // A fresh renderer: history is resident, nothing is queued in memory.
@@ -1159,6 +1292,51 @@ describe("Local queued follow-ups across a restart", () => {
     h.store.sessions.chat.messages = [{ id: "A", kind: "text", role: "agent", text: "Earlier reply", createdAt: 1 }];
     return h;
   };
+
+  it.each(["delivered", "queued"])("recovers a Codex send across reload and Stop without a new attempt (%s)", async outcome => {
+    const journal = createMemoryLocalQueueJournal();
+    const before = setup("codex", "streaming", journal);
+    before.context.localQueueReadRef.current.add("chat");
+    const original = before.actions.steerQueued("chat", "C");
+    await before.actions.cancel("chat");
+    before.actions.saveLocalQueue("chat");
+    await vi.waitFor(async () => expect((await journal.read("chat")).pauseReason).toBe("stop"));
+    const after = restart(journal);
+    after.store.sessions.chat.agentId = "codex";
+    await after.actions.restoreLocalQueue("chat");
+    expect(after.requests).toHaveLength(1);
+    expect(after.requests[0]!.message).toMatchObject({
+      type: "AGENT_STEER", receiptOnly: true, attemptId: before.requests[0]!.message.attemptId, userMessageId: "C", sessionId: "execution",
+    });
+    const row = () => after.store.sessions.chat.messages.find((m: { id: string }) => m.id === "C");
+    expect(row()).toMatchObject({ queued: true, queuedDelivery: "sending" });
+    const reply = { type: "AGENT_STEERED", outcome, turnId: "A" };
+    after.requests[0]!.resolve(reply);
+    before.requests[0]!.resolve(reply);
+    await original;
+    await vi.waitFor(() => expect(row().queuedDelivery).toBeUndefined());
+    expect(row().queued).toBe(outcome === "queued");
+    expect(after.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(outcome === "queued" ? ["B", "C", "D"] : ["B", "D"]);
+    expect(after.store.sessions.chat.queuePauseReason).toBe("stop");
+    expect(after.sent).toEqual([]);
+  });
+
+  it("keeps the files and paused queue when a restarted engine has no Codex receipt", async () => {
+    const journal = createMemoryLocalQueueJournal();
+    const file = { type: "image", data: "eA==", mimeType: "image/png" } as const;
+    await journal.write("chat", [{ bubbleId: "B", text: "Check this", createdAt: 2, attachments: [file],
+      steerRequest: { agentId: "codex", attemptId: "saved", sessionId: "old", turnId: "A" } }]);
+    const h = restart(journal);
+    h.store.sessions.chat.agentId = "codex";
+    await h.actions.restoreLocalQueue("chat");
+    expect(h.requests[0]!.message).toMatchObject({ receiptOnly: true, attemptId: "saved", sessionId: "old" });
+    h.requests[0]!.resolve({ type: "AGENT_STEERED", outcome: "queued" });
+    await vi.waitFor(() => expect(h.queue.get("chat")![0].steerRequest).toBeUndefined());
+    expect(h.queue.get("chat")![0].args[3]).toEqual([file]);
+    expect(h.store.sessions.chat.messages.at(-1)).toMatchObject({ id: "B", queued: true, queuedEditable: true });
+    expect(h.queue.pauseReason("chat")).toBe("reload");
+    expect(h.sent).toEqual([]);
+  });
 
   it("restores saved follow-ups paused, in order, without sending them", async () => {
     const journal = createMemoryLocalQueueJournal();
@@ -1269,7 +1447,17 @@ describe("Local queued follow-ups across a restart", () => {
     expect((await journal.read("chat")).entries.map(entry => entry.bubbleId)).toEqual(["saved"]);
   });
 
-  it("erases a closed chat's saved follow-ups even when they were never read back", async () => {
+  it("does not save the queue of a deleted chat again when its turn ends late", async () => {
+    const journal = createMemoryLocalQueueJournal();
+    const h = setup("claude", "streaming", journal);
+    h.context.localQueueReadRef.current.add("chat");
+    h.context.useWorkspaceStore = { getState: () => ({ chats: [], retiredDraftChatIds: ["chat"] }) };
+    h.actions.saveLocalQueue("chat");
+    await new Promise(resolve => setTimeout(resolve));
+    expect((await journal.read("chat")).entries).toEqual([]);
+  });
+
+  it("erases a reset chat's saved follow-ups even when they were never read back", async () => {
     const journal = createMemoryLocalQueueJournal();
     await journal.write("chat", [{ bubbleId: "saved", createdAt: 1, text: "Saved" }]);
     const h = restart(journal);
@@ -1467,6 +1655,18 @@ describe("remote conversations never use the Local queue or journal", () => {
     const journal = createMemoryLocalQueueJournal();
     return Object.assign(journal, { write: vi.fn(journal.write.bind(journal)), read: vi.fn(journal.read.bind(journal)) });
   };
+
+  it("publishes queue state only on the Local legs of Local → Host → Local and Local → Cloud → Local", () => {
+    const h = setup("codex");
+    const send = vi.fn();
+    Object.assign(h.context.bridge, { send, supportsEngineCapability: () => true });
+    for (const cwd of ["/repo", REMOTE, "/repo", REMOTE.replace("remote:", "cloud:"), "/repo"]) {
+      h.store.sessions.chat.cwd = cwd;
+      h.actions.publishQueue("chat");
+      expect(send).toHaveBeenCalledTimes(cwd === "/repo" ? 1 : 0);
+      send.mockClear();
+    }
+  });
 
   it.each(owners)("refuses an AGENT_PROMPT send for %s before queueing, journaling or the optimistic bubble", async (_label, own) => {
     const journal = spyJournal(), h = setup("claude", "ready", journal), notify = vi.fn();

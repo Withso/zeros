@@ -188,7 +188,8 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
             return new Promise(resolve => { window.__finishItemProbe = () => resolve(args.path); });
           }
           if (command === "detect_open_apps")
-            return [{ id: "cursor", name: "Cursor", kind: "ide", iconDataUrl: null }];
+            return [{ id: "cursor", name: "Cursor", kind: "ide", iconDataUrl: null },
+              ...Array.from({ length: 10 }, (_, i) => ({ id: "added:" + i, name: "Editor " + i, kind: "ide", added: true, iconDataUrl: null }))];
           window.__itemLaunches.push([command, args]);
         },
       };
@@ -207,6 +208,10 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
         expect(await copyPath.evaluate(el => el.offsetTop)).toBe(copyOffset);
         await trigger.focus();
         await page.keyboard.press("ArrowRight");
+        await expect(page.getByRole("menuitem", { name: "Editor 9" })).toBeVisible();
+        await expect(page.locator("[data-app-shortcut]")).toHaveCount(9);
+        await expect(page.getByRole("menuitem", { name: "Editor 9" }).locator('[data-slot="kbd"]')).toHaveCount(0);
+        await expect(page.getByText("Add app…")).toHaveCount(0);
         await expect(page.getByRole("menuitem", { name: new RegExp(label) }).locator('[data-slot="kbd"]')).toHaveText(key);
         await page.keyboard.press(key);
         await expect(page.getByRole("menu")).toHaveCount(0);
@@ -420,8 +425,11 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
         });
         await editor.getByRole("tab", { name: "notes.md", exact: true }).click({ button: "right" });
         const openIn = editor.getByRole("menuitem", { name: "Open in", exact: true });
+        // Only a Cloud file still has to come to this Mac.
+        const download = editor.getByRole("menuitem", { name: "Download", exact: true });
+        await expect(editor.getByRole("menuitem", { name: "Copy relative path" })).toBeVisible();
+        await expect(download).toHaveCount(owner === "cloud" ? 1 : 0);
         if (owner === "cloud") {
-          await expect(editor.getByRole("menuitem", { name: "Copy relative path" })).toBeVisible();
           await expect(editor.getByRole("menuitem", { name: "Copy path", exact: true })).toHaveCount(0);
           await expect(openIn).toHaveCount(0);
           await expect.poll(() => editor.evaluate(() => typeof window.__itemSync)).toBe("function");
@@ -449,6 +457,15 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
             ? { kind: "cloud", workspaceId: "22222222-2222-4222-8222-222222222222", relativePath: "" }
             : { kind: "local", folder: `/${owner}/project` },
         });
+        await editor.getByRole("tab", { name: "Files", exact: true }).click();
+        await editor.locator('[data-item-path="notes.md"]').filter({ visible: true }).click({ button: "right" });
+        await expect(editor.getByRole("menuitem", { name: "Copy relative path" })).toBeVisible();
+        await expect(download).toHaveCount(owner === "cloud" ? 1 : 0);
+        await editor.keyboard.press("Escape");
+        await expect(editor.getByRole("menu")).toHaveCount(0);
+        await editor.locator('[data-item-path="gone.ts"]').filter({ visible: true }).click({ button: "right" });
+        await expect(editor.getByRole("menuitem", { name: "Copy relative path" })).toBeVisible();
+        await expect(download).toHaveCount(0);
       } finally {
         await editor.close();
       }

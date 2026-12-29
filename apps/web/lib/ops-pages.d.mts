@@ -15,6 +15,7 @@ export declare function opsConsolePage(input: {
       email: string;
       role: "platform_owner" | "developer";
     };
+    organizationPlans?: { enabled: boolean; ids: string[] };
     deploymentChannel: "development" | "alpha" | "production";
   };
   section: string | null;

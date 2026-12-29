@@ -3,8 +3,12 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { BotReplySchema } from "../../../control-plane/src/cloud/bot-conversations";
 import { BotSourceSchema } from "../../../control-plane/src/cloud/bot-source";
 import { BotParentTools, prepareBotHome, type BotReply, type BotSource } from "../bot-parent";
+import { botParentRole } from "../drivers/bot-parent";
+import { ClaudeDriver } from "../drivers/claude/driver";
+import { harness, input, result, text, tick } from "../drivers/claude/__tests__/fake-query";
 import { WorkspaceToolsMcp } from "../mcp/workspace-tools";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 
@@ -13,8 +17,21 @@ async function setup() {
   const f = await repositoryFixture(), send = vi.fn(async (_body: BotReply, _signal: AbortSignal) => {}), check = vi.fn(() => {});
   const tools = new BotParentTools({ directory: f.state, scope: f.scope, mcp: new WorkspaceToolsMcp(), send }, turn, check, check);
   const call = (name: string, args: unknown) => tools.callTool(name, args, new AbortController().signal);
-  return { ...f, send, check, call, reply: (args: unknown) => call("ReplyToOwner", args) };
+  return { ...f, tools, send, check, call, reply: (args: unknown) => call("ReplyToOwner", args) };
 }
+
+it.each([true, "projectless"] as const)("puts the delivery rule first and only once for Bot mode %s", mode => {
+  const role = botParentRole(mode);
+  const [before, investigation] = role.split("Investigation v1");
+  expect(investigation).toBeTruthy();
+  expect(before.split("\n")[1]).toMatch(/owner sees only .*ReplyToOwner.*stays hidden/i);
+  expect(before).toContain("each message from the owner with exactly one call");
+  expect(before).toMatch(/cannot complete.*explain/i);
+  expect(before).toMatch(/reply with only .*exactly .* in the text field/i);
+  expect(before).toMatch(/Markdown.*attachment.*same call.*file\.name.*file\.markdown/);
+  expect(role.match(/ReplyToOwner/g)).toHaveLength(1);
+  expect(role.match(/file\.markdown/g)).toHaveLength(1);
+});
 
 describe("parent execution grant", () => {
   it("rejects malformed or misaddressed replies without reserving a delivery", async () => {
@@ -27,6 +44,51 @@ describe("parent execution grant", () => {
     expect(send).not.toHaveBeenCalled();
     expect((await reply({ text: " Answer " })).isError).toBe(false);
     expect(send).toHaveBeenCalledWith({ ...turn, text: "Answer" }, expect.any(AbortSignal));
+  });
+
+  it("explains malformed fields without echoing values or reserving a reply", async () => {
+    const { send, reply } = await setup();
+    const secret = "private-value";
+    for (const [args, field] of [
+      [{ text: "ok", file: { name: secret, markdown: "ok" } }, /file\.name.*\.md/],
+      [{ text: "ok", file: { name: "leaf.md", content: secret } }, /content.*file\.markdown/],
+      [{ text: "ok", results: [{ kind: "session", chatId: secret }] }, /chatId.*UUID/],
+      [{ text: secret, results: [{ kind: secret }] }, /kind.*session.*git/],
+      [{ text: secret, content: secret }, /content/],
+      [{ text: "ok", file: { name: "leaf.md", markdown: " " } }, /file\.markdown/],
+      [{ text: secret.repeat(3000) }, /text.*32768/],
+    ] as const) {
+      const response = await reply(args);
+      expect(response.isError).toBe(true);
+      expect(response.content[0].text).toMatch(field);
+      expect(response.content[0].text).not.toContain(secret);
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect((await reply({ text: "Corrected" })).isError).toBe(false);
+  });
+
+  it("waits for an in-flight reply and permits only an identical repeat after an uncertain receipt", async () => {
+    const { tools, send, reply } = await setup();
+    let reject!: () => void;
+    send.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+    const first = reply({ text: "Original" });
+    expect(tools.takeReminder()).toBeUndefined();
+    reject();
+    expect((await first).content[0].text).toContain("Reply not confirmed");
+    expect(tools.takeReminder()).toMatch(/identical/i);
+    expect(tools.takeReminder()).toBeUndefined();
+    expect((await reply({ text: "Changed" })).isError).toBe(true);
+    expect((await reply({ text: "Original" })).isError).toBe(false);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the original reply wire format in both directions", async () => {
+    const { send, reply } = await setup();
+    const answer = { text: "Done", file: { name: "notes.md", markdown: "Notes" } };
+    const original = { ...turn, ...answer };
+    expect(BotReplySchema.parse(original)).toEqual(original);
+    expect((await reply(answer)).isError).toBe(false);
+    expect(send.mock.calls[0][0]).toEqual(original);
   });
 
   it("passes structured references but never accepts a destination URL or another repository", async () => {
@@ -89,6 +151,38 @@ describe("projectless parent", () => {
     const call = (name: string, args: unknown) => tools.callTool(name, args, controller.signal);
     return { tools, call, source, send, running, controller };
   }
+
+  it.each(["error", "max_tokens"])("reminds the next Bot turn on the same Claude process after %s", async previous => {
+    const sdk = harness(), driver = new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} });
+    let current = grant();
+    try {
+      await driver.open({ ...input, modeId: "plan", botParent: "projectless", botReplyReminder: () => current.tools.takeReminder(),
+        mcpServers: { zeros_workspace: { type: "http", url: "http://127.0.0.1:1", headers: {} } } });
+      const first = driver.prompt(text("First")), query = sdk.queries[0], sent = await query.read();
+      if (previous === "error") {
+        query.push(result(sent.uuid, { subtype: "error_during_execution", is_error: true, errors: ["Rate limited"] }));
+        await expect(first).rejects.toThrow();
+      } else {
+        query.push(result(sent.uuid, { stop_reason: "max_tokens" }));
+        expect((await first).stopReason).toBe("max_tokens");
+      }
+      current = grant();
+      const second = driver.prompt(text("Second")), next = await query.read();
+      expect(sdk.queries).toHaveLength(1);
+      query.push({ type: "assistant", session_id: input.nativeSessionId, message: { content: text("Private draft") } });
+      await tick();
+      const hook = query.args.options.hooks!.Stop![0].hooks[0];
+      const stop = () => hook({ hook_event_name: "Stop", session_id: input.nativeSessionId, cwd: input.cwd,
+        transcript_path: "", stop_hook_active: false }, undefined, { signal: current.controller.signal });
+      expect(await stop()).toMatchObject({ decision: "block", reason: expect.stringContaining("ReplyToOwner") });
+      expect(current.send).not.toHaveBeenCalled();
+      expect((await current.call("ReplyToOwner", { text: "Delivered" })).isError).toBe(false);
+      expect(await stop()).toEqual({});
+      query.push(result(next.uuid));
+      expect((await second).stopReason).toBe("end_turn");
+      expect(current.send).toHaveBeenCalledTimes(1);
+    } finally { await driver.dispose(); }
+  });
 
   it("binds strict, paginated queries to the live delivery and returns each result directly", async () => {
     const { tools, source, call, controller } = grant();

@@ -1,0 +1,27 @@
+{
+  "title": "Rows that this version can't read",
+  "exportedAt": 1790000480000,
+  "messages": [
+    {"msgId":"b1","kind":"text","createdAt":1790000020000,"payload":"{not json"},
+    {"msgId":"f2","kind":"future_kind","createdAt":1790000040000,"payload":{"id":"f2","kind":"future_kind","createdAt":1790000040000,"text":"From a newer version"}},
+    {"msgId":"t3","kind":"text","createdAt":1790000060000,"payload":{"id":"t3","kind":"text","createdAt":1790000060000,"text":"It lacks its role."}},
+    {"msgId":"t4","kind":"text","createdAt":1790000080000,"payload":{"id":"t4","kind":"text","createdAt":1790000080000,"role":"agent","text":"Before the first message"}},
+    {"msgId":"t5","kind":"text","createdAt":1790000100000,"payload":{"id":"t5","kind":"text","createdAt":1790000100000,"role":"user","text":"A good one","newField":{"any":[1,2]}}},
+    {"msgId":"b2","kind":"text","createdAt":1790000120000,"payload":{"id":"another","kind":"text","createdAt":1790000100000,"role":"agent","text":"Another id"}},
+    {"msgId":"b3","kind":"text","createdAt":1790000140000,"payload":"null"},
+    {"msgId":"t8","kind":"tool","createdAt":1790000160000,"payload":{"id":"t8","kind":"tool","createdAt":1790000160000,"toolCallId":"call-8","title":"No status","toolKind":"execute","status":"exploded","rawInput":{"command":"ls"},"content":[{"type":"content","content":{"type":"text","text":"x"}}]}},
+    {"msgId":"t9","kind":"tool","createdAt":1790000180000,"payload":{"id":"t9","kind":"tool","createdAt":1790000180000,"toolCallId":"call-9","title":"Bad content","toolKind":"execute","status":"completed","rawInput":{"command":"ls"},"content":[{"type":"content","content":{"type":"text"}}]}},
+    {"msgId":"t10","kind":"text","createdAt":1790000200000,"payload":{"id":"t10","kind":"text","createdAt":1790000200000,"role":"user","text":"A message of a person that it can't read","attachments":[{"name":7}]}},
+    {"msgId":"t11","kind":"text","createdAt":1790000220000,"payload":{"id":"t11","kind":"text","createdAt":1790000220000,"role":"agent","text":"The answer to that one.","turnId":"t10"}},
+    {"msgId":"t12","kind":"text","createdAt":1790000240000,"payload":{"id":"t12","kind":"text","createdAt":1790000240000,"role":"agent","text":"Taken back","retracted":true}},
+    {"msgId":"t13","kind":"text","createdAt":1790000260000,"payload":{"id":"t13","kind":"text","createdAt":1790000260000,"role":"agent","text":"The session goes on","resumeBoundary":true}},
+    {"msgId":"q14","kind":"question","createdAt":1790000280000,"payload":{"id":"q14","kind":"question","createdAt":1790000280000,"questions":"none","source":"native_tool","blocking":false}},
+    {"msgId":"t15","kind":"text","createdAt":1790000300000,"payload":{"id":"t15","kind":"text","createdAt":1790000300000,"role":"agent","text":"From an older turn","turnId":"t5"}},
+    {"msgId":"t16","kind":"text","createdAt":1790000320000,"payload":{"id":"t16","kind":"text","createdAt":1790000320000,"role":"agent","text":"From a turn that isn't here","turnId":"gone"}},
+    {"msgId":"t17","kind":"thinking","createdAt":1790000340000,"payload":{"id":"t17","kind":"thinking","createdAt":1790000340000,"text":""}},
+    {"msgId":"t18","kind":"thinking","createdAt":1790000360000,"payload":{"id":"t18","kind":"thinking","createdAt":1790000360000,"text":"hidden","redacted":true}},
+    {"msgId":"t19","kind":"text","createdAt":1790000380000,"payload":{"id":"t19","kind":"text","createdAt":1790000380000,"role":"thought","text":"An older kind of thought"}},
+    {"msgId":"e20","kind":"error_notice","createdAt":1790000400000,"payload":{"id":"e20","kind":"error_notice","createdAt":1790000400000,"severity":"error","message":"No word on trying again"}},
+    {"msgId":"t21","kind":"text","createdAt":1790000420000,"payload":{"id":"t21","kind":"text","createdAt":1790000420000,"role":"agent","text":"The end.","phase":null,"messageId":null}}
+  ]
+}

@@ -11,7 +11,7 @@ import {
   workingActivity,
 } from "../agent-activity";
 import { backgroundBlocksPrompt } from "../background-task-state";
-import { awaitingKindOfSlot, BLANK } from "../sessions-store";
+import { agentSessionHasActiveWork, anyAgentHasActiveWork, awaitingKindOfSlot, BLANK } from "../sessions-store";
 import type { AgentSessionState } from "../use-agent-session";
 
 const waiting = {
@@ -26,6 +26,15 @@ const waiting = {
 };
 
 describe("shared transcript and tab activity", () => {
+  it.each([["claude", "local_bash"], ["opencode", "opencode_shell"]])("counts a surviving %s command for quit and updates after Stop", (agentId, taskType) => {
+    const slot = { ...waiting, agentId, cwd: "/personal/project", lastStopReason: "cancelled" as const, waitingForBackgroundTasks: false,
+      backgroundTasks: [{ ...waiting.backgroundTasks[0]!, command: "npm run dev", taskType }] };
+    expect(agentSessionHasActiveWork(slot, null)).toBe(true);
+    expect(anyAgentHasActiveWork({ sessions: { chat: slot }, pendingLocalTurns: {} })).toBe(true);
+    expect(agentActivity(slot)).toBeNull();
+    expect(agentExecutionActivity({ ...slot, backgroundTasks: [] })).toBeNull();
+  });
+
   it("rests the transcript after a reply while keeping a dev server live for workspace safety", () => {
     const slot = { ...waiting, cwd: "/personal/project", backgroundTasks: [
       { ...waiting.backgroundTasks[0]!, taskType: "local_bash", name: "Dev server", command: "npm run dev" },

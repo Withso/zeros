@@ -5,15 +5,18 @@ extension View {
     /// answers whether the list is up to date; without a network there is nothing to wait for, so the list closes at once.
     /// `closed`: the list is back in its place after it. `below`: an empty line of the list under the loader's room, which
     /// the loader has too.
-    func streamRefreshable(online: Bool, below: CGFloat = 0, _ refresh: @escaping @MainActor () async -> Bool,
+    func streamRefreshable(online: Bool = true, enabled: Bool? = nil, below: CGFloat = 0, topMargin: CGFloat = 0,
+                           _ refresh: @escaping @MainActor () async -> Bool,
                            closed: @escaping @MainActor () -> Void = {}) -> some View {
-        modifier(StreamRefreshable(online: online, below: below, refresh: refresh, closed: closed))
+        modifier(StreamRefreshable(online: online, enabled: enabled, below: below, topMargin: topMargin, refresh: refresh, closed: closed))
     }
 }
 
 private struct StreamRefreshable: ViewModifier {
     let online: Bool
+    let enabled: Bool?
     let below: CGFloat
+    let topMargin: CGFloat
     let refresh: @MainActor () async -> Bool
     let closed: @MainActor () -> Void
     /// The room the list leaves under the bar: as far as you pull, then where Apple rests the list while it loads.
@@ -32,32 +35,20 @@ private struct StreamRefreshable: ViewModifier {
     private var pulled: Double { room / (Self.side / 4) * RunStreamMotion.beat }
 
     func body(content: Content) -> some View {
-        content
-            .refreshable {
-                guard online else { return }
-                loading = (.now, pulled)
-                closing = false
-                defer { if room > 0 { closing = true } else { close() } }
-                // Shorter, the loader would only flash.
-                async let least: Void? = try? await Task.sleep(for: .milliseconds(500))
-                AccessibilityNotification.Announcement(String(localized: "Updating")).post()
-                let current = await refresh()
-                _ = await least
-                AccessibilityNotification.Announcement(current ? String(localized: "Up to date")
-                    : String(localized: "Not up to date")).post()
-            }
-            .background { HiddenRefreshWheel(pulling: room > 0) }
+        let active = enabled != false || loading != nil
+        listening(content, active: active)
             .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { bar = $0 }
-            .onScrollGeometryChange(for: CGFloat.self) { [bar] in
+            .onScrollGeometryChange(for: CGFloat.self) { [bar, topMargin] in
+                guard active else { return 0 }
                 // The list can come to rest a fraction of a point off.
-                let room = -$0.contentOffset.y - bar
+                let room = -$0.contentOffset.y - bar - topMargin
                 return room < 1 ? 0 : room
             } action: { _, now in
                 room = now
                 if now == 0, closing { close() }
             }
             .overlay(alignment: .top) {
-                if room > 0 {
+                if active, room > 0 {
                     RunStream(phase: loading?.phase ?? pulled, since: loading?.since, side: Self.side)
                         // It comes out from under the bar with the list, then keeps to the middle.
                         .offset(y: min(room - Self.height / 2, room / 2) + below / 2 - Self.side / 2 + .homeListTop)
@@ -65,6 +56,31 @@ private struct StreamRefreshable: ViewModifier {
                         .allowsHitTesting(false)
                 }
             }
+    }
+
+    /// The kind of view never changes. Home uses a List. The chat keeps the same ScrollView even when
+    /// the notice comes and goes, with a refresh control attached only while it can retry.
+    @ViewBuilder private func listening(_ content: Content, active: Bool) -> some View {
+        if enabled == nil {
+            content.refreshable { await update() }
+                .background { HiddenRefreshWheel(pulling: room > 0) }
+        } else {
+            content.environment(\.streamRetry, active ? update : nil)
+        }
+    }
+
+    private func update() async {
+        guard online else { return }
+        loading = (.now, pulled)
+        closing = false
+        defer { if room > 0 { closing = true } else { close() } }
+        // Shorter, the loader would only flash.
+        async let least: Void? = try? await Task.sleep(for: .milliseconds(500))
+        AccessibilityNotification.Announcement(String(localized: "Updating")).post()
+        let current = await refresh()
+        _ = await least
+        AccessibilityNotification.Announcement(current ? String(localized: "Up to date")
+            : String(localized: "Not up to date")).post()
     }
 
     private func close() {
@@ -99,5 +115,65 @@ private struct HiddenRefreshWheel: UIViewRepresentable {
         if let list = view as? UIScrollView, let wheel = list.refreshControl { return wheel }
         for child in view.subviews { if let wheel = wheel(in: child) { return wheel } }
         return nil
+    }
+}
+
+private nonisolated struct StreamRetry: EnvironmentKey {
+    static let defaultValue: (@MainActor () async -> Void)? = nil
+}
+
+private extension EnvironmentValues {
+    var streamRetry: (@MainActor () async -> Void)? {
+        get { self[StreamRetry.self] }
+        set { self[StreamRetry.self] = newValue }
+    }
+}
+
+/// Inside the scrolling content so only its own scroll view gets the gesture, even in a short chat.
+struct StreamRefreshControl: UIViewRepresentable {
+    @Environment(\.streamRetry) private var retry
+
+    func makeUIView(context: Context) -> Anchor { Anchor() }
+    func updateUIView(_ view: Anchor, context: Context) {
+        view.retry = retry
+        view.attach()
+    }
+
+    final class Anchor: UIView {
+        var retry: (@MainActor () async -> Void)?
+        private lazy var wheel: UIRefreshControl = {
+            let control = UIRefreshControl()
+            control.tintColor = .clear
+            control.addTarget(self, action: #selector(pulled), for: .valueChanged)
+            return control
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            isUserInteractionEnabled = false
+            attach()
+        }
+
+        func attach() {
+            var parent = superview
+            while let place = parent {
+                if let scroll = place as? UIScrollView {
+                    if retry != nil, window != nil {
+                        if scroll.refreshControl == nil { scroll.refreshControl = wheel }
+                    } else if let current = scroll.refreshControl, current === wheel {
+                        scroll.refreshControl = nil
+                    }
+                    return
+                }
+                parent = place.superview
+            }
+        }
+
+        @objc private func pulled() {
+            Task {
+                await retry?()
+                wheel.endRefreshing()
+            }
+        }
     }
 }

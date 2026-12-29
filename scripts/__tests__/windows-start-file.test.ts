@@ -4,7 +4,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { windowsLauncher } from "../internal-release/standalone.mjs";
+import { waitingFile } from "../internal-release/exchange-files.mjs";
+import { transitionFile, windowsLauncher } from "../internal-release/standalone.mjs";
 
 const sha = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 /** Says what it was given. Its uninstall leaves the two files that run at that moment, as the real one does; an exchange brings another start file. */
@@ -64,5 +65,44 @@ describe.runIf(process.platform === "win32")("the start file on Windows", { time
     expect([two === one, two.length]).toEqual([false, one.length]);
     writeFileSync(start, two);
     expect(ways.powershell("x", "0")[0]).toBe('["x","0"]none');
+  });
+  it.each(["cmd", "powershell"] as const)("recovers once from the waiting runtime before a command from %s", way => {
+    const { dir, program, ways } = installed("a b & c", "--no-warnings");
+    const start = join(dir, "zeros.cmd"), node = join(dir, "node.exe");
+    const worker = join(dir, waitingFile("worker-node")), manager = join(dir, waitingFile("worker-program"));
+    const before = { node: sha(node), program: sha(program) };
+    copyFileSync(process.execPath, worker);
+    const contents = `
+      if (process.argv[2] === "--finish") {
+        const fs = require("node:fs"), path = require("node:path");
+        if (process.env.NODE_OPTIONS || process.execPath.endsWith("node.exe")) process.exit(2);
+        fs.copyFileSync(__filename, path.join(__dirname, "zeros.cjs"));
+        fs.renameSync(path.join(__dirname, "final"), path.join(__dirname, "zeros.cmd"));
+        process.exit(0);
+      }
+      ${PROGRAM}`;
+    writeFileSync(manager, contents);
+    const after = { node: sha(worker), program: sha(manager) };
+    writeFileSync(join(dir, "final"), windowsLauncher(after.node, after.program));
+    writeFileSync(start, transitionFile("win32", before, after, 8));
+    // Nothing runs from a copy that isn't the checked one, and the command still does.
+    writeFileSync(manager, contents + " ");
+    expect(ways[way]("x y&z", "3", "100%")).toEqual(['["x y&z","3","100%"]none', "code 3 --no-warnings"]);
+    expect(existsSync(join(dir, "final"))).toBe(true);
+    writeFileSync(manager, contents);
+    expect(ways[way]("x y&z", "4", "100%")).toEqual(['["x y&z","4","100%"]none', "code 4 --no-warnings"]);
+    expect([existsSync(join(dir, "final")), sha(program)]).toEqual([false, after.program]);
+    expect(ways[way]("x", "5")).toEqual(['["x","5"]none', "code 5 --no-warnings"]);
+  });
+  it("leaves what is piped into a command to that command while it recovers", () => {
+    const { dir, program } = installed("a b & c"), start = join(dir, "zeros.cmd"), before = { node: sha(join(dir, "node.exe")), program: "" };
+    writeFileSync(program, 'process.stdout.write(require("node:fs").readFileSync(0, "utf8"));');
+    before.program = sha(program);
+    copyFileSync(process.execPath, join(dir, waitingFile("worker-node")));
+    const manager = join(dir, waitingFile("worker-program"));
+    writeFileSync(manager, 'require("node:fs").writeFileSync(__dirname + "\\\\finished", require("node:fs").readFileSync(0));');
+    writeFileSync(start, transitionFile("win32", before, { node: before.node, program: sha(manager) }, 8));
+    const run = spawnSync("cmd.exe", ["/d", "/s", "/c", `""${start}" x"`], { encoding: "utf8", input: "piped", windowsVerbatimArguments: true });
+    expect([run.stdout, run.status, readFileSync(join(dir, "finished"), "utf8")]).toEqual(["piped", 0, ""]);
   });
 });

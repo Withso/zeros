@@ -17,6 +17,7 @@ import {
   type CloudGithubLevelConnection, type CloudGithubLevelConnections, type CloudGithubVisibleInstallation, type CloudProject, type CloudProjects,
 } from "../../platform/cloud-github-levels";
 import { message } from "./cloud-computer-store";
+import { projectListRead } from "./saved-project";
 import { SettingsAddRow, SettingsGroup, SettingsLinkRow, SettingsRow } from "./settings-ui";
 
 /** Null: this control plane has no GitHub levels (ready copies off or older). */
@@ -34,6 +35,7 @@ export function useGithubLevels(userId: string, organizationId: string, active: 
   const projects = useRecoveringRead(cloudProjects, key, () => getCloudProjects(organizationId).catch(absent),
     { enabled: active && connections.data !== null, maxAgeMs: LEVELS_MAX_AGE_MS });
   return { key, connections: connections.data, projects: projects.data,
+    projectList: projectListRead(projects, LEVELS_MAX_AGE_MS),
     /** Which of them were really read just now. */
     fresh: { connections: isFreshRead(connections, LEVELS_MAX_AGE_MS), projects: isFreshRead(projects, LEVELS_MAX_AGE_MS) },
     refresh: () => { connections.refresh(); projects.refresh(); } };

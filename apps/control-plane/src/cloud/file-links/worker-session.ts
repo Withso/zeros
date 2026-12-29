@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 import { dialWorker, WorkerConnectionFailure, workerSupportsFileLinkFolders, workerSupportsFileLinks, type WorkerRoute } from "../worker-connection.js";
+import { addressForgotten } from "../worker-reroute.js";
 import {
   FILE_LINK_LIST_OP, FILE_LINK_READ_OP, FILE_LINK_WRITE_OP, FileLinkListResultSchema, FileLinkReadResultSchema, FileLinkWriteResultSchema,
   type FileLinkListResult, type FileLinkReadResult, type FileLinkRole, type FileLinkWriteParams, type FileLinkWriteResult,
@@ -9,7 +10,8 @@ import {
 /** The connection ended, timed out or was never made: the next pass tries again. A write whose reply is lost this way
  * is reconciled by its sending digest. */
 export class FileLinkTransient extends Error {
-  constructor() { super("File link worker unavailable"); }
+  /** `address`: the dial was refused in a way a dead stored address is. */
+  constructor(readonly address = false) { super("File link worker unavailable"); }
 }
 /** The worker answered with an error, refused the link client or broke the contract. `code` is closed: the worker's
  * error code when it matches [A-Z_]{1,64}, else "invalid_reply". */
@@ -50,7 +52,7 @@ export function fileLinkDialer(mintControl: (workspaceId: string, bootId: string
     if (!route.bootId) throw new FileLinkTransient();
     let ws: WebSocket;
     try { ws = await dialWorker(route, mintControl(route.workspace.id, route.bootId), { signal, timeoutMs: 15_000 }); }
-    catch (error) { if (error instanceof WorkerConnectionFailure) throw new FileLinkTransient(); throw error; }
+    catch (error) { if (error instanceof WorkerConnectionFailure) throw new FileLinkTransient(error.reason === "gateway" || addressForgotten(error)); throw error; }
     const waiters = new Map<string, Waiter>(), opening = new Map<string, Waiter>(), clients = new Set<string>();
     let closed = false;
     const fail = (error: Error) => {

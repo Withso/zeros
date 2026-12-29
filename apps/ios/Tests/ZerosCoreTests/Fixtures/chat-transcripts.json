@@ -1,0 +1,853 @@
+[
+ {
+  "name": "working chat",
+  "title": "Working rows",
+  "folder": "/workspace/zeros",
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m3",
+    "kind": "text",
+    "createdAt": 1798103523000,
+    "payload": "{\"id\":\"m3\",\"createdAt\":1798103523000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"use the run stream loader for working rows, and match the timing of the Mac\\n\",\"attachments\":[{\"name\":\"row.png\",\"mimeType\":\"image/png\",\"kind\":\"image\"},{\"name\":\"notes.txt\",\"mimeType\":\"text/plain\",\"kind\":\"text\"}]}"
+   },
+   {
+    "msgId": "m4",
+    "kind": "text",
+    "createdAt": 1798103524000,
+    "payload": "{\"id\":\"m4\",\"createdAt\":1798103524000,\"kind\":\"text\",\"role\":\"thought\",\"text\":\"The rows draw the old loader.\\n\\nI look at it first.\"}"
+   },
+   {
+    "msgId": "m5",
+    "kind": "text",
+    "createdAt": 1798103525000,
+    "payload": "{\"id\":\"m5\",\"createdAt\":1798103525000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"I look at the row first.\",\"phase\":\"commentary\"}"
+   },
+   {
+    "msgId": "m6",
+    "kind": "tool",
+    "createdAt": 1798103526000,
+    "payload": "{\"id\":\"m6\",\"createdAt\":1798103526000,\"kind\":\"tool\",\"toolCallId\":\"t6\",\"title\":\"Reading /workspace/zeros/App/WorkspaceRow.swift\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103526000,\"rawInput\":{\"file_path\":\"/workspace/zeros/App/WorkspaceRow.swift\"},\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"struct WorkspaceRow {}\\n\"}}]}"
+   },
+   {
+    "msgId": "m7",
+    "kind": "tool",
+    "createdAt": 1798103527000,
+    "payload": "{\"id\":\"m7\",\"createdAt\":1798103527000,\"kind\":\"tool\",\"toolCallId\":\"t7\",\"title\":\"Run tests\",\"toolKind\":\"execute\",\"status\":\"failed\",\"updatedAt\":1798103527000,\"rawInput\":{\"command\":\"swift test --filter \\\"Row\\\"\",\"timeout\":120000,\"ratio\":0.5,\"flags\":[],\"env\":{},\"nested\":{\"b\":[1,{\"c\":null}],\"a\":true}},\"rawOutput\":{\"exitCode\":1,\"stdout\":\"```\\nfailed\\n```\",\"stderr\":\"\"}}"
+   },
+   {
+    "msgId": "m1",
+    "kind": "tool",
+    "createdAt": 1798103521000,
+    "payload": "{\"id\":\"m1\",\"createdAt\":1798103521000,\"kind\":\"tool\",\"toolCallId\":\"t1\",\"title\":\"Find the callers\",\"toolKind\":\"subagent\",\"status\":\"completed\",\"updatedAt\":1798103521000,\"rawInput\":{\"description\":\"Find the callers\",\"prompt\":\"Look for \\\"PuzzleGlyph\\\"\\tand list them\"},\"rawOutput\":{\"agentId\":\"a1\"},\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"Two callers.\"}}]}"
+   },
+   {
+    "msgId": "m2",
+    "kind": "tool",
+    "createdAt": 1798103522000,
+    "payload": "{\"id\":\"m2\",\"createdAt\":1798103522000,\"kind\":\"tool\",\"toolCallId\":\"t2\",\"title\":\"Task inside\",\"toolKind\":\"task\",\"status\":\"completed\",\"updatedAt\":1798103522000,\"parentToolId\":\"t1\",\"rawInput\":{\"description\":\"deeper\"}}"
+   },
+   {
+    "msgId": "m8",
+    "kind": "text",
+    "createdAt": 1798103528000,
+    "payload": "{\"id\":\"m8\",\"createdAt\":1798103528000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Found them.\",\"parentToolId\":\"t1\"}"
+   },
+   {
+    "msgId": "m9",
+    "kind": "text",
+    "createdAt": 1798103529000,
+    "payload": "{\"id\":\"m9\",\"createdAt\":1798103529000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Deeper work.\",\"parentToolId\":\"t2\"}"
+   },
+   {
+    "msgId": "m10",
+    "kind": "tool",
+    "createdAt": 1798103530000,
+    "payload": "{\"id\":\"m10\",\"createdAt\":1798103530000,\"kind\":\"tool\",\"toolCallId\":\"t10\",\"title\":\"Edit App/WorkspaceRow.swift\",\"toolKind\":\"edit\",\"status\":\"completed\",\"updatedAt\":1798103530000,\"content\":[{\"type\":\"diff\",\"path\":\"App/WorkspaceRow.swift\",\"oldText\":\"a\",\"newText\":\"let mark = RunStream()\\n\"}]}"
+   },
+   {
+    "msgId": "m11",
+    "kind": "text",
+    "createdAt": 1798103531000,
+    "payload": "{\"id\":\"m11\",\"createdAt\":1798103531000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"The rows use the Run stream now.\\n\\n- same timing\\n- one view  \",\"phase\":\"final_answer\"}"
+   },
+   {
+    "msgId": "m12",
+    "kind": "text",
+    "createdAt": 1798103532000,
+    "payload": "{\"id\":\"m12\",\"createdAt\":1798103532000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"and does it stop when Reduce Motion is on?\",\"autoAction\":\"create-pr\"}"
+   },
+   {
+    "msgId": "m13",
+    "kind": "text",
+    "createdAt": 1798103533000,
+    "payload": "{\"id\":\"m13\",\"createdAt\":1798103533000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Yes.\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n/workspace/zeros · 2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\nuse the run stream loader for working rows, and match the timing of the Mac\n\nAttachments: row.png (image/png), notes.txt (text/plain)\n\n### Thinking\n\nThe rows draw the old loader.\n\nI look at it first.\n\n## Assistant\n\nI look at the row first.\n\n### Tool · Reading App/WorkspaceRow.swift\n\nOutput:\n```\nstruct WorkspaceRow {}\n```\n\n### Tool · Run tests — failed\n\nInput:\n```json\n{\n  \"command\": \"swift test --filter \\\"Row\\\"\",\n  \"timeout\": 120000,\n  \"ratio\": 0.5,\n  \"flags\": [],\n  \"env\": {},\n  \"nested\": {\n    \"b\": [\n      1,\n      {\n        \"c\": null\n      }\n    ],\n    \"a\": true\n  }\n}\n```\n\nOutput:\n````\n{\n  \"exitCode\": 1,\n  \"stdout\": \"```\\nfailed\\n```\",\n  \"stderr\": \"\"\n}\n````\n\n### Tool · Find the callers\n\nInput:\n```json\n{\n  \"description\": \"Find the callers\",\n  \"prompt\": \"Look for \\\"PuzzleGlyph\\\"\\tand list them\"\n}\n```\n\nOutput:\n```\nTwo callers.\n```\n\nSub-agent:\n\n> #### Tool · Task inside\n>\n> Input:\n> ```json\n> {\n>   \"description\": \"deeper\"\n> }\n> ```\n>\n> Sub-agent:\n>\n> > #### Assistant\n> >\n> > Deeper work.\n>\n> ### Assistant\n>\n> Found them.\n\n### Tool · Edit App/WorkspaceRow.swift\n\nOutput:\n```\n--- App/WorkspaceRow.swift\nlet mark = RunStream()\n```\n\n## Assistant\n\nThe rows use the Run stream now.\n\n- same timing\n- one view\n\n## User · sent by Zeros (create-pr)\n\nand does it stop when Reduce Motion is on?\n\n## Assistant\n\nYes.\n",
+   "count": 10,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n/workspace/zeros · 2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\nuse the run stream loader for working rows, and match the timing of the Mac\n\nAttachments: row.png (image/png), notes.txt (text/plain)\n\n## Assistant\n\nThe rows use the Run stream now.\n\n- same timing\n- one view\n\n## User · sent by Zeros (create-pr)\n\nand does it stop when Reduce Motion is on?\n\n## Assistant\n\nYes.\n",
+   "count": 2,
+   "cut": false
+  }
+ },
+ {
+  "name": "nothing written",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n",
+   "count": 0,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n",
+   "count": 0,
+   "cut": false
+  }
+ },
+ {
+  "name": "no title and blank words",
+  "title": "  ",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m14",
+    "kind": "text",
+    "createdAt": 1798103534000,
+    "payload": "{\"id\":\"m14\",\"createdAt\":1798103534000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"  \\n\"}"
+   },
+   {
+    "msgId": "m15",
+    "kind": "text",
+    "createdAt": 1798103535000,
+    "payload": "{\"id\":\"m15\",\"createdAt\":1798103535000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"\"}"
+   },
+   {
+    "msgId": "m16",
+    "kind": "text",
+    "createdAt": 1798103536000,
+    "payload": "{\"id\":\"m16\",\"createdAt\":1798103536000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"   \"}"
+   },
+   {
+    "msgId": "m17",
+    "kind": "text",
+    "createdAt": 1798103537000,
+    "payload": "{\"id\":\"m17\",\"createdAt\":1798103537000,\"kind\":\"text\",\"role\":\"system\",\"text\":\"Conversation compacted\"}"
+   }
+  ],
+  "full": {
+   "text": "# Untitled chat\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\n_(empty message)_\n\n## Assistant\n\n_(empty message)_\n\n## Assistant\n\n_(empty message)_\n\n## System\n\nConversation compacted\n",
+   "count": 4,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Untitled chat\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\n_(empty message)_\n\n## System\n\nConversation compacted\n",
+   "count": 1,
+   "cut": false
+  }
+ },
+ {
+  "name": "hidden rows",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m18",
+    "kind": "text",
+    "createdAt": 1798103538000,
+    "payload": "{\"id\":\"m18\",\"createdAt\":1798103538000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"first\"}"
+   },
+   {
+    "msgId": "m19",
+    "kind": "text",
+    "createdAt": 1798103539000,
+    "payload": "{\"id\":\"m19\",\"createdAt\":1798103539000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"waits\",\"queued\":true}"
+   },
+   {
+    "msgId": "m20",
+    "kind": "text",
+    "createdAt": 1798103540000,
+    "payload": "{\"id\":\"m20\",\"createdAt\":1798103540000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"taken back\",\"retracted\":true}"
+   },
+   {
+    "msgId": "m21",
+    "kind": "text",
+    "createdAt": 1798103541000,
+    "payload": "{\"id\":\"m21\",\"createdAt\":1798103541000,\"kind\":\"text\",\"role\":\"system\",\"text\":\"Continuing session\",\"resumeBoundary\":true}"
+   },
+   {
+    "msgId": "m22",
+    "kind": "mode_switch",
+    "createdAt": 1798103542000,
+    "payload": "{\"id\":\"m22\",\"createdAt\":1798103542000,\"kind\":\"mode_switch\",\"from\":\"ask\",\"to\":\"plan\"}"
+   },
+   {
+    "msgId": "m23",
+    "kind": "tool",
+    "createdAt": 1798103543000,
+    "payload": "{\"id\":\"m23\",\"createdAt\":1798103543000,\"kind\":\"tool\",\"toolCallId\":\"t23\",\"title\":\"Bash\",\"toolKind\":\"execute\",\"status\":\"pending\",\"updatedAt\":1798103543000,\"rawInput\":{}}"
+   },
+   {
+    "msgId": "m24",
+    "kind": "tool",
+    "createdAt": 1798103544000,
+    "payload": "{\"id\":\"m24\",\"createdAt\":1798103544000,\"kind\":\"tool\",\"toolCallId\":\"t24\",\"title\":\"Bash\",\"toolKind\":\"execute\",\"status\":\"in_progress\",\"updatedAt\":1798103544000,\"rawInput\":{\"command\":\"ls\"}}"
+   },
+   {
+    "msgId": "m25",
+    "kind": "text",
+    "createdAt": 1798103545000,
+    "payload": "{\"id\":\"m25\",\"createdAt\":1798103545000,\"kind\":\"text\",\"role\":\"thought\",\"text\":\"secret\",\"redacted\":true}"
+   },
+   {
+    "msgId": "m26",
+    "kind": "subagent",
+    "createdAt": 1798103546000,
+    "payload": "{\"id\":\"m26\",\"createdAt\":1798103546000,\"kind\":\"subagent\",\"marker\":\"start\",\"parentToolId\":\"x\"}"
+   },
+   {
+    "msgId": "m27",
+    "kind": "text",
+    "createdAt": 1798103547000,
+    "payload": "{\"id\":\"m27\",\"createdAt\":1798103547000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Done.\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\nfirst\n\n### Tool · Bash — in progress\n\nInput:\n```json\n{\n  \"command\": \"ls\"\n}\n```\n\n### Thinking\n\n_(redacted by the model)_\n\n## Assistant\n\nDone.\n",
+   "count": 4,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\nfirst\n\n## Assistant\n\nDone.\n",
+   "count": 1,
+   "cut": false
+  }
+ },
+ {
+  "name": "questions",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m28",
+    "kind": "text",
+    "createdAt": 1798103548000,
+    "payload": "{\"id\":\"m28\",\"createdAt\":1798103548000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"ask me\"}"
+   },
+   {
+    "msgId": "m29",
+    "kind": "tool",
+    "createdAt": 1798103549000,
+    "payload": "{\"id\":\"m29\",\"createdAt\":1798103549000,\"kind\":\"tool\",\"toolCallId\":\"t29\",\"title\":\"AskUserQuestion\",\"toolKind\":\"question\",\"status\":\"completed\",\"updatedAt\":1798103549000,\"rawInput\":{\"questions\":[\"a\"]},\"rawOutput\":{\"zerosQuestion\":{\"outcome\":\"answered\",\"summary\":\"Yes\",\"answers\":[{\"prompt\":\"Go on?\",\"value\":\"Yes\"},{\"prompt\":\"Which?\",\"value\":\"Both\"}]}}}"
+   },
+   {
+    "msgId": "m30",
+    "kind": "tool",
+    "createdAt": 1798103550000,
+    "payload": "{\"id\":\"m30\",\"createdAt\":1798103550000,\"kind\":\"tool\",\"toolCallId\":\"t30\",\"title\":\"AskUserQuestion\",\"toolKind\":\"question\",\"status\":\"completed\",\"updatedAt\":1798103550000,\"rawOutput\":{\"note\":\"x\",\"zerosQuestion\":{\"outcome\":\"declined\"}}}"
+   },
+   {
+    "msgId": "m31",
+    "kind": "question",
+    "createdAt": 1798103551000,
+    "payload": "{\"id\":\"m31\",\"createdAt\":1798103551000,\"kind\":\"question\",\"questionId\":\"q\",\"source\":\"native_tool\",\"blocking\":true,\"questions\":[{\"id\":\"1\",\"inputType\":\"choice\",\"prompt\":\"Which one?\",\"options\":[{\"id\":\"o0\",\"label\":\"First\"},{\"id\":\"o1\",\"label\":\"Second\"}],\"answer\":{\"selectedOptionIds\":[\"o1\",\"o9\"],\"freeText\":\"and more\"}},{\"id\":\"2\",\"inputType\":\"text\",\"prompt\":\"Open?\",\"options\":[]}]}"
+   },
+   {
+    "msgId": "m32",
+    "kind": "text",
+    "createdAt": 1798103552000,
+    "payload": "{\"id\":\"m32\",\"createdAt\":1798103552000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Thanks.\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\nask me\n\n### Tool · AskUserQuestion\n\nInput:\n```json\n{\n  \"questions\": [\n    \"a\"\n  ]\n}\n```\n\nQuestion answered.\n- Go on? → Yes\n- Which? → Both\n\n### Tool · AskUserQuestion\n\nOutput:\n```\n{\n  \"note\": \"x\"\n}\n```\n\nQuestion declined.\n\n### Question\n\n- Which one? → Second, o9, and more\n- Open?\n\n## Assistant\n\nThanks.\n",
+   "count": 5,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\nask me\n\n## Assistant\n\nThanks.\n",
+   "count": 1,
+   "cut": false
+  }
+ },
+ {
+  "name": "answers between work",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m33",
+    "kind": "text",
+    "createdAt": 1798103553000,
+    "payload": "{\"id\":\"m33\",\"createdAt\":1798103553000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"two things\"}"
+   },
+   {
+    "msgId": "m34",
+    "kind": "text",
+    "createdAt": 1798103554000,
+    "payload": "{\"id\":\"m34\",\"createdAt\":1798103554000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"First is done.\",\"phase\":\"partial_answer\"}"
+   },
+   {
+    "msgId": "m35",
+    "kind": "tool",
+    "createdAt": 1798103555000,
+    "payload": "{\"id\":\"m35\",\"createdAt\":1798103555000,\"kind\":\"tool\",\"toolCallId\":\"t35\",\"title\":\"Read more\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103555000,\"rawInput\":{\"path\":\"b.swift\"}}"
+   },
+   {
+    "msgId": "m36",
+    "kind": "text",
+    "createdAt": 1798103556000,
+    "payload": "{\"id\":\"m36\",\"createdAt\":1798103556000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Second is done.\",\"phase\":\"final_answer\"}"
+   },
+   {
+    "msgId": "m37",
+    "kind": "tool",
+    "createdAt": 1798103557000,
+    "payload": "{\"id\":\"m37\",\"createdAt\":1798103557000,\"kind\":\"tool\",\"toolCallId\":\"t37\",\"title\":\"Watch the build\",\"toolKind\":\"background_task\",\"status\":\"completed\",\"updatedAt\":1798103557000,\"rawInput\":{\"taskId\":\"z\"}}"
+   },
+   {
+    "msgId": "m38",
+    "kind": "text",
+    "createdAt": 1798103558000,
+    "payload": "{\"id\":\"m38\",\"createdAt\":1798103558000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"again\"}"
+   },
+   {
+    "msgId": "m39",
+    "kind": "text",
+    "createdAt": 1798103559000,
+    "payload": "{\"id\":\"m39\",\"createdAt\":1798103559000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Looking\"}"
+   },
+   {
+    "msgId": "m40",
+    "kind": "tool",
+    "createdAt": 1798103560000,
+    "payload": "{\"id\":\"m40\",\"createdAt\":1798103560000,\"kind\":\"tool\",\"toolCallId\":\"t40\",\"title\":\"Read\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103560000,\"rawOutput\":\"x\"}"
+   },
+   {
+    "msgId": "m41",
+    "kind": "text",
+    "createdAt": 1798103561000,
+    "payload": "{\"id\":\"m41\",\"createdAt\":1798103561000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"part one\"}"
+   },
+   {
+    "msgId": "m42",
+    "kind": "text",
+    "createdAt": 1798103562000,
+    "payload": "{\"id\":\"m42\",\"createdAt\":1798103562000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"part two\"}"
+   },
+   {
+    "msgId": "m43",
+    "kind": "text",
+    "createdAt": 1798103563000,
+    "payload": "{\"id\":\"m43\",\"createdAt\":1798103563000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"also this\",\"steeredTurnId\":\"m-none\"}"
+   },
+   {
+    "msgId": "m44",
+    "kind": "tool",
+    "createdAt": 1798103564000,
+    "payload": "{\"id\":\"m44\",\"createdAt\":1798103564000,\"kind\":\"tool\",\"toolCallId\":\"t44\",\"title\":\"Read\",\"toolKind\":\"read\",\"status\":\"failed\",\"updatedAt\":1798103564000,\"rawOutput\":\"no\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\ntwo things\n\n## Assistant\n\nFirst is done.\n\n### Tool · Read more\n\nInput:\n```json\n{\n  \"path\": \"b.swift\"\n}\n```\n\n## Assistant\n\nSecond is done.\n\n### Tool · Watch the build\n\nInput:\n```json\n{\n  \"taskId\": \"z\"\n}\n```\n\n## User\n\nagain\n\n## Assistant\n\nLooking\n\n### Tool · Read\n\nOutput:\n```\nx\n```\n\n## Assistant\n\npart one\n\n## Assistant\n\npart two\n\n## User\n\nalso this\n\n### Tool · Read — failed\n\nOutput:\n```\nno\n```\n",
+   "count": 12,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\ntwo things\n\n## Assistant\n\nFirst is done.\n\n## Assistant\n\nSecond is done.\n\n## User\n\nagain\n\n## Assistant\n\npart one\n\n## Assistant\n\npart two\n\n## User\n\nalso this\n",
+   "count": 3,
+   "cut": false
+  }
+ },
+ {
+  "name": "late and steered",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m45",
+    "kind": "text",
+    "createdAt": 1798103565000,
+    "payload": "{\"id\":\"m45\",\"createdAt\":1798103565000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"start\"}"
+   },
+   {
+    "msgId": "m48",
+    "kind": "text",
+    "createdAt": 1798103568000,
+    "payload": "{\"id\":\"m48\",\"createdAt\":1798103568000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"on it\",\"turnId\":\"m45\"}"
+   },
+   {
+    "msgId": "m46",
+    "kind": "text",
+    "createdAt": 1798103566000,
+    "payload": "{\"id\":\"m46\",\"createdAt\":1798103566000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"one more thing\",\"steeredTurnId\":\"m45\"}"
+   },
+   {
+    "msgId": "m49",
+    "kind": "text",
+    "createdAt": 1798103569000,
+    "payload": "{\"id\":\"m49\",\"createdAt\":1798103569000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"both done\",\"turnId\":\"m45\"}"
+   },
+   {
+    "msgId": "m47",
+    "kind": "text",
+    "createdAt": 1798103567000,
+    "payload": "{\"id\":\"m47\",\"createdAt\":1798103567000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"next\"}"
+   },
+   {
+    "msgId": "m50",
+    "kind": "text",
+    "createdAt": 1798103570000,
+    "payload": "{\"id\":\"m50\",\"createdAt\":1798103570000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"late words\",\"turnId\":\"m45\"}"
+   },
+   {
+    "msgId": "m51",
+    "kind": "text",
+    "createdAt": 1798103571000,
+    "payload": "{\"id\":\"m51\",\"createdAt\":1798103571000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"new answer\",\"turnId\":\"m47\"}"
+   },
+   {
+    "msgId": "m52",
+    "kind": "tool",
+    "createdAt": 1798103572000,
+    "payload": "{\"id\":\"m52\",\"createdAt\":1798103572000,\"kind\":\"tool\",\"toolCallId\":\"t52\",\"title\":\"Switched to Codex\",\"toolKind\":\"harness_switch\",\"status\":\"completed\",\"updatedAt\":1798103572000,\"rawInput\":{\"fromAgentId\":\"claude\",\"toAgentId\":\"codex\"}}"
+   },
+   {
+    "msgId": "m53",
+    "kind": "text",
+    "createdAt": 1798103573000,
+    "payload": "{\"id\":\"m53\",\"createdAt\":1798103573000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"with codex\"}"
+   },
+   {
+    "msgId": "m54",
+    "kind": "text",
+    "createdAt": 1798103574000,
+    "payload": "{\"id\":\"m54\",\"createdAt\":1798103574000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"hello from codex\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\nstart\n\n## Assistant\n\non it\n\n## User\n\none more thing\n\n## Assistant\n\nboth done\n\n## Assistant\n\nlate words\n\n## User\n\nnext\n\n## Assistant\n\nnew answer\n\n## User\n\nwith codex\n\n### Tool · Switched to Codex\n\nInput:\n```json\n{\n  \"fromAgentId\": \"claude\",\n  \"toAgentId\": \"codex\"\n}\n```\n\n## Assistant\n\nhello from codex\n",
+   "count": 10,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\nstart\n\n## Assistant\n\non it\n\n## User\n\none more thing\n\n## Assistant\n\nboth done\n\n## Assistant\n\nlate words\n\n## User\n\nnext\n\n## Assistant\n\nnew answer\n\n## User\n\nwith codex\n\n## Assistant\n\nhello from codex\n",
+   "count": 4,
+   "cut": false
+  }
+ },
+ {
+  "name": "failures",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m55",
+    "kind": "text",
+    "createdAt": 1798103575000,
+    "payload": "{\"id\":\"m55\",\"createdAt\":1798103575000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"run\"}"
+   },
+   {
+    "msgId": "m57",
+    "kind": "error_notice",
+    "createdAt": 1798103577000,
+    "payload": "{\"id\":\"m57\",\"createdAt\":1798103577000,\"kind\":\"error_notice\",\"severity\":\"error\",\"recoverable\":false,\"message\":\"Claude: The request expired.\",\"turnFailure\":{\"turnId\":\"m55\",\"kind\":\"protocol-error\"}}"
+   },
+   {
+    "msgId": "m56",
+    "kind": "text",
+    "createdAt": 1798103576000,
+    "payload": "{\"id\":\"m56\",\"createdAt\":1798103576000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"again\"}"
+   },
+   {
+    "msgId": "m58",
+    "kind": "error_notice",
+    "createdAt": 1798103578000,
+    "payload": "{\"id\":\"m58\",\"createdAt\":1798103578000,\"kind\":\"error_notice\",\"severity\":\"error\",\"recoverable\":false,\"message\":\"API Error: 500 {\\\"error\\\":{\\\"message\\\":\\\"Overloaded.\\\"},\\\"token\\\":\\\"abc-secret-xyz\\\"}\",\"turnFailure\":{\"turnId\":\"m56\",\"kind\":\"overloaded\"}}"
+   },
+   {
+    "msgId": "m59",
+    "kind": "text",
+    "createdAt": 1798103579000,
+    "payload": "{\"id\":\"m59\",\"createdAt\":1798103579000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"It went on.\"}"
+   },
+   {
+    "msgId": "m60",
+    "kind": "error_notice",
+    "createdAt": 1798103580000,
+    "payload": "{\"id\":\"m60\",\"createdAt\":1798103580000,\"kind\":\"error_notice\",\"severity\":\"warning\",\"recoverable\":true,\"message\":\"The connection was lost, token=abcdefgh and me@example.com\"}"
+   },
+   {
+    "msgId": "m61",
+    "kind": "error_notice",
+    "createdAt": 1798103581000,
+    "payload": "{\"id\":\"m61\",\"createdAt\":1798103581000,\"kind\":\"error_notice\",\"severity\":\"error\",\"recoverable\":true,\"message\":\"\\u001b[31mRed words\\u001b[0m\\n    at read (/tmp/a.ts:3:4)\"}"
+   },
+   {
+    "msgId": "m62",
+    "kind": "error_notice",
+    "createdAt": 1798103582000,
+    "payload": "{\"id\":\"m62\",\"createdAt\":1798103582000,\"kind\":\"error_notice\",\"severity\":\"warning\",\"recoverable\":true,\"message\":\"Set up Bearer abcdefghijklmnop\",\"display\":\"quiet\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\nrun\n\n### Error\n\nThe request expired.\n\nProvider detail:\n```\nClaude: The request expired.\n```\n\n## User\n\nagain\n\n## Assistant\n\nIt went on.\n\n### Warning\n\nThe connection was lost, token=[redacted] and [email]\n\n### Error\n\nRed words\n\nProvider detail:\n```\n\u001b[31mRed words\u001b[0m\n    at read (/tmp/a.ts:3:4)\n```\n\n### Provider notice\n\nSet up Bearer [redacted]\n",
+   "count": 7,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\nrun\n\n## User\n\nagain\n",
+   "count": 2,
+   "cut": false
+  }
+ },
+ {
+  "name": "signed out",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m63",
+    "kind": "text",
+    "createdAt": 1798103583000,
+    "payload": "{\"id\":\"m63\",\"createdAt\":1798103583000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"inspect\"}"
+   },
+   {
+    "msgId": "m64",
+    "kind": "text",
+    "createdAt": 1798103584000,
+    "payload": "{\"id\":\"m64\",\"createdAt\":1798103584000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Failed to authenticate: OAuth session expired\"}"
+   },
+   {
+    "msgId": "m65",
+    "kind": "text",
+    "createdAt": 1798103585000,
+    "payload": "{\"id\":\"m65\",\"createdAt\":1798103585000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"continue\"}"
+   },
+   {
+    "msgId": "m66",
+    "kind": "text",
+    "createdAt": 1798103586000,
+    "payload": "{\"id\":\"m66\",\"createdAt\":1798103586000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Confirmed report\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\ninspect\n\n## System\n\nSigned in\n\n## User\n\ncontinue\n\n## Assistant\n\nConfirmed report\n",
+   "count": 4,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\ninspect\n\n## User\n\ncontinue\n\n## Assistant\n\nConfirmed report\n",
+   "count": 2,
+   "cut": false
+  }
+ },
+ {
+  "name": "usage",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m67",
+    "kind": "text",
+    "createdAt": 1798103587000,
+    "payload": "{\"id\":\"m67\",\"createdAt\":1798103587000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"inspect\"}"
+   },
+   {
+    "msgId": "m68",
+    "kind": "text",
+    "createdAt": 1798103588000,
+    "payload": "{\"id\":\"m68\",\"createdAt\":1798103588000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Claude has reached its usage limit. Wait for the limit to reset before retrying.\",\"messageId\":\"claude-feedback-1\",\"phase\":\"commentary\"}"
+   },
+   {
+    "msgId": "m69",
+    "kind": "tool",
+    "createdAt": 1798103589000,
+    "payload": "{\"id\":\"m69\",\"createdAt\":1798103589000,\"kind\":\"tool\",\"toolCallId\":\"t69\",\"title\":\"Read router\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103589000}"
+   },
+   {
+    "msgId": "m70",
+    "kind": "text",
+    "createdAt": 1798103590000,
+    "payload": "{\"id\":\"m70\",\"createdAt\":1798103590000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Claude has reached its usage limit. Wait for the limit to reset before retrying.\",\"messageId\":\"claude-feedback-2\",\"phase\":\"commentary\"}"
+   },
+   {
+    "msgId": "m71",
+    "kind": "text",
+    "createdAt": 1798103591000,
+    "payload": "{\"id\":\"m71\",\"createdAt\":1798103591000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Report\",\"phase\":\"final_answer\"}"
+   },
+   {
+    "msgId": "m72",
+    "kind": "text",
+    "createdAt": 1798103592000,
+    "payload": "{\"id\":\"m72\",\"createdAt\":1798103592000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"Claude is nearing its usage limit.\",\"messageId\":\"claude-feedback-3\",\"phase\":\"commentary\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\ninspect\n\n### Warning\n\nClaude has reached its usage limit. Wait for the limit to reset before retrying.\n\n### Tool · Read router\n\n## Assistant\n\nReport\n\n### Provider notice\n\nClaude is nearing its usage limit.\n",
+   "count": 5,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\ninspect\n\n## Assistant\n\nReport\n",
+   "count": 1,
+   "cut": false
+  }
+ },
+ {
+  "name": "notes and agents",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m73",
+    "kind": "text",
+    "createdAt": 1798103593000,
+    "payload": "{\"id\":\"m73\",\"createdAt\":1798103593000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"from there\",\"localFrom\":{\"chatId\":\"c\",\"title\":\"Bottom bar\",\"agentId\":\"claude\",\"link\":\"zeros://chat/c\"}}"
+   },
+   {
+    "msgId": "m74",
+    "kind": "text",
+    "createdAt": 1798103594000,
+    "payload": "{\"id\":\"m74\",\"createdAt\":1798103594000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"ok\"}"
+   },
+   {
+    "msgId": "m75",
+    "kind": "text",
+    "createdAt": 1798103595000,
+    "payload": "{\"id\":\"m75\",\"createdAt\":1798103595000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"Bottom bar finished\",\"localNote\":{\"chatId\":\"c\",\"title\":\"Bottom bar\",\"agentId\":null,\"link\":\"zeros://chat/c\",\"event\":\"done\"}}"
+   },
+   {
+    "msgId": "m76",
+    "kind": "text",
+    "createdAt": 1798103596000,
+    "payload": "{\"id\":\"m76\",\"createdAt\":1798103596000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"noted\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## Agent message · from \"Bottom bar\" (zeros://chat/c)\n\nfrom there\n\n## Assistant\n\nok\n\n## Zeros note\n\nBottom bar finished\n\n## Assistant\n\nnoted\n",
+   "count": 4,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## Agent message · from \"Bottom bar\" (zeros://chat/c)\n\nfrom there\n\n## Assistant\n\nok\n\n## Assistant\n\nnoted\n",
+   "count": 2,
+   "cut": false
+  }
+ },
+ {
+  "name": "agent output",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m77",
+    "kind": "text",
+    "createdAt": 1798103597000,
+    "payload": "{\"id\":\"m77\",\"createdAt\":1798103597000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"go\"}"
+   },
+   {
+    "msgId": "m78",
+    "kind": "tool",
+    "createdAt": 1798103598000,
+    "payload": "{\"id\":\"m78\",\"createdAt\":1798103598000,\"kind\":\"tool\",\"toolCallId\":\"t78\",\"title\":\"Agent\",\"toolKind\":\"subagent\",\"status\":\"completed\",\"updatedAt\":1798103598000,\"rawInput\":{\"description\":\"x\"},\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"Async agent launched successfully. (internal)\\nagentId: ad00 (internal)\\nThe agent is working in the background. You will be notified.\\nkept line\"}}]}"
+   },
+   {
+    "msgId": "m79",
+    "kind": "tool",
+    "createdAt": 1798103599000,
+    "payload": "{\"id\":\"m79\",\"createdAt\":1798103599000,\"kind\":\"tool\",\"toolCallId\":\"t79\",\"title\":\"Read notes\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103599000,\"rawOutput\":\"before<system-reminder>do not show</system-reminder> after\"}"
+   },
+   {
+    "msgId": "m80",
+    "kind": "tool",
+    "createdAt": 1798103600000,
+    "payload": "{\"id\":\"m80\",\"createdAt\":1798103600000,\"kind\":\"tool\",\"toolCallId\":\"t80\",\"title\":\"Read picture\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103600000,\"rawOutput\":{\"type\":\"image\",\"data\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"AAAA\"}}]}"
+   },
+   {
+    "msgId": "m81",
+    "kind": "tool",
+    "createdAt": 1798103601000,
+    "payload": "{\"id\":\"m81\",\"createdAt\":1798103601000,\"kind\":\"tool\",\"toolCallId\":\"t81\",\"title\":\"Read picture two\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103601000,\"rawOutput\":{\"type\":\"image\",\"data\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}"
+   },
+   {
+    "msgId": "m82",
+    "kind": "tool",
+    "createdAt": 1798103602000,
+    "payload": "{\"id\":\"m82\",\"createdAt\":1798103602000,\"kind\":\"tool\",\"toolCallId\":\"t82\",\"title\":\"Links\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103602000,\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"resource_link\",\"name\":\"doc\",\"uri\":\"https://example.com/a\"}},{\"type\":\"content\",\"content\":{\"type\":\"resource\",\"resource\":{\"uri\":\"x:1\",\"text\":\"inside\",\"mimeType\":\"text/plain\"}}},{\"type\":\"content\",\"content\":{\"type\":\"resource\",\"resource\":{\"uri\":\"x:2\",\"blob\":\"aa\",\"mimeType\":\"x/y\"}}}],\"resourceLinks\":[{\"type\":\"resource_link\",\"name\":\"doc\",\"uri\":\"https://example.com/a\"},{\"type\":\"resource_link\",\"name\":\"two\",\"uri\":\"https://example.com/b\"}]}"
+   },
+   {
+    "msgId": "m83",
+    "kind": "tool",
+    "createdAt": 1798103603000,
+    "payload": "{\"id\":\"m83\",\"createdAt\":1798103603000,\"kind\":\"tool\",\"toolCallId\":\"t83\",\"title\":\"List\",\"toolKind\":\"mcp\",\"status\":\"completed\",\"updatedAt\":1798103603000,\"rawOutput\":[\"a\",{\"text\":\"b\"},{\"output\":\"c\"},{\"type\":\"image\"},4]}"
+   },
+   {
+    "msgId": "m84",
+    "kind": "tool",
+    "createdAt": 1798103604000,
+    "payload": "{\"id\":\"m84\",\"createdAt\":1798103604000,\"kind\":\"tool\",\"toolCallId\":\"t84\",\"title\":\"Checks\",\"toolKind\":\"execute\",\"status\":\"failed\",\"updatedAt\":1798103604000,\"rawInput\":{\"command\":\"gh pr checks 12\"},\"rawOutput\":{\"exitCode\":8,\"output\":\"pending\"}}"
+   },
+   {
+    "msgId": "m85",
+    "kind": "tool",
+    "createdAt": 1798103605000,
+    "payload": "{\"id\":\"m85\",\"createdAt\":1798103605000,\"kind\":\"tool\",\"toolCallId\":\"t85\",\"title\":\"Same\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103605000,\"rawInput\":{\"file_path\":\"App/Long/Name.swift\",\"offset\":500}}"
+   },
+   {
+    "msgId": "m86",
+    "kind": "text",
+    "createdAt": 1798103606000,
+    "payload": "{\"id\":\"m86\",\"createdAt\":1798103606000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"done\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\ngo\n\n### Tool · Agent\n\nInput:\n```json\n{\n  \"description\": \"x\"\n}\n```\n\nOutput:\n```\nkept line\n```\n\n### Tool · Read notes\n\nOutput:\n```\nbefore after\n```\n\n### Tool · Read picture\n\nOutput:\n```\n[image: image/png]\n```\n\n### Tool · Read picture two\n\nOutput:\n```\n[binary payload omitted]\n```\n\n### Tool · Links\n\nOutput:\n```\n[doc](https://example.com/a)\ninside\n[binary resource x:2]\n[two](https://example.com/b)\n```\n\n### Tool · List\n\nOutput:\n```\na\nb\nc\n```\n\n### Tool · Checks — checks pending\n\nInput:\n```json\n{\n  \"command\": \"gh pr checks 12\"\n}\n```\n\nOutput:\n```\n{\n  \"exitCode\": 8,\n  \"output\": \"pending\"\n}\n```\n\nChecks are still running.\n\n### Tool · Same\n\nInput:\n```json\n{\n  \"file_path\": \"App/Long/Name.swift\",\n  \"offset\": 500\n}\n```\n\n## Assistant\n\ndone\n",
+   "count": 10,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\ngo\n\n## Assistant\n\ndone\n",
+   "count": 1,
+   "cut": false
+  }
+ },
+ {
+  "name": "cut",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m87",
+    "kind": "text",
+    "createdAt": 1798103607000,
+    "payload": "{\"id\":\"m87\",\"createdAt\":1798103607000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"cut these\"}"
+   },
+   {
+    "msgId": "m88",
+    "kind": "tool",
+    "createdAt": 1798103608000,
+    "payload": "{\"id\":\"m88\",\"createdAt\":1798103608000,\"kind\":\"tool\",\"toolCallId\":\"t88\",\"title\":\"Long\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103608000,\"rawInput\":{\"command\":\"line 1\\nline 2\\nline 3\\nline 4\\nline 5\\nline 6\\nline 7\\nline 8\\nline 9\\nline 10\\nline 11\\nline 12\\nline 13\\nline 14\\nline 15\\nline 16\\nline 17\\nline 18\\nline 19\\nline 20\\nline 21\\nline 22\\nline 23\\nline 24\\nline 25\\nline 26\\nline 27\\nline 28\\nline 29\\nline 30\\nline 31\\nline 32\\nline 33\\nline 34\\nline 35\\nline 36\\nline 37\\nline 38\\nline 39\\nline 40\\nline 41\\nline 42\\nline 43\\nline 44\\nline 45\\nline 46\\nline 47\\nline 48\\nline 49\\nline 50\\nline 51\\nline 52\\nline 53\\nline 54\\nline 55\\nline 56\\nline 57\\nline 58\\nline 59\\nline 60\"},\"rawOutput\":\"word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \"}"
+   },
+   {
+    "msgId": "m89",
+    "kind": "tool",
+    "createdAt": 1798103609000,
+    "payload": "{\"id\":\"m89\",\"createdAt\":1798103609000,\"kind\":\"tool\",\"toolCallId\":\"t89\",\"title\":\"Wide\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103609000,\"rawOutput\":\"ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé😀tail\\nmore\"}"
+   },
+   {
+    "msgId": "m90",
+    "kind": "tool",
+    "createdAt": 1798103610000,
+    "payload": "{\"id\":\"m90\",\"createdAt\":1798103610000,\"kind\":\"tool\",\"toolCallId\":\"t90\",\"title\":\"Lines\",\"toolKind\":\"read\",\"status\":\"completed\",\"updatedAt\":1798103610000,\"rawOutput\":\"word word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \\nword word word word word word word word word word word word word word word word word word word word \"}"
+   },
+   {
+    "msgId": "m91",
+    "kind": "text",
+    "createdAt": 1798103611000,
+    "payload": "{\"id\":\"m91\",\"createdAt\":1798103611000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"done\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\ncut these\n\n### Tool · Long\n\nInput:\n```json\n{\n  \"command\": \"line 1\\nline 2\\nline 3\\nline 4\\nline 5\\nline 6\\nline 7\\nline 8\\nline 9\\nline 10\\nline 11\\nline 12\\nline 13\\nline 14\\nline 15\\nline 16\\nline 17\\nline 18\\nline 19\\nline 20\\nline 21\\nline 22\\nline 23\\nline 24\\nline 25\\nline 26\\nline 27\\nline 28\\nline 29\\nline 30\\nline 31\\nline 32\\nline 33\\nline 34\\nline 35\\nline 36\\nline 37\\nline 38\\nline 39\\nline 40\\nline 41\\nline 42\\nline 43\\nline 44\\nline 45\\nline 46\\nline 47\\nline 48\\nline 49\\nline 50\\nline 51\\nline 52\\nline 53\\nline 54\\nline 55\\nline 56\\nline 57\\nline 58\\nline 59\\nline 60\"\n}\n```\n\nOutput:\n```\nword word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \n… (2999 more characters)\n```\n\n### Tool · Wide\n\nOutput:\n```\nééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\n… (11 more characters)\n```\n\n### Tool · Lines\n\nOutput:\n```\nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \nword word word word word word word word word word word word word word word word word word word word \n… (11 more lines)\n```\n\n## Assistant\n\ndone\n",
+   "count": 5,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\ncut these\n\n## Assistant\n\ndone\n",
+   "count": 1,
+   "cut": false
+  }
+ },
+ {
+  "name": "escapes",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m92",
+    "kind": "text",
+    "createdAt": 1798103612000,
+    "payload": "{\"id\":\"m92\",\"createdAt\":1798103612000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"quote \\\" \\\\ \\u0001   ünï \\r\\nline\"}"
+   },
+   {
+    "msgId": "m93",
+    "kind": "tool",
+    "createdAt": 1798103613000,
+    "payload": "{\"id\":\"m93\",\"createdAt\":1798103613000,\"kind\":\"tool\",\"toolCallId\":\"t93\",\"title\":\"Write\",\"toolKind\":\"edit\",\"status\":\"completed\",\"updatedAt\":1798103613000,\"rawInput\":{\"path\":\"a\\\"b\\\\c.txt\",\"content\":\"tab\\tcr\\r\\nnul\\u0000 bell\\u0007  😀\"},\"rawOutput\":\"a\\r\\nb\\r\\n\"}"
+   },
+   {
+    "msgId": "m94",
+    "kind": "text",
+    "createdAt": 1798103614000,
+    "payload": "{\"id\":\"m94\",\"createdAt\":1798103614000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"ok\\r\\n\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\nquote \" \\ \u0001   ünï \r\nline\n\n### Tool · Write\n\nInput:\n```json\n{\n  \"path\": \"a\\\"b\\\\c.txt\",\n  \"content\": \"tab\\tcr\\r\\nnul\\u0000 bell\\u0007  😀\"\n}\n```\n\nOutput:\n```\na\r\nb\n```\n\n## Assistant\n\nok\n",
+   "count": 3,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\nquote \" \\ \u0001   ünï \r\nline\n\n## Assistant\n\nok\n",
+   "count": 1,
+   "cut": false
+  }
+ },
+ {
+  "name": "switched model",
+  "title": "Working rows",
+  "folder": null,
+  "at": 1798275751000,
+  "rows": [
+   {
+    "msgId": "m95",
+    "kind": "text",
+    "createdAt": 1798103615000,
+    "payload": "{\"id\":\"m95\",\"createdAt\":1798103615000,\"kind\":\"text\",\"role\":\"user\",\"text\":\"go\"}"
+   },
+   {
+    "msgId": "m96",
+    "kind": "tool",
+    "createdAt": 1798103616000,
+    "payload": "{\"id\":\"m96\",\"createdAt\":1798103616000,\"kind\":\"tool\",\"toolCallId\":\"t96\",\"title\":\"Model switched\",\"toolKind\":\"model_switch\",\"status\":\"completed\",\"updatedAt\":1798103616000,\"rawInput\":{\"fromModel\":\"a\",\"toModel\":\"example-model\",\"reason\":\"refusal\"}}"
+   },
+   {
+    "msgId": "m97",
+    "kind": "text",
+    "createdAt": 1798103617000,
+    "payload": "{\"id\":\"m97\",\"createdAt\":1798103617000,\"kind\":\"text\",\"role\":\"agent\",\"text\":\"fine\"}"
+   }
+  ],
+  "full": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · full transcript\n\n---\n\n## User\n\ngo\n\n## Assistant\n\nModel switched to example-model\n\n## Assistant\n\nfine\n",
+   "count": 3,
+   "cut": false
+  },
+  "concise": {
+   "text": "# Working rows\n\n2026-12-26T09:02Z · concise transcript\n\n---\n\n## User\n\ngo\n\n## Assistant\n\nfine\n",
+   "count": 1,
+   "cut": false
+  }
+ }
+]

@@ -28,7 +28,7 @@ import {
   captureDesignProposalEvidence,
   readDesignReviewEvidence,
 } from "./review-evidence";
-import type { DesignLocalHistoryCheckpoint } from "@zeros/design-web";
+import type { DesignApiApplyResult, DesignLocalHistoryCheckpoint } from "@zeros/design-web";
 import {
   designReviewRequestSchema,
   designReviewProposalRequestSchema,
@@ -66,6 +66,7 @@ import { opSettingsPreviewWrite, opSettingsResolveWithOverride } from "./host/se
 import { personalRepoRoot } from "./host/settings-personal-repo";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
 import {
+  DesignHistoryStepLostError,
   designTransactionSchema,
   type DesignOperation,
   type DesignActor,
@@ -145,6 +146,7 @@ import {
   transferDesignHistoryBytes,
   pruneWorkspaceDesignHistory,
   documentDesignHistoryEntry,
+  dropDesignDocumentSteps,
   geometryDesignHistoryEntry,
   frameDesignHistoryEntry,
   type WorkspaceDesignHistoryEntry,
@@ -247,6 +249,14 @@ export interface DesignWorkspaceRouteHost extends DesignDirectoryChangeHost {
     includeComponentIdentity?: boolean,
   ): Promise<DesignWorkspaceSnapshot & { protocolCapability: string | null }>;
 }
+/** Shown to the person as the reason why nothing was undone or redone. */
+function designStepLostError(changedSince: boolean): GitError {
+  return new GitError({
+    code: "DESIGN_STEP_LOST",
+    message: changedSince ? "This frame was changed outside the canvas since then." : "This step is no longer kept.",
+  });
+}
+
 const DESIGN_WORKSPACE_ROUTES = new Set([
   "design.navigation.read",
   "design.frames.prepare",
@@ -802,7 +812,7 @@ export async function handleDesignWorkspaceRoute(
                   designDocumentIdForFrame(point.file),
                 );
                 // Without a step of its own it would only use up the shared limit.
-                if (checkpoint.session.undoStack.length || checkpoint.session.redoStack.length)
+                if (checkpoint.canUndo || checkpoint.canRedo)
                   currentHistory.push(checkpoint);
               }
               await restoreDesignFrameChanges(
@@ -913,26 +923,32 @@ export async function handleDesignWorkspaceRoute(
             };
           }
 
-          const api = getWorkspaceDesignApi(workspace.path);
-          const documentId = designDocumentIdForFrame(entry.frame);
-          let result;
+          let result: DesignApiApplyResult | null;
+          let lost = Infinity;
           try {
-            result =
-              direction === "undo"
-                ? await api.undo(documentId)
-                : await api.redo(documentId);
+            result = await getWorkspaceDesignApi(workspace.path)[direction](designDocumentIdForFrame(entry.frame));
           } catch (error) {
-            if (error instanceof DesignPageTargetError)
-              history.bytes = Math.max(0, history.bytes - entry.bytes);
-            else source.push(entry);
-            throw error;
+            if (!(error instanceof DesignHistoryStepLostError)) {
+              if (error instanceof DesignPageTargetError)
+                history.bytes = Math.max(0, history.bytes - entry.bytes);
+              else source.push(entry);
+              throw error;
+            }
+            result = null;
+            lost = error.steps;
           }
-          if (result) destination.push(entry);
-          else history.bytes = Math.max(0, history.bytes - entry.bytes);
+          if (!result) {
+            // The next older step can be on another page. It is taken only when
+            // the person asks again, after they were told about this one.
+            source.push(entry);
+            dropDesignDocumentSteps(history, direction, entry.frame, lost);
+            throw designStepLostError(lost !== Infinity);
+          }
+          destination.push(entry);
           return {
             result,
-            snapshot: await restoredSnapshot([entry.frame], result?.affectedFiles),
-            ...(result ? { historyFrame: entry.frame } : {}),
+            snapshot: await restoredSnapshot([entry.frame], result.affectedFiles),
+            historyFrame: entry.frame,
           };
         }
 
@@ -946,12 +962,10 @@ export async function handleDesignWorkspaceRoute(
             snapshot: await restoredSnapshot([]),
           };
         }
-        const documentId = designDocumentIdForFrame(frame);
-        const api = getWorkspaceDesignApi(workspace.path);
-        const result =
-          direction === "undo"
-            ? await api.undo(documentId)
-            : await api.redo(documentId);
+        const result = await getWorkspaceDesignApi(workspace.path)[direction](designDocumentIdForFrame(frame))
+          .catch((error: unknown) => {
+            throw error instanceof DesignHistoryStepLostError ? designStepLostError(true) : error;
+          });
         return {
           result,
           snapshot: await restoredSnapshot([frame]),
@@ -1596,7 +1610,7 @@ export async function handleDesignWorkspaceRoute(
             kind: "transfer",
             changes: [{ before, after }],
             frame: file,
-            beforeHistory: history?.session.undoStack.length ? [history] : [],
+            beforeHistory: history?.canUndo ? [history] : [],
             afterHistory: [],
             bytes: 0,
           };

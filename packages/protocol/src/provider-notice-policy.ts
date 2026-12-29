@@ -86,6 +86,11 @@ export const openCodeCommandCompletedCode = "opencode-command-completed";
  * delivery the app raises as an error toast, never as a transcript row. */
 export const CLAUDE_SESSION_WRITES_LOST_CODE = "claude-session-writes-lost";
 
+/** A failure's or saved notice's code when the agent's company answered that its
+ * own service is down or overloaded. Older apps show the same words without a
+ * status page link. */
+export const PROVIDER_OUTAGE_CODE = "provider-outage";
+
 export function quietProviderNotice(noticeId: string, message: string, parentToolId?: string, code?: string): ErrorNoticeUpdate {
   return { sessionUpdate: "error_notice", noticeId, severity: "warning", recoverable: true,
     display: "quiet", message: redactLogSecrets(message), ...(parentToolId ? { parentToolId } : {}), ...(code ? { code } : {}) };

@@ -56,6 +56,7 @@ import type { FileChangeStatus } from "@/renderer/platform/git";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useWorkbenchStatusSource } from "../tab-status";
 import { FileTypeIcon } from "@/renderer/features/agent/composer-editor/file-type-icon";
+import { useCodeFontRevision } from "@/renderer/shared/theme/code-font";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import { finishDiffRender } from "@/renderer/shared/theme/diff-theme";
 import { savedScrollOffset, useScrollMemory } from "../../scroll-memory";
@@ -64,6 +65,7 @@ import {
   type WorkspaceFileDiffQuery,
 } from "../../workspace-file-data-cache";
 import { inWorkspaceFolder } from "@/renderer/state/workspace-repositories";
+import { useShortcutText } from "@/renderer/state/shortcuts";
 import { useOpenFileInWorkbench, useOpenLinkedFileInWorkbench } from "../use-open-file";
 import { MarkdownPreview } from "./markdown-preview";
 import { ChangesImageCompare } from "./changes-image-compare";
@@ -90,7 +92,6 @@ import {
 import {
   changesFileOnScreen,
   useViewedHotkey,
-  VIEWED_SHORTCUT,
 } from "./use-viewed-hotkey";
 import {
   changesDiffDataKey,
@@ -100,6 +101,7 @@ import {
   renderedDiffLineHeight,
   changesDiffLoadingState,
   changesLoadingCacheKey,
+  showsChangesImages,
   initialChangesDiff,
   loadingDiffContents,
   loadChangesDiffData,
@@ -135,6 +137,7 @@ import {
   setChangesDiffLoadingState,
 } from "./changes-diff-options";
 import { useCodeReview } from "@/renderer/features/code-review/use-code-review";
+import { useDiffSelection } from "@/renderer/features/code-review/use-diff-selection";
 import { useInlineReview } from "@/renderer/features/code-review/use-inline-review";
 import {
   reviewAnnotationVersion,
@@ -151,8 +154,6 @@ import { reviewContentRevision, reviewThreadPlacement } from "@/renderer/feature
 import { ConflictNavigator } from "@/renderer/features/code-review/conflict-navigator";
 import { reviewStepTargets } from "@/renderer/features/code-review/review-comment-stepper";
 import {
-  NEXT_COMMENT_SHORTCUT,
-  PREVIOUS_COMMENT_SHORTCUT,
   ReviewCommentSteps,
   useReviewCommentSteps,
 } from "@/renderer/features/code-review/review-comment-steps";
@@ -314,6 +315,19 @@ type ConflictLineAnchor = {
 };
 const conflictCards = new WeakMap<FileContents, ConflictCard>();
 const emptyConflictViewportReservations = new Map<string, number>();
+
+/** A card without a diff: a conflict's own lines, one still being read, or a
+ *  picture, a preview or a message. */
+function shownContents(file: FileContents): "lines" | "loading" | "other" {
+  if (conflictCards.has(file)) return "lines";
+  return file.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) ? "loading" : "other";
+}
+
+function copyFailed(error: unknown): void {
+  toast.error("Couldn't copy the diff", {
+    description: error instanceof Error ? error.message : String(error),
+  });
+}
 
 function composedElements(root: ParentNode, selector: string): HTMLElement[] {
   const roots: ParentNode[] = [root];
@@ -653,6 +667,7 @@ export function ChangesDiffViewer({
     >(),
   );
   const theme = useCodeTheme();
+  const fontRevision = useCodeFontRevision();
   const diffStyle = useDiffStyle();
   const hideWhitespace = useHideWhitespace();
   const viewedVersion = useViewedVersion();
@@ -830,8 +845,9 @@ export function ChangesDiffViewer({
       changesDiffOptions<ChangesAnnotationPayload>({
         diffStyle,
         codeThemeId: theme,
+        fontRevision,
       }),
-    [diffStyle, theme],
+    [diffStyle, theme, fontRevision],
   );
   const sharedDiffOptions = useMemo(
     () => ({
@@ -1507,10 +1523,31 @@ export function ChangesDiffViewer({
     },
     [byPath, queryForFile, refreshKey, cwd, publish],
   );
+  const loadSelected = useCallback(
+    async (path: string) => {
+      const file = byPath.get(path);
+      if (!file || file.binary || showsChangesImages(file)) return null;
+      const query = queryForFile(file);
+      const key = changesDiffDataKey(query, file, refreshKey, "patch");
+      const value = peekChangesDiffData(key) ?? (await loadChangesDiffData(key, query, file, cwd, "patch"));
+      return value.fileDiff ?? value.conflictFile ?? null;
+    },
+    [byPath, queryForFile, refreshKey, cwd],
+  );
+  const selectionRedrawn = useDiffSelection({
+    active,
+    view,
+    scroller,
+    items,
+    layout: diffStyle,
+    shows: shownContents,
+    load: loadSelected,
+    onCopyFailed: copyFailed,
+  });
   const reviewOptions = useRetainedReviewOptions(inlineReview.options, active);
   const options = useMemo(() => {
     const shared = sharedDiffOptions;
-    const onPostRender = createChangesDiffPostRenderHandler({
+    const finishPostRender = createChangesDiffPostRenderHandler({
       cwd,
       byPath,
       measureConflictViewport,
@@ -1525,6 +1562,10 @@ export function ChangesDiffViewer({
       setLoadingState: setChangesDiffLoadingState,
       syncRowsStyle: syncConflictRowsStyle,
     });
+    const onPostRender: typeof finishPostRender = (...args) => {
+      finishPostRender(...args);
+      selectionRedrawn();
+    };
     return {
       ...shared,
       ...changesReviewOptions(reviewOptions),
@@ -1542,6 +1583,7 @@ export function ChangesDiffViewer({
     loadDiffFiles,
     measureConflictViewport,
     onConflictItemRendered,
+    selectionRedrawn,
     sharedDiffOptions,
   ]);
   useLayoutEffect(() => {
@@ -1654,6 +1696,8 @@ export function ChangesDiffViewer({
     () => reviewStepTargets(review.threads, shown, snapshotFor),
     [review.threads, shown, snapshotFor],
   );
+  const nextCommentKeys = useShortcutText("next-review-comment");
+  const previousCommentKeys = useShortcutText("previous-review-comment");
   const commentSteps = useReviewCommentSteps({
     active,
     scroller,
@@ -1837,11 +1881,11 @@ export function ChangesDiffViewer({
                 <DropdownMenuSeparator />
                 <DropdownMenuItem disabled={!commentSteps.below} onSelect={commentSteps.next}>
                   Next comment
-                  <DropdownMenuShortcut>{NEXT_COMMENT_SHORTCUT}</DropdownMenuShortcut>
+                  {nextCommentKeys && <DropdownMenuShortcut>{nextCommentKeys}</DropdownMenuShortcut>}
                 </DropdownMenuItem>
                 <DropdownMenuItem disabled={!commentSteps.above} onSelect={commentSteps.previous}>
                   Previous comment
-                  <DropdownMenuShortcut>{PREVIOUS_COMMENT_SHORTCUT}</DropdownMenuShortcut>
+                  {previousCommentKeys && <DropdownMenuShortcut>{previousCommentKeys}</DropdownMenuShortcut>}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -1971,6 +2015,7 @@ function ChangesDiffHeader({
     onRead: (read: { text: string | null } | "failed") => void;
   };
 }) {
+  const viewedKeys = useShortcutText("toggle-file-viewed");
   // A card without a list patch draws its own -U3 patch first; full context
   // waits for hidden-line expansion or copy.
   const depth = file.patch ? "full" : "patch";
@@ -2210,12 +2255,7 @@ function ChangesDiffHeader({
             )
               .then((copyText) => navigator.clipboard.writeText(copyText))
               .then(() => setCopied(true))
-              .catch((error) =>
-                toast.error("Couldn't copy the diff", {
-                  description:
-                    error instanceof Error ? error.message : String(error),
-                }),
-              );
+              .catch(copyFailed);
           }}
         >
           {copied ? <Check /> : <Copy />}
@@ -2259,7 +2299,7 @@ function ChangesDiffHeader({
       {/* The checkbox alone; its name stays Viewed for screen readers. */}
       <Tooltip
         label={viewed ? "Mark unviewed" : "Mark viewed"}
-        shortcut={VIEWED_SHORTCUT}
+        shortcut={viewedKeys}
       >
         <label
           className={cn(

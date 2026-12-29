@@ -25,6 +25,7 @@ import { pendingChecksMessage } from "./tool-pending-checks";
 import { toolRowTone } from "./tool-failure";
 import { useSoftAppear } from "@/renderer/shared/ui/motion/soft-motion";
 import { useTurnDisclosure } from "../turn-disclosures";
+import { useFindFold } from "../find/find-folds";
 import { Badge, LIST_ROW_IN_GROUP, ListRow, ListRowGroup, Tooltip } from "@/renderer/shared/ui/primitives";
 import { ImageHoverCard, imagePreviewMimeType } from "../image-hover-card";
 import { isContextMenuKey, useChatFileLinkMenu } from "../chat-file-link-menu";
@@ -68,6 +69,8 @@ interface EventRowProps {
    *  deny tool_result — a transport detail, not a failure; the red tint +
    *  destructive body ring would lie to the user. */
   toneOverride?: ReturnType<typeof statusTone>;
+  /** This row in find, when one message draws several (find-message-text.ts). */
+  findKey?: string;
 }
 
 // Status is conveyed by row tint, not a right-side text badge; the row tone is
@@ -105,6 +108,7 @@ export const EventRow = memo(function EventRow({
   toneOverride,
   open: controlledOpen,
   onOpenChange,
+  findKey = message.id,
 }: EventRowProps) {
   const links = useLocalLinks();
   const localCli = useMemo(() => links.enabled && message.kind === "tool" ? localCliPresentation(message, links.scheme) : null, [message, links.enabled, links.scheme]);
@@ -180,10 +184,10 @@ export const EventRow = memo(function EventRow({
     // The tag shows the base name; the shared hint carries the hidden path.
     filePill = <Tooltip label={path ?? meta.target ?? ""}>{filePill as React.ReactElement}</Tooltip>;
   }
-  const trailing = <>
+  const trailing = <span className="contents" data-find-skip="">
     {trailingNode ?? (meta.trailing ? <span className="text-fg2 shrink-0 text-xs tabular-nums">{meta.trailing}</span> : null)}
     {transportTruncated && <Tooltip label="The provider truncated this tool payload"><Badge variant="warning" className="shrink-0">Truncated</Badge></Tooltip>}
-  </>;
+  </span>;
   const preview = meta.target && !open ? (
     <ToolPreview
       previewRef={previewAppear}
@@ -196,6 +200,7 @@ export const EventRow = memo(function EventRow({
     if (controlledOpen === undefined) setLocalOpen(!open);
     onOpenChange?.(!open);
   };
+  useFindFold({ open: open || !expandable, reveal: toggle, holds: (target) => target.key === findKey && target.part === "body" });
   const disclosure = (
     <ListRow
       data-list-row-disclosure=""
@@ -283,7 +288,7 @@ export const EventRow = memo(function EventRow({
   );
 
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-col" data-find-row={findKey}>
       {separateTargets ? <ListRowGroup
         interactive={expandable}
         onToggle={toggle}
@@ -298,7 +303,7 @@ export const EventRow = memo(function EventRow({
       </ListRowGroup> : disclosure}
       {fileMenu.menu}
       {expandable && open && (
-        <div id={detailId} className={cn("min-w-0 pr-2", isThinking ? "py-1" : "pt-1.5 pb-2")}>
+        <div id={detailId} data-find-body="" className={cn("min-w-0 pr-2", isThinking ? "py-1" : "pt-1.5 pb-2")}>
           {isThinking ? (
             detail
           ) : (

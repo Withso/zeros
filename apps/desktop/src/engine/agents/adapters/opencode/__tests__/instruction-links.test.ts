@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { delimiter, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { engineGitBinary } from "../../../../git/git-exec";
 import { openCodeDescriptor } from "../descriptor";
 import { openCodeOutsideInstructionLink, shownPath } from "../instruction-links";
 
@@ -28,7 +29,10 @@ beforeEach(() => {
   git("add", "-A");
   git("commit", "-q", "-m", "init");
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
 
 // Git commits links as links only where the checkout makes symbolic links.
 describe.skipIf(process.platform === "win32")("instruction files OpenCode would read through a link", () => {
@@ -67,6 +71,24 @@ describe.skipIf(process.platform === "win32")("instruction files OpenCode would 
     await expect(openCodeOutsideInstructionLink(checkout)).resolves.toBe("CLAUDE.md");
     rmSync(join(checkout, ".git"), { recursive: true });
     await expect(openCodeOutsideInstructionLink(checkout)).resolves.toBe("CLAUDE.md");
+  });
+
+  it("treats a worktree whose repository is gone like a folder without one", async () => {
+    rmSync(join(checkout, ".git"), { recursive: true });
+    writeFileSync(join(checkout, ".git"), `gitdir: ${join(root, "gone", ".git", "worktrees", "checkout")}\n`);
+    await expect(openCodeDescriptor.checkoutRefusal!(checkout)).resolves.toBeUndefined();
+    symlinkSync(join(root, "marker.md"), join(checkout, "CLAUDE.md"));
+    await expect(openCodeOutsideInstructionLink(checkout)).resolves.toBe("CLAUDE.md");
+  });
+
+  // The settings are read first, and not again for a moment.
+  it.each(["config", "ls-files"])("understands the words that a newer Git has for that, from git %s", async command => {
+    const real = engineGitBinary(), bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" ${command} "*) echo "fatal: gitfile does not point to a valid repository: ${checkout}/.git" >&2; exit 128;; esac\nexec '${real}' "$@"\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
+    await expect(openCodeDescriptor.checkoutRefusal!(checkout)).resolves.toBeUndefined();
   });
 
   it("allows plain files, links inside the checkout, links to nothing and other names", async () => {

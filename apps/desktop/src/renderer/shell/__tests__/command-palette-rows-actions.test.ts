@@ -93,13 +93,13 @@ describe("archive and unarchive from the palette", () => {
     expect(ids({ workspace: { ...local, present: false } })).not.toContain("action:unarchive-workspace");
   });
 
-  it("finds Archive workspace by typing archive", () => {
+  it("finds Archive workspace by typing archive, with its key", () => {
     const rows = selectPaletteEntries(
       actionPaletteEntries(paletteCapabilities(input)),
       "all",
       "archive",
     );
-    expect(rows[0]?.id).toBe("action:archive-workspace");
+    expect(rows[0]).toMatchObject({ id: "action:archive-workspace", shortcut: "⇧⌘A" });
   });
 
   it("marks archived rows for ⌘Enter Unarchive unless the account cannot manage them", () => {
@@ -174,8 +174,9 @@ describe("workspace rows", () => {
     });
     expect(localRow?.detail).toContain("fix-login · Example · Local");
 
-    const [cloudRow] = workspacePaletteEntries([cloud], [project], "active");
-    expect(cloudRow?.workspace).toMatchObject({ project, placement: "Cloud", pulls: [] });
+    const cloudProject = { ...project, id: "cloud-project", repoRoot: cloud.repoRoot };
+    const [cloudRow] = workspacePaletteEntries([cloud], [project, cloudProject], "active");
+    expect(cloudRow?.workspace).toMatchObject({ project: cloudProject, placement: "Cloud", pulls: [] });
     // The branch is the label already: it is not repeated.
     expect(cloudRow?.workspace?.branch).toBeUndefined();
   });

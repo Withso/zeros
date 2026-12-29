@@ -2,6 +2,7 @@ import type { ChatRowWire } from "../features/agent/agent-history-client";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { sanitizeChatDirectories } from "./chat-boot-cache";
 import { normalizeChatPermissionMode } from "./chat-permission";
+import { readStatusNote } from "./status-note";
 import type { ChatThread } from "./store";
 
 /** ChatThread → SQLite wire row. Every field stays JSON-safe, so IPC needs no
@@ -56,6 +57,7 @@ export function rowToThread(r: ChatRowWire): ChatThread {
     r.kind === "terminal" || r.kind === "chat" || r.kind === "side" ? r.kind : undefined;
   const providerBinding =
     r.providerBinding?.providerId === r.agentId ? r.providerBinding : undefined;
+  const statusNote = readStatusNote(r.statusNote);
   return {
     id: r.id,
     composerMode: r.composerMode === "design" ? "design" : "code",
@@ -88,5 +90,6 @@ export function rowToThread(r: ChatRowWire): ChatThread {
     ...(r.parentChatId && r.rootChatId
       ? { parentChatId: r.parentChatId, rootChatId: r.rootChatId }
       : {}),
+    ...(statusNote ? { statusNote } : {}),
   };
 }

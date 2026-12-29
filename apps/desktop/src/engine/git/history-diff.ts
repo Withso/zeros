@@ -96,6 +96,7 @@ export function turnHistoryGroups(turns: TurnRow[], onlyPath?: string) {
   for (const [index, turn] of [...turns].reverse().entries()) {
     const endedAt = turn.endedAt ?? turn.startedAt ?? index;
     for (const file of turn.files) {
+      if (file.tooLarge) continue;
       const old = file.oldPath ? paths.get(file.oldPath) : undefined;
       const current = paths.get(file.path);
       const prior = old ?? current;
@@ -172,6 +173,7 @@ export async function historyDiff(
     | "filePath"
     | "oldFilePath"
     | "rawPatch"
+    | "patchOnly"
     | "summaryLimit"
     | "base"
     | "fullContext"

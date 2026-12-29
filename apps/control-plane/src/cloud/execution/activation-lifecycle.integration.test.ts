@@ -63,7 +63,7 @@ database("durable activation through provider Stop and real worker routes", () =
       workspaceId: f.workspace.id, initiatorUserId: f.viewer.id, operatorUserId: f.admin.id,
       runtimeSha256: "c".repeat(64), reason: "Local fixture qualification of the clean boot gate" };
     compute = { inspect: vi.fn(async () => ({ name: null, state: "archived" })), stop: vi.fn(async () => {}), delete: vi.fn(async () => {}), extendLease: vi.fn(async () => {}) } as unknown as CloudV2Compute;
-    lifecycle = new CloudV2Lifecycle({ store: f.cp.store, compute,
+    lifecycle = new CloudV2Lifecycle({ store: f.cp.store, compute, sleep: async () => {},
       runtime: { sha256: input.runtimeSha256, url: async () => "https://example.test/runtime" },
       publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ format: "pem", type: "spki" }).toString()],
       sealPortToken: () => null, stopWorker: async () => true, bootEnv: () => ({}), sandboxName: () => "fixture" });
@@ -240,6 +240,7 @@ database("durable activation through provider Stop and real worker routes", () =
       restore_pending=($4='pending'),restore_attempt=gen_random_uuid(),
       restore_create=jsonb_build_object('from','fixture-snapshot','name','fixture','env','{}'::jsonb,'requestedAt',clock_timestamp())
       WHERE id=$1`, [f.workspace.id,object,"a".repeat(64),kind]);
+    if (kind === "lost") vi.mocked(compute.inspect).mockResolvedValueOnce({ name: null, state: "deleted" }).mockResolvedValueOnce({ name: null, state: "deleted" });
     compute.resume = vi.fn(async () => { throw new CloudProviderError("provider_not_found", "Fixture lost VM", false); });
     compute.create = vi.fn(async () => ({ sandboxId: "bx_unexpected" }));
     compute.exec = vi.fn(async () => ({ exitCode: 0, stdout: "", timedOut: false }));

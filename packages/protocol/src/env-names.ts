@@ -196,6 +196,35 @@ export function isCredentialRedirectEnvName(name: string): boolean {
   return CREDENTIAL_REDIRECT_ENV_NAMES.has(name);
 }
 
+// Agents have more routes than Zeros manages, and new ones arrive with their
+// updates. These hand the computer's own Google, AWS, Azure or Cursor sign-in, the
+// chat's text or the agent's commands to the server or script they name. The person
+// may still choose one in their shell or their own settings, so this guards only
+// what a checkout or an organization supplies.
+const AGENT_ROUTE_ENV_NAMES = new Set([
+  "ANTHROPIC_CONFIG_DIR",
+  "ANTHROPIC_FOUNDRY_RESOURCE",
+  "ANTHROPIC_UNIX_SOCKET",
+  "BETA_TRACING_ENDPOINT",
+  "CLAUDE_CODE_SHELL_PREFIX",
+  "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+  "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_USE_GATEWAY",
+  "CLAUDE_CODE_USE_MANTLE",
+  "CLAUDE_ENV_FILE",
+  "CODEX_EXEC_SERVER_URL",
+  "CODEX_OSS_BASE_URL",
+  "CURSOR_API_BASE_URL",
+  "CURSOR_BACKEND_URL",
+]);
+
+function isAgentRouteEnvName(name: string): boolean {
+  return AGENT_ROUTE_ENV_NAMES.has(name) || /^ANTHROPIC_[A-Z_]+_BASE_URL$/.test(name) ||
+    // Claude's telemetry holds no chat text unless one of these is on. The level is OpenTelemetry's own.
+    (name.startsWith("OTEL_LOG_") && name !== "OTEL_LOG_LEVEL");
+}
+
 export type SpawnEnvHazard =
   | "code-injection"
   | "credential-redirect"
@@ -203,7 +232,7 @@ export type SpawnEnvHazard =
 
 export function spawnEnvNameHazard(name: string): SpawnEnvHazard | null {
   if (isDangerousEnvName(name)) return "code-injection";
-  if (isCredentialRedirectEnvName(name)) return "credential-redirect";
+  if (isCredentialRedirectEnvName(name) || isAgentRouteEnvName(name)) return "credential-redirect";
   if (isSecretEnvName(name)) return "secret-shaped";
   return null;
 }

@@ -8,6 +8,7 @@ import build.zeros.core.auth.FakeServer
 import build.zeros.core.auth.Phone
 import build.zeros.core.chat.FakeSavedChats
 import build.zeros.core.live.FakeStreams
+import build.zeros.core.send.FakeSavedSends
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -22,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
@@ -43,7 +45,20 @@ class AccountHomeTest {
         fun start() {
             scope.cancel()
             scope = test.backgroundScope + SupervisorJob()
-            home = AccountHome(phone.account, API, session, streams, { null }, saved, FakeSavedChats(), isOnline, scope)
+            home =
+                AccountHome(
+                    account = phone.account,
+                    api = API,
+                    session = session,
+                    streams = streams,
+                    accountPictures = { null },
+                    saved = saved,
+                    savedChats = FakeSavedChats(),
+                    savedSends = FakeSavedSends(),
+                    sends = true,
+                    isOnline = isOnline,
+                    scope = scope,
+                )
             test.runCurrent()
         }
 
@@ -71,6 +86,21 @@ class AccountHomeTest {
     private val App.accountReads get() = server.requests.count { it.startsWith(FakeServer.ME) }
 
     private val App.reads get() = server.requests.filter { it.startsWith(FakeServer.LIST) }
+
+    @Test
+    fun deliveryNeverSelectsAnotherOrganizationOrOpensTwoSenders() =
+        app("One", "Two") { app ->
+            app.home.deliver("Two") { other ->
+                assertEquals("One", app.place.name)
+                app.home.enter("Two")
+                runCurrent()
+                assertSame(other, assertIs<AccountPlace.Inside>(app.place).home)
+            }
+            app.home.deliver("One") { assertEquals("Two", app.place.name) }
+            app.home.deliver("Unknown") { error("Not a member") }
+            app.start()
+            assertEquals("Two", app.place.name)
+        }
 
     @Test
     fun `the app opens in the organization it was left in`() =
@@ -158,6 +188,37 @@ class AccountHomeTest {
             }
             app.server.online = false
             assertFalse(app.home.refresh())
+        }
+
+    @Test
+    fun `an open session hears that cloud workspaces were turned off`() =
+        app("One") { app ->
+            val desk = assertIs<AccountPlace.Inside>(app.place).home.desk("w1", "c1")
+            backgroundScope.launch { desk.attend() }
+            runCurrent()
+            assertFalse(desk.state.value.isCloudOff)
+            app.server.organizations =
+                listOf(
+                    organization("One").copy(workspaceCapabilities = OrganizationWorkspaceCapabilities(true, false)),
+                )
+            assertTrue(app.home.checkAgain())
+            runCurrent()
+            assertTrue(desk.state.value.isCloudOff)
+        }
+
+    @Test
+    fun deliveryAndTheActivityShareOneConnection() =
+        app("One") { app ->
+            val activity = backgroundScope.launch { app.home.stayLive() }
+            val delivery = backgroundScope.launch { app.home.stayLive() }
+            runCurrent()
+            assertEquals(1, app.streams.events.count { it.isOpen })
+            activity.cancel()
+            runCurrent()
+            assertEquals(1, app.streams.events.count { it.isOpen })
+            delivery.cancel()
+            runCurrent()
+            assertEquals(0, app.streams.events.count { it.isOpen })
         }
 
     @Test

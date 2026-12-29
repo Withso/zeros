@@ -39,6 +39,7 @@ const pull = {
 
 function fixture(
   respond: (path: string, init: RequestInit) => Response | Promise<Response>,
+  token = "synthetic-user-token",
 ) {
   const assertCurrent = vi.fn(async () => {});
   const fetch = vi.fn(
@@ -56,7 +57,7 @@ function fixture(
   );
   const api = new CloudGithubApi({
     apiBaseUrl: "https://api.github.com",
-    token: "synthetic-user-token",
+    token,
     assertCurrent,
     fetch,
   });
@@ -603,7 +604,7 @@ describe("cloud GitHub API", () => {
       if (path.includes("/statuses")) return Response.json([]);
       if (path === "/repositories/42/branches/main")
         return Response.json({ protection: { required_status_checks: { contexts: ["test"], checks: [] } } });
-      if (path === "/repositories/42/rules/branches/main")
+      if (path.split("?")[0] === "/repositories/42/rules/branches/main")
         return Response.json([
           { type: "required_status_checks", parameters: { required_status_checks: [{ context: "Preview deployment" }] } },
         ]);
@@ -616,6 +617,206 @@ describe("cloud GitHub API", () => {
     ]);
     expect(result.expected).toEqual([{ name: "Preview deployment" }]);
   });
+  it.each(["classic", "ruleset"])("leaves unconfirmed checks unknown when the %s read fails", async unreadable => {
+    let outage = false;
+    const { api } = fixture(path => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/check-runs")) return Response.json({ total_count: 1, check_runs: [{
+        name: "build", status: "completed", conclusion: "failure", details_url: null, html_url: null,
+        started_at: null, completed_at: null, app: { slug: "github-actions" },
+      }] });
+      if (path.includes("/statuses")) return Response.json(["lint", "extra"].map(context => ({
+        context, state: "failure", target_url: null, description: null,
+      })));
+      if (path === "/repositories/42/branches/main")
+        return outage && unreadable === "classic" ? new Response(null, { status: 403 })
+          : Response.json({ protection: { required_status_checks: { contexts: ["lint", "classic pending"] } } });
+      if (path.split("?")[0] === "/repositories/42/rules/branches/main")
+        return outage && unreadable === "ruleset" ? new Response(null, { status: 403 })
+          : Response.json([{ type: "required_status_checks", parameters: {
+            required_status_checks: [{ context: "build" }, { context: "ruleset pending" }],
+          } }]);
+      return Response.json(pull);
+    });
+    expect((await api.checks(target, 7)).checks.map(row => row.required)).toEqual([true, true, false]);
+    outage = true;
+    const result = await api.checks(target, 7);
+    const confirmed = unreadable === "classic" ? "build" : "lint";
+    expect(result.checks.map(row => row.name)).toEqual(["build", "lint", "extra"]);
+    expect(result.checks.find(row => row.name === confirmed)?.required).toBe(true);
+    expect(result.expected).toEqual([{ name: unreadable === "classic" ? "ruleset pending" : "classic pending" }]);
+    expect(result).not.toHaveProperty("partial");
+    for (const row of result.checks.filter(row => row.name !== confirmed)) expect(row).not.toHaveProperty("required");
+  });
+
+  describe("branch rule coverage", () => {
+    const required = (context: string) => ({ type: "required_status_checks", parameters: { required_status_checks: [{ context }] } });
+    const classic = { protected: true, protection: { required_status_checks: { contexts: ["classic"] } } };
+    const full = (size: number) => [required("first"), ...Array.from({ length: size - 1 }, () => ({ type: "deletion" }))];
+    const read = (branch: object, rules: (page: number, size: number) => Response) => {
+      const { api } = fixture(path => {
+        if (path === "/repositories/42") return Response.json(repository);
+        if (path.includes("/check-runs")) return Response.json({
+          total_count: 1, check_runs: [{ name: "build", status: "completed", conclusion: "failure" }],
+        });
+        if (path.includes("/statuses")) return Response.json([]);
+        if (path.endsWith("/branches/main") && !path.includes("/rules/")) return Response.json(branch);
+        if (path.includes("/rules/branches/main")) {
+          const params = new URL(path, "https://api.github.com").searchParams;
+          return rules(Number(params.get("page") ?? 1), Number(params.get("per_page") ?? 30));
+        }
+        return Response.json(pull);
+      });
+      return api.checks(target, 7);
+    };
+
+    it("keeps a failed job required when its rule is on the second page", async () => {
+      const result = await read(classic, (page, size) => Response.json(page === 1 ? full(size) : [required("build")]));
+      expect(result.checks).toMatchObject([{ name: "build", required: true }]);
+      expect(result.expected).toEqual([{ name: "classic" }, { name: "first" }]);
+    });
+
+    it.each(["refused", "limit"])("retains confirmed names and leaves other jobs unknown at a page %s", async reason => {
+      const pages: number[] = [];
+      const result = await read(classic, (page, size) => {
+        pages.push(page);
+        if (page > 1 && reason === "refused") return new Response(null, { status: 403 });
+        return Response.json(page <= 5 ? full(size) : [required("build")]);
+      });
+      expect(result.expected).toEqual([{ name: "classic" }, { name: "first" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+      expect(pages).toEqual(reason === "refused" ? [1, 2] : [1, 2, 3, 4, 5]);
+    });
+
+    it("allows one optional failure on an explicitly unprotected branch when rules are unreadable", async () => {
+      const result = await read({ protected: false }, () => new Response(null, { status: 403 }));
+      expect(result.checks).toMatchObject([{ name: "build", required: false }]);
+      expect(result.expected).toEqual([]);
+      const confirmed = await read({ protected: false }, () => Response.json([required("build")]));
+      expect(confirmed.checks[0]?.required).toBe(true);
+    });
+
+    it("leaves incomplete rule definitions unknown even if the branch read says unprotected", async () => {
+      const result = await read({ protected: false }, () => Response.json([
+        required("first"), { type: "required_status_checks" },
+      ]));
+      expect(result.expected).toEqual([{ name: "first" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+    });
+
+    it("retains classic contexts when the sibling check list is unreadable", async () => {
+      const result = await read({ protection: { required_status_checks: { contexts: ["classic"], checks: null } } },
+        () => Response.json([]));
+      expect(result.expected).toEqual([{ name: "classic" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+    });
+
+    it("keeps valid requirements beside malformed entries in either source", async () => {
+      const result = await read({ protection: { required_status_checks: { contexts: ["classic"], checks: [{}] } } },
+        () => Response.json([{ type: "required_status_checks", parameters: {
+          required_status_checks: [{ context: "first" }, {}],
+        } }]));
+      expect(result.expected).toEqual([{ name: "classic" }, { name: "first" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+    });
+
+    it.each([undefined, {}, { required_status_checks: null }])("keeps missing definitions unknown (%j)", async parameters => {
+      const result = await read(classic, () => Response.json([required("first"), { type: "required_status_checks", parameters }]));
+      expect(result.expected).toEqual([{ name: "classic" }, { name: "first" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+    });
+  });
+
+  describe("with a fine-grained token that GitHub refuses the Checks API", () => {
+    const forbidden = () => Response.json({ message: "Resource not accessible by personal access token" }, { status: 403 });
+    const job = (id: number, name: string, conclusion: string | null) => ({
+      id, name, status: conclusion ? "completed" : "in_progress", conclusion, run_id: 1, steps: [],
+      html_url: `https://github.com/new-owner/project/actions/runs/1/job/${id}`,
+      started_at: "2026-01-01T00:00:00Z", completed_at: conclusion ? "2026-01-01T00:01:00Z" : null,
+    });
+    const paths: string[] = [];
+    const tokenFixture = (overrides: (path: string) => Response | undefined = () => undefined, token = "github_pat_fixture") => {
+      paths.length = 0;
+      return fixture((path) => {
+        paths.push(path);
+        const override = overrides(path);
+        if (override) return override;
+        if (path === "/repositories/42") return Response.json(repository);
+        if (path.includes("/check-runs")) return forbidden();
+        if (path.startsWith("/repositories/42/actions/runs?"))
+          return Response.json({ total_count: 2, workflow_runs: [{ id: 11, status: "completed" }, { id: 12, status: "in_progress" }] });
+        if (path.startsWith("/repositories/42/actions/runs/11/jobs"))
+          return Response.json({ total_count: 2, jobs: [job(101, "lint", "success"), job(103, "test", "failure")] });
+        if (path.startsWith("/repositories/42/actions/runs/12/jobs"))
+          return Response.json({ total_count: 1, jobs: [job(102, "build", null)] });
+        if (path.includes("/statuses"))
+          return Response.json([{ context: "ci/legacy", state: "success", target_url: null, description: null }]);
+        if (path === "/repositories/42/branches/main")
+          return Response.json({ protection: { required_status_checks: { contexts: ["test", "Preview deployment"], checks: [] } } });
+        if (path.split("?")[0] === "/repositories/42/rules/branches/main") return Response.json([]);
+        return Response.json(pull);
+      }, token);
+    };
+
+    it("lists the commit's Actions jobs and statuses, and says the list is partial", async () => {
+      const result = await tokenFixture().api.checks(target, 7, { partial: true });
+      expect(paths).toContain(`/repositories/42/actions/runs?head_sha=${head}&per_page=30`);
+      expect(result.checks).toEqual([
+        { name: "test", checkRunId: 103, status: "completed", conclusion: "failure", required: true, rerunnable: true,
+          detailsUrl: "https://github.com/new-owner/project/actions/runs/1/job/103",
+          startedAt: Date.parse("2026-01-01T00:00:00Z"), completedAt: Date.parse("2026-01-01T00:01:00Z") },
+        expect.objectContaining({ name: "build", checkRunId: 102, status: "in_progress", conclusion: null, completedAt: null }),
+        expect.objectContaining({ name: "lint", checkRunId: 101, conclusion: "success", required: false }),
+        expect.objectContaining({ name: "ci/legacy", conclusion: "success", required: false }),
+      ]);
+      expect(result).toMatchObject({ total: 4, passed: 2, failed: 1, pending: 1 });
+      expect(result.partial).toEqual({ refused: [], unseen: ["Preview deployment"] });
+      expect(result).not.toHaveProperty("expected");
+    });
+
+    it("names the permissions that would show more", async () => {
+      const { api } = tokenFixture((path) =>
+        path.includes("/actions/") || path.includes("/statuses") ? forbidden() : undefined);
+      const result = await api.checks(target, 7, { partial: true });
+      expect(result.checks).toEqual([]);
+      expect(result.partial).toEqual({ refused: ["actions", "statuses"], unseen: ["test", "Preview deployment"] });
+    });
+
+    it("keeps the refusal for a reader that can't tell a partial list from a whole one", async () => {
+      await expect(tokenFixture().api.checks(target, 7)).rejects.toMatchObject({ code: "github_cloud_access_denied" });
+      expect(paths.some((path) => path.includes("/actions/"))).toBe(false);
+    });
+
+    it("reads every job of a large run", async () => {
+      const { api } = tokenFixture((path) => {
+        if (!path.startsWith("/repositories/42/actions/runs/11/jobs")) return undefined;
+        const page = new URL(path, "https://api.github.com").searchParams.get("page");
+        return Response.json({ jobs: page === "1" ? Array.from({ length: 100 }, (_, i) => job(200 + i, `shard ${i}`, "success")) : [job(300, "report", "success")] });
+      });
+      expect((await api.checks(target, 7, { partial: true })).total).toBe(103);
+    });
+
+    it("keeps the whole list when GitHub allows it, as it does in a public repository", async () => {
+      const { api } = tokenFixture((path) =>
+        path.includes("/check-runs") ? Response.json({ total_count: 0, check_runs: [] }) : undefined);
+      const result = await api.checks(target, 7, { partial: true });
+      expect(result).not.toHaveProperty("partial");
+      expect(result.expected).toEqual([{ name: "test" }, { name: "Preview deployment" }]);
+      expect(paths.some((path) => path.includes("/actions/"))).toBe(false);
+    });
+
+    it("still fails for an outage, an organization sign-in and a refusal to any other connection", async () => {
+      const outage = tokenFixture((path) => path.includes("/actions/runs/12/jobs") ? new Response(null, { status: 502 }) : undefined);
+      await expect(outage.api.checks(target, 7, { partial: true })).rejects.toMatchObject({ code: "github_unavailable" });
+      const signIn = tokenFixture((path) =>
+        path.includes("/check-runs") ? new Response(null, { status: 403, headers: { "x-github-sso": "required; url=https://github.com/" } }) : undefined);
+      await expect(signIn.api.checks(target, 7, { partial: true })).rejects.toMatchObject({ code: "github_sso_required" });
+      const app = tokenFixture(undefined, "synthetic-user-token");
+      await expect(app.api.checks(target, 7, { partial: true })).rejects.toMatchObject({ code: "github_cloud_access_denied" });
+      expect(paths.some((path) => path.includes("/actions/"))).toBe(false);
+    });
+  });
+
   it("carries a plain-text reason only for runs that failed, were cancelled, timed out or failed to start", async () => {
     const run = (name: string, conclusion: string, output?: unknown) => ({
       name, status: "completed", conclusion, details_url: null, html_url: null, started_at: null, completed_at: null,

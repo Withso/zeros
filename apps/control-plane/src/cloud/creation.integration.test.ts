@@ -115,6 +115,8 @@ suite("durable cloud create requests", () => {
   it("replays the original status and document after a committed create response was lost", async () => {
     const first = await api()("same-intent"); expect(first.status).toBe(201);
     const original = await first.json();
+    // A new workspace can be pinned at once: no field would read as a server without pins.
+    expect(original.workspace.pinned).toBe(false);
     await store.transition(original.workspace.id, ["creating"], "running");
     // A retry may hit another API process after the Computer has changed.
     await pool.query("UPDATE cloud_v2_computers SET snapshot_name=NULL WHERE org_id=$1", [org]);

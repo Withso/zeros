@@ -6,6 +6,7 @@ import { createContext, useContext } from "react";
 
 import type { DesignTokenType } from "./design-token-catalog";
 import type { DesignTokenListGroup } from "./design-token-picker";
+import { useDesignWordsStore } from "./state/design-words";
 
 /** A picker request from a control that is not an ordinary style field, such
  * as Typography's Style row. */
@@ -62,6 +63,21 @@ export const DesignFieldOverlaysContext = createContext<DesignFieldOverlaysApi>(
 
 export function useDesignFieldOverlays(): DesignFieldOverlaysApi {
   return useContext(DesignFieldOverlaysContext);
+}
+
+/** Where the keys go after a value: the text whose words it styles, else the canvas. */
+export function inspectorCanvasViewport(from: Element): HTMLElement | null {
+  if (from.closest('[data-design-card="words"]')) return useDesignWordsStore.getState().edit?.field.element ?? null;
+  return (from.closest("[data-design-workspace-surface]") ?? document.querySelector("[data-design-workspace-surface]:not([inert])"))
+    ?.querySelector<HTMLElement>("[data-design-canvas-viewport]") ?? null;
+}
+
+/** On Enter the next shortcut can arrive before the save finishes. Fields
+ * inside a popover keep it open and commit on blur. */
+export function finishDesignFieldInput(input: HTMLInputElement): void {
+  const target = input.closest("[data-design-popover]") ? null : inspectorCanvasViewport(input);
+  if (target) target.focus({ preventScroll: true });
+  else input.blur();
 }
 
 /** Alt+Backspace deletes a word in a text input. It resets the field only

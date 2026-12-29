@@ -1,9 +1,11 @@
 // Response shapes follow engine/workspace/service.ts at 4baf69ec. Only the
 // shared protocol is imported by the worker; Local remains a separate runtime.
+import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import { CloudV2MessageRowSchema } from "@zeros/protocol/cloud-v2-relay";
 import { coerceChat } from "../sessions/chat-history";
-import type { SessionStore, WindowCursor } from "../sessions/session-store";
+import { ExpectedHistorySchema, type CutGuard, type ResetUndo, type SessionStore, type WindowCursor } from "../sessions/session-store";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
+import { resettableSpan } from "@zeros/protocol/turns";
 import { TurnService } from "./turns";
 import { randomUUID } from "node:crypto";
 
@@ -15,7 +17,7 @@ export const UNSUPPORTED_CHAT_OPS = [
 
 export interface ChatMutationOptions {
   historyReplacement?: () => boolean;
-  mutate?: <T>(chatId: string, resetContext: boolean, action: () => Promise<T>) => Promise<T>;
+  mutate?: <T>(chatId: string, resetContext: boolean, action: () => Promise<T>, guard?: CutGuard) => Promise<T>;
   switchIdleAgent?: (chatId: string, action: () => Promise<boolean>) => Promise<boolean>;
   files?: <T>(action: () => Promise<T>) => Promise<T>;
 }
@@ -24,15 +26,61 @@ export class ChatService {
   constructor(private readonly store: SessionStore, private readonly scope: WorkspaceScope, private readonly closeChat: (chatId: string) => Promise<void>,
     private readonly turns = new TurnService(store, scope), private readonly mutations: ChatMutationOptions = {}) {}
 
-  private mutate<T>(chatId: string, resetContext: boolean, action: () => Promise<T>): Promise<T> {
+  private guard(params: Record<string, unknown>, fromMsgId: string): CutGuard | undefined {
+    if (params.expectedHistory === undefined) return;
+    const expected = ExpectedHistorySchema.safeParse(params.expectedHistory);
+    if (!expected.success) throw new WorkspaceError("VALIDATION_FAILED", "Invalid expected chat history.");
+    return { fromMsgId, expected: expected.data };
+  }
+
+  private mutate<T>(chatId: string, resetContext: boolean, action: () => Promise<T>, guard?: CutGuard): Promise<T> {
     if (resetContext && !this.mutations.historyReplacement?.()) return unsupported();
-    if (this.mutations.mutate) return this.mutations.mutate(chatId, resetContext, action);
+    if (this.mutations.mutate) return this.mutations.mutate(chatId, resetContext, action, guard);
     return this.closeChat(chatId).then(action);
   }
 
   private files<T>(action: () => Promise<T>): Promise<T> { return this.mutations.files ? this.mutations.files(action) : action(); }
 
-  async handle(op: string, params: Record<string, unknown>): Promise<unknown> {
+  // Neither a delayed HTTPS delivery nor the editor alone may cut history.
+  // Pair them only in this worker, and expire the pair before reporting failure.
+  private readonly edits = new Map<string, { chatId: string; join: (item?: CloudV2PromptDelivery) => Promise<void> }>();
+
+  private prepareEdit(chatId: string, turnId: string, lastMsgId: string, files: boolean) {
+    const expected = { revision: this.store.historyRevision(chatId), userRevision: this.store.userRevision(chatId),
+      lastMsgId, sequence: "0" };
+    if (!this.store.checkCut(chatId, turnId, expected))
+      throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
+    const replacementId = `edit-v1-${randomUUID()}`;
+    let confirmed = false, delivery: CloudV2PromptDelivery | undefined;
+    let decide!: (item?: CloudV2PromptDelivery) => void;
+    const ready = new Promise<CloudV2PromptDelivery | undefined>(resolve => { decide = resolve; });
+    const timer = setTimeout(() => decide(), 15_000);
+    timer.unref();
+    const decision = ready.then(async item => {
+      clearTimeout(timer);
+      if (item) await this.handle("turns.reset", { chatId, turnId, edit: true,
+        expectedHistory: { ...expected, sequence: item.receipt.sequence },
+        mode: files ? "filesAndTranscript" : "transcriptOnly" }, undefined, item);
+    }).finally(() => this.edits.delete(replacementId));
+    this.edits.set(replacementId, { chatId, join: item => {
+      if (item) delivery = item;
+      else confirmed = true;
+      if (confirmed && delivery) decide(delivery);
+      return decision;
+    } });
+    return { replacementId };
+  }
+
+  async acceptEdit(delivery: CloudV2PromptDelivery) {
+    const { chatId, userMessageId } = delivery.payload;
+    const edit = this.edits.get(userMessageId);
+    if (edit?.chatId === chatId) await edit.join(delivery);
+    const entry = this.store.receipt(chatId, `outbox:${userMessageId}`);
+    if (!entry) throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
+    return entry;
+  }
+
+  async handle(op: string, params: Record<string, unknown>, client?: { cutRevision?: boolean }, delivery?: CloudV2PromptDelivery): Promise<unknown> {
     this.scope.assertId(params.workspaceId);
     if (params.folder !== undefined) this.scope.folder(params.folder);
     const number = (key: string): number | undefined => typeof params[key] === "number" && Number.isFinite(params[key]) ? params[key] : undefined;
@@ -41,47 +89,99 @@ export class ChatService {
       case "turns.get": case "turns.list": case "turns.diff": case "turns.commits": return this.turns.handle(op, params);
       case "turns.reset": {
         const id = chatId(), turnId = reqString(params, "turnId"), mode = params.mode ?? "filesAndTranscript";
+        if (mode === "prepareEdit") {
+          if (!this.mutations.historyReplacement?.()) return unsupported();
+          return this.prepareEdit(id, turnId, reqString(params, "lastMsgId"), params.files === true);
+        }
+        if (mode === "editResult") {
+          const key = reqString(params, "replacementId"), edit = this.edits.get(key);
+          if (edit?.chatId === id) await edit.join();
+          return this.store.editResult(id, key) ?? {};
+        }
         if (!["filesAndTranscript", "filesOnly", "transcriptOnly"].includes(String(mode)))
           throw new WorkspaceError("VALIDATION_FAILED", "Invalid turn reset mode.");
         const truncate = mode !== "filesOnly";
+        const editing = truncate && params.edit === true;
+        const guard = this.guard(params, turnId);
+        if (guard && delivery) guard.preserveQueue = true;
+        if (guard && !truncate) throw new WorkspaceError("VALIDATION_FAILED", "A history check requires a transcript reset.");
+        const replay = () => {
+          const saved = guard && this.store.previousReset(id, turnId, guard.expected, mode === "transcriptOnly");
+          if (!saved) throw new WorkspaceError("VALIDATION_FAILED", "This turn is no longer available.");
+          return { applied: [], conflicts: [], skipped: [], ...saved.outcomes, resetId: saved.resetId, resetPaths: saved.paths,
+            truncated: 0, preResetSnapshot: saved.snapshot, postResetSnapshot: saved.postSnapshot };
+        };
+        if (guard && (!this.store.checkCut(id, turnId, guard.expected) || !editing && !this.store.turnRecord(id, turnId))) return replay();
         return this.mutate(id, truncate, async () => {
           const turn = this.store.turnRecord(id, turnId);
-          if (!turn || truncate && !this.store.history(id).some(row => row.msgId === turnId))
-            throw new WorkspaceError("VALIDATION_FAILED", "This turn is no longer available.");
-          const span = this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord);
+          if (editing && !turn && !delivery) {
+            const truncated = await this.store.truncateMessages(id, turnId, guard?.expected);
+            return { applied: [], conflicts: [], skipped: [], resetId: "", resetPaths: [], truncated, preResetSnapshot: null };
+          }
+          // A duplicate may have waited for the first reset to finish.
+          if (!turn && !delivery || truncate && !this.store.history(id).some(row => row.msgId === turnId)) return replay();
+          const span = !turn ? [] : resettableSpan(this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord));
           const resetPaths = [...new Set(span.flatMap(item => item.files.map(file => file.path)))];
           return this.files(async () => {
             const resetUuid = randomUUID();
-            const result = mode === "transcriptOnly" ? { applied: [], conflicts: [], skipped: [], preResetSnapshot: null, postResetSnapshot: null }
-              : await this.turns.reset(id, resetUuid, span);
             const resetId = `reset-${resetUuid}`;
-            const truncated = await this.store.saveReset(id, { resetId, snapshot: result.preResetSnapshot,
-              postSnapshot: result.postResetSnapshot, paths: resetPaths, rows: [], turns: [] }, truncate ? turnId : undefined);
+            let result: Awaited<ReturnType<TurnService["reset"]>> = {
+              applied: [], conflicts: [], skipped: [], preResetSnapshot: null, postResetSnapshot: null };
+            const reset: ResetUndo = {
+              ...(editing && { replacementId: delivery?.payload.userMessageId ?? randomUUID() }),
+              resetId, snapshot: null, postSnapshot: null, paths: resetPaths, rows: [], turns: [],
+              ...(guard ? { expectedHistory: guard.expected, ...(mode === "transcriptOnly" ? { transcriptOnly: true } : {}) } : {}) };
+            const apply = async () => {
+              if (mode === "transcriptOnly" || !turn) return;
+              result = await this.turns.reset(id, resetUuid, span);
+              if (guard) reset.outcomes = { applied: result.applied, conflicts: result.conflicts, skipped: result.skipped };
+              reset.paths = result.undoPaths ?? [];
+              reset.snapshot = result.preResetSnapshot;
+              reset.postSnapshot = result.postResetSnapshot;
+            };
+            if (!guard) await apply();
+            let truncated;
+            try { truncated = await this.store.saveReset(id, reset, truncate ? turnId : undefined, guard ? apply : undefined, delivery); }
+            catch (error) {
+              if (delivery && reset.snapshot) {
+                const undone = await this.turns.undo(reset.snapshot, reset.paths, reset.postSnapshot, span).catch(() => null);
+                if (!undone || undone.some(row => row.result === "skipped" || row.result === "conflict"))
+                  throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Couldn’t undo the reset");
+              }
+              throw error;
+            }
             await this.turns.prune(id).catch(() => {});
-            return { ...result, resetId, resetPaths, truncated };
+            return { ...result, resetId, resetPaths: reset.paths, truncated, ...(editing && { replacementId: reset.replacementId }) };
           });
-        });
+        }, guard);
       }
       case "turns.undoReset": {
         const resetId = reqString(params, "resetId"), saved = this.store.resetRecord(resetId);
         if (!saved) return { restored: [], transcriptRestored: false, messagesRestored: 0 };
+        const guard = this.store.editUndoGuard(saved.chatId, saved.record, params.sequence);
+        if (saved.record.replacementId && !guard) return { restored: [], transcriptRestored: false, messagesRestored: 0 };
         return this.mutate(saved.chatId, !!saved.record.rows.length, () => this.files(async () => {
           const current = this.store.resetRecord(resetId);
           if (!current) return { restored: [], transcriptRestored: false, messagesRestored: 0 };
           const { record, chatId: id } = current;
-          const restored = record.snapshot ? await this.turns.undo(record.snapshot, record.paths, record.postSnapshot) : [];
-          const result = await this.store.undoReset(id, resetId);
+          let restored: Awaited<ReturnType<TurnService["undo"]>> = [];
+          const result = await this.store.undoReset(id, resetId, async () => {
+            if (record.snapshot) restored = await this.turns.undo(record.snapshot, record.paths, record.postSnapshot,
+              record.turns.length ? record.turns : this.store.turnRecords(id, { resettableOnly: true }));
+          });
           await this.turns.prune(id).catch(() => {});
           return { restored, ...result, chatId: id };
-        }));
+        }), guard);
       }
       case "messages.truncateFrom": {
         const id = chatId(), from = reqString(params, "fromMsgId");
+        const guard = this.guard(params, from);
+        if (guard && !this.store.checkCut(id, from, guard.expected)) return { removed: 0 };
         return this.mutate(id, true, async () => {
-          const removed = await this.store.truncateMessages(id, from);
+          const removed = await this.store.truncateMessages(id, from, guard?.expected);
           await this.turns.prune(id).catch(() => {});
           return { removed };
-        });
+        }, guard);
       }
       case "chats.list": return { ...this.store.list(), chatFeed: this.store.chatFeed() };
       case "chats.changes": {
@@ -114,7 +214,9 @@ export class ChatService {
       }
       case "messages.window": {
         const id = chatId(), before = number("before"), maxBytes = this.partBytes(params);
-        const extra = { ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}),
+        const extra = { ...(this.mutations.historyReplacement?.() ? {
+          historyState: this.store.historyState(id), ...(client?.cutRevision ? { cutRevision: true, userRevision: this.store.userRevision(id) } : {}),
+        } : {}),
           // The latest window holds every transcript change up to this number; messages.changes continues from it.
           ...(before === undefined ? { messageFeed: this.store.messageFeed(id) } : {}) };
         // A reader that bounds its replies gets parts; any other reply is unchanged.
@@ -137,7 +239,8 @@ export class ChatService {
         if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new WorkspaceError("VALIDATION_FAILED", "Invalid message change number.");
         // History state is negotiated exactly as for messages.window, so a rebuilt window carries the same field.
         return { ...this.store.messageChangesSince(id, epoch, after, number("limit"), this.partBytes(params)),
-          ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
+          ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id),
+            ...(client?.cutRevision ? { userRevision: this.store.userRevision(id) } : {}) } : {}) };
       }
       case "messages.search": return this.store.search(params.query, params.limit, params.chatId === undefined ? undefined : chatId());
       case "messages.windowOlder": {

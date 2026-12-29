@@ -5,12 +5,12 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentAgentsListMessage, BridgeRegistryAgent } from "../../../platform/bridge/messages";
 import { isSelectableAgent } from "../agent-runnable";
-const mock = vi.hoisted(() => ({ request: vi.fn(), fetch: vi.fn(), refreshListeners: new Set<(scope?: ReadonlySet<string>) => void>() }));
+const mock = vi.hoisted(() => ({ status: null as string | null, request: vi.fn(), fetch: vi.fn(), refreshListeners: new Set<(scope?: ReadonlySet<string>) => void>() }));
 vi.mock("../../../platform/bridge/active-bridge", () => ({
   getActiveBridge: () => ({ request: mock.request }),
 }));
 vi.mock("../../../state/cloud-workspace-catalog", () => ({
-  cloudWorkspaceDocument: () => null,
+  cloudWorkspaceDocument: () => mock.status && { status: mock.status },
   subscribeCloudWorkspaces: () => () => {},
   subscribeCloudWorkspaceRefresh: (listener: (scope?: ReadonlySet<string>) => void) => { mock.refreshListeners.add(listener); return () => mock.refreshListeners.delete(listener); },
 }));
@@ -19,6 +19,7 @@ import {
   creatorRevisionInvalidations,
   hasConfirmedWorkspaceAgents,
   useWorkspaceAgents,
+  useWorkspaceAgentsRead,
   warmCloudAgentRegistry,
   workspaceAgentsSnapshot,
 } from "../workspace-agent-registry";
@@ -169,6 +170,36 @@ describe("workspace agent registry", () => {
     resolve({ type: "AGENT_AGENTS_LIST", agents: [{ id: "codex", installed: true }] });
     await pending;
     expect(workspaceAgentsSnapshot(a)).toBeNull();
+  });
+});
+
+describe("a cloud workspace's agents before its first answer", () => {
+  it("tells a waking workspace, a read on its way and one that failed apart, and reads again when asked", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const root = createRoot(document.createElement("div"));
+    let read!: ReturnType<typeof useWorkspaceAgentsRead>;
+    function Probe({ folder }: { folder: string }) { read = useWorkspaceAgentsRead(folder); return null; }
+    const show = async (folder: string) => { await act(async () => root.render(createElement(Probe, { folder }))); return read; };
+    const replies: { resolve(value: unknown): void; reject(error: Error): void }[] = [];
+    mock.request.mockImplementation(() => new Promise((resolve, reject) => replies.push({ resolve, reject })));
+    try {
+      mock.status = "starting";
+      expect(await show(b)).toMatchObject({ agents: null, waking: true, failed: false });
+      expect(replies).toHaveLength(0);
+      mock.status = "ready";
+      expect(await show(b)).toMatchObject({ agents: null, waking: false, failed: false });
+      await act(async () => replies[0]!.reject(new Error("unreachable")));
+      expect(read).toMatchObject({ agents: null, waking: false, failed: true });
+      // The failure stands until the next read has answered.
+      await act(async () => read.retry());
+      expect([replies.length, read.failed]).toEqual([2, true]);
+      await act(async () => replies[1]!.resolve({ type: "AGENT_AGENTS_LIST", agents: workerAgents }));
+      expect(read).toMatchObject({ agents: workerAgents, waking: false, failed: false });
+      expect(await show("/local/personal")).toMatchObject({ waking: false, failed: false });
+    } finally {
+      mock.status = null;
+      act(() => root.unmount());
+    }
   });
 });
 

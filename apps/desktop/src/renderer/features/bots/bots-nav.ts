@@ -1,11 +1,12 @@
 // Where the owner is within Bots, per owner and organization: the Bot open in
-// the main area or All Bots, the directory tab and search, unsent drafts and
-// the creator. The selected Bot is durable so reopening Zeros returns to it;
+// the main area or All Bots, the directory tab and search, unsent drafts with
+// the model picked for them, and the creator. The selected Bot is durable so reopening Zeros returns to it;
 // it is validated against the current list before use.
 
 import { useSyncExternalStore } from "react";
 
-import type { BotsTab } from "./bots-model";
+import type { BotAvatarConfig } from "./avatar";
+import type { BotsTab, ModelChoice } from "./bots-model";
 
 export interface BotsNavState {
   /** The Bot open in the main area; null shows All Bots or the empty state. */
@@ -19,6 +20,18 @@ export interface BotsNavState {
   general: string | null;
 }
 
+/** What the open New Bot holds. It outlives the dialog while the owner is in
+ * Settings, and ends when New Bot closes or creates its Bot. */
+export interface NewBotDraft {
+  avatar?: BotAvatarConfig;
+  name?: string;
+  choice?: ModelChoice | null;
+  seed?: number;
+  /** One key per exact request: a retry of the same input reuses it. `known` are
+   * the Bots there before it; `open` while no answer said whether it was saved. */
+  attempt?: { key: string; body: string; known: string[]; open: boolean };
+}
+
 const STORAGE_KEY = "zeros.bots.selection";
 const MAX_REMEMBERED = 32;
 
@@ -28,6 +41,8 @@ const EMPTY: BotsNavState = Object.freeze({
 
 const states = new Map<string, BotsNavState>();
 const drafts = new Map<string, string>();
+const picks = new Map<string, ModelChoice>();
+const newBots = new Map<string, NewBotDraft>();
 const listeners = new Set<() => void>();
 
 function readRemembered(): Record<string, string> {
@@ -70,6 +85,7 @@ export function updateBotsNav(scope: string, patch: Partial<BotsNavState>): void
   const next = { ...previous, ...patch };
   if (Object.keys(patch).every((key) => Object.is(previous[key as keyof BotsNavState], next[key as keyof BotsNavState]))) return;
   states.set(scope, next);
+  if (!next.creator) newBots.delete(scope);
   if (next.selected !== previous.selected) remember(scope, next.selected);
   for (const listener of listeners) listener();
 }
@@ -117,11 +133,33 @@ export function setBotDraft(key: string, text: string): void {
   else drafts.delete(key);
 }
 
+/** The model picked for the next message, beside its draft. Null: none is. */
+export function botPick(key: string): ModelChoice | null {
+  return picks.get(key) ?? null;
+}
+
+export function setBotPick(key: string, choice: ModelChoice | null): void {
+  if (choice) picks.set(key, choice);
+  else if (!picks.delete(key)) return;
+  for (const listener of listeners) listener();
+}
+
+export const useBotPick = (key: string): ModelChoice | null =>
+  useSyncExternalStore(subscribeBotsNav, () => botPick(key), () => null);
+
+/** The open New Bot's own record: the dialog writes into it as the owner edits. */
+export function newBotDraft(scope: string): NewBotDraft {
+  const draft = newBots.get(scope) ?? {};
+  if (getBotsNav(scope).creator) newBots.set(scope, draft);
+  return draft;
+}
+
 /** Owner or organization change: forget that scope's in-memory state. */
 export function forgetBotsScope(scope: string): void {
   states.delete(scope);
+  newBots.delete(scope);
   const prefix = scope.slice(0, -1);
-  for (const key of [...drafts.keys()]) if (key.startsWith(prefix)) drafts.delete(key);
+  for (const kept of [drafts, picks]) for (const key of [...kept.keys()]) if (key.startsWith(prefix)) kept.delete(key);
   remember(scope, null);
   for (const listener of listeners) listener();
 }

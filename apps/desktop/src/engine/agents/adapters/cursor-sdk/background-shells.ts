@@ -39,8 +39,14 @@ export class CursorBackgroundShells {
   private again = false;
   private timer?: NodeJS.Timeout;
   private closed = false;
+  private confirmed?: boolean;
+
+  get confirmedIdle(): boolean {
+    return this.confirmed === true && !this.closed && !this.running.size && !this.stopping.size && !this.flight;
+  }
 
   constructor(private readonly options: {
+    onScanRecovered?(): void;
     home: string; cwd: string; dataDir?: string; cursor(): number | undefined; changed(): void; processes?: () => Promise<Processes>; pollMs?: number;
   }) {
     const configured = options.dataDir?.trim() ? path.resolve(options.cwd, options.dataDir) : undefined;
@@ -55,7 +61,17 @@ export class CursorBackgroundShells {
     if (this.closed) return Promise.resolve();
     this.again = true;
     return this.flight ??= (async () => {
-      try { while (this.again && !this.closed) { this.again = false; await this.read(); } }
+      try {
+        while (this.again && !this.closed) {
+          this.again = false;
+          const recovering = this.confirmed === false;
+          this.confirmed = false;
+          const pid = this.options.cursor();
+          const complete = await this.read();
+          this.confirmed = complete && pid !== undefined && this.options.cursor() === pid;
+          if (recovering && this.confirmed && !this.closed) this.options.onScanRecovered?.();
+        }
+      }
       catch { /* Without a list of processes nothing is known to have begun or ended. */ }
       finally { this.flight = undefined; this.schedule(); }
     })();
@@ -96,17 +112,24 @@ export class CursorBackgroundShells {
 
   private processes(): Promise<Processes> { return (this.options.processes ?? readProcesses)(); }
 
-  private async read(): Promise<void> {
+  private async read(): Promise<boolean> {
     const cursor = this.options.cursor();
-    const files = cursor === undefined ? [] : await ownedTranscriptPath(this.root, this.folder).then(folder => readdir(folder)).catch(() => []);
+    const files = cursor === undefined ? [] : await ownedTranscriptPath(this.root, this.folder).then(folder => readdir(folder)).catch(error => {
+      if (error?.code === "ENOENT") return [];
+      throw error;
+    });
+    let complete = true;
     const records = [];
     for (const file of files) if (/^\d{1,12}\.txt$/.test(file)) {
       const record = await this.record(file, true);
+      // A partial header or failed read cannot prove that no shell is
+      // running. Keep reconciling the other records for the task list.
+      if (record === undefined) complete = false;
       if (record && !this.known(file, record.pid)) records.push({ file, ...record });
     }
-    if (!records.length && !this.running.size) return;
+    if (!records.length && !this.running.size) return complete;
     const processes = await this.processes();
-    if (this.closed) return;
+    if (this.closed) return false;
     let changed = false;
     for (const [taskId, shell] of this.running) if (processes.get(shell.pid)?.start !== shell.start) {
       this.running.delete(taskId);
@@ -122,18 +145,19 @@ export class CursorBackgroundShells {
       changed = true;
     }
     if (changed) this.options.changed();
+    return complete;
   }
 
   private known(file: string, pid: number): boolean {
     return [...this.running.values(), ...this.ended.values()].some(shell => shell.file === file && shell.pid === pid);
   }
 
-  /** `fresh`: nothing for one from before this chat's Cursor started. */
+  /** null excludes a known old file. undefined leaves ownership unknown. */
   private async record(file: string, fresh = false) {
     const entry = await openOwnedTranscript(this.root, path.join(this.folder, file)).catch(() => undefined);
     if (!entry) return;
     try {
-      if (fresh && entry.stat.mtimeMs < this.since) return;
+      if (fresh && entry.stat.mtimeMs < this.since) return null;
       const { size } = entry.stat, read = async (from: number, length: number) => {
         const bytes = Buffer.alloc(length);
         return bytes.subarray(0, (await entry.handle.read(bytes, 0, length, from)).bytesRead);

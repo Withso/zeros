@@ -22,7 +22,7 @@ export function CreatePage({ context, children, dialogs, panel, computer }: {
           <p id="create-workspace-description" className="sr-only">Pick a repository and describe a task.</p>
           {dialogs}
           {/* Project and source belong to the selected owner, even during a cold read. */}
-          <div data-dispatcher-context="" className="flex min-w-0 items-center gap-1 px-1">{context}</div>
+          <div data-dispatcher-context="" className="@container/create-context flex min-w-0 items-center gap-1 px-1">{context}</div>
           {children}
         </div>
       </div>

@@ -1,9 +1,17 @@
+import { driveFolders } from "../drive/folders";
+import { TranscriptPage, readRowPart } from "./transcript-page";
 import { saveLocalChats, type LocalTranscriptWriter } from "./local-chat-binding";
+import { ChatErasures } from "./chat-erasure";
+import {
+  deleteChatIfUnused, deleteRepositoryReviewComments, hideChatsForErasure, isRepositoryFolder, repositoryChats, repositoryFolders,
+  workspaceChats, type ChatErasure,
+} from "../db/chat-deletion";
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
 import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
 import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
+import { workspaceBaseRefresh } from "../git/workspace-base-refresh";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
 import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, changeStoredMcpAccount, mcpAccountSignIn, deleteMcpServer, listStoredMcpAccounts, listStoredMcpUsedIn, mcpAccountInputSchema, mcpAccountsInputSchema, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, mcpSetLogoInputSchema, mcpSetUsedInInputSchema, mcpUsedInInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, setStoredMcpLogo, setStoredMcpUsedIn, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
@@ -49,7 +57,7 @@ import {
   turnHistoryCursorSchema,
 } from "@zeros/protocol/changes-history";
 import { historyDiff, listHistoryCommitLinks, listHistoryTurns } from "../git/history-diff";
-import { isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT } from "@zeros/protocol/turns";
+import { skippedIdentities, resetCount, resettableSpan, isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT } from "@zeros/protocol/turns";
 import {
   getPrInlineReview,
   getPrReviewDiff,
@@ -64,6 +72,7 @@ import {
   prThreadResolveSchema,
   prApproveSchema,
 } from "@zeros/protocol/github-review";
+import { GithubIssueNumberSchema, GithubIssueSearchSchema } from "@zeros/protocol/github-issues";
 
 import {
   sessionToolQuerySchema,
@@ -173,6 +182,8 @@ import {
   getRepositoryOwnerAvatar,
   getWorkspaceRepoAccess,
   createWorkspace,
+  checkWorkspaceFork,
+  forkWorkspace,
   prepareWorkspaceCreate,
   enterDesignMode,
   exitDesignMode,
@@ -220,6 +231,8 @@ import {
   type DiffMode,
   type SetupInfo,
   type SetupTarget,
+  type CreateWorkspaceInput,
+  type WorkspaceForkRequest,
 } from "../git";
 import { resolveRepoScript, resolveRunActions } from "../settings/repo-scripts";
 import { isRunSessionId, runActionOneShot } from "@zeros/protocol/run-actions";
@@ -266,6 +279,8 @@ import {
   createWorkspaceFromBranch,
   getCreateWorkspaceFromBranchStatus,
   proposeBranchRename,
+  getIssue,
+  listIssues,
   listPrs,
   listRepositoryBranches,
   listUserRepositories,
@@ -278,15 +293,24 @@ import {
   type DetectedTool,
 } from "../git";
 import {
+  checkWorkspaceArchive,
   deleteWorkspaceSnapshot,
   recoverMissingWorkspace,
   getWorkspaceRecoveryInfo,
+  reconnectRepository,
+  workspacePathIsAbsent,
   locateWorkspaceFolder,
   reconcileReaddedRepoWorkspaces,
+  repositoryRemovalWorkspaces,
+  verifyRemovalOwner,
 } from "../git/worktree";
+import { ArchiveLossSchema } from "@zeros/protocol/remote-archive";
+import { removalChangeCount } from "../git/diff";
 import { readWorkspaceFile, isSensitiveRepoPath } from "../files/read-file";
 import { readWorkspaceMediaRange } from "../files/file-media";
+import { searchFiles } from "../files/file-search";
 import { writeWorkspaceFile } from "../files/write-file";
+import { encodedSave } from "@zeros/protocol/text-encoding";
 import { transferContextAttachment } from "../files/attachment-transfer";
 import {
   externalizeLegacyMessageImages,
@@ -348,10 +372,13 @@ import { designRegistrationsAtGitRef } from "../design/metadata-git";
 import { repoPathOverlapsDesignRoot as sharedRepoPathOverlapsDesignRoot } from "../design/path-authority";
 import { withDesignWorkspaceMutation } from "../design/document-write-lock";
 import { initializeWorkspaceDesign } from "../git/design-mode";
+import { fetchLfsFiles, lfsFileState } from "../git/lfs-files";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { reconcileGithubRepository } from "../git/github-repository";
 import { answerGithubHttpsOffer } from "../git/github-https-fallback";
 import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
+import { FILE_SEARCH_ENDED_CODE, FileSearchParamsSchema } from "@zeros/protocol/file-search";
+import { FileSearches } from "@zeros/protocol/file-search-pages";
 import { unfenceDesignDirectory } from "../design/workspace-lock";
 
 import { forgetDesignScreenshots } from "../design/screenshots";
@@ -402,12 +429,16 @@ import {
   WINDOW_MAX_ROWS,
   windowChatMessagesPage,
   windowOlderChatMessages,
+  previousMessageHeader,
+  windowToolMessage,
   listChatPromptIndex,
   upsertChatMessagesBulk,
+  searchChats,
   searchMessages,
   clearChatMessages,
   truncateChatMessagesFrom,
   getChatMessagesFrom,
+  listChatMessagesAfterOrd,
   maxChatMessageOrd,
   reinsertChatMessages,
   listChatMessagesSince,
@@ -419,6 +450,7 @@ import {
   deleteTurnsFrom,
   deleteTurnsForChat,
   getRawTurnsFrom,
+  toTurnRow,
   reinsertTurns,
 } from "../db/turns";
 import {
@@ -438,6 +470,9 @@ import {
 /** How many reset-undo records to retain per chat (lock-step with the pre-reset
  *  snapshot cap RESET_SNAPSHOT_KEEP). */
 const RESET_UNDO_KEEP = 5;
+
+/** Serializes a change of a chat with the start and end of its agent; `retire` stops the one that runs. */
+type ConversationBarrier = <T>(chatId: string, apply: (retire: () => Promise<void>) => Promise<T>) => Promise<T>;
 
 /** Sentinel id for the project's primary checkout (the engine root). */
 export const LOCAL_MAIN_WORKSPACE_ID = "local-main";
@@ -689,6 +724,7 @@ const WRITE_OPS = new Set<string>([
  * WRITE_OPS is a remote-security allowlist, and widening it would accidentally
  * expose local-only Git controls to relay clients. */
 const LIFECYCLE_GATED_WORKSPACE_OPS = new Set<string>([
+  "workspace.baseRefresh",
   "design.directory.change",
   "design.page.create",
   "design.page.rename",
@@ -855,6 +891,30 @@ const SERIALIZED_GIT_MUTATION_OPS = new Set<string>([
   "workspace.continueOnNewBranch",
   "workspace.proposeBranchName",
   "detach.start",
+]);
+
+/** Serialized ops that write files into the checkout, also when they stop halfway. Git LFS files follow after them. */
+const FILE_WRITING_GIT_OPS = new Set<string>([
+  "git.discard",
+  "git.discardHunk",
+  "git.pull",
+  "git.rebase",
+  "git.stashSave",
+  "git.stashPop",
+  "git.stashApply",
+  "git.checkoutBranch",
+  "git.createBranch",
+  "git.reset",
+  "git.restore",
+  "git.merge",
+  "git.cherryPick",
+  "git.revert",
+  "git.continue",
+  "git.abort",
+  "turns.reset",
+  "turns.undoReset",
+  "workspace.continueOnNewBranch",
+  "workspace.setWorkingDirectories",
 ]);
 
 /** These handlers write the active document or its canvas context. Resolve
@@ -1453,6 +1513,18 @@ function localCreatePullRequest(value: unknown) {
     ...(headRepository !== undefined ? { headRepository } : {}),
   };
 }
+
+/** A fork names only the workspace it copies. The engine finds the commit, the base branch and the files itself. */
+function localCreateFork(params: Params): WorkspaceForkRequest | undefined {
+  if (params.fork === undefined) return undefined;
+  const own = ["baseBranch", "basePullRequest", "continueSource", "targetBranch", "setupScript", "copyPaths", "symlinkPaths"];
+  if (!params.fork || typeof params.fork !== "object" || Array.isArray(params.fork) ||
+      own.some((name) => params[name] !== undefined) || workspaceKind(params) === "design") {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Invalid workspace fork" });
+  }
+  const fork = params.fork as Params;
+  return { workspaceId: reqStr(fork, "workspaceId"), leaveBehind: optStrArr(fork, "leaveBehind") ?? [] };
+}
 const strArr = (p: Params, k: string): string[] =>
   Array.isArray(p[k])
     ? (p[k] as unknown[]).filter((x): x is string => typeof x === "string")
@@ -1463,9 +1535,21 @@ interface DesignTerritoryTransitionTarget {
   designDirectory: string;
 }
 
+function archiveAnswers(params: Params) {
+  return {
+    keepBranch: optBool(params, "keepBranch"),
+    confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
+    confirmedLoss: ArchiveLossSchema.safeParse(params.confirmedLoss).data,
+    confirmedSubmodules: Array.isArray(params.confirmedSubmodules)
+      ? params.confirmedSubmodules.filter((name): name is string => typeof name === "string") : undefined,
+  };
+}
+
 export class WorkspaceService {
   private readonly catalogReader = new DesignCatalogReader();
   private readonly previewJobs = new DesignPreviewJobs();
+  private readonly fileSearches = new FileSearches(async (request, push, signal) =>
+    searchFiles(this.resolveReadCwd(request.workspaceId, false), request, push, signal));
   private readonly designRouteHost: DesignWorkspaceRouteHost = {
     readDesignNavigation: (workspaceId, remote, hostLocalResources, options) =>
       this.withDesignReadWorkspace(workspaceId, remote, async ({ workspace, root, designDirectory }) => {
@@ -1517,6 +1601,9 @@ export class WorkspaceService {
         mutation: () => Promise<unknown>,
       ) => Promise<unknown>)
     | null = null;
+
+  /** Finishes deleted chats in the background, also those of an earlier run. */
+  readonly chatErasures = new ChatErasures();
 
   constructor(private readonly root: string) {
     // v11: hand the chats DB layer an authoritative folder→workspaceId resolver
@@ -2020,6 +2107,8 @@ export class WorkspaceService {
    * archive/delete drains before snapshot/removal. Rowless local-main targets
    * are returned too but harmless: no workspace lifecycle ever reaps them. */
   lifecycleMutationWorkspaceId(op: string, params: Params = {}): string | null {
+    // A fork reads the whole checkout it copies, which must not be archived meanwhile.
+    if (op === "workspace.create") return optStr((params.fork ?? {}) as Params, "workspaceId") ?? null;
     if (!LIFECYCLE_GATED_WORKSPACE_OPS.has(op)) return null;
     if (
       op === "turns.reset" ||
@@ -2109,6 +2198,75 @@ export class WorkspaceService {
       }
     }
     return Array.from(targets.values());
+  }
+
+  /** Also forgets the apps and simulators this chat was allowed to use. */
+  private async releaseChatTools(chatId: string, workspaceId: string | null | undefined): Promise<void> {
+    if (!workspaceId) return;
+    const owner: ComputerUseOwner = {
+      workspaceId: workspaceId as ComputerUseOwner["workspaceId"],
+      conversationId: chatId as ComputerUseOwner["conversationId"],
+    };
+    await Promise.all([
+      releaseZerosBrowserConversation(workspaceId, chatId).catch(() => false),
+      releaseZerosComputerUse(owner, "retire").catch(() => false),
+      releaseZerosDeviceUse(owner, "retire").catch(() => false),
+    ]);
+  }
+
+  /** Stop the agents of these chats and hold back new ones until `run` is through. When one cannot be stopped,
+   *  `run` does not start. */
+  private async withChatsStopped<T>(
+    chatIds: readonly string[],
+    barrier: ConversationBarrier | undefined,
+    run: () => T | Promise<T>,
+  ): Promise<T> {
+    let release!: () => void;
+    const finished = new Promise<void>((resolve) => { release = resolve; });
+    const held: Promise<void>[] = [];
+    try {
+      await Promise.all(chatIds.map(async (id) => {
+        if (barrier) await new Promise<void>((stopped, failed) => {
+          held.push(barrier(id, async (retire) => {
+            await retire();
+            stopped();
+            await finished;
+          }).catch(failed));
+        });
+        await this.releaseChatTools(id, getChatLocation(id)?.workspaceId);
+      }));
+      return await run();
+    } finally {
+      release();
+      await Promise.all(held);
+    }
+  }
+
+  /** The same for the chats that `select` finds. One that comes while others are stopped is stopped too: `run` gets the
+   *  chats of the same moment, none of them with an agent. */
+  private async withSelectedChatsStopped<T>(
+    select: () => ChatErasure[],
+    barrier: ConversationBarrier | undefined,
+    run: (chats: ChatErasure[]) => T,
+  ): Promise<T> {
+    const stopped = new Set<string>();
+    const next = (): T | Promise<T> => {
+      const chats = select(), others = chats.map((chat) => chat.chatId).filter((id) => !stopped.has(id));
+      if (others.length === 0) return run(chats);
+      for (const id of others) stopped.add(id);
+      return this.withChatsStopped(others, barrier, next);
+    };
+    return next();
+  }
+
+  /** The folders of the repositories that are being removed with their chats. */
+  private readonly removedFolders = new Set<readonly string[]>();
+
+  /** No agent may start there. A workspace that is being deleted is refused by its lifecycle. */
+  isBeingRemoved(folderOf: () => string | undefined): boolean {
+    if (this.removedFolders.size === 0) return false;
+    const folder = folderOf();
+    return !!folder && [...this.removedFolders].some((folders) => isRepositoryFolder(folder, folders));
   }
 
   /** Clamp a settings op's repo target: a REMOTE client may only address a
@@ -2733,10 +2891,7 @@ export class WorkspaceService {
       catalogAdmission?: DesignCatalogAdmission;
       /** Serialize transcript resets with provider admission/close. The service
        * decides whether history changes; the engine retires its live context. */
-      withConversationMutation?: <T>(
-        chatId: string,
-        apply: (retire: () => Promise<void>) => Promise<T>,
-      ) => Promise<T>;
+      withConversationMutation?: ConversationBarrier;
       previewAdmission?: DesignCatalogAdmission;
     } = {},
   ): Promise<unknown> {
@@ -2830,6 +2985,7 @@ export class WorkspaceService {
         lifecycleMutationWorkspaceId,
         remote,
       );
+      const since = Date.now();
       return withWorkspaceGitMutation(
         workspacePath,
         () => this.handle(op, params, { ...opts, gitMutationAdmitted: true }),
@@ -2838,7 +2994,9 @@ export class WorkspaceService {
             ? "worktree"
             : "repository",
         },
-      );
+      ).finally(() => {
+        if (!remote && FILE_WRITING_GIT_OPS.has(op)) fetchLfsFiles(workspacePath, { since, left: op === "git.pull" });
+      });
     }
     if (!opts.designDirectoryResolved && DESIGN_DOCUMENT_MUTATIONS.has(op)) {
       return this.withDesignReadWorkspace(
@@ -3022,6 +3180,9 @@ export class WorkspaceService {
                 "That repository isn't open in Zeros — open the folder first, then create a workspace.",
             });
           }
+          if (params.fork !== undefined) {
+            throw new GitError({ code: "REMOTE_RESTRICTED", message: "Workspaces can only be forked on their own computer." });
+          }
           const created = await createWorkspace({
             repoRoot,
             repoSlug: optStr(params, "repoSlug"),
@@ -3031,9 +3192,12 @@ export class WorkspaceService {
             runRepoScripts: true,
             allowAutoSetup: true,
           });
-          return created;
+          const reply = { ...created };
+          delete reply.baseRefresh;
+          return reply;
         }
-        const created = await createWorkspace({
+        const fork = localCreateFork(params);
+        const input: CreateWorkspaceInput = {
           repoRoot,
           kind: workspaceKind(params),
           organizationId: optStr(params, "organizationId"),
@@ -3059,8 +3223,18 @@ export class WorkspaceService {
           // remote branch above never sets this, so a remote client can't make a
           // repo-resident script run.
           allowAutoSetup: true,
-        });
-        return created;
+        };
+        return fork ? forkWorkspace(input, fork) : createWorkspace(input);
+      }
+
+      // LOCAL-ONLY, like the fork it precedes: what the person should know first.
+      case "workspace.forkCheck": {
+        if (remote) {
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Workspaces can only be forked on their own computer." });
+        }
+        const workspaceId = reqStr(params, "workspaceId");
+        const { repositories } = params.agentsOnly === true ? { repositories: [] } : await checkWorkspaceFork(workspaceId);
+        return { repositories, agentsWorking: this.agentsAtWork?.(workspaceId) ?? false };
       }
 
       // LOCAL-ONLY ownership repair after a confirmed organization leave or
@@ -3126,6 +3300,9 @@ export class WorkspaceService {
             message: "Workspace not found.",
           });
         }
+        // The active Local workspace asks for its setup summary on open,
+        // including rowless main checkouts and plain project folders.
+        if (!remote && !optBool(params, "statusOnly")) void driveFolders()?.open(workspaceId, repoRoot);
         const live: SetupInfo | null =
           this.setupInfoGetter?.(workspaceId) ?? null;
         const state = live?.state ?? ws?.setupState ?? null;
@@ -3365,6 +3542,35 @@ export class WorkspaceService {
         return listHostDirectories(optStr(params, "path"), remote);
       }
 
+      case "project.removalWorkspaces": {
+        const repoRoot = reqStr(params, "repoRoot");
+        const workspaces = await repositoryRemovalWorkspaces(repoRoot, optStr(params, "registeredRoot"));
+        if (!workspaces) return { workspaces: [], entryOnly: true };
+        const aliases = [...new Set(workspaces.map(row => row.repoRoot))].filter(root => root !== repoRoot);
+        // The live sidebar index omits archived rows. Protect their saved
+        // folders too, even when they are descendants of a removed checkout.
+        const ids = new Set(workspaces.map(ws => ws.id));
+        const retainedRoots = new Set<string>(), retainedChatIds: string[] = [];
+        const roots = new Set([repoRoot, ...workspaces.map(ws => ws.path)].map(WorkspaceService.normalizeFolder));
+        const overlaps = (folder: string) => {
+          for (let path = WorkspaceService.normalizeFolder(folder); path.startsWith("/"); path = path.slice(0, path.lastIndexOf("/")))
+            if (roots.has(path)) return true;
+          return false;
+        };
+        const owners = openZerosDb().prepare<[], { id: string; path: string; chat: string | null; folder: string | null }>(
+          "SELECT w.id, w.path, c.id AS chat, c.folder FROM workspaces w LEFT JOIN chats c ON c.workspace_id = w.id",
+        );
+        for (const row of owners.iterate()) {
+          if (ids.has(row.id)) continue;
+          if (overlaps(row.path)) retainedRoots.add(row.path);
+          if (row.chat && row.folder && overlaps(row.folder)) retainedChatIds.push(row.chat);
+        }
+        return { workspaces, aliases, retainedRoots: [...retainedRoots], retainedChatIds };
+      }
+      case "project.removalChanges": {
+        const ws = await verifyRemovalOwner(reqStr(params, "workspaceId"), reqStr(params, "repoRoot"));
+        return { uncommitted: await removalChangeCount(ws) };
+      }
       case "project.list": {
         // Projects come from the repos table — populated ONLY by explicit user
         // actions (desktop "open folder" → project.upsert write-through). We do
@@ -3403,8 +3609,29 @@ export class WorkspaceService {
         return { ok: true, project: projectForRoot(repoRoot) };
       }
       case "project.remove": {
-        removeRepoByRoot(reqStr(params, "repoRoot"));
-        return { ok: true };
+        const repoRoot = reqStr(params, "repoRoot");
+        // Without the wish only the entry leaves the list. A paired device cannot delete chats for good.
+        if (remote || !optBool(params, "deleteChats")) {
+          removeRepoByRoot(repoRoot);
+          return { ok: true };
+        }
+        const chatFolder = optStr(params, "chatFolder"), keep = optStrArr(params, "keepChats");
+        const folders = repositoryFolders(repoRoot, chatFolder);
+        this.removedFolders.add(folders);
+        let chats: number;
+        try {
+          chats = await this.withSelectedChatsStopped(() => repositoryChats(repoRoot, chatFolder, keep), opts.withConversationMutation, (current) =>
+            openZerosDb().transaction(() => {
+              deleteRepositoryReviewComments(repoRoot);
+              hideChatsForErasure(current);
+              removeRepoByRoot(repoRoot);
+              return current.length;
+            })());
+        } finally {
+          this.removedFolders.delete(folders);
+        }
+        void this.chatErasures.start();
+        return { ok: true, chats };
       }
       case "project.rename": {
         renameRepoByRoot(reqStr(params, "repoRoot"), reqStr(params, "name"));
@@ -3416,6 +3643,7 @@ export class WorkspaceService {
           .map((p) => {
             const o = (p ?? {}) as Record<string, unknown>;
             return {
+              canonicalId: typeof o.canonicalId === "string" ? o.canonicalId : undefined,
               repoRoot: typeof o.repoRoot === "string" ? o.repoRoot : "",
               repoSlug: typeof o.repoSlug === "string" ? o.repoSlug : undefined,
               name: typeof o.name === "string" ? o.name : undefined,
@@ -3427,11 +3655,22 @@ export class WorkspaceService {
           .filter((p) => p.repoRoot);
         // Fail-closed: a remote batch with ANY path outside ~ is rejected whole.
         for (const r of rows) assertRemoteRepoRootAllowed(r.repoRoot, remote);
+        // A stale renderer may reconnect after Git and SQLite committed a move.
+        const skippedRoots: string[] = [];
+        const current = [];
         for (const row of rows) {
+          // A missing folder alone can just be an unplugged disk. Only skip
+          // a retired entry or one whose native identity now lives elsewhere.
+          if (!remote && !isKnownRepoRoot(row.repoRoot) && workspacePathIsAbsent(row.repoRoot) &&
+              (isRemovedRepoRoot(row.repoRoot) || row.canonicalId && listProjects([]).some(p => p.canonicalId === row.canonicalId))) {
+            skippedRoots.push(row.repoRoot);
+            continue;
+          }
           if (isRemovedRepoRoot(row.repoRoot)) await reconcileReaddedRepoWorkspaces(row.repoRoot);
+          current.push(row);
         }
-        bulkUpsertRepos(rows);
-        return { ok: true };
+        bulkUpsertRepos(current);
+        return { ok: true, skippedRoots };
       }
 
       // ── Team context — the team settings layer ──
@@ -4433,25 +4672,15 @@ export class WorkspaceService {
       }
       case "chats.delete": {
         const id = reqStr(params, "id");
+        if (!remote && optBool(params, "ifUnused")) {
+          return this.withChatsStopped([id], opts.withConversationMutation, () =>
+            deleteChatIfUnused(id, optBool(params, "draft") ?? false) ? { ok: true } : { ok: true, archived: true });
+        }
         // GC the chat's hidden turn/reset snapshot refs + its turn rows before
         // the chat row goes — deleteChat doesn't cascade (turns has no FK), so
         // without this a deleted chat leaks its rows AND its pinned git commits.
         const loc = getChatLocation(id);
-        if (loc?.workspaceId) {
-          const owner: ComputerUseOwner = {
-            workspaceId: loc.workspaceId as ComputerUseOwner["workspaceId"],
-            conversationId: id as ComputerUseOwner["conversationId"],
-          };
-          await Promise.all([
-            releaseZerosBrowserConversation(loc.workspaceId, id).catch(
-              () => false,
-            ),
-            // Both also forget the apps and simulators this chat was allowed
-            // to use.
-            releaseZerosComputerUse(owner, "retire").catch(() => false),
-            releaseZerosDeviceUse(owner, "retire").catch(() => false),
-          ]);
-        }
+        await this.releaseChatTools(id, loc?.workspaceId);
         if (loc?.folder) await deleteAllChatSnapshotRefs(loc.folder, id);
         deleteTurnsForChat(id);
         deleteChat(id);
@@ -4479,57 +4708,39 @@ export class WorkspaceService {
         return titled.length > 0 ? { ok: true, workspaceIds: titled } : { ok: true };
       }
       // ── Transcript reads; the engine persists on emit. ──
-      case "messages.window": {
-        // Clamp a caller-controlled limit so a remote `limit:1e9` can't
-        // materialize a whole transcript into memory. WINDOW_MAX_ROWS is also
-        // the ceiling windowChatMessages honours when it extends a tail window
-        // back to a turn boundary, so the two stay one number.
-        const chatId = reqStr(params, "chatId");
-        const limit = Math.min(optNum(params, "limit") ?? 200, WINDOW_MAX_ROWS);
-        const before = optNum(params, "before");
-        const page = windowChatMessagesPage(chatId, limit, before);
-        // A Local turn longer than the row budget reports its opening prompt
-        // beside the contiguous window. Cloud workers keep their existing
-        // wire shape: their history carries its own projection contract.
-        const opening = page.turnOpening;
-        const rows = opening ? [opening, ...page.messages] : page.messages;
-        const needsImageMigration = rows.some((row) =>
-          payloadNeedsLegacyImageMigration(row.payload),
-        );
-        const folder = needsImageMigration
-          ? this.legacyImageMigrationCwd(chatId)
-          : null;
-        const migrated = folder
-          ? await externalizeLegacyMessageImages({ cwd: folder, chatId, rows })
-          : rows;
-        return opening
-          ? { messages: migrated.slice(1), turnOpening: migrated[0] }
-          : { messages: migrated };
-      }
+      case "messages.rowPart":
+        return readRowPart(reqStr(params, "chatId"), reqStr(params, "msgId"), reqStr(params, "epoch"),
+          reqNum(params, "after"), reqNum(params, "offset"));
+      case "messages.window":
       case "messages.windowOlder": {
         const chatId = reqStr(params, "chatId");
         const limit = Math.min(optNum(params, "limit") ?? 200, WINDOW_MAX_ROWS);
-        const beforeMsgId = reqStr(params, "beforeMsgId");
-        const messages = windowOlderChatMessages(
-          chatId,
-          limit,
-          beforeMsgId,
-        );
-        const needsImageMigration = messages.some((row) =>
-          payloadNeedsLegacyImageMigration(row.payload),
-        );
-        const folder = needsImageMigration
-          ? this.legacyImageMigrationCwd(chatId)
-          : null;
-        return {
-          messages: folder
-            ? await externalizeLegacyMessageImages({
-                cwd: folder,
-                chatId,
-                rows: messages,
-              })
-            : messages,
-        };
+        if (op === "messages.windowOlder" && params.probe === true) {
+          const header = previousMessageHeader(chatId, reqStr(params, "beforeMsgId"));
+          return { messages: header ? [header] : [] };
+        }
+        const budget = new TranscriptPage();
+        if (op === "messages.window" && params.localToolId !== undefined && opts.hostLocalResources && !opts.remote) {
+          const row = windowToolMessage(chatId, reqStr(params, "localToolId"));
+          if (!row) return { messages: [] };
+          budget.include(row);
+          return budget.finish([row]);
+        }
+        const page = op === "messages.window"
+          ? windowChatMessagesPage(chatId, limit, optNum(params, "before"), budget.include)
+          : { messages: windowOlderChatMessages(chatId, limit, reqStr(params, "beforeMsgId"), budget.include) };
+        const opening = page.turnOpening;
+        const rows = opening ? [opening, ...page.messages] : page.messages;
+        const bounded = budget.finish(page.messages, opening);
+        // Keep the original projection of a row being fetched in pieces.
+        // Other rows retain the existing legacy attachment migration.
+        if (bounded.at || !rows.some(row => payloadNeedsLegacyImageMigration(row.payload))) return bounded;
+        const folder = this.legacyImageMigrationCwd(chatId);
+        if (!folder) return bounded;
+        const migrated = await externalizeLegacyMessageImages({ cwd: folder, chatId, rows });
+        return opening
+          ? { messages: migrated.slice(1), turnOpening: migrated[0] }
+          : { messages: migrated };
       }
       // The checkpoint rail's index of every prompt (id, time, opening text).
       case "messages.prompts":
@@ -4551,6 +4762,11 @@ export class WorkspaceService {
         const scope = chatId ?? folder;
         const read = () => {
           if (remote && !scope) return { hits: [] };
+          // The palette names every chat it can open and shows one row for each.
+          if (!scope && Array.isArray(params.chatIds)) {
+            const chatIds = params.chatIds.filter((id): id is string => typeof id === "string");
+            return { hits: searchChats(reqStr(params, "query"), limit, chatIds) };
+          }
           let hits = searchMessages(reqStr(params, "query"), limit, { chatId, folder });
           if (remote) hits = hits.filter((h) => !this.remoteChatRestricted(h.chatId));
           return { hits };
@@ -4607,8 +4823,13 @@ export class WorkspaceService {
         upsertChatMessagesBulk(chatId, rows);
         return { ok: true, imported: rows.length };
       }
-      case "workspace.get":
-        return getWorkspace(reqStr(params, "workspaceId"));
+      case "workspace.get": {
+        if (params.archiveCheck === true && hostLocalResources)
+          await checkWorkspaceArchive({ workspaceId: reqStr(params, "workspaceId"), stashUncommitted: true, ...archiveAnswers(params) });
+        const ws = getWorkspace(reqStr(params, "workspaceId"));
+        if (!remote) void driveFolders()?.open(ws.id, ws.path);
+        return ws;
+      }
       case "workspace.rename": {
         if (!hostLocalResources) {
           throw new GitError({ code: "REMOTE_RESTRICTED", message: "Rename this Local workspace on its Mac." });
@@ -4627,6 +4848,9 @@ export class WorkspaceService {
         }
         return { ok: true, title };
       }
+      case "workspace.baseRefresh":
+        if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Base refresh is only available on this computer." });
+        return workspaceBaseRefresh(reqStr(params, "workspaceId"), reqStr(params, "receipt"), optBool(params, "retry") ?? false, optBool(params, "shown"));
       case "workspace.lifecycleStatus":
         return getWorkspaceLifecycleStatus(reqStr(params, "workspaceId"));
       case "workspace.createFromBranchStatus":
@@ -4679,6 +4903,25 @@ export class WorkspaceService {
             : {}),
         };
       }
+      case "file.search": {
+        if (remote)
+          throw new GitError({
+            code: "REMOTE_RESTRICTED",
+            message: "Files can only be searched from the desktop app.",
+          });
+        const request = FileSearchParamsSchema.safeParse(params);
+        if (!request.success)
+          throw new GitError({
+            code: "VALIDATION_FAILED",
+            message: `Invalid file search: ${request.error.issues[0]?.message}`,
+          });
+        try {
+          return await this.fileSearches.page(request.data);
+        } catch (error) {
+          if ((error as { code?: unknown }).code !== FILE_SEARCH_ENDED_CODE) throw error;
+          throw new GitError({ code: FILE_SEARCH_ENDED_CODE, message: (error as Error).message });
+        }
+      }
       // ── Files tab: the .gitignore'd entries file.tree deliberately omits.
       // Separate from the inclusive mention search: the tree expands ignored
       // directories on demand. LAZY: no `dir` returns the collapsed
@@ -4722,7 +4965,7 @@ export class WorkspaceService {
         if (params.blob !== undefined) return readBlobImage(cwd, rel, params.blob, { remote });
         // readWorkspaceFile re-checks the RESOLVED + realpath target so a
         // collapsing path ('.env/.') or an innocuously-named symlink can't leak.
-        const read = readWorkspaceFile(cwd, rel, { remote, includeVideo: params.includeVideo === true, streamMedia: params.streamMedia === true });
+        const read = readWorkspaceFile(cwd, rel, { remote, includeVideo: params.includeVideo === true, streamMedia: params.streamMedia === true, encoding: optStr(params, "encoding") });
         // Design ownership is presentation here. A malformed local manifest
         // must not block reading the source needed to repair it.
         try {
@@ -4737,6 +4980,11 @@ export class WorkspaceService {
             ? { ...read, designPath: true } : read;
         }
       }
+      case "file.lfsState": {
+        if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Git LFS files are only fetched on this computer." });
+        const file = normalizeRepoMutationPath(reqStr(params, "path"));
+        return { state: file ? await lfsFileState(this.resolveReadCwd(reqStr(params, "workspaceId"), remote), file, optBool(params, "retry") ?? false) : "ready" };
+      }
       case "file.readRange": {
         const cwd = this.resolveReadCwd(reqStr(params, "workspaceId"), remote);
         return readWorkspaceMediaRange(cwd, params, remote);
@@ -4745,7 +4993,8 @@ export class WorkspaceService {
         const targetWorkspaceId = reqStr(params, "workspaceId");
         const cwd = this.resolveReadCwd(targetWorkspaceId, remote);
         const rel = reqStr(params, "path");
-        const content = params.content;
+        const encoded = encodedSave(params);
+        const content = encoded ? encoded.encodedText : params.content;
         if (typeof content !== "string") {
           throw new GitError({
             code: "VALIDATION_FAILED",
@@ -4801,6 +5050,7 @@ export class WorkspaceService {
         return writeWorkspaceFile(cwd, rel, content, {
           remote,
           ...(expectedContent !== undefined ? { expectedContent } : {}),
+          ...(encoded ? { encoding: encoded.encoding, convert: encoded.convert } : {}),
         });
       }
       case "attachment.write": {
@@ -4951,6 +5201,7 @@ export class WorkspaceService {
           base: optStr(params, "base"),
           head: optStr(params, "head"),
           rawPatch: params.rawPatch === true,
+          patchOnly: params.patchOnly === true,
           fullContext: params.fullContext === true,
           ignoreWhitespace: params.ignoreWhitespace === true,
           summaryLimit: optNum(params, "summaryLimit"),
@@ -5184,6 +5435,13 @@ export class WorkspaceService {
       case "gh.repoList":
         // Local only: the Mac's GitHub account. Absent from REMOTE_READABLE, so a remote client is refused.
         return listUserRepositories();
+      case "gh.issueList":
+      case "gh.issueGet": {
+        // Local only, like gh.repoList: Create reads them before a workspace exists. Cloud and Remote ask Zeros.
+        const { owner, repo } = parseGitHubRemote(reqStr(params, "originUrl"));
+        if (op === "gh.issueList") return listIssues({ owner, repo, search: GithubIssueSearchSchema.optional().parse(params.search) });
+        return getIssue({ owner, repo, number: GithubIssueNumberSchema.parse(params.number) });
+      }
       case "gh.repoOwnerAvatar": {
         // Automatic repository-icon fallback. Resolve the origin from the
         // already-open checkout instead of trusting an arbitrary owner/repo
@@ -5753,10 +6011,7 @@ export class WorkspaceService {
             workspaceId,
             stashUncommitted: optBool(params, "stashUncommitted") ?? false,
             archiveInUse: this.workspaceArchiveInUse,
-            keepBranch: optBool(params, "keepBranch"),
-            confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
-            confirmedSubmodules: Array.isArray(params.confirmedSubmodules)
-              ? params.confirmedSubmodules.filter((name): name is string => typeof name === "string") : undefined,
+            ...archiveAnswers(params),
             ...(merged ? { mergedPullRequest: { number: merged.number as number, head: merged.head as string,
               ...(typeof merged.branch === "string" ? { branch: merged.branch } : {}) } } : {}),
           },
@@ -5789,15 +6044,28 @@ export class WorkspaceService {
           baseBranch: optStr(params, "baseBranch"),
           mergedSha: optStr(params, "mergedSha"),
         });
-      case "workspace.restore": {
-        const workspaceId = reqStr(params, "workspaceId");
-        const restored = await restoreWorkspace(workspaceId);
+      case "workspace.restore":
+      case "workspace.recover": {
+        const workspaceId = reqStr(params, "workspaceId"), since = Date.now();
+        const restored = await (op === "workspace.restore" ? restoreWorkspace : recoverMissingWorkspace)(workspaceId);
+        fetchLfsFiles(restored.path, { since });
         return restored;
       }
-      case "workspace.recover":
-        return recoverMissingWorkspace(reqStr(params, "workspaceId"));
       case "workspace.recoveryInfo":
         return getWorkspaceRecoveryInfo(reqStr(params, "workspaceId"));
+      case "workspace.reconnectRepository": {
+        if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Local only." });
+        const reconnected = await reconnectRepository(
+          reqStr(params, "workspaceId"), reqStr(params, "path"), id => this.agentsAtWork?.(id) ?? false,
+          (rows, repair) => this.withDesignTerritoryTransition(rows.map(ws => ({
+            workspaceId: ws.id,
+            designDirectory: nodePath.join(ws.path, ...designDirectoryNameFor(ws.path).split("/")),
+          })), repair),
+        );
+        // File copies of deleted chats that could not be found until now.
+        if (reconnected.status === "repaired") void this.chatErasures.start();
+        return reconnected;
+      }
       case "workspace.locate":
         return locateWorkspaceFolder(
           reqStr(params, "workspaceId"),
@@ -5820,16 +6088,25 @@ export class WorkspaceService {
           archivedAt,
         });
       }
+      case "workspace.deleteFromRepository":
       case "workspace.deleteMissing":
       case "workspace.delete": {
         const workspaceId = reqStr(params, "workspaceId");
         const missingOnly = op === "workspace.deleteMissing";
+        const fromRepository = op === "workspace.deleteFromRepository";
         const workspacePath = getWorkspaceById(workspaceId)?.path;
+        // From a paired device the chats stay, as they do for the owner of another computer.
+        const eraseChats = remote ? undefined : { keep: optStrArr(params, "keepChats") ?? [] };
+        let chats = 0;
         await deleteWorkspace(
           {
             workspaceId,
-            includeBranch: !missingOnly && (optBool(params, "includeBranch") ?? false),
+            eraseChats,
+            includeBranch: !fromRepository && !missingOnly && (optBool(params, "includeBranch") ?? false),
             missingOnly,
+            expectedRepoRoot: fromRepository ? reqStr(params, "expectedRepoRoot") : undefined,
+            registeredRoot: fromRepository ? optStr(params, "registeredRoot") : undefined,
+            expectedUncommitted: params.expectedUncommitted === null ? null : optNum(params, "expectedUncommitted"),
           },
           async () => {
             // Same single-flight + ownership rule as archive.
@@ -5837,9 +6114,13 @@ export class WorkspaceService {
             if (target && (await workspaceOwnsManagedCheckout(workspaceId))) {
               await this.workspaceProcessReaper?.(workspaceId, target.path, "stop-processes");
             }
+            if (!target || !eraseChats) return;
+            // The reaper leaves out adopted and missing folders. New agents are held back by the lifecycle itself.
+            chats = await this.withSelectedChatsStopped(() => workspaceChats(target, eraseChats.keep), opts.withConversationMutation, (current) => current.length);
           },
           this.workspaceCheckoutWatchSuspender ?? undefined,
         );
+        void this.chatErasures.start();
         if (workspacePath) {
           forgetWorkspaceDesignApi(workspacePath);
           this.forgetDesignHistory(workspacePath);
@@ -5847,7 +6128,7 @@ export class WorkspaceService {
         }
         forgetDesignSelection(workspaceId);
         forgetDesignScreenshots(workspaceId);
-        return { ok: true };
+        return { ok: true, chats };
       }
       case "workspace.createFromBranch": {
         const result = await createWorkspaceFromBranch({
@@ -5974,10 +6255,13 @@ export class WorkspaceService {
           throw new GitError({ code: "VALIDATION_FAILED", message: "turns.commits requires full commit SHAs" });
         return { commits: await listHistoryCommitLinks(reqStr(params, "workspaceId"), shas) };
       }
-      case "turns.get":
-        return {
-          turn: getTurn(reqStr(params, "chatId"), reqStr(params, "turnId")),
-        };
+      case "turns.get": {
+        const chatId = reqStr(params, "chatId");
+        const turn = getTurn(chatId, reqStr(params, "turnId"));
+        return turn && params.resetScope === true
+          ? { turn, resetCount: resetCount(listTurnsForChat(chatId, { resettableOnly: true }), turn.ord) }
+          : { turn };
+      }
       case "turns.diff": {
         const turn = getTurn(
           reqStr(params, "chatId"),
@@ -5987,7 +6271,7 @@ export class WorkspaceService {
           return { patch: "" };
         }
         const only = optStr(params, "path");
-        const paths = only ? [only] : turn.files.map((f) => f.path);
+        const paths = turn.files.filter(file => !file.tooLarge && (!only || file.path === only)).map(file => file.path);
         return {
           patch: await turnPatch(
             turn.folder,
@@ -6006,6 +6290,39 @@ export class WorkspaceService {
           | "transcriptOnly";
         const apply = async (retire: () => Promise<void>) => {
           const turn = getTurn(chatId, turnId);
+          const editing = params.edit === true && mode !== "filesOnly";
+          const replacement = editing && params.replacement ? params.replacement as Record<string, unknown> : undefined;
+          const checkEdit = () => {
+            if (!editing) return;
+            const rows = getChatMessagesFrom(chatId, turnId)?.rows;
+            const anchor = rows?.findIndex(row => row.msgId === params.lastMsgId) ?? -1;
+            if (!rows || replacement && (anchor < 0 || rows.slice(anchor + 1).some(row =>
+              row.kind === "text" && JSON.parse(row.payload).role === "user")))
+              throw new GitError({ code: "VALIDATION_FAILED", message: "This conversation changed. Reload it before editing." });
+          };
+          checkEdit();
+          const replacementId = replacement ? reqStr(replacement, "id") : editing ? crypto.randomUUID() : undefined;
+          const saveReplacement = () => {
+            if (!replacement || !replacementId) return;
+            const createdAt = Date.now();
+            upsertChatMessagesBulk(chatId, [{ msgId: replacementId, kind: "text", createdAt,
+              payload: JSON.stringify({ id: replacementId, kind: "text", role: "user", text: replacement.text,
+                attachments: replacement.attachments, segments: replacement.segments, createdAt }) }]);
+          };
+          if (!turn && editing) {
+            await retire();
+            const truncated = openZerosDb().transaction(() => {
+              checkEdit();
+              const rows = getChatMessagesFrom(chatId, turnId)?.rows ?? [];
+              const first = rows.find(row => getTurn(chatId, row.msgId));
+              if (first) deleteTurnsFrom(chatId, first.msgId);
+              const count = truncateChatMessagesFrom(chatId, turnId);
+              if (count) resetConversationContext(chatId);
+              saveReplacement();
+              return count;
+            })();
+            return { truncated, resetId: "", replacementId, applied: [], conflicts: [], skipped: [], resetPaths: [], preResetSnapshot: null };
+          }
           if (!turn) {
             throw new GitError({
               code: "VALIDATION_FAILED",
@@ -6014,11 +6331,12 @@ export class WorkspaceService {
           }
           const willTruncate = mode !== "filesOnly";
           if (willTruncate) await retire();
+          checkEdit();
           const folder = turn.folder ?? "";
           // Authored union across THIS chat's turns from this one onward (confirmed
           // reset scope: "this turn + all later turns of this chat").
           const chatTurns = listTurnsForChat(chatId, { resettableOnly: true });
-          const span = chatTurns.filter((t) => t.ord >= turn.ord);
+          const span = resettableSpan(chatTurns.filter((t) => t.ord >= turn.ord));
           const authored = [
             ...new Set(span.flatMap((t) => t.files.map((f) => f.path))),
           ];
@@ -6055,18 +6373,21 @@ export class WorkspaceService {
                   preSnapshot: item.preSnapshot,
                   postSnapshot: item.postSnapshot,
                 })),
+              skippedIdentities(span),
             );
           }
           // Stash everything undo needs under a fresh id, then cap per chat.
-          const resetId = `reset-${Date.now()}-${Math.random()
-            .toString(36)
-            .slice(2, 8)}`;
+          const resetId = replacementId
+            ? `edit:${(getConversationContext(chatId)?.generation ?? 0) + 1}:${replacementId}`
+            : `reset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           let truncated = 0;
           let turnIds: string[] = [];
-          const expiredTurns = openZerosDb().transaction(() => {
+          const commit = openZerosDb().transaction(() => {
             if (willTruncate) {
+              checkEdit();
               truncated = truncateChatMessagesFrom(chatId, turnId);
               turnIds = deleteTurnsFrom(chatId, turnId).turnIds;
+              saveReplacement();
               resetConversationContext(chatId);
             }
             saveResetUndo({
@@ -6075,14 +6396,23 @@ export class WorkspaceService {
               folder: folder || null,
               snapshot: fileResult.preResetSnapshot,
               postSnapshot: fileResult.postResetSnapshot,
-              resetPaths: authored,
+              resetPaths: fileResult.undoPaths ?? [],
               cutOrd: captured?.cutOrd ?? null,
               messages: captured?.rows ?? [],
               turns: capturedTurns,
               createdAt: Date.now(),
             });
             return pruneResetUndo(chatId, RESET_UNDO_KEEP);
-          })();
+          });
+          let expiredTurns;
+          try { expiredTurns = commit(); }
+          catch (error) {
+            if (editing && fileResult.preResetSnapshot) {
+              const results = await undoTurnReset(folder, fileResult.preResetSnapshot, fileResult.undoPaths ?? [], fileResult.postResetSnapshot, skippedIdentities(span)).catch(() => null);
+              if (!results || results.some(row => row.result === "conflict" || row.result === "skipped")) throw new Error("Couldn’t undo the reset");
+            }
+            throw error;
+          }
           // Keep both checkpoints reachable while Undo can restore an observed turn.
           const retained = new Set(capturedTurns.filter(row => row.observation).map(row => row.turn_id));
           if (folder && turnIds.length) {
@@ -6101,6 +6431,7 @@ export class WorkspaceService {
             resetPaths: authored,
             truncated,
             resetId,
+            ...(replacementId && { replacementId }),
           };
         };
         return mode !== "filesOnly" && opts.withConversationMutation
@@ -6124,6 +6455,21 @@ export class WorkspaceService {
               messagesRestored: 0,
             };
           }
+          // Only the replacement issued for this cut may occupy the old prompt's slot.
+          // Check before stopping a live session, then again after late events drain.
+          const [, generation, replacementId] = /^edit:(\d+):(.+)$/.exec(resetId) ?? [];
+          const pending = () => {
+            if (rec.cutOrd == null || getConversationContext(rec.chatId)?.generation !== Number(generation)) return false;
+            const tail = listChatMessagesAfterOrd(rec.chatId, rec.cutOrd - 1, 3);
+            return !tail.length || tail[0].msgId === replacementId && (tail.length === 1 ||
+              tail.length === 2 && tail[1].kind === "error_notice" && JSON.parse(tail[1].payload).turnFailure?.turnId === replacementId);
+          };
+          const refused = { restored: [], transcriptRestored: false, messagesRestored: 0 };
+          if (replacementId) {
+            if (!pending()) return refused;
+            await retire();
+            if (!pending()) return refused;
+          }
           // 1) Files — restore the working tree from the pre-reset snapshot.
           // rec.postSnapshot (the tree the reset left) is the 3-way merge base:
           // edits made AFTER the reset are merged around, overlaps conflict and
@@ -6135,6 +6481,8 @@ export class WorkspaceService {
                   rec.snapshot,
                   rec.resetPaths,
                   rec.postSnapshot,
+                  skippedIdentities(rec.turns.length ? rec.turns.map(row => toTurnRow(row, true))
+                    : listTurnsForChat(rec.chatId, { resettableOnly: true })),
                 )
               : [];
           // 2) Transcript — re-insert the stashed messages + turns ONLY when the
@@ -6146,10 +6494,14 @@ export class WorkspaceService {
           if (
             rec.cutOrd != null &&
             rec.messages.length > 0 &&
-            maxChatMessageOrd(rec.chatId) < rec.cutOrd
+            (replacementId ? pending() : maxChatMessageOrd(rec.chatId) < rec.cutOrd)
           ) {
-            await retire();
+            if (!replacementId) await retire();
             openZerosDb().transaction(() => {
+              if (replacementId) {
+                truncateChatMessagesFrom(rec.chatId, replacementId);
+                deleteTurnsFrom(rec.chatId, replacementId);
+              }
               reinsertChatMessages(rec.chatId, rec.messages);
               reinsertTurns(rec.turns);
               resetConversationContext(rec.chatId);
@@ -6171,6 +6523,7 @@ export class WorkspaceService {
             restored,
             transcriptRestored,
             messagesRestored,
+            ...(replacementId && { undoneEditId: replacementId }),
             chatId: rec.chatId,
           };
         };

@@ -212,22 +212,26 @@ export function lifecycleCases({ root, repo, lock, env, launch, attach, detach, 
   async function clock() {
     const file = join(root, "clock");
     const set = async hours => { writeFileSync(file, String(hours)); await wait(100); };
-    writeFileSync(file, "0");
+    writeFileSync(file, "0 0 3000");
     const engine = launch("start", { ZEROS_FIXTURE_CLOCK: file }, repo, clockFixture);
     await bounded(Promise.race([engine.ready, engine.exit]), "engine with the clock fixture");
     let client = await attach();
-    const endings = [];
     for (const attached of [true, false]) {
       const ask = await waiting(client);
       if (!attached) await detach(client);
       await wait(3500);
-      if (!attached) client = await attach();
-      const state = await settled(client, ask, "cancelled");
-      check((await load(client, ask)).promptActive === false && requests(client, ask).length === (attached ? 1 : 0), "an expired approval can still be answered");
-      endings.push(JSON.stringify([state.text, state.tool.status, state.tool.rawOutput]));
+      if (!attached) {
+        client = await attach();
+        await resumed(client, [ask], "an approval was lost without a desktop");
+      }
+      check((await read(client, ask)).status === "running", "the approval timed out");
+      await approve(client, ask);
+      finish(ask);
+      const state = await settled(client, ask, "completed");
+      check(state.text.includes("[accept]") && state.tool.status === "completed", "the waiting approval did not get its answer");
     }
-    check(endings[0] === endings[1] && endings[0].includes("declined"), "an approval expires differently without a desktop");
 
+    await set(0);
     const quiet = await startTurn(client, { quiet: true });
     await wait(2500);
     let count = 0;

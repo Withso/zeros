@@ -175,6 +175,7 @@ export class Terminals {
       }
       case "PTY_WRITE": {
         const session = this.access(client, frame.sessionId);
+        if (session && frame.clear) await this.enqueue(session, () => this.clear(session));
         if (session && !session.exit && frame.data) try {
           session.native.write(frame.data);
           this.activity(session);
@@ -203,6 +204,13 @@ export class Terminals {
     await this.enqueue(session, async () => { result = await session.mirror.lines(input.maxLines, TERMINAL_OUTPUT_MAX_BYTES); });
     const redact = this.options.redact ?? (text => text);
     return { terminalId: session.sessionId, lines: result.lines.map(line => redact(line)), truncated: result.truncated };
+  }
+
+  runBusy(folder: string): boolean {
+    const prefix = runSessionId(folder);
+    const matches = (id: string) => id === prefix || id.startsWith(prefix + "-");
+    return [...this.pending.keys()].some(matches) ||
+      [...this.sessions.values()].some(session => !session.exit && matches(session.sessionId));
   }
 
   runInfo(client: AppClient, ids: unknown) {
@@ -448,6 +456,15 @@ export class Terminals {
     session.history.push({ end: session.outputEnd, data }); session.historyLength += data.length;
     while (session.history.length > 1 && session.historyLength > TERMINAL_RESUME_WINDOW) session.historyLength -= session.history.shift()!.data.length;
     await this.publish(session, createMessage({ type: "PTY_DATA", source: "engine", sessionId: session.sessionId, data, outputOffset: session.outputEnd }));
+  }
+
+  /** Always in the session queue. The new stream makes a view that missed this repaint instead of resuming, and the
+   * record is replaced at once: this computer may stop before its next save. */
+  private async clear(session: Session): Promise<void> {
+    session.mirror.clear(); await session.mirror.flush();
+    session.stream = randomUUID(); session.history = []; session.historyLength = 0;
+    await this.publish(session, createMessage({ type: "PTY_DATA", source: "engine", sessionId: session.sessionId, data: "", clear: true, outputOffset: session.outputEnd }));
+    await this.saveRecord(session);
   }
 
   /** The output after `offset`, or undefined when it is not a chunk end this shell published that is still held. */

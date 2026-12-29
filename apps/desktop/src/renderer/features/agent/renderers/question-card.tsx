@@ -3,7 +3,7 @@
 // ──────────────────────────────────────────────────────────
 //
 // Claude AskUserQuestion (and future ask-user tools) still emit a tool_call
-// into the timeline. This card is the READ-ONLY record of it, with three
+// into the timeline. This card is the READ-ONLY record of it, with four
 // states:
 //
 //   • AWAITING RESPONSE — the question is still queued (matched through
@@ -16,6 +16,8 @@
 //   • SKIPPED — dismissed or timed out; the agent proceeded with its default.
 //     Expandable; the body shows the questions + their options so the record
 //     of what was asked survives, with no phantom answer.
+//   • STOPPED — the agent was stopped with the question open. Expands as
+//     SKIPPED does.
 //
 // Rendered ON TOP OF EventRow (2026-07-04 consistency pass): same 12px icon
 // cell with the hover +/- swap, same 14px label tier, same expanded-detail
@@ -28,7 +30,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { memo, useMemo } from "react";
-import { CircleX, Clock, MessageSquare, SkipForward } from "lucide-react";
+import { CircleX, Clock, MessageSquare, SkipForward, Square } from "lucide-react";
 import { Badge } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { DETAIL_BODY_CLS } from "./tool-detail-surface";
@@ -105,6 +107,10 @@ export const QuestionRecordCard: Renderer<AgentToolMessage> = memo(
       <StatusChip icon={<CircleX className="size-2.5" aria-hidden="true" />}>
         Declined
       </StatusChip>
+    ) : stamp?.stopped ? (
+      <StatusChip icon={<Square className="size-2.5" aria-hidden="true" />}>
+        Stopped
+      </StatusChip>
     ) : stamp?.outcome === "skipped" ? (
       <StatusChip
         icon={<SkipForward className="size-2.5" aria-hidden="true" />}
@@ -129,14 +135,14 @@ export const QuestionRecordCard: Renderer<AgentToolMessage> = memo(
               <QuestionMarkdown text={a.prompt} className="text-fg1" workspaceCwd={ctx.attachmentCwd} />
               {a.value ? (
                 <div className="text-fg2">
-                  <span className="text-fg3">Answered: </span>
+                  <span data-find-skip="" className="text-fg3">Answered: </span>
                   {a.value}
                 </div>
               ) : null}
             </div>
           ))
         ) : questions.length === 0 ? (
-          <div className="text-fg2 text-xs">
+          <div data-find-skip="" className="text-fg2 text-xs">
             The agent asked a question here.
           </div>
         ) : (
@@ -149,7 +155,7 @@ export const QuestionRecordCard: Renderer<AgentToolMessage> = memo(
                 <ul className="flex flex-col gap-0.5 pl-1">
                   {q.options.map((o, oi) => (
                     <li key={oi} className="text-fg2 text-xs">
-                      <span className="text-fg3 mr-1.5 font-mono">
+                      <span data-find-skip="" className="text-fg3 mr-1.5 font-mono">
                         {oi + 1}
                       </span>
                       {o.label}
@@ -182,7 +188,7 @@ export const QuestionRecordCard: Renderer<AgentToolMessage> = memo(
   },
 );
 
-function parseQuestions(input: unknown): ParsedQuestion[] {
+export function parseQuestions(input: unknown): ParsedQuestion[] {
   if (!isObj(input)) return [];
   const arr = Array.isArray(input.questions) ? input.questions : null;
   if (!arr) return [];

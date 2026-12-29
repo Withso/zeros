@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  forgetWorkingAgents,
   holdQuitForConfirm,
   installQuitConfirmHost,
   isAskingBeforeQuit,
   quitConfirmDetail,
   quitEngineDetail,
+  quitUnderway,
   reportWorkingAgents,
   resetQuitConfirmForTests,
   resumeQuitConfirm,
@@ -222,5 +224,69 @@ describe("quit confirm", () => {
   it("says how many agents a quit stops", () => {
     expect(quitConfirmDetail(1)).toBe("1 agent is still working. Quitting stops it.");
     expect(quitConfirmDetail(2)).toBe("2 agents are still working. Quitting stops them.");
+  });
+});
+
+describe("while the window can't say how many agents work", () => {
+  const withEngine = (count: number) => installQuitConfirmHost({ ...host, engineAgents: () => count }, true);
+
+  it("asks with the engine's number from the crash until the window reports again", () => {
+    withEngine(3);
+    reportWorkingAgents(1);
+    forgetWorkingAgents();
+    expect(holdQuitForConfirm(quitEvent())).toBe(true);
+    expect(host.ask).toHaveBeenCalledWith(3);
+  });
+
+  it("trusts the window again as soon as it reports", () => {
+    withEngine(3);
+    forgetWorkingAgents();
+    reportWorkingAgents(1);
+    holdQuitForConfirm(quitEvent());
+    expect(host.ask).toHaveBeenCalledWith(1);
+    resetQuitConfirmForTests();
+    withEngine(3);
+    reportWorkingAgents(0);
+    expect(holdQuitForConfirm(quitEvent())).toBe(false);
+  });
+
+  it("quits at once when the engine has none", () => {
+    withEngine(0);
+    forgetWorkingAgents();
+    expect(holdQuitForConfirm(quitEvent())).toBe(false);
+  });
+});
+
+describe("a quit that is under way", () => {
+  it("begins with the answer, not with the question, and ends when an install is given up", async () => {
+    expect(quitUnderway()).toBe(false);
+    reportWorkingAgents(1);
+    holdQuitForConfirm(quitEvent());
+    expect(quitUnderway()).toBe(false);
+    answer({ quit: true, dontAskAgain: false });
+    await settle();
+    expect(quitUnderway()).toBe(true);
+    resetQuitConfirmForTests();
+    // "Restart to update" goes on without a question.
+    skipQuitConfirm();
+    expect(quitUnderway()).toBe(true);
+    resumeQuitConfirm();
+    expect(quitUnderway()).toBe(false);
+  });
+
+  it("covers an engine that is still stopping, until it refuses and the person cancels", async () => {
+    let refuse!: (error: Error) => void;
+    const engine = { remembered: () => null, remember: vi.fn(), stop: () => new Promise<void>((_, reject) => { refuse = reject; }) };
+    installQuitConfirmHost({ ...host, engine }, true);
+    reportWorkingAgents(1);
+    holdQuitForConfirm(quitEvent());
+    answer({ quit: true, dontAskAgain: false, stopEngine: true });
+    await settle();
+    expect(quitUnderway()).toBe(true);
+    refuse(new Error("busy"));
+    await settle();
+    answer({ quit: false, dontAskAgain: false });
+    await settle();
+    expect(quitUnderway()).toBe(false);
   });
 });

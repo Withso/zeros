@@ -17,7 +17,7 @@ import { searchableMessageText as extractContent, literalMessageSearch } from "@
 // ──────────────────────────────────────────────────────────
 
 import { openZerosDb } from "./index";
-import { nextRev, recordTombstone } from "./sync";
+import { isChatErased, nextRev, recordTombstone } from "./sync";
 
 export interface PersistedMessage {
   msgId: string;
@@ -139,6 +139,7 @@ export function upsertChatMessage(chatId: string, m: PersistedMessage): void {
   if (!chatId || !m?.msgId) return;
   // Buffered streaming rows are older than this write: keep their order.
   flushStreamingChatMessages(chatId);
+  if (isChatErased(chatId)) return;
   writeChatMessage(chatId, m);
   if (observers) notifyStored(chatId, [m]);
 }
@@ -192,6 +193,7 @@ export function upsertChatMessagesBulk(
 }
 
 function writeChatMessages(chatId: string, messages: PersistedMessage[], skipUnchanged = false): void {
+  if (isChatErased(chatId)) return;
   const db = openZerosDb();
   const tx = db.transaction((items: PersistedMessage[]) => {
     for (const m of items) if (m?.msgId) writeChatMessage(chatId, m, skipUnchanged);
@@ -312,27 +314,25 @@ export const TURN_START_ORD_ANY_USER_SQL = `SELECT ord FROM chat_messages
 const WINDOW_COLUMNS =
   "SELECT msg_id, ord, kind, payload, created_at FROM chat_messages";
 
-/** Newest-first, so the window can be extended from its older end before the
- *  caller-facing reverse. */
-function newestRows(
-  chatId: string,
-  limit: number,
-  before?: number,
-): MsgDbRow[] {
+/** A bridge reader can stop SQLite before a very long turn materializes
+ * hundreds of pictures. Internal callers without a byte budget still get
+ * the entire requested range. Always keep at least the newest row. */
+type IncludeRow = (row: PersistedMessage) => boolean;
+function collectRows(source: Iterable<MsgDbRow>, rows: MsgDbRow[], include: IncludeRow) {
+  for (const row of source) {
+    if (!include(persisted(row)) && rows.length) return false;
+    rows.push(row);
+  }
+  return true;
+}
+
+function newestRows(chatId: string, limit: number, before?: number, include?: IncludeRow): MsgDbRow[] {
   const db = openZerosDb();
-  return (
-    before
-      ? db
-          .prepare(
-            `${WINDOW_COLUMNS} WHERE chat_id = ? AND ord < ? ORDER BY ord DESC LIMIT ?`,
-          )
-          .all(chatId, before, limit)
-      : db
-          .prepare(
-            `${WINDOW_COLUMNS} WHERE chat_id = ? ORDER BY ord DESC LIMIT ?`,
-          )
-          .all(chatId, limit)
-  ) as MsgDbRow[];
+  const query = db.prepare(`${WINDOW_COLUMNS} WHERE chat_id = ?${before ? " AND ord < ?" : ""} ORDER BY ord DESC LIMIT ?`);
+  const args = before ? [chatId, before, limit] : [chatId, limit];
+  const rows = include ? [] : query.all(...args) as MsgDbRow[];
+  if (include && !collectRows(query.iterate(...args) as Iterable<MsgDbRow>, rows, include)) return rows;
+  return before ? rows : snapToTurnStart(chatId, rows, include);
 }
 
 function isUserTextRow(row: MsgDbRow): boolean {
@@ -361,7 +361,7 @@ function isUserTextRow(row: MsgDbRow): boolean {
  *  unsnapped window rather than an unbounded read — which also means a caller
  *  already asking for the ceiling gets no extension, keeping that clamp's
  *  guarantee exact. */
-function snapToTurnStart(chatId: string, rows: MsgDbRow[]): MsgDbRow[] {
+function snapToTurnStart(chatId: string, rows: MsgDbRow[], include?: IncludeRow): MsgDbRow[] {
   const oldest = rows[rows.length - 1];
   if (!oldest || isUserTextRow(oldest)) return rows;
   const budget = WINDOW_MAX_ROWS - rows.length;
@@ -380,12 +380,10 @@ function snapToTurnStart(chatId: string, rows: MsgDbRow[]): MsgDbRow[] {
     | { ord: number }
     | undefined;
   if (!start) return rows;
-  const fill = db
-    .prepare(
-      `${WINDOW_COLUMNS} WHERE chat_id = ? AND ord >= ? AND ord < ? ORDER BY ord DESC LIMIT ?`,
-    )
-    .all(chatId, start.ord, oldest.ord, budget) as MsgDbRow[];
-  return rows.concat(fill);
+  const fill = db.prepare(`${WINDOW_COLUMNS} WHERE chat_id = ? AND ord >= ? AND ord < ? ORDER BY ord DESC LIMIT ?`);
+  if (!include) return rows.concat(fill.all(chatId, start.ord, oldest.ord, budget) as MsgDbRow[]);
+  collectRows(fill.iterate(chatId, start.ord, oldest.ord, budget) as Iterable<MsgDbRow>, rows, include);
+  return rows;
 }
 
 /** The newest turn-opening prompt before `ord`, for a turn longer than the
@@ -451,10 +449,10 @@ export function windowChatMessagesPage(
   chatId: string,
   limit: number,
   before?: number,
+  include?: IncludeRow,
 ): ChatMessageWindow {
   flushStreamingChatMessages(chatId);
-  const rows = newestRows(chatId, limit, before);
-  const windowed = before ? rows : snapToTurnStart(chatId, rows);
+  const windowed = newestRows(chatId, limit, before, include);
   const oldest = windowed[windowed.length - 1];
   const opening = before || !oldest ? undefined : turnOpeningRow(chatId, oldest);
   const chronological = windowed.reverse();
@@ -483,9 +481,18 @@ export function windowChatMessages(
   before?: number,
 ): PersistedMessage[] {
   flushStreamingChatMessages(chatId);
-  const rows = newestRows(chatId, limit, before);
-  const windowed = before ? rows : snapToTurnStart(chatId, rows);
+  const windowed = newestRows(chatId, limit, before);
   return annotateLegacySteers(chatId, windowed.reverse()).map(persisted);
+}
+
+/** The renderer probes for another page before anyone scrolls. Never
+ * materialize a potentially multi-frame payload just for its ID. */
+export function previousMessageHeader(chatId: string, beforeMsgId: string) {
+  flushStreamingChatMessages(chatId);
+  return openZerosDb().prepare(`SELECT msg_id AS msgId, kind, created_at AS createdAt, '' AS payload
+    FROM chat_messages WHERE chat_id = ? AND ord <
+    (SELECT ord FROM chat_messages WHERE chat_id = ? AND msg_id = ?) ORDER BY ord DESC LIMIT 1`)
+    .get(chatId, chatId, beforeMsgId) as PersistedMessage | undefined;
 }
 
 /** A page of older messages before a known message id (renderer scroll-up). */
@@ -493,6 +500,7 @@ export function windowOlderChatMessages(
   chatId: string,
   limit: number,
   beforeMsgId: string,
+  include?: IncludeRow,
 ): PersistedMessage[] {
   flushStreamingChatMessages(chatId);
   const db = openZerosDb();
@@ -502,7 +510,24 @@ export function windowOlderChatMessages(
     )
     .get(chatId, beforeMsgId) as { ord: number } | undefined;
   if (!cursor) return [];
-  return windowChatMessages(chatId, limit, cursor.ord);
+  return windowChatMessagesPage(chatId, limit, cursor.ord, include).messages;
+}
+
+/** A live result can be several bounded pages behind the newest message. */
+export function windowToolMessage(chatId: string, msgId: string) {
+  flushStreamingChatMessages(chatId);
+  const row = openZerosDb().prepare(`${WINDOW_COLUMNS} WHERE chat_id = ? AND msg_id = ? AND kind = 'tool'`)
+    .get(chatId, msgId) as MsgDbRow | undefined;
+  return row && persisted(row);
+}
+
+/** Read the same projection as the page. A deletion or a newer revision
+ * invalidates the offset, even if the replacement has exactly the same size. */
+export function windowMessagePayload(chatId: string, msgId: string, after: number) {
+  flushStreamingChatMessages(chatId);
+  const row = openZerosDb().prepare(`${WINDOW_COLUMNS} WHERE chat_id = ? AND msg_id = ? AND rev <= ?`)
+    .get(chatId, msgId, after) as MsgDbRow | undefined;
+  return row && annotateLegacySteers(chatId, [row])[0].payload;
 }
 
 /** Most prompts the index returns, and the characters of text kept per prompt.
@@ -565,6 +590,12 @@ export function clearChatMessages(chatId: string): number {
   tx();
   if (observers && changes) notifyStored(chatId, null);
   return changes;
+}
+
+/** After a chat is deleted for good: drop what is still buffered for it and tell who follows it. */
+export function forgetChatMessages(chatId: string): void {
+  flushStreamingChatMessages(chatId);
+  if (observers) notifyStored(chatId, null);
 }
 
 /** Delete a message and every later one in the chat (click-to-edit). Keyed by
@@ -707,7 +738,7 @@ export function reinsertChatMessages(
   chatId: string,
   rows: PersistedMessageRow[],
 ): void {
-  if (!chatId || rows.length === 0) return;
+  if (!chatId || rows.length === 0 || isChatErased(chatId)) return;
   flushStreamingChatMessages(chatId);
   const db = openZerosDb();
   const stmt = db.prepare(
@@ -780,6 +811,34 @@ export function searchMessages(
   sql += ` ORDER BY rank LIMIT ?`;
   params.push(limit);
   return db.prepare(sql).all(...params) as MessageSearchHit[];
+}
+
+/** The chats among `chatIds` that match, best first, each with its best
+ *  message. Every chat takes one place, so a long one can't use up `limit`.
+ *  The list goes in as one JSON value, however long it is. CROSS JOIN keeps
+ *  the full-text index first; payloads are read only for the rows returned. */
+export function searchChats(
+  query: string,
+  limit: number,
+  chatIds: readonly string[],
+): MessageSearchHit[] {
+  flushStreamingChatMessages();
+  const match = literalMessageSearch(query);
+  if (!match || chatIds.length === 0) return [];
+  return openZerosDb()
+    .prepare(
+      `WITH best AS (
+         SELECT m.rowid AS id, min(f.rank) AS score
+           FROM chat_messages_fts f
+           CROSS JOIN chat_messages m ON m.rowid = f.rowid
+          WHERE chat_messages_fts MATCH ? AND m.chat_id IN (SELECT value FROM json_each(?))
+          GROUP BY m.chat_id
+          ORDER BY score, id LIMIT ?)
+       SELECT m.chat_id AS chatId, m.msg_id AS msgId, m.payload AS payload, m.created_at AS createdAt
+         FROM best JOIN chat_messages m ON m.rowid = best.id
+        ORDER BY best.score, best.id`,
+    )
+    .all(match, JSON.stringify(chatIds), limit) as MessageSearchHit[];
 }
 
 // ── Delta sync ──────────────────────────────────────────────

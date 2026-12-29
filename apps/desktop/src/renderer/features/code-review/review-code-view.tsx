@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { CodeView, PatchDiff, type CodeViewHandle } from "@pierre/diffs/react";
 import {
   getSingularPatch,
@@ -11,6 +11,7 @@ import {
   zerosCodeViewOptions,
   zerosDiffOptions,
 } from "@/renderer/shared/theme/diff-theme";
+import { useCodeFontRevision } from "@/renderer/shared/theme/code-font";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import {
   reviewContentRevision,
@@ -27,6 +28,7 @@ import {
 import { ReviewFeedback } from "./review-feedback";
 import { syncConflictRowsStyle } from "./merge-conflict-pierre";
 import { labelReviewGutter, REVIEW_GUTTER_CSS } from "./review-pierre-options";
+import { useDiffSelection } from "./use-diff-selection";
 import { useInlineReview } from "./use-inline-review";
 import type { CodeReviewController } from "./use-code-review";
 
@@ -138,6 +140,7 @@ function ReviewedCodeView({
   const inline = useInlineReview(review, active, snapshot.path);
   const { annotationsForDiff, annotationsForFile } = inline;
   const theme = useCodeTheme();
+  const fontRevision = useCodeFontRevision();
   const retained = useMemo(
     () => new Map<string, CodeViewItem<ReviewAnnotationPayload>>(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- this single-file viewer retains prepared objects only for its current owner and path
@@ -191,10 +194,20 @@ function ReviewedCodeView({
     retained,
     active,
   ]);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const container = useCallback(
+    (element: HTMLDivElement | null) => {
+      setScroller(element);
+      onScroller?.(element);
+    },
+    [onScroller],
+  );
+  const selectionRedrawn = useDiffSelection({ active, view, scroller, items, layout: diffStyle });
   const options = useMemo(() => {
     const shared = zerosCodeViewOptions<ReviewAnnotationPayload>({
       diffStyle,
       codeThemeId: theme,
+      fontRevision,
       disableFileHeader: true,
       surface: snapshot.kind === "file" ? "bg1" : "bg1-raised",
     });
@@ -206,9 +219,10 @@ function ReviewedCodeView({
         finishDiffRender(node);
         labelReviewGutter(node);
         syncConflictRowsStyle(node, conflictRows);
+        selectionRedrawn();
       },
     };
-  }, [diffStyle, theme, snapshot.kind, inline.options, conflictRows]);
+  }, [diffStyle, theme, fontRevision, snapshot.kind, inline.options, conflictRows, selectionRedrawn]);
   return (
     <div
       data-reviewed-code-view
@@ -225,7 +239,7 @@ function ReviewedCodeView({
         ref={view}
         items={items}
         options={options}
-        containerRef={onScroller}
+        containerRef={container}
         renderAnnotation={inline.renderAnnotation}
         renderCodeViewFooter={() => (
           <>

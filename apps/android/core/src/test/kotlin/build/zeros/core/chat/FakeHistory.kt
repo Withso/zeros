@@ -4,6 +4,7 @@ import build.zeros.core.CloudClient
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.Placement
+import build.zeros.core.ReplyTooLong
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
@@ -28,6 +29,10 @@ internal class FakeHistory {
     private var state: HistoryState? = null
 
     var isOnline = true
+
+    /** A longer answer, in characters, is too much for the phone. */
+    var omitOpening = false
+    var longest = Int.MAX_VALUE
 
     /** What the next requests answer instead. */
     val refusals = mutableListOf<Int>()
@@ -79,6 +84,7 @@ internal class FakeHistory {
         refusals.removeFirstOrNull()?.let {
             throw HttpResponse(it, emptyMap(), "{}".encodeToByteArray()).exception(Instant.EPOCH)
         }
+        if (answer.length > longest) throw ReplyTooLong()
         afterNext.also { afterNext = {} }()
         return HttpResponse(200, emptyMap(), answer.encodeToByteArray())
     }
@@ -87,6 +93,13 @@ internal class FakeHistory {
         request: HistoryRequest,
         owner: HistoryReply.Owner,
     ): String {
+        if (request.op ==
+            "chats.list"
+        ) {
+            return WireJson.encodeToString(
+                HistoryReply(ChatList(listOf(ChatSummary(CHAT.chatId, null, null)), emptyList()), owner),
+            )
+        }
         val params = request.params
         val since = params.revision
         if (request.op == "messages.since" && since != null) {
@@ -109,7 +122,16 @@ internal class FakeHistory {
         val first = minOf(from, rows.size)
         val last = minOf(to, rows.size)
         val opening = rows.getOrNull(first - 1)?.message?.let { TurnOpening(it.id, it.kind, it.payload, it.createdAt) }
-        val page = MessagePage(revision, rows.size, first, last, messages.subList(first, last), opening, state)
+        val page =
+            MessagePage(
+                revision,
+                rows.size,
+                first,
+                last,
+                messages.subList(first, last),
+                opening.takeUnless { omitOpening },
+                state,
+            )
         return WireJson.encodeToString(HistoryReply(page, owner))
     }
 

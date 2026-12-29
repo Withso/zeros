@@ -35,6 +35,7 @@ import {
   Textarea,
 } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
+import { LocalLinkHtml } from "@/renderer/features/agent/local-links/text";
 import { renderMarkdown } from "@/renderer/features/agent/markdown";
 import { ReviewMarkdown } from "@/renderer/features/code-review/review-suggestion";
 import type { PrReviewThread } from "@zeros/protocol/github-review";
@@ -607,10 +608,7 @@ function TimelineCard({
       </div>
       {item.body ? (
         <div className="zeros-agent-md zeros-agent-md--panel px-3 pt-1 pb-2.5 [&_.zeros-md-prose>:first-child]:mt-0 [&_.zeros-md-prose>:last-child]:mb-0">
-          <div
-            className="zeros-md-prose text-sm"
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
+          <LocalLinkHtml className="zeros-md-prose text-sm" html={html} />
         </div>
       ) : (
         <p className="text-fg3 m-0 px-3 pt-1 pb-2.5 text-xs italic">

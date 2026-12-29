@@ -17,7 +17,7 @@ export function cloudCreateAgents(local: readonly BridgeRegistryAgent[] | null, 
   if (!connections) return null;
   return CLOUD_AGENTS.map(([id, name]) => {
     const entry = local?.find(agent => agent.id === id) ?? { id, name, version: "", description: "" };
-    return { ...entry, installedVersion: undefined, bedrockRegion: undefined, authenticated: connections.some(connection => connection.provider === id && connection.connected) };
+    return { ...entry, installedVersion: undefined, bedrockRegion: undefined, vertexRegion: undefined, authenticated: connections.some(connection => connection.provider === id && connection.connected) };
   });
 }
 
@@ -36,10 +36,11 @@ export function cloudCreateConfiguration<T extends { selection: { agentId: strin
 
 /** The organization's cloud logins through Settings' own keyed read, so connecting one there re-lists them here. */
 export function useCloudCreateAgents(userId: string | null, organizationId: string | null, active: boolean,
-  local: readonly BridgeRegistryAgent[] | null): BridgeRegistryAgent[] | null {
+  local: readonly BridgeRegistryAgent[] | null): { agents: BridgeRegistryAgent[] | null; failed: boolean; retry: () => void } {
   const key = userId && organizationId ? settingsOwnerKey(userId, organizationId) : null;
   const read = useRecoveringRead(cloudOrganizationConnectionsCache, key,
     () => readCloudOrganizationConnections(organizationId!), { enabled: active, maxAgeMs: 30_000 });
   const connections = read.data?.connections;
-  return useMemo(() => cloudCreateAgents(local, connections), [local, connections]);
+  const agents = useMemo(() => cloudCreateAgents(local, connections), [local, connections]);
+  return { agents, failed: !agents && !!read.error, retry: read.refresh };
 }
