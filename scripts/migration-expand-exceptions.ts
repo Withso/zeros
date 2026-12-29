@@ -149,7 +149,7 @@ BEGIN
 END;
 $$;`],
   },
-  "0388_sign_in_notice.sql": {
+  "0389_sign_in_notice.sql": {
     "widen-check": [`ALTER TABLE security_notification_outbox
   DROP CONSTRAINT security_notification_outbox_template_check,
   ADD CONSTRAINT security_notification_outbox_template_check CHECK (template IN (
