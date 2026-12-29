@@ -163,7 +163,7 @@ import {
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
-import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteQuestionsHeard, showRemoteNotices } from "./ipc/commands/remote-hosts";
+import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteHostsSleeping, remoteQuestionsHeard, showRemoteNotices } from "./ipc/commands/remote-hosts";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
@@ -1990,12 +1990,15 @@ app.whenReady().then(async () => {
     const onAuthWindowFocus = () => {
       void authSecurityMonitor.revalidate("focus");
     };
+    const onSuspend = () => remoteHostsSleeping(true);
     const onAuthResume = () => {
+      remoteHostsSleeping(false);
       accountStreamResumed();
       void authSecurityMonitor.revalidate("resume");
       remoteHostsReachable();
     };
     app.on("browser-window-focus", onAuthWindowFocus);
+    powerMonitor.on("suspend", onSuspend);
     powerMonitor.on("resume", onAuthResume);
     const onLock = () => remoteHostsLocked(true);
     const onUnlock = () => { remoteHostsLocked(false); onAuthResume(); };
@@ -2025,6 +2028,7 @@ app.whenReady().then(async () => {
       disposeGithubSessionSync();
       signInNotices.clear();
       app.off("browser-window-focus", onAuthWindowFocus);
+      powerMonitor.off("suspend", onSuspend);
       powerMonitor.off("resume", onAuthResume);
       powerMonitor.off("lock-screen", onLock);
       powerMonitor.off("unlock-screen", onUnlock);

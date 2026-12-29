@@ -114,7 +114,7 @@ describe("several computers", () => {
           hostId, at: Date.now(), fail: (reading = { state: "unreachable" }) => resolve({ ok: false, reading: end(reading) }),
           succeed() {
             let drop!: (reading?: object) => void;
-            const session = { closed: false, enrolled: true, ended: new Promise(done => { drop = (reading = { state: "unreachable" }) => { session.closed = true; done(end(reading)); }; }), close() {}, watch() {},
+            const session = { host: hosts.find(host => host.hostId === hostId), closed: false, enrolled: true, ended: new Promise(done => { drop = (reading = { state: "unreachable" }) => { session.closed = true; done(end(reading)); }; }), close() {}, watch() {}, focus() {},
               read: async () => ({ ok: false, reason: "not-connected" }) };
             readings.delete(hostId);
             resolve({ ok: true, session });
@@ -124,12 +124,13 @@ describe("several computers", () => {
       }),
       disconnect: () => {}, requireSnapshot: () => {}, shutdown: () => {},
     } as unknown as RemoteHostController;
-    const allowed = { yes: true, known: true };
+    const allowed = { yes: true, known: true, online: true };
+    const events: unknown[] = [];
     const service = new RemoteHostsService({
-      controller: () => controller, identity: () => USER, emit: () => {},
+      controller: () => controller, identity: () => USER, emit: (_, event) => events.push(event), online: () => allowed.online,
       authorizer: { entitled: () => allowed.yes, decided: () => allowed.known },
     });
-    return { service, tries, hosts, allowed, tried: () => tries.map(entry => Number(entry.hostId.slice(-2))) };
+    return { service, tries, hosts, allowed, events, controller, tried: () => tries.map(entry => Number(entry.hostId.slice(-2))) };
   }
   const turn = () => new Promise(resolve => setImmediate(resolve));
 
@@ -179,7 +180,7 @@ describe("several computers", () => {
 
   describe("one the person left connected", () => {
     const MINUTE = 60_000, start = Date.UTC(2026, 11, 22, 12);
-    beforeEach(() => { vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: start }); });
+    beforeEach(() => { vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"], now: start }); });
     afterEach(() => { vi.useRealTimers(); });
     const after = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await turn(); };
     /** One computer, connected for a while. */
@@ -232,6 +233,241 @@ describe("several computers", () => {
       await turn();
       service.watch(OWNER, []);
       expect([await next(world), tries.at(-1)!.fail(), await next(world)]).toEqual([60, undefined, 600]);
+    });
+
+    it("leaves a hidden window on the long wait when nothing is pending", async () => {
+      const world = await left();
+      world.service.watch(OWNER, [id(1)], [], true);
+      await long(world);
+      expect(await next(world)).toBe(600);
+    });
+
+    it.each(["noAccess", "takenOff"] as const)("keeps ordinary waits for %s even with visible queued work", async mark => {
+      const world = await left();
+      world.controller[mark].set(alias(1), true, [alias(1)]);
+      Object.assign(world.controller, { openPromptQueue: () => ({ chats: async () => [{ workspaceId: id(2), chatId: id(3) }] }) });
+      world.service.watch(OWNER, [id(1)]);
+      await long(world);
+      expect(await next(world)).toBe(600);
+    });
+
+    it("checks the queue again and keeps the minute wait after a brief reconnection with work still waiting", async () => {
+      const world = await left();
+      const chats = vi.fn(async () => [{ workspaceId: id(2), chatId: id(3) }]);
+      Object.assign(world.controller, { openPromptQueue: () => ({ chats }) });
+      await long(world);
+      await next(world);
+      const drop = world.tries.at(-1)!.succeed();
+      await after(2_000);
+      chats.mockClear(); // Admission also reads the queue for delivery.
+      drop();
+      expect(await next(world)).toBe(59); // Second staggered minute wait.
+      world.tries.at(-1)!.fail();
+      expect(await next(world)).toBe(60);
+      expect(chats).toHaveBeenCalledOnce();
+    });
+
+    it("keeps backing off through five-second connections with a message waiting until one holds", async () => {
+      const world = await left();
+      Object.assign(world.controller, { openPromptQueue: () => ({ chats: async () => [{ workspaceId: id(2), chatId: id(3) }] }) });
+      world.drop();
+      for (const wait of [0, 2, 10, 30, 60]) {
+        expect(await next(world)).toBe(wait);
+        const drop = world.tries.at(-1)!.succeed();
+        await after(5_000);
+        drop();
+      }
+      expect(await next(world)).toBe(59);
+      const held = world.tries.at(-1)!.succeed();
+      await after(MINUTE);
+      held();
+      expect(await next(world)).toBe(0);
+    });
+
+    it("never speeds up after a refusal when the reconnect setting could not be saved", async () => {
+      const world = await left();
+      vi.spyOn(world.controller.reconnects, "set").mockImplementation(() => { throw new Error("unavailable"); });
+      Object.assign(world.controller, { openPromptQueue: () => ({ chats: async () => [{ workspaceId: id(2), chatId: id(3) }] }) });
+      world.service.watch(OWNER, [id(1)]);
+      world.drop({ state: "access-expired" });
+      for (const wait of [0, 2, 10, 30, 120, 120, 120, 120, 120]) {
+        expect(await next(world)).toBe(wait);
+        world.tries.at(-1)!.fail({ state: "access-expired" });
+      }
+      await turn();
+      world.service.watch(OWNER, []);
+      world.service.watch(OWNER, [id(1)]);
+      expect(await next(world)).toBe(600);
+    });
+
+    it("needs three consecutive full answers even after repeated absent answers", async () => {
+      const world = await left();
+      world.drop();
+      for (const full of [false, false, false, true, true, false, true, true, true]) {
+        await next(world);
+        expect(world.service.hosts(OWNER).hosts[0]?.state).not.toBe("relay-full");
+        world.tries.at(-1)!.fail(full ? { state: "relay-full" } : { state: "unreachable", cause: "relay-host-offline" });
+      }
+      await turn();
+      expect(world.service.hosts(OWNER).hosts[0]?.state).toBe("relay-full");
+    });
+
+    it("counts the same failed admission once when wake, unlock and online overlap", async () => {
+      const world = await left();
+      const original = world.controller.connect.bind(world.controller);
+      const admission = original(id(1));
+      const calls = vi.spyOn(world.controller, "connect").mockReturnValue(admission);
+      world.drop();
+      await turn();
+      world.service.reconnect();
+      await turn();
+      world.service.reconnect();
+      await turn();
+      expect(calls).toHaveBeenCalledTimes(3);
+      world.tries.at(-1)!.fail({ state: "unreachable", cause: "relay-host-offline" });
+      await turn();
+      expect(world.service.hosts(OWNER).hosts[0]?.recovering).toBe(true);
+      calls.mockRestore();
+      for (const seconds of [2, 10]) {
+        await after(seconds * 1000);
+        world.tries.at(-1)!.fail({ state: "unreachable", cause: "relay-host-offline" });
+        await turn();
+      }
+      expect(world.service.hosts(OWNER).hosts[0]?.cause).toBe("relay-host-offline");
+    });
+
+    it("does not flash a capacity refusal on a brief break", async () => {
+      const world = await left();
+      world.drop({ state: "relay-full" });
+      await turn();
+      for (const seconds of [2, 10, 0]) {
+        expect(world.service.hosts(OWNER).hosts[0]?.state).not.toBe("relay-full");
+        world.tries.at(-1)!.fail({ state: "relay-full" });
+        await after(seconds * 1_000);
+      }
+      expect(world.service.hosts(OWNER).hosts[0]?.state).toBe("relay-full");
+    });
+
+    it.each(["access-expired", "access-revoked"])("shows a later %s over the previous identity warning", async state => {
+      const world = await left();
+      world.drop();
+      await turn();
+      world.tries.at(-1)!.fail({ state: "device-key-changed" });
+      await turn();
+      const attempt = world.service.connect(OWNER, id(1));
+      await turn();
+      world.tries.at(-1)!.fail({ state });
+      await attempt;
+      expect(world.service.hosts(OWNER).hosts[0]?.state).toBe(state);
+    });
+
+    it("tries every minute for four hours for an unsent message even when hidden", async () => {
+      const world = await left();
+      Object.assign(world.controller, { openPromptQueue: () => ({ chats: async () => [{ workspaceId: id(2), chatId: id(3) }] }) });
+      world.service.watch(OWNER, [], [], true);
+      const since = Date.now();
+      await long(world);
+      expect(await next(world)).toBeLessThanOrEqual(65);
+      vi.setSystemTime(since + 240 * MINUTE);
+      world.tries.at(-1)!.fail();
+      expect(await next(world)).toBe(600);
+    });
+
+    it("recovers from a network switch too short to show a line", async () => {
+      const world = await left();
+      world.allowed.online = false;
+      world.drop();
+      await after(1000);
+      world.allowed.online = true;
+      await after(10_000);
+      expect(world.tries).toHaveLength(2);
+      expect(world.service.hosts(OWNER).hosts[0]?.cause).toBeUndefined();
+    });
+
+    it("restarts the four hours on a new saved message and stops on Cancel", async () => {
+      const world = await left(), { service, controller, tries } = world;
+      const chat = { hostId: id(1), workspaceId: id(2), chatId: id(3) };
+      let queued = false;
+      Object.assign(controller, { openPromptQueue: () => ({ chats: async () => queued ? [chat] : [] }), repositoryOf: () => undefined });
+      vi.spyOn(service["prompts"], "act").mockImplementation(async (_, action) => {
+        queued = action.do === "save";
+        return { ok: true };
+      });
+      await long(world);
+      vi.setSystemTime(Date.now() + 5 * 60 * MINUTE);
+      await service.devicePrompts(OWNER, chat, { do: "save", operationId: id(4), text: "Go" });
+      expect(await next(world)).toBeLessThanOrEqual(60);
+      tries.at(-1)!.fail();
+      await turn();
+      await service.devicePrompts(OWNER, chat, { do: "cancel", operationId: id(4) });
+      expect(await next(world)).toBe(600);
+    });
+
+    it("staggers the minute checks and never dials during sleep", async () => {
+      const { service, tries } = several(2);
+      service.setEnabled(OWNER, true);
+      await turn();
+      const drops = tries.map(t => t.succeed());
+      await after(2 * MINUTE);
+      const notices = { running: () => true };
+      Object.assign(service["deps"], { notices });
+      drops.forEach(drop => drop());
+      await turn();
+      for (const seconds of [2, 10, 30, 60]) {
+        tries.slice(-2).forEach(t => t.fail());
+        await after(seconds * 1_000);
+      }
+      expect(Math.abs(tries.at(-1)!.at - tries.at(-2)!.at)).toBeGreaterThanOrEqual(1000);
+      service.sleeping = true;
+      const before = tries.length;
+      tries.slice(-2).forEach(t => t.fail());
+      await after(10 * MINUTE);
+      expect(tries).toHaveLength(before);
+    });
+
+    it("does not dial offline, even on resume", async () => {
+      const world = await left();
+      world.allowed.online = false;
+      world.drop();
+      await after(30_000);
+      world.service.reconnect();
+      await after(60_000);
+      expect(world.tries).toHaveLength(1);
+      expect(world.service.hosts(OWNER).hosts[0]).toMatchObject({ cause: "offline" });
+      world.allowed.online = true;
+      world.service.reconnect();
+      await turn();
+      expect(world.tries).toHaveLength(2);
+      expect(world.service.hosts(OWNER).hosts[0]?.recovering).toBeUndefined();
+    });
+
+    it("holds the previous line for short breaks and publishes a settled cause once", async () => {
+      const world = await left();
+      world.drop();
+      await turn();
+      const view = () => world.service.hosts(OWNER).hosts[0];
+      expect(view()).toMatchObject({ recovering: true, connected: false });
+      for (let n = 0; n < 3; n++) {
+        world.tries.at(-1)!.fail({ state: "unreachable", cause: "relay-host-offline" });
+        await after([2000, 10000, 0][n]!);
+      }
+      expect(view()).toMatchObject({ cause: "relay-host-offline" });
+      expect(view()?.recovering).toBeUndefined();
+      const count = world.events.length;
+      await next(world);
+      world.tries.at(-1)!.fail({ state: "unreachable", cause: "relay-host-offline" });
+      await turn();
+      expect(world.events).toHaveLength(count);
+    });
+
+    it.each(["relay-full", "relay-allowance-used", "device-key-changed"])("returns %s to Connect", async state => {
+      const world = several(1);
+      world.controller.reconnects.set(alias(1), false, []);
+      world.service.setEnabled(OWNER, true);
+      const result = world.service.connect(OWNER, id(1));
+      await turn();
+      world.tries[0]!.fail({ state });
+      expect(await result).toMatchObject({ ok: false, reason: state });
     });
 
     it("is tried every minute while Zeros has paused connections, on screen or not, and as before after that", async () => {
@@ -306,6 +542,58 @@ describe("several computers", () => {
         service.reconnect();
         await after(10 * MINUTE);
         expect(tries.length, end).toBe(before);
+      }
+    });
+
+    it("stops promising an automatic retry when disconnected during the allowance wait", async () => {
+      const world = await left();
+      world.drop({ state: "relay-allowance-used", retryAt: Date.now() + MINUTE });
+      await turn();
+      world.service.disconnect(OWNER, id(1));
+      expect(world.service.hosts(OWNER).hosts[0]?.retryAt).toBeUndefined();
+      await after(2 * MINUTE);
+      expect(world.tries).toHaveLength(1);
+    });
+
+    it("counts only a reply that was running when the computer went away", async () => {
+      const world = await left();
+      let running = false;
+      Object.assign(world.service["deps"], { notices: { running: () => running } });
+      world.drop();
+      await turn();
+      // A prompt that wanted an answer expired here during the outage.
+      running = true;
+      for (const seconds of [2, 10, 30]) {
+        world.tries.at(-1)!.fail();
+        await after(seconds * 1_000);
+      }
+      world.tries.at(-1)!.fail();
+      expect(await next(world)).toBe(120);
+    });
+
+    it("uses an allowance reset sooner than the ordinary wait", async () => {
+      const world = await left();
+      await long(world);
+      await next(world);
+      world.tries.at(-1)!.fail({ state: "relay-allowance-used", retryAt: Date.now() + 30_000 });
+      expect(await next(world)).toBe(30);
+    });
+
+    it("ends recovery at a refusal and retains a changed identity through an inconclusive Connect", async () => {
+      const world = await left();
+      world.drop();
+      await turn();
+      world.tries.at(-1)!.fail({ state: "unreachable", cause: "update-required" });
+      await turn();
+      const view = () => world.service.hosts(OWNER).hosts[0];
+      expect(view()?.recovering).toBeUndefined();
+      expect(view()?.cause).toBe("update-required");
+      for (const state of ["device-key-changed", "unreachable"]) {
+        const attempt = world.service.connect(OWNER, id(1));
+        await turn();
+        world.tries.at(-1)!.fail({ state });
+        await attempt;
+        expect(view()?.state).toBe("device-key-changed");
       }
     });
 

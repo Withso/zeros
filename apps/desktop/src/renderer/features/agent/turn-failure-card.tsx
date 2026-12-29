@@ -65,6 +65,7 @@ export function TurnFailureCard({
   resume,
   folder,
   continueTurn = false,
+  outlined = false,
 }: {
   failure: TurnFailure;
   /** Send the message again when its usage limit resets. */
@@ -72,6 +73,9 @@ export function TurnFailureCard({
   /** Retry continues the provider's saved turn (Cursor Local) instead of
    *  resending: label it so, on the grey notice. */
   continueTurn?: boolean;
+  /** In a Bot's conversation: the thin border of its cards, as wide as its words
+   *  need, and no live region of its own. The log around it reads it out once. */
+  outlined?: boolean;
   providerName?: string;
   /** The chat's workspace key, to name a cloud workspace's Creator. */
   folder?: string | null;
@@ -105,7 +109,7 @@ export function TurnFailureCard({
     }
   };
   const reason = failure.cloud?.source === "provider" ? failure.cloud.reason : undefined;
-  const tone = failure.tone ?? (continueTurn ? "neutral" : "accent");
+  const tone = outlined ? "outline" : failure.tone ?? (continueTurn ? "neutral" : "accent");
   const action = agentNoticeAction(tone);
   const waiting = useBefore(failure.retryAt);
   const beforeReset = useBefore(failure.limitResetsAt);
@@ -137,7 +141,8 @@ export function TurnFailureCard({
       heading={display.message === failure.message ? failure.title : undefined}
       data-turn-failure-card
       tone={tone}
-      className="my-2 first:mt-0"
+      role={outlined ? undefined : "status"}
+      className={outlined ? "w-fit max-w-7/8" : "my-2 first:mt-0"}
     >
       {binaryNote && <p className="text-fg2 m-0 mt-1 text-xs">{binaryNote}</p>}
       {resumeAction?.waiting ? <>
@@ -213,7 +218,7 @@ export function TurnFailureCard({
       {!retryAction && (waiting || beforeReset) && <p className="text-fg2 m-0 mt-1 text-xs">
         Resets at {resetTimeLabel((beforeReset ? failure.limitResetsAt : failure.retryAt)!)}.
       </p>}
-      {retryError && (
+      {retryError && (!outlined || retryAction) && (
         <div role="alert" className="mt-2">
           <AgentNoticeText message={retryError} />
         </div>

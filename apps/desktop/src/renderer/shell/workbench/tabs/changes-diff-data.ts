@@ -89,6 +89,17 @@ export function placeholderFileContents(
   return file;
 }
 
+const initialData = new WeakMap<ChangedFile, ChangesDiffData>();
+
+export function cachedInitialChangesDiff(file: ChangedFile) {
+  let data = initialData.get(file);
+  if (!data) {
+    data = initialChangesDiff(file);
+    initialData.set(file, data);
+  }
+  return data;
+}
+
 const MAX_COMPLETE_PATCH_CHARS = 8 * 1024 * 1024;
 
 /** The engine's and the cloud worker's size replies also answer for the whole
@@ -311,9 +322,18 @@ export function changesDiffDataKey(
   ]);
 }
 
+/** Keep mounted cards and the active search on the same cache entries. */
+export function retainChangesDiffData(key: string): () => void {
+  return cache.subscribe(key, () => {});
+}
+
 export function peekChangesDiffData(key: string): ChangesDiffData | undefined {
   return cache.peekSnapshot(key).data;
 }
+
+// A visible card can join a queued search read. Closing find must cancel
+// only work that no other reader has claimed.
+const readers = new Map<string, Set<AbortSignal | undefined>>();
 
 export function loadChangesDiffData(
   key: string,
@@ -324,12 +344,20 @@ export function loadChangesDiffData(
   /** A retry reads again: after a failed read, the file's last answer still
    *  counts as recent, though it may be of an older version. */
   retry = false,
+  signal?: AbortSignal,
 ): Promise<ChangesDiffData> {
+  const owners = readers.get(key) ?? new Set<AbortSignal | undefined>();
+  owners.add(signal);
+  readers.set(key, owners);
+  const checkActive = () => {
+    if (signal && [...owners].every(owner => owner?.aborted)) signal.throwIfAborted();
+  };
   const recent = retry ? { force: true } : { maxAgeMs: 15_000 };
   return cache.load(
     key,
     () =>
       bounded(async () => {
+        checkActive();
         if (showsChangesImages(file)) {
           const patch = file.patch || (file.status === "untracked" ? "" : await loadWorkspaceFileDiff(query, recent));
           return { images: await loadChangesImages(cwd, file, query, patch) };
@@ -356,6 +384,7 @@ export function loadChangesDiffData(
             };
           // No markers left (or none to show): the ordinary diff explains it.
         }
+        checkActive();
         let patch: string | null;
         try {
           patch = await loadWorkspaceFileDiff(
@@ -367,6 +396,7 @@ export function loadChangesDiffData(
             return { message: "This change is too large to show." };
           throw error;
         }
+        checkActive();
         if (patch) {
           const complete =
             depth === "full"
@@ -412,7 +442,9 @@ export function loadChangesDiffData(
         return { message: query.ignoreWhitespace ? "Only whitespace changed" : "No textual changes" };
       }),
     { maxAgeMs: 15_000 },
-  );
+  ).finally(() => {
+    if (readers.get(key) === owners) readers.delete(key);
+  });
 }
 
 export function resetChangesDiffDataForTests(): void {

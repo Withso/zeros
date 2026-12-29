@@ -1066,6 +1066,7 @@ export async function bridgeMessageSearch(
 }
 
 export interface WorkspaceFileListing {
+  truncated?: boolean;
   files: string[];
   /** Absent on older engines; an empty array is a confirmed lack of Design roots. */
   designDirectories?: string[];

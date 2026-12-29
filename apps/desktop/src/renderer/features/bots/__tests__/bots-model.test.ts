@@ -32,6 +32,7 @@ import {
   sidebarBots,
   sidebarWord,
   threadEntries,
+  turnFailure,
   turnOutcome,
 } from "../bots-model";
 
@@ -250,14 +251,30 @@ describe("thread", () => {
     expect(runs).toEqual([["u1", true], ["b1", false], ["b2", true]]);
   });
 
-  it("keeps a request's outcome with it, as history reports it on the request", () => {
-    expect(turnOutcome(message("u", { role: "user", status: "failed" }))).toBe("No answer");
-    expect(turnOutcome(message("u", { role: "user", status: "interrupted" }))).toBe("Interrupted");
-    expect(turnOutcome(message("u", { role: "user", status: "cancelled" }))).toBe("Stopped");
-    expect(turnOutcome(message("u", { role: "user", status: "answered" }))).toBeNull();
-    expect(turnOutcome(message("u", { role: "user", status: "working" }))).toBeNull();
-    expect(turnOutcome(message("b", { status: "failed" }))).toBe("No answer");
-    expect(turnOutcome(message("b", { status: "failed", text: "Partial" }))).toBeNull();
+  it("tells an error from what isn't one, as history reports it on the request", () => {
+    const cards = (patch: Partial<BotMessage>) => turnFailure(message("u", { role: "user", ...patch }), "claude");
+    const line = (patch: Partial<BotMessage>) => turnOutcome(message("u", { role: "user", ...patch }));
+    expect(cards({ status: "failed" })).toMatchObject({ kind: "protocol-error", message: "The agent could not complete this request." });
+    expect(cards({ status: "interrupted" })).toMatchObject({ kind: "transport-closed", message: "The worker restarted before this turn finished." });
+    for (const status of ["failed", "interrupted"] as const) expect(line({ status })).toBeNull();
+    for (const status of ["answered", "working", "waking"] as const) expect([cards({ status }), line({ status })]).toEqual([null, null]);
+    expect([cards({ status: "cancelled" }), line({ status: "cancelled" })]).toEqual([null, "Stopped"]);
+    // The machine never started: its own card says so, and these words stay where that one isn't.
+    for (const failureReason of ["wake_failed", "start_failed"])
+      expect([cards({ status: "failed", failureReason }), line({ status: "failed", failureReason })]).toEqual([null, "No answer"]);
+    // An older shape with the status on a bot reply.
+    expect(turnFailure(message("b", { status: "failed" }), "claude")).not.toBeNull();
+    expect(turnFailure(message("b", { status: "failed", text: "Partial" }), "claude")).toBeNull();
+  });
+
+  it("asks to sign in to the agent that this message went to", () => {
+    const cursor = { agent: "cursor" as const, model: "default", effort: null, fast: false };
+    const refused = (patch: Partial<BotMessage>) => turnFailure(message("u", { role: "user", status: "failed", failureReason: "auth-required", ...patch }), "claude");
+    expect(refused({ choice: cursor })).toMatchObject({ provider: "cursor", remedy: "sign-in", cloud: { provider: "cursor", reason: "auth-required" } });
+    expect(refused({})).toMatchObject({ provider: "claude" });
+    // Stopped or interrupted, whatever the reason says.
+    expect(refused({ status: "cancelled" })).toBeNull();
+    expect(refused({ status: "interrupted" })?.remedy).toBeUndefined();
   });
 });
 

@@ -2,10 +2,10 @@
 // replies with their files, sessions and Git references, and one live line
 // while a turn runs. Past portraits stay still; only the live line moves.
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
-import { ArrowLeftRight, FileText, GitBranch, Lock, RotateCw, SquareTerminal } from "lucide-react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { ArrowLeftRight, FileText, GitBranch, Lock, SquareTerminal } from "lucide-react";
 
-import type { BotMessage, BotResult } from "../../platform/cloud-bots";
+import type { BotAgent, BotMessage, BotResult } from "../../platform/cloud-bots";
 import { cn } from "../../shared/ui/cn";
 import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { SweepText } from "../../shared/ui/loading/sweep-text";
@@ -14,8 +14,9 @@ import { PROMPT_SURFACE_RADIUS } from "../agent/composer-shell";
 import { LocalLinkHtml } from "../agent/local-links/text";
 import { renderMarkdown } from "../agent/markdown";
 import { ToolName } from "../agent/renderers/tool-label";
+import { TurnFailureCard } from "../agent/turn-failure-card";
 import { BotAvatar, normalizeAvatar, type BotAvatarConfig, type LooseBotAvatar } from "./avatar";
-import { modelName, threadEntries, turnOutcome } from "./bots-model";
+import { modelName, threadEntries, turnFailure, turnOutcome } from "./bots-model";
 import type { PendingSend } from "./bot-send";
 
 export interface BotThreadProps {
@@ -33,8 +34,14 @@ export interface BotThreadProps {
   opening: ReadonlySet<string>;
   /** Files the service refused to open for lack of access. */
   denied: ReadonlySet<string>;
-  /** The newest turn ended without an answer: its note offers Retry. */
-  retry?: { messageId: string; onRetry: () => void } | null;
+  /** The Bot's own agent, for a message that doesn't name the one it went to. */
+  agent?: BotAgent;
+  /** The turn whose card offers Retry. */
+  retry?: { messageId: string; onRetry: () => Promise<void> | void } | null;
+  /** The turn whose card offers Sign in, when its login was refused. */
+  signIn?: { messageId: string; onSignIn: (agent: string) => void } | null;
+  /** Retry had the keyboard and is gone. */
+  onRetried?: () => void;
 }
 
 export function BotThread(props: BotThreadProps) {
@@ -85,26 +92,30 @@ export function BotThread(props: BotThreadProps) {
                 <p key={entry.key} className="text-fg3 m-0 mt-3 text-center text-3xxs leading-4">{entry.label}</p>
               ) : entry.kind === "switch" ? (
                 <SwitchLine key={entry.key} name={modelName(undefined, entry.choice)} />
-              ) : entry.message.role === "user" ? (
-                <UserBubble
-                  key={entry.key}
-                  text={entry.message.text}
-                  outcome={turnOutcome(entry.message)}
-                  onRetry={props.retry?.messageId === entry.message.id ? props.retry.onRetry : undefined}
-                />
               ) : (
-                <BotReply
-                  key={entry.key}
-                  message={entry.message}
-                  name={props.name}
-                  avatar={props.avatar}
-                  portrait={entry.lastOfRun && !(live && entry.key === entries[entries.length - 1]?.key)}
-                  onOpenFile={props.onOpenFile}
-                  onOpenResult={props.onOpenResult}
-                  opening={props.opening}
-                  denied={props.denied}
-                  onRetry={props.retry?.messageId === entry.message.id ? props.retry.onRetry : undefined}
-                />
+                <Fragment key={entry.key}>
+                  {entry.message.role === "user" ? (
+                    <UserBubble text={entry.message.text} outcome={turnOutcome(entry.message)} />
+                  ) : (
+                    <BotReply
+                      message={entry.message}
+                      name={props.name}
+                      avatar={props.avatar}
+                      portrait={entry.lastOfRun && !(live && entry.key === entries[entries.length - 1]?.key)}
+                      onOpenFile={props.onOpenFile}
+                      onOpenResult={props.onOpenResult}
+                      opening={props.opening}
+                      denied={props.denied}
+                    />
+                  )}
+                  <TurnFailureRow
+                    message={entry.message}
+                    agent={props.agent}
+                    onRetry={props.retry?.messageId === entry.message.id ? props.retry.onRetry : undefined}
+                    onSignIn={props.signIn?.messageId === entry.message.id ? props.signIn.onSignIn : undefined}
+                    onRetried={props.onRetried}
+                  />
+                </Fragment>
               ),
             )}
             {showPending && <UserBubble text={pending.text} pending={pending.state === "sending"} />}
@@ -126,11 +137,42 @@ function SwitchLine({ name }: { name: string }) {
   );
 }
 
-function UserBubble({ text, pending = false, outcome = null, onRetry }: {
+/** A session's failure card, where the Bot's answers stand. */
+function TurnFailureRow({ message, agent, onRetry, onSignIn, onRetried }: {
+  message: BotMessage;
+  agent: BotAgent | undefined;
+  onRetry?: () => Promise<void> | void;
+  onSignIn?: (agent: string) => void;
+  onRetried?: () => void;
+}) {
+  const row = useRef<HTMLDivElement>(null);
+  const failure = turnFailure(message, agent);
+  if (!failure) return null;
+  // A busy button can't keep the keyboard: it goes back to Retry, or on when that is gone.
+  const retry = onRetry && (async () => {
+    const held = row.current?.contains(document.activeElement);
+    try {
+      await onRetry();
+    } finally {
+      if (held) requestAnimationFrame(() => {
+        if (!row.current || document.activeElement !== document.body) return;
+        const button = [...row.current.querySelectorAll("button")].pop();
+        if (button) button.focus();
+        else onRetried?.();
+      });
+    }
+  });
+  return (
+    <div ref={row} className="flex w-full min-w-0 flex-col items-start pl-8" data-bot-turn-failure={message.id}>
+      <TurnFailureCard outlined failure={failure} onRetry={retry} onReconnect={onSignIn && ((provider) => onSignIn(provider!))} />
+    </div>
+  );
+}
+
+function UserBubble({ text, pending = false, outcome = null }: {
   text: string;
   pending?: boolean;
   outcome?: string | null;
-  onRetry?: () => void;
 }) {
   return (
     <div className="flex w-full min-w-0 flex-col items-end gap-1" data-bot-user-message="">
@@ -140,23 +182,13 @@ function UserBubble({ text, pending = false, outcome = null, onRetry }: {
       >
         {text}
       </div>
-      {outcome && <TurnOutcome outcome={outcome} onRetry={onRetry} />}
+      {outcome && <TurnOutcome outcome={outcome} />}
     </div>
   );
 }
 
-function TurnOutcome({ outcome, onRetry }: { outcome: string; onRetry?: () => void }) {
-  return (
-    <span className="text-fg3 flex items-center gap-1 text-3xxs leading-4" data-bot-turn-outcome="">
-      {outcome}
-      {onRetry && (
-        <Button type="button" variant="ghost" size="inline" onClick={onRetry} data-bot-turn-retry="">
-          <RotateCw strokeWidth={1.5} />
-          Retry
-        </Button>
-      )}
-    </span>
-  );
+function TurnOutcome({ outcome }: { outcome: string }) {
+  return <span className="text-fg3 text-3xxs leading-4" data-bot-turn-outcome="">{outcome}</span>;
 }
 
 const BotReply = memo(function BotReply({
@@ -168,7 +200,6 @@ const BotReply = memo(function BotReply({
   onOpenResult,
   opening,
   denied,
-  onRetry,
 }: {
   message: BotMessage;
   name: string;
@@ -178,7 +209,6 @@ const BotReply = memo(function BotReply({
   onOpenResult: ((result: BotResult) => void) | undefined;
   opening: ReadonlySet<string>;
   denied: ReadonlySet<string>;
-  onRetry?: () => void;
 }) {
   const html = useMemo(
     () => (message.text.trim() ? renderMarkdown(message.text, { breaks: true, images: false }) : ""),
@@ -218,7 +248,7 @@ const BotReply = memo(function BotReply({
             data={{ "data-bot-file": message.file.id }}
           />
         ))}
-        {outcome && <TurnOutcome outcome={outcome} onRetry={onRetry} />}
+        {outcome && <TurnOutcome outcome={outcome} />}
       </div>
     </div>
   );

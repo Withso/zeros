@@ -13,6 +13,20 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   const said = words => page.getByText(words, { exact: true });
   const [FIRST, SECOND, THIRD] = ["Add a retry to the upload.", "Cover it with a test.", "Rename the helper to withRetry."];
 
+  await open("?slow");
+  const draft = page.getByRole("textbox", { name: "Message" });
+  await draft.click();
+  await page.keyboard.type("Round @tot");
+  await expect(page.getByText("Loading files")).toBeVisible();
+  await page.evaluate(() => globalThis.goingBack.release());
+  await expect(page.getByRole("option")).toHaveCount(3);
+  await draft.press("Enter");
+  await expect(draft.locator("[data-mention-pill]")).toHaveText("total.ts");
+  const pages = await page.evaluate(() => globalThis.goingBack.pages);
+  check("One checkout read fills the menu and Enter inserts a path without sending", pages.length === 1 && !(await calls()).length, JSON.stringify(pages));
+  await draft.press("ControlOrMeta+z");
+  await expect(draft).toHaveText("Round @tot");
+
   await open("");
   await expect(said(THIRD)).toBeVisible();
   await said(SECOND).hover();
@@ -23,6 +37,14 @@ export async function runRemoteGoingBackSmoke({ page, check, harnessBase }) {
   await expect(page.locator(".is-editing").getByRole("button")).toHaveCount(1);
   await shot("edit");
   await editor.press("End");
+  await page.keyboard.type(" /");
+  await expect(page.getByRole("option").filter({ hasText: "/deploy" })).toBeVisible();
+  await expect(page.getByRole("option").filter({ hasText: "/compact" })).toHaveCount(0);
+  await editor.press("Escape");
+  await expect(editor).toBeVisible();
+  await editor.press("Backspace");
+  await editor.press("Backspace");
+  check("An earlier message offers this agent's commands and Escape closes only the list", true);
   await page.keyboard.type(" Use fake timers");
   await editor.press("Enter");
   await expect(said(`${SECOND} Use fake timers`)).toBeVisible();
