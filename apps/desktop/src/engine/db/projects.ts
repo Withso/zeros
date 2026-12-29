@@ -243,7 +243,7 @@ function separateRepoSlugs(added: Set<string>): string[] | undefined {
       const byRegistry = new Map<string, string>();
       const scanned = new Map<string, Set<string> | null>();
       const projectPaths = new Set(projects.map(p => p.root_path));
-      const retry: (() => void)[] = [];
+      const retry: (() => number)[] = [];
       for (const project of projects) {
         const slug = project.repo_slug;
         const root = rootOf(project.root_path);
@@ -274,13 +274,14 @@ function separateRepoSlugs(added: Set<string>): string[] | undefined {
           const move = () => db.prepare(`UPDATE workspaces SET repo_slug = ?
             WHERE repo_root = ? AND repo_slug = ? AND placement = 'local'
             AND NOT EXISTS (SELECT 1 FROM workspaces b WHERE b.repo_slug = ?
-              AND lower(b.branch) = lower(workspaces.branch))`).run(next, row.repo_root, slug, next);
+              AND lower(b.branch) = lower(workspaces.branch))`).run(next, row.repo_root, slug, next).changes;
           move();
           retry.push(move);
         }
       }
-      // A later project may have just released a branch an earlier one needed.
-      for (const move of retry) move();
+      while (retry.reduce((changes, move) => changes + move(), 0) > 0) {
+        // A later move can release a branch needed earlier in the next round.
+      }
       return [...unavailable];
     })();
   } catch {

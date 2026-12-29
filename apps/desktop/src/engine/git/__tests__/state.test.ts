@@ -216,6 +216,36 @@ describe("state", () => {
     expect(getWorkspaceById("ws_b")).toMatchObject({ repoSlug: "api-3", path: otherB });
   });
 
+  it("returns topic to A after B waits for C and A waits for B", async () => {
+    const disk = path.join(stateRoot, "disk");
+    const a = path.join(stateRoot, "a"), b = path.join(disk, "b"), c = path.join(disk, "c");
+    const linkA = path.join(disk, "link-a"), linkB = path.join(disk, "link-b");
+    await mkdir(disk);
+    for (const root of [a, b, c]) await mkdir(root);
+    await symlink(a, linkA);
+    await symlink(b, linkB);
+    const paths = [a, b, c].map(root => checkout(root, "topic"));
+    await rename(disk, disk + "-away");
+    const db = openZerosDb();
+    for (const [i, repoRoot] of [linkA, a, linkB, b, c].entries()) {
+      upsertRepoByRoot({ repoRoot, repoSlug: "saved-" + i });
+      db.prepare("UPDATE repos SET added_at = ? WHERE root_path = ?").run(i, repoRoot);
+    }
+    db.exec("UPDATE repos SET repo_slug = CASE WHEN added_at IN (2, 4) THEN 'api-3' ELSE 'api' END");
+    closeState();
+    const names = () => listProjects(listWorkspaces()).map(p => p.repoSlug);
+    expect(names()).toEqual(["api", "api-2", "api-3", "api", "api-3"]);
+    for (const [i, repoRoot] of [a, b, c].entries()) {
+      insertWorkspace(sampleWorkspace({ id: "ws_" + i, repoRoot, repoSlug: ["api-2", "api", "api-3"][i],
+        branch: "topic", path: paths[i] }));
+    }
+    await rename(disk + "-away", disk);
+    expect(names()).toEqual(["api", "api", "api-3", "api-3", "api-3-2"]);
+    for (const [i, repoSlug] of ["api", "api-3", "api-3-2"].entries()) {
+      expect(listWorkspaces({ repoSlug }).map(w => w.id)).toEqual(["ws_" + i]);
+    }
+  });
+
   it.each(["012", "021", "102", "120", "201", "210"].flatMap(order =>
     [true, false].map(restart => ({ order, restart }))))(
     "keeps assignments across unplug cycles (order $order, restart $restart)", async ({ order, restart }) => {
