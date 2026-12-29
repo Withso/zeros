@@ -333,7 +333,7 @@ function CommandPaletteSession({
       : null;
   const { id: workspaceId = "", prNumber = null, prState = null } = gitTarget?.workspace ?? {};
   const autoFixTarget = prNumber !== null && prState !== "merged" && prState !== "closed" ? { workspaceId, prNumber } : null;
-  const autoFix = useAutoFix(autoFixTarget?.workspaceId ?? "", autoFixTarget?.prNumber ?? null);
+  const autoFix = useAutoFix(autoFixTarget?.workspaceId ?? "", gitTarget?.workspace.path, autoFixTarget?.prNumber ?? null, true);
   // The workspace's folder on this Mac: a Local checkout, or a cloud
   // workspace's synced copy (as the Files tree's Open in uses it).
   const activeCloud = parseCloudWorkspaceKey(ownedActive?.path);
@@ -731,7 +731,7 @@ function CommandPaletteSession({
         : undefined,
       terminalAgents: isExperimentalEnabled("terminalAgents"),
       activeChat: chatToCopy(useWorkspaceStore.getState()) !== null,
-      autoFix: autoFixTarget && getAutoFix(autoFixTarget.workspaceId, autoFixTarget.prNumber),
+      autoFix: autoFix && autoFixTarget && getAutoFix(autoFixTarget.workspaceId, autoFixTarget.prNumber),
       canManage: !latestWorkspace || workspaceCanManage(latestWorkspace),
       run: canRequestRun(),
       updates: isElectron() && canRequestUpdateCheck(),

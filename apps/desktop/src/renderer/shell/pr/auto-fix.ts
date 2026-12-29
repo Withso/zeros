@@ -8,6 +8,7 @@ import { isGitErrorShape } from "../../platform/git";
 import { toast } from "../../shared/ui/primitives/elements";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
+import { useCheckedOutBranch } from "../conversation/workspace-branch-label";
 
 interface Calls {
   list(): Promise<AutoFixState[]>;
@@ -40,9 +41,12 @@ const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 };
-export function useAutoFix(workspaceId: string, prNumber: number | null): ReturnType<typeof getAutoFix> {
+/** Null also while no branch is checked out, as in a rebase. */
+export function useAutoFix(workspaceId: string, folder: string | undefined, prNumber: number | null, active: boolean): ReturnType<typeof getAutoFix> {
   const read = () => getAutoFix(workspaceId, prNumber);
-  return useSyncExternalStore(subscribe, read, read);
+  const state = useSyncExternalStore(subscribe, read, read);
+  const checkout = useCheckedOutBranch(folder, workspaceId, active && state !== null);
+  return checkout?.data === null ? null : state;
 }
 
 /** The open chat, if it can take a message. */

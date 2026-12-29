@@ -6,6 +6,7 @@ import type { PR } from "../../../../platform/git";
 import { resetAutoFixForTesting, startAutoFix } from "../../../pr/auto-fix";
 import { forgetPrCachesForWorkspace } from "../../../pr/pr-cache-forget";
 import type { ReviewProvider } from "../../../pr/review-provider";
+import { triggerGitRefresh } from "../../../use-git-refresh-key";
 import { prefetchReviewLiveData } from "../review-data";
 import { ReviewHeader } from "../review-overview";
 import { ReviewView } from "../review-tab";
@@ -20,7 +21,10 @@ vi.mock("@/renderer/features/code-review/use-github-review", () => ({
 vi.mock("@/renderer/state/store", () => ({
   useWorkspaceStore: (select: (state: typeof open) => unknown) => select(open), useWorkspaceDispatch: () => () => {},
 }));
-vi.mock("@/renderer/state/use-projects", () => ({ notifyWorkspacesChanged: () => {} }));
+vi.mock("@/renderer/state/use-projects", () => ({ notifyWorkspacesChanged: () => {}, notifyWorkspacesChangedForIds: () => {} }));
+const git = vi.hoisted(() => ({ branch: "fix-login" as string | null, inspected: [] as string[] }));
+vi.mock("../../../../platform/git", async (original) => ({ ...await original<object>(),
+  workspaceInspectFolder: async (folder: string) => { git.inspected.push(folder); return { isRepo: true, hasCommits: true, branch: git.branch }; } }));
 vi.mock("@/renderer/features/agent/markdown", () => ({ renderMarkdown: () => "" }));
 vi.mock("../../../scroll-memory", () => ({ useScrollMemoryRef: () => () => {} }));
 vi.mock("../../../pr/pr-island-state-store", () => ({ usePrIslandKind: () => null }));
@@ -108,9 +112,10 @@ it("is there for this Mac's open pull requests only, and hands the open chat ove
     if (!change.chatId) throw Object.assign(new Error("Open or start a chat in this workspace first."), { code: "VALIDATION_FAILED" });
     return change.on ? [{ workspaceId: "ws", prNumber: 42, chatId: change.chatId, paused: false }] : [];
   });
-  const stop = startAutoFix({ executionIdentity: { kind: "local" }, status: "connected", on: () => () => {}, onStatusChange: () => () => {} } as never, { list: async () => [], set });
+  const stop = startAutoFix({ executionIdentity: { kind: "local" }, status: "connected", on: () => () => {}, onStatusChange: () => () => {} } as never, { list: async () => [], set, again: async () => {} });
   try {
     expect(await review(CLOUD)).toBeNull();
+    expect(git.inspected).toEqual([]);
     expect(await review("ws", "merged")).toBeNull();
     // A terminal can't take a note: nothing is switched on.
     open.activeChatId = "terminal";
@@ -125,6 +130,13 @@ it("is there for this Mac's open pull requests only, and hands the open chat ove
     expect(set.mock.calls.map(([change]) => change)).toEqual([
       { workspaceId: "ws", prNumber: 42, chatId: null, on: true }, { workspaceId: "ws", prNumber: 42, chatId: "chat", on: true },
     ]);
+    // A rebase that stopped, for example.
+    git.branch = null;
+    await act(async () => triggerGitRefresh("ws"));
+    expect(host.querySelector("[role=switch]")).toBeNull();
+    git.branch = "fix-login";
+    await act(async () => triggerGitRefresh("ws"));
+    expect(host.querySelector("[role=switch]")!.getAttribute("aria-checked")).toBe("true");
   } finally {
     stop();
     resetAutoFixForTesting();

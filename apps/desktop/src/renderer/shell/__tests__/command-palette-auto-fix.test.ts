@@ -18,6 +18,8 @@ vi.mock("../../features/agent/sessions-hooks", async (original) => ({ ...await o
 vi.mock("../../state/use-active-workspace", () => ({ useActiveWorkspace: () => mocks.active }));
 vi.mock("../../state/use-projects", async (original) => ({ ...await original<object>(), useLiveWorkspaces: () => ({ workspaces: mocks.live, loading: false }) }));
 vi.mock("../command-palette-model", async (original) => ({ ...await original<object>(), paletteWorkspacesForOwner: (rows: unknown) => rows }));
+const git = vi.hoisted(() => ({ branch: "fix" as string | null }));
+vi.mock("../../platform/git", async (original) => ({ ...await original<object>(), workspaceInspectFolder: async () => ({ isRepo: true, hasCommits: true, branch: git.branch }) }));
 const { CommandPaletteController } = await import("../command-palette-controller");
 
 const local = { id: "ws", path: "/work", repoRoot: "/repo", repoSlug: "o/r", branch: "fix", baseBranch: "main", placement: "local", present: true, archivedAt: null, prNumber: 42, prState: "ready", organizationId: null };
@@ -29,7 +31,7 @@ afterEach(() => { act(() => root?.unmount()); root = undefined; stop?.(); resetA
 async function palette(workspace: Record<string, unknown>, rows: { paused: boolean }[] = []) {
   const set = vi.fn(async ({ on, chatId }: AutoFixChange) => on ? [{ workspaceId: "ws", prNumber: 42, chatId: chatId!, paused: false }] : []);
   stop = startAutoFix({ executionIdentity: { kind: "local" }, status: "connected", on: () => () => {}, onStatusChange: () => () => {} } as never,
-    { list: async () => rows.map((row) => ({ workspaceId: "ws", prNumber: 42, chatId: "chat", ...row })), set });
+    { list: async () => rows.map((row) => ({ workspaceId: "ws", prNumber: 42, chatId: "chat", ...row })), set, again: async () => {} });
   useWorkspaceStore.setState({ activePage: "workspace", activeChatId: "chat", chats: [{ id: "chat", folder: "/work", title: "Fix" }] } as never);
   mocks.live = [workspace];
   mocks.active = { workspace, repositoryWorkspace: workspace, project: null, folder: workspace.path, repository: null, loading: false };
@@ -49,6 +51,14 @@ it("turns Auto-fix on for the open chat, and then offers to turn it off", async 
   expect(labels()).toEqual(["Turn off Auto-fix"]);
   await act(async () => { mocks.palette.onSelect(offered()[0]!); });
   expect(set.mock.calls[1]![0].on).toBe(false);
+});
+
+it("isn't offered while no branch is checked out", async () => {
+  git.branch = null;
+  await palette(local);
+  git.branch = "fix";
+  expect(mocks.palette.entries.length).toBeGreaterThan(0);
+  expect(labels()).toEqual([]);
 });
 
 it("is offered before the pull request's own state is known", async () => {

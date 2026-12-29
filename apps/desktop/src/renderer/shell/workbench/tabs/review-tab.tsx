@@ -259,7 +259,7 @@ export function ReviewView({
   const dispatch = useWorkspaceDispatch();
   const activeChatId = useWorkspaceStore((s) => s.activeChatId);
   const chats = useWorkspaceStore((s) => s.chats);
-  const autoFix = useAutoFix(workspaceId, prNumber);
+  const autoFix = useAutoFix(workspaceId, cwd, prNumber, active);
   // Which chat made each commit: read only while a surface that names it shows.
   const commitChats = useReviewCommitChats(
     workspaceId,
