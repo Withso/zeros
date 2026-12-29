@@ -16,6 +16,8 @@ import { controlPlane } from "../features/team/control-plane";
 import { heardOfUpdate } from "../features/remote-hosts/updating-computers";
 import { acceptOrganizationSnapshot, getOrganizationStoreGeneration } from "../features/team/team-store";
 import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
+import { setActiveBridge } from "../platform/bridge/active-bridge";
+import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import { newRemoteChat } from "../state/remote-new-chats";
 import type { ChatThread } from "../state/store";
 import type { AttachmentPiece, MessageFile } from "../../../shared/remote-attachment-contract";
@@ -95,7 +97,7 @@ const commands = {
     hostId: HOST, profileId: id(7), deviceId: DEVICE, grantEpoch: 1, pairingId: "alias", bindingGeneration: 1, accessRevision: "grant-1",
   } }),
   operations: async () => ok({
-    operations: [...(before ? [] : ["workspace.create", "hostGithub.projects", "chats.attach", "chats.detach", "chats.attachment"]), "chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", ...(before ? [] : ["AGENT_PROMPT", "AGENT_STEER", "AGENT_UNQUEUE"])].map(operation => ({
+    operations: [...(before ? [] : ["checkout.list", "workspace.create", "hostGithub.projects", "chats.attach", "chats.detach", "chats.attachment"]), "chats.queue", "chats.upsert", "agents.list", "AGENT_CANCEL", "AGENT_RESUME_QUEUE", "AGENT_SET_MODE", "AGENT_SET_MODEL", ...(before ? [] : ["AGENT_PROMPT", "AGENT_STEER", "AGENT_UNQUEUE"])].map(operation => ({
       operation, revision: revisions[operation] ?? 1, state: "available",
     })),
   }),
@@ -105,7 +107,9 @@ const commands = {
     return ok(action.do === "draft" ? there.draft : action.do === "keep-draft" ? { text: null } : act(action));
   },
   handout: async (_askId: string, yes: boolean) => { there.calls.push(`goOn: ${yes}`); return ok("taken"); },
-  read: async (_host: string, operation: string, _to: unknown, asked: { attachmentId: string }) => operation === "hostGithub.projects" ? ok({ repositories: [{ repositoryId: "web", project: "acme/web" }] }) : operation === "chats.attachment" ? there.files.has(asked.attachmentId)
+  read: async (_host: string, operation: string, _to: unknown, asked: { attachmentId: string }) =>
+    operation === "checkout.list" ? ok({ paths: ["src/cart/total.ts", "src/cart/total.test.ts", "src/checkout/order-total.tsx"], truncated: false })
+    : operation === "hostGithub.projects" ? ok({ repositories: [{ repositoryId: "web", project: "acme/web" }] }) : operation === "chats.attachment" ? there.files.has(asked.attachmentId)
     ? ok({ attachmentId: asked.attachmentId, digest: "d".repeat(64), size: 1, offset: 0, encoding: "base64", base64: "eA==" }) : { ok: false, reason: "failed" } : ok(operation === "agents.list" ? agents : {
     chatId: isNew ? parseRemoteScopedId(thread.id)!.id : CHAT, choice: there.choice, paused: there.paused, ...(there.behind && { waitsForOthers: true }),
     waiting: [
@@ -162,6 +166,7 @@ controlPlane.remoteGithubSources = async look => look.kind === "issues" ? issueL
 acceptOrganizationSnapshot({ user: { id: id(100), email: "fixture@example.test", displayName: "Arun", staffRole: null }, capabilities: { createOrganization: false, remoteMachines: true }, organizations: [], teams: [] });
 startRemoteWorkspaces({ commands, active: () => true, listen: async () => () => {}, report: async () => ({ enabled: true }), pairing: { pairings: async () => ({ ok: true, result: { active: [], pending: [] } }) } } as unknown as Parameters<typeof startRemoteWorkspaces>[0]);
 const bridge = activeRemoteHostBridge()!;
+if (query.has("mentions")) setActiveBridge(new WorkspaceRuntimeClient({ open: async () => { throw new Error("cloud"); }, workspaces: () => [] }));
 const announce = () => bridge.apply({ kind: "hosts", enabled: true, hosts: hosts() });
 const chatKey = remoteScopedId(chat, CHAT);
 announce();

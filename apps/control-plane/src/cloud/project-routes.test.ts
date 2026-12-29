@@ -211,7 +211,8 @@ describe("a create from a project", () => {
   });
 
   it("refuses a repository in no project, one the creator can't read (named), and a project's repository given out of place", async () => {
-    expect((await create(alice, null).send({ organizationId: org, repository: "withso/zeros" })).body.error.code).toBe("repository_not_in_project");
+    expect(await create(alice, null).send({ organizationId: org, repository: "withso/zeros" }))
+      .toMatchObject({ status: 409, body: { error: { code: "repository_not_in_project" } } });
     const denied = create(alice, APP, { projectAccess: async () => {
       throw new HttpError(404, "github_repository_not_found", "You can't read acme/web on GitHub, so this workspace can't be created."); } });
     const refused = await denied.send({ organizationId: org, projectId: P2 });

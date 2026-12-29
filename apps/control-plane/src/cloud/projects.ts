@@ -531,16 +531,16 @@ async function followComputer(pool: pg.Pool, organizationId: string): Promise<bo
   });
 }
 
-/** At each start: data only and idempotent, so projects exist by the time ready copies are turned on, and until then
- * say what the Cloud Computer says. The log gets numbers only. Never rejects. */
+/** Include the last edits made before the first ready copy. Safe to repeat on each replica.
+ * The log gets numbers only. Never rejects. */
 export async function prepareProjects(pool: pg.Pool, readyCopies: boolean, log: Pick<Console, "log" | "warn">): Promise<void> {
   await migrateProjects(pool).catch(() => log.warn("[cloud-v2] projects migration will retry at the next start"));
-  if (readyCopies) return;
   try {
     let updated = 0, failed = 0;
     for (const organizationId of (await differences(pool)).organizations)
       await followComputer(pool, organizationId).then(changed => { if (changed) updated++; }, () => { failed++; });
     if (failed) log.warn(`[cloud-v2] Projects of ${failed} organization(s) stay as they are until the next start`);
+    if (readyCopies) return; // Projects are now authoritative. Do not compare edited projects to the old recipe.
     const { organizations: { length: all }, branch, setup, oneSide } = await differences(pool);
     log.log(`[cloud-v2] Cloud Computers that differ from their projects: ${all}${all ? ` (branch ${branch}, setup ${setup}, only on one side ${oneSide})` : ""}, brought up to date now: ${updated}`);
   } catch {

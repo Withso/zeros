@@ -726,3 +726,15 @@ it("paces full terminal answers for older apps without delaying typing, Ctrl-C o
     expect(sent).toHaveBeenCalledOnce();
   } finally { release?.(); take.mockRestore(); }
 }, 20_000);
+
+it("distinguishes a local read failure from a Relay that never answered", async () => {
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  vi.spyOn(c.store, "relayCredentials").mockRejectedValueOnce(new Error("unavailable"));
+  expect(await c.controller.connect(HOST)).toMatchObject({ ok: false, reading: { state: "unreachable", cause: "relay-unknown" } });
+  const request = vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("unavailable"));
+  try {
+    expect(await c.controller.connect(HOST)).toMatchObject({ ok: false, reading: { cause: "relay-unavailable" } });
+  } finally { request.mockRestore(); }
+});

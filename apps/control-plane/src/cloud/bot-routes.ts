@@ -12,6 +12,7 @@ import type { CloudProject } from "./projects.js";
 
 type Target = { repository: string; repositoryId: string };
 export type BotRouteDeps = {
+  previewBotHomes?: boolean;
   conversations?: CloudBotConversations;
   agentChange?: boolean;
   store: Pick<CloudBots, "create" | "list" | "get" | "update">;
@@ -21,8 +22,6 @@ export type BotRouteDeps = {
   getProject(organizationId: string, userId: string, projectId: string): Promise<CloudProject>;
   authorize(organizationId: string, userId: string, targets: readonly Target[]): Promise<void>;
   options(organizationId: string, userId: string, existing?: Pick<CloudBot, "agent" | "model">): Promise<BotAgent[]>;
-  /** Engineers only. Everyone else gets the answer of a deployment without Bots. */
-  internalOnly?: boolean;
 };
 
 const revision = z.strictObject({ expectedRevision: z.number().int().positive().max(2_147_483_647) });
@@ -115,6 +114,12 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
       const key = parse(cloudBotRequestKey, c.req.header("Idempotency-Key"));
       const { text, choice } = parse(BotMessageSchema, await c.req.json().catch(() => null));
       const accepted = await conversations.send(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")), key, text, choice);
+      return c.json(accepted, 202);
+    });
+    app.post(`${messages}/:turn/retry`, write, limit, async c => {
+      parse(z.strictObject({}), await c.req.json().catch(() => null));
+      const accepted = await conversations.retryAnswer(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")),
+        parse(uuid, c.req.param("turn")));
       return c.json(accepted, 202);
     });
     const queue = `${root}/:id/queue/:itemId`;

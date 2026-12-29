@@ -4,6 +4,7 @@ import type { CheckoutRead } from "../../../shared/remote-checkout-contract";
 import { allChangesFloor } from "../git/diff";
 import type { Workspace } from "../git/types";
 import { workspaceOwnsManagedCheckout } from "../git/worktree";
+import type { CheckoutLists } from "./checkout-lists";
 import { openedAt, readCheckout, readDiff } from "./checkout";
 import { directoryIdentity, gitFileIdentity, managedGitIdentity } from "./checkout-identity";
 
@@ -27,7 +28,7 @@ type Selected = () => Workspace | null;
 
 /** Git verifies the registration, then the synchronous checks pin it and
  * the tracked set across each read. The Mac never repairs a checkout here. */
-async function withCheckout<T>(selected: Selected, read: (ws: Workspace, current: () => boolean) => Promise<T>) {
+async function withCheckout<T>(selected: Selected, read: (ws: Workspace, current: () => boolean, index: string) => Promise<T>) {
   try {
     const ws = selected();
     const proof = ws && identity(ws);
@@ -45,7 +46,7 @@ async function withCheckout<T>(selected: Selected, read: (ws: Workspace, current
       const current = () => index() === expected;
       if (current()) {
         try {
-          const value = await read(ws, current);
+          const value = await read(ws, current, expected);
           if (current()) return value;
         } catch {
           if (current()) return null;
@@ -63,7 +64,7 @@ export function readMacDiff(selected: Selected, limits: { maxBytes: number; maxF
   return withCheckout(selected, ws => readDiff(ws.path, limits, file));
 }
 
-export async function readMacCheckout(selected: Selected, request: CheckoutRead) {
+export async function readMacCheckout(selected: Selected, request: CheckoutRead, cache: CheckoutLists) {
   switch (request.operation) {
     case "checkout.list":
     case "checkout.read":
@@ -71,8 +72,8 @@ export async function readMacCheckout(selected: Selected, request: CheckoutRead)
     case "git.hasChanges":
     case "git.changeCounts":
     case "git.changeLineCounts":
-      return withCheckout(selected, (ws, current) =>
-        readCheckout(ws.path, request, current, openedAt, () => allChangesFloor(ws), () => new Set()));
+      return withCheckout(selected, (ws, current, version) =>
+        readCheckout(ws.path, request, current, openedAt, () => allChangesFloor(ws), () => new Set(), { cache, version }));
     default: return null;
   }
 }

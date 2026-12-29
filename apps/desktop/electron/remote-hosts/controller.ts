@@ -87,7 +87,7 @@ import { newRemoteNonce, nodeRemoteCrypto as crypto } from "../../src/engine/hos
 import { RepositoryCancelPrepareResultSchema, RepositoryPrepareResultSchema } from "@zeros/protocol/remote-repositories";
 import { RemoteChatAgentSchema } from "@zeros/protocol/remote-chat-agent";
 import { RemoteRewindResultSchema, RemoteRewoundEventSchema, RemoteRewoundSchema, RemoteUndoRewindResultSchema } from "@zeros/protocol/remote-rewinds";
-import { answersRemoteQuestions, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
+import { answersRemoteQuestions, remoteAnswerText, RemoteQuestionAnswersSchema, RemoteQuestionsSchema } from "@zeros/protocol/remote-questions";
 import { HOST_OPERATION_PARAMS, HOST_READ_PARAMS, HOST_WIDE_READS, REMOTE_PROMPT_LIMITS, sessionResponses } from "../../src/engine/host/operation-params";
 import { encodeRemoteFrame, RemoteFrameDecoder } from "../../src/engine/transport/remote-frames";
 import { remoteHostStateOf, type RemoteHostContext, type RemoteHostEvidence, type RemoteHostStateReading } from "./connection-state";
@@ -915,8 +915,26 @@ export class RemoteHostController {
     return this.now();
   }
 
+  private readonly unsavedSeen = new Map<string, number>();
+  private checkpointTimer: NodeJS.Timeout | undefined;
+
+  private checkpoint(sessions: Iterable<RemoteHostSession>): void {
+    const at = this.now();
+    const aliases = new Set(Array.from(sessions, s => s.host).filter(h => h.carrier !== "local").map(h => h.pairingAlias));
+    if (!aliases.size) return;
+    try {
+      this.deps.store.checkpoint(aliases, at);
+      for (const alias of aliases) this.unsavedSeen.delete(alias);
+    } catch {
+      for (const alias of aliases) this.unsavedSeen.set(alias, at);
+    }
+  }
+
   paired(): PairedHost[] {
-    return this.deps.store.list();
+    return this.deps.store.list().map(host => {
+      const lastSeen = this.unsavedSeen.get(host.pairingAlias);
+      return lastSeen === undefined ? host : { ...host, lastSeen };
+    });
   }
 
   pendingPairings(): RemotePendingPairingView[] {
@@ -1469,7 +1487,9 @@ export class RemoteHostController {
     this.attempts.get(hostId)?.close();
     this.attempts.delete(hostId);
     this.connecting.delete(hostId);
-    this.sessions.get(hostId)?.close();
+    const session = this.sessions.get(hostId);
+    if (session) this.checkpoint([session]);
+    session?.close();
     this.sessions.delete(hostId);
   }
 
@@ -1538,6 +1558,9 @@ export class RemoteHostController {
     const pairings = [...this.pairing];
     const links = [...this.attempts.values(), ...this.recoveries.values(), ...pairings.flatMap(run => (run.link ? [run.link] : []))];
     const sessions = [...this.sessions.values()];
+    clearInterval(this.checkpointTimer);
+    this.checkpointTimer = undefined;
+    this.checkpoint(sessions);
     this.attempts.clear();
     this.recoveries.clear();
     this.connecting.clear();
@@ -1745,6 +1768,7 @@ export class RemoteHostController {
         // A session that is no longer this host's current one never writes its state over a newer one's.
         if (this.sessions.get(hostId) !== session) return;
         this.sessions.delete(hostId);
+        if (current()) this.checkpoint([session]);
         if (current()) this.setReading(hostId, this.held(hostId, reading));
       });
       try {
@@ -1762,6 +1786,10 @@ export class RemoteHostController {
       // Cleared only once the session is live: a sync refused for a revalidation keeps the host's last reading.
       this.readings.delete(hostId);
       published = true;
+      this.unsavedSeen.delete(host.pairingAlias);
+      if (host.carrier !== "local") this.checkpointTimer ??= setInterval(() => {
+        this.checkpoint(this.sessions.values());
+      }, 5 * 60_000).unref();
       // In the background: a recovery pass never delays or fails the session.
       void session.keepRelayRecovery();
       return { ok: true, session };
@@ -2366,6 +2394,7 @@ export class RemoteHostSession {
   /** Set once, before catching up, from the host's answer to `session.capabilities`. */
   private agentSessionsAccepted = false;
   private focusAccepted = false;
+  private questionNotesAccepted = false;
   private selection: RemoteChatFocus = null;
   private desired: RemoteChatFocus = null;
   private changing?: Promise<boolean>;
@@ -2806,6 +2835,7 @@ export class RemoteHostSession {
     const accepted = result.ok ? RemoteSessionCapabilitiesResultSchema.safeParse(result.result).data?.accepted ?? [] : [];
     if (accepted.some(name => !announce.includes(name))) return true;
     this.focusAccepted ||= accepted.includes("chat-focus");
+    this.questionNotesAccepted ||= accepted.includes("question-notes");
     this.agentSessionsAccepted ||= accepted.includes("agent-sessions");
     this.transcriptBindingAccepted ||= accepted.includes("transcript-binding");
     this.relayRecoveryAccepted ||= accepted.includes("relay-recovery");
@@ -3450,6 +3480,15 @@ export class RemoteHostSession {
     const grant = this.authorizeLocally("AGENT_PROMPT", { kind: "workspace", hostId: destination.hostId, workspaceId: destination.workspaceId });
     if (grant) return grant;
     let sent: typeof reply.data & { publish?: RemotePublishConsent } = reply.data;
+    // Older hosts count text as another choice on single-select questions.
+    if (!this.questionNotesAccepted && "answers" in data && shown.kind === "question" && shown.questions) {
+      const questions = shown.questions;
+      sent = { answers: data.answers.map((answer, index) => {
+        const question = questions[index]!;
+        return !question.several && answer.choices.length && answer.text
+          ? { choices: [], text: remoteAnswerText(question, answer) } : answer;
+      }) };
+    }
     if (shown.kind === "permission" && shown.publish && "decision" in reply.data && reply.data.decision === "allow") {
       const agreed = await this.consentTo(shown.publish, { kind: "workspace", hostId: destination.hostId, workspaceId: destination.workspaceId }, ask);
       if (!("consent" in agreed)) return agreed;

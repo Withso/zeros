@@ -163,6 +163,25 @@ describe("chat notices", () => {
     expect(margins(card)).toEqual(["my-2", "first:mt-0"]);
   });
 
+  it("wears a Bot's thin border where it is asked to, and leaves the reading out to the log around it", () => {
+    const card = (outlined?: boolean) => renderToStaticMarkup(createElement(TurnFailureCard, {
+      failure: { kind: "auth-required", message: "Refused.", newChatAllowed: false, provider: "claude", remedy: "sign-in",
+        cloud: { source: "provider", provider: "claude", reason: "auth-required" } },
+      onRetry: vi.fn(), onReconnect: vi.fn(), outlined,
+    }));
+    const html = card(true);
+    expect(surfaceOf(html)).toEqual(expect.arrayContaining(["border", "border-border1", "bg-bg1-raised", "px-3", "py-2", PROMPT_SURFACE_RADIUS]));
+    expect(surfaceOf(html).filter((name) => /^(\w+:)?(bg|m[xytblr]?)-/.test(name))).toEqual(["bg-bg1-raised"]);
+    expect(html).not.toContain("role=");
+    const [signIn, retry] = [...html.matchAll(/<button[^>]*>/g)].map(([tag]) => classList(tag));
+    expect(signIn).toContain("text-accent-text");
+    expect(retry).toContain("text-fg2");
+    // The session's own card is as it was.
+    expect(surfaceOf(card())).toEqual(expect.arrayContaining(["bg-accent-bg", "my-2", "first:mt-0"]));
+    expect(surfaceOf(card())).not.toContain("border");
+    expect(card()).toContain('role="status"');
+  });
+
   it("sets actions 4px below the message and pops their color on hover without a fill", () => {
     const [, card, auth] = renderedNotices();
     expect(classList(card.match(/<div[^>]*>(?=<button)/)?.[0])).toContain("mt-1");

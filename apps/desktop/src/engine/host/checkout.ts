@@ -1,3 +1,4 @@
+import type { CheckoutLists } from "./checkout-lists";
 import type { HostDiffView } from "./adapter";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, type BigIntStats, writeSync } from "node:fs";
@@ -226,7 +227,8 @@ export async function branchKnown(root: string, shown: ShownNames | undefined, n
 
 export async function readCheckout(
   root: string, request: CheckoutRead, current: () => boolean, opened: (fd: number, full: string) => boolean,
-  floor: () => Promise<string>, ownedStashes: () => ReadonlySet<string>, shown?: ShownNames, allowUntracked = false, target?: string,
+  floor: () => Promise<string>, ownedStashes: () => ReadonlySet<string>,
+  listing: { cache: CheckoutLists; version: string }, shown?: ShownNames, allowUntracked = false, target?: string,
 ) {
   const read = async (...args: string[]) => (await runGitRead(root, args, options)).stdout;
   const extras = async (file?: string) => {
@@ -326,7 +328,7 @@ export async function readCheckout(
     }
     case "checkout.list": {
       const { offset = 0, limit = MAX_ENTRIES } = request.params;
-      const files = await trackedFiles(root, [], true);
+      const files = await listing.cache.get(root, listing.version, () => trackedFiles(root, [], true));
       return { paths: files.slice(offset, offset + limit), truncated: files.length > offset + limit };
     }
     case "checkout.read": {

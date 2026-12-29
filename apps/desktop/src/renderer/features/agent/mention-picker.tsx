@@ -69,7 +69,16 @@ export function MentionPicker({
     item.kind !== "file" && item.kind !== "folder" ? NO_MATCH
       : new Set(workspacePathMatch(normalized, { path: item.query, kind: item.kind }) ?? []);
 
+  // A list growing under a stationary pointer must keep the keyboard choice.
+  const remote = status === "remote-ready" || status === "truncated";
+  const capped = "Showing the first 20,000 files";
   if (items.length === 0) {
+    if (status === "loading-files" || status === "truncated") {
+      const loading = status === "loading-files";
+      return <div className={menuWrap} aria-busy={loading}>
+        <div className={PICKER_EMPTY_CLS}>{loading ? "Loading files" : capped}</div>
+      </div>;
+    }
     if (status === "loading") {
       return (
         <div className={menuWrap} aria-busy="true">
@@ -89,7 +98,7 @@ export function MentionPicker({
   return (
     <div className={menuWrap}>
       <div className={PICKER_HEADER_CLS}>
-        Mention · {items.length} result{items.length === 1 ? "" : "s"}
+        {status === "truncated" ? capped : <>Mention · {items.length} result{items.length === 1 ? "" : "s"}</>}
       </div>
       <div ref={listRef} id={listId} role="listbox" aria-label="Files" className={PICKER_LIST_CLS}>
         {items.map((item, i) => {
@@ -105,7 +114,8 @@ export function MentionPicker({
               aria-selected={active}
               tabIndex={-1}
               data-selected={active || undefined}
-              onMouseEnter={() => onHover(i)}
+              onMouseEnter={remote ? undefined : () => onHover(i)}
+              onMouseMove={remote ? () => onHover(i) : undefined}
               onMouseDown={(e) => {
                 // mousedown (not click) so we beat the textarea blur.
                 e.preventDefault();

@@ -7,7 +7,7 @@ import { localProfileRoot } from "../../remote-hosts/local-carrier";
 import { accountControllerRoot } from "../../remote-hosts/controller-identity";
 import { forgetSaved as forgetSavedIn } from "../../remote-hosts/workspace-storage";
 import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
-import { app, powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, net, powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { CommandHandler } from "../router";
 import { emitEvent, getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
@@ -151,9 +151,10 @@ const follow = new ComputersFollow({
 let noticeSink: RemoteNoticeSink | null = null;
 /** Where alerts are shown, once the app has a notification center. */
 export function showRemoteNotices(sink: RemoteNoticeSink): void { noticeSink = sink; }
-const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: prefix => noticeSink?.close(prefix) });
+const notices = new RemoteNotices({ show: notice => noticeSink?.show(notice), close: (prefix, about) => noticeSink?.close(prefix, about) });
 
 service = new RemoteHostsService({
+  online: () => net.isOnline(),
   ownComputers: () => { const owner = signedInIdentity(); return owner && machinesOf(owner).adding; },
   consent: process.platform === "darwin" ? {
     devices: localDevicesAt(),
@@ -225,6 +226,10 @@ const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms
 /** This Mac woke, was unlocked or has its network back. */
 export function remoteHostsReachable(): void {
   service.reconnect();
+}
+
+export function remoteHostsSleeping(sleeping: boolean): void {
+  service.sleeping = sleeping;
 }
 
 export function remoteHostsLocked(locked: boolean): void {

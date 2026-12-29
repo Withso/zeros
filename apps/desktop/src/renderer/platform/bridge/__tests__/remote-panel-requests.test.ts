@@ -17,7 +17,8 @@ import { bridgePtyTerminals } from "../pty-bridge";
 import { setActiveBridge } from "../active-bridge";
 import { readWorkspaceFile, readWorkspaceImageThumbnail, writeWorkspaceFile } from "../../files";
 import { listIgnoredEntries, listWorkspaceFiles } from "../../git";
-import { setRemoteRouter } from "../remote-router";
+import { onRemoteRouterChange, setRemoteRouter } from "../remote-router";
+import { loadWorkspaceFileListing, loadWorkspaceFiles, peekWorkspaceFileListing, primeWorkspaceFiles } from "../../../shell/workspace-files-cache";
 import { diff, readFile, remoteWorkspaceRow, status as gitStatus } from "../remote-panel-requests";
 import type { gitDiff, StatusResult, Workspace } from "../../git";
 import type { ReadFileResult } from "../../files";
@@ -98,6 +99,17 @@ it("answers in the shapes the panels already read", () => {
 });
 
 describe("Files", () => {
+  it.each([20_000, 20_001])("preserves whether a listing of %i files was cut", async count => {
+    const files = Array.from({ length: count }, (_, i) => `src/${i}.ts`);
+    setup((_, { offset, limit }) => {
+      const end = Number(offset) + Number(limit);
+      return ok({ paths: files.slice(Number(offset), end), truncated: end < count });
+    });
+    const listing = await bridgeWorkspaceFileListing(runtime, key);
+    expect(listing.files).toHaveLength(20_000);
+    expect(!!listing.truncated).toBe(count > 20_000);
+  });
+
   it("lists every tracked file, page by page, and no ignored ones", async () => {
     const files = Array.from({ length: 450 }, (_, n) => `src/${String(n).padStart(3, "0")}.ts`);
     const { reads } = setup((operation, { offset = 0, limit = 200 }) => {
@@ -155,8 +167,8 @@ describe("Files", () => {
     });
 
     it("still lists the others when there are too many of them, but never without access", async () => {
-      setup(made(Array.from({ length: 20_001 }, (_, n) => `build/${n}.o`)), undefined, NAMES);
-      expect(await files()).toEqual(["a.ts", "staged.ts"]);
+      setup(made(Array.from({ length: 20_000 }, (_, n) => `build/${n}.o`)), undefined, NAMES);
+      expect(await bridgeWorkspaceFileListing(runtime, key)).toEqual({ files: ["a.ts", "staged.ts"], truncated: true });
       runtime.dispose();
       setRemoteRouter(null);
       setup((operation, params) => operation === "git.status" ? { ok: false, reason: "revoked" } : made([])(operation, params), undefined, NAMES);
@@ -655,6 +667,30 @@ describe("one connection to one workspace", () => {
 });
 
 describe("the app's own file calls", () => {
+  it("shares the project and workspace listing from the first connected notification", async () => {
+    const { bridge, reads } = setup(() => ok({ paths: ["favicon.png"], truncated: false }));
+    setActiveBridge(runtime);
+    const { repoRoot, path } = remoteWorkspaceRow(target, row);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    expect(bridge.fileListKey(repoRoot)).toBeUndefined();
+    let iconFiles: Promise<string[]> | undefined;
+    const stop = onRemoteRouterChange(() => {
+      if (bridge.connected(repoRoot)) iconFiles = loadWorkspaceFiles(repoRoot);
+    });
+    try {
+      bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+    } finally {
+      stop();
+    }
+    expect(await iconFiles).toEqual(["favicon.png"]);
+    expect((await loadWorkspaceFileListing(path)).files).toBe(peekWorkspaceFileListing(repoRoot)?.files);
+    expect(reads.mock.calls.filter(([, operation]) => operation === "checkout.list")).toHaveLength(1);
+    primeWorkspaceFiles(path, ["new.ts"]);
+    expect(peekWorkspaceFileListing(repoRoot)?.files).toEqual(["new.ts"]);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ noAccess: true })] });
+    expect(peekWorkspaceFileListing(repoRoot)).toBeNull();
+  });
+
   it("read a remote folder from its host, and still refuse to write there or to leave the workspace", async () => {
     setup((operation, { path }) => operation === "checkout.list" ? ok({ paths: ["a.ts"], truncated: false })
       : ok({ path, digest, encoding: "base64", base64: Buffer.from("hi").toString("base64") }));
@@ -1065,6 +1101,38 @@ describe("changes through a paired workspace", () => {
     full = true;
     expect(await show()).toMatchObject({ log: TURN(2) });
     expect(requested).toEqual([undefined, TURN(1), undefined, undefined, undefined]);
+  });
+
+  it("drops a cached setup cursor the restored host no longer has", async () => {
+    const operationId = TURN(1), setupRestoreId = TURN(2);
+    let restored = false;
+    setup((op, params) => {
+      if (op !== "workspace.setupInfo") return read(op);
+      if (restored) return params.operationId ? { ok: false, reason: "not-available" } :
+        ok({ hasCommand: true, latest: null, setupRestoreId });
+      return ok({ hasCommand: true, latest: { operationId, state: "passed", mayStop: false },
+        output: { operationId, cursor: 0, nextCursor: 3, more: false, truncated: false, log: "old" } });
+    }, undefined, { ...scripts, "workspace.setupInfo": 2 });
+    const show = () => workspaceOp(runtime, "workspace.setupInfo", { workspaceId: key });
+    expect(await show()).toMatchObject({ state: "passed", log: "old" });
+    restored = true;
+    expect(await show()).toMatchObject({ setupRestoreId, state: null, log: "" });
+  });
+
+  it.each([1, 2])("negotiates restored setup with a revision %i computer", async revision => {
+    const setupRestoreId = TURN(4);
+    const { commands, reads } = setup(op => op === "workspace.setupInfo"
+      ? ok({ hasCommand: true, latest: null, ...(revision === 2 && { setupRestoreId }) }) : read(op),
+      undefined, { ...scripts, "workspace.setupInfo": revision, "workspace.rerunSetup": revision });
+    const info = await workspaceOp(runtime, "workspace.setupInfo", { workspaceId: key });
+    expect(info).toMatchObject({ state: null, hasCommand: true });
+    expect(reads).toHaveBeenCalledWith(HOST, "workspace.setupInfo", expect.anything(),
+      { statusOnly: false, omitLog: false, ...(revision === 2 && { includeRestore: true }) });
+    if (revision === 1) return;
+    expect(info).toMatchObject({ setupRestoreId });
+    commands.operate = vi.fn(async () => ok({ alreadyRunning: false, operationId: TURN(1) }));
+    await workspaceOp(runtime, "workspace.rerunSetup", { workspaceId: key, setupRestoreId });
+    expect(commands.operate).toHaveBeenCalledExactlyOnceWith(HOST, "workspace.rerunSetup", { kind: "workspace", ...target }, { setupRestoreId });
   });
 
   it("pages only one setup operation and stops the reviewed instance, never its replacement", async () => {

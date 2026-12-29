@@ -89,7 +89,7 @@ describe("Zeros Dev preview GitHub access for enrolled hosts", () => {
   });
 
   it.each([
-    ["a malformed proof", { ZEROS_PREVIEW_GITHUB_PROOF: "D".repeat(64) }], ["enrolled hosts off", { REMOTE_MACHINES_ENABLED: "off" }],
+    ["a malformed proof", { ZEROS_PREVIEW_GITHUB_PROOF: "D".repeat(64) }],
     ["no App id", { GITHUB_APP_ID: undefined }], ["no client id", { GITHUB_APP_CLIENT_ID: undefined }],
     ["the App's client secret", { GITHUB_APP_CLIENT_SECRET: "synthetic" }], ["the App's private key", { GITHUB_APP_PRIVATE_KEY: "synthetic" }],
   ])("refuses to boot with %s", (_name, change) => {

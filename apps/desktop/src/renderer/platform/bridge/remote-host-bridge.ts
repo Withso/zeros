@@ -85,6 +85,8 @@ export interface RemoteHostView {
   repositoryLabels: Record<string, string>;
   connected: boolean;
   state: string | null;
+  cause?: string;
+  recovering?: true;
   /** With `relay-allowance-used`: when a Connect dials again. */
   retryAt?: number;
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
@@ -448,7 +450,8 @@ export class RemoteHostBridge implements RemoteRouter {
   private epoch = 0;
   private closed = false;
   /** Computers whose connection dropped and that the app connects again by itself: what is shown of them stays. */
-  private readonly kept = new Set<string>();
+  private readonly kept = new Map<string, number>();
+  private readonly listingOwner = crypto.randomUUID();
   /** Moved on by every report: a host list asked for before a newer report is older than it. */
   private reports = 0;
   /** Each host's connection and grant revision, moved on whenever main reports either changed, or the host gone. */
@@ -1070,6 +1073,7 @@ export class RemoteHostBridge implements RemoteRouter {
     }
     this.watchBackgroundFiles();
     this.rows.access(hostId, removed);
+    if (changed.length || removed.length) notifyRemoteRouter();
     promptsMoved();
   }
 
@@ -1143,7 +1147,8 @@ export class RemoteHostBridge implements RemoteRouter {
         if (after?.savesHistory && !before?.savesHistory && after.connected) back.push(hostId);
         continue;
       }
-      this.revisions.set(hostId, (this.revisions.get(hostId) ?? 0) + 1);
+      const previousRevision = this.revisions.get(hostId) ?? 0;
+      this.revisions.set(hostId, previousRevision + 1);
       changed.push(hostId);
       if (after?.connected) back.push(hostId);
       for (const held of this.connections.values()) if (held.hostId === hostId) held.connection.close();
@@ -1158,7 +1163,7 @@ export class RemoteHostBridge implements RemoteRouter {
         continue;
       }
       if (before?.connected && after?.reconnects && !after.unconfirmed && this.streams.has(hostId) && sameAccess({ ...before, connected: after.connected }, after)) {
-        this.kept.add(hostId);
+        this.kept.set(hostId, previousRevision);
         continue;
       }
       this.unfollow(hostId);
@@ -1278,6 +1283,17 @@ export class RemoteHostBridge implements RemoteRouter {
     } catch {
       return false;
     }
+  }
+
+  /** Only a temporary disconnect with the very same grant can retain the old names. */
+  fileListKey(folder: string): string | undefined {
+    let hostId: string;
+    try { hostId = workspaceTarget(folder).hostId; } catch { return; }
+    const host = this.hosts.get(hostId);
+    if (!host || host.noAccess || host.takenOff || host.unconfirmed || host.state === "access-revoked") return;
+    const held = this.kept.get(hostId);
+    if (!this.connected(folder) && (held === undefined || !this.content(hostId))) return;
+    return JSON.stringify([this.listingOwner, this.epoch, folder, held ?? this.revisions.get(hostId), this.workspaceRevisions.get(folder)]);
   }
 
   accessKey(value: unknown): string {
@@ -1601,7 +1617,9 @@ export class RemoteHostBridge implements RemoteRouter {
 
   async restoreWorkspace(key: string): Promise<RemoteWorkspaceRestoreResult> {
     const target = workspaceTarget(key);
-    const result = await this.followed(target, "workspace.restore", {}, RemoteWorkspaceRestoreResultSchema);
+    const listed = await this.deps.commands.operations(target.hostId).catch(() => ({ ok: false }));
+    const includeSetup = ["workspace.restore", "workspace.setupInfo", "workspace.rerunSetup"].every(op => takesRevision(listed, op, 2));
+    const result = await this.followed(target, "workspace.restore", includeSetup ? { includeSetup: true } : {}, RemoteWorkspaceRestoreResultSchema);
     this.rows.restored(target.hostId, target.workspaceId, result.branch);
     return result;
   }

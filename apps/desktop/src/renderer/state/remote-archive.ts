@@ -44,8 +44,9 @@ export async function archiveRemoteWorkspace({ path }: Workspace, { keepBranch, 
 
 /** As `workspaceRestore`. */
 export async function restoreRemoteWorkspace({ path, title, branch: before }: Workspace): Promise<RestoreResult> {
-  const { branch, conflicts, branchWas } = await there(bridge => bridge.restoreWorkspace(path), reason => new Error(restoreRefusal(reason)));
+  const { branch, conflicts, branchWas, setupRestoreId } = await there(bridge => bridge.restoreWorkspace(path), reason => new Error(restoreRefusal(reason)));
   return {
+    ...(setupRestoreId && { setupRestoreId }),
     restoredAt: Date.now(), path, branch, adaptations: branchWas ? [restoredOn(branchWas, before, branch)] : [],
     // It says how many files, not which.
     conflicts: Array.from({ length: conflicts }, () => ""),
