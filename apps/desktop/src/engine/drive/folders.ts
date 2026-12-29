@@ -13,6 +13,9 @@ import { LocalOrchestrationError, LOCAL_MUTATING_COMMANDS } from "@zeros/protoco
 import { DriveError, explanation, Refusal } from "@zeros/protocol/drive/names";
 import { driveGuide } from "./instructions";
 import { lstat } from "node:fs/promises";
+import { readdirSync } from "node:fs";
+import { openBoundedDirectorySync } from "@zeros/drive-machine/directory";
+import { mark, publish } from "./folder-io";
 import { watchFinder } from "./watch";
 import { driveChanged } from "./events";
 import { Reconciler, type Options } from "./reconcile";
@@ -101,6 +104,46 @@ export class DriveFolders {
   finder(drive: string): Place {
     const details = this.store.details(drive)!;
     return { key: "finder:" + drive, root: join(dirname(worktreesRoot()), "drive", details.finder_name), drive };
+  }
+  // Hand over only an empty checkout, serialized with Local intake. A
+  // write in a turn, a pending Finder edit or anything in the bin wins.
+  async handoff(id: string, root: string, drive: string | undefined, current: () => boolean) {
+    const empty = (dir: string) => {
+      try {
+        const held = openBoundedDirectorySync(dir);
+        try {
+          return readdirSync(held.path).every((n) => n === mark || n === ".DS_Store");
+        } finally {
+          held.close();
+        }
+      } catch (error) {
+        return absent(error);
+      }
+    };
+    if (!drive) return !this.places.has(id) && !this.turns.has(id) && current() && empty(root);
+    const place = this.places.get(id) ?? { drive, root, key: id, workspace: id };
+    return this.exclusive(place, async () => {
+      if (place.drive !== drive || place.root !== root) return false;
+      const safe = () =>
+        current() &&
+        !this.turns.has(id) &&
+        !getWorkspaceLifecycle(id) &&
+        !this.db.prepare("SELECT 1 FROM drive_files WHERE drive_id=? LIMIT 1").get(drive) &&
+        empty(this.finder(drive).root) &&
+        empty(root);
+      if (!safe()) return false;
+      const owner = await readMark(root).catch((error) => {
+        if (!absent(error)) throw error;
+      });
+      if (owner && owner.id !== drive) return false;
+      if (!safe()) return false;
+      if (owner) await publish(root, mark, null, owner.stat, safe);
+      if (!safe()) return false;
+      this.places.delete(id);
+      this.pending.delete(id);
+      this.syncer.release(id);
+      return true;
+    });
   }
   private async bind(ws: Target): Promise<Place | undefined> {
     if (ws.placement === "cloud" || ws.organizationId || ws.archivedAt != null) return;

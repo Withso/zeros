@@ -2,11 +2,12 @@ import { AGENT_PROVIDERS, isAgentProviderId } from "@zeros/protocol/agent-provid
 import { join } from "node:path";
 import { DriveMachine, FinderSpace, journalUsage } from "@zeros/drive-machine";
 import { LocalOrchestrationError } from "@zeros/protocol/local-orchestration";
-import type { Repository } from "../../../shared/drive-control";
+import type { Repository, Discovery } from "../../../shared/drive-control";
 import { zerosDataDir } from "../db/paths";
 import { listKnownRepoRoots } from "../db/projects";
 import { getWorkspaceLifecycle } from "../git/state";
 import type { Workspace } from "../git/types";
+import { driveFolders } from "./folders";
 import { driveGuide } from "./instructions";
 import { prepare, readMark, relativeDrive, type Place } from "./folder-io";
 import { finderRoot, identity, MacCatalog, query, type Binding } from "./mac-catalog";
@@ -32,6 +33,12 @@ export class MacDrives {
   private deadline = Infinity;
   private retry = 1000;
   private stopped = false;
+  private quietUntil = 0;
+  private interested = new Map<string, { ws: Target; key: string }>();
+  private suggestions = new Map<string, Discovery["matches"][number] | "ambiguous">();
+  suggestion(q: Repository) {
+    return this.suggestions.get(identity(q));
+  }
   constructor(readonly pipe: DrivePipe) {
     this.catalog = new MacCatalog(pipe.account);
     this.authorized = this.resume().catch(() => false);
@@ -90,7 +97,7 @@ export class MacDrives {
         }
       }
       for (const [key, slot] of this.queries) {
-        if (slot.pending || slot.value === "local") continue;
+        if (slot.pending) continue;
         const row = slot.value;
         if (typeof row === "object" && !active.has(row.drive) && !active.has(row.private_drive)) {
           this.queries.delete(key);
@@ -122,13 +129,31 @@ export class MacDrives {
     while (waiting.length) void this.issue(waiting.splice(0, 100));
   }
   private async issue(batch: [Slot, (r: Resolution) => void][]) {
+    if (this.stopped) {
+      for (const [, done] of batch) done("blocked");
+      return;
+    }
+    if (this.quietUntil > Date.now()) {
+      for (const [, done] of batch) done("blocked");
+      return;
+    }
     const answer = await this.pipe.ask(batch.map(([slot]) => slot.q));
-    if (answer === "offline") {
+    if (this.stopped) {
+      for (const [, done] of batch) done("blocked");
+      return;
+    }
+    const quiet = answer === "unconfigured" || answer === "denied" || (typeof answer === "object" && answer.noProjects);
+    if (quiet) {
+      this.quietUntil = Date.now() + 6 * 3600_000;
+      clearTimeout(this.timer);
+      this.deadline = Infinity;
+      this.schedule(6 * 3600_000);
+    } else if (answer === "offline") {
       this.schedule(this.retry);
       this.retry = Math.min(this.retry * 2, 60000);
     } else if (typeof answer !== "string") {
       this.retry = 1000;
-      this.schedule(3599000);
+      this.schedule(3600000);
     }
     const renewed = new Set<string>();
     for (const [index, [{ q }, done]] of batch.entries()) {
@@ -141,15 +166,37 @@ export class MacDrives {
         const match = typeof answer === "object" ? answer.matches.find((x) => x.index === index) : undefined;
         const grant = typeof answer === "object" ? answer.grant : null;
         if (match && grant) {
+          this.suggestions.set(identity(q), match);
+          const key = identity(q);
+          const personal = [...this.interested.values()].filter((item) => item.key === key);
+          if (
+            !q.organization &&
+            !prior &&
+            personal.length &&
+            personal.every(({ ws }) => this.catalog.local(ws.repoRoot, q)?.occupied)
+          ) {
+            done("local");
+            continue;
+          }
           const row = this.catalog.register(q, match, grant);
           if (prior && prior.project !== row.project) this.remove(prior);
           this.start(row, grant.ticket, renewed);
           done(row);
+          // Offline discovery may have finished after the first turn.
+          setImmediate(() => {
+            for (const item of this.interested.values()) {
+              const { ws } = item;
+              if (item.key === key && !this.opening.has(ws.id) && !this.mounts.has(ws.id) && !this.stopped)
+                void this.open(ws).catch(() => {});
+            }
+          });
         } else if (answer === "offline") {
           if (prior && prior.revoked !== 3) this.start(prior, "", renewed);
           done(prior ?? "blocked");
         } else {
-          if (answer === "denied") this.schedule(60000);
+          if (typeof answer === "object" && answer.ambiguous.includes(index))
+            this.suggestions.set(identity(q), "ambiguous");
+          else this.suggestions.delete(identity(q));
           if (prior) {
             this.catalog.revoke(q);
             this.remove(prior);
@@ -221,40 +268,54 @@ export class MacDrives {
       void machine.start().catch(() => {});
     }
   }
-  async canBindLocal(root: string) {
+  canBindLocal(root: string) {
     const q = this.catalog.repository(root);
-    if (!q) return true;
-    return (await this.authorized) && !this.stopped && (await this.resolve(q)) === "local" && !this.stopped;
+    return !q || !this.catalog.prior(q) || !!this.catalog.local(root, q)?.occupied;
   }
-  // The turn already waited for its startup budget. Preparing the prompt
-  // must not block on the same ticket a second time or bind a Local Drive.
   handles(ws: Target) {
-    const q = this.catalog.repository(ws.repoRoot, ws.organizationId);
-    return !!q && this.queries.get(identity(q))?.value !== "local";
+    return !!ws.organizationId || this.has(ws.id);
   }
   async open(ws: Target, end = false) {
     const q = this.catalog.repository(ws.repoRoot, ws.organizationId);
     if (!q) {
       this.release(ws.id);
-      return false;
+      return !!ws.organizationId;
     }
-    if (!(await this.authorized) || this.stopped) return true;
-    const row = await this.resolve(q);
+    this.interested.set(ws.id, { ws, key: identity(q) });
+    const personal = !ws.organizationId;
+    const prior = this.catalog.prior(q);
+    const lookup = this.authorized.then((ok) => (ok && !this.stopped ? this.resolve(q) : ("blocked" as const)));
+    // A first Personal opening never waits for a network response. Give
+    // cached and batched answers this event-loop turn, then use Local.
+    const row =
+      personal && (!prior || this.catalog.local(ws.repoRoot, q)?.occupied)
+        ? await Promise.race([
+            lookup,
+            new Promise<"local">((done) => setImmediate(() => setImmediate(() => done("local")))),
+          ])
+        : await lookup;
+    if (this.stopped || this.interested.get(ws.id)?.ws !== ws) return true;
     const current = this.catalog.repository(ws.repoRoot, ws.organizationId);
-    if (
-      this.stopped ||
-      row === "blocked" ||
-      !current ||
-      identity(current) !== identity(q) ||
-      current.project !== q.project
-    ) {
-      this.release(ws.id);
-      return true;
+    if (!current || identity(current) !== identity(q) || current.project !== q.project) return true;
+    if (typeof row === "string") return !personal;
+    if (personal && !this.has(ws.id)) {
+      const local = this.catalog.local(ws.repoRoot, q);
+      const root = join(ws.path, relativeDrive);
+      const owner = await readMark(root).catch(() => undefined);
+      if (owner?.id.startsWith("mac:")) {
+        if (owner.id !== this.owner(row.drive)) return true;
+      } else if (
+        local?.occupied ||
+        !(await driveFolders()?.handoff(
+          ws.id,
+          root,
+          local?.id,
+          () => !this.stopped && this.sessions.has(row.drive) && this.interested.get(ws.id)?.ws === ws,
+        ))
+      )
+        return false;
     }
-    if (row === "local") {
-      this.release(ws.id);
-      return false;
-    }
+    if (this.stopped || this.interested.get(ws.id)?.ws !== ws) return true;
     this.catalog.touch(row);
     let work = this.opening.get(ws.id);
     if (!work) {
@@ -267,7 +328,7 @@ export class MacDrives {
   }
   private async mount(ws: Target, row: Binding) {
     const current = this.mounts.get(ws.id);
-    if (current?.some((m) => m.drive !== row.drive && m.drive !== row.private_drive)) this.release(ws.id);
+    if (current?.some((m) => m.drive !== row.drive && m.drive !== row.private_drive)) this.detach(ws.id);
     const list = this.mounts.get(ws.id) ?? [];
     this.mounts.set(ws.id, list);
     for (const personal of [false, true]) {
@@ -356,6 +417,10 @@ export class MacDrives {
     return result;
   }
   release(id: string) {
+    this.interested.delete(id);
+    this.detach(id);
+  }
+  private detach(id: string) {
     for (const m of this.mounts.get(id) ?? []) m.machine.detach(m.drive, id);
     this.mounts.delete(id);
   }
@@ -363,6 +428,7 @@ export class MacDrives {
     this.stopped = true;
     this.pipe.close();
     clearTimeout(this.timer);
+    this.interested.clear();
     this.mounts.clear();
     await Promise.all([...this.sessions.keys()].map((id) => this.close(id)));
   }

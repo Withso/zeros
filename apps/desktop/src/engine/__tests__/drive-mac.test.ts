@@ -16,7 +16,11 @@ const account = randomUUID(),
   project = randomUUID(),
   drive = randomUUID(),
   personal = randomUUID();
-let root: string, repo: string, runtime: DriveRuntime, requests: unknown[], result: Discovery | "offline" | "denied";
+let root: string,
+  repo: string,
+  runtime: DriveRuntime,
+  requests: unknown[],
+  result: Discovery | "offline" | "denied" | "unconfigured";
 function add(name: string, repository = "123") {
   const repoRoot = join(root, name);
   mkdirSync(repoRoot);
@@ -68,29 +72,29 @@ afterEach(async () => {
   setStateRootForTesting(null);
   rmSync(root, { recursive: true, force: true });
 });
-it("makes no request or new room with the switch off and never adopts an existing local Drive", async () => {
+it("keeps an existing Local Drive when the answer is ambiguous", async () => {
   await runtime.configure(true);
   await driveFolders()!.open(null, repo);
   expect(rows("drives")).toHaveLength(1);
   await runtime.configure(true, account);
   await driveFolders()!.open(null, repo);
-  expect(requests).toEqual([]);
+  await vi.waitFor(() => expect(requests).toEqual([[{ repository: "123" }]]));
   expect(rows("drive_rooms")).toEqual([]);
   expect(existsSync(join(repo, ".context/drive-private"))).toBe(false);
 });
-it("asks once by GitHub id and does not create a Drive on an ambiguous answer", async () => {
+it("asks once by GitHub id and keeps Local on an ambiguous answer", async () => {
   await runtime.configure(true, account);
   await Promise.all([repo, add("two")].map((path) => driveFolders()!.open(null, path)));
-  expect(requests).toEqual([[{ repository: "123" }]]);
-  expect(rows("drives")).toEqual([]);
+  await vi.waitFor(() => expect(requests).toEqual([[{ repository: "123" }]]));
+  expect(rows("drives")).toHaveLength(1);
   expect(rows("drive_rooms")).toEqual([]);
-  expect(existsSync(join(repo, ".context/drive"))).toBe(false);
+  expect(existsSync(join(repo, ".context/drive"))).toBe(true);
 });
 it("batches opened repositories and leaves a Free checkout local", async () => {
   result = { matches: [], grant: null, ambiguous: [] };
   await runtime.configure(true, account);
   await Promise.all([repo, add("two", "456")].map((path) => driveFolders()!.open(null, path)));
-  expect(requests).toEqual([[{ repository: "123" }, { repository: "456" }]]);
+  await vi.waitFor(() => expect(requests).toEqual([[{ repository: "123" }, { repository: "456" }]]));
   expect(rows("drives")).toHaveLength(2);
 });
 it("shares a room across checkouts and Finder, separates private files and never hands a previous user’s copies to another login", async () => {
@@ -347,13 +351,15 @@ it("doesn't wait a second time for a ticket when the turn has already spent its 
   });
   await runtime.configure(true, account);
   const folders = driveFolders()!;
+  const started = performance.now();
   const finish = await folders.begin(null, repo, { chatId: "waiting" });
   const hint = await Promise.race([
     folders.opening(undefined, repo),
     new Promise((resolve) => setTimeout(() => resolve("still waiting"), 400)),
   ]);
-  expect(hint).toBeUndefined();
-  expect(rows("drives")).toEqual([]);
+  expect(performance.now() - started).toBeLessThan(1000);
+  expect(hint).toContain(".context/drive");
+  expect(rows("drives")).toHaveLength(1);
   runtime.accept({ type: "host.drive.reset" });
   await finish?.();
 }, 6500);
@@ -391,11 +397,204 @@ it("retires an idle project from hourly renewal after seven days with the engine
   }
 });
 
-it("does not let a direct tab request make an ambiguous project permanently Local", async () => {
+it("keeps the tab writable on an ambiguous Personal project", async () => {
   const { handleDrive } = await import("../drive/window");
   await runtime.configure(true, account);
   await driveFolders()!.open(null, repo);
   await handleDrive("drive.list", { repoRoot: repo }, true);
-  await handleDrive("drive.create", { id: projectForRoot(repo)!.canonicalId, path: "new", kind: "file" }, true);
-  expect(rows("drives")).toEqual([]);
+  expect(
+    await handleDrive("drive.create", { id: projectForRoot(repo)!.canonicalId, path: "new", kind: "file" }, true),
+  ).toMatchObject({ available: true });
+  expect(rows("drives")).toHaveLength(1);
 });
+
+it("always asks for an organization workspace even with Local files for the same repository", async () => {
+  await runtime.configure(true);
+  const folders = driveFolders()!;
+  await folders.open(null, repo);
+  writeFileSync(join(repo, ".context/drive/note"), "personal");
+  await folders.open(null, repo, { end: true });
+  await runtime.configure(true, account);
+  const path = add("second");
+  expect(await folders.mac!.open({ id: "work", path, repoRoot: repo, organizationId: organization })).toBe(true);
+  expect(requests).toContainEqual([{ repository: "123", organization }]);
+  expect(read(join(repo, ".context/drive/note"))).toBe("personal");
+});
+it.each(["offline", "denied", "unconfigured"] as const)(
+  "gives a Personal agent its Local folder and memory when %s",
+  async (answer) => {
+    result = answer;
+    await runtime.configure(true, account);
+    const folders = driveFolders()!;
+    expect(await folders.opening(undefined, repo)).toContain(".context/drive");
+    const finish = await folders.begin(null, repo, { chatId: "personal" });
+    writeFileSync(join(repo, ".context/drive/MEMORY.md"), "mine");
+    await finish?.();
+    expect(await folders.opening(undefined, repo)).toContain("Read .context/drive/MEMORY.md first");
+    expect(rows("drive_rooms")).toEqual([]);
+  },
+);
+it.each(["unconfigured", "empty"])(
+  "waits six hours after %s across all checkouts",
+  async (kind) => {
+    result = kind === "empty" ? { matches: [], grant: null, ambiguous: [], noProjects: true } : "unconfigured";
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+    try {
+      await runtime.configure(true, account);
+      await driveFolders()!.open(null, repo);
+      const tick = () => new Promise<void>((done) => setImmediate(done));
+      await tick();
+      await tick();
+      await vi.advanceTimersByTimeAsync(3600000);
+      await driveFolders()!.open(null, add("three", "999"));
+      await tick();
+      await tick();
+      expect(requests).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5 * 3600000 + 1);
+      await tick();
+      await tick();
+      expect(requests).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+  15000,
+);
+
+async function projectRoom() {
+  const { start, ticket, connect, entry } = await import(
+    new URL("../../../../drive-rooms/test/harness.ts", import.meta.url).href
+  );
+  const h = await start();
+  const c = await connect(h, drive, "observer");
+  c.send("save", { entries: [entry("report", "shared")] });
+  await c.next("answers");
+  const grant = {
+    matches: [{ index: 0, organization, organizationName: "Team", project, projectName: "Docs", shared: true }],
+    ambiguous: [],
+    grant: {
+      drives: [
+        { id: drive, project, kind: "project" as const },
+        { id: personal, project, kind: "private" as const },
+      ],
+      ticket: ticket([drive, personal], "desktop-mac", { account, organization: true }),
+      origin: await h.url(),
+      expires: Date.now() + 3599000,
+      refused: [],
+    },
+  };
+  return {
+    grant,
+    counter: async () => (await h.inspect(drive).stats()).counter,
+    async close() {
+      c.close();
+      await runtime.stop();
+      await h.close();
+    },
+  };
+}
+
+it("hands off an empty Local folder when the first offline lookup recovers with the app open", async () => {
+  const room = await projectRoom();
+  try {
+    result = "offline";
+    await runtime.configure(true, account);
+    await driveFolders()!.open(null, repo);
+    const dir = join(repo, ".context/drive");
+    expect(read(join(dir, ".zeros-drive"))).not.toContain("mac:");
+    result = room.grant;
+    await vi.waitFor(() => expect(read(join(dir, "report"))).toBe("shared"), { timeout: 5500 });
+    expect(read(join(dir, ".zeros-drive"))).toContain("mac:");
+    expect(requests).toHaveLength(2);
+    expect(await room.counter()).toBe(1);
+  } finally {
+    await room.close();
+  }
+}, 12000);
+
+it.each(["agent", "bin", "finder"])(
+  "retains a match but never shares private Local contents (%s)",
+  async (where) => {
+    const room = await projectRoom();
+    try {
+      const { handleDrive } = await import("../drive/window");
+      await runtime.configure(true);
+      const folders = driveFolders()!;
+      await folders.open(null, repo);
+      const dir = join(repo, ".context/drive"),
+        before = read(join(dir, ".zeros-drive"));
+      if (where === "bin") {
+        const id = projectForRoot(repo)!.canonicalId;
+        const created = await handleDrive("drive.create", { id, path: "private", kind: "file" }, true);
+        if (!("file" in created) || !created.file) throw Error("no file");
+        await handleDrive("drive.delete", { files: [created.file] }, true);
+        expect(
+          openZerosDb().prepare("SELECT count(*) FROM drive_files WHERE deleted_at IS NOT NULL").pluck().get(),
+        ).toBe(1);
+      } else if (where === "finder") writeFileSync(join(root, "data/drive/one/private"), "my note");
+      result = "offline";
+      await runtime.configure(true, account);
+      const end = await folders.begin(null, repo, { chatId: "mine" });
+      if (where === "agent") writeFileSync(join(dir, "note"), "my note");
+      result = room.grant;
+      await vi.waitFor(() => expect(folders.mac!.suggestion({ repository: "123" })).toMatchObject({ project }), {
+        timeout: 4500,
+      });
+      await end?.();
+      await folders.open(null, repo);
+      expect(read(join(dir, ".zeros-drive"))).toBe(before);
+      expect(existsSync(join(dir, "report"))).toBe(false);
+      expect(await room.counter()).toBe(1);
+      if (where === "agent") expect(read(join(dir, "note"))).toBe("my note");
+    } finally {
+      await room.close();
+    }
+  },
+  12000,
+);
+
+it("keeps the organization's checkout separate from Personal through sign-out during a write", async () => {
+  const room = await projectRoom();
+  try {
+    await runtime.configure(true);
+    const folders = driveFolders()!;
+    await folders.open(null, repo);
+    writeFileSync(join(repo, ".context/drive/note"), "mine");
+    await folders.open(null, repo, { end: true });
+    result = room.grant;
+    await runtime.configure(true, account);
+    const path = add("organization");
+    await folders.mac!.open({ id: "work", path, repoRoot: repo, organizationId: organization });
+    const dir = join(path, ".context/drive");
+    await vi.waitFor(() => expect(read(join(dir, "report"))).toBe("shared"), { timeout: 4000 });
+    expect(existsSync(join(dir, "note"))).toBe(false);
+    writeFileSync(join(dir, "in-progress"), "pending");
+    runtime.accept({ type: "host.drive.reset" });
+    writeFileSync(join(dir, "in-progress"), "after sign-out");
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    expect(await room.counter()).toBe(1);
+    expect(read(join(dir, "in-progress"))).toBe("after sign-out");
+    expect(read(join(repo, ".context/drive/note"))).toBe("mine");
+  } finally {
+    await room.close();
+  }
+}, 12000);
+
+it("keeps an unmarked Personal folder with files Local even when the server answers immediately", async () => {
+  const room = await projectRoom();
+  try {
+    const dir = join(repo, ".context/drive");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "MEMORY.md"), "unpublished");
+    result = room.grant;
+    await runtime.configure(true, account);
+    const folders = driveFolders()!;
+    await folders.open(null, repo);
+    expect(await folders.opening(undefined, repo)).toContain("Read .context/drive/MEMORY.md first");
+    expect(rows("drives")).toHaveLength(1);
+    expect(read(join(dir, "MEMORY.md"))).toBe("unpublished");
+    expect(await room.counter()).toBe(1);
+  } finally {
+    await room.close();
+  }
+}, 10000);

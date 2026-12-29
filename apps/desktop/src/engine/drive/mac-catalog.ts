@@ -56,22 +56,28 @@ export class MacCatalog {
     if (!p?.originUrl) return;
     const repository = githubRemoteIdentity(repoRoot, "origin", p.originUrl)?.repositoryId;
     if (!repository || !/^[1-9][0-9]{0,19}$/.test(repository)) return;
-    // Existing local bindings win even before another checkout has joined.
-    if (
-      this.db
-        .prepare(
-          `SELECT 1 FROM drives d LEFT JOIN drive_projects p ON p.drive_id=d.id
-      WHERE d.organization_id IS NULL AND (p.canonical_id=? OR d.github_id=? OR (d.github_id IS NULL AND d.repository=?)) LIMIT 1`,
-        )
-        .get(p.canonicalId, repository, githubName(p.originUrl) ?? null)
-    )
-      return;
     const scope = organization ?? "";
     const choice = this.db
       .prepare("SELECT project FROM drive_rooms WHERE account=? AND repository=? AND scope=? AND chosen=1")
       .pluck()
       .get(this.account, repository, scope) as string | undefined;
     return { repository, organization: organization ?? undefined, project: choice };
+  }
+  local(root: string, q: Repository) {
+    if (q.organization) return;
+    const project = projectForRoot(root);
+    if (!project?.originUrl) return;
+    return this.db
+      .prepare(
+        `SELECT d.id,d.finder_name,EXISTS(
+       SELECT 1 FROM drive_files WHERE drive_id=d.id) AS occupied
+       FROM drives d LEFT JOIN drive_projects p ON p.drive_id=d.id
+       WHERE d.organization_id IS NULL AND (p.canonical_id=? OR d.github_id=? OR (d.github_id IS NULL AND d.repository=?))
+       ORDER BY occupied DESC, (p.canonical_id=?) DESC LIMIT 1`,
+      )
+      .get(project.canonicalId, q.repository, githubName(project.originUrl) ?? null, project.canonicalId) as
+      | { id: string; finder_name: string; occupied: number }
+      | undefined;
   }
   prior(q: Repository) {
     return this.db
