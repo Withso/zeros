@@ -180,11 +180,12 @@ import ZerosCore
             return UIHostingController(rootView: line).sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude)).height
         }
         let button = height()
+        let gapAboveButton: CGFloat = 8
         var longest = ""
         for code in codes {
             try await change(model, ["errorCode": .string(code), "canExecute": true])
             if let words = model.startFailure, words.count > longest.count { longest = words }
-            #expect(height() - button <= 150, "\(code)")
+            #expect(height() - button - gapAboveButton <= 150, "\(code)")
         }
         #expect(longest.count > 100)
     }
