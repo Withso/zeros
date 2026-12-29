@@ -3383,15 +3383,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   const nudgeSelectedNode = useCallback(
     (deltaX: number, deltaY: number, keys: readonly (DesignOrderKey | DesignStackKey)[], held = false) => {
-      if (!workspaceId || !selectedFrame) return false;
+      if (!workspaceId || !selectedDescription) return false;
       if (gestureCancelRef.current) return true;
       const selection = designWorkspaceView(workspaceId);
       if (selection.selectedNodeIds.some(isDesignComponentPartNodeId)) return true;
       const followed = followedCopyRef.current?.selectionEvent === selection.selectionEvent ? followedCopyRef.current : null;
       const wait = () => {
         const previous = queuedNudgeRef.current;
-        const queued = previous && previous.selectionEvent === selection.selectionEvent && previous.lifetime === nudgeLifetimeRef.current && previous.frame === selectedFrame.file && previous.theme === selection.activeTheme && isCurrentDesignPageOwner(previous.owner) ? previous : {
-          owner: captureDesignPageOwner(workspaceId), frame: selectedFrame.file,
+        const queued = previous && previous.selectionEvent === selection.selectionEvent && previous.lifetime === nudgeLifetimeRef.current && previous.frame === selectedDescription.file && previous.theme === selection.activeTheme && isCurrentDesignPageOwner(previous.owner) ? previous : {
+          owner: captureDesignPageOwner(workspaceId), frame: selectedDescription.file,
           selectionEvent: selection.selectionEvent, lifetime: nudgeLifetimeRef.current, theme: selection.activeTheme,
           frames: selection.selectedTargets.every((target) => !target.nodeId),
           dx: 0, dy: 0, keys: [], released: false,
@@ -3405,6 +3405,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return queued;
       };
       if (followed || nudgeCommitRef.current || queuedNudgeRef.current || pendingEdits) return !!wait();
+      if (!selectedFrame) {
+        // A file notice can leave just the last confirmed picture. Keep the
+        // keys for that version, but never measure or edit from the picture.
+        const shown = designPresentedFrame(selectedDescription);
+        if (!shown || !selection.selectedTargets.length) return false;
+        wait().sourceVersion = shown.sourceVersion;
+        return true;
+      }
       const roots = designSelectionMutationTargets(selection.selectedTargets, new Map([[selectedFrame.file, selectedRuntimeTree]]));
       if (!roots.length) return false;
       if (roots.every((target) => !target.nodeId))
@@ -3534,6 +3542,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     },
     [
       selectedFrame,
+      selectedDescription,
       selectedNodeDetails,
       selectedNodeDetailsList,
       selectedRuntimeTree,
@@ -3637,8 +3646,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     }
     // Canvas frames move by metadata alone. Layer edits retain the exact live
     // document and layout revision they previewed in.
-    const isCurrent = () => !gesture.retired && gesture.canvasLifetime === canvasLifetimeRef.current &&
-      isCurrentDesignPageOwner(gesture.owner) &&
+    const ownsCanvas = () => !gesture.retired && gesture.canvasLifetime === canvasLifetimeRef.current &&
+      isCurrentDesignPageOwner(gesture.owner);
+    const isCurrent = () => ownsCanvas() &&
       (gesture.mode === "frames" || (
         designWorkspaceView(workspaceId).activeTheme === gesture.theme &&
         gesture.runtime?.isActive?.() === true &&
@@ -3667,6 +3677,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     };
     const pending = (async () => {
       await gesture.pending;
+      // Our own write can reach the watcher between preview and keyup.
+      // Wait before entering the mutation lane, which defers file notices.
+      if (gesture.mode === "move" && ownsCanvas()) {
+        const preparation = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.preparation;
+        if (preparation && !preparation.current.includes(gesture.frame.file)) {
+          const frame = await settledDesignFrame(workspaceId, gesture.frame);
+          if (frame?.sourceVersion !== gesture.frame.sourceVersion) throw new Error("The frame changed during the move. Try again.");
+        }
+      }
       if (!isCurrent() || (gesture.mode !== "resize" && gesture.dx === 0 && gesture.dy === 0 && !(gesture.mode === "frames" && gesture.stacked))) {
         if (isCurrent() && queuedNudgeRef.current) queuedNudgeRef.current.sourceVersion = gesture.frame.sourceVersion;
         await restore();
@@ -3694,7 +3713,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     })().catch(async (error) => {
       queuedNudgeRef.current = null;
       await restore();
-      if (isCurrent()) toast.error("Couldn’t move the selection", { description: errorMessage(error) });
+      if (ownsCanvas()) toast.error("Couldn’t move the selection", { description: errorMessage(error) });
     }).finally(() => {
       if (nudgeCommitRef.current === pending) nudgeCommitRef.current = null;
       if (!nudgeGestureRef.current) setSelectionOverlaySuppressed(false);
@@ -3710,11 +3729,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const selection = designWorkspaceView(workspaceId);
     if (!active || !isCurrentDesignPageOwner(queued.owner) || queued.lifetime !== nudgeLifetimeRef.current ||
       queued.selectionEvent !== selection.selectionEvent || queued.theme !== selection.activeTheme ||
-      selectedFrame?.file !== queued.frame) {
+      selectedDescription?.file !== queued.frame) {
       queuedNudgeRef.current = null;
       return;
     }
-    const confirmed = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find((frame) => frame.file === queued.frame);
+    const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+    if (!selectedFrame) {
+      if (designFramePreparationProblem(snapshot, selectedDescription)) queuedNudgeRef.current = null;
+      return;
+    }
+    const confirmed = snapshot?.frames.find((frame) => frame.file === queued.frame);
     if (!confirmed) return;
     if (!queued.sourceVersion) {
       if (pendingEdits || selectedFrame.sourceVersion !== confirmed.sourceVersion) return;
@@ -3722,6 +3746,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     }
     if (confirmed.sourceVersion !== queued.sourceVersion) {
       queuedNudgeRef.current = null;
+      toast.error("The frame changed during the move. Try again.");
       return;
     }
     if (selectedFrame.sourceVersion !== queued.sourceVersion) return;
@@ -3740,7 +3765,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const keys = keysAfterArrowRef.current = queued.then;
       void Promise.resolve(nudgeCommitRef.current).then(() => pressWaitingKeys(keys));
     }
-  }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge, pressWaitingKeys]);
+  }, [active, workspaceId, nudgeCommitVersion, selectedDescription, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge, pressWaitingKeys]);
 
   // A drag of several layers, let go while a save before it still ran.
   const dropWaitingMoveRef = useRef<(() => void) | null>(null);
