@@ -222,7 +222,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
 it("never writes a workspace's machine without deciding about its address", () => {
   const sources = (directory: string): string[] => readdirSync(directory, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? sources(join(directory, entry.name)) : /(?<!\.test|\.measure)\.ts$/.test(entry.name) ? [join(directory, entry.name)] : []);
-  const writes = sources(join(import.meta.dirname, "..")).filter(path => !/__fixtures__|test-fixture\.ts$/.test(path)).flatMap(path =>
+  const writes = sources(join(import.meta.dirname, "..")).filter(path => !/(?:__fixtures__|test-fixture\.ts$)/.test(path)).flatMap(path =>
     [...readFileSync(path, "utf8").matchAll(/UPDATE cloud_v2_workspaces(?: w)? SET([\s\S]*?)\bWHERE\b/g)]
       .filter(([, set]) => /(?<![\w.])boat_sandbox_id\s*=\s*(?!\$\d+\s+THEN)/.test(set!.replace(/CASE WHEN[\s\S]*?THEN/g, "")))
       .map(([, set]) => ({ path: path.split("/").at(-1)!, decides: /worker_route_url\s*=/.test(set!) && /worker_port_token\s*=/.test(set!) })));
