@@ -206,7 +206,7 @@ public class OpenWorkspaces internal constructor(
                 .stateIn(scope, SharingStarted.Eagerly, initialValue = false)
         val address = checkNotNull(known.address)
         val link = link(known.id)
-        val sleep = WorkspaceSleep(workspace, account.accountId, link.state, client, scope)
+        val sleep = WorkspaceSleep(workspace, account.accountId, link.state, client, scope, clock)
         val instructions = RepositoryInstructions(organizationId, known.repository, client)
         val changes =
             WorkspaceChanges(

@@ -76,7 +76,7 @@ public fun BackgroundCard(
             .padding(1.dp),
     ) {
         val sleep = sleepingWorkspace()
-        if (sleep == null) BackgroundHeading(background, isOpen, onToggle) else SleepingLine(sleep)
+        if (sleep == null) BackgroundHeading(background, isOpen, onToggle) else SleepingLine(sleep, isAboveField = true)
         if (isOpen || sleep != null) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(ZerosColors.border2))
             Column(
