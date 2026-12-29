@@ -18,6 +18,7 @@ const NEWER_COUNT = `ON CONFLICT (org_id,period_start) DO UPDATE SET seconds_by_
   cloud_minutes=excluded.cloud_minutes,counted_at=excluded.counted_at WHERE organization_cloud_usage.counted_at<excluded.counted_at`;
 
 const code = (error: unknown) => String((error as { code?: unknown } | null)?.code ?? "unknown");
+const isDatabaseError = (error: unknown): error is pg.DatabaseError => error instanceof pg.DatabaseError;
 
 export class OrganizationLimits {
   private counts: Count[] = [];
@@ -55,7 +56,7 @@ export class OrganizationLimits {
         SELECT public.organization_work_check('${id}','${MINUTE_LIMITS}','${SIZE_FACTORS}') AS reply;
         ${restore}`) as unknown as typeof replies;
     } catch (error) {
-      if (!(error instanceof pg.DatabaseError) || error.severity !== "ERROR" || error.code?.startsWith("08")) throw error;
+      if (!isDatabaseError(error) || error.severity !== "ERROR" || error.code?.startsWith("08")) throw error;
       await tx.query(restore);
       return this.failed(code(error));
     }
