@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 
 const SESSIONS = "/apps/desktop/src/renderer/features/agent/sessions-store.ts";
+const STORE = "/apps/desktop/src/renderer/state/store.tsx";
 const CATALOG = "/apps/desktop/src/renderer/state/cloud-workspace-catalog.ts";
 const PROJECTS = "/apps/desktop/src/renderer/state/use-projects.ts";
 
@@ -20,6 +21,9 @@ export async function prepare(page) {
   await page.addInitScript(() => {
     globalThis.zerosInFront = true;
     document.hasFocus = () => globalThis.zerosInFront;
+    globalThis.framesAsked = 0;
+    const ask = globalThis.requestAnimationFrame.bind(globalThis);
+    globalThis.requestAnimationFrame = (callback) => { globalThis.framesAsked++; return ask(callback); };
     if (location.pathname.endsWith("harness-stream-renders.html"))
       localStorage.setItem("zeros.experimentalFeatures", JSON.stringify({ gibberishAgentThinking: true }));
   });
@@ -37,9 +41,15 @@ export async function prepare(page) {
     return { changes, animations: document.getAnimations().filter((animation) =>
       animation.playState === "running" && animation.effect?.target?.closest?.(selector)).length };
   }, selector);
+  /** Nothing on the whole page moves or asks for a frame. */
+  const quiet = (place) => expect.poll(async () => {
+    const before = await page.evaluate(() => globalThis.framesAsked);
+    const seen = await moving("body");
+    return { ...seen, frames: await page.evaluate(() => globalThis.framesAsked) - before };
+  }, place).toEqual({ changes: 0, animations: 0, frames: 0 });
   /** How far its light has swept, in ms; the grey under it may be fading too. */
   const swept = (word) => word.evaluate((element) => element.getAnimations().find((animation) => animation.animationName)?.currentTime);
-  return { come, moving, swept };
+  return { come, moving, quiet, swept };
 }
 
 /** What is written behind another app is there on return, and the chat is where it would be anyway. */
@@ -103,7 +113,7 @@ export async function restingChats({ page, check, harnessBase }, { come, moving,
   check("A chat written behind another app rests, takes the text and stands at the same place on return, in Cloud as on this Mac", true, JSON.stringify(chats));
 }
 
-export async function restingRows({ page, check, harnessBase }, { come, moving, swept }) {
+export async function restingRows({ page, check, harnessBase }, { come, moving, quiet, swept }) {
   const open = async (query = "") => {
     await page.goto(`${harnessBase}/harness-app-sidebar.html${query}`);
     await page.waitForFunction(() => typeof globalThis.appSidebarState === "function");
@@ -138,7 +148,8 @@ export async function restingRows({ page, check, harnessBase }, { come, moving, 
     expect((await moving("[data-sidebar-row-meta]")).animations, place).toBeGreaterThanOrEqual(2);
     expect((await moving("[data-sidebar-end-mark], [data-sidebar-lead]")).changes, place).toBeGreaterThan(0);
     await come(false);
-    await expect.poll(() => moving("[data-workspace-id]"), place).toEqual({ changes: 0, animations: 0 });
+    // The rows, and the loader in the window's own tab.
+    await quiet(place);
     const resting = await looks(selected, other);
     await come(true);
     expect(await swept(word(other)), place).toBeLessThan(150);
@@ -152,6 +163,21 @@ export async function restingRows({ page, check, harnessBase }, { come, moving, 
   await expect(page.locator('[data-workspace-id="ws-boston"]')).toHaveAttribute("data-active", "true");
   await work(["chat-ws-boston", "chat-ws-atlanta"]);
   await rows("Local", ["ws-boston", "ws-atlanta"]);
+  const tabLoader = page.locator("[data-shell-tab-id] [data-zeros-loader]");
+  await expect(tabLoader).toBeVisible();
+  expect((await moving("[data-shell-tab-id]")).changes).toBeGreaterThan(0);
+
+  // The same workspaces on the dashboard.
+  const visit = (activePage) => page.evaluate(async ([store, activePage]) => { (await import(store)).useWorkspaceStore.setState({ activePage }); }, [STORE, activePage]);
+  await visit("dashboard");
+  await expect(page.locator('[data-dashboard-agent-status="Working"] [data-zeros-loader]').first()).toBeVisible();
+  expect((await moving("[data-dashboard-agent-status]")).changes).toBeGreaterThan(0);
+  await come(false);
+  await quiet("dashboard");
+  await come(true);
+  await expect.poll(async () => (await moving("[data-dashboard-agent-status]")).changes).toBeGreaterThan(0);
+  check("Nothing on the page moves behind another app: not the window's tab, not the dashboard", true);
+  await visit("workspace");
 
   // Below the end of a long sidebar, in sight, and out of it again.
   await open("?long-list");
