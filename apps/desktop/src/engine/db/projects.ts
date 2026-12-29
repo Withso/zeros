@@ -151,31 +151,36 @@ export function freeRepoSlug(base: string): string {
   }
 }
 
-// A missing pathname may just be a link to the available repository.
-// Check both directions: a surviving backlink can contradict a stale
-// pointer, and the checkout can outlive its pruned registry entry.
-function distinctRegistry(present: string, missing: string): string | undefined {
+// A backlink can contradict a stale pointer, and a checkout can outlive
+// its pruned registry entry. Both directions must rule out an alias.
+function distinctRegistry(present: string, missing: string, scanned: Map<string, Set<string> | null>): string | undefined {
   const git = path.join(present, ".git"), entries = path.join(git, "worktrees");
   const read = (file: string) => readBoundedUtf8FileSync(file, 65536, { noFollow: true }).trim();
   try {
     const rows = openZerosDb().prepare(`SELECT path FROM workspaces WHERE repo_root = ?
       AND placement = 'local' AND archived_at IS NULL`).pluck().all(missing) as string[];
-    if (!rows.length || !lstatSync(git).isDirectory()) return;
-    const owned = new Set<string>();
-    let names: string[] = [];
-    try { names = readdirSync(entries); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
-    }
-    for (const name of names) {
-      const admin = path.join(entries, name);
-      const back = read(path.join(admin, "gitdir"));
-      if (!back) return;
-      owned.add(canonicalRepoRoot(path.resolve(admin, back)));
+    let owned = scanned.get(present);
+    if (!rows.length || owned === null) return;
+    if (!owned) {
+      scanned.set(present, null);
+      if (!lstatSync(git).isDirectory()) return;
+      owned = new Set<string>();
+      let names: string[] = [];
+      try { names = readdirSync(entries); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+      }
+      for (const name of names) {
+        const admin = path.join(entries, name);
+        const back = read(path.join(admin, "gitdir"));
+        if (!back) return;
+        owned.add(canonicalRepoRoot(path.resolve(admin, back)));
+      }
+      scanned.set(present, owned);
     }
     let registry: string | undefined;
     for (const folder of rows) {
       const checkout = canonicalRepoRoot(folder, true);
-      if (!checkout) continue;
+      if (!checkout) return;
       const file = path.join(checkout, ".git");
       const pointer = read(file).match(/^gitdir: (.+)$/)?.[1];
       if (!pointer || owned.has(file)) return;
@@ -236,37 +241,46 @@ function separateRepoSlugs(added: Set<string>): string[] | undefined {
       const overlaps = db.prepare(`SELECT 1 FROM workspaces a JOIN workspaces b ON lower(a.branch) = lower(b.branch)
         WHERE a.repo_root = ? AND a.repo_slug = ? AND b.repo_slug = ? LIMIT 1`);
       const byRegistry = new Map<string, string>();
+      const scanned = new Map<string, Set<string> | null>();
+      const projectPaths = new Set(projects.map(p => p.root_path));
+      const retry: (() => void)[] = [];
       for (const project of projects) {
         const slug = project.repo_slug;
         const root = rootOf(project.root_path);
         if (!first.has(slug)) first.set(slug, root);
         const earlier = first.get(slug)!;
         const offline = unavailable.has(project.root_path);
-        const registry = offline && !unavailable.has(earlier) ? distinctRegistry(earlier, root) : undefined;
+        if (offline && unavailable.has(earlier)) continue;
+        // An unregistered missing path could be another spelling of this project.
+        if (offline && workspaces.some(w => w.repo_slug === slug && !projectPaths.has(w.repo_root) &&
+          owner(w) && unavailable.has(w.repo_root))) continue;
+        const registry = offline ? distinctRegistry(earlier, root, scanned) : undefined;
         if (offline && !registry) continue;
         const taken = earlier !== root || (added.has(project.root_path) && reserved.has(slug));
         const preferred = assigned.get(root) ?? (registry && byRegistry.get(registry)) ?? (taken ? null : slug);
-        // A second spelling may resolve only after the project was renamed.
-        const rows = workspaces.filter(w => (w.repo_slug === slug ? preferred !== slug :
-          !offline && w.repo_root !== root && registered.has(w.repo_slug)) && owner(w) === root);
-        if (preferred === slug && !rows.length) { assigned.set(root, slug); continue; }
-        const collides = (candidate: string) => rows.some(row => overlaps.get(row.repo_root, row.repo_slug, candidate));
+        if (preferred === slug) { assigned.set(root, slug); continue; }
+        const rows = workspaces.filter(w => owner(w) === root && w.repo_slug === slug);
+        const collides = (candidate: string) => rows.some(row => overlaps.get(row.repo_root, slug, candidate));
         const previous = workspaces.find(w => owner(w) === root && !registered.has(w.repo_slug) &&
           !workspaces.some(other => other.repo_slug === w.repo_slug && owner(other) !== root) &&
           !collides(w.repo_slug));
         const next = preferred || previous?.repo_slug || freeRepoSlug(slug);
         assigned.set(root, next);
         if (registry) byRegistry.set(registry, next);
-        if (next !== slug) db.prepare("UPDATE repos SET repo_slug = ? WHERE id = ?").run(next, project.id);
+        db.prepare("UPDATE repos SET repo_slug = ? WHERE id = ?").run(next, project.id);
         for (const row of rows) {
           // A returning alias can already hold the same branch under both
           // slugs. Retain that reservation instead of dropping either row.
-          db.prepare(`UPDATE workspaces SET repo_slug = ?
+          const move = () => db.prepare(`UPDATE workspaces SET repo_slug = ?
             WHERE repo_root = ? AND repo_slug = ? AND placement = 'local'
             AND NOT EXISTS (SELECT 1 FROM workspaces b WHERE b.repo_slug = ?
-              AND lower(b.branch) = lower(workspaces.branch))`).run(next, row.repo_root, row.repo_slug, next);
+              AND lower(b.branch) = lower(workspaces.branch))`).run(next, row.repo_root, slug, next);
+          move();
+          retry.push(move);
         }
       }
+      // A later project may have just released a branch an earlier one needed.
+      for (const move of retry) move();
       return [...unavailable];
     })();
   } catch {

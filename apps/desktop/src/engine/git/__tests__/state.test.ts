@@ -171,6 +171,51 @@ describe("state", () => {
     return folder;
   }
 
+  it("does not move a workspace when its saved link points to another project", async () => {
+    const a = path.join(stateRoot, "a"), b = path.join(stateRoot, "b"), link = path.join(stateRoot, "link");
+    await mkdir(a); await mkdir(b);
+    await symlink(a, link);
+    upsertRepoByRoot({ repoRoot: a, repoSlug: "api" });
+    upsertRepoByRoot({ repoRoot: b, repoSlug: "api-2" });
+    const ws = sampleWorkspace({ repoRoot: link, repoSlug: "api", path: checkout(a, "topic"), branch: "topic" });
+    insertWorkspace(ws);
+    await rm(link);
+    await symlink(b, link);
+    closeState();
+    listProjects(listWorkspaces());
+    expect(getWorkspaceById(ws.id)).toMatchObject({ repoSlug: "api", repoRoot: link, path: ws.path });
+  });
+
+  it("moves Other back to A when B releases it later in the same pass", async () => {
+    const disk = path.join(stateRoot, "disk"), link = path.join(disk, "link");
+    const a = path.join(stateRoot, "a"), b = path.join(disk, "b"), c = path.join(stateRoot, "c");
+    await mkdir(disk);
+    for (const root of [a, b, c]) await mkdir(root);
+    await symlink(a, link);
+    const otherB = checkout(b, "Other");
+    const topicA = checkout(a, "topic");
+    await rename(disk, disk + "-away");
+    await rename(c, c + "-away");
+    const db = openZerosDb();
+    for (const [i, repoRoot] of [link, a, b, c].entries()) {
+      upsertRepoByRoot({ repoRoot, repoSlug: "saved-" + i });
+      db.prepare("UPDATE repos SET added_at = ? WHERE root_path = ?").run(i, repoRoot);
+    }
+    db.exec("UPDATE repos SET repo_slug = 'api'");
+    insertWorkspace(sampleWorkspace({ id: "ws_b", repoRoot: b, repoSlug: "api", branch: "Other", path: otherB }));
+    insertWorkspace(sampleWorkspace({ id: "ws_a", repoRoot: a, repoSlug: "api", branch: "topic", path: topicA }));
+    closeState();
+    const names = () => listProjects(listWorkspaces()).map(p => p.repoSlug);
+    expect(names()).toEqual(["api", "api-2", "api", "api"]);
+    const otherA = path.join(stateRoot, "other");
+    execFileSync("git", ["-C", a, "worktree", "add", "-q", "-b", "Other", otherA]);
+    insertWorkspace(sampleWorkspace({ id: "ws_other", repoRoot: a, repoSlug: "api-2", branch: "Other", path: otherA }));
+    await rename(disk + "-away", disk);
+    expect(names()).toEqual(["api", "api", "api-3", "api"]);
+    expect(listWorkspaces({ repoSlug: "api" }).map(w => w.id).sort()).toEqual(["ws_a", "ws_other"]);
+    expect(getWorkspaceById("ws_b")).toMatchObject({ repoSlug: "api-3", path: otherB });
+  });
+
   it.each(["012", "021", "102", "120", "201", "210"].flatMap(order =>
     [true, false].map(restart => ({ order, restart }))))(
     "keeps assignments across unplug cycles (order $order, restart $restart)", async ({ order, restart }) => {

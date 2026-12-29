@@ -146,28 +146,29 @@ describe("cross-tool interop", () => {
     expect(listWorkspaces({ repoSlug: "api-2" })).toHaveLength(2);
   });
 
-  it.each(["running", "restart", "older writer"])("brings a second spelling along when a renamed clone returns (%s)", async mode => {
+  it.each(["unregistered link", "restart", "missing checkout"])("waits for all saved paths before separating the offline clone (%s)", async mode => {
     const disk = path.join(workdir, "disk"), link = path.join(workdir, "link");
     await execFileAsync("git", ["clone", "-q", repoRoot, disk]);
     await symlink(disk, link);
     upsertRepoByRoot({ repoRoot, repoSlug: "api" });
     openZerosDb().exec("UPDATE repos SET added_at = 1");
     upsertRepoByRoot({ repoRoot: disk, repoSlug: "api" });
-    const ids = [];
-    for (const [i, root] of [disk, link].entries()) {
+    const saved = [];
+    for (const [i, root] of [disk, mode === "missing checkout" ? disk : link].entries()) {
       const branchName = "topic-" + i;
       await execFileAsync("git", ["-C", root, "branch", branchName]);
-      ids.push((await createWorkspaceFromBranch({ repoRoot: root, branchName })).workspaceId);
+      saved.push(await createWorkspaceFromBranch({ repoRoot: root, branchName }));
     }
     openZerosDb().exec("UPDATE repos SET repo_slug = 'api'; UPDATE workspaces SET repo_slug = 'api'");
     await rename(disk, disk + "-away");
+    if (mode === "missing checkout") await rename(saved[1].path, saved[1].path + "-away");
     closeState();
-    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api"]);
     await rename(disk + "-away", disk);
-    if (mode === "older writer") openZerosDb().exec("UPDATE repos SET repo_slug = 'api'");
-    if (mode !== "running") closeState();
+    if (mode === "missing checkout") await rename(saved[1].path + "-away", saved[1].path);
+    if (mode === "restart") closeState();
     listProjects(listWorkspaces());
-    expect(listWorkspaces({ repoSlug: "api-2" }).map(w => w.id).sort()).toEqual(ids.sort());
+    expect(listWorkspaces({ repoSlug: "api-2" }).map(w => w.id).sort()).toEqual(saved.map(w => w.workspaceId).sort());
   });
 
   it.each(["create", "adopt", "review", "restore"])("can %s while the later clone holding the branch is offline", async action => {
