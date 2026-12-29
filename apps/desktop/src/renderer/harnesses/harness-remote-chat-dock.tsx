@@ -45,7 +45,7 @@ const there = {
   choice: { modeId: null, modelId: "opus" } as RemoteChatChoice,
   calls: [] as string[],
   /** The files that got there. A slow line holds the last piece of the next one back. */
-  files: new Map<string, string>(), slow: undefined as Promise<void> | undefined,
+  files: new Map<string, string>(), slow: undefined as Promise<void> | undefined, full: false,
   draft: { text: null } as { text: string | null; files?: readonly MessageFile[] },
 };
 const view = () => ({ prompts: there.mine, failed: there.failed, deviceId: DEVICE });
@@ -122,6 +122,7 @@ const commands = {
     const { chatId: _, ...change } = params, piece = params as Partial<AttachmentPiece>;
     if (params.hold !== undefined) { there.calls.push(params.hold ? "hold" : "let go"); return ok({ removed: false, held: params.hold }); }
     if (operation === "chats.attach") {
+      if (there.full) return { ok: false, reason: "failed", error: { code: "no-space", message: "" }, operationId: id(32) };
       const { attachmentId, offset = 0, size = 0, base64 = "" } = piece, received = offset + atob(base64).length;
       if (received < size) return ok({ attachmentId, state: "receiving", received });
       await there.slow;
@@ -211,6 +212,8 @@ const fixture = {
   /** Holds a file back until it is called again. */
   hold: () => { let go = () => {}; there.slow = new Promise(resolve => { go = resolve; }); fixture.go = () => { there.slow = undefined; go(); }; },
   go: () => {},
+  /** Its disk has no room for a file. */
+  full(full: boolean) { there.full = full; },
   draft: () => there.draft,
   lose(lost: boolean) { there.loseAnswer = lost; },
   refuse(refused: boolean) { there.refuseChoice = refused; },

@@ -540,6 +540,7 @@ export class RemoteHostBridge implements RemoteRouter {
   /** The files that go to a computer before the message that names them. */
   readonly attachments = new RemoteAttachments({
     connected: hostId => this.connectedHost(hostId),
+    name: hostId => this.hosts.get(hostId)?.name,
     attach: async (target, piece) => {
       const answer = await this.operate({ kind: "workspace", ...target }, "chats.attach", piece);
       if (!answer.ok) throw refusedBy(answer);

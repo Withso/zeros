@@ -16,6 +16,7 @@ vi.mock("../../../shared/ui/primitives/elements", async original => {
 });
 import type { MessageFile } from "../../../../../shared/remote-attachment-contract";
 import { RemoteAttachments } from "../../../platform/bridge/remote-attachments";
+import { RemoteRefusedError } from "../../../platform/bridge/remote-unavailable";
 import { withFiles } from "../../../platform/bridge/remote-message-files";
 import { RemoteChatDrafts, type RemoteDraft } from "../../../platform/bridge/remote-chat-drafts";
 import type { RemotePromptAction, RemoteQueueView } from "../../../platform/bridge/remote-chat-queues";
@@ -35,7 +36,7 @@ const EMPTY: RemoteQueueView = { messages: [], failed: [], paused: null, pausedH
 const kept = (n: number, name = "plan.png", mimeType = "image/png"): MessageFile => ({ attachmentId: `66666666-6666-4666-8666-${String(n).padStart(12, "0")}`, name, mimeType, size: 3 });
 
 /** What stays when the app is quit: this device's own storage, and the files that are on that computer. */
-const world = () => ({ disk: {} as Record<string, RemoteDraft>, there: new Map<string, string>(), connected: true, takesFiles: true, saidBefore: undefined as boolean | undefined, view: EMPTY, acted: [] as RemotePromptAction[], did: [] as string[], asked: [] as string[], slow: null as Promise<void> | null });
+const world = () => ({ disk: {} as Record<string, RemoteDraft>, there: new Map<string, string>(), connected: true, takesFiles: true, saidBefore: undefined as boolean | undefined, view: EMPTY, acted: [] as RemotePromptAction[], did: [] as string[], asked: [] as string[], slow: null as Promise<void> | null, full: false });
 type World = ReturnType<typeof world>;
 
 beforeEach(() => {
@@ -56,9 +57,10 @@ async function open(w: World, chat: object = { id: chatId, folder, agentId: "cla
     return null;
   });
   const attachments = new RemoteAttachments({
-    connected: () => w.connected,
+    connected: () => w.connected, name: () => "studio",
     attach: async (_target, { attachmentId, name, size, offset, base64 }) => {
       await w.slow;
+      if (w.full) throw new RemoteRefusedError("no-space");
       if (w.there.has(attachmentId)) return { attachmentId, state: "attached" };
       if (!base64 && size) return { attachmentId, state: "receiving", received: offset };
       w.there.set(attachmentId, name);
@@ -233,6 +235,17 @@ it("keeps the message in the box when a file can't go, and says why", async () =
   await at.pick(...Array.from({ length: 51 }, (_, n) => file(`${n}.txt`, "text/plain")));
   await at.send();
   expect([w.acted, h.said.at(-1)]).toEqual([[], "A message to another computer can have up to 50 files."]);
+});
+
+it("says that its computer has no space left, keeps the message, and sends it once there is some", async () => {
+  const w = { ...world(), full: true }, at = await open(w);
+  await at.pick(file("plan.png", "image/png"));
+  await at.type("Match this");
+  await at.send();
+  expect([w.acted, w.did, h.said, at.pills()]).toEqual([[], [], ["There is no space left on studio. Make some room there, then try again."], ["plan.png"]]);
+  w.full = false;
+  await at.send();
+  expect([w.did, w.acted, h.said.length]).toMatchObject([["attach plan.png"], [{ do: "save", text: "Match this" }], 1]);
 });
 
 it("saves no waiting message that was written on while its file was still going", async () => {

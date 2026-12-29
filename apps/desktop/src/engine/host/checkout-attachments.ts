@@ -5,6 +5,7 @@ import type { AttachmentProgress } from "../../../shared/remote-attachment-contr
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { digestAt, openedAt, regularPath, versionDigest, type CheckoutContent } from "./checkout";
 import type { HostCheckoutUploads } from "./checkout-uploads";
+import { noSpaceLeft } from "./file-problem";
 
 /** One file as the host recorded it. `file` is its name on the disk. */
 export type AttachedFile = { attachmentId: string; file: string; size: number; digest: string };
@@ -37,8 +38,13 @@ function folderFor(root: string, file: AttachedFile): boolean {
     if (!lstatSync(folder).isDirectory() || realpathSync(folder) !== folder) return false;
   }
   // These files are for the agent and no part of the work, whatever the repository ignores.
-  try { writeFileSync(path.join(root, CONTEXT_ATTACHMENTS_DIR, ".gitignore"), "*\n", { flag: "wx" }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  const ignore = path.join(root, CONTEXT_ATTACHMENTS_DIR, ".gitignore");
+  try { writeFileSync(ignore, "*\n", { flag: "wx" }); }
+  catch (error) {
+    // An empty one, as a full disk leaves it, would show every file as work from then on.
+    if (noSpaceLeft(error)) try { unlinkSync(ignore); } catch { /* It wasn't made. */ }
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
   return true;
 }
 
@@ -124,11 +130,11 @@ export class HostCheckoutAttachments {
     } finally { closeSync(fd); }
   }
 
-  /** False: that checkout can't be proven now. A file that is no longer the one that came stays where it is. */
-  async remove(at: AttachmentPlace, file: AttachedFile): Promise<boolean> {
+  /** False: that checkout can't be proven now, or somebody wants the file after all, which `unwanted` says at the last moment. A file that is no longer the one that came stays where it is. */
+  async remove(at: AttachmentPlace, file: AttachedFile, unwanted: () => boolean): Promise<boolean> {
     const checkout = await this.deps.proven(at);
     return !!checkout && withWorkspaceGitMutation(checkout.root, async () => {
-      if (!checkout.owned()) return false;
+      if (!checkout.owned() || !unwanted()) return false;
       const fd = openAttached(checkout.root, file), full = path.join(checkout.root, pathOf(file));
       if (fd === null) return true;
       try {
