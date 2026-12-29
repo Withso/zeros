@@ -673,19 +673,24 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       channel = typeof selected === "string" ? selected === deps.runtimeSha256 : selected.channel;
     }
     // A block or feature requirement may have changed since the machine started.
-    const previous = channel && !identity?.botParent?.projectless && input.runtimeSha256 !== runtimeSha256 &&
-      (deps.installedRuntime
-        ? identity?.state === "starting" && !identity.executionTransitionId && !identity.recoveryAttemptId &&
-          identity.errorCode !== "worker_runtime_mismatch" &&
-          await deps.installedRuntime(identity.id, !!identity.botParent, { sha256: input.runtimeSha256, features }) === input.runtimeSha256
-        : input.runtimeSha256 === deps.previousRuntimeSha256);
+    const older = channel && !identity?.botParent?.projectless && input.runtimeSha256 !== runtimeSha256;
+    const installed = older && deps.installedRuntime && identity &&
+      (identity.state === "starting" || identity.state === "running") &&
+      !identity.executionTransitionId && !identity.recoveryAttemptId ? identity : null;
+    const previous = deps.installedRuntime
+      ? installed !== null && installed.errorCode !== "worker_runtime_mismatch" &&
+        await deps.installedRuntime(installed.id, !!installed.botParent, { sha256: input.runtimeSha256, features }) === input.runtimeSha256
+      : older && input.runtimeSha256 === deps.previousRuntimeSha256;
     const outdated = async () => {
-      // A start whose worker is refused installs the pin on its next step, now.
-      await deps.store.refuseWorkerRuntime?.(token);
+      if (installed?.state === "running" && installed.observedBootId)
+        await deps.store.refuseWorkerRuntime?.(token, { bootId: installed.observedBootId, sha256: input.runtimeSha256 });
+      else await deps.store.refuseWorkerRuntime?.(token);
       return new HttpError(409, "worker_runtime_mismatch", "Worker runtime requires an update");
     };
-    if (input.runtimeSha256 !== runtimeSha256 && !previous && !(workerFeatures(c).has("runtime-update-v1") && deps.runtimeHandoffs &&
-        await deps.runtimeHandoffs.runtime(token, input.bootId) === input.runtimeSha256))
+    // A recorded boot cannot bypass a new block on an ordinary installed release.
+    // Explicit runtime handoffs have their own admission above.
+    if (input.runtimeSha256 !== runtimeSha256 && !previous && (installed || !(features.has("runtime-update-v1") && deps.runtimeHandoffs &&
+        await deps.runtimeHandoffs.runtime(token, input.bootId) === input.runtimeSha256)))
       throw await outdated();
     if (deps.promptOutbox && !(c.req.header("x-zeros-worker-features") ?? "").split(",").map(value => value.trim()).includes("prompt-outbox-v1"))
       throw await outdated();
