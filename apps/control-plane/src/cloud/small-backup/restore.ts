@@ -1,7 +1,7 @@
 import { chmodSync, lstatSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { withParent } from "./files.js";
 import { drive, privateFile, type Repository, type SmallBackup, type Tree } from "./format.js";
-import { olderParts } from "./retention.js";
+import { olderParts, olderProjectFiles } from "./retention.js";
 import { check, git } from "./git.js";
 
 type Restored = { root: string; olderUnavailable: boolean; trees: Map<string, { tree: Tree; save: SmallBackup }> };
@@ -16,9 +16,9 @@ async function clean(root: string) {
 export async function restoreBranches(save: SmallBackup, id: string, root: string, older?: SmallBackup): Promise<Restored> {
   await clean(root);
   const repo = save.repositories.find(r => r.id === id);
-  check(repo && save.version === 2);
-  const trees = await install(save, repo, root, "");
   const extra = older && olderParts(save, older, id);
+  check((repo || extra) && save.version === 2);
+  const trees: Restored["trees"] = repo ? await install(save, repo, root, "") : new Map();
   if (older && extra) {
     try {
       for (const [name, tree] of await install(older, extra, root, "older-")) trees.set(name, tree);
@@ -103,9 +103,10 @@ function linksLast<T>(entries: T[], kind: (entry: T) => string | undefined) {
   return [...entries.filter(e => kind(e) !== "link"), ...entries.filter(e => kind(e) === "link")];
 }
 
-export async function restoreProjectFiles(save: SmallBackup, root: string) {
-  for (const { path, oid, kind } of linksLast(save.project, p => p.kind)) {
-    const payload = save.data.get(oid);
+export async function restoreProjectFiles(save: SmallBackup, root: string, older?: SmallBackup) {
+  const files = older ? olderProjectFiles(save, older) : save.project;
+  for (const { path, oid, kind } of linksLast(files, p => p.kind)) {
+    const payload = (older ?? save).data.get(oid);
     check(payload?.type === "blob" && privateFile(path) && !drive(path));
     withParent(root, path, true, target => kind === "link" ? symlinkSync(payload.bytes, target) : writeFileSync(target, payload.bytes, { mode: 0o600, flag: "wx" }));
   }

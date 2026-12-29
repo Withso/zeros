@@ -1,4 +1,4 @@
-import type { Repository, SmallBackup } from "./format.js";
+import type { Omission, Repository, SmallBackup } from "./format.js";
 
 export type Saves = { latest: SmallBackup; older?: SmallBackup; expiresAt: number };
 
@@ -10,32 +10,69 @@ export function available(saves: Saves | undefined, now: number) {
 // never starts a new fourteen-day period.
 export function remember(previous: Saves | undefined, latest: SmallBackup, lastUse: number): Saves {
   const current = available(previous, lastUse);
-  const complete = current?.latest.omitted.length ? current.older : current?.latest;
-  const expiresAt = lastUse + 14 * 86_400_000;
-  if (latest.omitted.length && complete) return { latest, older: complete, expiresAt };
-  return { latest, expiresAt };
+  const result: Saves = { latest, expiresAt: lastUse + 14 * 86_400_000 };
+  if (!current || !latest.omitted.length) return result;
+  let best = 0;
+  for (const candidate of [current.latest, current.older]) {
+    if (!candidate) continue;
+    const score = coverage(latest, candidate).count;
+    if (score > best) {
+      result.older = candidate;
+      best = score;
+    }
+  }
+  return result;
 }
 
-// Absence alone can mean a deliberate deletion. Recover older edits only
-// where the newest inventory explicitly says it couldn't save something.
-export function olderParts(save: SmallBackup, older: SmallBackup, id: string): Repository | undefined {
-  const repo = older.repositories.find(r => r.id === id);
-  const newest = save.repositories.find(r => r.id === id);
-  if (!repo || !newest || older.omitted.length) return;
-  const missing = save.omitted.filter(o => o.repository === id);
-  const trees = repo.trees.flatMap(tree => {
-    const paths = new Set(missing.filter(o => o.tree === tree.name).map(o => o.path));
-    if (!paths.size) return [];
-    if (!newest.trees.some(t => t.name === tree.name)) return [tree];
-    const edits = tree.edits.filter(edit => paths.has(edit.path));
-    return edits.length ? [{ ...tree, edits }] : [];
-  });
-  const branches = repo.branches.filter(([name]) => missing.some(o => o.tree === name) &&
-    !newest.branches.some(([key]) => key === name));
-  if (missing.some(o => o.tree.startsWith("stash@{"))) {
-    repo.stashes.forEach((hash, i) => {
-      if (!newest.stashes.includes(hash)) branches.push(["stash-" + i, hash]);
-    });
+const key = (repository: string, tree: string, path: string) => JSON.stringify([repository, tree, path]);
+const gapKey = (o: Omission) => key(o.repository, o.tree, o.reason === "outside" ? "" : o.path);
+
+// Count each recoverable item once, even when both inventory and Git name
+// it. Absence alone can mean a deliberate deletion.
+function coverage(save: SmallBackup, older: SmallBackup) {
+  const gaps = new Set(save.omitted.filter(o => o.reason !== "missing" && o.reason !== "drive").map(gapKey));
+  // A staged fallback can still lack the working file. A flattened
+  // history, on the other hand, can supply a whole missing worktree.
+  const priorFiles = new Set(older.omitted.filter(o => o.path && o.reason !== "outside").map(gapKey));
+  const filled = new Set<string>();
+  function fills(id: string, tree: string, path = "") {
+    const item = key(id, tree, path);
+    if (!gaps.has(item) || priorFiles.has(item)) return false;
+    filled.add(item);
+    return true;
   }
-  if (trees.length || branches.length) return { ...repo, trees, branches, stashes: [] };
+  const project = older.project.filter(p => fills("", "project") || fills("", "project", p.path));
+  const repositories = new Map<string, Repository>();
+  for (const repo of older.repositories) {
+    const { id } = repo;
+    const newest = save.repositories.find(r => r.id === id);
+    const all = !newest && fills(id, "");
+    if (!newest && !all) continue;
+    const names = new Set(newest?.trees.map(t => t.name));
+    const heads = new Map(newest?.branches);
+    const stashes = new Set(newest?.stashes);
+    const trees = repo.trees.flatMap(tree => {
+      if (all || (!names.has(tree.name) && fills(id, tree.name))) return [tree];
+      const edits = tree.edits.filter(edit => fills(id, tree.name, edit.path));
+      return edits.length ? [{ ...tree, edits }] : [];
+    });
+    const branches = repo.branches.filter(([name, hash]) =>
+      heads.get(name) !== hash &&
+      (all || fills(id, name) || fills(id, "refs")));
+    repo.stashes.forEach((hash, i) => {
+      if (!stashes.has(hash) && (all || fills(id, "stash@{" + i + "}") || fills(id, "refs"))) {
+        branches.push(["stash-" + i, hash]);
+      }
+    });
+    if (trees.length || branches.length) repositories.set(id, { ...repo, trees, branches, stashes: [] });
+  }
+  return { count: filled.size, repositories, project };
+}
+
+export function olderParts(save: SmallBackup, older: SmallBackup, id: string) {
+  return coverage(save, older).repositories.get(id);
+}
+
+export function olderProjectFiles(save: SmallBackup, older: SmallBackup) {
+  return coverage(save, older).project;
 }
