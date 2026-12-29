@@ -3,9 +3,13 @@ import { checkPath, pathKey, Refusal } from "@zeros/protocol/drive/names";
 import type { Entry, Writer } from "@zeros/protocol/drive/decide";
 import type { Operation } from "@zeros/protocol/drive/rules";
 import { Storage, limits, content, type Sweep, type Start } from "./storage";
-import { maxTicket, removal, verify, type Ticket } from "./ticket";
+import { maxTicket, removal, spaceChange, verify, type Ticket } from "./ticket";
 
+import { Organization } from "./organization";
+import { NeedSpace, Quota } from "./quota";
+export { Organization };
 interface Env {
+  ORGANIZATIONS: DurableObjectNamespace<Organization>;
   ROOMS: DurableObjectNamespace<Room>;
   TICKET_KEY?: string;
 }
@@ -24,6 +28,16 @@ function authorize(request: Request, env: Env) {
 }
 export default {
   async fetch(request: Request, env: Env) {
+    if (request.method === "POST" && new URL(request.url).pathname === "/space") {
+      const r = spaceChange(
+        env.TICKET_KEY,
+        request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? null,
+        Date.now(),
+      );
+      if (!r) return deny();
+      const ok = await env.ROOMS.getByName(r.drive).space(r.org, r.revision, r.binned);
+      return new Response(null, { status: ok ? 204 : 409 });
+    }
     if (request.method === "POST" && new URL(request.url).pathname === "/revoke") {
       const r = removal(
         env.TICKET_KEY,
@@ -82,6 +96,7 @@ function refused(code: string) {
 
 export class Room extends DurableObject<Env> {
   protected store: Storage;
+  protected quota: Quota;
   protected wake?: ReturnType<typeof setTimeout>;
   private total = 0;
   private since = 0;
@@ -92,6 +107,7 @@ export class Room extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.store = new Storage(ctx.storage.sql);
+    this.quota = new Quota(ctx.storage, env.ORGANIZATIONS);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
       const state = await ctx.storage.get<{
@@ -122,7 +138,22 @@ export class Room extends DurableObject<Env> {
     if (revision > prior) this.ctx.storage.kv.put(key, revision);
     for (const ws of this.ctx.getWebSockets(machine)) if (session(ws).revision <= revision) ws.close(4003, "removed");
   }
+  forget(org: string) {
+    if (this.quota.forget(org)) for (const ws of this.ctx.getWebSockets()) ws.close(4003, "removed");
+  }
+  async space(org: string, revision: number, binned: boolean) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (!this.quota.fence(org, revision)) return true;
+      for (const ws of this.ctx.getWebSockets()) ws.close(4003, "removed");
+      try {
+        return await this.quota.transition(this.store, binned);
+      } catch {
+        return false;
+      }
+    });
+  }
   private revoked(ticket: Ticket) {
+    if (this.quota.denied(ticket.revision)) return true;
     return ticket.revision <= (this.ctx.storage.kv.get<number>("revoked:" + ticket.machine) ?? 0);
   }
   protected writeTime(now: number) {
@@ -133,6 +164,8 @@ export class Room extends DurableObject<Env> {
     if (!auth || !this.env.ROOMS.idFromName(auth.drive).equals(this.ctx.id)) return deny();
     const { ticket, drive } = auth;
     if (this.revoked(ticket)) return deny();
+    this.quota.open({ ...ticket, drive }, Date.now());
+    this.quota.start(this.store);
     let window = Date.now(),
       count = 0,
       queries = 0;
@@ -147,7 +180,7 @@ export class Room extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
   private async schedule() {
-    let at = this.cleanupAt;
+    let at = Math.min(this.quota.next, this.cleanupAt);
     for (const ws of this.ctx.getWebSockets()) if (ws.readyState === 1) at = Math.min(at, session(ws).expires);
     const current = await this.ctx.storage.getAlarm();
     if (at === Infinity) {
@@ -163,10 +196,14 @@ export class Room extends DurableObject<Env> {
   }
   protected async runAlarm(now: number) {
     for (const ws of this.ctx.getWebSockets()) if (session(ws).expires <= now) ws.close(4003, "expired");
+    if (this.quota.next <= now) await this.ctx.blockConcurrencyWhile(() => this.quota.settle(this.store, now));
     if (this.cleanupAt <= now) {
+      const files =
+        this.page === null
+          ? null
+          : await this.ctx.blockConcurrencyWhile(() => this.quota.collect(this.store, now, this.page ?? undefined));
       this.ctx.storage.transactionSync(() => {
-        if (this.page !== null) {
-          const files = this.store.collect(now, this.page);
+        if (files) {
           this.page = files.cursor ?? null;
           this.cleanupNext = Math.min(this.cleanupNext, files.next);
         }
@@ -318,7 +355,9 @@ export class Room extends DurableObject<Env> {
       )?.path;
       if (path && pathKey(path) === "agents.md") return refused("rights");
     }
-    const answer = this.store.apply(op, bytes, now, base, bulk);
+    const answer = this.store.apply(op, bytes, now, base, bulk, (delta, create, text) =>
+      this.quota.charge(delta, create, text),
+    );
     if (answer.result === "refused") return refused(answer.code);
     return { result: answer.result, newest: answer.newest, saved: answer.saved?.id ?? null };
   }
@@ -349,6 +388,7 @@ export class Room extends DurableObject<Env> {
           ws.close(4003, "refused");
           return;
         }
+        this.quota.open({ ...ticket, drive: s.drive }, now);
         Object.assign(s, ticket);
         ws.serializeAttachment(s);
         await this.schedule();
@@ -421,35 +461,73 @@ export class Room extends DurableObject<Env> {
       this.total += entries.length;
       ws.serializeAttachment(s);
       const counter = this.store.counter;
-      let answers;
-      try {
-        answers = this.ctx.storage.transactionSync(() => {
-          const bulk = entries.filter((item) => item?.operation === "delete").length > 20;
-          const answers = entries.map((item) => {
+      const answers: unknown[] = [];
+      const bulk = entries.filter((item) => item?.operation === "delete").length > 20;
+      this.quota.start(this.store);
+      const previousAlarm = this.quota.next;
+      while (answers.length < entries.length) {
+        let more: NeedSpace | undefined;
+        try {
+          this.ctx.storage.transactionSync(() => {
+            while (answers.length < entries.length) {
+              const item = entries[answers.length];
+              try {
+                answers.push(
+                  this.apply(
+                    s,
+                    item,
+                    this.writeTime(now),
+                    bulk,
+                    msg.type === "start" ? (item.start ?? null) : undefined,
+                  ),
+                );
+              } catch (e) {
+                if (e instanceof NeedSpace) {
+                  more = e;
+                  break;
+                }
+                if (e instanceof Refusal) answers.push(refused(e.code));
+                else if (e instanceof TypeError || (e instanceof Error && e.message === "invalid"))
+                  answers.push(refused("invalid"));
+                else throw e;
+              }
+            }
+            this.store.flush();
+            if (this.store.counter !== counter) this.quota.changed(now);
+          });
+        } catch {
+          this.ctx.abort("Room write rolled back");
+          return;
+        }
+        if (more) {
+          const request = more;
+          await this.ctx.blockConcurrencyWhile(async () => {
             try {
-              return this.apply(
-                s,
-                item,
-                this.writeTime(now),
-                bulk,
-                msg.type === "start" ? (item.start ?? null) : undefined,
-              );
-            } catch (e) {
-              if (e instanceof Refusal) return refused(e.code);
-              if (e instanceof TypeError || (e instanceof Error && e.message === "invalid")) return refused("invalid");
-              throw e;
+              await this.quota.reserve(request);
+            } catch {
+              answers.push(refused("unavailable"));
             }
           });
-          this.store.flush();
-          return answers;
-        });
-      } catch {
-        // Discard in-memory counters and pending receipts after a SQL rollback.
-        this.ctx.abort("Room write rolled back");
-        return;
+          // Any prefix already committed still needs fan-out and maintenance,
+          // even if this writer disconnected during the reservation.
+          if (ws.readyState !== 1 || s.expires <= Date.now() || this.revoked(s)) break;
+        }
       }
+      if (this.quota.returning) {
+        // Release shrinkage once for the batch. A missing acknowledgement
+        // leaves the dirty alarm in place and the old ceiling invalidated.
+        await this.ctx.blockConcurrencyWhile(async () => {
+          try {
+            await this.quota.settle(this.store, now);
+          } catch {
+            /* retry on alarm */
+          }
+        });
+      }
+      if (previousAlarm !== this.quota.next) await this.schedule();
       const gatherMs = this.total > gatherAt ? 10000 : 1000;
-      send(ws, "answers", { answers, counter: this.store.counter, gatherMs });
+      if (ws.readyState === 1 && s.expires > Date.now() && !this.revoked(s))
+        send(ws, "answers", { answers, counter: this.store.counter, gatherMs });
       if (this.store.counter !== counter) this.notify();
       if (this.page !== undefined || this.receipts !== "")
         this.cleanupNext = Math.min(this.cleanupNext, now + 86400001);

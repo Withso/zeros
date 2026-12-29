@@ -148,4 +148,51 @@ export async function runDesignCopySeveralSmoke({ page, check }) {
     "Launch home copy", "Launch home copy 2", "Launch home copy 3",
   ]);
   check("duplicating a frame and its copy together gives each copy its own number", true);
+
+  // Hold the preview reply before the move enters the save queue. A slow
+  // save alone leaves that gap to chance.
+  for (const [tab, delay] of [["", 60], ["&newDesignTab&panelClosed", 200]]) {
+    await page.goto(`${origin}/${HARNESS}?autoLayout&layoutGestures&measureManipulation&engineDelayMs=${delay}${tab}`, { waitUntil: "networkidle" });
+    await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').first().waitFor();
+    for (const mode of ["held", "released", "queued"]) {
+      const held = mode === "held", queued = mode === "queued";
+      const moved = queued ? "18px" : "17px";
+      await select(HEADINGS[0]);
+      await page.locator('[data-design-element-overlay="home-heading"]').first().waitFor();
+      await canvas.focus();
+      await page.evaluate(async (id) => {
+        const { designFrameRuntime } = await import("/apps/desktop/src/renderer/platform/bridge/design-frame-runtime.ts");
+        const runtime = designFrameRuntime(id, "home.html");
+        const preview = runtime.previewStyles;
+        const gate = new Promise(resolve => { window.__releaseArrowPreview = resolve; });
+        runtime.previewStyles = async function (...args) {
+          runtime.previewStyles = preview;
+          const result = await preview.apply(this, args);
+          await gate;
+          return result;
+        };
+      }, ID);
+      await page.keyboard.down("ArrowRight");
+      if (!held) await page.keyboard.up("ArrowRight");
+      if (queued) await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ControlOrMeta+d");
+      if (held) await page.keyboard.up("ArrowRight");
+      else await page.keyboard.press("ArrowRight");
+      await page.evaluate(() => window.__releaseArrowPreview());
+      if (!held) {
+        await expect.poll(lefts).toEqual([moved, queued ? "19px" : "18px"]);
+        await press("ControlOrMeta+z");
+      }
+      await expect.poll(lefts).toEqual([moved, moved]);
+      await press("ControlOrMeta+z");
+      if (queued) {
+        await expect.poll(lefts).toEqual([moved]);
+        await press("ControlOrMeta+z");
+      }
+      await expect.poll(lefts).toEqual(["17px"]);
+      await press("ControlOrMeta+z");
+      await expect.poll(lefts).toEqual(["16px"]);
+      check(`Duplicate after a ${mode} arrow keeps each move and undo step (${delay} ms)`, await page.locator("[data-sonner-toast]").count() === 0);
+    }
+  }
 }

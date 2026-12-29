@@ -1075,6 +1075,26 @@ d("cloud v2 retention", () => {
     expect(uploads).toEqual([]);
   });
 
+  it("free starts defers a backup before recording a try and takes it when free", async () => {
+    boat.write(vm, `${path("api")}/UNPUSHED`, "api work");
+    await stop();
+    const allow = vi.fn(async () => false);
+    boat.freeStarts = { allow };
+    await lifecycle().tick();
+    expect(allow).not.toHaveBeenCalled();
+    await earlier(CLOUD_V2_BACKUP_DELAY_MS + 60_000);
+    await lifecycle().tick();
+    expect(allow).toHaveBeenCalledOnce();
+    expect(forks()).toEqual([]);
+    expect((await row()).backup_forked_at).toBeNull();
+    expect((await pool.query("SELECT checkpoint_retry_attempts FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].checkpoint_retry_attempts).toBe(0);
+    allow.mockResolvedValue(true);
+    await earlier(60_000);
+    await lifecycle().tick();
+    expect(forks()).toHaveLength(1);
+    expect(uploads).toHaveLength(1);
+  });
+
   it("backs up an hour later on a fork, holding the one repository with work, then restores it onto a ready copy fork", async () => {
     boat.write(vm, `${path("api")}/UNPUSHED`, "api work");
     await stop();
@@ -1308,6 +1328,28 @@ d("cloud v2 retention", () => {
     const visible = async () => (await pool.query(`SELECT state, boat_sandbox_id, updated_at, active_at, worker_token_hash, stop_generation FROM cloud_v2_workspaces WHERE id=$1`, [id])).rows[0];
     const catalog = async () => Number((await pool.query("SELECT count(*) AS n FROM security_events WHERE payload->>'workspaceId'=$1", [id])).rows[0].n);
     const resumes = (machine = vm) => boat.calls.filter(call => call.op === "resume" && call.args[0] === machine);
+
+    it("free starts waits without a wake attempt until day twelve, then logs and resumes", async () => {
+      await sleeping(10.6);
+      boat.freeStarts = { allow: async () => false };
+      await lifecycle().tick();
+      expect(resumes()).toEqual([]);
+      expect(await wakes()).toEqual([]);
+      await earlier(1.4 * DAY);
+      await lifecycle().tick();
+      expect(resumes()).toHaveLength(1);
+      expect(await wakes()).toMatchObject([{ outcome: "stopped" }]);
+      expect(warnings.some(line => line.includes("day 12"))).toBe(true);
+    });
+
+    it("free starts never holds a person's wake", async () => {
+      await sleeping(10.6);
+      const allow = vi.fn(async () => false);
+      boat.freeStarts = { allow };
+      await wake();
+      expect(resumes()).toHaveLength(1);
+      expect(allow).not.toHaveBeenCalled();
+    });
 
     it("does not extend the wake window when upkeep stops the machine again", async () => {
       await sleeping(10.6);
