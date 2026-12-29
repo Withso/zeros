@@ -30,10 +30,55 @@ const TRIED = {
     fs.appendFileSync(LEFT, left.pid + "\\n");`,
 };
 
+const lockNames = ["install.lock", "run.lock", "update.lock"];
+// A power cut leaves files behind. Move only that process's locks beyond the two-minute margin for PID reuse.
+function minutesLater(root: string, ended: number, original = new Map<string, number>()) {
+  for (const name of lockNames) {
+    const file = join(root, name);
+    if (!fs.existsSync(file)) continue;
+    const lock = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (lock.pid !== ended) throw new Error(`${name} belongs to PID ${lock.pid}, expected the interrupted process ${ended}`);
+    const at = lock.at - 600_000;
+    original.set(name + ":" + ended + ":" + at, lock.at);
+    fs.writeFileSync(file, JSON.stringify({ ...lock, at }));
+  }
+}
+
+function reportLocks(root: string, original: Map<string, number>) {
+  for (const name of lockNames) {
+    const file = join(root, name);
+    if (!fs.existsSync(file)) continue;
+    try {
+      const { pid, at } = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (!Number.isSafeInteger(pid) || pid < 1) continue;
+      const made = new Date(original.get(name + ":" + pid + ":" + at) ?? at).toISOString();
+      const command = `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
+        if ($p) { $p.ProcessName; $p.StartTime.ToUniversalTime().ToString('o') } else { 'no such process' }`;
+      const read = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", timeout: 5000 });
+      const [processName, start] = read.stdout?.trim().split(/\r?\n/) ?? [];
+      console.error(`${name} made ${made}, PID ${pid}, ${processName || "unknown"}, started ${start ?? "unknown"}`);
+    } catch { console.error(`${name} could not be read`); }
+  }
+}
+
+it("ages only locks belonging to the ended worker", () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "exchange-locks-"));
+  const run = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+  expect(run.status).toBe(0);
+  try {
+    const at = Date.now();
+    for (const [name, pid] of [["install.lock", run.pid], ["run.lock", process.ppid], ["update.lock", process.pid]] as const)
+      fs.writeFileSync(join(root, name), JSON.stringify({ pid, at }));
+    expect(() => minutesLater(root, run.pid)).toThrow("run.lock");
+    const made = (name: string) => JSON.parse(fs.readFileSync(join(root, name), "utf8")).at;
+    expect([made("install.lock"), made("run.lock"), made("update.lock")]).toEqual([at - 600_000, at, at]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 /** Real packages, programs, locks, renames and ends of processes. Only the commands for services are simulated, with a real process for each. */
 describe.runIf(process.platform === "win32" && process.versions.node.startsWith("24."))("the installation's files on Windows", { timeout: 240_000 }, () => {
   let manager: string, launch: string, programs: Buffer[], sqlite: string;
-  const computers: { home: string; end: () => void }[] = [];
+  const computers: { home: string; end: () => void; report: () => void }[] = [];
   beforeAll(async () => {
     const common = { bundle: true, write: false, platform: "node", target: "node24", format: "cjs",
       banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
@@ -101,20 +146,17 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       signStandalone(from, { platform, arch, release, files: kept }, privateKey);
       return from;
     };
-    /**
-     * Windows soon gives the number of an ended process to another one. For two minutes that one passes for the owner
-     * of the lock which the ended one left. Whoever comes later sees that it started after the lock was made.
-     */
-    const minutesLater = () => {
-      for (const file of ["install.lock", "run.lock", "update.lock"].map(name => join(root, name)).filter(file => fs.existsSync(file))) {
-        const lock = JSON.parse(fs.readFileSync(file, "utf8"));
-        // One that a test holds itself stays as it is.
-        if (lock.pid !== process.pid) fs.writeFileSync(file, JSON.stringify({ ...lock, at: lock.at - 600_000 }));
-      }
+    const original = new Map<string, number>();
+    // The supervisor waits for its worker. The worker records its own PID immediately before the simulated cut.
+    const interrupted = (run: ReturnType<typeof spawnSync>) => {
+      if (run.error || run.status === 0 || !fs.existsSync(at("ended"))) return;
+      const { pid, parent } = JSON.parse(fs.readFileSync(at("ended"), "utf8"));
+      fs.rmSync(at("ended"));
+      if (pid === run.pid || parent === run.pid) minutesLater(root, pid, original);
     };
     const install = (from: string, more?: NodeJS.ProcessEnv) => {
       const run = spawnSync(process.execPath, [join(from, "manager.cjs"), "install-user"], { cwd: home, env: { ...env, ...more }, encoding: "utf8", timeout: 100_000 });
-      if (run.status !== 0) minutesLater();
+      interrupted(run);
       return { status: run.status, said: (run.stdout + run.stderr).trim() };
     };
     const [first, second] = [packaged(7), packaged(8)];
@@ -146,7 +188,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
           copy(from, to);
         }
       }
-      for (const file of ["said", "tried", "log", "point", "why"]) fs.rmSync(at(file), { force: true });
+      for (const file of ["said", "tried", "log", "point", "ended", "why"]) fs.rmSync(at(file), { force: true });
     };
     keep("ready");
 
@@ -162,6 +204,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       const die = point => {
         if (!fs.existsSync(at("point")) || fs.readFileSync(at("point"), "utf8") !== point) return;
         fs.rmSync(at("point"));
+        fs.writeFileSync(at("ended"), JSON.stringify({ pid: process.pid, parent: process.ppid }));
         process.kill(process.pid, "SIGKILL");
       };
       let count = 0;
@@ -197,7 +240,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     const running = () => ["a", "b", "c"].filter(id => fs.existsSync(at("service-" + id)) && alive(Number(fs.readFileSync(at("service-" + id), "utf8")))).join("");
     const worker = (...args: string[]) => {
       const run = spawnSync(slot("worker-node"), ["--no-global-search-paths", slot("worker-program"), ...args], { cwd: home, env: simulated, encoding: "utf8", timeout: 200_000, windowsHide: true });
-      if (run.status !== 0) minutesLater();
+      interrupted(run);
       return { status: run.status, said: run.stdout + run.stderr + read("why") };
     };
     /** As a person types it, in either window. */
@@ -227,7 +270,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       }
     };
     const dieAt = (point: string) => fs.writeFileSync(at("point"), point);
-    const made = { home, base, root, at, slot, pins, old, next, digests, keep, restore, service, running, worker, typed, window, read, end, dieAt, install, second, simulated, own, newer };
+    const made = { report: () => reportLocks(root, original), home, base, root, at, slot, pins, old, next, digests, keep, restore, service, running, worker, typed, window, read, end, dieAt, install, second, simulated, own, newer };
     computers.push(made);
     return made;
   }
@@ -241,7 +284,12 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     shared.restore();
     return shared;
   };
-  afterEach(() => { for (const { end } of computers) end(); });
+  afterEach(({ task }) => {
+    for (const { end, report } of computers) {
+      if (task.result?.state === "fail") report();
+      end();
+    }
+  });
   afterAll(() => { for (const { home } of computers) fs.rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); });
 
   it("brings the files, starts its worker from copies of its own, and clears those away once all is done", async () => {
