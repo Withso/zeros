@@ -257,19 +257,26 @@ export class Reconciler {
     if (!opts.removing) {
       const latest = this.store.list(drive);
       const byFile = new Map(latest.map((entry) => [entry.file_id, entry]));
+      const moving = new Set<string>();
       for (const [name, copy] of copies) {
         const item = files.get(name);
-        if (!item || protectedPaths.has(name) || opts.busy() || !accepted.has(name)) continue;
         const current = byFile.get(copy.file_id);
-        if (current && pathKey(current.path) === name) continue;
+        if (current && pathKey(current.path) === name && (!item || current.path === item.path.normalize("NFC")))
+          continue;
+        // A copy is keyed by file ID. Publishing its new path too early
+        // forgets the base still being edited under its former name.
+        if (item && current) moving.add(copy.file_id);
+        if (!item || protectedPaths.has(name) || opts.busy() || !accepted.has(name)) continue;
         // A merge can move this file to a free name. Never remove the old
         // working copy until its exact bytes are safe in the store.
         try {
-          if (!current || accepted.get(name) === copy.version_id) {
-            await this.store.read(accepted.get(name)!);
+          const version = accepted.get(name)!;
+          if (!current || this.store.lookup(version)?.file_id === copy.file_id) {
+            await this.store.read(version);
             await publish(root, item.path, null, item.stat, () => !opts.busy());
             if (!opts.busy()) {
               this.store.forgetCopy(key, copy.file_id);
+              moving.delete(copy.file_id);
               files.delete(name);
               accepted.delete(name);
             }
@@ -279,6 +286,7 @@ export class Reconciler {
         }
       }
       for (const head of latest) {
+        if (moving.has(head.file_id)) continue;
         const name = pathKey(head.path);
         const item = files.get(name);
         if (missing.has(name) || protectedPaths.has(name) || accepted.get(name) === head.id || (item && opts.busy()))

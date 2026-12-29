@@ -14,6 +14,7 @@ export type DriveCode =
   | "invalid";
 export type DriveUnavailable = {
   available: false;
+  message?: string;
   reason: DriveCode | "cloud" | "organization" | "remote" | "off";
 };
 export type DriveReply<T> = DriveUnavailable | ({ available: true } & T);
@@ -73,7 +74,23 @@ export interface DriveUpload {
   versionId?: string;
 }
 export type DriveTarget = { fileId: string; versionId: string };
-type Project = { repoRoot: string };
+export type DriveKind = "project" | "private" | "project-private" | "bot" | "organization";
+export interface DriveEntry {
+  id: string;
+  kind: DriveKind;
+  name: string;
+  owner: string;
+  files: number;
+  bytes: number;
+  changed: number | null;
+  limit?: number;
+}
+export type DriveFolder = { path: string; files: number };
+export type DriveHit = { id: string; path: string; kind: "folder" | "file" };
+type DriveId = { id: string };
+type Project = { repoRoot: string } | DriveId;
+type Location = DriveId & { folder: string };
+type Item = DriveId & { path: string; kind: "folder" | "file" };
 type Page = Project & { page?: number };
 type Files = { files: DriveFile[]; more: boolean };
 export interface DriveChatChange {
@@ -84,6 +101,14 @@ export interface DriveChatChange {
   kind: "added" | "changed" | "deleted";
 }
 export interface DriveOperations {
+  drives: [Record<string, never>, { drives: DriveEntry[] }];
+  folder: [Location & { after?: string }, { folders: DriveFolder[]; files: DriveFile[]; after: string | null }];
+  find: [{ search: string }, { hits: DriveHit[]; more: boolean }];
+  rename: [Item & { name: string; fileId?: string }, { path: string; count: number }];
+  create: [Item, { path: string; file?: DriveFile }];
+  save: [DriveId & { base: string; text: string; encoding?: string }, { file: DriveFile; beside?: string }];
+  deleteFolder: [Location, { count: number; groupId: string | null }];
+  downloadFolder: [Location, { saved: string }];
   chatChanges: [{ chatId: string; turnId?: string }, { changes: (DriveChatChange & { turnId: string })[] }];
   undoChange: [Pick<DriveChatChange, "fileId" | "before" | "after">, { change: DriveChatChange }];
   get: [Project, DriveInfo];

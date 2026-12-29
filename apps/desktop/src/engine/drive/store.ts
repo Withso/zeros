@@ -7,13 +7,14 @@ import { openZerosDb } from "../db/database";
 import { zerosDataDir } from "../db/paths";
 import { DriveBlobs, digest, snapshot, readSource } from "./blobs";
 import { checkPath, DriveError, pathKey, Refusal } from "@zeros/protocol/drive/names";
-import { names, resolveDrive } from "./projects";
+import { names, resolveDrive, updateTotals } from "./projects";
 import { group, prefix, readAddition, contributors } from "./additions";
 import { batch, lastDeletion } from "./batch";
 import { prune, sizes } from "./retention";
 import type { Writer, Version, Entry } from "@zeros/protocol/drive/decide";
 import {
   availableName,
+  planRename,
   checkSize,
   prepare,
   combine,
@@ -214,6 +215,10 @@ export class DriveStore {
   private view(drive: string): DriveView {
     return {
       ...names(this.db, drive),
+      renamed: (file, key, since) =>
+        !!this.db
+          .prepare("SELECT 1 FROM drive_renames WHERE file_id=? AND path_key=? AND change>?")
+          .get(file, key, since),
       fileAt: (key) => this.byKey(drive, key),
       head: (file) => this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(file, drive) as Entry | undefined,
       version: (id) => this.lookup(id),
@@ -320,7 +325,20 @@ export class DriveStore {
           .prepare("UPDATE drive_files SET newest_id=?,deleted_at=?,change=? WHERE id=?")
           .run(row.id, row.kind === "deleted" ? now : null, row.change, row.file_id);
       }
-      if (rows.length) this.db.prepare("UPDATE drives SET counter=counter+? WHERE id=?").run(rows.length, drive);
+      if (rows.length) {
+        this.db.prepare("UPDATE drives SET counter=counter+? WHERE id=?").run(rows.length, drive);
+        const previous =
+          head?.deleted_at === null && rows.some((row) => row.file_id === head.file_id) ? head : undefined;
+        const live = rows.filter((row) => row.replaced_at === null && row.kind !== "deleted");
+        updateTotals(
+          this.db,
+          drive,
+          live.length - Number(!!previous),
+          live.reduce((sum, row) => sum + row.bytes, 0) - (previous?.bytes ?? 0),
+          now,
+          rows.length,
+        );
+      }
       const file = receipt.file_id;
       this.db
         .prepare(
@@ -347,6 +365,63 @@ export class DriveStore {
       }
     });
   }
+  rename(
+    drive: string,
+    path: string,
+    name: string,
+    folder: boolean,
+    fileId?: string,
+    moveOnDisk?: (next: string) => void,
+  ) {
+    return this.enqueue(
+      drive,
+      this.db.transaction(() => {
+        const key = pathKey(path);
+        const members = this.db
+          .prepare(
+            "SELECT id,path FROM drive_files WHERE drive_id=? AND deleted_at IS NULL AND " +
+              (folder ? "path_key>=? AND path_key<?" : "path_key=?"),
+          )
+          .all(drive, ...(folder ? [key + "/", key + "0"] : [key])) as { id: string; path: string }[];
+        if (fileId && (folder || members[0]?.id !== fileId)) throw new Refusal("gone", "The file has moved.");
+        const plan = planRename(names(this.db, drive), path, name, folder, members, this.details(drive)!.counter);
+        const move = this.db.prepare("UPDATE drive_files SET path=@path,path_key=@key,change=@change WHERE id=@file");
+        const remember = this.db.prepare("INSERT OR REPLACE INTO drive_renames VALUES(@file,@oldKey,@change)");
+        const finder = this.db.prepare("UPDATE drive_copies SET path=@path WHERE place=@place AND file_id=@file");
+        for (const row of plan.moves) {
+          move.run(row);
+          remember.run(row);
+          if (moveOnDisk) finder.run({ ...row, place: "finder:" + drive });
+        }
+        if (plan.moves.length) {
+          this.db.prepare("UPDATE drives SET counter=? WHERE id=?").run(plan.counter, drive);
+          updateTotals(this.db, drive, 0, 0, Date.now(), plan.moves.length);
+        }
+        moveOnDisk?.(plan.path);
+        return { path: plan.path, count: plan.moves.length };
+      }),
+    );
+  }
+  create(drive: string, path: string) {
+    return this.attempt(
+      drive,
+      () => {
+        if (names(this.db, drive).taken(pathKey(path), true))
+          throw new Refusal("taken", "Another file or folder uses this name.");
+        return this.write(
+          drive,
+          checkPath(path),
+          Buffer.alloc(0),
+          null,
+          { who: "person" },
+          randomUUID(),
+          undefined,
+          "explicit",
+        );
+      },
+      () => this.byPath(drive, path),
+    );
+  }
   upload(drive: string, path: string, data: Uint8Array, replace?: string, keepBoth = false) {
     return this.attempt(
       drive,
@@ -355,7 +430,7 @@ export class DriveStore {
         if (keepBoth) path = availableName(this.view(drive), path, "person", Date.now());
         const head = this.byPath(drive, path);
         if (head?.id !== replace) {
-          if (head && head.sha256 === await digest(data, true)) return {result:"same",saved:head,newest:head};
+          if (head && head.sha256 === (await digest(data, true))) return { result: "same", saved: head, newest: head };
           throw new Refusal("taken", "The file changed.");
         }
         return this.write(drive, path, data, replace ?? null, { who: "person" }, randomUUID(), undefined, "explicit");
@@ -467,7 +542,7 @@ export class DriveStore {
   }
   undoDetails(drive: string, from: number, to: number, writer: Writer, groupId?: string) {
     return this.enqueue(drive, async () => {
-      const heads = undoTargets(this.list(drive, true), from, to).filter(row => !groupId || row.save_id === groupId);
+      const heads = undoTargets(this.list(drive, true), from, to).filter((row) => !groupId || row.save_id === groupId);
       const verified = new Set<string>();
       for (const head of heads) {
         if (verified.has(head.sha256)) continue;

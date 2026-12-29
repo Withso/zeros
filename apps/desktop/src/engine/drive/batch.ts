@@ -5,7 +5,7 @@ import { batchEntry, batchRequest, bulkRequest } from "@zeros/protocol/drive/bat
 import { localLimits } from "@zeros/protocol/drive/rules";
 import type { Entry, Writer } from "@zeros/protocol/drive/decide";
 import { pathKey } from "@zeros/protocol/drive/names";
-import { names } from "./projects";
+import { names, updateTotals } from "./projects";
 
 type Db = Database.Database;
 export interface Deletion {
@@ -73,6 +73,15 @@ export async function batch(db: Db, drive: string, heads: Entry[], writer: Write
       if (head === heads[0]) receipt.run(saveId, drive, request, outcome, head.file_id, saved.id, now);
     }
     advance.run(counter, drive);
+    const direction = restore ? 1 : -1;
+    updateTotals(
+      db,
+      drive,
+      direction * chunk.length,
+      direction * chunk.reduce((sum, head) => sum + head.bytes, 0),
+      now,
+      chunk.length,
+    );
   });
   for (let i = 0; i < heads.length; i += 64) {
     if (i) await setImmediate();

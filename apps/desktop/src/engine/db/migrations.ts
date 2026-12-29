@@ -2182,6 +2182,27 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 62,
+  name: "local Drive totals and previous file names",
+  older: "works",
+  up: `
+    CREATE TABLE drive_totals (
+      drive_id TEXT PRIMARY KEY REFERENCES drives(id) ON DELETE CASCADE,
+      counter INTEGER NOT NULL,
+      files INTEGER NOT NULL,
+      bytes INTEGER NOT NULL,
+      changed INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE drive_renames (
+      file_id TEXT NOT NULL REFERENCES drive_files(id) ON DELETE CASCADE,
+      path_key TEXT NOT NULL,
+      change INTEGER NOT NULL,
+      PRIMARY KEY (file_id, path_key)
+    ) WITHOUT ROWID;
+  `,
+});
+
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/
  *  `policies` tables. They're empty in every known build, but a DROP is
  *  irrecoverable — so if any of them actually holds rows, RENAME it to
