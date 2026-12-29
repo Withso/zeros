@@ -251,7 +251,7 @@ describe("several computers", () => {
       expect(await next(world)).toBe(600);
     });
 
-    it("checks the queue again and starts short after a brief reconnection with work still waiting", async () => {
+    it("checks the queue again and keeps the minute wait after a brief reconnection with work still waiting", async () => {
       const world = await left();
       const chats = vi.fn(async () => [{ workspaceId: id(2), chatId: id(3) }]);
       Object.assign(world.controller, { openPromptQueue: () => ({ chats }) });
@@ -261,10 +261,55 @@ describe("several computers", () => {
       await after(2_000);
       chats.mockClear(); // Admission also reads the queue for delivery.
       drop();
-      expect(await next(world)).toBe(0);
+      expect(await next(world)).toBe(59); // Second staggered minute wait.
       world.tries.at(-1)!.fail();
-      expect(await next(world)).toBe(2);
+      expect(await next(world)).toBe(60);
       expect(chats).toHaveBeenCalledOnce();
+    });
+
+    it("keeps backing off through five-second connections with a message waiting until one holds", async () => {
+      const world = await left();
+      Object.assign(world.controller, { openPromptQueue: () => ({ chats: async () => [{ workspaceId: id(2), chatId: id(3) }] }) });
+      world.drop();
+      for (const wait of [0, 2, 10, 30, 60]) {
+        expect(await next(world)).toBe(wait);
+        const drop = world.tries.at(-1)!.succeed();
+        await after(5_000);
+        drop();
+      }
+      expect(await next(world)).toBe(59);
+      const held = world.tries.at(-1)!.succeed();
+      await after(MINUTE);
+      held();
+      expect(await next(world)).toBe(0);
+    });
+
+    it("never speeds up after a refusal when the reconnect setting could not be saved", async () => {
+      const world = await left();
+      vi.spyOn(world.controller.reconnects, "set").mockImplementation(() => { throw new Error("unavailable"); });
+      Object.assign(world.controller, { openPromptQueue: () => ({ chats: async () => [{ workspaceId: id(2), chatId: id(3) }] }) });
+      world.service.watch(OWNER, [id(1)]);
+      world.drop({ state: "access-expired" });
+      for (const wait of [0, 2, 10, 30, 120, 120, 120, 120, 120]) {
+        expect(await next(world)).toBe(wait);
+        world.tries.at(-1)!.fail({ state: "access-expired" });
+      }
+      await turn();
+      world.service.watch(OWNER, []);
+      world.service.watch(OWNER, [id(1)]);
+      expect(await next(world)).toBe(600);
+    });
+
+    it("needs three consecutive full answers even after repeated absent answers", async () => {
+      const world = await left();
+      world.drop();
+      for (const full of [false, false, false, true, true, false, true, true, true]) {
+        await next(world);
+        expect(world.service.hosts(OWNER).hosts[0]?.state).not.toBe("relay-full");
+        world.tries.at(-1)!.fail(full ? { state: "relay-full" } : { state: "unreachable", cause: "relay-host-offline" });
+      }
+      await turn();
+      expect(world.service.hosts(OWNER).hosts[0]?.state).toBe("relay-full");
     });
 
     it("counts the same failed admission once when wake, unlock and online overlap", async () => {

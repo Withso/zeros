@@ -371,6 +371,8 @@ interface Outage {
   running: boolean;
   scan: number;
   failures: number;
+  fullStreak: number;
+  refused?: true;
   recovering: boolean;
   warning?: "device-key-changed" | "ssh-key-changed";
   cause?: string;
@@ -1144,7 +1146,7 @@ export class RemoteHostsService {
     const previous = this.outages.get(hostId);
     if (previous?.alias === alias) return previous;
     const outage = {
-      alias, until: this.now() + PENDING_LIMIT_MS, queued: false, scan: 0, failures: 0, recovering,
+      alias, until: this.now() + PENDING_LIMIT_MS, queued: false, scan: 0, failures: 0, fullStreak: 0, recovering,
       running: this.deps.notices?.running(hostId) ?? false,
     };
     this.outages.set(hostId, outage);
@@ -1171,8 +1173,7 @@ export class RemoteHostsService {
       if (saved && outage.queued) outage.until = this.now() + PENDING_LIMIT_MS;
       const attempt = this.tries.get(hostId);
       if (attempt?.idle === undefined || attempt.turn < 4 || attempt.stop.signal.aborted) return;
-      if (scan === 1 && outage.queued && !saved) this.comeBack(hostId, 0);
-      else if (pending !== this.hasPendingWork(outage)) this.comeBack(hostId, attempt.turn);
+      if (pending !== this.hasPendingWork(outage)) this.comeBack(hostId, attempt.turn);
     } catch { if (outage.scan === scan) outage.scan = 0; }
   }
 
@@ -1190,6 +1191,7 @@ export class RemoteHostsService {
       for (const outage of this.outages.values()) {
         outage.recovering = false;
         outage.failures = 0;
+        outage.fullStreak = 0;
         if (outage.cause !== "update-required") delete outage.cause;
       }
       this.publish();
@@ -1230,7 +1232,7 @@ export class RemoteHostsService {
       for (; wanted(); state.turn++) {
         const wait = RECONNECT_WAITS_MS[state.turn] ?? RECONNECT_LATER_MS;
         const pending = this.hasPendingWork(outage);
-        const fast = (pending || forEveryone || (!this.hidden && this.watched.has(hostId))) &&
+        const fast = !outage.refused && (pending || forEveryone || (!this.hidden && this.watched.has(hostId))) &&
           !controller.noAccess.aliases().includes(alias) && !controller.takenOff.aliases().includes(alias);
         const spread = fast && pending && !forEveryone && !staggered && wait > RECONNECT_PENDING_MS;
         const delay = spread ? (this.stagger++ % 10) * 1_000 : 0;
@@ -1699,7 +1701,7 @@ export class RemoteHostsService {
       const outage = prior?.alias === host.pairingAlias ? prior : undefined;
       const state = status.reading?.state;
       const ended = state === "access-revoked" || state === "access-expired";
-      const transientFull = state === "relay-full" && (outage?.failures ?? 0) < 3;
+      const transientFull = state === "relay-full" && (outage?.fullStreak ?? 0) < 3;
       const recovering = !connected && !ended && outage?.recovering && !this.offline;
       const cause = host.carrier === "local" ? undefined : this.offline ? "offline" : !connected ? outage?.cause : undefined;
       return {
@@ -1820,7 +1822,7 @@ export class RemoteHostsService {
     // Somebody came back to its work: no long wait, and no second try right after the last.
     for (const hostId of hostIds) {
       const { idle, turn } = this.tries.get(hostId) ?? {};
-      if (before.has(hostId) || this.sessions.has(hostId) || idle === undefined || turn! <= 2) continue;
+      if (before.has(hostId) || this.outages.get(hostId)?.refused || this.sessions.has(hostId) || idle === undefined || turn! <= 2) continue;
       this.comeBack(hostId, this.now() - idle < RECONNECT_WAITS_MS[2] ? 2 : 0);
     }
     return { ok: true };
@@ -2045,7 +2047,10 @@ export class RemoteHostsService {
         const outage = this.outage(hostId, host.pairingAlias);
         const { state, cause } = outcome.reading;
         if (state === "device-key-changed" || state === "ssh-key-changed") outage.warning = state;
-        if ((state !== "unreachable" && state !== "relay-full") || remoteHostRefused(outcome.reading) || cause === "remote-access-paused" || ++outage.failures >= 3) {
+        outage.fullStreak = state === "relay-full" ? outage.fullStreak + 1 : 0;
+        const settled = state === "relay-full" ? outage.fullStreak >= 3 :
+          state !== "unreachable" || remoteHostRefused(outcome.reading) || cause === "remote-access-paused" || ++outage.failures >= 3;
+        if (settled) {
           outage.recovering = false;
           if (cause === "relay-host-offline" || cause === "relay-host-stale" || cause === "relay-unavailable" || cause === "relay-disconnected" || cause === "update-required")
             outage.cause = cause;
@@ -2107,7 +2112,11 @@ export class RemoteHostsService {
 
   /** A host that turned the person away isn't tried by itself again. Refused for good, the window also lets go of every workspace it opened there. */
   private accessEnded(hostId: string, reading: RemoteHostStateReading, who?: "person" | "device"): void {
-    if (remoteHostRefused(reading)) this.setReconnects(hostId, false);
+    if (remoteHostRefused(reading) && !this.setReconnects(hostId, false)) {
+      // The old preference can still schedule ordinary retries. Never hurry them after a refusal.
+      const host = this.current()?.paired().find(entry => entry.hostId === hostId);
+      if (host) this.outage(hostId, host.pairingAlias).refused = true;
+    }
     const { state, cause } = reading;
     if (cause === "directory-expired") this.setOverdue(hostId, true);
     if (state !== "access-revoked" && cause !== "not-a-member") return;
