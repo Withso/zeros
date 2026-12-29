@@ -135,6 +135,19 @@ const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
   relay: processRole === "realtime" || processRole === "combined",
   lifecycle: cloudV2Lifecycle,
 }, securityEventBroker, listenerPool, ...(leasePool ? [computerLockPool ?? undefined, leasePool] : computerLockPool ? [computerLockPool] : [])) : null;
+// Apply the last Cloud Computer edits before this server can plan the first ready copy.
+if (cloudV2?.projectsPrepared) {
+  // A lock in one organization cannot hold every replica out of service.
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<void>(resolve => {
+    timer = setTimeout(() => {
+      console.warn("[cloud-v2] project preparation still running after 20 seconds, continuing startup");
+      resolve();
+    }, 20_000);
+  });
+  try { await Promise.race([cloudV2.projectsPrepared, deadline]); }
+  finally { clearTimeout(timer); }
+}
 const stopCloudV2Lifecycle = cloudV2?.lifecycle?.start() ?? (async () => {});
 const stopLocalCommands = cloudV2?.startLocalCommands(workerWakes) ?? (async () => {});
 const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});

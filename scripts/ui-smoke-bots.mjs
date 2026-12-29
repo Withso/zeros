@@ -29,6 +29,9 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
   let uncertain = false;
   let takes = false;
   const later = [];
+  // The service names the message that Retry asks for again; one from before that says nothing.
+  let namesRetry = false;
+  let refuseRetry = false;
   let failSave = false;
   let loseCreate = false;
   const createKeys = [];
@@ -62,6 +65,7 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       if (path === base) return request.fulfill({ json: { bot } });
       if (path === base + "/messages") return request.fulfill({ json: {
         queue: queueItems, messages: [message, ...later], nextAfter: null, lifecycle: bot.lifecycle, activity: bot.activity, recovery: null,
+        ...(namesRetry ? { retryMessageId: bot.activity === "failed" ? message.id : null } : {}),
       } });
       if (path === base + "/events" || path === otherBase + "/events") {
         await closed;
@@ -100,6 +104,13 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
       }
       if (uncertain) return request.fulfill({ status: 503, json: { error: { code: "offline", message: "Offline" } } });
       return request.fulfill({ status: 409, json: { error: { code: "bot_delivery_unavailable", message: "Unavailable" } } });
+    }
+    if (path === `${base}/messages/${message.id}/retry` && req.method() === "POST") {
+      if (refuseRetry) return request.fulfill({ status: 503, json: { error: { code: "unavailable", message: "" } } });
+      const next = { ...message, id: randomUUID(), status: "working", failureReason: undefined };
+      later.push(next);
+      bot.activity = "working";
+      return request.fulfill({ status: 202, json: { receipt: { id: next.id, ordinal: 2, sentAt: time } } });
     }
     if (path === base + "/stop" && req.method() === "POST") {
       // Known now, confirmed by the machine later.
@@ -174,9 +185,57 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     queueItems.length = 0;
     await page.reload();
     await openBots();
-    await expect(page.locator("[data-bot-turn-retry]")).toBeVisible();
+    const failure = page.locator("[data-bot-turn-failure]");
+    await expect(failure).toContainText("The agent could not complete this request.");
+    await expect(failure.getByRole("button")).toHaveText(["Retry"]);
     await expect(page.locator('[data-bot-pending="recovery"]')).toHaveCount(0);
     check("A failed request on a healthy machine offers a retry without replay on load", writes.length === 1);
+
+    // The login was refused, a second message waits, and the service names the first one for Retry.
+    namesRetry = true;
+    message.failureReason = "auth-required";
+    queueItems.push(pending);
+    await page.reload();
+    await openBots();
+    await expect(failure.getByRole("button")).toHaveText(["Sign in", "Retry"]);
+    const box = async selector => page.locator(selector).first().evaluate(el => { const { left, right, width } = el.getBoundingClientRect(); return { left, right, width }; });
+    const card = await box("[data-bot-turn-failure] [data-agent-notice]"), row = await box("[data-bot-turn-failure]");
+    const edge = await page.locator("[data-bot-turn-failure] [data-agent-notice]").evaluate(el => { const { borderTopWidth, borderRadius } = getComputedStyle(el); return [borderTopWidth, borderRadius]; });
+    // An answer starts after a 24px face and an 8px gap, and takes at most 7/8 of what is left.
+    check("The error card stands where an answer starts, with its thin border and never wider than one",
+      Math.abs(card.left - row.left - 32) < 0.5 && card.width <= (row.width - 32) * 7 / 8 + 0.5 && edge.join() === "1px,12px");
+    if (shots) await page.screenshot({ path: `${shots}/bots-error-card.png` });
+    await page.locator("[data-bot-input]").fill("Then check payouts.");
+    await failure.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.locator("[data-harness-page='settings']")).toBeVisible();
+    await page.locator("[data-rail-bots]").click();
+    await expect(page.locator("[data-bot-input]")).toHaveValue("Then check payouts.");
+    await expect(failure.getByRole("button")).toHaveText(["Sign in", "Retry"]);
+    check("Sign in opens Settings and sends nothing; the Bot and the draft are there on return", writes.length === 1);
+
+    const retry = failure.getByRole("button", { name: "Retry" });
+    refuseRetry = true;
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect(failure.getByRole("alert")).toHaveText("Couldn’t retry. Try again.");
+    await expect(retry).toBeFocused();
+    refuseRetry = false;
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-bot-user-message]")).toHaveText([message.text, message.text]);
+    await expect(failure).toHaveText("The provider rejected its credentials. Reconnect the provider account, then try again.");
+    await expect(page.locator("[data-bot-input]")).toBeFocused();
+    await expect(queue).toContainText(pending.text);
+    expect(writes.slice(1)).toEqual(Array.from({ length: 2 }, () => ({ path: `${base}/messages/${message.id}/retry`, body: {} })));
+    check("Retry asks for the first message by its ID and leaves the waiting one, the draft and the keyboard in place", true);
+    later.length = 0;
+    queueItems.length = 0;
+    namesRetry = false;
+    delete message.failureReason;
+    bot.activity = "failed";
+    await page.locator("[data-bot-input]").fill("");
+    await page.reload();
+    await openBots();
+    await expect(failure.getByRole("button")).toHaveText(["Retry"]);
 
     // A Bot without a project names none and never reads the project list.
     await page.locator("[data-bot-name-pill]").click();

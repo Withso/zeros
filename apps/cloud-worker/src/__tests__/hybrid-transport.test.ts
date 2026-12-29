@@ -717,6 +717,18 @@ const CONTEXT = "11111111-1111-4111-8111-111111111111", MESSAGE = "22222222-2222
 const outcome = (state = "completed") => ({ userMessageId: MESSAGE, dispatchId: DISPATCH, state });
 const retirement = { retirementId: "44444444-4444-4444-8444-444444444444", reason: "outcome", processes: 0 };
 
+it.each([false, true])("keeps Bot login failures out of the strict outcome body (batch=%s)", async batch => {
+  const f = await fixture({ batch });
+  f.transport.setTurnEvents(batch);
+  const seen: unknown[] = [];
+  vi.mocked(f.fetcher).mockImplementation(async (url, init) => {
+    seen.push([new URL(String(url)).pathname, new Headers(init?.headers).get("x-zeros-bot-failure-reason"), JSON.parse(String(init?.body))]);
+    return Response.json({ state: "failed" });
+  });
+  await f.transport.promptRequest("outcome", { ...outcome("failed"), botFailureReason: "auth-required" });
+  expect(seen).toEqual([[expect.stringMatching(/\/prompts\/outcome$/), "auth-required", outcome("failed")]]);
+});
+
 it.each([false, true])("sends overload separately from the released worker body (batch=%s)", async batch => {
   const f = await fixture({ batch });
   f.transport.setTurnEvents(batch);

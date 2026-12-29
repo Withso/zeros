@@ -111,6 +111,11 @@ export class RemoteNotices {
     }
   }
 
+  running(hostId: string): boolean {
+    const host = this.hosts.get(hostId);
+    return !!host && [...host.mine.keys()].some(id => ![...host.asked.values()].some(ask => ask.turnId === id));
+  }
+
   clear(): void {
     for (const hostId of [...this.hosts.keys()]) this.lost(hostId);
   }

@@ -57,7 +57,7 @@ vi.mock("../changes-diff-data", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../changes-diff-data")>()),
   changesDiffDataKey: () => "diff-key",
   changesDiffDataWeight: () => 1,
-  initialChangesDiff: (file: { patch: string }) =>
+  cachedInitialChangesDiff: (file: { patch: string }) =>
     file.patch
       ? { patch: file.patch }
       : { loading: true, message: "Loading diff…" },

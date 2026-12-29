@@ -21,11 +21,9 @@ describe("per-worker polling rollback", () => {
 });
 
 describe("event scheduling", () => {
-  it("stays off until a deployment opts in, and refuses ambiguous values without reflecting them", () => {
-    expect(loadConfig(env).workerEventScheduling).toBe(false);
-    expect(loadConfig({ ...env, WORKER_EVENT_SCHEDULING: " On " }).workerEventScheduling).toBe(true);
-    expect(loadConfig({ ...env, WORKER_EVENT_SCHEDULING: "off" }).workerEventScheduling).toBe(false);
-    expect(() => loadConfig({ ...env, WORKER_EVENT_SCHEDULING: "true" })).toThrow("WORKER_EVENT_SCHEDULING must be off or on");
+  it("uses events even with an old override", () => {
+    for (const value of [undefined, "off", "unexpected"])
+      expect(loadConfig({ ...env, WORKER_EVENT_SCHEDULING: value }).workerEventScheduling).toBe(true);
   });
 });
 

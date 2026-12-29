@@ -145,3 +145,16 @@ it("tells once, after a reconnect, of a request still waiting and of a turn that
   w.sync([], ended);
   expect(w.shown.map(notice => notice.kind)).toEqual(["approval", "finished"]);
 });
+
+it("counts only a reply this person has running, excluding a pending answer", () => {
+  const w = setup(), turn = randomUUID(), ask = w.permission(turn);
+  expect(w.notices.running(HOST)).toBe(false);
+  w.message(turn);
+  expect(w.notices.running(HOST)).toBe(true);
+  w.event(ask as never);
+  expect(w.notices.running(HOST)).toBe(false);
+  w.notices.answered(HOST, ask.requestId);
+  expect(w.notices.running(HOST)).toBe(true);
+  w.event({ kind: "done", turnId: turn, stopReason: "end_turn" });
+  expect(w.notices.running(HOST)).toBe(false);
+});

@@ -171,7 +171,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
 
   const provider = agent?.provider ?? agentId ?? "";
   const compact = useLatestCallback(() => void attempt(() => bridge?.chatAgents.compact(chatId)));
-  const there = useRemoteChatAgent({ bridge, chatId, provider, isNew, active: surfaceActive, connected, onCompact: compact });
+  const there = useRemoteChatAgent({ bridge, chatId, provider, isNew, active: surfaceActive, connected, editing: editingId !== null, onCompact: compact });
   /** Compacting is no message: the computer does it by itself. False where it's one there. */
   const compactInstead = () => {
     if (!there.compacts) return false;
@@ -184,12 +184,12 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef(NOTHING), draftRef = useRef(NOTHING), recallRef = useRef<PromptRecall | null>(null);
   const composer = useComposerEditor({
     agentId: provider, agentName: null, agentSupportsImage: false, modelId: null, cwd: chat.folder, originUrl: null, availableCommands: there.commands, offersCommand: there.offersCommand,
-    attachmentImagesActive: surfaceActive, ...remoteBox(takesFiles, connected, true),
+    attachmentImagesActive: surfaceActive, ...remoteBox(takesFiles, connected),
     // A waiting message may still name what is taken out of it here. Saving it settles that.
     onAttachmentsRemoved: files => { if (!editingRef.current) for (const file of files) takeAway(chat.folder, messageFile(file).attachmentId, chatId); },
     placeholder: started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?",
     onSubmit: () => submitRef.current(),
-    onSlashCommand: name => name === "compact" && compactInstead(),
+    onSlashCommand: name => !editingRef.current && name === "compact" && compactInstead(),
     onOpenRow: () => keysRef.current.openRow(),
     onEscape: () => keysRef.current.escape(),
     onModEnter: () => keysRef.current.modEnter(),

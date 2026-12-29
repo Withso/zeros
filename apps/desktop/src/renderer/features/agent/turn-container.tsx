@@ -211,7 +211,7 @@ export interface EditAgentContext {
   cwd?: string | null;
   originUrl?: string | null;
   /** As in the chat composer, for a chat on another computer. */
-  box?: Pick<UseComposerEditorOpts, "without" | "stageIntoContextGraph" | "discoverSkills" | "onAttachmentsRemoved">;
+  box?: Pick<UseComposerEditorOpts, "without" | "stageIntoContextGraph" | "discoverSkills" | "onAttachmentsRemoved" | "availableCommands" | "offersCommand" | "cwd" | "originUrl">;
 }
 
 export const TurnPromptHeader = memo(function TurnPromptHeader({

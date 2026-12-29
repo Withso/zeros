@@ -4,7 +4,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { HttpError } from "../authz.js";
 import { grantTestPro } from "../test-pro.js";
-import { CloudMachineSizes } from "./machine-sizes.js";
+import { withPlanOperator } from "../test-organization-plan.js";
+import { BoatCloudV2Compute } from "./boat.js";
+import { CloudMachineSizes, internalMachinePlan } from "./machine-sizes.js";
 import { CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2Store } from "./store.js";
 import { CloudStartRecords, START_CHANNEL, startSteps } from "./start-records.js";
@@ -114,6 +116,39 @@ database("start records", () => {
     const [row] = await read();
     expect(row.steps.first_words).toBeUndefined();
     expect(row.steps.first_file).toBeUndefined();
+  });
+
+  it("reads the effective plan on every allocation and leaves a disk alone when the plan is unavailable", async () => {
+    await running();
+    const assign = (plan: string) => withPlanOperator(pool, user, tx => tx.query(
+      "INSERT INTO organization_plans(org_id,plan) VALUES($1,$2) ON CONFLICT(org_id) DO UPDATE SET plan=excluded.plan", [org, plan]));
+    const request = vi.fn().mockResolvedValue({ sandbox: { id: "bx_child123" } });
+    const compute = new BoatCloudV2Compute({ request }, undefined, undefined, { channel: "alpha", largeMachines: internalMachinePlan(pool, warn) });
+    const sizes = new CloudMachineSizes(pool, compute, "internal", warn);
+    const check = async (type: string, wake?: string) => {
+      const args = { kind: "workspace", organizationId: org, workspaceId: id, key: randomUUID() } as const;
+      await compute.create({ ...args, name: "machine", env: {} });
+      await compute.fork("bx_source12", { ...args, key: randomUUID(), ttlSeconds: 600 });
+      await compute.resume("bx_source12", 600, await sizes.resumeType(id, org, "sandbox-one"));
+      expect(request.mock.calls.map(([, options]) => options.body.type)).toEqual([type, type, wake]);
+      if (!wake) expect(request.mock.calls[2]![1].body).not.toHaveProperty("type");
+      request.mockClear();
+    };
+    await check("default");
+    await assign("internal");
+    await check("large", "large");
+    await assign("pro");
+    await check("default");
+    await pool.query("UPDATE cloud_awake_periods SET cpus=8, cpus_confirmed=true WHERE workspace_id=$1", [id]);
+    await store.transition(id, ["running"], "stopping");
+    await store.transition(id, ["stopping"], "stopped");
+    await check("default", "default");
+    expect(await sizes.resumeType(id, org, "another-disk")).toBeUndefined();
+    await assign("internal");
+    expect(warn).not.toHaveBeenCalled();
+    const unavailable = vi.spyOn(pool, "connect").mockRejectedValue(new Error("unavailable"));
+    try { await check("default"); } finally { unavailable.mockRestore(); }
+    expect(warn).toHaveBeenCalledTimes(3);
   });
 
   it("fills in confirmed CPUs for this start only, without guessing from a request", async () => {
