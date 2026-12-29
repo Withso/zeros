@@ -15,6 +15,7 @@ import { useCodeFontRevision } from "../../shared/theme/code-font";
 import { zerosCodeViewOptions } from "../../shared/theme/diff-theme";
 import { useCodeTheme } from "../../shared/theme/use-code-theme";
 import { useChats } from "../../state/store";
+import { useVisibleClockValue } from "../../state/use-visible-clock";
 import { FileMediaPreview } from "../../shell/workbench/tabs/file-media-preview";
 import { MarkdownPreview } from "../../shell/workbench/tabs/markdown-preview";
 
@@ -294,6 +295,8 @@ export function FilePanel({
   const listRef = useRef<HTMLElement>(null);
   const latest = versions[0];
   const who = version?.who ?? file.who;
+  const when = version?.when ?? file.when;
+  const age = useVisibleClockValue((now) => (now - when < 60_000 ? "now" : formatCompactAge(when, now)), index === 0);
   const item: Item = { id, path: file.path, file: latest ? { ...file, ...latest } : file };
   const restore = async (target: string) => {
     const answer = await drive.restore({ versionId: target });
@@ -333,7 +336,7 @@ export function FilePanel({
           <>
             <span className="text-fg3 flex items-center gap-1.5 text-xs tabular-nums @max-lg/drive-file:hidden">
               {who !== "person" && who !== "app" && <AgentIcon agentId={who} iconUrl={null} size={14} />}
-              {writerName(who)} · {formatCompactAge(version?.when ?? file.when)}
+              {writerName(who)} · {age}
             </span>
             {button}
           </>

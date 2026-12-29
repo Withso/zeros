@@ -189,6 +189,7 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await expect(crumbs.getByText("report.md")).toBeVisible();
   await page.setViewportSize(original);
   await expect(button(crumbs, "planning")).toBeVisible();
+  await expect(page.locator("header")).toContainText("You · now");
   check("Narrow paths keep the last folder and file", true);
   await open("scene=remote");
   await rail.click();
