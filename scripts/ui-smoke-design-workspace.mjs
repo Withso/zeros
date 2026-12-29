@@ -5631,6 +5631,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   await denseRows.first().focus();
   await expect(denseRows.first()).toBeFocused();
   await page.keyboard.press("Home");
+  await expect(denseTree.locator('[data-design-frame-row="home.html"]')).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(denseRows.first()).toBeFocused();
   const initialDenseRowCount = await denseRows.count();
