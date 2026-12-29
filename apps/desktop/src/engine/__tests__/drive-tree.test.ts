@@ -327,6 +327,20 @@ it("removes vacated parents after agent changes, preserving intentional empty fo
   expect((await ask("folder", { id, folder: "" })).folders.map((f) => f.path)).toEqual(["empty", "kept", "new"]);
   expect(existsSync(join(b, ".context/drive/old"))).toBe(false);
 });
+it("leaves Finder metadata in a folder when an agent removes just one of its files", async () => {
+  await ask("create", { id: (await list())[0].id, path: "keep", kind: "folder" });
+  await settle();
+  const folder = join(a, ".context/drive/notes");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "a"), "one");
+  writeFileSync(join(folder, "b"), "two");
+  await settle();
+  writeFileSync(join(finder, "notes/.localized"), "keep");
+  unlinkSync(join(folder, "a"));
+  await settle();
+  await settle();
+  expect(readFileSync(join(finder, "notes/.localized"), "utf8")).toBe("keep");
+});
 it("creates the parent before Finder catches up", async () => {
   const [{ id }] = await list(),
     s = openDriveStore()!;

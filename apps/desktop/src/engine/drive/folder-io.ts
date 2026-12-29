@@ -222,19 +222,20 @@ export async function removeVacant(root: string, path: string, explicit = false)
   let parent;
   try {
     parent = openBoundedDirectorySync(join(root, dirname(path)));
-    {
-      const held = openBoundedDirectorySync(join(root, path));
-      try {
-        for (const item of await readdir(held.path, { withFileTypes: true })) {
-          if (!ignored(item.name) || !item.isFile()) continue;
-          if (!explicit && ![".DS_Store", ".localized"].includes(item.name)) continue;
-          const target = join(held.path, item.name);
-          const stat = await lstat(target);
-          if (same(stat, lstatSync(target))) unlinkSync(target);
-        }
-      } finally {
-        held.close();
+    const held = openBoundedDirectorySync(join(root, path));
+    try {
+      const items = await readdir(held.path, { withFileTypes: true });
+      // A removed file makes every ancestor a candidate. Finder still
+      // needs the metadata of ancestors that have other children.
+      if (!explicit && items.some((item) => !item.isFile() || ![".DS_Store", ".localized"].includes(item.name))) return;
+      for (const item of items) {
+        if (!ignored(item.name) || !item.isFile()) continue;
+        const target = join(held.path, item.name);
+        const stat = await lstat(target);
+        if (same(stat, lstatSync(target))) unlinkSync(target);
       }
+    } finally {
+      held.close();
     }
     await rmdir(join(parent.path, basename(path)));
   } catch (error) {
