@@ -29,6 +29,21 @@ class DraftsTest {
         Tile("page", TileContent.File("page.png", "image/png", 9, "/files/page"), TileState.Ready("page"))
 
     @Test
+    fun `clearing and reopening keeps the wake time without showing an empty draft or sending the time`() =
+        runTest {
+            val phone = Phone(this)
+            phone.drafts.change(rows) { it.copy(words = Words("first"), wokeAtMillis = 1234L) }
+            phone.drafts.change(rows) { it.copy(words = Words()) }
+            phone.drafts.settled()
+            val reopened = phone.restarted()
+            assertEquals(1234L, reopened[rows].wokeAtMillis)
+            assertEquals(emptyMap(), reopened.unsent.value)
+            val sent = reopened[rows].copy(words = Words("new")).send()
+            assertEquals(null, sent.message.wokeAtMillis)
+            assertEquals(null, sent.rest.wokeAtMillis)
+        }
+
+    @Test
     fun `an empty side chat retains the context and agent until there is something to send`() =
         runTest {
             val phone = Phone(this)
