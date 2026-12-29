@@ -30,6 +30,7 @@ import {
   MoreHorizontal,
 } from "lucide-react";
 
+import { AUTO_FIX_WORDS } from "../../../../../shared/auto-fix";
 import type { PR, PrDeployment, PrLabel, PrPerson, PrTimelineItem } from "../../../platform/git";
 import {
   GITHUB_MERGE_METHODS,
@@ -57,6 +58,7 @@ import {
 import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/renderer/shared/ui/primitives/popover";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
+import { Switch } from "@/renderer/shared/ui/primitives/switch";
 import { cn } from "@/renderer/shared/ui/cn";
 import { copyWithToast } from "../../pr/copy-with-toast";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
@@ -261,9 +263,20 @@ function ReviewTitle({ title, onSave }: { title: string; onSave: ((title: string
   );
 }
 
+interface ReviewAutoFix { state: "on" | "off" | "paused"; onChange: (on: boolean) => void }
+
+function AutoFixSwitch({ state, onChange }: ReviewAutoFix) {
+  return (
+    <label data-review-auto-fix={state} className="text-fg2 mr-2 inline-flex h-7 shrink-0 cursor-pointer items-center gap-2 text-xs">
+      {state === "paused" ? AUTO_FIX_WORDS.paused : AUTO_FIX_WORDS.label}
+      <Switch checked={state === "on"} onCheckedChange={onChange} />
+    </label>
+  );
+}
+
 /** State; repo and number; title; author and branches; age and size. Only
- * View deployment, Open on the host and More stay in the header: Merge,
- * Ready for review and Archive live in PR status. */
+ * Auto-fix, View deployment, Open on the host and More stay in the header:
+ * Merge, Ready for review and Archive live in PR status. */
 export function ReviewHeader({
   pr,
   repoSlug,
@@ -271,6 +284,7 @@ export function ReviewHeader({
   prUrl,
   changes,
   deployments,
+  autoFix = null,
   savedAt = null,
   onRefresh,
   onSaveTitle = null,
@@ -282,6 +296,8 @@ export function ReviewHeader({
   changes: ReviewChangeCounts | null;
   /** The head commit's deployments, from its checks read. */
   deployments?: readonly PrDeployment[];
+  /** Absent where Auto-fix doesn't exist. */
+  autoFix?: ReviewAutoFix | null;
   /** When the shown copy was saved, if GitHub could not confirm it this launch. */
   savedAt?: number | null;
   onRefresh: () => void;
@@ -311,6 +327,7 @@ export function ReviewHeader({
           {chip.label}
         </span>
         <span className="flex-1" />
+        {autoFix && (pr.state === "ready" || pr.state === "draft") ? <AutoFixSwitch {...autoFix} /> : null}
         <ViewDeployment deployments={deployments} />
         {url ? (
           <IconButton size="standard" label={`Open pull request #${pr.number} on ${hostLabel}`} asChild>

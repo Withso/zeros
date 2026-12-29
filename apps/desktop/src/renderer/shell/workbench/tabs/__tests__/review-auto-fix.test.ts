@@ -1,0 +1,133 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { PR } from "../../../../platform/git";
+import { resetAutoFixForTesting, startAutoFix } from "../../../pr/auto-fix";
+import { forgetPrCachesForWorkspace } from "../../../pr/pr-cache-forget";
+import type { ReviewProvider } from "../../../pr/review-provider";
+import { prefetchReviewLiveData } from "../review-data";
+import { ReviewHeader } from "../review-overview";
+import { ReviewView } from "../review-tab";
+
+const open = vi.hoisted(() => ({ activeChatId: null as string | null, chats: [{ id: "chat", folder: "/work" }, { id: "terminal", folder: "/work", kind: "terminal" }] }));
+vi.mock("../../tab-status", () => ({
+  useWorkbenchStatusSource: () => true, WorkbenchEmptyState: () => null, WorkbenchTabToolbar: ({ children }: { children: React.ReactNode }) => children,
+}));
+vi.mock("@/renderer/features/code-review/use-github-review", () => ({
+  useGithubReview: () => ({ source: undefined, snapshot: undefined, refresh: async () => {}, error: undefined, notice: undefined }),
+}));
+vi.mock("@/renderer/state/store", () => ({
+  useWorkspaceStore: (select: (state: typeof open) => unknown) => select(open), useWorkspaceDispatch: () => () => {},
+}));
+vi.mock("@/renderer/state/use-projects", () => ({ notifyWorkspacesChanged: () => {} }));
+vi.mock("@/renderer/features/agent/markdown", () => ({ renderMarkdown: () => "" }));
+vi.mock("../../../scroll-memory", () => ({ useScrollMemoryRef: () => () => {} }));
+vi.mock("../../../pr/pr-island-state-store", () => ({ usePrIslandKind: () => null }));
+vi.mock("../review-changes", () => ({ ReviewChangesSection: () => null }));
+vi.mock("../review-commits", () => ({ ReviewCommitsSection: () => null }));
+vi.mock("../review-checks", () => ({ ReviewChecksSection: () => null }));
+vi.mock("../review-timeline", () => ({ ReviewTimelineSection: () => null }));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root, host: HTMLDivElement;
+beforeEach(() => {
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+const pr = (state = "ready") => ({
+  body: "", mergeableState: "clean", isMergeable: true, mergedAt: null, headSha: "a".repeat(40), baseSha: "b".repeat(40),
+  state, number: 42, title: "Fix login redirect loop", createdAt: Date.now(), updatedAt: Date.now(), headBranch: "fix-login", baseBranch: "main",
+  authorLogin: "contributor", authorAvatarUrl: null, url: "https://github.com/fixture/repository/pull/42",
+}) as unknown as PR;
+
+async function render(autoFix: { state: "on" | "off" | "paused"; onChange: (on: boolean) => void } | null, state?: string) {
+  await act(async () => root.render(createElement(ReviewHeader, {
+    pr: pr(state), repoSlug: null, hostLabel: "GitHub", prUrl: null, changes: null, onRefresh: () => {}, autoFix,
+    deployments: [{ environment: "Preview", state: "success", description: null, url: "https://preview.example.test" }],
+  })));
+  return host.querySelector<HTMLButtonElement>("[role=switch]");
+}
+
+it("has the switch left of View deployment, named by its words", async () => {
+  const onChange = vi.fn(), off = await render({ state: "off", onChange });
+  expect(off!.closest("label")!.textContent).toBe("Auto-fix");
+  expect(off!.getAttribute("aria-checked")).toBe("false");
+  const header = host.querySelector("[data-review-header]")!;
+  expect(off!.compareDocumentPosition(header.querySelector("[data-review-view-deployment]")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await act(async () => off!.click());
+  expect(onChange.mock.calls).toEqual([[true]]);
+  const on = await render({ state: "on", onChange });
+  expect(on!.getAttribute("aria-checked")).toBe("true");
+  await act(async () => on!.click());
+  expect(onChange.mock.calls).toEqual([[true], [false]]);
+});
+
+it("is off and says so while paused, and a press turns it on again", async () => {
+  const onChange = vi.fn(), paused = await render({ state: "paused", onChange });
+  expect(paused!.closest("label")!.textContent).toBe("Auto-fix paused");
+  expect(paused!.getAttribute("aria-checked")).toBe("false");
+  await act(async () => paused!.click());
+  expect(onChange.mock.calls).toEqual([[true]]);
+});
+
+it("isn't there without Auto-fix, or for a merged or closed pull request", async () => {
+  expect(await render(null)).toBeNull();
+  const autoFix = { state: "on" as const, onChange: () => {} };
+  for (const state of ["merged", "closed"]) expect(await render(autoFix, state)).toBeNull();
+  for (const state of ["draft", "ready"]) expect(await render(autoFix, state)).not.toBeNull();
+});
+
+async function review(workspaceId: string, state?: string) {
+  const provider: ReviewProvider = {
+    family: "github", hostOrigin: "github.com", cacheKey: `github:auto-fix-${workspaceId}-${state}`, hostLabel: "GitHub",
+    capabilities: { reviewNoun: "pull request", mergeMethods: [] },
+    authStatus: async () => ({ authenticated: true, login: "octocat" }), getPr: async () => pr(state),
+    getChecks: async () => ({ checks: [], deployments: [], total: 0, passed: 0, failed: 0, pending: 0 }),
+    getCommits: async () => [], getTimeline: async () => [], getDiff: async () => ({ headSha: "a", baseSha: "b", patch: "" }),
+    addComment: async () => ({ id: 1, url: "" }), merge: async () => ({ sha: "abc" }), markReady: async () => pr(),
+  };
+  await prefetchReviewLiveData(provider, workspaceId, 42, { force: true });
+  await act(async () => root.render(createElement(ReviewView, {
+    key: `${workspaceId}${state}`, provider, workspaceId, cwd: workspaceId, baseBranch: "main", branch: "fix-login", prNumber: 42, prUrl: null, repoSlug: "o/r", refreshKey: 0,
+    active: true, agentWorking: false, sub: "activity", onSubChange: () => {},
+  })));
+  return host.querySelector<HTMLButtonElement>("[role=switch]");
+}
+const CLOUD = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+
+it("is there for this Mac's open pull requests only, and hands the open chat over", async () => {
+  const set = vi.fn(async (change: { workspaceId: string; prNumber: number; chatId: string | null; on: boolean }) => {
+    if (!change.chatId) throw Object.assign(new Error("Open or start a chat in this workspace first."), { code: "VALIDATION_FAILED" });
+    return change.on ? [{ workspaceId: "ws", prNumber: 42, chatId: change.chatId, paused: false }] : [];
+  });
+  const stop = startAutoFix({ executionIdentity: { kind: "local" }, status: "connected", on: () => () => {}, onStatusChange: () => () => {} } as never, { list: async () => [], set });
+  try {
+    expect(await review(CLOUD)).toBeNull();
+    expect(await review("ws", "merged")).toBeNull();
+    // A terminal can't take a note: nothing is switched on.
+    open.activeChatId = "terminal";
+    const without = await review("ws");
+    await act(async () => without!.click());
+    expect(without!.getAttribute("aria-checked")).toBe("false");
+    await act(async () => root.render(null));
+    open.activeChatId = "chat";
+    const off = await review("ws");
+    await act(async () => off!.click());
+    expect(off!.getAttribute("aria-checked")).toBe("true");
+    expect(set.mock.calls.map(([change]) => change)).toEqual([
+      { workspaceId: "ws", prNumber: 42, chatId: null, on: true }, { workspaceId: "ws", prNumber: 42, chatId: "chat", on: true },
+    ]);
+  } finally {
+    stop();
+    resetAutoFixForTesting();
+    for (const id of [CLOUD, "ws"]) forgetPrCachesForWorkspace(id);
+  }
+});

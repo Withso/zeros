@@ -38,6 +38,7 @@ import { hydrateAiApiKey } from "./shared/lib/openai";
 import { startPersonalPreferencesSync } from "./features/settings/personal-preferences-sync";
 import { startAgentPreferencesSync } from "./features/settings/agent-preferences-sync";
 import { startSettingsNoticesSync } from "./features/settings/settings-notices";
+import { startAutoFix } from "./shell/pr/auto-fix";
 import { startPullRequestReadings } from "./shell/pr/pull-request-readings";
 import {
   BridgeProvider,
@@ -612,6 +613,7 @@ function ReloadOnProjectChange() {
     () => (bridge ? startPullRequestReadings(bridge) : undefined),
     [bridge],
   );
+  useEffect(() => (bridge ? startAutoFix(bridge) : undefined), [bridge]);
 
   // Import legacy localStorage settings into the engine's TOML files at app boot,
   // not only when Settings opens. The personal repo file is created only after

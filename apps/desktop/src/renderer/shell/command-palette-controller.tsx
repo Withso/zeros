@@ -174,6 +174,7 @@ import {
 import { useOpenBrowserInWorkbench } from "./workbench/use-open-browser";
 import { repositoryOriginUrl } from "./workbench/repository-switcher";
 import { useRemoteCheckout } from "./pr/remote-checkout";
+import { chatForAutoFix, getAutoFix, setAutoFix, useAutoFix } from "./pr/auto-fix";
 import { gitShortcutsFor, runGitShortcut, type GitShortcut } from "./pr/git-shortcuts";
 
 const GIT_ACTIONS: Partial<Record<PaletteAction, GitShortcut>> = {
@@ -330,6 +331,9 @@ function CommandPaletteSession({
           originUrl: repositoryOriginUrl(active.workspace, active.repositoryWorkspace, active.project?.originUrl ?? null),
         }
       : null;
+  const { id: workspaceId = "", prNumber = null, prState = null } = gitTarget?.workspace ?? {};
+  const autoFixTarget = prNumber !== null && prState !== "merged" && prState !== "closed" ? { workspaceId, prNumber } : null;
+  const autoFix = useAutoFix(autoFixTarget?.workspaceId ?? "", autoFixTarget?.prNumber ?? null);
   // The workspace's folder on this Mac: a Local checkout, or a cloud
   // workspace's synced copy (as the Files tree's Open in uses it).
   const activeCloud = parseCloudWorkspaceKey(ownedActive?.path);
@@ -400,6 +404,7 @@ function CommandPaletteSession({
     chatSteps,
     sidebar,
     gitShortcuts: gitShortcutsFor(gitTarget),
+    autoFix,
     canManage: !ownedActive || workspaceCanManage(ownedActive),
     archiveThere,
     run: canRequestRun(),
@@ -646,6 +651,11 @@ function CommandPaletteSession({
         return review.request();
       case "copy-chat":
         return copyActiveChat();
+      case "auto-fix-on":
+      case "auto-fix-off": {
+        const { chats, activeChatId } = useWorkspaceStore.getState();
+        return autoFixTarget && setAutoFix({ ...autoFixTarget, chatId: chatForAutoFix(chats, activeChatId), on: action === "auto-fix-on" });
+      }
       case "reveal-folder":
         return folder && revealInFinder(folder, { open: true });
       case "run":
@@ -721,6 +731,7 @@ function CommandPaletteSession({
         : undefined,
       terminalAgents: isExperimentalEnabled("terminalAgents"),
       activeChat: chatToCopy(useWorkspaceStore.getState()) !== null,
+      autoFix: autoFixTarget && getAutoFix(autoFixTarget.workspaceId, autoFixTarget.prNumber),
       canManage: !latestWorkspace || workspaceCanManage(latestWorkspace),
       run: canRequestRun(),
       updates: isElectron() && canRequestUpdateCheck(),

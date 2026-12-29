@@ -33,6 +33,7 @@ import { workspaceNumberName } from "../shared/lib/workspace-name";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import { searchWorkspaceFiles } from "./workbench/quick-open";
 import { textSearchObstacle } from "./file-search/text-search-obstacle";
+import { AUTO_FIX_WORDS } from "../../../shared/auto-fix";
 import { GIT_SHORTCUTS, type GitShortcut } from "./pr/git-shortcuts";
 import type { DesignPaletteEntry, DesignPaletteIcon } from "../features/design-workspace/state/design-palette-source";
 
@@ -117,6 +118,8 @@ export interface PaletteCapabilities {
   gitPull: boolean;
   gitMerge: boolean;
   gitFixChecks: boolean;
+  turnOnAutoFix: boolean;
+  turnOffAutoFix: boolean;
   gitOpenOnGithub: boolean;
   gitShowUncommitted: boolean;
   archive: boolean;
@@ -148,6 +151,8 @@ export function paletteCapabilities(input: {
   sidebar?: boolean;
   /** Git steps the side panel's PR row and Changes can take (git-shortcuts.ts). */
   gitShortcuts?: ReadonlySet<GitShortcut>;
+  /** Auto-fix for the workspace's open pull request; absent where it doesn't exist. */
+  autoFix?: "on" | "off" | "paused" | null;
   /** The workspace's own manage right (cloud Team sharing); absent counts as yes. */
   canManage?: boolean;
   /** Another computer can archive its workspace now, and this person may. */
@@ -199,6 +204,8 @@ export function paletteCapabilities(input: {
     gitPull: git("pull"),
     gitMerge: git("merge"),
     gitFixChecks: git("fix-checks"),
+    turnOnAutoFix: codeWorkspace && (input.autoFix === "off" || input.autoFix === "paused"),
+    turnOffAutoFix: codeWorkspace && input.autoFix === "on",
     gitOpenOnGithub: git("open-on-github"),
     gitShowUncommitted: git("show-uncommitted"),
     // The right-click menu's rules: the folder row has nothing to archive.
@@ -480,6 +487,22 @@ const ACTIONS = [
     shortcutId: "git-fix-checks",
     when: "gitFixChecks",
     keywords: ["ci", "failing", "errors", "tests"],
+  },
+  {
+    id: "auto-fix-on",
+    label: AUTO_FIX_WORDS.turnOn,
+    group: "Git",
+    icon: "review",
+    when: "turnOnAutoFix",
+    keywords: ["ci", "failing", "checks", "tests"],
+  },
+  {
+    id: "auto-fix-off",
+    label: AUTO_FIX_WORDS.turnOff,
+    group: "Git",
+    icon: "review",
+    when: "turnOffAutoFix",
+    keywords: ["ci", "failing", "checks", "tests"],
   },
   {
     id: "git-open-on-github",
