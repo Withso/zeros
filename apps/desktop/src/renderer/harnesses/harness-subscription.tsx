@@ -716,6 +716,9 @@ RuntimeClient.prototype.request = async function <
     rows.set(chatId, existing);
     initialTurnId = existing[0]?.id ?? initialTurnId;
     result = { imported: messages.length };
+  } else if (request.op === "turns.reset") {
+    rows.delete(chatId);
+    result = { truncated: 1, resetId: "" };
   } else if (request.op === "messages.truncateFrom") {
     rows.delete(chatId);
     result = { removed: 1 };

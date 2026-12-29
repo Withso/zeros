@@ -135,7 +135,7 @@ function harness(cwd = CLOUD, chat = CHAT) {
     cloudClosesRef: mapRef(), cloudCatalogGeneration: () => account.value,
     prebindDirtySessionsRef: mapRef(), prebindGoalSnapshotsRef: mapRef(),
     prebindBackgroundTasksRef: { current: { clearChat: vi.fn(), clear: vi.fn() } },
-    discardLocalQueueRef: { current: vi.fn() },
+    discardLocalQueueRef: { current: vi.fn() }, localQueueReadRef: { current: new Set([chat]) },
     pendingHydratesRef: { current: new Set() }, hydrateInFlightRef: mapRef(), reconcileInFlightRef: mapRef(), transcriptRereadsRef: { current: { clear: () => {}, forget: () => {} } },
     nativeTranscriptSnapshotsRef: mapRef(), cloudFlushRef: mapRef(), queueHeldRef: mapRef(), flushBubbleRef: mapRef(),
     authPromptsRef: mapRef(), turnProducedOutputRef: mapRef(), announcedDirsRef: mapRef(), promptActivityRef: mapRef(),
@@ -173,6 +173,29 @@ it("restores the exact durable turn if Stop preparation fails before its request
   expect(h.slot().cloudStop?.state).toBe("failed");
   expect(showsStop(h.slot())).toBe(true);
   expect(stop).not.toHaveBeenCalled();
+});
+
+it.each(["/personal/project", "/organization/project"])("leaves the OpenCode process in charge of a surviving command in %s", async cwd => {
+  const h = harness(cwd);
+  const task = { taskId: "sh_one", taskType: "opencode_shell", name: "watch", command: "watch", startedAt: 1, updatedAt: 1 };
+  useSessionsStore.getState().patchSession(CHAT, { agentId: "opencode", backgroundTasks: [task] });
+  const stopping = h.cancel();
+  h.gate.resolve({ type: "WORKSPACE_RESPONSE", result: { conversationId: CHAT,
+    commandId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", state: "cancelled" } });
+  await stopping;
+  expect(h.slot().backgroundTasks).toEqual([task]);
+  expect(h.slot().lastStopReason).toBe("cancelled");
+});
+
+it("stops what stays behind the edit of a waiting message, also when Stop is pressed again", async () => {
+  const h = harness(), stop = vi.fn(async () => true), migrate = vi.fn(async () => {});
+  h.context.cloudPrompts = { available: () => true, stop };
+  h.context.migrateCloudSends = migrate;
+  useSessionsStore.getState().patchSession(CHAT, { cloudOutbox: { rows: [], states: { "turn-1": "accepted" }, waiting: false, activeId: "turn-1", pendingCount: 1 } });
+  await h.cancel();
+  expect(h.slot()).toMatchObject({ queuePaused: true, queuePauseReason: "stop" });
+  await h.cancel();
+  expect([migrate.mock.calls.length, stop.mock.calls.length, h.sendQueueRef.current.get(CHAT)]).toEqual([1, 2, [h.followUp]]);
 });
 
 it("fences a failed Stop preparation across an account change and return", async () => {

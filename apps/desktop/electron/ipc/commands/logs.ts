@@ -28,6 +28,7 @@ import { redactLogSecrets } from "@zeros/protocol/scrub";
 import {
   appendLogRecord,
   exportLogsToTemp,
+  logStoreDir,
   readRecentLogs,
   type LogLevel,
   type LogRecordInput,
@@ -101,7 +102,7 @@ export const logsRecent: CommandHandler = async () => {
   return { text: scrubbedRecentTail() };
 };
 
-export const logsExportOpen: CommandHandler = async () => {
+async function openLogsCopy(): Promise<{ path: string }> {
   const content = scrubbedRecentTail();
   const file = exportLogsToTemp(content);
   if (process.platform === "darwin") {
@@ -125,4 +126,16 @@ export const logsExportOpen: CommandHandler = async () => {
     if (err) throw new Error(`Couldn't open log file: ${err}`);
   }
   return { path: file };
-};
+}
+
+export const logsExportOpen: CommandHandler = () => openLogsCopy();
+
+/** The same copy, for the page main shows while the app's own is gone. If it can't be opened, the folder it comes from. */
+export async function showLogs(): Promise<void> {
+  try {
+    await openLogsCopy();
+  } catch {
+    const dir = logStoreDir();
+    if (dir) await shell.openPath(dir);
+  }
+}

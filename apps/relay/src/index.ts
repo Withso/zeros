@@ -30,6 +30,7 @@ export interface Bindings {
   NEXT_TICKET_PUBLIC_KEY?: string;
   NEXT_ISSUER_KEY?: string;
   ENABLED: string;
+  SLOW_AFTER_DAILY?: string;
   RUN_UNTIL?: string;
 }
 type Slot = Reservation & {

@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import type { CloudV2SharedBaseOverride } from "../config.js";
 import { localDevelopmentOwner } from "../development-environment.js";
 import type { CloudV2Compute } from "./boat.js";
+import { cloudV2SandboxUnclaimed } from "./store.js";
 import { buildSharedBase, sharedBaseState, type CloudV2SharedBases, type SharedBaseBuildResult, type SharedBaseRuntime, type SharedBaseScope } from "./shared-base.js";
 
 export const SHARED_BASE_CLI_USAGE = "cloud-v2:shared-base --plan | --execute";
@@ -47,9 +48,9 @@ function resultLines(result: SharedBaseBuildResult): string[] {
 
 async function main(): Promise<void> {
   const [{ loadConfig }, { createPool }, { configureCloudPersonal }, { BoatApiClient }, { BoatCloudV2Compute }, { cloudV2Runtime }, { CloudV2WorkerSigner },
-    { CloudV2SharedBases }] = await Promise.all([
+    { CloudV2SharedBases }, { CloudV2DeletionReceipts }] = await Promise.all([
     import("../config.js"), import("../db.js"), import("../db-context.js"), import("./boat-client.js"), import("./boat.js"), import("./runtime.js"),
-    import("./worker-auth.js"), import("./shared-base.js")]);
+    import("./worker-auth.js"), import("./shared-base.js"), import("./boat-deletions.js")]);
   let config: ReturnType<typeof loadConfig>;
   try { config = loadConfig(process.env, { error: () => {}, warn: () => {} }); }
   catch { console.error("code: shared_base_configuration"); process.exitCode = 1; return; }
@@ -59,7 +60,10 @@ async function main(): Promise<void> {
   const pool = createPool(config.databaseUrl, { workload: "worker", applicationName: "zeros-shared-base", maxConnections: 2 });
   configureCloudPersonal(pool, v2.personalCloud === true);
   try {
-    const compute = new BoatCloudV2Compute(new BoatApiClient({ ...v2.boat, timeoutMs: 120_000 }));
+    const deletions = new CloudV2DeletionReceipts(pool);
+    const compute = new BoatCloudV2Compute(new BoatApiClient({ ...v2.boat, timeoutMs: 120_000 }), undefined, undefined,
+      { channel: config.deploymentChannel, cleanMachines: v2.cleanMachines ?? false,
+        recordDeletion: (op, machine) => deletions.record(op, machine), unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
     process.exitCode = await runSharedBaseCli(process.argv.slice(2), {
       bases: new CloudV2SharedBases(pool), compute, scope: { channel: config.deploymentChannel, owner },
       runtime: cloudV2Runtime(v2.runtime.sha256, v2.runtime.store), override: v2.sharedBaseOverride ?? null,

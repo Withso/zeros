@@ -134,7 +134,7 @@ export async function drainLocalCloudResources({ runtime, withSystemTx, request,
       // A build on Zeros's shared base holds only a reference ("<base>@<build>"); the base itself is drained below.
       const name = row.base_shared ? row.snapshot_id : snapshotName(row.org_id, row.version);
       if (!row.base_shared && ((row.snapshot_id && row.snapshot_id !== name) ||
-          !await deleteAndConfirm(provider, `/named-snapshots/${name}`, name))) { pending.add(key); continue; }
+          !await deleteAndConfirm(provider, `/saved-snapshots/${name}`, name))) { pending.add(key); continue; }
       await tx(async client => {
         await client.query(`UPDATE cloud_v2_computer_builds SET snapshot_id=NULL,snapshot_deleted_at=coalesce(snapshot_deleted_at,clock_timestamp()),
           operation_until=NULL WHERE id=$1`, [row.id]);
@@ -157,7 +157,7 @@ export async function drainLocalCloudResources({ runtime, withSystemTx, request,
           builder_deleted_at=coalesce(builder_deleted_at,clock_timestamp()),builder_create_pending=false WHERE name=$1`, [row.name, result.id]));
       }
       if (row.deleted_at) continue;
-      if (!await deleteAndConfirm(provider, `/named-snapshots/${row.name}`, row.name)) { pending.add(key); continue; }
+      if (!await deleteAndConfirm(provider, `/saved-snapshots/${row.name}`, row.name)) { pending.add(key); continue; }
       await tx(client => client.query(`UPDATE cloud_v2_shared_bases SET state='deleted',deleted_at=coalesce(deleted_at,clock_timestamp()) WHERE name=$1`, [row.name]));
     } catch { pending.add(key); }
   }

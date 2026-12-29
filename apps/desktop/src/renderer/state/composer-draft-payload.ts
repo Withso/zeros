@@ -1,5 +1,7 @@
 import { hasDesignFrameAttachmentSelection } from "../features/agent/design-frame-selection";
-import type { ComposerDraft } from "./store";
+import { appendComposerContent } from "../features/agent/harness-switch";
+import { isSubmittedComposerDocument } from "../features/agent/composer-submission";
+import type { ComposerDraft, QueuedEdit } from "./store";
 
 export function composerDraftHasPayload(draft: ComposerDraft | null | undefined): boolean {
   return Boolean(draft && (draft.text.trim().length > 0 || draft.attachments.length > 0 || hasDesignFrameAttachmentSelection(draft.designFrame)));
@@ -22,4 +24,23 @@ export function joinComposerDrafts(
     // A text-only draft restores from `text`; keep both that way rather than drop one.
     json: aBlocks && bBlocks ? { type: "doc", content: [...aBlocks, { type: "paragraph" }, ...bBlocks] } : null,
   };
+}
+
+/** What the composer shows for a draft. */
+export function composerDraftContent(draft: ComposerDraft) {
+  const words = draft.text ? { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: draft.text }] }] } : null;
+  return { json: draft.json ?? words, attachments: draft.attachments };
+}
+
+/** The words, chips and files of an edit whose queued message is gone. Null: it changed nothing. */
+export function returnedEditDraft(edit: QueuedEdit): ComposerDraft | null {
+  const { from, draft } = edit;
+  return composerDraftHasPayload(draft) && !(from && isSubmittedComposerDocument(from, draft.json ?? undefined)) ? draft : null;
+}
+
+/** What came back from such an edit, above the draft that stands in the composer. */
+export function withReturnedEdit(above: ComposerDraft | null, below: ComposerDraft | undefined): ComposerDraft | undefined {
+  if (!above || !composerDraftHasPayload(below)) return above ? { ...below, ...above } : below;
+  const { json, attachments } = appendComposerContent(composerDraftContent(above), [composerDraftContent(below!)]);
+  return { ...below, text: `${above.text}\n\n${below!.text}`, json, attachments };
 }

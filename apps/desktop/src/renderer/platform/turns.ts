@@ -5,6 +5,7 @@ import {
   bridgeTurnsList,
   bridgeTurnsCommits,
   bridgeTurnsGet,
+  workspaceOp,
   bridgeTurnsDiff,
   bridgeTurnsReset,
   bridgeTurnsUndoReset,
@@ -38,6 +39,7 @@ export interface TurnResetResult {
   truncated: number;
   // Undo handle for both the file snapshot and truncated conversation.
   resetId: string;
+  replacementId?: string;
 }
 
 export interface TurnUndoResult {
@@ -79,6 +81,12 @@ export async function turnCommitLinks(
   return bridgeTurnsCommits(requireBridge("read commit chats"), workspaceId, shas);
 }
 
+export async function turnResetCount(chatId: string, turnId: string) {
+  const result = await workspaceOp(requireBridge("read the turn"), "turns.get", { chatId, turnId, resetScope: true });
+  const row = result as { turn?: unknown; resetCount?: number } | undefined;
+  return row?.turn === null ? 0 : row?.resetCount;
+}
+
 export async function turnGet(
   chatId: string,
   turnId: string,
@@ -98,12 +106,18 @@ export async function turnDiff(args: {
 export async function turnReset(args: {
   chatId: string;
   turnId: string;
-  mode?: TurnResetMode;
+  mode?: TurnResetMode | "prepareEdit" | "editResult";
+  edit?: boolean;
+  lastMsgId?: string;
+  replacement?: { id: string; text: string; attachments?: unknown[]; segments?: unknown[] };
+  replacementId?: string;
+  files?: boolean;
 }): Promise<TurnResetResult | null> {
   return bridgeTurnsReset(requireBridge("reset the turn"), args);
 }
 
 export async function turnUndoReset(args: {
+  sequence?: string;
   resetId: string;
 }): Promise<TurnUndoResult> {
   return bridgeTurnsUndoReset(requireBridge("undo the turn reset"), args);

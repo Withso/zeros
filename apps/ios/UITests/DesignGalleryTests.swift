@@ -4,7 +4,7 @@ final class DesignGalleryTests: XCTestCase {
     @MainActor func testGalleryChromeAndRowSemantics() {
         let app = XCUIApplication()
         app.launchArguments = ["-design-gallery"]
-        app.launch()
+        app.launchForTest()
         XCTAssertTrue(app.staticTexts["Design gallery"].waitForExistence(timeout: 10))
         XCTAssertTrue(
             app.descendants(matching: .any)["Choose a release target, Needs input, runtime"].exists)
@@ -24,7 +24,7 @@ final class DesignGalleryTests: XCTestCase {
     @MainActor func testAnimationSwitchAcceptsTapsAcrossItsFullHeight() {
         let app = XCUIApplication()
         app.launchArguments = ["-design-gallery"]
-        app.launch()
+        app.launchForTest()
         let control = app.descendants(matching: .any).matching(identifier: "Animate working rows")
             .firstMatch
         XCTAssertTrue(control.waitForExistence(timeout: 5))
@@ -46,7 +46,7 @@ final class DesignGalleryTests: XCTestCase {
         app.launchArguments = [
             "-design-gallery", "-AppleLanguages", "(ar)", "-AppleTextDirection", "YES",
         ]
-        app.launch()
+        app.launchForTest()
         app.buttons["Gallery sections"].tap()
         app.buttons["500 workspaces"].tap()
         let first = app.descendants(matching: .any)[

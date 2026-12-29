@@ -5,6 +5,8 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class SessionNoticeRightsTest {
     /** The rights that are there, in letters: write, stop, edit chats, start, archive, unarchive, then what is said. */
@@ -29,6 +31,18 @@ class SessionNoticeRightsTest {
     private val mine = ownWorkspace()
     private val someones =
         mine.copy(creatorUserId = "maya", following = false, readOnly = true, canManage = false, canExecute = false)
+
+    @Test
+    fun `only an available unarchived workspace offers its tools`() {
+        fun offersTools(workspace: Workspace) = SessionRights.of(workspace, "me").mayReadTools
+
+        assertTrue(offersTools(someones))
+        assertTrue(offersTools(ownWorkspace(WorkspaceState.Stopped)))
+        assertFalse(offersTools(someones.copy(archivedAt = ARCHIVED)))
+        assertFalse(offersTools(someones.copy(creatorUserId = null)))
+        assertFalse(offersTools(ownWorkspace(WorkspaceState.Deleting)))
+        assertFalse(offersTools(ownWorkspace(WorkspaceState.Deleted)))
+    }
 
     @Test
     fun `whose workspace it is decides`() {

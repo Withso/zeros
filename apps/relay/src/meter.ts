@@ -1,5 +1,5 @@
-const dailyMessages = 1_000_000,
-  dailyBytes = 2 ** 32;
+import { RELAY_ALLOWANCE } from "@zeros/protocol/relay/allowance";
+const { dailyMessages, dailyBytes } = RELAY_ALLOWANCE;
 const day = (now: number) => Math.floor(now / 86400000);
 /** Milliseconds until the ledger's own next day, by the room's clock: a peer's clock may be skewed. */
 export const untilReset = (now: number) => (day(now) + 1) * 86400000 - now;
@@ -89,12 +89,20 @@ export function settle(row: Ledger | undefined, p: Progress, save: Save) {
   if (++next.normal >= 2) next.shift = 0;
   save(next);
 }
+/** Count only used records in an open reservation. */
+export function reachedDaily(row: Ledger, p: Progress, now: number) {
+  if (row.day !== day(now)) return false;
+  const actual = reconcile(row, p);
+  return actual.messages >= dailyMessages || actual.bytes >= dailyBytes;
+}
+
 export function charge(
   row: Ledger | undefined,
   p: Progress,
   now: number,
   length: number,
   save: Save,
+  continueCounting = false,
 ) {
   if (!Number.isInteger(length) || length < 1 || length > 65559)
     throw Error("invalid charge");
@@ -102,7 +110,7 @@ export function charge(
   const spent = reconcile(l, p);
   if (day(now) < l.day) throw Error("clock reversed");
   const base = day(now) > l.day ? fresh(now, l.seq) : spent;
-  if (base.messages >= dailyMessages || base.bytes + length > dailyBytes)
+  if (!continueCounting && (base.messages >= dailyMessages || base.bytes + length > dailyBytes))
     return false;
   if (
     base !== spent ||
@@ -110,13 +118,13 @@ export function charge(
     p.bytes + length > l.reservedBytes
   ) {
     const reservedMessages = Math.min(
-      dailyMessages - base.messages,
+      continueCounting ? Infinity : dailyMessages - base.messages,
       64 + base.messageMargin,
       Math.max(64, 1000 >> base.shift),
     );
     // The largest valid wire record is 23 bytes bigger than 64 KiB.
     const reservedBytes = Math.min(
-      dailyBytes - base.bytes,
+      continueCounting ? Infinity : dailyBytes - base.bytes,
       Math.max(
         length,
         Math.min(65536 + base.byteMargin, (1 << 20) >> base.shift),

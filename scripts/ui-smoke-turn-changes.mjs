@@ -9,6 +9,7 @@ export async function runTurnChangesSmoke({ page, check }) {
   await mkdir(".context/turn-changes", { recursive: true });
   try {
     await page.setViewportSize({ width: 1440, height: 900 });
+    await runEditResendSmoke({ page, check });
     for (const owner of ["personal", "organization", "cloud"]) for (const agent of ["claude", "codex", "cursor"]) {
       await page.goto(`${url}?owner=${owner}&agent=${agent}`);
       const card = page.locator("[data-turn-changes]");
@@ -211,4 +212,39 @@ export async function runTurnChangesSmoke({ page, check }) {
     await page.setViewportSize(viewport);
     await page.goto(initialUrl);
   }
+}
+
+export async function runEditResendSmoke({ page, check }) {
+  const origin = new URL(page.url()).origin;
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-acp-chat.html?edit`);
+  const original = "Keep people signed in for 30 days.";
+  const later = "Does it work in Safari too?";
+  await page.getByText(original, { exact: true }).first().hover();
+  const edit = page.getByRole("button", { name: "Edit message", exact: true });
+  await edit.first().click();
+  const editor = page.locator('.is-editing .composer-pm[contenteditable="true"]');
+  await editor.fill("Sign people out when they close the browser.");
+  await expect(page.getByText("Replaces 2 later messages")).toBeVisible();
+  const files = page.getByRole("checkbox", { name: "Also reset files (3)" });
+  await expect(files).not.toBeChecked();
+  const toolbar = page.locator('.is-editing [data-slot="prompt-input-toolbar"]');
+  expect((await toolbar.boundingBox()).height).toBeLessThan(50);
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 630, height: 900 });
+  await expect(page.getByRole("button", { name: "Resend edited prompt" })).toHaveCSS("width", "28px");
+  await page.setViewportSize(viewport);
+  await page.getByText("Also reset files (3)").click();
+  await page.getByRole("button", { name: "Resend edited prompt" }).click();
+  await expect(page.getByText("2 later messages removed")).toBeVisible();
+  await expect(page.getByText(later, { exact: true }).first()).toBeHidden();
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(page.getByText("2 later messages are back")).toBeVisible();
+  await expect(page.getByText(later, { exact: true }).first()).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await page.getByText(later, { exact: true }).first().hover();
+  await edit.last().click();
+  await expect(editor).toBeVisible();
+  await expect(page.getByText(/Replaces/)).toHaveCount(0);
+  await expect(files).toHaveCount(0);
+  check("Resend cuts two later messages, Undo restores the conversation and the last edit keeps its original toolbar", true);
 }

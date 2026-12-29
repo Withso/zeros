@@ -207,6 +207,48 @@ export function registeredRemovalRoot(repoRoot: string): string {
     ? literal : canonicalRepoRoot(saved);
 }
 
+const MOVED = "moved-repository:";
+const repositoryMoves = () => new Map((openZerosDb().prepare("SELECT key, value FROM janitor_state WHERE key >= 'moved-repository:' AND key < 'moved-repository;'")
+  .all() as { key: string; value: string }[]).map(({ key, value }) => [key.slice(MOVED.length), value]));
+
+/** Where a folder is now, when its repository was moved. Turns, undo records and review comments keep the old one. */
+export function movedFolder(folder: string): string {
+  const moves = repositoryMoves();
+  for (let at = folder; ;) {
+    const to = moves.get(at);
+    if (to) {
+      // Each move counts once, so that records cannot lead in a circle.
+      moves.delete(at);
+      at = folder = path.join(to, path.relative(at, folder));
+    } else if (at === path.dirname(at)) return folder;
+    else at = path.dirname(at);
+  }
+}
+
+/** The folders where this repository was before, unless another one is there now. */
+export const formerRepoRoots = (root: string): string[] =>
+  [...repositoryMoves().keys()].filter((from) => movedFolder(from) === root && !isKnownRepoRoot(from));
+
+/** Inside the caller's transaction. Keep the project UUID used by paired
+ * computers while changing its path-derived alias and the remote mappings. */
+export function moveRepoRoot(from: string, to: string, repoSlug: string): EngineProject {
+  const db = openZerosDb();
+  const prior = projectForRoot(from);
+  if (prior && !projectForRoot(to) && !isRemovedRepoRoot(to)) {
+    const id = projectIdForRoot(to);
+    db.pragma("defer_foreign_keys = ON");
+    db.prepare("UPDATE repos SET root_path = ?, id = ?, updated_at = datetime('now') WHERE id = ?")
+      .run(to, id, prior.id);
+    db.prepare("UPDATE github_repository_remotes SET repo_id = ? WHERE repo_id = ?").run(id, prior.id);
+  } else {
+    if (!projectForRoot(to)) upsertRepoByRoot({ ...prior, repoRoot: to, repoSlug: prior?.repoSlug || repoSlug });
+    removeRepoByRoot(from);
+  }
+  db.prepare("DELETE FROM janitor_state WHERE key = ?").run(MOVED + to);
+  db.prepare("INSERT OR REPLACE INTO janitor_state (key, value) VALUES (?, ?)").run(MOVED + from, to);
+  return projectForRoot(to)!;
+}
+
 /** "Remove" a repo by root — HIDES it (hidden = 1) rather than deleting the row.
  *  Deleting didn't stick: ensureReposFromWorkspaces() re-seeds any repo that
  *  still has a worktree on the next listProjects(), so a removed parent-repo (or

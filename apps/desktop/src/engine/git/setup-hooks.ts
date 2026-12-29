@@ -22,10 +22,11 @@ import {
   readdir,
   readlink,
 } from "node:fs/promises";
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import path from "node:path";
 import { selectRepositorySetup, quoteSetupArgument as shellQuote } from "@zeros/protocol/run-actions";
 import { GitError } from "./errors";
+import { hasLfsRule, usesLfs } from "./lfs-files";
 // Reuse the engine's cached login-shell PATH resolver so an inline command
 // like `pnpm install` finds the user's tools (the Electron-spawned engine's
 // own PATH is often minimal). path-resolver has no engine imports → no cycle.
@@ -372,7 +373,8 @@ export async function resolveSetupCommand(opts: {
   allowAutoSetup?: boolean;
 }): Promise<string | null> {
   const command = await resolveRepositorySetupCommand(opts);
-  if (!usesGitLfs(opts.repoRoot)) return command;
+  // One that isn't committed yet counts too, in the root.
+  if (!hasLfsRule(path.join(opts.repoRoot, ".gitattributes")) && !await usesLfs(opts.repoRoot).catch(() => false)) return command;
   return command ? `${GIT_LFS_SETUP_STEP}\n${command}` : GIT_LFS_SETUP_STEP;
 }
 
@@ -394,31 +396,17 @@ async function resolveRepositorySetupCommand(opts: {
 
 /** Engine Git never runs LFS filters, so a new checkout holds pointer files.
  * Setup runs in the user's shell with their own Git and credential helpers,
- * like a terminal; a failure or a missing git-lfs is reported, never fatal. */
+ * like a terminal; a failure or a missing git-lfs is reported, never fatal.
+ * Git can't tell by the time whether a file changed in the second in which its
+ * list was written, so a second later it compares the files once more. */
 const GIT_LFS_SETUP_STEP = [
   "if command -v git-lfs >/dev/null 2>&1; then",
-  "  git lfs pull || echo \"Zeros: git lfs pull failed. Run it in the terminal to download this repository's Git LFS files.\" >&2",
+  "  if git lfs pull; then sleep 1; git status >/dev/null",
+  "  else echo \"Zeros: git lfs pull failed. Run it in the terminal to download this repository's Git LFS files.\" >&2; fi",
   "else",
   "  echo \"Zeros: this repository uses Git LFS, but git-lfs isn't installed, so large files are placeholders. Install git-lfs (for example: brew install git-lfs), then run: git lfs pull\" >&2",
   "fi",
 ].join("\n");
-
-/** Root `.gitattributes` marks LFS-tracked paths. Only a small regular file is
- * read, so a symlink or device planted there cannot redirect or stall it. */
-function usesGitLfs(root: string): boolean {
-  let fd: number | undefined;
-  try {
-    // One descriptor for check and read: no symlink, no blocking FIFO open.
-    fd = openSync(path.join(root, ".gitattributes"), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
-    const info = fstatSync(fd);
-    if (!info.isFile() || info.size > 1024 * 1024) return false;
-    return /\bfilter=lfs\b/.test(readFileSync(fd, "utf8"));
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
 
 /** Does anything at all occupy `p`? `lstat`, NOT `existsSync`: existsSync
  *  FOLLOWS symlinks, so a DANGLING one reads as "nothing here" — and then a

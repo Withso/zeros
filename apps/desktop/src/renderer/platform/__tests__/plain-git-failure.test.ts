@@ -14,6 +14,7 @@ describe("plain-language Git failures", () => {
   it("says what went wrong and what to do for common Git failures", () => {
     const cases: Array<[unknown, RegExp]> = [
       [gitError("fatal: not a git repository (or any of the parent directories): .git"), /no longer a Git repository/],
+      [gitError("git status failed", { context: { stderr: "fatal: gitfile does not point to a valid repository: /r/ws/.git" } }), /no longer a Git repository/],
       [new Error("fatal: Unable to create '/r/.git/index.lock': File exists."), /Another Git process.*refresh/i],
       [new Error("spawn git ENOENT"), /Git isn't available/],
       [new Error("ENOENT: no such file or directory, chdir '/Users/a/ws_1'"), /folder can't be found/],
@@ -60,6 +61,7 @@ describe("plain-language Git failures", () => {
     expect(plainGitFailure({ name: "GitError", code: "WORKTREE_MISSING", message: "x" }, "f").summary).toMatch(/can't be found/);
     expect(plainGitFailure({ name: "GitError", code: "WORKTREE_MISSING", message: "missing at /home/user/a/b" }, "f", { cloud: true }).summary).toBe("f");
     expect(plainGitFailure(new Error("Managed Git policy_config failed (dubious_ownership)."), "f").summary).toMatch(/safe\.directory/);
+    expect(plainGitFailure(new Error("Managed Git policy_config failed (not_a_repository)."), "f").summary).toMatch(/no longer a Git repository/);
   });
 
   it("does not give a cloud workspace advice about this Mac", () => {

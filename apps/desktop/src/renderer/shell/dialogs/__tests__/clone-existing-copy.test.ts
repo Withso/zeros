@@ -4,14 +4,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  clone: vi.fn(),
+  clone: vi.fn(), list: vi.fn(async () => [] as Array<{ url: string; parentFolder: string; resumeId: string }>),
+  organization: null as { id: string; workspaceCapabilities: { cloud: boolean; local: boolean } } | null,
   inspect: vi.fn(),
   pick: vi.fn(async () => "/code"),
-  toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn(), success: vi.fn() }),
+  toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn(), success: vi.fn(), dismiss: vi.fn(), isShown: vi.fn() }),
 }));
 vi.mock("../../../features/team/team-store", async (original) => ({
   ...(await original<typeof import("../../../features/team/team-store")>()),
-  useActiveOrganization: () => null,
+  useActiveOrganization: () => mocks.organization,
   getActiveOrganizationSnapshot: () => null,
   useTeams: () => ({ me: null }),
 }));
@@ -19,6 +20,7 @@ vi.mock("../../../features/team/cloud-workspace-pause", () => ({ useOrganization
 vi.mock("../../../platform/git", async (original) => ({
   ...(await original<typeof import("../../../platform/git")>()),
   workspaceClone: mocks.clone,
+  listWorkspaceClones: mocks.list,
   workspaceInspectFolder: mocks.inspect,
   dialogPickFolder: mocks.pick,
 }));
@@ -111,4 +113,76 @@ describe("sameRepository", () => {
     expect(sameRepository("https://github.com/acme/zeros-2", "https://github.com/acme/zeros")).toBe(false);
     expect(sameRepository(null, "https://github.com/acme/zeros")).toBe(false);
   });
+});
+
+it("shows short background outcomes and opens only on request", async () => {
+  let stop!: (error: Error) => void;
+  mocks.clone.mockReturnValueOnce(new Promise((_resolve, reject) => { stop = reject; }))
+    .mockResolvedValueOnce({ repoRoot: "/code/zeros" });
+  const { onCloned, onOpenChange } = await clone("https://github.com/acme/zeros");
+  await act(async () => root.render(createElement(TooltipProvider, null,
+    createElement(OpenGithubProjectDialog, { open: false, onOpenChange, onCloned }))));
+  await act(async () => stop(Object.assign(new Error("timeout"), { code: "CLONE_TIMEOUT" })));
+  expect(mocks.toast.error).toHaveBeenCalledWith("Couldn’t clone zeros", expect.objectContaining({
+    description: "No data for 60 seconds.", action: expect.objectContaining({ label: "Try again" }),
+  }));
+  await act(async () => mocks.toast.error.mock.calls[0][1].action.onClick());
+  expect(mocks.toast.success).toHaveBeenCalledWith("zeros is ready", expect.objectContaining({
+    action: expect.objectContaining({ label: "Open" }),
+  }));
+  const ready = mocks.toast.success.mock.calls[0][1];
+  expect(ready.description).toBeUndefined();
+  expect(onCloned).not.toHaveBeenCalled();
+  act(() => ready.action.onClick());
+  expect(onCloned).toHaveBeenCalledWith({ repoRoot: "/code/zeros" });
+});
+
+it.each([
+  ["CLONE_DISK_FULL", "The disk is full."],
+  ["CLONE_PERMISSION", "Zeros can’t write to this folder."],
+  ["CLONE_TIMEOUT", "No data for 60 seconds."],
+])("shows the short reason for %s in the dialog", async (code, description) => {
+  mocks.clone.mockRejectedValueOnce({ code });
+  await clone("https://github.com/acme/zeros");
+  expect(mocks.toast.error).toHaveBeenCalledWith("Couldn't clone repository", expect.objectContaining({ description }));
+});
+
+it.each([
+  ["CLONE_DISK_FULL", "The disk is full.", "Try again"],
+  ["CLONE_PERMISSION", "Zeros can’t write to this folder.", "Try again"],
+  ["NETWORK_ERROR", "Couldn't reach the repository host.", "Try again"],
+  ["NOT_AUTHENTICATED", "GitHub refused your Zeros sign-in", "Open GitHub settings"],
+])("keeps guidance for %s after closing", async (code, reason, label) => {
+  let fail!: (reason: unknown) => void;
+  mocks.clone.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+  const { onCloned, onOpenChange } = await clone("https://github.com/acme/zeros");
+  await act(async () => root.render(createElement(TooltipProvider, null,
+    createElement(OpenGithubProjectDialog, { open: false, onOpenChange, onCloned }))));
+  await act(async () => fail({ code }));
+  expect(mocks.toast.error).toHaveBeenCalledWith("Couldn’t clone zeros", expect.objectContaining({
+    description: expect.stringContaining(reason), action: expect.objectContaining({ label }),
+  }));
+});
+
+
+it("rejoins once on reload and keeps the ready action across organization switches", async () => {
+  const onCloned = vi.fn();
+  const render = () => act(async () => root.render(createElement(TooltipProvider, null,
+    createElement(OpenGithubProjectDialog, { open: false, onOpenChange: vi.fn(), onCloned, local: true }))));
+  let finish!: (result: { repoRoot: string }) => void;
+  mocks.list.mockResolvedValueOnce([{ url: "https://github.com/acme/zeros", parentFolder: "/code", resumeId: "job" }]);
+  mocks.clone.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await render();
+  expect(mocks.clone).toHaveBeenCalledWith(expect.objectContaining({ resumeId: "job" }), expect.anything());
+  mocks.organization = { id: "another", workspaceCapabilities: { cloud: true, local: true } };
+  await render();
+  mocks.organization = null;
+  await render();
+  expect(mocks.list).toHaveBeenCalledTimes(1);
+  expect(mocks.clone).toHaveBeenCalledTimes(1);
+  await act(async () => finish({ repoRoot: "/code/zeros" }));
+  expect(mocks.toast.success).toHaveBeenCalledTimes(1);
+  expect(onCloned).not.toHaveBeenCalled();
+  act(() => mocks.toast.success.mock.calls[0][1].action.onClick());
+  expect(onCloned).toHaveBeenCalledWith({ repoRoot: "/code/zeros" });
 });

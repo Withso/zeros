@@ -21,6 +21,8 @@ export interface SidebarWorkspaceSignal {
   working: boolean;
   unread: boolean;
   draft: boolean;
+  /** A queued message is being changed. Only the row says so; it is no status to filter by. */
+  editing?: boolean;
   /** "Setup failed" still shows (not yet acknowledged). Absent: read the
    *  workspace's own setupState. */
   setupFailed?: boolean;

@@ -6,7 +6,7 @@ final class AsleepListsTests: SessionAsksCase {
     @MainActor private func open(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-asleep"] + arguments
-        app.launch()
+        app.launchForTest()
         let home = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         press(home)
@@ -38,6 +38,7 @@ final class AsleepListsTests: SessionAsksCase {
     @MainActor func testToolsForViewer() {
         let app = open("-fixture-view-only")
         press(app.buttons["More"].firstMatch)
+        openDetailsMenu(app)
         press(app.buttons["Tools"].firstMatch)
         XCTAssertTrue(words(app, "The workspace is asleep").waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Start"].exists)

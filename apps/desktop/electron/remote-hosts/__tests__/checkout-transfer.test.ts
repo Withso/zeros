@@ -206,3 +206,41 @@ describe("resumable checkout transfers", () => {
     expect(base64Bytes("")).toBe(0);
   });
 });
+
+it("shares the slower transfer bucket across both directions and restores normal throughput", async () => {
+  vi.useFakeTimers();
+  try {
+    const host = { carrier: "relay" }, read = vi.fn(async () => ({ ok: true })), operate = vi.fn(async () => ({ ok: true }));
+    const session = { host, read, operate, slow: true } as unknown as Parameters<typeof readPiece>[0] & { slow: boolean };
+    const upload = sendPiece(session, "chats.attach", destination, { base64: Buffer.alloc(192 * 1024).toString("base64") });
+    const download = readPiece(session, "chats.attachment", destination, { maxBytes: 192 * 1024 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(operate).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(operate).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    await Promise.all([upload, download]);
+    session.slow = false;
+    const fast = readPiece(session, "chats.attachment", destination, { maxBytes: 192 * 1024 });
+    await vi.advanceTimersByTimeAsync(300);
+    await fast;
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it("moves ten MiB intact each way while the Relay asks for slow transfers", async () => {
+  vi.useFakeTimers();
+  try {
+    const bytes = Buffer.alloc(10 * 1024 * 1024, "File with several pieces");
+    const { session } = fakeHost();
+    const relayed = { ...session, host: { carrier: "relay" }, slow: true };
+    const up = uploadFile(relayed, destination, { path: "large", bytes });
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(await up).toMatchObject({ ok: true, digest: sha256(bytes) });
+    const down = downloadFile(relayed, destination, "large");
+    await vi.advanceTimersByTimeAsync(55_000);
+    const received = await down;
+    expect(received.ok && received.bytes.equals(bytes)).toBe(true);
+  } finally { vi.useRealTimers(); }
+});

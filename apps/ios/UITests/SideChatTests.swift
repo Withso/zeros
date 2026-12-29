@@ -5,7 +5,7 @@ final class SideChatTests: SessionAsksCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-long-side-chat"]
-        app.launch()
+        app.launchForTest()
         let workspace = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 15))
         press(workspace)

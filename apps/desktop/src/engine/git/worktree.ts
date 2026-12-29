@@ -7,7 +7,7 @@
 
 import { localWorkspaceOrigins } from "../db/local-orchestration";
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, renameSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -18,12 +18,9 @@ import {
   lstat,
 } from "node:fs/promises";
 import path from "node:path";
-import { lstatSync } from "node:fs";
-import { archiveContext, bringContextBack } from "../files/archived-contexts";
-import { changedSubmodules } from "./git-programs";
-import { allChangesFloor, removalChangeCount } from "./diff";
-import { submodulesWithOwnCommits } from "./submodule-commits";
-import { unseenSubmodules } from "./submodules";
+import { archiveContext, bringContextBack, deleteArchivedContext } from "../files/archived-contexts";
+import { ArchiveInspection } from "./archive-loss";
+import { removalChangeCount } from "./diff";
 import { writeGitTemporaryFile } from "./git-temporary";
 
 import { GitError, isGitError } from "./errors";
@@ -77,6 +74,7 @@ import {
   setWorkspaceMeta,
   insertWorkspaceWithLifecycle,
   listWorkspaceLifecycles,
+  refreshWorktreeSeed,
   writeWorktreeSeed,
   removeWorktreeSeed,
   sealWorkspaceArchiveCheckpoint,
@@ -126,8 +124,11 @@ import {
   restoreWorkspaceSettings,
   deleteWorkspaceWithSettings,
 } from "../settings/workspace-settings-backup";
-import { registeredRemovalRoot, isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db/projects";
-import { deleteChat, getChat, rebindChatsFolder } from "../db/chats";
+import { openZerosDb } from "../db/database";
+import { withSettingsTransaction } from "../settings/store";
+import { registeredRemovalRoot, moveRepoRoot, projectForRoot, isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db/projects";
+import { getChat, rebindChatsFolder } from "../db/chats";
+import { deleteChatIfUnused, deleteReviewComments, hideChatsForErasure, workspaceChats } from "../db/chat-deletion";
 import {
   detectRemoteDefaultBranch,
   downloadDefaultBase,
@@ -328,6 +329,9 @@ type WorkspaceLifecycleFlight = {
 };
 const workspaceLifecycleFlights = new Map<string, WorkspaceLifecycleFlight>();
 const snapshotMaintenance = new Map<string, Promise<void>>();
+// Creates need admission before their first Git read, when no row exists yet.
+const creatingWorkspaces = new Map<Promise<CreatedWorkspace>, string>();
+const repairingRepositories = new Set<string>();
 
 /** Engine-side single flight is the authority across every renderer/device.
  * Same-operation repeats share one result. Conflicts fail before racing Git,
@@ -1730,7 +1734,14 @@ export function createWorkspace(
   // before the first async repo/fetch read so timeout recovery can prove that a
   // rowless create is still running, and duplicate submissions join the exact
   // same operation instead of racing on the announced branch/path.
-  const create = () => withGitActivity(() => createWorkspaceInner(input, internal), () => path.join(realpathSync(input.repoRoot), ".git"));
+  const create = () => {
+    const root = normalizePathForCompare(path.resolve(input.repoRoot));
+    if (repairingRepositories.has(root))
+      return Promise.reject(new GitError({ code: "VALIDATION_FAILED", message: "Workspace lifecycle operation in progress" }));
+    const pending = withGitActivity(() => createWorkspaceInner(input, internal), () => path.join(realpathSync(input.repoRoot), ".git"));
+    creatingWorkspaces.set(pending, root);
+    return pending.finally(() => creatingWorkspaces.delete(pending));
+  };
   return input.preparedId
     ? withWorkspaceLifecycleFlight(input.preparedId, "create", create)
     : create();
@@ -2684,7 +2695,7 @@ async function safeRollback(
     const chat = getChat(optimisticChatId);
     if (chat?.folder === worktreePath) {
       try {
-        deleteChat(optimisticChatId);
+        deleteChatIfUnused(optimisticChatId, false);
       } catch {
         return false;
       }
@@ -2741,6 +2752,9 @@ function stampPresence(ws: Workspace): Workspace {
     if (contents !== null) {
       const pointer = contents.match(/^gitdir:\s*(.+)$/);
       if (!pointer) return { ...ws, present: false };
+      // Git may have finished before the project transaction. Keep the retry available.
+      if (ws.placement !== "cloud" && ws.repoRoot && workspacePathIsAbsent(ws.repoRoot))
+        return { ...ws, present: false };
       gitdir = path.resolve(ws.path, pointer[1]);
     }
     present = existsSync(path.join(gitdir, "HEAD"));
@@ -2962,7 +2976,7 @@ async function deletePublishedBranch(ws: Workspace, approvedHead: string): Promi
   setWorkspaceMeta(ws.id, "published_branch", "");
 }
 
-async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise<string | null> {
+async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions, inspection: ArchiveInspection): Promise<string | null> {
   const git = opSettingsResolve(ws.path, ws.repoRoot, ws).effective.git as Record<string, unknown>;
   const merged = opts.mergedPullRequest;
   if (!merged && git.delete_branch_on_archive !== true) return null;
@@ -2972,10 +2986,10 @@ async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise
   await assertManagedWorktreeOwnership(ws);
   const head = await revParseCommitOrNull(ws.path, "HEAD");
   if (merged && (!head || head !== merged.head || (merged.branch !== undefined && merged.branch !== ws.branch) ||
-    (await runGit(ws.path, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).stdout ||
-    (await unseenSubmodules(ws.path)).length || (await submodulesWithOwnCommits(ws.path, () => allChangesFloor(ws))).length)) {
+    (await runGit(ws.path, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).stdout)) {
     throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace has unpublished or uncommitted changes." });
   }
+  if (merged) await inspection.check(ws, opts);
   if (merged && opts.archiveInUse?.(ws.id, ws.path) !== false) {
     throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace processes are still active.",
       context: { archiveInUse: true } });
@@ -2989,17 +3003,36 @@ async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise
   return head;
 }
 
-/** An archive keeps which commit a submodule is at, not its files or commits. Ask before those that exist only there go. */
-async function assertSubmoduleWorkConfirmed(ws: Workspace, opts: ArchiveOptions): Promise<void> {
-  const [changed, unseen, own] = await Promise.all([
-    runGit(ws.path, ["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none"], { readOnly: true }),
-    unseenSubmodules(ws.path),
-    submodulesWithOwnCommits(ws.path, () => allChangesFloor(ws)),
-  ]);
-  const unsaved = [...new Set([...changedSubmodules(changed.stdout), ...unseen, ...own])].sort();
-  if (unsaved.every(name => opts.confirmedSubmodules?.includes(name))) return;
-  throw new GitError({ code: "VALIDATION_FAILED", message: `Files or commits that exist only in a submodule would be lost: ${unsaved.slice(0, 5).join(", ")}`,
-    context: { unsavedSubmodules: unsaved } });
+// An unanswered question must never be a durable instruction to delete a checkout.
+const completedHooks = new Map<string, { command: string; names: string[] }>();
+
+// The renderer asks just before starting Archive. Consume that walk once, never its answer.
+const archiveChecks = new Map<string, { path: string; at: number; inspection: ArchiveInspection }>();
+
+export async function checkWorkspaceArchive(opts: ArchiveOptions, running?: ArchiveInspection) {
+  if (!running) archiveChecks.delete(opts.workspaceId);
+  const inspection = running ?? new ArchiveInspection();
+  const ws = getWorkspace(opts.workspaceId);
+  if (ws.archivedAt == null && !getWorkspaceLifecycle(ws.id) && existsSync(ws.path)) {
+    // Every question comes before anything is stopped.
+    if (!opts.mergedPullRequest) {
+      // The preview only reads. Verify the Git registration on the archive flight
+      // before stopping any process, even when we have just previewed the checkout.
+      if (running) await assertManagedWorktreeOwnership(ws);
+      else assertNoRegisteredNestedOwner(ws);
+      await inspection.check(ws, opts, async hasEnv => {
+        // The default only matches .env*. Avoid another Git walk of ignored build trees
+        // on the path to Undo. The checkpoint still enumerates every configured match.
+        const scan = hasEnv || [ws.path, ws.repoRoot].some(root => resolvePatternSource(root, ws.repoRoot).source !== "default");
+        return [...(scan ? await workspaceFilesToCopy(ws) : []), ...readProvisionPaths(ws.id)];
+      });
+    }
+    await archiveBranchPolicy(ws, opts, inspection);
+    if (!running) {
+      archiveChecks.set(ws.id, { path: ws.path, at: performance.now(), inspection });
+      if (archiveChecks.size > 32) archiveChecks.delete(archiveChecks.keys().next().value!);
+    }
+  }
 }
 
 /** Archive a workspace. We capture the WHOLE working tree (committed +
@@ -3029,21 +3062,18 @@ export function archiveWorkspace(
   return withWorkspaceLifecycleFlight(opts.workspaceId, "archive", async () => {
     const lifecycleStartedAt = Date.now();
     const reaperStartedAt = Date.now();
-    const ws = getWorkspace(opts.workspaceId);
-    if (ws.archivedAt == null && !getWorkspaceLifecycle(ws.id) && existsSync(ws.path)) {
-      // Every question comes before anything is stopped.
-      if (!opts.mergedPullRequest) {
-        await assertManagedWorktreeOwnership(ws);
-        await assertSubmoduleWorkConfirmed(ws, opts);
-      }
-      await archiveBranchPolicy(ws, opts);
-    }
+    const check = archiveChecks.get(opts.workspaceId);
+    archiveChecks.delete(opts.workspaceId);
+    const recent = check && !opts.mergedPullRequest && check.path === getWorkspace(opts.workspaceId).path &&
+      performance.now() - check.at < 3_000 ? check.inspection : undefined;
+    const inspection = new ArchiveInspection(undefined, recent);
+    await checkWorkspaceArchive(opts, inspection);
     // New starts are fenced by the lifecycle flight. Automatic archive must never stop existing work.
-    if (!opts.mergedPullRequest && !getWorkspaceLifecycle(ws.id)?.payload.mergedPullRequest) await cleanup?.("stop-processes");
+    if (!opts.mergedPullRequest && !getWorkspaceLifecycle(opts.workspaceId)?.payload.mergedPullRequest) await cleanup?.("stop-processes");
     const reaperMs = Date.now() - reaperStartedAt;
     return archiveWorkspaceInner(
       opts,
-      { lifecycleStartedAt, reaperMs },
+      { lifecycleStartedAt, reaperMs, inspection },
       beforeCheckoutEviction,
       repoTaskBoundaryFactory,
       cleanup,
@@ -3228,6 +3258,7 @@ async function removeManagedWorktreeForLifecycle(
     workspaceId: string,
     worktreePath: string,
   ) => Promise<{ resume(): void; retire(): void }>,
+  finalCheck?: () => Promise<void>,
 ): Promise<PreparedDirectoryEviction> {
   await assertManagedWorktreeOwnership(ws);
   // Retire the exact recursive filesystem subscription before moving the
@@ -3243,9 +3274,11 @@ async function removeManagedWorktreeForLifecycle(
     } else {
       await unfenceDesignDirectory(ws.path);
     }
+    await finalCheck?.();
     staged = await prepareWorktreeDirectoryEviction(ws.path);
   } catch (cause) {
     observation?.resume();
+    if (isGitError(cause)) throw cause;
     throw new GitError({
       code: "GIT_COMMAND_FAILED",
       message: `Workspace directory could not be staged for removal: ${ws.path}`,
@@ -3290,7 +3323,7 @@ const requiredArchiveScriptLeftOut = (ws: Workspace) => new GitError({
 
 async function archiveWorkspaceInner(
   opts: ArchiveOptions,
-  timing?: { lifecycleStartedAt: number; reaperMs: number },
+  timing?: { lifecycleStartedAt: number; reaperMs: number; inspection: ArchiveInspection },
   beforeCheckoutEviction?: (
     workspaceId: string,
     worktreePath: string,
@@ -3372,8 +3405,8 @@ async function archiveWorkspaceInner(
     await assertManagedWorktreeOwnership(ws);
   }
   // Again, for what changed until everything was stopped. The automatic archive refuses them by itself.
-  if (!journal && !opts.mergedPullRequest) await assertSubmoduleWorkConfirmed(ws, opts);
-  const deleteBranchHead = !journal ? await archiveBranchPolicy(ws, opts) : null;
+  const inspection = timing?.inspection ?? new ArchiveInspection();
+  const deleteBranchHead = !journal ? await archiveBranchPolicy(ws, opts, inspection) : null;
   // Capture the branch tip up-front as the restore recovery anchor. The branch
   // ref lives in the shared common gitdir, so this SHA stays valid after the
   // worktree folder is removed below — and lets `restoreWorkspace` recreate the
@@ -3426,14 +3459,17 @@ async function archiveWorkspaceInner(
           : []),
       ]),
     ];
+    const omissions = opts.mergedPullRequest ? {} : await inspection.check(ws, opts, async () => archiveIncludePaths);
     backupWorkspaceSettings(ws.id, ws.path);
     contextMs += Date.now() - contextStartedAt;
     const archiveSnapshot = await snapshotWorkingTree(
       ws.path,
       pendingArchiveSnapshotRef(ws.id),
       {
+        largeFiles: "keep",
         ...(archivedHead ? { parent: archivedHead } : {}),
         forceAddPaths: archiveIncludePaths,
+        ...omissions,
         keepContext: true,
         onTiming: recordSnapshotTiming,
         excludePaths: [
@@ -3491,7 +3527,7 @@ async function archiveWorkspaceInner(
       archiveSnapshot,
       archivedHead,
       adaptations: [],
-      payload: { archiveIncludePaths, ...(deleteBranchHead ? { deleteBranchHead } : {}),
+      payload: { archiveIncludePaths, ...(opts.confirmedSubmodules && { confirmedSubmodules: opts.confirmedSubmodules, confirmedLoss: opts.confirmedLoss }), ...(deleteBranchHead ? { deleteBranchHead } : {}),
         ...(opts.mergedPullRequest ? { mergedPullRequest: opts.mergedPullRequest } : {}) },
       includeBranch: false,
       startedAt: Date.now(),
@@ -3508,6 +3544,26 @@ async function archiveWorkspaceInner(
     checkpointMs += Date.now() - checkpointStartedAt;
   }
 
+  const confirmed = journal.payload.confirmedSubmodules;
+  const recheck = async (included?: string[]) => {
+    try {
+      return await inspection.check(ws, {
+        ...opts, mergedPullRequest: journal?.payload.mergedPullRequest as ArchiveOptions["mergedPullRequest"],
+        confirmedLoss: opts.confirmedLoss ?? journal?.payload.confirmedLoss as ArchiveOptions["confirmedLoss"],
+        confirmedSubmodules: opts.confirmedSubmodules ??
+          (Array.isArray(confirmed) ? confirmed.filter((name): name is string => typeof name === "string") : undefined),
+      }, included && (async () => included), !!included);
+    } catch (error) {
+      clearWorkspaceLifecycle(ws.id);
+      const names = isGitError(error) && error.context?.unsavedSubmodules;
+      const hook = journal?.payload.archiveHook as ReturnType<typeof resolveArchiveScript> | undefined;
+      if (Array.isArray(names) && hook?.command && journal?.payload.archiveHookCompleted) {
+        completedHooks.set(ws.id, { command: hook.command, names });
+        if (completedHooks.size > 200) completedHooks.delete(completedHooks.keys().next().value!);
+      }
+      throw error;
+    }
+  };
   await publishArchiveSnapshot(ws, journal.archiveSnapshot);
 
   // Optional hooks retain their historical best-effort, at-most-once behavior.
@@ -3520,7 +3576,10 @@ async function archiveWorkspaceInner(
     const hook = resolveArchiveScript(ws.path);
     archiveScriptSkipped = !!hook.command && opts.runScript === null;
     if (archiveScriptSkipped && hook.required) throw requiredArchiveScriptLeftOut(ws);
-    if (!hook.command || archiveScriptSkipped) {
+    const done = completedHooks.get(ws.id);
+    completedHooks.delete(ws.id);
+    const answered = done && done.command === hook.command && done.names.every(name => opts.confirmedSubmodules?.includes(name));
+    if (!hook.command || archiveScriptSkipped || answered) {
       sealWorkspaceArchiveCheckpoint(ws.id, {
         archiveSnapshot: journal.archiveSnapshot,
         archivedHead: journal.archivedHead,
@@ -3608,7 +3667,9 @@ async function archiveWorkspaceInner(
       ws.path,
       pendingArchiveSnapshotRef(ws.id),
       {
+        largeFiles: "keep",
         ...(finalHead ? { parent: finalHead } : {}),
+        ...(existsSync(ws.path) && await recheck(archiveIncludePaths)),
         forceAddPaths: archiveIncludePaths,
         keepContext: true,
         onTiming: recordSnapshotTiming,
@@ -3664,25 +3725,17 @@ async function archiveWorkspaceInner(
         console.warn("[archive] context copy skipped reason=copy_failed");
       }
       const merged = journal.payload.mergedPullRequest as ArchiveOptions["mergedPullRequest"];
-      if (merged) {
-        try {
-          const policy = { ...opts, mergedPullRequest: merged };
-          await archiveBranchPolicy(getWorkspace(ws.id), policy);
-          if (cleanup) {
-            await cleanup("idle-only");
-            await archiveBranchPolicy(getWorkspace(ws.id), policy);
-          }
-        }
-        catch (error) {
-          // A hook, another tool, or a restarted engine changed the live checkout.
-          clearWorkspaceLifecycle(ws.id);
-          throw error;
-        }
+      const verify = async () => {
+        if (!merged) { await recheck(); return; }
+        try { await archiveBranchPolicy(getWorkspace(ws.id), { ...opts, mergedPullRequest: merged }, inspection); }
+        catch (error) { clearWorkspaceLifecycle(ws.id); throw error; }
+      };
+      if (merged && cleanup) {
+        await verify();
+        try { await cleanup("idle-only"); }
+        catch (error) { clearWorkspaceLifecycle(ws.id); throw error; }
       }
-      stagedWorktree = await removeManagedWorktreeForLifecycle(
-        ws,
-        beforeCheckoutEviction,
-      );
+      stagedWorktree = await removeManagedWorktreeForLifecycle(ws, beforeCheckoutEviction, verify);
     } else {
       await removeMissingWorkspaceRegistration(ws);
     }
@@ -4086,10 +4139,12 @@ async function recoverFromLatestTurnSnapshot(
   return false;
 }
 
+const CONTEXT_ROOT = "archive.context-root.v1";
 const contextOwner = (ws: Workspace) => ({
   sourceRoot: ws.path,
   channelRoot: path.dirname(worktreesRoot()),
-  identity: JSON.stringify(["local", ws.organizationId ?? null, ws.canonicalId ?? ws.id, ws.repoRoot]),
+  identity: JSON.stringify(["local", ws.organizationId ?? null, ws.canonicalId ?? ws.id,
+    getWorkspaceMeta(ws.id, CONTEXT_ROOT) ?? ws.repoRoot]),
 });
 
 /** For a host: nobody there can open the visible copy from an app. */
@@ -4144,7 +4199,7 @@ async function readableWorkspaceSnapshot(
   }
 }
 
-function workspacePathIsAbsent(folder: string): boolean {
+export function workspacePathIsAbsent(folder: string): boolean {
   try {
     lstatSync(folder);
     return false;
@@ -4157,7 +4212,8 @@ function workspacePathIsAbsent(folder: string): boolean {
 
 /** Inspect only on recovery intent, never one Git subprocess per list row. */
 export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
-  action: "restore" | "locate" | "none";
+  action: "restore" | "locate" | "repository" | "none";
+  disk?: string;
   snapshotAt: number | null;
   deletable: boolean;
 }> {
@@ -4170,8 +4226,16 @@ export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
     deletable: (adopted || managed) && ws.placement !== "cloud" &&
       ws.archivedAt == null && !getWorkspaceLifecycle(ws.id) && workspacePathIsAbsent(ws.path),
   };
+  if (ws.placement === "cloud" || !ws.repoRoot) return none;
+  if (workspacePathIsAbsent(ws.repoRoot)) {
+    if (ws.archivedAt != null || workspacePathIsAbsent(ws.path) ||
+        workspacePathIsAbsent(path.join(ws.path, ".git"))) return none;
+    const disk = ws.repoRoot.match(/^\/Volumes\/([^/]+)\//)?.[1];
+    return { ...none, action: "repository",
+      ...(disk && workspacePathIsAbsent(path.join("/Volumes", disk)) ? { disk } : {}) };
+  }
+  if (ws.archivedAt == null && missingLinkedRoot(ws)) return { ...none, action: "repository" };
   if (adopted || !managed) return none;
-  if (workspacePathIsAbsent(ws.repoRoot)) return none;
   const hasFolder = !workspacePathIsAbsent(ws.path);
   let snapshotError: unknown;
   try {
@@ -4203,6 +4267,184 @@ export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
   // A failed probe allows another confirmed recovery path, but never "none".
   if (snapshotError !== undefined) throw snapshotError;
   return none;
+}
+
+/** A linked checkout may have been on another disk when its siblings moved.
+ * Its saved project now points at the destination, but Git still names the
+ * missing original. Only the destination's backlink can confirm this. */
+function missingLinkedRoot(ws: Workspace): string | null {
+  if (ws.present !== false || workspacePathIsAbsent(ws.path)) return null;
+  const file = path.join(ws.path, ".git");
+  if (workspacePathIsAbsent(file)) return null;
+  const pointer = readWorktreeGitMetadata(file)?.match(/^gitdir: (.+)$/)?.[1];
+  if (!pointer || !path.isAbsolute(pointer)) return null;
+  const root = path.resolve(pointer, "../../..");
+  return pointer === path.join(root, ".git", "worktrees", path.basename(pointer)) &&
+    workspacePathIsAbsent(root) ? root : null;
+}
+
+type PointerChange = { file: string; before: string; admin: string; back: string };
+
+/** Walk the chosen registry, not arbitrary Git paths supplied by a checkout.
+ * Every present workspace must match exactly once before we write anything. */
+async function movedPointers(common: string, old: string, present: Workspace[], returning: boolean) {
+  const registry = path.join(common, "worktrees");
+  const required = new Set<string>();
+  for (const ws of present) required.add(path.join(await realpath(ws.path), ".git"));
+  if (required.size !== present.length || await realpath(registry) !== registry) return null;
+  const matched = new Set<string>();
+  const changes: PointerChange[] = [];
+  for (const entry of await readdir(registry, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const admin = path.join(registry, entry.name);
+    const backlink = path.join(admin, "gitdir");
+    if (workspacePathIsAbsent(backlink)) continue;
+    const back = readWorktreeGitMetadata(backlink);
+    if (!back) continue;
+    const file = path.resolve(admin, back);
+    const owned = required.has(file);
+    if (path.basename(file) !== ".git" || (!owned && returning) || workspacePathIsAbsent(file)) continue;
+    if (await realpath(file) !== file) continue;
+    const before = readWorktreeGitMetadata(file);
+    if (before === null) continue;
+    const original = path.join(old, ".git", "worktrees", entry.name);
+    const link = before.match(/^gitdir: (.+)$/)?.[1];
+    const pointer = link && path.resolve(path.dirname(file), link);
+    const stale = pointer && normalizePathForCompare(pointer) === normalizePathForCompare(original);
+    // External worktrees need an intact old link. Only a saved workspace with
+    // an exact backlink can recover from a torn write by a previous version.
+    if (!owned && !stale) continue;
+    if (!stale && pointer !== admin) {
+      if (pointer && !workspacePathIsAbsent(path.join(pointer, "HEAD"))) return null;
+      if (!`gitdir: ${original}`.startsWith(before) && !`gitdir: ${admin}`.startsWith(before)) return null;
+    }
+    const parent = readWorktreeGitMetadata(path.join(admin, "commondir"));
+    if (!parent || path.resolve(admin, parent) !== common || matched.has(file)) return null;
+    const head = readWorktreeGitMetadata(path.join(admin, "HEAD"));
+    const branch = head?.match(/^ref: (refs\/heads\/[^\s~^:?*[\\]+)$/)?.[1];
+    const ref = branch ?? head?.match(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)?.[0];
+    if (!ref) return null;
+    const opts = { readOnly: true, timeoutMs: 5000, env: { GIT_NO_LAZY_FETCH: "1" } };
+    try {
+      await runGit(path.dirname(common), ["rev-parse", "--verify", `${ref}^{commit}`], opts);
+    } catch {
+      // An unborn branch has a symbolic HEAD but no commit to verify.
+      if (!branch || (await runGit(path.dirname(common), ["rev-list", "--all", "-1"], opts)).stdout.trim()) return null;
+    }
+    matched.add(file);
+    if (pointer !== admin) changes.push({ file, before, admin, back });
+  }
+  return [...required].every(file => matched.has(file)) ? changes : null;
+}
+
+async function replaceMovedPointer({ file, before, admin, back }: PointerChange) {
+  const temp = `${file}.${randomUUID()}.tmp`;
+  await writeGitTemporaryFile(temp, `gitdir: ${admin}\n`);
+  try {
+    if (realpathSync.native(file) !== file || realpathSync.native(admin) !== admin ||
+        readWorktreeGitMetadata(file) !== before || readWorktreeGitMetadata(path.join(admin, "gitdir")) !== back)
+      throw new Error("Worktree changed during repair");
+    renameSync(temp, file);
+  } finally {
+    await rm(temp, { force: true });
+  }
+}
+
+function publishMovedRepository(oldRoot: string, root: string, rows: Workspace[]) {
+  return withSettingsTransaction(tx => {
+    tx.moveRepository(oldRoot, root);
+    const project = moveRepoRoot(oldRoot, root, rows[0].repoSlug);
+    const update = openZerosDb().prepare("UPDATE workspaces SET repo_root = ?, repo_slug = ? WHERE id = ? AND repo_root = ?");
+    for (const ws of rows) {
+      if (update.run(root, project.repoSlug || ws.repoSlug, ws.id, ws.repoRoot).changes !== 1)
+        throw new Error("Workspace changed during repository repair");
+      // Keep the first archive key across moves, in the same commit as the row.
+      // The optional copy must never hold up checkout recovery.
+      try {
+        if (!getWorkspaceMeta(ws.id, CONTEXT_ROOT)) setWorkspaceMeta(ws.id, CONTEXT_ROOT, ws.repoRoot);
+      } catch {
+        console.warn("[archive] could not retain the context lookup key");
+      }
+    }
+    const nested = listKnownRepoRoots().filter(p => p.startsWith(oldRoot + path.sep));
+    rebindChatsFolder(oldRoot, root, undefined, folder =>
+      !nested.some(p => folder === p || folder.startsWith(p + path.sep)));
+    return project;
+  });
+}
+
+type RepairTransition = <T>(rows: Workspace[], repair: () => Promise<T>) => Promise<T>;
+
+export function reconnectRepository(
+  workspaceId: string, selected: string, working: (id: string) => boolean,
+  transition: RepairTransition = (_rows, repair) => repair(),
+) {
+  return withWorkspaceLifecycleFlight(workspaceId, "restore", () =>
+    reconnectRepositoryInner(workspaceId, selected, working, transition), `reconnect:${workspaceId}:${selected}`);
+}
+
+async function reconnectRepositoryInner(
+  workspaceId: string, selected: string, working: (id: string) => boolean, transition: RepairTransition,
+) {
+  const source = getWorkspace(workspaceId);
+  const different = { status: "different" } as const;
+  if (source.placement === "cloud" || source.archivedAt != null || !path.isAbsolute(source.repoRoot) ||
+      workspacePathIsAbsent(source.path) || !path.isAbsolute(selected)) return different;
+  const returning = !workspacePathIsAbsent(source.repoRoot);
+  const old = returning ? missingLinkedRoot(source) : source.repoRoot;
+  if (!old) return different;
+  const root = await realpath(selected);
+  if (returning && root !== await realpath(source.repoRoot)) return different;
+  const all = listWorkspacesFromDb().filter(ws => ws.placement !== "cloud");
+  const oldKey = normalizePathForCompare(path.resolve(old));
+  const newKey = normalizePathForCompare(root);
+  const key = (folder: string) => normalizePathForCompare(path.resolve(folder));
+  const involved = (folder: string) => key(folder) === oldKey || key(folder) === newKey;
+  const rows = returning ? [source] : all.filter(ws => key(ws.repoRoot) === oldKey);
+  const siblings = rows.filter(ws => ws.id !== workspaceId);
+  if (!rows.some(ws => ws.id === workspaceId)) return different;
+  const checkIdle = () => {
+    const pending = listWorkspaceLifecycles().some(entry => {
+      const ws = getWorkspaceById(entry.workspaceId);
+      return ws && ws.placement !== "cloud" && involved(ws.repoRoot);
+    });
+    if (pending || [...creatingWorkspaces.values()].some(involved))
+      throw new Error("Workspace lifecycle operation in progress");
+    const busy = rows.find(ws => working(ws.id));
+    return busy && { status: "working" as const, workspace: busy };
+  };
+  const busy = checkIdle();
+  if (busy) return busy;
+  let verified = false;
+  const repair = async () => withWorktreeRegistryLock(root, async common => {
+    if (common !== path.join(root, ".git") || workspacePathIsAbsent(source.path)) return different;
+    const present = rows.filter(ws => !workspacePathIsAbsent(ws.path));
+    const changes = await movedPointers(common, old, present, returning);
+    if (!changes) return different;
+    const active = checkIdle();
+    if (active) return active;
+    if (!workspacePathIsAbsent(old)) return different;
+    verified = true;
+    repairingRepositories.add(newKey);
+    for (const pointer of changes) await replaceMovedPointer(pointer);
+    const project = returning ? projectForRoot(root)! : publishMovedRepository(old, root, rows);
+    for (const ws of rows) refreshWorktreeSeed(ws.id);
+    return {
+      status: "repaired" as const, project, workspaces: rows.map(ws => getWorkspace(ws.id)),
+      count: present.filter(ws => ws.archivedAt == null).length,
+    };
+  }, { timeoutMs: 5000 }).catch(error => {
+    if (!verified && (isGitError(error) || (error as NodeJS.ErrnoException).code === "ENOENT")) return different;
+    throw error;
+  }).finally(() => {
+    if (verified) repairingRepositories.delete(newKey);
+  });
+  // The same lifecycle admission that protects restore also fences new agent
+  // starts. Acquire all rows synchronously before the first Git read.
+  const acquire = (i: number): ReturnType<typeof repair> => i === siblings.length
+    ? transition(rows, repair)
+    : withWorkspaceLifecycleFlight(siblings[i].id, "restore", () => acquire(i + 1), `reconnect:${workspaceId}:${selected}`);
+  return acquire(0);
 }
 
 /** Reconnect the original linked checkout in place. No working file is copied,
@@ -5070,7 +5312,7 @@ export function deleteWorkspace(
     return withWorkspaceLifecycleFlight(
       opts.workspaceId,
       "delete",
-      () => deleteMissingWorkspaceRecord(opts.workspaceId),
+      () => deleteMissingWorkspaceRecord(opts, beforeMutation),
       "delete-missing",
     );
   }
@@ -5088,13 +5330,38 @@ export function deleteWorkspace(
   }, opts.expectedRepoRoot === undefined ? "delete" : `delete-from:${opts.expectedRepoRoot}`);
 }
 
-async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> {
+/** Every end of a deletion: the workspace row goes last, together with what is erased with it. */
+async function deleteWorkspaceRecord(ws: Workspace, eraseChats: DeleteOptions["eraseChats"]): Promise<void> {
+  // The copied notes are found by this row, so they go first. A failure keeps the row, and the deletion can go on later.
+  if (eraseChats) await deleteArchivedContext(contextOwner(ws));
+  deleteWorkspaceWithSettings(ws.id, () => {
+    if (eraseChats) {
+      hideChatsForErasure(workspaceChats(ws, eraseChats.keep));
+      deleteReviewComments([ws.id]);
+    }
+    deleteWorkspaceRow(ws.id);
+  });
+  removeWorktreeSeed(ws.path);
+}
+
+const journaledErasure = (payload: Record<string, unknown> | undefined): DeleteOptions["eraseChats"] => {
+  const value = payload?.eraseChats as { keep?: unknown } | undefined;
+  if (!value || typeof value !== "object") return undefined;
+  return { keep: Array.isArray(value.keep) ? value.keep.filter((id): id is string => typeof id === "string") : [] };
+};
+
+async function deleteMissingWorkspaceRecord(
+  { workspaceId, eraseChats }: DeleteOptions,
+  beforeMutation?: () => Promise<void>,
+): Promise<void> {
   const workspace = getWorkspace(workspaceId);
   const changed = () => new GitError({
     code: "VALIDATION_FAILED",
     message: "The workspace is available for use or recovery. Refresh before deleting it.",
   });
   if (!(await getWorkspaceRecoveryInfo(workspaceId)).deletable) throw changed();
+  // Only its agents are stopped, and only when their chats go too.
+  if (eraseChats) await beforeMutation?.();
   const current = getWorkspace(workspaceId);
   if (
     current.path !== workspace.path ||
@@ -5105,8 +5372,7 @@ async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> 
   ) throw changed();
   // An external volume can reconnect after this check. Retire only Zeros state
   // so the checkout and Git branch survive.
-  deleteWorkspaceWithSettings(workspaceId, () => deleteWorkspaceRow(workspaceId));
-  removeWorktreeSeed(current.path);
+  await deleteWorkspaceRecord(current, eraseChats);
 }
 
 /** Explicit snapshot disposal retains the workspace owner, conversations,
@@ -5204,6 +5470,7 @@ async function deleteWorkspaceInner(
   const repoRoot = ws.repoRoot;
   let stagedWorktree: PreparedDirectoryEviction | null = null;
   let journal = getWorkspaceLifecycle(ws.id);
+  const eraseChats = opts.eraseChats ?? journaledErasure(journal?.payload);
   if (journal?.payload.snapshotOnly === true)
     throw new GitError({
       code: "VALIDATION_FAILED",
@@ -5221,8 +5488,7 @@ async function deleteWorkspaceInner(
       });
     }
     await deleteArchiveSnapshotRef(repoRoot, ws.id);
-    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
-    removeWorktreeSeed(ws.path);
+    await deleteWorkspaceRecord(ws, eraseChats);
     return;
   }
   if (
@@ -5243,8 +5509,7 @@ async function deleteWorkspaceInner(
       });
     }
     await deleteArchiveSnapshotRef(repoRoot, ws.id);
-    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
-    removeWorktreeSeed(ws.path);
+    await deleteWorkspaceRecord(ws, eraseChats);
     return;
   }
   if (journal && journal.operation !== "delete") {
@@ -5272,8 +5537,7 @@ async function deleteWorkspaceInner(
     // Explicit removal can retire a row whose checkout AND source repo are
     // gone. There is no filesystem/branch cleanup to attempt; preserving the
     // stale row here resurrected it when the same repository was added again.
-    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
-    removeWorktreeSeed(ws.path);
+    await deleteWorkspaceRecord(ws, eraseChats);
     return;
   }
   if (!journal) {
@@ -5289,7 +5553,7 @@ async function deleteWorkspaceInner(
       archiveSnapshot: ws.archiveSnapshot ?? null,
       archivedHead: ws.archivedHead ?? null,
       adaptations: [],
-      payload: {},
+      payload: eraseChats ? { eraseChats } : {},
       includeBranch: opts.includeBranch,
       startedAt: Date.now(),
     };
@@ -5328,9 +5592,8 @@ async function deleteWorkspaceInner(
   // Drop the durable archive snapshot ref (if any) so its commit becomes
   // gc-able — best-effort, and a no-op for a workspace that was never archived.
   await deleteArchiveSnapshotRef(repoRoot, opts.workspaceId);
-  deleteWorkspaceWithSettings(opts.workspaceId, () => deleteWorkspaceRow(opts.workspaceId));
+  await deleteWorkspaceRecord(ws, eraseChats);
   stagedWorktree?.commit();
-  removeWorktreeSeed(ws.path); // drop the app-data crash-recovery seed
 }
 
 /** Scan `git status` for files in a conflict (unmerged) state. Used by

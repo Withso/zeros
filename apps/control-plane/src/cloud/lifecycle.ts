@@ -5,7 +5,7 @@
 // sandbox definition, so it can be rotated on any retry.
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { randomBytes, randomUUID } from "node:crypto";
-import { CLOUD_V2_LEASE_SECONDS, type CloudV2Compute, type CloudV2CommandResult } from "./boat.js";
+import { deleteBoatMachine, CLOUD_V2_LEASE_SECONDS, workspaceMachine, type CloudV2Compute, type CloudV2CommandResult } from "./boat.js";
 import { archiveSuspect, diskSettled, stopKeepingWrites } from "./boat-disk.js";
 import { checkoutsMatch, readyCopyCheckoutsCommand } from "./ready-copies.js";
 import type { ReadyCopyRestoreSource } from "./retention-restore-source.js";
@@ -82,6 +82,7 @@ export const CLOUD_V2_LIFECYCLE_CHANNEL = "zeros_cloud_v2_lifecycle";
 /** Each sweep starts Computer build and maintenance checks in the background;
  * one that settles this quickly found nothing long-running to do. */
 const BACKGROUND_SETTLE_MS = 1_000;
+// Keep 15 minutes until the five-minute timeout and wake controls share CLOUD_V2_SLEEP_RULES_ENABLED.
 export const CLOUD_V2_IDLE_STOP_MS = 15 * 60_000;
 /** A waiting message that no pull took, or a begun turn, with no busy report for this long stops a running workspace.
  * A live worker's long poll takes a message within a minute and a busy one reports at least every five minutes, so
@@ -133,8 +134,7 @@ export const CLOUD_V2_MAINTENANCE_ADOPT_STALE_MS = 2 * 60_000;
 
 /** Thrown inside a maintenance wake the moment a person's start has taken it over. */
 class MaintenanceReleased extends Error {}
-/** Retention: before rebuilding a workspace whose unbacked work only its machine held, the
- * machine must read as gone twice this far apart, after the resume that failed. */
+/** After a failed resume or stop, two independent reads must agree on disk loss. */
 export const CLOUD_V2_LOSS_CONFIRM_MS = 30_000;
 /** Deferred unconfirmed losses alert from this attempt on. */
 export const CLOUD_V2_LOSS_UNCONFIRMED_ALERT = 3;
@@ -209,12 +209,12 @@ export type CloudV2LifecycleDeps = {
     | "beginRestore" | "replaceSandbox" | "finishRestore" | "checkpointUnchanged" | "claimCheckpointRetry" | "beginCheckpointFork"
     | "checkpointForkCreated" | "checkpointForkGone" | "checkpointRetryNext"
     // Retention (`retention`); absent from older compositions, which never enable it.
-    | "recordStopProbe" | "restoreForkRefused" | "replaceLostSandbox" | "workspaceBranches" | "recordLostWork" | "recordUnrestoredSubmodules"
+    | "recordStopProbe" | "restoreForkRefused" | "replaceLostSandbox" | "workspaceBranches" | "recordUnrestoredSubmodules"
     | "recordStopArchiveSuspect"
     | "claimMaintenanceWake" | "beginMaintenanceStop" | "adoptMaintenance" | "maintenanceHeld" | "finishMaintenance"
     | "startRetentionClocks" | "archiveInactive" | "archiveDepartedPrivate" | "restoreReturningPrivate" | "archiveForSystem" | "clearArchiveScrub"
     | "claimBackupRemovals" | "pendingBackupRemovals" | "finishBackupRemoval" | "sweepDepartedProjects" | "deleteDepartedProjects" | "missedWakes"
-    | "accountCheckpointPrefixes" | "retireDisconnectedCopies" | "clearStaleMaintenance" | "maintenanceBacklog" | "keepLostMachine">
+    | "accountCheckpointPrefixes" | "retireDisconnectedCopies" | "clearStaleMaintenance" | "maintenanceBacklog" | "keptMachinesForDeletion" | "keptMachineRemoved">
     & Partial<Pick<CloudV2Store, "workspaceBuildWait" | "rebindToBase" | "baseWaitOver" | "deferredCreateChange" | "healCandidates" | "healDue" | "healFailed" | "wakeSucceededSince"
       | "silentWorkers" | "stopSilentWorker">>;
   /** Optional for older compositions; the shipped store always provides it. */
@@ -811,16 +811,11 @@ export class CloudV2Lifecycle {
       // A late step cannot finalize a newer stop or a newly recorded VM.
       const fence = workspace.state === "stopping" ? { stopGeneration: workspace.stopGeneration }
         : workspace.state === "deleting" ? { expectedSandboxId: workspace.boatSandboxId } : {};
-      // Retrying cannot wake or stop a VM that is gone; say so at once. With a
-      // checkpoint the next attempt restores instead.
-      if ((workspace.state === "starting" || workspace.state === "stopping") && workspace.boatSandboxId && sandboxLost(error) && !workspace.checkpoint
-        && !(this.retention && workspace.executionIntent === undefined)) {
-        await this.deps.store.transition(workspace.id, [workspace.state], "failed", { errorCode: "sandbox_missing", revoke: true, ...fence });
-      } else if ((code === "cloud_source_checkout_failed" || code === "github_access_required") && (workspace.state === "creating" || workspace.state === "starting")) {
+      if ((code === "cloud_source_checkout_failed" || code === "github_access_required") && (workspace.state === "creating" || workspace.state === "starting")) {
         await this.deps.store.transition(workspace.id, [workspace.state], "failed", { errorCode: code });
       } else if (workspace.attempts >= MAX_ATTEMPTS && !held) {
         // A restore that gives up keeps its checkpoint; Start tries again.
-        const restore = workspace.state === "starting" && workspace.restorePending && !(CLOUD_V2_CHECKPOINT_ERRORS as readonly string[]).includes(code);
+        const restore = workspace.state === "starting" && workspace.restorePending && code !== "provider_loss_unconfirmed" && !(CLOUD_V2_CHECKPOINT_ERRORS as readonly string[]).includes(code);
         await this.deps.store.transition(workspace.id, [workspace.state], "failed", { errorCode: restore ? "checkpoint_restore_failed" : code, ...fence });
       }
       else await this.deps.store.defer(workspace.id, workspace.state, Math.min(5_000 * 2 ** workspace.attempts, 5 * 60_000), { failure: true, ...fence });
@@ -923,7 +918,8 @@ export class CloudV2Lifecycle {
           const renewedAt = new Date(this.deps.now?.() ?? Date.now());
           try {
             ({ sandboxId } = await this.measure(workspace, "boat_create", () => compute.create({
-              key: workspace.id, ...(image.from ? { from: image.from } : {}), name: this.deps.sandboxName(workspace), env: boot.env,
+              ...workspaceMachine(workspace, "workspace"), key: workspace.id, requestedAt: workspace.createdAt,
+              ...(image.from ? { from: image.from } : {}), name: this.deps.sandboxName(workspace), env: boot.env,
             })));
           } catch (error) {
             // Boat refused the request itself and made nothing: the same request is refused again, so it ends now
@@ -993,8 +989,7 @@ export class CloudV2Lifecycle {
         }
         const boot = await this.boot(workspace);
         if (restoring && workspace.executionIntent && workspace.executionRestoreClaimed) {
-          await this.deps.assertExecution?.(workspace);
-          if (sandboxId) await compute.delete(sandboxId);
+          // A consumed restore claim cannot receive another credential, even if the first reply was lost.
           await this.deps.assertExecution?.(workspace);
           sandboxId = await this.replacement(workspace, sandboxId, { bootEnv: boot.env });
           if (!sandboxId) return;
@@ -1015,26 +1010,19 @@ export class CloudV2Lifecycle {
           const renewedAt = new Date(this.deps.now?.() ?? Date.now());
           try {
             await this.measure(workspace, "boat_resume", () => compute.resume(sandboxId!));
+            // Backfill labels on older machines without delaying or failing a wake.
+            void compute.label?.(sandboxId, workspaceMachine(workspace, "workspace")).catch(() => {});
             await store.markLeaseRenewed(workspace.id, sandboxId, renewedAt);
           } catch (error) {
+            if (!sandboxLost(error)) throw error;
+            await this.requireConfirmedLoss(workspace, sandboxId);
+            // A stop and another start may have won during the confirmation wait.
+            if (!await store.stopCurrent(workspace.id, workspace.stopGeneration, "starting", sandboxId)) return;
             // The provider session lives on this disk. Only Bot recovery may bind a new machine and chat.
-            if (projectless && sandboxLost(error)) {
-              if (!await this.confirmedGone(sandboxId))
-                throw Object.assign(new Error("Boat has not confirmed the machine gone"), { code: "provider_loss_unconfirmed" });
+            if (projectless || !(workspace.checkpoint || this.cleanRestore(workspace))) {
               await store.transition(workspace.id, ["starting"], "failed", { errorCode: "sandbox_missing", revoke: true,
                 expectedSandboxId: sandboxId, stopGeneration: workspace.stopGeneration });
               return;
-            }
-            if (!sandboxLost(error) || !(workspace.checkpoint || this.cleanRestore(workspace))) throw error;
-            // One 404 is not proof: the machine may hold the only copy of the latest stop's work, with
-            // no backup or only an earlier one.
-            if (this.onlyOnMachine(workspace) && !await this.confirmedGone(sandboxId)) {
-              // Deferred, never rebuilt; past a few attempts someone should look. The generic attempt
-              // bound then fails the start visibly with this code, leaving the machine untouched.
-              // The claim has already counted this attempt.
-              if (workspace.attempts >= CLOUD_V2_LOSS_UNCONFIRMED_ALERT) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
-                `[cloud-v2] resume keeps failing but Boat still has the machine; not rebuilding workspace=${workspace.id.slice(0, 8)} attempts=${workspace.attempts}`);
-              throw Object.assign(new Error("Boat has not confirmed the machine gone"), { code: "provider_loss_unconfirmed" });
             }
             if (this.cleanRestore(workspace)) {
               sandboxId = await this.cleanReplacement(workspace, sandboxId, boot.env);
@@ -1082,15 +1070,10 @@ export class CloudV2Lifecycle {
           // A fork of a copy: read back, and a copy that lacks a checkout is distrusted. The restore itself clones a
           // missing checkout (restoreCommand), or creates it from the objects it fetched (an active restore).
           if (recorded?.fork) await this.deps.readyCopies?.verifyMachine?.(recorded.fork, sandboxId).catch(() => true);
-          // Retention: in the hour before a stop's backup, a lost VM restores the last earlier one.
-          // Or a backup of this stop forked from an archive its stop left suspect: it may lack the stop's last writes.
-          const earlier = this.retention && (workspace.checkpoint?.stopGeneration !== workspace.stopGeneration || workspace.checkpointLossy === true);
-          await this.measure(workspace, "checkpoint_restore", () => this.applyCheckpoint(workspace, sandboxId!), () => earlier ? { checkpoint: "earlier" } : {});
-          if (earlier) {
-            this.deps.logger?.warn(`[cloud-v2] restored an earlier backup or checkpoint: the latest stop had none yet workspace=${workspace.id.slice(0, 8)}`);
-            await store.recordLostWork(workspace.id, "earlier");
-          }
-          if (!await store.finishRestore(workspace.id, sandboxId)) return;
+          const incomplete = workspace.checkpoint?.stopGeneration !== workspace.stopGeneration || workspace.checkpointLossy === true;
+          await this.measure(workspace, "checkpoint_restore", () => this.applyCheckpoint(workspace, sandboxId!), () => incomplete ? { checkpoint: "earlier" } : {});
+          if (!await store.finishRestore(workspace.id, sandboxId, incomplete)) return;
+          if (incomplete) this.deps.logger?.warn(`[cloud-v2] restored an earlier backup or incomplete checkpoint workspace=${workspace.id.slice(0, 8)}`);
         } else if (workspace.submodulesUnrestored?.length) await this.applyHeldSubmodules(workspace, sandboxId);
         if (!await (routed ?? route())) return;
         const delivered = await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, bootEnv));
@@ -1128,8 +1111,13 @@ export class CloudV2Lifecycle {
             }
           }
           catch (error) {
-            // Nothing is left to stop; the next wake restores the checkpoint, or under retention rebuilds without one.
-            if (!sandboxLost(error) || !(workspace.checkpoint || saved || (this.retention && workspace.executionIntent === undefined))) throw error;
+            if (!sandboxLost(error)) throw error;
+            await this.requireConfirmedLoss(workspace, sandboxId);
+            if (!(workspace.checkpoint || saved || (this.retention && workspace.executionIntent === undefined))) {
+              await store.transition(workspace.id, ["stopping"], "failed", { errorCode: "sandbox_missing", revoke: true,
+                expectedSandboxId: sandboxId, stopGeneration: workspace.stopGeneration });
+              return;
+            }
           }
         }
         // Credentials go only with this stop's own completion. Retention keeps
@@ -1143,7 +1131,12 @@ export class CloudV2Lifecycle {
         if (workspace.restorePending && !sandboxId) sandboxId = await this.replacement(workspace, undefined, { find: true });
         // A retry's fork first: finding one whose reply was lost needs its source.
         if (workspace.checkpointRetryFork) await this.removeFork(workspace, workspace.checkpointRetryFork);
-        if (sandboxId) await compute.delete(sandboxId);
+        const kept = await store.keptMachinesForDeletion(workspace.id);
+        for (const machine of kept) {
+          await deleteBoatMachine(compute, machine, workspaceMachine(workspace, "workspace"));
+          await store.keptMachineRemoved(workspace.id, machine);
+        }
+        if (sandboxId && !kept.includes(sandboxId)) await deleteBoatMachine(compute, sandboxId, workspaceMachine(workspace, "workspace"));
         // Every checkpoint object, including any a crashed upload left behind.
         await this.deps.checkpoints?.storage.prune(workspace.id);
         // An upload whose outcome is unknown may still land; prune again once it
@@ -1181,21 +1174,14 @@ export class CloudV2Lifecycle {
       const begun = await store.beginRestore(workspace.id, lost,
         { attempt: next, name: `${this.deps.sandboxName(workspace)}-r${next.slice(0, 8)}`, env: options.bootEnv ?? (await this.boot(workspace)).env,
           ...(fixtureImage ? { stockFixture: true } : {}),
-          ...(fork ? { fork: fork.machineId } : {}) });
+          ...(fork ? { fork: fork.machineId } : {}), stopGeneration: workspace.stopGeneration });
       if (begun === "no_computer") {
         await store.transition(workspace.id, ["starting"], "failed", { errorCode: "cloud_computer_build_required" });
         return null;
       }
       if (!begun) return null;
       ({ attempt, create: request } = begun);
-      // Boat may keep a record of the expired VM. One that may hold the latest stop's work, which the
-      // earlier backup does not, is kept instead (its loss was already confirmed twice).
-      if (lost && !this.onlyOnMachine(workspace)) await compute.delete(lost).catch(() => {});
-      else if (lost) {
-        await store.keepLostMachine(workspace.id, lost);
-        (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
-          `[cloud-v2] restored an earlier backup; the machine that may hold later work was kept workspace=${workspace.id.slice(0, 8)}`);
-      }
+      if (lost) await compute.stop(lost).catch(() => {});
     }
     if (!attempt || !request) return null;
     // This step's apply reads it; a later step reads the claimed row instead.
@@ -1206,7 +1192,7 @@ export class CloudV2Lifecycle {
     if ((this.deps.now?.() ?? Date.now()) - Date.parse(requestedAt) < CREATE_KEY_MS) {
       const create = async () => {
         if (body.fork) {
-          try { return await compute.fork(body.fork, { key: `restore-fork:${workspace.id}:${attempt}`, ttlSeconds: CLOUD_V2_LEASE_SECONDS }); }
+          try { return await compute.fork(body.fork, { ...workspaceMachine(workspace, "workspace"), key: `restore-fork:${workspace.id}:${attempt}`, ttlSeconds: CLOUD_V2_LEASE_SECONDS }); }
           catch (error) {
             // Refused before making anything: this attempt creates from the Cloud Computer instead, for good.
             if (!neverCreated(error)) throw error;
@@ -1214,7 +1200,8 @@ export class CloudV2Lifecycle {
             this.deps.logger?.warn(`[cloud-v2] ready copy fork refused for a restore; creating from the Cloud Computer (${errorCode(error)})`);
           }
         }
-        return compute.create({ key: `restore:${workspace.id}:${attempt}`, name: body.name, env: body.env, ...(body.from ? { from: body.from } : {}) });
+        return compute.create({ ...workspaceMachine(workspace, "workspace"), key: `restore:${workspace.id}:${attempt}`, requestedAt,
+          name: body.name, env: body.env, ...(body.from ? { from: body.from } : {}) });
       };
       ({ sandboxId } = workspace.state === "starting" ? await this.measure(workspace, "boat_create", create) : await create());
     } else if (body.fork) {
@@ -1539,8 +1526,10 @@ export class CloudV2Lifecycle {
           catch (error) { if (!sandboxLost(error)) throw error; }
         }
         const up = state === "running" || state === "idle";
-        // Boat may answer a deleted machine's record instead of a 404: gone, as either way.
-        if (state === "deleted") state = null;
+        if (candidate.boatSandboxId && (state === "deleted" || state === null)) {
+          if (!await this.confirmedGone(candidate.boatSandboxId)) continue;
+          state = null;
+        }
         // Starting, stopping or resuming on Boat's side: looked at again on a later scan.
         if (state !== null && !up && state !== "archived") continue;
         // Retention's 14-day clock counts from Boat's own stop.
@@ -1729,7 +1718,12 @@ export class CloudV2Lifecycle {
     // archiving before making anything (boat-fake.ts, "Boat refuses a fork of a machine still archiving").
     let inspected: { name: string | null; state: string };
     try { inspected = await this.deps.compute.inspect(source); }
-    catch (error) { if (!sandboxLost(error)) throw error; await this.retriesExhausted(row, retry, "checkpoint_failed"); return true; }
+    catch (error) {
+      if (!sandboxLost(error)) throw error;
+      if (await this.confirmedGone(source)) await this.retriesExhausted(row, retry, "checkpoint_failed");
+      else await store.checkpointRetryNext(row.id, retry.generation, { at: new Date(now + ARCHIVING_RECHECK_MS) });
+      return true;
+    }
     if (inspected.state !== "archived") {
       // A stop Boat accepted but then failed left the VM running; Boat's own
       // guard still refuses one that would lose writes.
@@ -1762,7 +1756,7 @@ export class CloudV2Lifecycle {
     let forking = true;
     try {
       let sandboxId: string;
-      try { ({ sandboxId } = await this.deps.compute.fork(source, { key: forkKey(row.id, attempt), ...(fork.name ? { name: fork.name } : {}), ttlSeconds: FORK_TTL_SECONDS })); }
+      try { ({ sandboxId } = await this.deps.compute.fork(source, { ...workspaceMachine(row, "backup-copy"), key: forkKey(row.id, attempt), ...(fork.name ? { name: fork.name } : {}), ttlSeconds: FORK_TTL_SECONDS })); }
       catch (error) { absent = neverCreated(error); throw error; }
       forking = false;
       fork.sandboxId = sandboxId;
@@ -1788,7 +1782,7 @@ export class CloudV2Lifecycle {
     } catch (error) {
       code = checkpointCode(error);
       // Nothing is left to fork from, and a stopped disk never shrinks.
-      final = (forking && sandboxLost(error)) || code === "checkpoint_too_large" || unsafe;
+      final = (forking && sandboxLost(error) && await this.confirmedGone(source)) || code === "checkpoint_too_large" || unsafe;
       if (unsafe) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
         `[cloud-v2] backup fork refused: its worker unit is on (left enabled at the stop) workspace=${row.id.slice(0, 8)}`);
       if (!(CLOUD_V2_CHECKPOINT_ERRORS as readonly string[]).includes(errorCode(error)))
@@ -1821,7 +1815,7 @@ export class CloudV2Lifecycle {
     if (!sandboxId) {
       if ((this.deps.now?.() ?? Date.now()) - Date.parse(fork.requestedAt) < CREATE_KEY_MS) {
         // The same key returns the fork it made, if it made one.
-        try { ({ sandboxId } = await compute.fork(fork.source, { key: forkKey(workspace.id, fork.attempt), ...(fork.name ? { name: fork.name } : {}), ttlSeconds: FORK_TTL_SECONDS })); }
+        try { ({ sandboxId } = await compute.fork(fork.source, { ...workspaceMachine(workspace, "backup-copy"), key: forkKey(workspace.id, fork.attempt), ...(fork.name ? { name: fork.name } : {}), ttlSeconds: FORK_TTL_SECONDS })); }
         catch (error) { if (!neverCreated(error)) throw error; }
       // With ready copies many VMs share one fork name, so a name could find
       // another workspace's fork; only its key is trusted, and its lease ends it.
@@ -1833,7 +1827,7 @@ export class CloudV2Lifecycle {
         `[cloud-v2] backup fork leaked (provider_not_found) workspace=${workspace.id.slice(0, 8)} source=${fork.source}`);
       else this.deps.logger?.warn("[cloud-v2] checkpoint fork unrecoverable (provider_not_found)");
     }
-    if (sandboxId) await compute.delete(sandboxId);
+    if (sandboxId) await deleteBoatMachine(compute, sandboxId, workspaceMachine(workspace, "backup-copy"));
     await store.checkpointForkGone(workspace.id, fork.attempt);
   }
 
@@ -1872,32 +1866,27 @@ export class CloudV2Lifecycle {
     return this.retention && !workspace.botParent?.projectless && (workspace.stopProbe === "clean" || !workspace.checkpoint) && !workspace.restorePending && workspace.executionIntent === undefined;
   }
 
-  /** The latest stop may have left work off GitHub and no backup holds it: only the machine might. */
-  private unbacked(workspace: CloudV2LifecycleWorkspace): boolean {
-    return this.cleanRestore(workspace) && workspace.stopProbe !== "clean";
-  }
-
-  /** The machine may hold the latest stop's work and nothing else does: there is no backup, or only
-   * one from an earlier stop. Its loss is confirmed twice and it is never deleted. */
-  private onlyOnMachine(workspace: CloudV2LifecycleWorkspace): boolean {
-    return this.retention && workspace.stopProbe !== "clean" && !workspace.restorePending && workspace.executionIntent === undefined
-      && (!workspace.checkpoint || workspace.checkpoint.stopGeneration !== workspace.stopGeneration);
+  private async requireConfirmedLoss(workspace: CloudV2LifecycleWorkspace & { attempts: number }, sandboxId: string): Promise<void> {
+    if (await this.confirmedGone(sandboxId).catch(() => false)) return;
+    if (workspace.attempts >= CLOUD_V2_LOSS_UNCONFIRMED_ALERT) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+      `[cloud-v2] ${workspace.state === "starting" ? "resume" : "stop"} keeps failing but Boat still has the machine; not rebuilding workspace=${workspace.id.slice(0, 8)} attempts=${workspace.attempts}`);
+    throw Object.assign(new Error("Boat has not confirmed the machine gone"), { code: "provider_loss_unconfirmed" });
   }
 
   /** Two inspect reads CLOUD_V2_LOSS_CONFIRM_MS apart both report the machine gone: not found,
-   * deleted, or archived with no snapshot left (Boat's own snapshotAvailable; an expired disk still
-   * reads archived). An archived machine whose snapshot is available is never gone, whatever a
-   * resume said. */
+   * deleted, or archived with no snapshot left. An explicit snapshot verdict wins over the
+   * expiry timestamp. An archived machine with neither field is still unconfirmed. */
   private async confirmedGone(sandboxId: string, seen?: (inspected: Awaited<ReturnType<CloudV2Compute["inspect"]>>) => void): Promise<boolean> {
     const gone = async () => {
       try {
         const inspected = await this.deps.compute.inspect(sandboxId);
         seen?.(inspected);
-        return inspected.state === "deleted" || (inspected.state === "archived" && inspected.snapshotAvailable === false);
+        if (inspected.state !== "archived") return inspected.state === "deleted";
+        return inspected.snapshotAvailable === undefined ? inspected.dataExpiredAt != null : !inspected.snapshotAvailable;
       } catch (error) { if (sandboxLost(error)) return true; throw error; }
     };
     if (!await gone()) return false;
-    await (this.deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(CLOUD_V2_LOSS_CONFIRM_MS);
+    await this.pause(CLOUD_V2_LOSS_CONFIRM_MS);
     return gone();
   }
 
@@ -1914,7 +1903,7 @@ export class CloudV2Lifecycle {
     let sandboxId: string | null = null;
     let emptyRepositoryIds: string[] | null = null;
     if (source) {
-      try { ({ sandboxId } = await compute.fork(source.machineId, { key, ttlSeconds: CLOUD_V2_LEASE_SECONDS })); }
+      try { ({ sandboxId } = await compute.fork(source.machineId, { ...workspaceMachine(workspace, "workspace"), key, ttlSeconds: CLOUD_V2_LEASE_SECONDS })); }
       catch (error) {
         if (!neverCreated(error)) throw error;
         this.deps.logger?.warn(`[cloud-v2] ready copy fork refused for a restore; creating from the Cloud Computer (${errorCode(error)})`);
@@ -1927,7 +1916,8 @@ export class CloudV2Lifecycle {
       // workspace's earlier build, whose snapshot is gone once a newer one is live.
       const image = fixtureImage ?? await store.pinRestoreImage(workspace.id);
       if (!image) { await store.transition(workspace.id, ["starting"], "failed", { errorCode: "cloud_computer_build_required" }); return null; }
-      ({ sandboxId } = await compute.create({ key: `${key}:create`, name: `${this.deps.sandboxName(workspace)}-c${workspace.stopGeneration}`, env: bootEnv,
+      ({ sandboxId } = await compute.create({ ...workspaceMachine(workspace, "workspace"), key: `${key}:create`, requestedAt: workspace.updatedAt,
+        name: `${this.deps.sandboxName(workspace)}-c${workspace.stopGeneration}`, env: bootEnv,
         ...(image.from ? { from: image.from } : {}) }));
       if (image.prune.length || !image.from) await this.prepareImage(sandboxId, image);
       if (!image.checkout) {
@@ -1936,12 +1926,10 @@ export class CloudV2Lifecycle {
       }
     }
     await this.restoreBranches(workspace, sandboxId);
-    // A machine that may hold unbacked work is never deleted here: if it is truly gone this
-    // would do nothing, and if Boat was wrong it is the only copy. It is kept on the row instead.
-    if (lost && !this.unbacked(workspace)) await compute.delete(lost).catch(() => {});
-    else if (lost) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
-      `[cloud-v2] rebuilt a workspace whose machine is gone without a backup; the machine was kept workspace=${workspace.id.slice(0, 8)}`);
-    if (!await store.replaceLostSandbox(workspace.id, lost, sandboxId, new Date(this.deps.now?.() ?? Date.now()), emptyRepositoryIds)) return null;
+    if (!await store.replaceLostSandbox(workspace.id, lost, sandboxId, new Date(this.deps.now?.() ?? Date.now()), emptyRepositoryIds, workspace.stopGeneration)) return null;
+    if (lost) await compute.stop(lost).catch(() => {});
+    if (workspace.stopProbe !== "clean") (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
+      `[cloud-v2] rebuilt a workspace whose machine is gone without a backup workspace=${workspace.id.slice(0, 8)}`);
     emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase: "checkpoint_restore",
       durationMs: Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), checkpoint: "none" });
     return sandboxId;

@@ -19,7 +19,7 @@ const organization = vi.hoisted(() => ({ active: null as null | { id: string; is
 vi.mock("../agent-history-client", async (original) => ({
   ...(await original<typeof import("../agent-history-client")>()),
   loadFullTranscript,
-  dbDeleteChat: async () => {},
+  dbDeleteUnusedChat: async () => {},
 }));
 vi.mock("../composer-text-attachment-delivery", () => ({ deliverTextAttachmentToChat: attach, trackPendingTextAttachmentDelivery: () => {} }));
 vi.mock("../../../shared/ui/primitives/elements", async (original) => ({

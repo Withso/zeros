@@ -1782,3 +1782,41 @@ describe("connecting again by itself", () => {
     expect(listed(service)).toBe(false);
   });
 });
+
+it("keeps the last view across fast switches and pauses only after the screen stays locked or hidden", async () => {
+  const { service, events, sent, hold, carrier } = await connectedService();
+  const a = { hostId: HOST, workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() };
+  const b = { ...a, chatId: crypto.randomUUID() };
+  const focus = () => events().filter(e => e.kind === "focus").map(e => e.chats);
+  const address = ({ workspaceId, chatId }: typeof a) => ({ workspaceId, chatId });
+  expect(sent.some(f => f.type === "chat-focus")).toBe(false);
+  service.watch(OWNER, [HOST], [a]);
+  await until(() => focus().length === 1, "first view");
+  hold.type = "chat-focus";
+  service.watch(OWNER, [HOST], [b]);
+  await until(() => hold.held, "second view");
+  service.watch(OWNER, [HOST], [a]);
+  hold.type = null;
+  carrier.release();
+  await until(() => focus().length === 3, "back to the first");
+  expect(focus()).toEqual([[address(a)], [address(b)], [address(a)]]);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    service.watch(OWNER, [], [a], true);
+    vi.advanceTimersByTime(1500);
+    service.watch(OWNER, [HOST], [a]);
+    vi.advanceTimersByTime(2000);
+    service.locked(true);
+    vi.advanceTimersByTime(1999);
+    expect(sent.filter(f => f.type === "chat-focus")).toHaveLength(3);
+    vi.advanceTimersByTime(1);
+  } finally { vi.useRealTimers(); }
+  await until(() => focus().length === 4, "locked");
+  service.watch(OWNER, [], [a], true);
+  service.locked(false);
+  service.watch(OWNER, [HOST], [a]);
+  await until(() => focus().length === 5, "visible again");
+  service.watch(OWNER, [HOST]);
+  await until(() => focus().length === 6, "disabled");
+  expect(focus().slice(3)).toEqual([[], [address(a)], null]);
+});

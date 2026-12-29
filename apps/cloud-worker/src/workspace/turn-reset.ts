@@ -1,18 +1,21 @@
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdtemp, open, readlink, rename, rm, rmdir, symlink, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import type { TurnResetHost } from "@zeros/protocol/turns";
+import { regularTurnBlob, type TurnResetHost } from "@zeros/protocol/turns";
 import { CheckedFiles, descriptorPath } from "./checked-files";
 import { commandRunner, type CommandOptions } from "./commands";
 import { WorkspaceError, type WorkspaceScope } from "./scope";
 import { withResetIndex } from "./turn-reset-index";
 
 const LIMIT = 64 * 1024 * 1024;
+/** Letters that aren't UTF-8 would come back from a merge as �, so such a file counts as binary. */
+const mergeableText = (bytes: Buffer) => ({ text: bytes.toString("utf8"), isBinary: bytes.includes(0) || !isUtf8(bytes) });
 const oid = (value: string) => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value) ? value : null;
 
-export function turnResetHost(scope: WorkspaceScope, snapshot: TurnResetHost["snapshot"]): TurnResetHost {
+export function turnResetHost(scope: WorkspaceScope, snapshot: TurnResetHost["snapshot"], identities?: ReadonlySet<string>): TurnResetHost {
   const checked = new CheckedFiles(scope), run = commandRunner(scope.root);
   const available = new Map<string, Promise<boolean>>();
   const git = async (args: string[], options: CommandOptions = {}) =>
@@ -73,7 +76,7 @@ export function turnResetHost(scope: WorkspaceScope, snapshot: TurnResetHost["sn
     }
   };
   const contentOid = async (path: string, contents: Buffer | null) => contents === null ? null :
-    oid((await git(["hash-object", `--path=${scope.relative(path)}`, "--stdin"], { input: contents })).trim());
+    revision((await git(["hash-object", `--path=${scope.relative(path)}`, "--stdin"], { input: contents })).trim());
   const diskBlobOid = async (path: string) => contentOid(path, await read(path));
   const revision = (value: string) => {
     if (!oid(value)) throw new WorkspaceError("VALIDATION_FAILED", "Invalid turn snapshot.");
@@ -82,7 +85,7 @@ export function turnResetHost(scope: WorkspaceScope, snapshot: TurnResetHost["sn
   const readDiskText: TurnResetHost["readDiskText"] = async path => {
     try {
       const data = await read(path);
-      return data ? { text: data.toString("utf8"), isBinary: data.includes(0) } : null;
+      return data && mergeableText(data);
     } catch { return null; }
   };
   const restore = async (path: string, rev: string | null, expected?: string | null, stagedOid?: string) => {
@@ -120,11 +123,18 @@ export function turnResetHost(scope: WorkspaceScope, snapshot: TurnResetHost["sn
       if (!checking) { checking = git(["cat-file", "-e", `${revision(rev)}^{tree}`]).then(() => true, () => false); available.set(rev, checking); }
       return checking;
     },
-    blobOid: async (rev, path) => oid((await git(["rev-parse", `${revision(rev)}:${scope.relative(path)}`]).catch(() => "")).trim()),
+    blobOid: async (rev, path) => regularTurnBlob(await git(["ls-tree", "-z", revision(rev), "--", `:(literal)${scope.relative(path)}`])),
     indexBlobOid: async path => oid((await git(["rev-parse", `:0:${scope.relative(path)}`]).catch(() => "")).trim()),
+    canReset: async path => {
+      let info;
+      try { info = await lstat(scope.path(path)); }
+      catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+      if (!info.isFile()) throw new WorkspaceError("VALIDATION_FAILED", "This path is not a regular file.");
+      return !identities?.has(`${info.dev}:${info.ino}`);
+    },
     diskBlobOid, readDiskText,
     showText: async (rev, path) => {
-      try { const text = await git(["show", `${revision(rev)}:${scope.relative(path)}`]); return { text, isBinary: text.includes("\0") }; }
+      try { return mergeableText((await run("git", ["show", `${revision(rev)}:${scope.relative(path)}`], { maxBuffer: LIMIT, binary: true })).bytes!); }
       catch { return null; }
     },
     restoreIndex: (path, rev) => git(["restore", `--source=${revision(rev)}`, "--staged", "--", `:(literal)${scope.relative(path)}`]),

@@ -52,6 +52,7 @@ const WORKSPACE_MUTATIONS = new Set([
   "workspace.restore",
   "workspace.recover",
   "workspace.locate",
+  "workspace.reconnectRepository",
   "workspace.deleteSnapshot",
   "workspace.delete",
   "workspace.deleteFromRepository",
@@ -155,6 +156,7 @@ export const LONG_LIFECYCLE_OPS = new Set([
   "workspace.restore",
   "workspace.recover",
   "workspace.locate",
+  "workspace.reconnectRepository",
   "workspace.archive",
   "workspace.continueOnNewBranch",
 
@@ -170,11 +172,19 @@ export const LONG_LIFECYCLE_OPS = new Set([
   "project.reconcileGithubRemote",
 ]);
 
+/** A removed repository or workspace took chats with it. */
+const deletedChats = (op: string, result: unknown): boolean =>
+  (op === "project.remove" || op.startsWith("workspace.delete")) && !!result && typeof result === "object" &&
+  Number((result as { chats?: unknown }).chats) > 0;
+
 /** Normally skip the caller's refetch. Settings writes need an echo because the response carries the layer, not resolved settings. */
 export function dbChangedIncludesOriginator(op: string, result?: unknown): boolean {
   return (
     // The engine can rename a workspace as a side effect of the chat save.
     (CHAT_MUTATIONS.has(op) && chatMutationTitledWorkspaces(result).length > 0) ||
+    // The engine chose which chats go, or archived a tab that the window had dropped.
+    deletedChats(op, result) ||
+    (op === "chats.delete" && !!result && typeof result === "object" && (result as { archived?: unknown }).archived === true) ||
     CODE_REVIEW_MUTATIONS.has(op) ||
     LONG_LIFECYCLE_OPS.has(op) ||
     SETTINGS_MUTATIONS.has(op) ||
@@ -201,11 +211,15 @@ export function chatMutationTitledWorkspaces(result: unknown): string[] {
 }
 
 export function dbChangedKinds(op: string, result?: unknown): string[] | null {
+  if (deletedChats(op, result)) return op === "project.remove" ? ["projects", "chats"] : ["workspaces", "chats"];
   if (CODE_REVIEW_MUTATIONS.has(op)) return ["codeReview"];
   if (op === "design.transaction.apply" && result && typeof result === "object" &&
       (result as { result?: { dryRun?: boolean } }).result?.dryRun === true) return null;
   if (CHAT_MUTATIONS.has(op))
     return chatMutationTitledWorkspaces(result).length > 0 ? ["chats", "workspaces"] : ["chats"];
+  if (op === "workspace.reconnectRepository")
+    return (result as { status?: string } | undefined)?.status === "repaired"
+      ? ["projects", "workspaces", "chats", "settings"] : null;
   if (op === "project.reconcileGithubRemote")
     return result && typeof result === "object" && (result as { changed?: boolean }).changed === true
       ? ["projects", "workspaces"] : null;
