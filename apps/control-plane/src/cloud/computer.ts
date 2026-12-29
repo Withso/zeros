@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { z } from "zod";
 import { withSystemTx, type Tx } from "../db.js";
+import { organizationPlansEnabled } from "../db-context.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { anyRow } from "./sweep-probe.js";
 import { HttpError } from "../authz.js";
@@ -274,11 +275,24 @@ const LEGACY_RELEASABLE = sql`c.legacy_build_id IS NOT NULL AND c.base_live_at <
  * nothing of it runs in the Cloud. */
 const cloudProjectIn = (organization: SqlFragment) => sql`EXISTS (SELECT 1 FROM cloud_projects p
   JOIN cloud_project_repositories r ON r.project_id = p.id WHERE p.org_id = ${organization})`;
+// Resolve each assigned ID once in the sweep snapshot. The common rule still handles
+// missing and expired assignments. Keep the join out of the plan when the switch is off.
+const SWEEP_PLANS = sql`LEFT JOIN (
+         WITH resolved AS MATERIALIZED (
+           SELECT org_id, organization_plan_rules(org_id) AS rules
+           FROM organization_plans WHERE nullif(current_setting('app.organization_plans', true), '') IS NOT NULL
+         )
+         SELECT * FROM resolved
+       ) plan ON plan.org_id = o.id`;
 /** Organizations the base sweep may give a base (sweepCandidates), without its order and page. */
-const BASE_SWEEP_CANDIDATES = sql`FROM organizations o
+export function baseSweepCandidates(pool: pg.Pool): SqlFragment {
+  const plans = organizationPlansEnabled(pool);
+  return sql`FROM organizations o
+       ${plans ? SWEEP_PLANS : sql``}
        LEFT JOIN cloud_v2_computers c ON c.org_id = o.id
        LEFT JOIN cloud_v2_computer_builds live ON live.id = c.active_build_id AND live.org_id = o.id AND live.state = 'succeeded'
-       WHERE o.deleted_at IS NULL AND o.lifecycle_status = 'active' AND cloud_organization_enabled(o)
+       WHERE o.deleted_at IS NULL AND o.lifecycle_status = 'active'
+         AND ${plans ? sql`cloud_organization_enabled_with_rules(o, plan.rules)` : sql`cloud_organization_enabled(o)`}
          AND (NOT o.is_personal OR ${cloudProjectIn(sql`o.id`)})
          AND NOT (coalesce(live.base_only, false) AND c.snapshot_name IS NOT NULL)
          AND NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds q WHERE q.org_id = o.id AND q.state IN ('queued','building'))
@@ -293,6 +307,7 @@ const BASE_SWEEP_CANDIDATES = sql`FROM organizations o
          AND (${cloudProjectIn(sql`o.id`)}
            OR EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.org_id = o.id
              AND (w.state <> 'deleted' OR coalesce(w.active_at, w.created_at) > clock_timestamp() - interval '30 days')))`;
+}
 const build = (row: Row): CloudV2Build => ({
   id: row.id, organizationId: row.org_id, version: row.version, recipe: row.recipe, state: row.state,
   builderSandboxId: row.builder_sandbox_id, snapshotId: row.snapshot_id, errorCode: row.error_code, createdBy: row.created_by,
@@ -686,7 +701,7 @@ export class CloudV2Computers {
   async sweepCandidates(limit: number): Promise<{ organizationId: string; installScript: string | null }[]> {
     if (!this.options.readyCopies) return [];
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; install_script: string | null }>(
-      `SELECT o.id, c.install_script ${BASE_SWEEP_CANDIDATES.text}
+      `SELECT o.id, c.install_script ${baseSweepCandidates(this.pool).text}
        ORDER BY (SELECT max(coalesce(w.active_at, w.created_at)) FROM cloud_v2_workspaces w WHERE w.org_id = o.id) DESC NULLS LAST, o.id
        LIMIT $1`, [limit]));
     return rows.map(row => ({ organizationId: row.id, installScript: row.install_script }));
@@ -1036,7 +1051,7 @@ export class CloudV2Computers {
    * The sweep probe's expression, from the same sources; with ready copies off the sweep does nothing. */
   basesDue(): SqlFragment {
     if (!this.options.readyCopies) return sql`false`;
-    return anyRow([sql`FROM cloud_v2_computers c WHERE ${LEGACY_RELEASABLE}`, BASE_SWEEP_CANDIDATES]);
+    return anyRow([sql`FROM cloud_v2_computers c WHERE ${LEGACY_RELEASABLE}`, baseSweepCandidates(this.pool)]);
   }
 
   /** `holdShared`: the shared base for the pinned runtime is being built, so an automatic base with no install script
