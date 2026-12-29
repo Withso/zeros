@@ -228,12 +228,13 @@ export class DriveStore {
     };
   }
 
-  private async apply(op: Operation, data?: Uint8Array, mark?: Mark): Promise<Answer> {
+  private async apply(op: Operation, data?: Uint8Array, mark?: Mark, expected?: string): Promise<Answer> {
     const { drive, saveId } = op;
     const view = this.view(drive);
     const prepared = prepare(view, op, Date.now(), localLimits);
     if ("answer" in prepared) return prepared.answer;
     const { head, read, merge } = prepared;
+    if (expected && head?.id !== expected) return { result: "kept", saved: null, newest: head ?? null };
     let current: Uint8Array | undefined, original: Uint8Array | undefined;
     if (merge) {
       original = await this.contents(merge.start).catch(() => undefined);
@@ -486,13 +487,7 @@ export class DriveStore {
   restore(drive: string, id: string, writer: Writer, saveId: string, expected?: string) {
     return this.attempt(
       drive,
-      () => {
-        if (expected) {
-          const head = this.head(this.version(id).file_id, drive);
-          if (head.id !== expected) return { result: "kept", saved: null, newest: head };
-        }
-        return this.apply({ operation: "restore", drive, id, writer, saveId });
-      },
+      () => this.apply({ operation: "restore", drive, id, writer, saveId }, undefined, undefined, expected),
       () =>
         this.db
           .prepare(entries + " WHERE f.id=(SELECT file_id FROM drive_versions WHERE id=?) AND f.drive_id=?")
