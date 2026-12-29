@@ -198,7 +198,6 @@ const ALLOWED_COMMANDS = new Set<string>([
   "updater_install",
   "updater_status",
   "updater_require",
-  "updater_release_candidates",
   "remote_hosts_feature",
   "remote_hosts_list",
   "remote_hosts_mac_access",
