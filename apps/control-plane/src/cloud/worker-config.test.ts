@@ -65,6 +65,14 @@ it("keeps the silent worker stop off until a deployment opts in, and refuses amb
   expect(loadConfig({ ...base, CLOUD_V2_SILENT_WORKER_STOP_ENABLED: "false" }).cloudV2?.silentWorkerStop).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_SILENT_WORKER_STOP_ENABLED: "1" })).toThrow("CLOUD_V2_SILENT_WORKER_STOP_ENABLED");
 });
+it("requires explicit opt-in for agent progress and rejects ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.agentProgress).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_AGENT_PROGRESS_ENABLED: " TRUE " }).cloudV2?.agentProgress).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_AGENT_PROGRESS_ENABLED: "false" }).cloudV2?.agentProgress).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_AGENT_PROGRESS_ENABLED: "1" })).toThrow("CLOUD_V2_AGENT_PROGRESS_ENABLED");
+});
 it("keeps the worker watchdog off until a deployment opts in, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

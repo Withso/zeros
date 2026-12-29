@@ -937,7 +937,7 @@ export class CloudExecutionContexts {
       return withSystemTx(this.pool, async tx => {
         const workspace = await this.worker(tx, identity, true, true);
         if (initial.contexts.some(context => context.kind === "turn"))
-          await revokeStaleBackgroundTurns(tx, workspace.worker_token_hash, identity.bootId, ids, sharedFollowUps);
+          await revokeStaleBackgroundTurns(tx, workspace.worker_token_hash, identity.bootId, ids, sharedFollowUps, this.deps.authority.agentProgress);
         const leases: Array<{ contextId: string; expiresAt: number } | { contextId: string; refused: CloudV2ContextReason }> = [];
         // Authority triggers take context locks in UUID order too.
         for (const id of [...ids].sort()) {
