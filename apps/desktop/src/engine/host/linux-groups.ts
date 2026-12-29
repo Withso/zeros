@@ -293,8 +293,10 @@ export class HostGroups {
       // As it is now.
       const one: HostGroups["tried"][number] | undefined = this.program(id);
       if (one?.start !== start || one.holds < LITTLE || !this.may(one) || !this.inside(id, group)) continue;
-      // What was freed can show already, so it is taken off only from what was missing before. Also where a number can't be read.
-      if (!(lacks > freed && this.memory([]).lacks > 0)) break;
+      // What was freed can show already, so it is taken off only from what was missing before the first one. Also where a number can't be read.
+      const still = this.memory([]).lacks;
+      if (!freed) lacks = Math.min(lacks, still);
+      if (!(lacks > freed && still > 0)) break;
       this.tried.push(one);
       this.deps.kill(id, "SIGKILL");
       one.sent = this.deps.now();

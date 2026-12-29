@@ -235,6 +235,15 @@ it.each([[60, [25, 26]], [360, [25, 26]], [409, [25, 26]], [411, [25]]])("ends a
   expect(c.ended).toEqual(ended);
 });
 
+// 350 MB were missing when it looked. Then 250 are, for which the 300 MB of the first one are enough, or none, or it can't be read.
+it.each([[160, [25]], [411, []], [NaN, []]])("goes by what is still missing right before the first one: %d MB available", async (available, ended) => {
+  const c = builds();
+  c.memory(8_192, 60);
+  await c.looks(1);
+  await c.fails(file => { if (file.endsWith("pressure/memory")) c.memory(8_192, available); }, () => c.looks(1));
+  expect(c.ended).toEqual(ended);
+});
+
 it("has run the choice before memory is gone, and ends nothing with that", async () => {
   const c = builds(), end = vi.spyOn(HostGroups.prototype as unknown as { end: () => boolean }, "end");
   onTestFinished(() => end.mockRestore());
