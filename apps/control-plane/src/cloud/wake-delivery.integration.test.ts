@@ -15,6 +15,7 @@ import { CloudV2Store } from "./store.js";
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const sandbox = "bx_wake1234", KEY = 2;
 const sealed = (keyVersion: number) => ({ version: 1, keyVersion, ciphertext: "fixture" });
+const late = /^(?:zeros-psi-before-(?:io|cpu)-(?:some|full)-\d+\n){0,4}zeros-wake-late\n(?:zeros-psi-after-(?:io|cpu)-(?:some|full)-\d+\n){0,4}(?:zeros-ran-\d+\n)?$/;
 const TODAY = ["resume", "install", "host", "sign-in"], ONE = ["resume", "one command"];
 
 /** The real commands on a real shell, and the real store. A worker says hello with the sign-in it was started with, and a
@@ -127,7 +128,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
       await lostThenDelivered();
       if (signedIn !== null) expect(await hello(signedIn)).toBe(true);
       const good = vm.startedWith(), starts = vm.starts();
-      expect((await vm.exec(held.at(-1)!)).stdout).toMatch(/^zeros-wake-late\n(?:zeros-ran-\d+\n)?$/);
+      expect((await vm.exec(held.at(-1)!)).stdout).toMatch(late);
       expect([vm.startedWith(), vm.starts(), vm.read("home/.config/zeros/worker-token")]).toEqual([good, starts, good]);
       expect(await hello()).toBe(true);
       expect(await state()).toBe("running");
@@ -139,7 +140,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     await stopAndStart(); await look();
     expect(calls).toEqual(ONE);
     const good = vm.startedWith();
-    expect((await vm.exec(held.at(-1)!)).stdout).toMatch(/^zeros-wake-late\n(?:zeros-ran-\d+\n)?$/);
+    expect((await vm.exec(held.at(-1)!)).stdout).toMatch(late);
     expect(vm.startedWith()).toBe(good);
     expect(await hello()).toBe(true);
     expect(await state()).toBe("running");
@@ -302,7 +303,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     await look();
     expect(calls).toEqual(TODAY);
     // The first command once more, late: the two commands' sign-in stays.
-    expect((await vm.exec(delivered[0]!)).stdout).toMatch(/^zeros-wake-late\n(?:zeros-ran-\d+\n)?$/);
+    expect((await vm.exec(delivered[0]!)).stdout).toMatch(late);
     expect(vm.startedWith()).not.toBe(first);
     expect(await hello()).toBe(true);
   });

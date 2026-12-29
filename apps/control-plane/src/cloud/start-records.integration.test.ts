@@ -255,6 +255,60 @@ database("start records", () => {
     expect(await read()).toMatchObject([{ result: "replaced", unknown_steps: true }]);
   });
 
+  async function startWake() {
+    await create(); await deliver();
+    await store.transition(id, ["creating"], "running");
+    await store.transition(id, ["running"], "stopping");
+    await store.transition(id, ["stopping"], "stopped", { stoppedAt: new Date() });
+    await store.transition(id, ["stopped"], "starting");
+    await deliver();
+    const w = (await store.claimPending(1, 0))[0]!;
+    records.begin(w);
+    return w;
+  }
+
+  it.each([300_000, 300_001, 10_800_000])("accepts a loaded sample only through five minutes after asking (%i ms)", async ms => {
+    const w = await startWake();
+    const boot = randomUUID(), token = await store.rotateWorkerToken(id);
+    await store.acceptWorkerHello(token, boot);
+    await deliver();
+    records.workerLoaded(id, boot, { loadedMs: 320 }, w.startRequestedAt! + ms);
+    await records.drain();
+    const row = (await read()).at(-1);
+    expect(warn).not.toHaveBeenCalled();
+    expect(row.result).toBe("ready");
+    expect(row.steps.worker_hello?.loaded).toEqual(ms <= 300_000 ? { loadedMs: 320 } : undefined);
+  });
+
+  it.each(["token_delivery", "runtime_install"])("keeps samples on the first %s and the right boot across an early reply", async phase => {
+    const boot = randomUUID();
+    const w = await startWake();
+    records.phase(w, "token_delivery");
+    records.commandPressure(w, "zeros-psi-before-io-full-2\nzeros-psi-after-io-full-44\nnot saved");
+    if (phase === "runtime_install") {
+      records.step(w, phase, 150);
+      records.step(w, phase, 50);
+      records.phase(w, "token_delivery");
+    }
+    const token = await store.rotateWorkerToken(id);
+    await store.acceptWorkerHello(token, boot);
+    await deliver(records, new CloudStartRecords(pool, warn));
+    records.workerLoaded(id, randomUUID(), { loadedMs: 99 });
+    records.workerLoaded(id, boot, { loadedMs: 300, majorPageFaults: 9, ioFullUs: 48 });
+    await records.drain();
+    records.step(w, "token_delivery", 70);
+    await records.drain();
+    records.workerLoaded(id, boot, { loadedMs: 42 });
+    await records.drain();
+    const row = (await read()).at(-1);
+    expect(warn).not.toHaveBeenCalled();
+    expect(row.result).toBe("ready");
+    expect(row.steps[phase]).toMatchObject({ before: { ioFullUs: 2 }, after: { ioFullUs: 44 } });
+    expect(row.steps.worker_hello.loaded).toEqual({ loadedMs: 300, majorPageFaults: 9, ioFullUs: 48 });
+    expect(row.steps.worker_hello.attempts).toBe(1);
+    expect(JSON.stringify(row.steps)).not.toContain("not saved");
+  });
+
   it("observes actual configuration replies, including a confirmed refusal across replicas", async () => {
     const project = randomUUID();
     await pool.query("INSERT INTO cloud_projects(id,org_id,name,level,created_by) VALUES ($1,$2,'Team','organization',$3)", [project, org, user]);
