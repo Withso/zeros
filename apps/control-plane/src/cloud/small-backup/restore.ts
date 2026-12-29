@@ -1,9 +1,10 @@
 import { chmodSync, lstatSync, unlinkSync, writeFileSync } from "node:fs";
 import { withParent } from "./files.js";
-import { drive, privateFile, type SmallBackup, type Tree } from "./format.js";
+import { drive, privateFile, type Repository, type SmallBackup, type Tree } from "./format.js";
+import { olderParts } from "./retention.js";
 import { check, git } from "./git.js";
 
-type Restored = { root: string; trees: Map<string, { tree: Tree; save: SmallBackup }> };
+type Restored = { root: string; olderUnavailable: boolean; trees: Map<string, { tree: Tree; save: SmallBackup }> };
 
 async function clean(root: string) {
   const status = await git(root)(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored"]);
@@ -12,11 +13,22 @@ async function clean(root: string) {
 
 // Only for an empty-of-edits, disposable checkout and an in-memory capture.
 // No bytes from a stored or user-supplied archive enter this path.
-export async function restoreBranches(save: SmallBackup, id: string, root: string): Promise<Restored> {
-  const run = git(root);
+export async function restoreBranches(save: SmallBackup, id: string, root: string, older?: SmallBackup): Promise<Restored> {
   await clean(root);
   const repo = save.repositories.find(r => r.id === id);
   check(repo && save.version === 2);
+  const trees = await install(save, repo, root, "");
+  const extra = older && olderParts(save, older, id);
+  if (older && extra) {
+    try {
+      for (const [name, tree] of await install(older, extra, root, "older-")) trees.set(name, tree);
+    } catch { return { root, trees, olderUnavailable: true }; }
+  }
+  return { root, trees, olderUnavailable: false };
+}
+
+async function install(save: SmallBackup, repo: Repository, root: string, prefix: string) {
+  const run = git(root);
   for (const base of repo.bases) await run(["cat-file", "-e", base + "^{commit}"]);
   for (const hash of repo.objects) {
     const payload = save.data.get(hash);
@@ -25,10 +37,10 @@ export async function restoreBranches(save: SmallBackup, id: string, root: strin
     check(actual.toString().trim() === hash);
   }
   const existing = (await run(["for-each-ref", "--format=%(refname)"])).toString().trimEnd().split("\n");
-  check(!existing.includes("refs/stash"));
+  check(!repo.stashes.length || !existing.includes("refs/stash"));
   const updates: string[] = [];
   function branch(name: string, head: string) {
-    const stem = "recovered/" + name.replaceAll("/", "-");
+    const stem = "recovered/" + prefix + name.replaceAll("/", "-");
     let candidate = stem;
     for (let i = 2; existing.includes("refs/heads/" + candidate); i++) candidate = stem + "-" + i;
     existing.push("refs/heads/" + candidate);
@@ -48,7 +60,7 @@ export async function restoreBranches(save: SmallBackup, id: string, root: strin
   for (const hash of [...repo.stashes].reverse()) {
     await run(["update-ref", "--create-reflog", "-m", "recovered", "refs/stash", hash]);
   }
-  return { root, trees };
+  return trees;
 }
 
 // Keep uncommitted files out of branch history. Materialize only the selected

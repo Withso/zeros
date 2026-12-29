@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { fixture, git } from "./fixture.test-helper.js";
 import { captureSmallBackup } from "./capture.js";
+import { remember } from "./retention.js";
 import { restoreBranches, restoreEdits } from "./restore.js";
 
 it("recovers two independent indexes and working folders, other branches and the whole stash log", async () => {
@@ -84,4 +85,36 @@ it("stops before changing a destination with a missing prerequisite or existing 
   writeFileSync(join(target, ".env"), "existing");
   await expect(restoreEdits(restored, "recovered/main-2")).rejects.toThrow();
   expect(readFileSync(join(target, ".env"), "utf8")).toBe("existing");
+});
+
+it("can keep the newest partial beside a complete save without reviving intentionally removed files", async () => {
+  const { main, fresh, source } = fixture();
+  writeFileSync(join(main, ".env"), "previous");
+  writeFileSync(join(main, "drop"), "removed deliberately");
+  const complete = await captureSmallBackup([source]);
+  rmSync(join(main, "drop"));
+  writeFileSync(join(main, ".env"), Buffer.alloc(5_000_001));
+  writeFileSync(join(main, "new"), "newer");
+  const partial = await captureSmallBackup([source]);
+  writeFileSync(join(main, "new"), "latest");
+  const latest = await captureSmallBackup([source]);
+  const prior = remember(undefined, complete, "beside");
+  const pair = remember(remember(prior, partial, "beside"), latest, "beside");
+  expect(pair.older === complete && pair.latest === latest).toBe(true);
+  expect(remember(prior, latest, "single").older).toBeUndefined();
+  const target = fresh();
+  const restored = await restoreBranches(pair.latest, "repo", target, pair.older);
+  expect([...restored.trees.keys()]).toEqual(["recovered/main", "recovered/topic", "recovered/older-main"]);
+  await restoreEdits(restored, "recovered/main");
+  expect(readFileSync(join(target, "new"), "utf8")).toBe("latest");
+  expect(existsSync(join(target, ".env"))).toBe(false);
+  const other = fresh("from-older");
+  await restoreEdits(await restoreBranches(pair.latest, "repo", other, pair.older), "recovered/older-main");
+  expect(readFileSync(join(other, ".env"), "utf8")).toBe("previous");
+  expect(existsSync(join(other, "drop"))).toBe(false);
+  rmSync(join(main, ".env"));
+  rmSync(join(main, "new"));
+  const empty = remember(pair, await captureSmallBackup([source]), "beside");
+  expect(empty.older).toBeUndefined();
+  expect(empty.latest.data.size).toBe(0);
 });
