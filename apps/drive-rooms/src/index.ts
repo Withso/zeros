@@ -116,6 +116,7 @@ export class Room extends DurableObject<Env> {
   private fetching = 0;
   private since = 0;
   private cleanupAt = Infinity;
+  private objects = { at: Infinity, delay: 0, pressureAt: 0 };
   private page: Sweep | null | undefined;
   private receipts: string | null = "";
   private cleanupNext = Infinity;
@@ -124,6 +125,7 @@ export class Room extends DurableObject<Env> {
     this.store = new Storage(ctx.storage.sql);
     this.quota = new Quota(ctx.storage, env.ORGANIZATIONS);
     this.cleaning = new Cleaning(ctx.storage);
+    this.objects = ctx.storage.kv.get<typeof this.objects>("objects") ?? this.objects;
     this.uploads = new Uploads(ctx.storage.sql, this.quota);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
@@ -176,6 +178,8 @@ export class Room extends DurableObject<Env> {
   // Rotate before reopening admission, even when the old counter still looks valid.
   resetAfterRestore() {
     this.cleaning.reset();
+    this.objects = { at: Infinity, delay: 0, pressureAt: 0 };
+    this.ctx.storage.kv.delete("objects");
     this.page = undefined;
     this.receipts = "";
     this.cleanupNext = Infinity;
@@ -237,7 +241,7 @@ export class Room extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
   private async schedule() {
-    let at = Math.min(this.quota.next, this.cleanupAt, this.uploads.next);
+    let at = Math.min(this.quota.next, this.cleanupAt, this.objects.at, this.uploads.next);
     for (const ws of this.ctx.getWebSockets()) if (ws.readyState === 1) at = Math.min(at, session(ws).expires);
     const current = await this.ctx.storage.getAlarm();
     if (at === Infinity) {
@@ -273,38 +277,41 @@ export class Room extends DurableObject<Env> {
           this.receipts = part.offset || null;
           this.cleanupNext = Math.min(this.cleanupNext, part.next);
         }
-        this.plan(now + 100);
-      });
-      if (this.page === null && this.receipts === null) {
-        let next = Infinity;
-        if (this.bucket && this.quota.drive) {
-          try {
-            const result = await this.cleaning.step(
-              this.store,
-              this.uploads,
-              this.bucket,
-              this.quota.drive,
-              now,
-              this.pressure,
-            );
-            if (result === null) return this.schedule();
-            next = result;
-          } catch {
-            this.plan(now + 60000);
-            return this.schedule();
+        if (this.page === null && this.receipts === null) {
+          this.page = undefined;
+          this.receipts = "";
+          const next = Math.max(now + 86400000, this.cleanupNext);
+          this.cleanupNext = Infinity;
+          if (next === Infinity) {
+            this.cleanupAt = Infinity;
+            this.ctx.storage.kv.delete("cleanup");
+          } else this.plan(next);
+          if (this.bucket && this.quota.drive && !this.objects.delay) {
+            this.objects.at = now;
+            this.ctx.storage.kv.put("objects", this.objects);
           }
+        } else this.plan(now + 100);
+      });
+    }
+    // Bucket outages must never pause local expiry, billing or compaction.
+    if (this.objects.at <= now) {
+      const job = this.objects;
+      job.at = Infinity;
+      if (this.bucket && this.quota.drive) {
+        try {
+          const pressure = this.pressure;
+          if (pressure) job.pressureAt = now + 6 * 3600000;
+          const next = await this.cleaning.step(this.store, this.uploads, this.bucket, this.quota.drive, now, pressure);
+          if (next === null) job.at = now + 100;
+          else if (next < this.cleanupAt) this.plan(next);
+          job.delay = 0;
+        } catch {
+          if (!job.delay) console.warn("Drive object cleanup failed. Retrying with backoff.");
+          job.delay = Math.min(3600000, Math.max(60000, job.delay * 2));
+          job.at = now + job.delay;
         }
-        this.page = undefined;
-        this.receipts = "";
-        // A growing room has an expiry every few milliseconds. Coalesce
-        // deadlines to a daily sweep, including saves behind the cursor.
-        next = Math.max(now + 86400000, Math.min(next, this.cleanupNext));
-        this.cleanupNext = Infinity;
-        if (next === Infinity) {
-          this.cleanupAt = Infinity;
-          this.ctx.storage.kv.delete("cleanup");
-        } else this.plan(next);
       }
+      this.ctx.storage.kv.put("objects", job);
     }
     await this.schedule();
   }
@@ -744,7 +751,7 @@ export class Room extends DurableObject<Env> {
     if (previousAlarm !== Math.min(this.quota.next, this.uploads.next)) await this.schedule();
     if (this.store.counter !== counter) this.notify();
     if (this.page !== undefined || this.receipts !== "") this.cleanupNext = Math.min(this.cleanupNext, now + 86400001);
-    const due = now + (this.pressure && this.bucket ? 60000 : 86400001);
+    const due = this.bucket && this.pressure ? Math.max(now + 60000, this.objects.pressureAt) : now + 86400001;
     if (this.cleanupAt > due) {
       this.plan(due);
       await this.schedule();

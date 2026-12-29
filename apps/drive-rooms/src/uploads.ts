@@ -67,7 +67,7 @@ export class Uploads {
     const replaced = edit && p.head?.id === op.base ? p.head.bytes : 0;
     const held = Math.max(0, op.content.bytes - replaced);
     this.quota.check(held, !edit, op.content.bytes <= limits.textBytes);
-    if (!cleaning.use(op.content.sha256)) return { result: "refused", code: "unavailable" };
+    if (!cleaning.use(op.content.sha256, now)) return { result: "refused", code: "unavailable" };
     const u: Upload = {
       op,
       start,

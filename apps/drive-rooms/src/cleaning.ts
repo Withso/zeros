@@ -16,7 +16,7 @@ type Scan = {
   items: { id: string; fragment: number }[];
   size: number;
 };
-type Count = { cursor?: string; total: number; unused: number; eligible: string[] };
+type Count = { cursor?: string; total: number; unused: number; fresh: number; round: string; remaining?: number };
 type Pass = { scan?: Scan; count: Count; next: number };
 const large = "json_extract(meta,'$.bytes')>" + inline;
 const packed = "typeof(data)='text'";
@@ -27,17 +27,25 @@ export class Cleaning {
   constructor(private storage: DurableObjectStorage) {
     this.sql = storage.sql;
     this.sql.exec("CREATE TABLE IF NOT EXISTS unused(key TEXT PRIMARY KEY,since INTEGER NOT NULL) WITHOUT ROWID");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS candidates(key TEXT PRIMARY KEY,round TEXT,hold INTEGER) WITHOUT ROWID");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS by_round ON candidates(round,key)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS large_objects ON versions(json_extract(meta,'$.sha256')) WHERE " + large);
     this.sql.exec("CREATE INDEX IF NOT EXISTS packs ON versions(json_extract(data,'$.key')) WHERE " + packed);
   }
   reset() {
     this.storage.kv.delete("pass");
     this.sql.exec("DELETE FROM unused");
+    this.sql.exec("DELETE FROM candidates WHERE hold IS NULL");
   }
   // A key can come back and disappear again between two inventories.
   // Cancel its old clock before it can be reused, including conditional PUTs.
-  use(key: string) {
-    if (this.deleting.has(key)) return false;
+  use(key: string, now = Date.now()) {
+    if (
+      this.deleting.has(key) ||
+      this.sql.exec("SELECT 1 FROM candidates WHERE key=? AND hold>?", key, now).toArray().length
+    )
+      return false;
+    this.sql.exec("DELETE FROM candidates WHERE key=?", key);
     this.sql.exec("DELETE FROM unused WHERE key=?", key);
     return true;
   }
@@ -118,7 +126,8 @@ export class Cleaning {
       for (const { v, offset, fragment } of parts.reverse()) store.archive(v, { key, size, offset, fragment });
     });
   }
-  private async inventory(count: Count, uploads: Uploads, bucket: R2Bucket, drive: string, now: number) {
+  private async inventory(pass: Pass, uploads: Uploads, bucket: R2Bucket, drive: string, now: number) {
+    const { count } = pass;
     const prefix = drive + "/";
     const page = await bucket.list({ prefix, limit: pageSize, cursor: count.cursor });
     this.storage.transactionSync(() => {
@@ -131,68 +140,103 @@ export class Cleaning {
           continue;
         }
         count.unused++;
-        this.sql.exec("INSERT OR IGNORE INTO unused VALUES(?,?)", key, now);
-        if (
-          count.eligible.length < 20 &&
-          this.sql.exec("SELECT 1 FROM unused WHERE key=? AND since<?", key, now - grace).toArray().length
-        )
-          count.eligible.push(key);
+        const mark = this.sql.exec<{ since: number }>("SELECT since FROM unused WHERE key=?", key).toArray()[0];
+        if (!mark) {
+          this.sql.exec("INSERT INTO unused VALUES(?,?)", key, now);
+          count.fresh++;
+        } else if (mark.since < now - grace) {
+          this.sql.exec(
+            "INSERT INTO candidates VALUES(?,?,NULL) ON CONFLICT(key) DO UPDATE SET round=excluded.round WHERE hold IS NULL OR hold<=?",
+            key,
+            count.round,
+            now,
+          );
+        }
       }
+      if (page.truncated) count.cursor = page.cursor;
+      else {
+        count.remaining = 0;
+        const kv = this.storage.kv;
+        if (count.total >= 20 && count.fresh * 4 > count.total) {
+          kv.put("pauseUntil", now + 7 * day);
+          console.warn("Drive cleanup paused for seven days", { newlyUnused: count.fresh, total: count.total });
+        } else if ((kv.get<number>("pauseUntil") ?? 0) <= now && (kv.get<number>("lastDeletion") ?? 0) + day <= now) {
+          count.remaining = Math.max(20, Math.floor(count.total / 20));
+        }
+      }
+      // Commit the count with the marks. Replaying half a page must not
+      // turn a sudden drop into a collection of old marks.
+      this.storage.kv.put("pass", pass);
     });
-    if (page.truncated) {
-      count.cursor = page.cursor;
-      return false;
+  }
+  private async remove(pass: Pass, uploads: Uploads, bucket: R2Bucket, drive: string, now: number) {
+    const { count } = pass;
+    const keys: string[] = [];
+    const limit = Math.min(count.remaining!, pageSize);
+    const rows = this.sql
+      .exec<{ key: string }>("SELECT key FROM candidates WHERE round=? ORDER BY key LIMIT ?", count.round, limit)
+      .toArray();
+    for (const { key } of rows) {
+      if (this.referenced(key, uploads)) this.use(key);
+      else keys.push(key);
     }
-    if (count.total >= 20 && count.unused * 20 > count.total) {
-      console.warn("Drive cleanup stopped", { unused: count.unused, total: count.total });
-      return true;
-    }
-    // Never retry an uncertain deletion in the same night. Check the marks
-    // and the complete history again after the last asynchronous list.
-    if ((this.storage.kv.get<number>("lastDeletion") ?? 0) + day > now) return true;
-    const keys = count.eligible.filter(
-      (key) =>
-        !this.referenced(key, uploads) &&
-        this.sql.exec("SELECT 1 FROM unused WHERE key=? AND since<?", key, now - grace).toArray().length,
-    );
     if (keys.length) {
-      this.storage.kv.put("lastDeletion", now);
+      this.storage.transactionSync(() => {
+        for (const key of keys)
+          this.sql.exec("UPDATE candidates SET round=NULL,hold=? WHERE key=?", Date.now() + 600000, key);
+        count.remaining! -= keys.length;
+        this.storage.kv.put("lastDeletion", now);
+        this.storage.kv.put("pass", pass);
+      });
       this.deleting = new Set(keys);
       try {
-        await bucket.delete(keys.map((key) => prefix + key));
-        for (const key of keys) this.sql.exec("DELETE FROM unused WHERE key=?", key);
-        count.unused -= keys.length;
+        // A late delete can outlive the room that sent it. Commit the
+        // exclusion and spend the budget before issuing the request.
+        await this.storage.sync();
+        await bucket.delete(keys.map((key) => drive + "/" + key));
+      } catch (error) {
+        this.storage.kv.delete("pass");
+        for (const key of keys) this.sql.exec("UPDATE candidates SET hold=? WHERE key=?", Date.now() + 600000, key);
+        throw error;
       } finally {
         this.deleting.clear();
       }
+      for (const key of keys) this.use(key, Number.MAX_SAFE_INTEGER);
+      count.unused -= keys.length;
     }
-    return true;
+    return rows.length < limit || !count.remaining;
   }
   // One bounded SQL page and at most one LIST per alarm. A failed readback
   // or a restart repeats only the unfinished page, with the same object key.
   async step(store: Storage, uploads: Uploads, bucket: R2Bucket, drive: string, now: number, pressure: boolean) {
-    const pass = this.storage.kv.get<Pass>("pass") ?? {
-      scan: {
-        file: "",
-        seq: 0,
-        upper: store.counter,
-        cutoff: pressure ? now : now - day,
-        pending: false,
-        items: [],
-        size: 1,
-      },
-      count: { total: 0, unused: 0, eligible: [] },
-      next: Infinity,
-    };
+    const prior = this.storage.kv.get<Pass>("pass");
+    const pass: Pass = prior?.count.round
+      ? prior
+      : {
+          scan: {
+            file: "",
+            seq: 0,
+            upper: store.counter,
+            cutoff: pressure ? now : now - day,
+            pending: false,
+            items: [],
+            size: 1,
+          },
+          count: { total: 0, unused: 0, fresh: 0, round: crypto.randomUUID() },
+          next: Infinity,
+        };
     if (pass.scan && (await this.pack(pass.scan, store, bucket, drive))) {
       if (pass.scan.pending) pass.next = now + day;
       delete pass.scan;
     }
-    if (!pass.scan && (await this.inventory(pass.count, uploads, bucket, drive, now))) {
-      this.storage.kv.delete("pass");
-      return pass.count.unused ? now + day : pass.next;
+    if (pass.scan) {
+      this.storage.kv.put("pass", pass);
+      return null;
     }
-    this.storage.kv.put("pass", pass);
-    return null;
+    if (pass.count.remaining === undefined) await this.inventory(pass, uploads, bucket, drive, now);
+    if (pass.count.remaining === undefined) return null;
+    if (pass.count.remaining && !(await this.remove(pass, uploads, bucket, drive, now))) return null;
+    this.storage.kv.delete("pass");
+    return pass.count.unused ? now + day : pass.next;
   }
 }

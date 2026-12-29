@@ -101,11 +101,11 @@ it("checks every byte before freeing local texts and retries after a failed PUT,
   expect((await room.stats()).alarm).toBeLessThan(now + day);
   for (const [i, stage] of ["put", "get", "corrupt"].entries()) {
     await room.inject(stage);
-    await room.trigger(now + (i + 1) * 70000);
+    await room.trigger(now + [70000, 140000, 270000][i]);
     expect(await room.packed()).toBe(0);
   }
   await room.inject("");
-  await room.trigger(now + 300000);
+  await room.trigger(now + 520000);
   expect(await room.packed()).toBe(1);
   await room.inject("get");
   c.send("read", { versionId: v.saved });
@@ -224,7 +224,7 @@ it("refuses a new reservation during deletion, then lets the file be sent again"
   c.close();
 });
 
-it("stops above 5 percent at 20 objects and permits exactly 5 percent", async () => {
+it("reclaims ordinary batches above five percent without pausing", async () => {
   const drive = "threshold",
     c = await connect(h, drive, "mac"),
     room = h.inspect(drive),
@@ -236,7 +236,7 @@ it("stops above 5 percent at 20 objects and permits exactly 5 percent", async ()
   for (const i of [18, 19]) await bucket.put(key(i), bytes[i], { sha256: hash(bytes[i]) });
   await room.night(now);
   await room.night(now + 8 * day);
-  expect((await bucket.list()).objects.length).toBe(20);
+  expect((await bucket.list()).objects.length).toBe(18);
   await upload(c, drive, "text18", bytes[18]);
   await room.night(now + 9 * day);
   expect(await bucket.head(key(19))).toBeNull();
@@ -470,3 +470,108 @@ it("reads each pack only once when files from several packs interleave in a page
   expect((await room.getCount()) - count).toBeLessThanOrEqual(packs);
   c.close();
 }, 30000);
+
+it("holds an uncertain deletion across a restart until its ten minutes have passed", async () => {
+  const drive = "uncertain",
+    c = await connect(h, drive, "mac"),
+    room = h.inspect(drive),
+    bucket = await h.bucket();
+  const bytes = Buffer.alloc(70000, 81),
+    key = drive + "/" + hash(bytes),
+    now = Date.now();
+  await bucket.put(key, bytes, { sha256: hash(bytes) });
+  await room.night(now - 8 * day);
+  await room.inject("delete");
+  await expect(room.night(now)).rejects.toThrow();
+  c.close();
+  await h.replace();
+  const d = await connect(h, drive, "mac");
+  const request = {
+    operation: "save",
+    saveId: randomUUID(),
+    path: "file",
+    base: null,
+    bytes: bytes.length,
+    sha256: hash(bytes),
+  };
+  expect((await save(d, request))[0].code).toBe("unavailable");
+  await (await h.bucket()).delete(key);
+  await h.inspect(drive).setTime(now + 601000);
+  await upload(d, drive, "file", bytes);
+  expect(await h.inspect(drive).checkAll()).toBe(1);
+  d.close();
+});
+it("keeps about forty contents after eighty daily versions", async () => {
+  const drive = "daily",
+    room = h.inspect(drive),
+    start = Date.now(),
+    c = await connect(h, drive, "mac");
+  let base: string | null = null;
+  for (let dayIndex = 0; dayIndex < 80; dayIndex++) {
+    const now = start + dayIndex * day;
+    await room.setTime(now);
+    base = (await upload(c, drive, "report", Buffer.alloc(66000 + dayIndex, 65), base)).id;
+    await room.cleanup(now + 1000);
+    await room.night(now + 1000);
+  }
+  expect(await room.checkAll()).toBe(31);
+  expect((await (await h.bucket()).list()).objects).toHaveLength(39);
+  c.close();
+}, 60000);
+it("pauses old deletions for one week after a sudden loss, then resumes at twenty a night", async () => {
+  const drive = "alarm-stop",
+    room = h.inspect(drive),
+    c = await connect(h, drive, "mac"),
+    bucket = await h.bucket(),
+    now = Date.now();
+  const put = (i: number) => bucket.put(drive + "/" + hash(Buffer.from(String(i))), String(i));
+  await put(0);
+  await room.night(now - 9 * day);
+  await Promise.all(Array.from({ length: 39 }, (_, i) => put(i + 1)));
+  await room.night(now);
+  await room.night(now + 7 * day - 1);
+  expect((await bucket.list()).objects).toHaveLength(40);
+  await room.night(now + 8 * day);
+  expect((await bucket.list()).objects).toHaveLength(20);
+  await room.night(now + 8 * day + 3000);
+  expect((await bucket.list()).objects).toHaveLength(20);
+  await room.night(now + 9 * day);
+  expect((await bucket.list()).objects).toHaveLength(0);
+  c.close();
+});
+it("backs off failed object work independently of local history and limits pressure sweeps", async () => {
+  const drive = "retry",
+    room = h.inspect(drive),
+    c = await connect(h, drive, "mac"),
+    now = Date.now();
+  await room.setPressure(true);
+  const [v] = await save(c, entry("file", "original"));
+  await save(c, entry("file", "edited", v.saved));
+  await room.inject("put");
+  c.close();
+  await c.closed;
+  let alarm = now + 100000;
+  for (const delay of [1, 2, 4, 8, 16, 32, 60, 60]) {
+    await room.trigger(alarm);
+    expect((await room.stats()).alarm).toBe(alarm + delay * 60000);
+    alarm += delay * 60000;
+  }
+  await room.trigger(now + 32 * day);
+  expect(await room.checkAll()).toBe(1);
+  await room.inject("");
+  await room.trigger(now + 33 * day);
+  expect(await room.packed()).toBe(1);
+});
+it("does not scan every minute when SQLite stays above the pressure threshold", async () => {
+  const drive = "pressure",
+    room = h.inspect(drive),
+    c = await connect(h, drive, "mac");
+  await room.setPressure(true);
+  await save(c, entry("one", "x"));
+  const now = Date.now();
+  await room.trigger(now + 70000);
+  await save(c, entry("two", "y"));
+  await room.trigger(now + 140000);
+  expect(await room.packed()).toBe(1);
+  c.close();
+});
