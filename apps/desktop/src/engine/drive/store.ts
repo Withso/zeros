@@ -1,4 +1,6 @@
 import { deletionTargets, undoTargets } from "@zeros/protocol/drive/batch";
+import { setImmediate } from "node:timers/promises";
+import { driveChanged } from "./events";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { openZerosDb } from "../db/database";
@@ -11,6 +13,7 @@ import { batch, lastDeletion } from "./batch";
 import { prune, sizes } from "./retention";
 import type { Writer, Version, Entry } from "@zeros/protocol/drive/decide";
 import {
+  availableName,
   checkSize,
   prepare,
   combine,
@@ -63,7 +66,15 @@ export class DriveStore {
   private enqueue<T>(key: string | null, work: () => T | Promise<T>) {
     const ready =
       key === null ? Promise.all([this.barrier, ...this.tails.values()]) : (this.tails.get(key) ?? this.barrier);
-    const result = ready.then(work);
+    const result = ready.then(async () => {
+      if (!key || key.startsWith("read:")) return work();
+      const before = this.details(key)?.counter;
+      try {
+        return await work();
+      } finally {
+        if (this.details(key)?.counter !== before) driveChanged();
+      }
+    });
     const done = result.then(
       () => {},
       () => {},
@@ -134,7 +145,7 @@ export class DriveStore {
       | Version
       | undefined;
   }
-  private lookup(id: string) {
+  lookup(id: string) {
     return (
       (this.db.prepare("SELECT * FROM drive_versions WHERE id=?").get(id) as Version | undefined) ?? prefix(this.db, id)
     );
@@ -144,7 +155,7 @@ export class DriveStore {
     if (!version) throw new Refusal("gone", "This version is no longer available.");
     return version;
   }
-  private head(file: string, drive: string) {
+  head(file: string, drive: string) {
     const entry = this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(file, drive) as Entry | undefined;
     if (!entry) throw new Refusal("gone", "This file is no longer available.");
     return entry;
@@ -163,6 +174,9 @@ export class DriveStore {
   }
   read(id: string) {
     return this.enqueue("read:" + id, () => this.contents(this.version(id)));
+  }
+  search(v: Version) {
+    return v.kind === "added" ? readAddition(this.db, this.blobs, v, false, true) : this.blobs.search(v);
   }
   preview(id: string) {
     return this.enqueue("read:" + id, () => this.contents(this.version(id), true));
@@ -332,6 +346,22 @@ export class DriveStore {
       }
     });
   }
+  upload(drive: string, path: string, data: Uint8Array, replace?: string, keepBoth = false) {
+    return this.attempt(
+      drive,
+      async () => {
+        path = checkPath(path);
+        if (keepBoth) path = availableName(this.view(drive), path, "person", Date.now());
+        const head = this.byPath(drive, path);
+        if (head?.id !== replace) {
+          if (head && head.sha256 === await digest(data, true)) return {result:"same",saved:head,newest:head};
+          throw new Refusal("taken", "The file changed.");
+        }
+        return this.write(drive, path, data, replace ?? null, { who: "person" }, randomUUID(), undefined, "explicit");
+      },
+      () => this.byPath(drive, path),
+    );
+  }
   saveFile(
     drive: string,
     root: string,
@@ -401,19 +431,42 @@ export class DriveStore {
     writer: Writer,
     stillOwned?: () => Promise<boolean>,
   ) {
+    return this.deleteSelection(drive, targets, writer, stillOwned).then((result) => result.count);
+  }
+  deleteSelection(
+    drive: string,
+    targets: { file: string; base: string }[],
+    writer: Writer,
+    stillOwned?: () => Promise<boolean>,
+  ) {
     return this.enqueue(drive, async () => {
-      const heads = deletionTargets(this.list(drive), targets);
+      const expected = new Map(targets.map((t) => [t.file, t.base]));
+      const heads: Entry[] = [];
+      const skipped: { fileId: string; path: string }[] = [];
+      const find = this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?");
+      const selection = Array.from(expected, ([file, base]) => ({ file, base }));
+      for (let i = 0; i < selection.length; i += 64) {
+        if (i) await setImmediate();
+        const chunk = selection.slice(i, i + 64);
+        const found = new Map(chunk.map(({ file }) => [file, find.get(file, drive) as Entry | undefined]));
+        const live = [...found.values()].filter((row): row is Entry => row?.deleted_at === null);
+        const accepted = deletionTargets(live, chunk);
+        heads.push(...accepted);
+        for (const row of accepted) found.delete(row.file_id);
+        for (const [fileId, row] of found) skipped.push({ fileId, path: row?.path ?? "" });
+      }
       for (const head of heads) if (head.kind === "added") await this.materialize(head);
-      if (stillOwned && !(await stillOwned())) return 0;
-      return (await batch(this.db, drive, heads, writer, false)).count;
+      if (stillOwned && !(await stillOwned())) return { count: 0, groupId: null, skipped };
+      const { count, groupId } = await batch(this.db, drive, heads, writer, false);
+      return { count, groupId, skipped };
     });
   }
   async undo(drive: string, from: number, to: number, writer: Writer) {
     return (await this.undoDetails(drive, from, to, writer)).count;
   }
-  undoDetails(drive: string, from: number, to: number, writer: Writer) {
+  undoDetails(drive: string, from: number, to: number, writer: Writer, groupId?: string) {
     return this.enqueue(drive, async () => {
-      const heads = undoTargets(this.list(drive, true), from, to);
+      const heads = undoTargets(this.list(drive, true), from, to).filter(row => !groupId || row.save_id === groupId);
       const verified = new Set<string>();
       for (const head of heads) {
         if (verified.has(head.sha256)) continue;
@@ -430,10 +483,16 @@ export class DriveStore {
       () => this.view(drive).head(file),
     );
   }
-  restore(drive: string, id: string, writer: Writer, saveId: string) {
+  restore(drive: string, id: string, writer: Writer, saveId: string, expected?: string) {
     return this.attempt(
       drive,
-      () => this.apply({ operation: "restore", drive, id, writer, saveId }),
+      () => {
+        if (expected) {
+          const head = this.head(this.version(id).file_id, drive);
+          if (head.id !== expected) return { result: "kept", saved: null, newest: head };
+        }
+        return this.apply({ operation: "restore", drive, id, writer, saveId });
+      },
       () =>
         this.db
           .prepare(entries + " WHERE f.id=(SELECT file_id FROM drive_versions WHERE id=?) AND f.drive_id=?")

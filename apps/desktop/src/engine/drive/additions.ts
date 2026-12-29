@@ -43,14 +43,14 @@ export function contributors(db: Db, v: Version) {
   }
   return [...authors.values()];
 }
-export async function readAddition(db: Db, blobs: DriveBlobs, v: Version, preview = false) {
+export async function readAddition(db: Db, blobs: DriveBlobs, v: Version, preview = false, search = false) {
   const limit = preview ? Math.min(65536, v.bytes) : v.bytes;
   const first = db
     .prepare("SELECT base_hash,base_bytes FROM drive_additions WHERE file_id=? AND number=? ORDER BY bytes LIMIT 1")
     .get(v.file_id, v.number) as { base_hash: string | null; base_bytes: number } | undefined;
   if (!first) throw new DriveError("This addition is no longer available.");
   const info = first.base_hash ? { sha256: first.base_hash, bytes: first.base_bytes } : null;
-  const base = info ? await (preview ? blobs.preview(info) : blobs.read(info)) : Buffer.alloc(0);
+  const base = info ? await (search ? blobs.search(info) : preview ? blobs.preview(info) : blobs.read(info)) : Buffer.alloc(0);
   if (preview && base.length >= limit) return base.subarray(0, limit);
   const parts = db
     .prepare(
@@ -60,7 +60,7 @@ export async function readAddition(db: Db, blobs: DriveBlobs, v: Version, previe
     .pluck()
     .all(limit, v.file_id, v.number, v.bytes, limit) as Buffer[];
   const result = Buffer.concat([base, ...parts]).subarray(0, limit);
-  if (result.length !== limit || (limit === v.bytes && (await digest(result)) !== v.sha256))
+  if (result.length !== limit || (!search && limit === v.bytes && (await digest(result)) !== v.sha256))
     throw new DriveError("Drive content failed verification.");
   return result;
 }

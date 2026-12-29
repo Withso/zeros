@@ -33,12 +33,17 @@ export function lastDeletion(db: Db, drive: string) {
 // The first chunk records the shared receipt with its counter. A restart can
 // recover even a partly completed batch by the same save ID.
 export async function batch(db: Db, drive: string, heads: Entry[], writer: Writer, restore: boolean) {
-  const result = { count: heads.length, besideCount: 0, beside: [] as string[] };
+  const saveId = randomUUID();
+  const result = {
+    groupId: heads.length ? saveId : null,
+    count: heads.length,
+    besideCount: 0,
+    beside: [] as string[],
+  };
   if (!heads.length) return result;
   const view = names(db, drive);
   const request = batchRequest(view, heads.length, restore, localLimits);
-  const saveId = randomUUID(),
-    now = Date.now();
+  const now = Date.now();
   const insert =
     db.prepare(`INSERT INTO drive_versions(id,file_id,number,sha256,bytes,parent_id,second_parent_id,kind,who,author,chat_id,workspace_id,created_at,replaced_at,change,save_id,machine_id)
     VALUES (@id,@file_id,@number,@sha256,@bytes,@parent_id,@second_parent_id,@kind,@who,@author,@chat_id,@workspace_id,@created_at,@replaced_at,@change,@save_id,@machine_id)`);

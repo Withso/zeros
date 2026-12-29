@@ -1,3 +1,4 @@
+import { driveChanged } from "./events";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { githubRemoteIdentity } from "../db/projects";
@@ -63,6 +64,8 @@ function absorb(db: Db, keep: string, other: string) {
   ).run(counter, other);
   db.prepare("UPDATE drive_files SET change=change+? WHERE drive_id=?").run(counter, other);
   db.prepare("UPDATE drives SET counter=counter+(SELECT counter FROM drives WHERE id=?) WHERE id=?").run(other, keep);
+  db.prepare("UPDATE drive_turns SET first_change=first_change+? WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)")
+    .run(counter, other);
   db.prepare("UPDATE drive_saves SET drive_id=? WHERE drive_id=?").run(keep, other);
   const move = db.prepare("UPDATE drive_files SET drive_id=?, path=?, path_key=? WHERE id=?");
   for (const file of files) {
@@ -76,6 +79,7 @@ function absorb(db: Db, keep: string, other: string) {
   db.prepare("UPDATE drive_redirects SET drive_id=? WHERE drive_id=?").run(keep, other);
   db.prepare("INSERT INTO drive_redirects SELECT id,?,finder_name,finder_key FROM drives WHERE id=?").run(keep, other);
   db.prepare("DELETE FROM drives WHERE id=?").run(other);
+  driveChanged();
   return true;
 }
 

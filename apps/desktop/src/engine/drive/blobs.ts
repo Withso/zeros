@@ -133,6 +133,10 @@ export class DriveBlobs {
   preview(info: BlobInfo) {
     return info.bytes <= 65536 ? this.read(info) : this.contents(info, 65536);
   }
+  // Snippets are advisory. Opening the file still verifies its digest.
+  search(info: BlobInfo) {
+    return this.contents(info, info.bytes);
+  }
   async read(info: BlobInfo) {
     const data = await this.contents(info);
     if (data.length !== info.bytes || (await digest(data)) !== info.sha256)
