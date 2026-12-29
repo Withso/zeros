@@ -3,6 +3,7 @@
 // repeats it: creation uses the workspace id as Boat's idempotency key, and
 // the worker credential is delivered by command after boot, never in the
 // sandbox definition, so it can be rotated on any retry.
+import type { InstalledRuntime } from "./installed-runtime.js";
 import type { CloudStartRecords } from "./start-records.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -242,6 +243,7 @@ export type CloudV2LifecycleDeps = {
   /** The pin the channel's current release replaced. A wake may start it from
    * disk instead of installing the channel pin inside the wake. */
   previousRuntimeSha256?: string;
+  installedRuntime?: InstalledRuntime;
   /** An approved command waits for this workspace (CLOUD_V2_WORKSPACE_COMMANDS). */
   commandWaits?(workspaceId: string): Promise<boolean>;
   runtimeForWorkspace?(workspace: CloudV2Workspace): Promise<CloudV2Runtime>;
@@ -1134,11 +1136,9 @@ export class CloudV2Lifecycle {
             restoring = true;
           }
         }
-        // A runtime shipped while the VM slept is installed now, unless the VM
-        // already holds the release it replaced: that starts at once and the
-        // pin is staged after the worker starts, for the next wake.
-        const previous = restoring ? undefined : this.keepableRuntime(workspace, boot.runtime);
-        // The release before may not know the command this wake is for.
+        // A compatible installed release can start while the new pin is staged.
+        // An approved command can need the latest worker.
+        const previous = restoring ? undefined : await this.keepableRuntime(workspace, boot.runtime);
         const keep = previous && await this.deps.commandWaits?.(workspace.id) ? undefined : previous;
         // A plain wake starts the worker before it switches services on. A restore starts as it always has.
         const later = this.deps.fastWake === true && !restoring;
@@ -2247,15 +2247,14 @@ export class CloudV2Lifecycle {
     return { changed: lines.includes("runtime-changed"), kept: !!keep && lines.includes("runtime-kept"), waited: result.waited };
   }
 
-  /** The release's previous pin, for a workspace on the channel runtime itself
-   * (the same object, not an equal digest: canary, creation, activation and
-   * recovery pins are never replaced). A refused hello installs the pin. */
-  private keepableRuntime(workspace: CloudV2LifecycleWorkspace, runtime: CloudV2Runtime): string | undefined {
+  /** Only the channel runtime itself, by object identity. Other pins can share its digest.
+   * A refused hello makes the next attempt install the current pin. */
+  private async keepableRuntime(workspace: CloudV2LifecycleWorkspace, runtime: CloudV2Runtime): Promise<string | undefined> {
+    if (runtime !== this.deps.runtime || workspace.botParent?.projectless || workspace.executionTransitionId ||
+        workspace.recoveryAttemptId || workspace.errorCode === CLOUD_V2_RUNTIME_REFUSED || this.deps.fixtureImage?.(workspace)) return undefined;
+    if (this.deps.installedRuntime) return this.deps.installedRuntime(workspace.id, !!workspace.botParent);
     const previous = this.deps.previousRuntimeSha256;
-    if (!previous || previous === runtime.sha256 || runtime !== this.deps.runtime) return undefined;
-    if (workspace.botParent?.projectless || workspace.executionTransitionId || workspace.recoveryAttemptId || workspace.errorCode === CLOUD_V2_RUNTIME_REFUSED ||
-        this.deps.fixtureImage?.(workspace)) return undefined;
-    return previous;
+    return previous === runtime.sha256 ? undefined : previous;
   }
 
   /** Unpacks the pin beside the running worker without switching to it; the

@@ -306,6 +306,15 @@ it("reads CLOUD_V2_SHARED_BASE_SNAPSHOT as the shared base override: a name pins
   expect(auto).not.toHaveProperty("sharedBaseSnapshot");
 });
 
+it("only admits older installed releases when explicitly enabled", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.installedRuntimes).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_INSTALLED_RUNTIMES_ENABLED: " TRUE " }).cloudV2?.installedRuntimes).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_INSTALLED_RUNTIMES_ENABLED: "false" }).cloudV2?.installedRuntimes).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_INSTALLED_RUNTIMES_ENABLED: "1" })).toThrow("CLOUD_V2_INSTALLED_RUNTIMES_ENABLED");
+});
+
 it("leaves the shorter wake off unless enabled explicitly", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

@@ -481,6 +481,8 @@ export type CloudV2Config = {
   /** CLOUD_V2_FAST_WAKE_ENABLED. Shorter retries, a wake that starts its worker before it switches services
    * on, and for a plain wake one command on the stored address. */
   fastWake?: boolean;
+  /** CLOUD_V2_INSTALLED_RUNTIMES_ENABLED. Admit recent, compatible channel releases already on disk at wake. */
+  installedRuntimes?: boolean;
   /** Cloud in each user's Personal organization, for Pro (cloud_organization_enabled, 0262),
    * CLOUD_V2_PERSONAL_CLOUD_ENABLED=true. Every transaction sets app.cloud_personal to match
    * (db-context.ts); nothing is written. Default off: no Personal organization has cloud, as
@@ -676,6 +678,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (readyCopyVerifyFork && !["true", "false"].includes(readyCopyVerifyFork)) throw new Error("Invalid environment: CLOUD_V2_READY_COPY_VERIFY_FORK must be true or false");
   const personalCloud = env.CLOUD_V2_PERSONAL_CLOUD_ENABLED?.trim().toLowerCase();
   if (personalCloud && !["true", "false"].includes(personalCloud)) throw new Error("Invalid environment: CLOUD_V2_PERSONAL_CLOUD_ENABLED must be true or false");
+  const installedRuntimes = env.CLOUD_V2_INSTALLED_RUNTIMES_ENABLED?.trim().toLowerCase();
+  if (installedRuntimes && !["true", "false"].includes(installedRuntimes))
+    throw new Error("Invalid environment: CLOUD_V2_INSTALLED_RUNTIMES_ENABLED must be true or false");
   const fastWake = env.CLOUD_V2_FAST_WAKE_ENABLED?.trim().toLowerCase();
   if (fastWake && !["true", "false"].includes(fastWake)) throw new Error("Invalid environment: CLOUD_V2_FAST_WAKE_ENABLED must be true or false");
   const sleepRules = env.CLOUD_V2_SLEEP_RULES_ENABLED?.trim().toLowerCase();
@@ -825,6 +830,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
     retention: retention === "true",
     fastWake: fastWake === "true",
+    installedRuntimes: installedRuntimes === "true",
     sleepRules: sleepRules === "true",
     personalCloud: personalCloud === "true",
     ...(backupForks ? { backupForksPerHour: Number(backupForks) } : {}),
