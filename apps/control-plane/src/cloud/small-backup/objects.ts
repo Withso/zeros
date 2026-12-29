@@ -6,6 +6,12 @@ export class Contents {
   readonly data = new Map<string, Payload>();
   constructor(private remaining: number) {}
 
+  fork() {
+    const staged = new Contents(this.remaining);
+    for (const [hash, value] of this.data) staged.data.set(hash, value);
+    return staged;
+  }
+
   add(id: string, value: Payload) {
     const prior = this.data.get(id);
     if (prior) {

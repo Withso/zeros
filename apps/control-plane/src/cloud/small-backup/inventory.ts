@@ -34,7 +34,8 @@ export async function changes(root: string, head: string, signal: AbortSignal, o
   });
 }
 
-export async function inventory(source: Source, signal: AbortSignal) {
+export type Checkout = { name: string; root: string; head: string; main: boolean; common: string; repository: string };
+export async function discover(source: Source, signal: AbortSignal) {
   const inside = (path: string) => (path === source.workspaceRoot || path.startsWith(source.workspaceRoot + "/")) &&
     realpathSync(path) === path;
   check(inside(source.root));
@@ -51,7 +52,7 @@ export async function inventory(source: Source, signal: AbortSignal) {
   const stashes = refs.some(ref => ref.startsWith("refs/stash "))
     ? lines(await run(["log", "-g", "--format=%H", "refs/stash"])) : [];
   const omitted: Omission[] = [];
-  const trees = [];
+  const trees: Checkout[] = [];
   const records = paths(await run(["worktree", "list", "--porcelain", "-z"]), bytes => {
     omitted.push({ repository: source.id, tree: "worktree", path: escapeBytes(bytes), reason: "encoding" });
   });
@@ -63,35 +64,39 @@ export async function inventory(source: Source, signal: AbortSignal) {
     if (!group[0]?.startsWith("worktree ") || !group[1]?.startsWith("HEAD ")) continue;
     const root = group[0].slice("worktree ".length), head = group[1].slice("HEAD ".length);
     const name = group.find(line => line.startsWith("branch refs/heads/"))?.slice(18) ?? "detached-" + head.slice(0, 12);
-    const omit = (path: string, reason: Omission["reason"]) => {
-      omitted.push({ repository: source.id, tree: name, path, reason });
-    };
     if (root !== source.root && !root.startsWith(homedir() + "/") && !root.startsWith("/tmp/")) {
-      omit(root, "outside");
+      omitted.push({ repository: source.id, tree: name, path: root, reason: "outside" });
       continue;
     }
-    try {
-      if (!existsSync(root)) { omit(root, "missing"); continue; }
-      check(realpathSync(root) === root && oid.test(head));
-      const local = git(root, signal);
-      const dir = (await local(["rev-parse", "--absolute-git-dir"])).toString().trimEnd();
-      check((await local(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"])).toString() === common + "\n" + root + "\n");
-      check(inside(dir) && (dir === common || dir.startsWith(common + "/worktrees/")));
-      let original: string | undefined;
-      for (const marker of ["rebase-merge/orig-head", "rebase-apply/orig-head"]) {
-        const info = inspectFile(dir, marker);
-        if (!info) continue;
-        check(typeof info === "object" && info.kind === "file" && info.size <= 65n);
-        original = readFile(dir, marker, info).toString().trim();
-        check(oid.test(original));
-      }
-      const files = await changes(root, head, signal, omit);
-      const changed = files.reduce((last, item) => typeof item.file === "object" && item.file.changed > last ? item.file.changed : last, 0n);
-      trees.push({ name, root, head, original, files, changed, main: root === source.root });
-    } catch {
-      signal.throwIfAborted();
-      omit(root, "unreadable");
+    if (!existsSync(root)) {
+      omitted.push({ repository: source.id, tree: name, path: root, reason: "missing" });
+      continue;
     }
+    trees.push({ name, root, head, main: root === source.root, common, repository: source.id });
   }
   return { source, branches, stashes, trees, omitted };
+}
+
+export async function scanTree(tree: Checkout, signal: AbortSignal) {
+  const { common, head, root } = tree;
+  const omitted: Omission[] = [];
+  const omit = (path: string, reason: Omission["reason"]) => {
+    omitted.push({ repository: tree.repository, tree: tree.name, path, reason });
+  };
+  check(realpathSync(root) === root && oid.test(head));
+  const local = git(root, signal);
+  const dir = (await local(["rev-parse", "--absolute-git-dir"])).toString().trimEnd();
+  check((await local(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel", "HEAD"])).toString() === common + "\n" + root + "\n" + head + "\n");
+  check(realpathSync(dir) === dir && (dir === common || dir.startsWith(common + "/worktrees/")));
+  let original: string | undefined;
+  for (const marker of ["rebase-merge/orig-head", "rebase-apply/orig-head"]) {
+    const info = inspectFile(dir, marker);
+    if (!info) continue;
+    check(typeof info === "object" && info.kind === "file" && info.size <= 65n);
+    original = readFile(dir, marker, info).toString().trim();
+    check(oid.test(original));
+  }
+  const files = await changes(root, head, signal, omit);
+  const changed = files.reduce((last, item) => typeof item.file === "object" && item.file.changed > last ? item.file.changed : last, 0n);
+  return { ...tree, original, files, changed, omitted };
 }

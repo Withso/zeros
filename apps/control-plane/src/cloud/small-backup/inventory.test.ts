@@ -2,8 +2,15 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { fixture, git } from "./fixture.test-helper.js";
-import { inventory } from "./inventory.js";
+import { discover, scanTree } from "./inventory.js";
 import { readFile } from "./files.js";
+
+async function inventory(source: ReturnType<typeof fixture>["source"], signal: AbortSignal) {
+  const result = await discover(source, signal);
+  const trees = [];
+  for (const tree of result.trees) trees.push(await scanTree(tree, signal));
+  return { ...result, trees };
+}
 
 it("includes hidden edits and ignored private files, excludes Drive and doesn't follow links", async () => {
   const { main, second, source } = fixture();
@@ -37,7 +44,5 @@ it("refuses a rebase marker reached through a link", async () => {
   const state = join(main, ".git/rebase-merge");
   mkdirSync(state);
   symlinkSync(join(main, ".git/refs/heads/main"), join(state, "orig-head"));
-  const result = await inventory(source, new AbortController().signal);
-  expect(result.omitted.map(o => o.tree)).toEqual(["main"]);
-  expect(result.trees.map(t => t.name)).toEqual(["topic"]);
+  await expect(inventory(source, new AbortController().signal)).rejects.toThrow();
 });

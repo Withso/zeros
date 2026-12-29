@@ -6,7 +6,7 @@ export type Edit = { path: string; index?: IndexEntry[]; file: { oid: string; mo
 export type Tree = { name: string; head: string; edits: Edit[]; original?: string };
 export type Repository = { id: string; bases: string[]; branches: [string, string][]; stashes: string[]; trees: Tree[];
   objects: string[] };
-export type Omission = { repository: string; tree: string; path: string; reason: "file_limit" | "workspace_limit" | "unsafe" | "drive" | "dependency" | "unreadable" | "missing" | "history" | "encoding" | "outside" };
+export type Omission = { repository: string; tree: string; path: string; reason: "file_limit" | "workspace_limit" | "unsafe" | "drive" | "dependency" | "unreadable" | "missing" | "history" | "encoding" | "outside" | "unstable" | "timeout" };
 export type Payload = { type: string; bytes: Buffer };
 export type SmallBackup = { version: 2; project: { path: string; oid: string; kind: "file" | "link" }[]; repositories: Repository[]; omitted: Omission[]; data: Map<string, Payload>; fingerprint: string; packed: Buffer };
 

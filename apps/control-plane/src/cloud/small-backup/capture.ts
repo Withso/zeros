@@ -7,113 +7,199 @@ import { setImmediate } from "node:timers/promises";
 import { projectFiles, readFile } from "./files.js";
 import { blobId, WORKSPACE_LIMIT, type Source, type SmallBackup, type Repository, type Tree, type Omission } from "./format.js";
 import { check, git } from "./git.js";
-import { changes, inventory } from "./inventory.js";
+import { changes, discover, scanTree, type Checkout } from "./inventory.js";
 import { Contents } from "./objects.js";
 
-type Inventory = Awaited<ReturnType<typeof inventory>>;
+type Inventory = Awaited<ReturnType<typeof discover>>;
+type Scan = Awaited<ReturnType<typeof scanTree>>;
+type Context = { inventory: Inventory; repo: Repository; objects: Set<string>; included: Set<string> };
 
-type Survey = { items: Inventory[]; omitted: Omission[]; shared?: { root: string; files: ReturnType<typeof projectFiles> } };
-
-async function collect({ items, shared, omitted: misses }: Survey, signal: AbortSignal, limit: number) {
-  const contents = new Contents(limit);
-  const omitted = [...misses, ...items.flatMap(i => i.omitted)];
-  const project: SmallBackup["project"] = [];
-  if (shared) {
-    for (const { path, file } of shared.files) {
-      signal.throwIfAborted();
-      check(file);
-      if (typeof file === "string") {
-        omitted.push({ repository: "", tree: "project", path, reason: file });
-        continue;
-      }
-      const bytes = readFile(shared.root, path, file);
-      const oid = blobId(bytes, items.find(item => item.trees.length)!.trees[0]!.head);
-      if (contents.add(oid, { type: "blob", bytes })) project.push({ path, oid, kind: file.kind });
-      else omitted.push({ repository: "", tree: "project", path, reason: "workspace_limit" });
-    }
-  }
-  const repositories: Repository[] = [];
-  const contexts = items.map(({ source, branches, stashes, trees }) => {
-    const repo: Repository = { id: source.id, bases: [...source.bases], trees: [], branches: [], stashes: [], objects: [] };
-    repositories.push(repo);
-    const run = git(source.root, signal);
-    const objects = new Set<string>();
-    const reported = new Set<string>();
-    const refuse = (tree: string) => (path: string, reason: Omission["reason"]) => {
-      const key = JSON.stringify([tree, path, reason]);
-      if (!reported.has(key)) omitted.push({ repository: source.id, tree, path, reason });
-      reported.add(key);
-    };
-    const heads = new Set<string>();
-    const include = async (name: string, head: string) => {
-      if (heads.has(head)) return true;
-      const ids = await contents.history(run, head, source.bases, refuse(name));
+function attempt(context: Context, contents: Contents, name: string, signal: AbortSignal) {
+  const { repo } = context;
+  const run = git(context.inventory.source.root, signal);
+  const objects = new Set<string>(), included = new Set<string>();
+  const omitted: Omission[] = [];
+  const skip = (path: string, reason: Omission["reason"]) => {
+    omitted.push({ repository: repo.id, tree: name, path, reason });
+  };
+  async function include(head: string) {
+    if (context.included.has(head) || included.has(head)) return true;
+    try {
+      const ids = await contents.history(run, head, repo.bases, skip);
       if (!ids) return false;
-      heads.add(head);
+      included.add(head);
       for (const id of ids) objects.add(id);
       return true;
-    };
-    return { repo, branches, stashes, trees, run, objects, refuse, include };
-  });
+    } catch {
+      signal.throwIfAborted();
+      skip("", "unreadable");
+      return false;
+    }
+  }
+  function accept() {
+    signal.throwIfAborted();
+    for (const id of objects) context.objects.add(id);
+    for (const id of included) context.included.add(id);
+    return omitted;
+  }
+  return { run, include, objects, skip, accept, contents };
+}
 
-  const ordered = contexts.flatMap(context => context.trees.map(tree => ({ tree, context })));
-  ordered.sort((a, b) => Number(b.tree.main) - Number(a.tree.main) || Number(b.tree.changed - a.tree.changed));
-  for (const { tree, context } of ordered) {
-    const { name, head, original } = tree;
-    const { repo, include, run, objects } = context;
-    const skip = context.refuse(name);
-    let files = tree.files, base = head;
-    if (!await include(name, head)) {
-      skip("", "history");
-      const ancestor = repo.bases.length && await run(["merge-base", head, ...repo.bases]).catch(() => null);
-      if (!ancestor) {
-        for (const { path } of tree.files) skip(path, "dependency");
+async function captureTree(repo: Repository, tree: Scan, part: ReturnType<typeof attempt>, signal: AbortSignal) {
+  const { name, head, original } = tree;
+  const { run, objects, include, skip, contents } = part;
+  let files = tree.files, base = head;
+  if (!await include(head)) {
+    skip("", "history");
+    const ancestor = repo.bases.length && await run(["merge-base", head, ...repo.bases]).catch(() => null);
+    if (!ancestor) {
+      for (const { path } of tree.files) skip(path, "dependency");
+      return;
+    }
+    // Comparing the live index against the last shared commit also includes
+    // the small files that were committed beside the excluded object.
+    base = ancestor.toString().trim();
+    files = await changes(tree.root, base, signal, skip);
+  }
+  const saved: Tree = { name, head: base, edits: [] };
+  if (original && await include(original)) saved.original = original;
+  let count = 0;
+  for (const { path, index, file } of files) {
+    if (++count % 64 === 0) await setImmediate(undefined, { signal });
+    signal.throwIfAborted();
+    let staged = index;
+    if (index) {
+      const ids = [...new Set(index.filter(e => e.mode !== "160000").map(e => e.oid))];
+      if (await contents.importObjects(run, ids, (_, reason) => skip(path, reason))) {
+        for (const id of ids) objects.add(id);
+      } else staged = undefined;
+    }
+    if (typeof file !== "string") {
+      const bytes = file && readFile(tree.root, path, file);
+      const oid = bytes && blobId(bytes, head);
+      if (!bytes || !oid || contents.add(oid, { type: "blob", bytes })) {
+        saved.edits.push({ path, ...(staged && { index: staged }), file: file && oid ? { oid, mode: file.mode, kind: file.kind } : null });
         continue;
       }
-      // Comparing the live index against the last shared commit also includes
-      // the small files that were committed beside the excluded object.
-      base = ancestor.toString().trim();
-      files = await changes(tree.root, base, signal, skip);
+      skip(path, "workspace_limit");
+    } else skip(path, file);
+    // Even if the working copy won't fit, keep its independent staged version.
+    if (staged) {
+      const entry = staged.find(e => e.stage === 0 && e.mode !== "160000");
+      saved.edits.push({ path, index: staged, file: entry ? { oid: entry.oid, kind: entry.mode === "120000" ? "link" : "file", mode: parseInt(entry.mode, 8) & 0o777 } : null });
     }
-    const saved: Tree = { name, head: base, edits: [] };
-    if (original && await include(name, original)) saved.original = original;
-    repo.trees.push(saved);
-    let count = 0;
-    for (const { path, index, file } of files) {
-      if (++count % 64 === 0) await setImmediate(undefined, { signal });
-      signal.throwIfAborted();
-      let staged = index;
-      if (index) {
-        const ids = [...new Set(index.filter(e => e.mode !== "160000").map(e => e.oid))];
-        if (await contents.importObjects(run, ids, (_, reason) => skip(path, reason))) {
-          for (const id of ids) objects.add(id);
-        } else staged = undefined;
-      }
-      if (typeof file !== "string") {
-        const bytes = file && readFile(tree.root, path, file);
-        const oid = bytes && blobId(bytes, head);
-        if (!bytes || !oid || contents.add(oid, { type: "blob", bytes })) {
-          saved.edits.push({ path, ...(staged && { index: staged }), file: file && oid ? { oid, mode: file.mode, kind: file.kind } : null });
-          continue;
-        }
-        skip(path, "workspace_limit");
-      } else skip(path, file);
-      // Even if the working copy won't fit, keep its independent staged version.
-      if (staged) {
-        const entry = staged.find(e => e.stage === 0 && e.mode !== "160000");
-        saved.edits.push({ path, index: staged, file: entry ? { oid: entry.oid, kind: entry.mode === "120000" ? "link" : "file", mode: parseInt(entry.mode, 8) & 0o777 } : null });
-      }
-    }
-    if (base !== head) check(isDeepStrictEqual(files, await changes(tree.root, base, signal, skip)));
   }
-  for (const { repo, branches, stashes, objects, include } of contexts) {
-    for (const [name, hash] of branches) {
+  if (base !== head) check(isDeepStrictEqual(files, await changes(tree.root, base, signal, skip)));
+  return saved;
+}
+
+function captureProject(root: string, head: string, signal: AbortSignal, contents: Contents) {
+  const before = projectFiles(root, signal);
+  const omitted: Omission[] = [], project: SmallBackup["project"] = [];
+  for (const { path, file } of before) {
+    signal.throwIfAborted();
+    check(file);
+    if (typeof file === "string") {
+      omitted.push({ repository: "", tree: "project", path, reason: file });
+      continue;
+    }
+    const bytes = readFile(root, path, file);
+    const oid = blobId(bytes, head);
+    if (contents.add(oid, { type: "blob", bytes })) project.push({ path, oid, kind: file.kind });
+    else omitted.push({ repository: "", tree: "project", path, reason: "workspace_limit" });
+  }
+  check(isDeepStrictEqual(before, projectFiles(root, signal)));
+  return { project, omitted };
+}
+
+async function collect(sources: Source[], projectRoot: string | undefined, signal: AbortSignal, limit: number) {
+  let contents = new Contents(limit);
+  const omitted: Omission[] = [], contexts: Context[] = [];
+  const project: SmallBackup["project"] = [];
+  function miss(repository: string, tree: string, reason: Omission["reason"]) {
+    omitted.push({ repository, tree, path: "", reason: signal.aborted ? "timeout" : reason });
+  }
+
+  // Keep each tree's bytes provisional until that tree alone passes its
+  // second scan. A retry must also return its space to the shared budget.
+  async function capture(context: Context, descriptor: Checkout, first?: Scan) {
+    for (let i = 0; i < 2 && !signal.aborted; i++) {
+      try {
+        const before = i === 0 && first ? first : await scanTree(descriptor, signal);
+        const part = attempt(context, contents.fork(), before.name, signal);
+        const saved = await captureTree(context.repo, before, part, signal);
+        if (!isDeepStrictEqual(before, await scanTree(descriptor, signal))) continue;
+        omitted.push(...before.omitted, ...part.accept());
+        if (saved) context.repo.trees.push(saved);
+        contents = part.contents;
+        return;
+      } catch {
+        if (i === 1) return miss(context.repo.id, descriptor.name, "unreadable");
+      }
+    }
+    miss(context.repo.id, descriptor.name, "unstable");
+  }
+
+  for (const source of sources) {
+    try {
+      const inventory = await discover(source, signal);
+      const repo: Repository = { id: source.id, bases: [...source.bases], trees: [], branches: [], stashes: [], objects: [] };
+      const context = { inventory, repo, objects: new Set<string>(), included: new Set<string>() };
+      contexts.push(context);
+      omitted.push(...inventory.omitted);
+      for (const tree of inventory.trees) if (tree.main) await capture(context, tree);
+    } catch { miss(source.id, "", "unreadable"); }
+  }
+
+  if (projectRoot) {
+    try {
+      const staged = contents.fork();
+      const result = captureProject(projectRoot, contexts[0]?.inventory.trees[0]?.head ?? "", signal, staged);
+      project.push(...result.project);
+      omitted.push(...result.omitted);
+      contents = staged;
+    } catch { miss("", "project", "unreadable"); }
+  }
+
+  const linked = [];
+  for (const context of contexts) {
+    for (const descriptor of context.inventory.trees) {
+      if (descriptor.main) continue;
+      try { linked.push({ context, descriptor, first: await scanTree(descriptor, signal) }); }
+      catch { miss(context.repo.id, descriptor.name, "unreadable"); }
+    }
+  }
+  linked.sort((a, b) => Number(b.first.changed - a.first.changed));
+  for (const { context, descriptor, first } of linked) await capture(context, descriptor, first);
+
+  for (const context of contexts) {
+    const { inventory, repo, objects } = context;
+    const checked = await discover(inventory.source, signal).catch(() => undefined);
+    if (!checked || !isDeepStrictEqual(checked, inventory)) miss(repo.id, "refs", "unstable");
+    async function include(name: string, hash: string) {
+      if (context.included.has(hash)) return true;
+      if (signal.aborted) { miss(repo.id, name, "timeout"); return false; }
+      const part = attempt(context, contents.fork(), name, signal);
+      try {
+        const ok = await part.include(hash);
+        omitted.push(...part.accept());
+        if (ok) contents = part.contents;
+        return ok;
+      } catch { miss(repo.id, name, "unreadable"); return false; }
+    }
+    for (const [name, hash] of inventory.branches) {
       if (repo.trees.some(tree => tree.name === name && tree.head !== hash)) continue;
       if (await include(name, hash)) repo.branches.push([name, hash]);
     }
-    for (const [i, hash] of stashes.entries()) if (await include("stash@{" + i + "}", hash)) repo.stashes.push(hash);
+    for (const [i, hash] of inventory.stashes.entries()) if (await include("stash@{" + i + "}", hash)) repo.stashes.push(hash);
     repo.objects = [...objects];
   }
+  const repositories = contexts.map(context => context.repo);
+  check(project.length || repositories.some(repo => repo.trees.length || repo.objects.length));
+  return { project, repositories, omitted: [...new Map(omitted.map(o => [JSON.stringify(o), o])).values()], contents };
+}
+
+async function pack({ project, repositories, omitted, contents }: Awaited<ReturnType<typeof collect>>, signal: AbortSignal) {
   const manifest = { version: 2 as const, project, repositories, omitted };
   const header = Buffer.from(JSON.stringify({ ...manifest, parts: [...contents.data].map(([id, p]) => [id, p.type, p.bytes.length]) }) + "\n");
   const digest = createHash("sha256");
@@ -139,31 +225,18 @@ export async function captureSmallBackup(sources: Source[], { wake, projectRoot 
     check(sources.length && new Set(sources.map(s => s.id)).size === sources.length);
     if (projectRoot) check(realpathSync(projectRoot) === projectRoot && sources.every(s =>
       s.root.startsWith(projectRoot + "/") && (s.workspaceRoot === projectRoot || projectRoot.startsWith(s.workspaceRoot + "/"))));
-    const scan = async (): Promise<Survey> => {
-      const items: Inventory[] = [], omitted: Omission[] = [];
-      for (const source of sources) {
-        try { items.push(await inventory(source, signal)); }
-        catch {
-          signal.throwIfAborted();
-          omitted.push({ repository: source.id, tree: "", path: "", reason: "unreadable" });
-        }
-      }
-      check(items.some(item => item.trees.length));
-      return projectRoot ? { items, omitted, shared: { root: projectRoot, files: projectFiles(projectRoot, signal) } } : { items, omitted };
-    };
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const before = await scan();
-      let result = await collect(before, signal, WORKSPACE_LIMIT);
-      if (result.packed.length > WORKSPACE_LIMIT) {
-        result = await collect(before, signal, WORKSPACE_LIMIT - (result.packed.length - WORKSPACE_LIMIT) - 4096);
-        check(result.packed.length <= WORKSPACE_LIMIT);
-      }
-      if (isDeepStrictEqual(before, await scan())) {
-        signal.throwIfAborted();
-        check(performance.now() < deadline);
-        return result;
-      }
+    // Reserve the last 1.5 seconds for packing already verified work. A wake
+    // cancels both phases immediately, unlike the collection cutoff.
+    const budget = AbortSignal.any([signal, AbortSignal.timeout(13_500)]);
+    const capture = async (limit: number) => pack(await collect(sources, projectRoot, budget, limit), signal);
+    let result = await capture(WORKSPACE_LIMIT);
+    if (result.packed.length > WORKSPACE_LIMIT) {
+      result = await capture(WORKSPACE_LIMIT - (result.packed.length - WORKSPACE_LIMIT) - 4096);
+      check(result.packed.length <= WORKSPACE_LIMIT);
     }
+    signal.throwIfAborted();
+    check(performance.now() < deadline);
+    return result;
   } catch {
     if (wake?.aborted) throw new Error("backup_wake");
     if (timeout.aborted || performance.now() >= deadline) throw new Error("backup_timeout");

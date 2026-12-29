@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { captureSmallBackup } from "./capture.js";
 import { fixture, git } from "./fixture.test-helper.js";
 import { restoreBranches, restoreEdits } from "./restore.js";
@@ -107,4 +107,42 @@ it("detects excluded content introduced in a merge, without losing a neighboring
   expect(save.omitted.some(o => o.reason === "drive")).toBe(true);
   expect([...save.data.values()].some(p => p.bytes.includes("excluded content"))).toBe(false);
   await recover(save);
+});
+
+it("leaves only the moving tree out after two inconsistent reads", async () => {
+  const { second, source, recover } = edited();
+  writeFileSync(join(second, "file"), "moving");
+  const files = await import("./files.js");
+  const original = files.readFile;
+  let edits = 0;
+  const read = vi.spyOn(files, "readFile").mockImplementation((root, path, info) => {
+    const bytes = original(root, path, info);
+    if (root === second) writeFileSync(join(second, path), "moving" + ++edits);
+    return bytes;
+  });
+  try {
+    const save = await captureSmallBackup([source]);
+    expect(edits).toBe(2);
+    expect(save.omitted.some(o => o.tree === "topic" && o.reason === "unstable")).toBe(true);
+    expect([...save.data.values()].some(p => p.bytes.includes("moving"))).toBe(false);
+    await recover(save);
+  } finally { read.mockRestore(); }
+});
+
+it("finishes with the verified main tree when the collection budget runs out on the next tree", async () => {
+  const { second, source, recover } = edited();
+  writeFileSync(join(second, "file"), "too late");
+  const files = await import("./files.js");
+  const original = files.readFile, budget = new AbortController();
+  const timer = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms < 15_000 ? budget.signal : new AbortController().signal);
+  const read = vi.spyOn(files, "readFile").mockImplementation((root, path, info) => {
+    if (root === second) budget.abort();
+    return original(root, path, info);
+  });
+  try {
+    const save = await captureSmallBackup([source]);
+    expect(save.omitted.some(o => o.tree === "topic" && o.reason === "timeout")).toBe(true);
+    expect([...save.data.values()].some(p => p.bytes.includes("too late"))).toBe(false);
+    await recover(save);
+  } finally { read.mockRestore(); timer.mockRestore(); }
 });
