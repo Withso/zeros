@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
+import { SetupManager } from "../../git/setup-runner";
 import { runSessionId } from "@zeros/protocol/run-actions";
 import { FileSearchPageSchema } from "@zeros/protocol/file-search";
 import { DESIGN_SELECTION_NODE_LIMIT } from "@zeros/protocol/design-runtime";
@@ -6800,6 +6801,25 @@ describe("WorkspaceService", () => {
     await new Promise(resolve => setImmediate(resolve));
     expect(fetch).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each(["passed", null] as const)("announces a setup request immediately during admission after %s", async setupState => {
+    commitSetupFixture();
+    await svc.handle("settings.write", { layer: "repo", repoRoot: dir, patch: { scripts: { setup: "make deps" } } });
+    const { workspaceId } = await createWorkspace({ repoRoot: dir, repoSlug: "svcrepo" });
+    updateWorkspace(workspaceId, { setupState });
+    const manager = new SetupManager({} as import("../../pty/service").PtyService, () => {});
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    svc.setSetupRunner(() => held);
+    const request = svc.handle("workspace.rerunSetup", { workspaceId });
+    try {
+      expect(manager.agentSetup(workspaceId, svc.pendingSetup.get(workspaceId))).toEqual({ state: "starting", command: "make deps" });
+    } finally {
+      release();
+      await request;
+    }
+    expect(svc.pendingSetup.has(workspaceId)).toBe(false);
   });
 
   it("recognizes a branch checkout awaiting submodules before setup is scheduled", async () => {

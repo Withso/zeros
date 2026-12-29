@@ -439,7 +439,7 @@ interface PendingLocalPermission {
 
 /** Local renderer reloads preserve agent work; re-adoption uses this engine-owned record. */
 interface ActivePromptContext {
-  orchestration?: boolean;
+  waitedForSetup?: boolean;
   ownerSettled?: OwnerClaim["settled"];
   sessionId: string;
   agentId: string;
@@ -1558,6 +1558,7 @@ export class ZerosEngine {
       // revalidate every non-transient lifecycle/containment gate.
       await this.waitForGlobalDesignTerritoryTransition();
       this.assertWorkspaceProcessStartAllowed(workspaceId);
+      this.workspace.pendingSetup.delete(workspaceId);
       await this.trackRepositoryCodeAuthorityStart(
         workspaceId,
         this.setup.start({ workspaceId, command, target, setupRestoreId }),
@@ -1903,7 +1904,7 @@ export class ZerosEngine {
     const backendOpts: Omit<AgentGatewayOptions, "projectRoot"> = {
       setupNotice: (sessionId, turnId) => {
         const active = this.activePromptContexts.get(sessionId);
-        if (!active?.chatId || active.orchestration || active.turnId !== turnId) return "";
+        if (!active?.chatId || active.waitedForSetup || active.turnId !== turnId) return "";
         try {
           if (!isFirstChatPrompt(active.chatId, turnId)) return "";
           const id = this.workspaceIdForAgentSession(sessionId);
@@ -5743,7 +5744,7 @@ export class ZerosEngine {
             promptReceivedAt,
           );
           const activePrompt: ActivePromptContext = {
-            orchestration: isLocalOrchestrationReceiver(client),
+            waitedForSetup: !!msg.userMessageId && this.localPresentations.get(msg.userMessageId)?.waitedForSetup,
             sessionId: msg.sessionId,
             agentId: msg.agentId,
             chatId: this.sessionChat.get(msg.sessionId) ?? null,
@@ -9456,7 +9457,7 @@ export class ZerosEngine {
           setupLog: () => {
             for (const owner of owners) {
               const info = this.setup.info(owner as string);
-              if (request.includeSetupState && owner) {
+              if (owner) {
                 const status = this.setup.agentSetup(owner, this.workspace.pendingSetup.get(owner));
                 const state = status?.state ?? info.state;
                 if (state) return { ...info, setup: { state, exitCode: status?.exitCode } };

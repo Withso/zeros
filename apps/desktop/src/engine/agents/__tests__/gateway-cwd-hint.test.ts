@@ -391,3 +391,21 @@ it.each(["claude", "codex", "cursor", "opencode", "antigravity"])("reads the liv
   await gw.prompt(agent, "s", message, "first");
   expect(seen[2]).toEqual(message);
 });
+
+it("leaves the command and its extra content together for ACP command recognition", async () => {
+  const gw = makeGateway(() => "still running");
+  const seen: ContentBlock[][] = [];
+  bind(gw as unknown as GwInternals, "opencode", "s", seen);
+  const command = [text("/custom"), text("attached context")];
+  await gw.prompt("opencode", "s", command, "one");
+  expect(seen).toEqual([command]);
+});
+
+it.each([["codex", "/review"], ["claude", "/compact extra context"], ["opencode", "/custom"]])("leaves a first native %s command alone", async (agent, command) => {
+  const gw = makeGateway((_session, turn) => turn === "one" ? "still running" : "");
+  const seen: ContentBlock[][] = [];
+  bind(gw as unknown as GwInternals, agent, "s", seen);
+  await gw.prompt(agent, "s", [text(command)], "one");
+  await gw.prompt(agent, "s", [text("next")], "two");
+  expect(seen).toEqual([[text(command)], [text("next")]]);
+});

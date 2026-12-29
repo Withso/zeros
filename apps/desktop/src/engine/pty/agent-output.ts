@@ -34,7 +34,7 @@ export async function renderTerminalLog(log: string, maxLines: number, maxBytes:
  * the most recently active one; or the setup output. */
 export async function readLocalTerminalOutput(
   sources: LocalTerminalOutputSources,
-  input: { terminalId?: string; maxLines: number; source: TerminalSource; includeSetupState?: true },
+  input: { terminalId?: string; maxLines: number; source: TerminalSource },
   maxBytes: number = WORKSPACE_READ_TOOL_LIMITS.outputBytes,
 ): Promise<{ terminalId: string; lines: string[]; truncated: boolean; setup?: SetupReading } | undefined> {
   const fromLog = async (terminalId: string, entry: { log: string; truncated: boolean }) => {
@@ -44,9 +44,7 @@ export async function readLocalTerminalOutput(
   if (input.source === "setup") {
     const setup = sources.setupLog();
     const output = setup?.log ? await fromLog("setup", setup) : undefined;
-    if (input.includeSetupState && (!setup || setup.setup))
-      return { ...(output ?? { terminalId: "setup", lines: [], truncated: false }), setup: setup?.setup ?? { state: "not_run" } };
-    return output;
+    return { ...(output ?? { terminalId: "setup", lines: [], truncated: false }), setup: setup?.setup ?? { state: "not_run" } };
   }
   const candidates = sources.terminals().flatMap((terminal) => {
     const run = isRunSessionId(terminal.sessionId);

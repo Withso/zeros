@@ -1,4 +1,5 @@
 import { expandVisualize } from "@zeros/protocol/visualize-tools";
+import { isNativeCommand } from "@zeros/protocol/workspace-read-tools";
 import { driveFolders } from "../drive/folders";
 import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
 import { ProviderDeviceSession } from "./adapters/codex/provider-device";
@@ -7188,7 +7189,7 @@ export class AgentGateway {
     }
     if (signal.aborted || desktopSignal?.aborted) return { stopReason: "cancelled" };
     assertDesktopProviderAvailable(agentId);
-    const setup = turnId && this.setupNotice?.(sessionId, turnId);
+    const setup = turnId && !isNativeCommand(prompt) && this.setupNotice?.(sessionId, turnId);
     const prefix: ContentBlock[] = [];
     if (productInstruction) prefix.push({ type: "text", text: productInstruction });
     if (setup) prefix.push({ type: "text", text: setup });

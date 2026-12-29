@@ -1900,8 +1900,8 @@ export class WorkspaceService {
   ): void {
     this.setupRunner = fn;
   }
-  /** A branch checkout resolves its setup command after seeding. */
-  readonly pendingSetup = new Map<string, string | null>();
+  /** Creation command (null while a branch seeds), or a manual run awaiting resolution. */
+  readonly pendingSetup = new Map<string, string | null | { cwd: string }>();
 
   /** The engine's post-create submodule step (never rejects). Injected like
    *  the setup runner so create-from-branch shares the workspace.create order:
@@ -3405,18 +3405,9 @@ export class WorkspaceService {
         const workspaceId = reqStr(params, "workspaceId");
         const ws = getWorkspaceById(workspaceId);
         const localRepoRoot = optStr(params, "repoRoot");
-        if (params.setupRestoreId !== undefined) {
-          const id = reqStr(params, "setupRestoreId");
-          if (!ws || ws.archivedAt != null || ws.setupState != null || this.restoreSetupStarts.has(workspaceId) ||
-              getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY) !== id) return { ok: false, hasCommand: false };
-          this.restoreSetupStarts.add(workspaceId);
-          try {
-            const started = await this.triggerWorkspaceSetup(ws, { setupRestoreId: id });
-            return { ok: started, hasCommand: started };
-          } finally {
-            this.restoreSetupStarts.delete(workspaceId);
-          }
-        }
+        const id = params.setupRestoreId === undefined ? undefined : reqStr(params, "setupRestoreId");
+        if (id !== undefined && (!ws || ws.archivedAt != null || ws.setupState != null || this.restoreSetupStarts.has(workspaceId) ||
+            getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY) !== id)) return { ok: false, hasCommand: false };
         if (remote && !ws) {
           throw new GitError({
             code: "REMOTE_RESTRICTED",
@@ -3430,10 +3421,18 @@ export class WorkspaceService {
             message: "Workspace not found.",
           });
         }
-        const started = ws
-          ? await this.triggerWorkspaceSetup(ws)
-          : await this.triggerLocalMainSetup(workspaceId, localRepoRoot!);
-        return { ok: started, hasCommand: started };
+        const pending = { cwd: ws?.path ?? localRepoRoot! };
+        this.pendingSetup.set(workspaceId, pending);
+        if (id !== undefined) this.restoreSetupStarts.add(workspaceId);
+        try {
+          const started = ws
+            ? await this.triggerWorkspaceSetup(ws, { setupRestoreId: id })
+            : await this.triggerLocalMainSetup(workspaceId, localRepoRoot!);
+          return { ok: started, hasCommand: started };
+        } finally {
+          if (id !== undefined) this.restoreSetupStarts.delete(workspaceId);
+          if (this.pendingSetup.get(workspaceId) === pending) this.pendingSetup.delete(workspaceId);
+        }
       }
       // ── Setup tab: stop a live setup run (records "stopped", not "failed").
       // Cloud control is allowed only for a managed workspace id. ──

@@ -1,4 +1,5 @@
 import { isConversationReplayPreamble, synthesizeReplayPrompt } from "@zeros/protocol/conversation-replay";
+import { isNativeCommand } from "@zeros/protocol/workspace-read-tools";
 import { BotParentTools, validBotPrompt, type BotParent } from "./bot-parent";
 import { WorkspaceToolError } from "@zeros/protocol/workspace-tools";
 import { expandVisualize } from "@zeros/protocol/visualize-tools";
@@ -1777,11 +1778,11 @@ export class Agents {
                 !review && this.store.firstPrompt(route.chatId, turnId));
               let notice = review ? await readNotice() : undefined;
               // Only the driver's input gets the note. History, replay and handovers use the original entry.
-              const forDriver = <T extends { type: string }>(content: T[]) => {
-                if (!notice) return content;
+              const forDriver = <T extends { type: string }>(blocks: T[]) => {
+                if (!notice) return blocks;
                 const keys = notice.keys;
                 void this.store.update(route.chatId, draft => { draft.setupNotices = keys; }).catch(() => {});
-                return notice.text ? [{ type: "text" as const, text: notice.text }, ...content] : content;
+                return notice.text && !isNativeCommand(content) ? [{ type: "text" as const, text: notice.text }, ...blocks] : blocks;
               };
               // Stop can arrive while the pre-turn snapshot is being captured.
               if (route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };

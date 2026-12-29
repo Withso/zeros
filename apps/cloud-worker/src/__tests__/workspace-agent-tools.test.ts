@@ -90,8 +90,8 @@ it("reads the setup output through GetTerminalOutput source setup, and says when
   cleanups.push(() => client.close());
   await client.connect(new StreamableHTTPClientTransport(new URL(tools.url), { requestInit: { headers: tools.headers } }));
   const read = async () => await client.callTool({ name: "GetTerminalOutput", arguments: { source: "setup" } }) as { isError?: boolean; content: Array<{ text: string }> };
-  await expect.poll(async () => (await read()).content[0].text).toBe("installing\ninstalled 42 packages");
-  const details = await client.callTool({ name: "GetTerminalOutput", arguments: { source: "setup", includeSetupState: true } });
+  await expect.poll(async () => (await read()).content[0].text).toBe('{"state":"passed"}\ninstalling\ninstalled 42 packages');
+  const details = await client.callTool({ name: "GetTerminalOutput", arguments: { source: "setup" } });
   expect(details.structuredContent).toEqual({ state: "passed" });
   const shells = await client.callTool({ name: "GetTerminalOutput", arguments: { source: "run_script" } }) as { isError?: boolean; content: Array<{ text: string }> };
   expect(shells.isError).toBe(true); expect(shells.content[0].text).toContain("no open terminal of that kind");
@@ -311,6 +311,10 @@ it.each(["claude", "codex", "cursor"] as const)("sends setup only to %s once per
       return driver.prompts[count];
     };
   };
+  const native = await open("native");
+  const command = agentId === "codex" ? "/review" : "/compact";
+  expect(await native(command)).toEqual([{ type: "text", text: command }]);
+  expect(await native("next")).toEqual([{ type: "text", text: "next" }]);
   const one = await open("one"), two = await open("two");
   const initial = JSON.stringify(await one("first"));
   expect(initial.match(/still running/g)).toHaveLength(1);

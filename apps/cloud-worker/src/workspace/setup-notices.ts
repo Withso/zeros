@@ -12,7 +12,7 @@ function reading(setup: WorkspaceSetup, status: Status): SetupReading {
 
 export async function setupDetails(setups: WorkspaceSetup[], several: boolean) {
   const states = await Promise.all(setups.map(setup => setup.agentStatus()));
-  if (!several) return setups[0] && reading(setups[0], states[0]);
+  if (!several) return setups[0] ? reading(setups[0], setups[0].liveAgentStatus ?? states[0]) : { state: "not_run" as const };
   return { repositories: setups.map((setup, i) => ({ repository: setup.repository, ...reading(setup, setup.liveAgentStatus ?? states[i]) })) };
 }
 
@@ -30,13 +30,15 @@ export async function setupNotice(setups: WorkspaceSetup[], previous: readonly s
     const key = current.state === "starting" ? pending : status && JSON.stringify([name, status.startedAt, status.state]);
     if (!key) continue;
     keys.push(key);
-    if (previous.includes(key)) continue;
     if (first) {
       if (setup.agentCommand) initial.push({ ...current, command: setup.agentCommand, ...(several && { repository: name }) });
       continue;
     }
-    if (!status || current.state === "starting") continue;
-    if (status.state === "running") { running.push(name); continue; }
+    if (previous.includes(key) || !status || current.state === "starting") continue;
+    if (status.state === "running") {
+      if (!previous.includes(pending)) running.push(name);
+      continue;
+    }
     const subject = several ? `Setup for ${name}` : "Workspace setup";
     if (status.state === "succeeded") {
       // An old success only closes the wait in a chat that heard about this exact run.
@@ -55,7 +57,7 @@ export async function setupNotice(setups: WorkspaceSetup[], previous: readonly s
     const subject = several ? `Setup for ${running.join(", ")}` : "The setup script of this workspace";
     finished.push(`${subject} is still running. Reading and editing files is fine. Wait for it before you run tests or install packages. Read its output with GetTerminalOutput using source \`setup\`.`);
   }
-  return keys.some(key => !previous.includes(key)) ? { text: first ? setupPromptNote(initial) : finished.join(" "), keys } : undefined;
+  return keys.some(key => first || !previous.includes(key)) ? { text: first ? setupPromptNote(initial) : finished.join(" "), keys } : undefined;
 }
 
 export async function setupOutput(setups: WorkspaceSetup[], maxLines: number, several: boolean) {

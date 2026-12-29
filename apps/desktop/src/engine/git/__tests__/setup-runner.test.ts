@@ -131,7 +131,23 @@ describe("SetupManager", () => {
     await run;
     expect(manager.agentSetup(workspaceId)).toMatchObject({ state: "running" });
     manager.handleExit(created[0]!, 9);
-    expect(manager.agentSetup(workspaceId)).toMatchObject({ state: "failed", exitCode: 9 });
+    const script = vi.spyOn(repoScripts, "resolveRepoScript").mockReturnValue("make install");
+    try { expect(manager.agentSetup(workspaceId)).toMatchObject({ state: "failed", exitCode: 9 }); } finally { script.mockRestore(); }
+  });
+
+  it("stops mentioning a failed script once it has been removed", async () => {
+    const id = "was-configured";
+    insertWorkspace(sampleWorkspace(id));
+    const { svc, created } = fakePty();
+    const manager = new SetupManager(svc, () => {}, async () => ({}), testBoundaryFactory);
+    await manager.start({ workspaceId: id, command: "make deps" });
+    manager.handleExit(created[0]!, 8);
+    const script = vi.spyOn(repoScripts, "resolveRepoScript").mockReturnValue("make deps");
+    try {
+      expect(manager.agentSetup(id)).toEqual({ state: "failed", exitCode: 8 });
+      script.mockReturnValue("");
+      expect(manager.agentSetup(id)).toBeUndefined();
+    } finally { script.mockRestore(); }
   });
 
   it("only mentions a restored setup if the new checkout still has its own script", () => {
@@ -510,7 +526,8 @@ describe("SetupManager", () => {
     mgr.handleExit(s1, 137);
     expect(getWorkspaceById(wsId)?.setupState).toBe("stopped");
     expect(mgr.info(wsId).state).toBe("stopped");
-    expect(mgr.agentSetup(wsId)).toEqual({ state: "stopped" });
+    const script = vi.spyOn(repoScripts, "resolveRepoScript").mockReturnValue("sleep 999");
+    try { expect(mgr.agentSetup(wsId)).toEqual({ state: "stopped" }); } finally { script.mockRestore(); }
   });
 
   it("makes setup boundary teardown proof part of workspace lifecycle", async () => {

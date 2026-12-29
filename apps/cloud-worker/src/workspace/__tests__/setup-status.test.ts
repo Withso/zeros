@@ -24,6 +24,17 @@ async function fixture(options: { repository?: string; script?: string; runner?:
   return { directory, setup, reports, settled, statusDirectory, statusPath: join(statusDirectory, `${config.workspace.id}.json`) };
 }
 
+it("reports no run when the worker has no setup, and starting as soon as a rerun is requested", async () => {
+  const f = await fixture({ runner: async () => 0 });
+  f.setup.start(true);
+  await f.settled;
+  const retry = f.setup.rerun(f.reports[0]!.startedAt);
+  const first = await setupNotice([f.setup], [], false, true);
+  await retry;
+  expect(first?.text).toContain("about to start");
+  expect(await setupDetails([], false)).toEqual({ state: "not_run" });
+});
+
 it("reports running at admission and the outcome at the end, as epoch milliseconds with no path, script or log", async () => {
   const f = await fixture({ runner: async () => 3 });
   f.setup.start(true);
@@ -179,4 +190,31 @@ it("names waiting checkouts once on first dispatch, preserving subsequent phase 
   } finally {
     release(0);
   }
+});
+
+it.each([0, 7])("does not repeat the wait when a queued repository starts, then reports its exit once (%i)", async code => {
+  let finish!: (code: number) => void;
+  const held = new Promise<number>(resolve => { finish = resolve; });
+  const f = await fixture({ runner: async () => held });
+  f.setup.planStart(true);
+  const first = await setupNotice([f.setup], [], false, true);
+  expect(first?.text).toContain("about to start");
+  f.setup.start(true);
+  try {
+    await vi.waitFor(() => expect(f.reports).toHaveLength(1));
+    const running = await setupNotice([f.setup], first!.keys, false);
+    expect(running?.text ?? "").toBe("");
+    finish(code);
+    await f.settled;
+    const ended = await setupNotice([f.setup], running?.keys ?? first!.keys, false);
+    expect(ended?.text).toContain(code ? "failed" : "finished");
+    expect(await setupNotice([f.setup], ended!.keys, false)).toBeUndefined();
+  } finally { finish(code); }
+});
+
+it("re-evaluates the first message after taking it back even with the same saved keys", async () => {
+  const f = await fixture();
+  f.setup.planStart(true);
+  const first = await setupNotice([f.setup], [], false, true);
+  expect((await setupNotice([f.setup], first!.keys, false, true))?.text).toContain("about to start");
 });

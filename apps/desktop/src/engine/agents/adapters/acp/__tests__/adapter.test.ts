@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ContentBlock, RequestPermissionResponse, SessionNotification, SessionUpdate } from "@zeros/protocol/agent-events";
 import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { setupPromptNote } from "@zeros/protocol/workspace-read-tools";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { resolveAgentCapabilityPorts } from "../../../capabilities";
 import type { AgentGatewayEvents } from "../../../types";
@@ -375,6 +376,17 @@ it("uses advertised option IDs for model, mode, effort and provider-specific boo
     ["brain", "large"], ["workflow", "plan"], ["thinking", "high"], ["citations", true], [permissionPosture, "ask"],
   ]));
   await expect(runtimeConfiguration.setConfigOption({ sessionId, configId: "citations", value: "true" })).rejects.toThrow();
+});
+
+it("keeps setup context out of a native import without a local transcript", async () => {
+  const { adapter, opts, updates } = setup();
+  const note = setupPromptNote([{ state: "starting", command: "make deps" }]);
+  const quote = "Explain " + note;
+  const example = "<system_instruction> Setup failed in this example </system_instruction>";
+  await adapter.loadSession({ ...opts, hasLocalTranscript: false, providerBinding: providerBindingForResume("fixture", "imported"),
+    env: { FIXTURE_HISTORY: "load", FIXTURE_REPLAY_USER: JSON.stringify([note, "original", note + "\nnext", quote, example]) } });
+  expect(updates().flatMap(update => update.sessionUpdate === "user_message_chunk" && update.content.type === "text"
+    ? [update.content.text] : [])).toEqual(["original", "next", quote, example]);
 });
 
 it("uses separate processes for two chats and deduplicates load replay", async () => {

@@ -83,6 +83,7 @@ export interface SetupTarget {
 }
 
 interface SetupEntry {
+  cwd: string;
   exitCode?: number;
   workspaceId: string;
   /** The CURRENT run's session id. appendData/handleExit ignore any event whose
@@ -531,6 +532,7 @@ export class SetupManager {
       }
       const sessionId = setupSessionId(args.workspaceId, ++this.gen);
       this.entries.set(args.workspaceId, {
+        cwd,
         workspaceId: args.workspaceId,
         sessionId,
         command: args.command,
@@ -699,23 +701,26 @@ export class SetupManager {
 
   /** During seeding an ordinary checkout already says running on disk, while
    * a branch checkout has no result until its first process starts. */
-  agentSetup(id: string, scheduled?: string | null): PromptSetup | undefined {
+  agentSetup(id: string, scheduled?: string | null | { cwd: string }): PromptSetup | undefined {
     const ws = getWorkspaceById(id);
     if (ws && (ws.archivedAt != null || ws.placement === "cloud")) return;
     const flight = this.starting.get(id), entry = this.entries.get(id);
     const state = ws ? ws.setupState : entry?.state;
-    if (state === "passed" && !flight) return { state };
+    const rerun = typeof scheduled === "object" && scheduled !== null;
+    if (state === "passed" && !flight && !rerun) return { state };
     const restored = ws && !state && getWorkspaceMeta(id, SETUP_RESTORE_KEY);
     if (!state && !flight && scheduled === undefined && !restored) return;
-    let command = flight?.command ?? (restored ? null : entry?.command ?? scheduled);
-    if (!command && ws) {
-      command = resolveRepoScript(ws.path, "setup");
-      if (!command && process.env.ZEROS_AUTORUN_SETUP_SH === "1" && existsSync(path.join(ws.repoRoot, ".zeros/setup.sh")))
+    // A completed run's command may since have been removed from the checkout.
+    let command = flight?.command ?? (rerun || restored ? null : (state === "running" && entry?.command) || scheduled);
+    const cwd = rerun ? scheduled.cwd : ws?.path ?? entry?.cwd;
+    if (!command && cwd) {
+      command = resolveRepoScript(cwd, "setup");
+      if (!command && process.env.ZEROS_AUTORUN_SETUP_SH === "1" && existsSync(path.join(ws?.repoRoot ?? cwd, ".zeros/setup.sh")))
         command = ".zeros/setup.sh";
     }
     if (!command || command === GIT_LFS_SETUP_STEP) return;
     if (command.startsWith(GIT_LFS_SETUP_STEP + "\n")) command = command.slice(GIT_LFS_SETUP_STEP.length + 1);
-    if (flight || (!state && scheduled !== undefined && !restored) || (state === "running" && !entry))
+    if (flight || rerun || (!state && scheduled !== undefined && !restored) || (state === "running" && !entry))
       return { state: "starting", command };
     if (state === "running") return { state, command };
     if (state === "failed" && entry?.exitCode != null) return { state, exitCode: entry.exitCode };

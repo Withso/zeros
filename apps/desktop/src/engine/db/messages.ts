@@ -487,6 +487,7 @@ export function windowChatMessages(
 
 // Executions can resume or change providers. The first user row belongs to the chat.
 export function isFirstChatPrompt(chatId: string, turnId: string): boolean {
+  flushStreamingChatMessages(chatId);
   const first = openZerosDb().prepare(`SELECT msg_id FROM chat_messages
     WHERE chat_id = ? AND kind = 'text' AND json_extract(payload, '$.role') = 'user'
       AND ifnull(json_type(payload, '$.localNote'), 'null') <> 'object'

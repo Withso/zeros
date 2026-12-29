@@ -1357,10 +1357,9 @@ export class CloudWorker {
               return terminals!.output({ ...request, ...(source === "auto" ? {} : { kind: source }), ...(userId ? { userId } : {}) });
             }
             const output = await setupOutput(setups(), request.maxLines, scope.several);
-            const details = request.includeSetupState && await setupDetails(setups(), scope.several);
-            if (output || details) return { terminalId: "setup", lines: output?.lines.map(line => application.text(line)) ?? [],
-              truncated: output?.truncated ?? false, ...(details && { setup: details }) };
-            return undefined;
+            const details = await setupDetails(setups(), scope.several);
+            return { terminalId: "setup", lines: output?.lines.map(line => application.text(line)) ?? [],
+              truncated: output?.truncated ?? false, setup: details };
           }, diff: request => workspace!.git.agentDiff(request),
           ...(this.localCommandsEnabled && this.options.transport.localCommand ? { localCommands: { checkout: scope.root, reason: this.localCommandReason,
             run: (command, signal) => {
