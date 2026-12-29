@@ -213,11 +213,6 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await expect(button(crumbs, "planning")).toBeVisible();
   await expect(page.locator("header")).toContainText("You · now");
   check("Narrow paths keep the last folder and file", true);
-  await open("scene=remote");
-  await rail.click();
-  await expect(page.getByText("Drives on other computers come later.")).toBeVisible();
-  expect(await requests()).toHaveLength(0);
-  check("Other computers do not read local Drives", true);
   await open("scene=organization");
   await rail.click();
   await expect(page.getByText("Drives for organizations come later.")).toBeVisible();

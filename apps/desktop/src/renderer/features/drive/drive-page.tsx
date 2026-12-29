@@ -19,17 +19,13 @@ import { DriveBin, FolderContents, undo } from "./drive-folder";
 import { DriveNameDialog } from "./drive-name-dialog";
 import { FilePanel } from "./drive-file-page";
 
-export function useDriveTab(active: boolean, remote: boolean, personal: boolean | undefined) {
+export function useDriveTab(active: boolean, personal: boolean | undefined) {
   const enabled = useInternalFeatureActive("drive");
 
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const [selection, select] = useState<Selection | null>(() => readTree().selected);
-  const note = remote
-    ? "Drives on other computers come later."
-    : !personal
-      ? "Drives for organizations come later."
-      : null;
-  const known = remote || personal !== undefined;
+  const note = personal ? null : "Drives for organizations come later.";
+  const known = personal !== undefined;
   const open = active && enabled && known && !note && !!selection;
   return {
     open,
