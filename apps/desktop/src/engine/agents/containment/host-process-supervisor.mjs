@@ -287,6 +287,16 @@ async function run() {
     }
   }
 
+  // Before the target starts, so that all it ever starts is in the group too.
+  const group = supervisorOption("--memory-group");
+  if (group) {
+    try {
+      writeFileSync(path.join(group, "cgroup.procs"), String(process.pid));
+    } catch {
+      // Without its own group it runs in the host's.
+    }
+  }
+
   child = spawn(targetCommand, targetArgs, {
     cwd: process.cwd(),
     env: targetEnv,

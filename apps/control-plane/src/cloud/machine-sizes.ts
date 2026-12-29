@@ -1,6 +1,11 @@
 import type pg from "pg";
 import { withSystemTx } from "../db.js";
+import type { PlanId } from "../plan-ids.js";
 import type { CloudV2Compute } from "./boat.js";
+
+// Until people can choose a size, use the same default for new machines and wakes.
+const largeMachinePlans = new Set<PlanId>(["max", "ultra", "internal"]);
+const requestsLargeMachine = (plan: PlanId | null | undefined) => !!plan && largeMachinePlans.has(plan);
 
 // Only a confirmed size on this disk can require a downgrade. An intervening
 // period without evidence (e.g. a quick restart) doesn't supersede it.
@@ -11,14 +16,14 @@ const previouslyLarge = `(SELECT cpus FROM cloud_awake_periods previous
 
 /** Decide inside a fresh system transaction for each allocation or wake.
  * No entitlement is cached and no transaction spans a call to Boat. */
-export function internalMachinePlan(pool: pg.Pool, warn: (message: string) => void = console.warn) {
+export function machineSizeByPlan(pool: pg.Pool, warn: (message: string) => void = console.warn) {
   return {
     async has(organizationId: string): Promise<boolean> {
       try {
         return await withSystemTx(pool, async tx => {
-          const { rows } = await tx.query<{ large: boolean | null }>(
-            "SELECT organization_plan_at($1, now()) = 'internal' AS large", [organizationId]);
-          return rows[0]?.large === true;
+          const { rows } = await tx.query<{ plan: PlanId | null }>(
+            "SELECT organization_plan_at($1, now()) AS plan", [organizationId]);
+          return requestsLargeMachine(rows[0]?.plan);
         });
       } catch {
         warn("[cloud-v2] plan unavailable, using the standard machine size");
@@ -30,17 +35,17 @@ export function internalMachinePlan(pool: pg.Pool, warn: (message: string) => vo
 
 export class CloudMachineSizes {
   constructor(private readonly pool: pg.Pool, private readonly compute: Pick<CloudV2Compute, "inspect">,
-    private readonly organizations: "internal" | ReadonlySet<string>, private readonly warn: (message: string) => void = console.warn) {}
+    private readonly organizations: "plan" | ReadonlySet<string>, private readonly warn: (message: string) => void = console.warn) {}
 
   async resumeType(id: string, organizationId: string, machine: string): Promise<"large" | "default" | undefined> {
-    const byPlan = this.organizations === "internal";
+    const byPlan = this.organizations === "plan";
     if (!byPlan && this.organizations.has(organizationId.toLowerCase())) return "large";
     try {
-      const result = await withSystemTx(this.pool, tx => tx.query<{ large: boolean; shrink: boolean }>(
-        `SELECT ${byPlan ? "organization_plan_at(w.org_id, now()) = 'internal'" : "false"} AS large,
+      const result = await withSystemTx(this.pool, tx => tx.query<{ plan: PlanId | null; shrink: boolean }>(
+        `SELECT ${byPlan ? "organization_plan_at(w.org_id, now())" : "NULL"} AS plan,
             ${previouslyLarge} AS shrink
           FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.boat_sandbox_id=$2 AND w.org_id=$3`, [id, machine, organizationId]));
-      if (result.rows[0]?.large) return "large";
+      if (requestsLargeMachine(result.rows[0]?.plan)) return "large";
       if (result.rows[0]?.shrink) return "default";
     } catch { this.warn("[cloud-v2] could not decide the machine size, keeping the disk unchanged"); }
     return undefined;
@@ -57,7 +62,7 @@ export class CloudMachineSizes {
            ON w.id=p.workspace_id AND w.boat_sandbox_id=p.sandbox_id AND w.worker_boot_id=p.worker_boot_id
          WHERE p.ended_at IS NULL AND NOT p.cpus_confirmed AND w.state='running' AND w.archived_at IS NULL
            AND ($1::uuid IS NULL OR w.id=$1) AND ($2::uuid[] IS NULL OR w.org_id=ANY($2::uuid[]) OR ${previouslyLarge})
-         ORDER BY random() LIMIT 20`, [workspaceId ?? null, this.organizations === "internal" ? null : [...this.organizations]]));
+         ORDER BY random() LIMIT 20`, [workspaceId ?? null, this.organizations === "plan" ? null : [...this.organizations]]));
       // No transaction spans a provider read. The function rechecks the period
       // after the read so a slow answer cannot price a subsequent wake.
       for (const row of rows) {
