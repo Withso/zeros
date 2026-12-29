@@ -13,7 +13,8 @@ export interface PortLook { id: string; owner: PortOwner }
 export interface Listener { id: string; port: number; families: readonly LoopbackFamily[]; pid?: number }
 export interface PortSystem {
   look(): Promise<readonly Listener[]>;
-  owner(listener: Listener): Promise<PortOwner>;
+  /** `guess`: most likely somebody's own, but it can't be seen. */
+  owner(listener: Listener): Promise<PortOwner | "guess">;
 }
 
 /** Zeros' app or its engine as the program itself, not as a word in what it was given. */
@@ -56,10 +57,12 @@ const linux: PortSystem = {
         if (Number(/^Uid:\s+(\d+)/m.exec(readable(`/proc/${pid}/status`))?.[1] ?? -1) === uid) hidden.push(pid);
       }
     }
-    const those = holders.length ? holders : hidden;
-    if (those.some(pid => Number(pid) === process.pid || isZeros(readable(`/proc/${pid}/cmdline`).replace(/\0/g, " ")))) return "zeros";
-    // A system that hides other accounts' programs says nothing of theirs.
-    return those.length || uid !== process.getuid!() ? "theirs" : "unknown";
+    const those = holders.length ? holders : hidden, zeros = those.filter(pid => Number(pid) === process.pid || isZeros(readable(`/proc/${pid}/cmdline`).replace(/\0/g, " ")));
+    if (zeros.length && (holders.length || zeros.length === hidden.length)) return "zeros";
+    if (those.length && !zeros.length) return "theirs";
+    // Any of that account's programs may hold it, such as one that hands a container's port on while root also runs a
+    // Zeros of its own. Or the system shows none of them. Only this account's own Zeros is worth a refusal then.
+    return uid === process.getuid!() ? "unknown" : "guess";
   },
 };
 
@@ -107,7 +110,7 @@ export const portSystem = (platform = process.platform): PortSystem | null => pl
 /** Who listens on this computer's loopback, so that nobody reaches Zeros itself through a page. */
 export class PortListeners {
   private listening: readonly Listener[] = [];
-  /** By socket. One that couldn't be told is asked about again. */
+  /** By socket. One that couldn't be told, or only guessed, is asked about again. */
   private readonly owners = new Map<string, Promise<PortOwner>>();
   private readonly told = new Map<string, PortOwner>();
   private last: Promise<void> = Promise.resolve();
@@ -141,8 +144,11 @@ export class PortListeners {
     const { id } = listener;
     let owner = this.owners.get(id);
     if (!owner) {
-      this.owners.set(id, owner = this.system.owner(listener).catch((): PortOwner => "unknown"));
-      void owner.then(found => { if (found === "unknown") this.owners.delete(id); else if (this.owners.has(id)) this.told.set(id, found); });
+      const asked = this.system.owner(listener).catch((): PortOwner => "unknown");
+      this.owners.set(id, owner = asked.then(found => {
+        if (found === "unknown" || found === "guess") this.owners.delete(id); else if (this.owners.has(id)) this.told.set(id, found);
+        return found === "guess" ? "theirs" : found;
+      }));
     }
     return owner;
   }
