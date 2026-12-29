@@ -248,9 +248,13 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   };
   const largeMachines = !preview && v2.largeMachines;
   const deletions = preview ? undefined : new CloudV2DeletionReceipts(pool);
+  const checkPrivateBases = !preview && v2.readyCopies ? (name?: string): Promise<void> =>
+    computers.checkPrivateBases(compute, { channel: config.deploymentChannel, owner,
+      warn: line => console.warn(line), info: line => console.info(line) }, name) : undefined;
   const compute = new BoatCloudV2Compute(new BoatApiClient({
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, { channel: config.deploymentChannel, ...(previewScope ? { previewScope } : {}), cleanMachines: v2.cleanMachines ?? false,
+    ...(checkPrivateBases ? { snapshotRefused: checkPrivateBases } : {}),
     freeStartsOnly: v2.freeStartsOnly === true,
     ...(largeMachines ? { largeMachines: largeMachines === "internal" ? internalMachinePlan(pool) : largeMachines } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
@@ -362,6 +366,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   };
   const computers = new CloudV2Computers(pool, lockPool, github.resolveRepository, github.resolveRecentRepository,
     { readyCopies: v2.readyCopies === true, previewBotHomes, sharedBase, weeklyRefresh,
+      repairMissingBases: !!checkPrivateBases && v2.repairMissingBases === true,
       ...(v2.readyCopies === true ? { sharedBaseAvailable, runtimeSha256: runtime.sha256 } : {}),
       ...(v2.automaticBasePerHour || v2.automaticBasePerDay ? { automaticBaseBudget: { perHour: v2.automaticBasePerHour ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perHour,
         perDay: v2.automaticBasePerDay ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perDay } } : {}) });
@@ -1191,6 +1196,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // The shared base: refreshed when due, organizations re-pointed onto it, missing ones repaired, old ones
     // deleted once nothing refers to them, and Boat's named snapshots inventoried daily (shared-base.ts).
     sharedBases: new CloudV2SharedBaseSweeper({ bases: sharedBases, compute, pool, scope: sharedBaseScope, runtime, publicKeys: signer.publicKeys,
+      ...(checkPrivateBases ? { checkPrivateBases } : {}),
       workerWatchdog: v2.workerWatchdog === true, designPreview: v2.directDesign === true,
       ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}), override: v2.sharedBaseOverride ?? null, logger: console }),
     logger: console,
@@ -1253,6 +1259,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     }),
     ...(builder ? { builds: builder } : {}),
     ...(readyCopyForks ? { readyCopies: readyCopyForks } : {}),
+    ...(computers.options.repairMissingBases ? { waitForReplacement: computers.waitForReplacement.bind(computers) } : {}),
     ...(readyCopyBuilder ? { readyCopyBuilds: readyCopyBuilder } : {}),
     ...(config.workerEventScheduling ? { probeClaims: true } : {}),
     sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: now => cloudV2LifecycleDue(now, v2.agentProgress, previewBotHomes), leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,

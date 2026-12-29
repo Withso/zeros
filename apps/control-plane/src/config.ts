@@ -423,6 +423,8 @@ export type CloudV2Config = {
   automaticBasePerDay?: number;
   /** CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED. Reuse healthy images across worker releases for up to a week. */
   weeklyBaseRefresh?: boolean;
+  /** Replace a private image after two complete inventories confirm its loss. */
+  repairMissingBases?: boolean;
   /** Named base for organizations without an install script. */
   sharedBaseSnapshot?: string;
   /** The builder manages its own base unless overridden (cloud/shared-base.ts). */
@@ -502,7 +504,6 @@ const cloudFeatures = {
   // The 14-day rule isn't finished. The clocks keep running without showing dates.
   // Restart them before enabling removal so nobody is archived without notice.
   ageRemoval: false,
-  weeklyBaseRefresh: false, // Wait for missing-image recovery before reusing older bases.
   runtimeLiveUpdates: false, // Never replace the worker while an agent works.
   executionAuthCache: "off", // Only compared so far. Check rights live.
   providerStopRecovery: "observe", // Record the event without intervening.
@@ -522,6 +523,7 @@ const cloudFeatures = {
   environmentReloadQuiet: true, historyCadence: "conductor", historyTailRange: true, historyGzip: true,
   checkoutUpstream: true, messageAuthority: true, cleanMachines: true, failedHeal: true, wakeBreaker: true,
   silentWorkerStop: true, workerWatchdog: true, retention: true, fastWake: true, installedRuntimes: true,
+  weeklyBaseRefresh: true, repairMissingBases: true,
   sleepRules: true, asyncCreate: true, workerSessionCache: "on", authorityRevisionCache: "on",
   appAccessCache: "on", relayClientLease: true, botsEnabled: true,
   largeMachines: "internal", readyCopies: true, freeStartsOnly: true,
