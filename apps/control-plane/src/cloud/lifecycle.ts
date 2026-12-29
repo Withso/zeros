@@ -257,6 +257,7 @@ export type CloudV2LifecycleDeps = {
   workerWatchdog?: boolean;
   sealPortToken(token: string, workspaceId: string): unknown;
   stopWorker(workspace: CloudV2Workspace): Promise<boolean>;
+  smallBackup?(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void>;
   /** Non-secret boot settings, e.g. the relay URL and workspace id. */
   bootEnv(workspace: CloudV2Workspace, runtime?: CloudV2Runtime): Record<string, string> | Promise<Record<string, string>>;
   sandboxName(workspace: CloudV2Workspace): string;
@@ -1256,7 +1257,12 @@ export class CloudV2Lifecycle {
             const off = await this.switchWorkerOff(sandboxId);
             if (this.retention) await store.recordStopProbe(workspace.id, workspace.stopGeneration, "clean", off);
           } else if (!workspace.restorePending) {
-            saved = this.retention ? await this.probeStop(workspace, sandboxId) : await this.checkpoint(workspace, sandboxId);
+            let eligible = true;
+            if (this.retention) eligible = await this.probeStop(workspace, sandboxId);
+            else saved = await this.checkpoint(workspace, sandboxId);
+            // This optional comparison never decides whether recovery is possible.
+            if (this.deps.smallBackup && eligible && !workspace.maintenance && !workspace.checkpointRetryFork)
+              await this.deps.smallBackup(workspace, sandboxId).catch(() => {});
           }
           // A stop that a later one has replaced leaves the VM to that one,
           // whose checkpoint may still be running on it.
@@ -1594,8 +1600,8 @@ export class CloudV2Lifecycle {
    * records whether any repository holds work that is not on GitHub. Bounded by
    * its commands' timeouts and never fails the stop: an unverified worker is
    * recorded for the next wake, no probe answer records unknown, which backs up.
-   * Resolves false: the stop has no checkpoint of its own. */
-  private async probeStop(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<false> {
+   * Returns only the verified shutdown result. This stop has no checkpoint of its own. */
+  private async probeStop(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<boolean> {
     const workerOff = await this.switchWorkerOff(sandboxId);
     const checkouts = await this.checkouts(workspace).then(value => ({ value }), (error: unknown) => ({ error }));
     const paths = "value" in checkouts
@@ -1616,7 +1622,7 @@ export class CloudV2Lifecycle {
     }
     await this.deps.store.recordStopProbe(workspace.id, workspace.stopGeneration, probe, workerOff)
       .catch(error => this.deps.logger?.warn(`[cloud-v2] stop probe not recorded (${errorCode(error)})`));
-    return false;
+    return workerOff;
   }
 
   /** Past its boot deadline. A wake an open breaker holds is not; nor is a held wake within a fresh window from the
