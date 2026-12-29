@@ -55,9 +55,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON cloud_v2_small_backups TO zeros_app;
 -- A workspace purge must also work after rolling the server back. The
 -- tombstone outlives the workspace and the last possible in-flight PUT.
 CREATE FUNCTION retire_cloud_v2_small_backups() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp
-SET app.system = 'on' AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE previous_system text := current_setting('app.system',true);
 BEGIN
+  PERFORM set_config('app.system','on',true);
   UPDATE public.cloud_v2_small_backups
      SET state = 'retired', retired_at = clock_timestamp(),
          boat_sandbox_id = NULL, stop_generation = NULL, access_epoch = NULL, attempt_id = NULL,
@@ -65,6 +66,7 @@ BEGIN
          key_version = NULL, sealed_key = NULL, nonce = NULL, auth_tag = NULL,
          ciphertext_sha256 = NULL, ciphertext_bytes = NULL, list_bytes = NULL
    WHERE live_workspace_id = OLD.id;
+  PERFORM set_config('app.system',coalesce(previous_system,''),true);
   RETURN OLD;
 END;
 $$;

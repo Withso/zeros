@@ -171,18 +171,34 @@ database("stable migration owner with rotating NOINHERIT logins", () => {
 
       await withSystemTx(rotated, tx => tx.query("UPDATE cloud_v2_workspaces SET state='stopping' WHERE id=$1", [workspace]));
       expect((await counted()).periods).toEqual([{ user_id: person, end_reason: "stopping" }]);
+      const saved = randomUUID();
       await withSystemTx(rotated, async tx => {
         await tx.query("SAVEPOINT erased; UPDATE users SET auth_status='deleted',deleted_at=now()");
         expect((await tx.query(PERIODS)).rows).toEqual([{ user_id: null, end_reason: "stopping" }]);
         await tx.query("ROLLBACK TO SAVEPOINT erased");
         await tx.query("DELETE FROM cloud_v2_workspaces WHERE id=$1", [workspace]);
+        expect((await tx.query("SELECT app_is_system() AS system")).rows).toEqual([{ system: true }]);
+        // The person's organization deletion below cascades to this workspace under forced row security.
+        await tx.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+          VALUES($1,$2,$3,'Saved','demo/project','saved','main','stopped')`, [saved, org, person]);
+        await tx.query(`INSERT INTO cloud_v2_small_backups(workspace_id,state,boat_sandbox_id,stop_generation,access_epoch,attempt_id,
+            upload_until,made_at,expires_at,confirmed_at,key_version,sealed_key,nonce,auth_tag,ciphertext_sha256,ciphertext_bytes,list_bytes)
+          SELECT $1,slot,'bx_fixture',1,0,gen_random_uuid(),now(),now(),now()+interval '14 days',
+            now(),1,sha256('fixture'),substr(sha256('fixture'),1,12),substr(sha256('fixture'),1,16),sha256('fixture'),200,80
+          FROM unnest(ARRAY['latest','older']) slot`, [saved]);
       });
       // Membership policies recurse for an owner without BYPASSRLS, so only their lookup moves to the superuser here.
       await admin.query("ALTER FUNCTION app_user_org_ids() OWNER TO CURRENT_USER");
       await withUserTx(rotated, person, async tx => {
+        expect((await tx.query("SELECT app_is_system() AS system")).rows).toEqual([{ system: false }]);
         expect((await tx.query("DELETE FROM organizations WHERE id=$1", [org])).rowCount).toBe(1);
         // Erasing the usage must not leave the person's transaction with the server's rights.
         expect((await tx.query("SELECT app_is_system() AS system")).rows).toEqual([{ system: false }]);
+        expect((await tx.query("SELECT 1 FROM cloud_v2_small_backups")).rows).toEqual([]);
+      });
+      await withSystemTx(rotated, async tx => {
+        const retired = await tx.query("SELECT state,sealed_key IS NULL AS erased FROM cloud_v2_small_backups WHERE workspace_id=$1", [saved]);
+        expect(retired.rows).toEqual(Array(2).fill({ state: "retired", erased: true }));
       });
       expect(await counted()).toEqual({ periods: [], uses: [] });
     } finally {
