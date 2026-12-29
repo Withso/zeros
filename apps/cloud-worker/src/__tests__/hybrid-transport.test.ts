@@ -1450,8 +1450,10 @@ it.each([10, -40])("sends progress without the machine clock when it is %i minut
   expect((await fixture()).transport.reportAgentProgress).toBeUndefined();
   const { transport, requests } = await fixture({ agentProgress: true });
   const deliveryId = randomUUID();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + minutes * 60_000);
-  try { transport.reportAgentProgress!(deliveryId); } finally { clock.mockRestore(); }
-  await expect.poll(() => requests.filter(r => r.path === "agent-progress"))
-    .toEqual([{ path: "agent-progress", body: { deliveryId }, authorized: true }]);
+  const now = Date.now, clock = vi.spyOn(Date, "now").mockImplementation(() => now() + minutes * 60_000);
+  try {
+    transport.reportAgentProgress!(deliveryId);
+    await expect.poll(() => requests.filter(r => r.path === "agent-progress"))
+      .toEqual([{ path: "agent-progress", body: { deliveryId }, authorized: true }]);
+  } finally { clock.mockRestore(); }
 });

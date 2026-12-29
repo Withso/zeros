@@ -1793,7 +1793,7 @@ it("samples words, tool activity and command output at most once a minute", asyn
   relay.enqueue({ prompts: [item], stops: [] });
   const { driver } = await setup({ relay });
   await until(() => driver.prompts.length).toBe(1);
-  const at = performance.now(), clock = vi.spyOn(performance, "now").mockReturnValue(at);
+  const at = Math.floor(performance.now()), clock = vi.spyOn(performance, "now").mockReturnValue(at);
   try {
     driver.emit(chunk);
     clock.mockReturnValue(at + 59_999);
