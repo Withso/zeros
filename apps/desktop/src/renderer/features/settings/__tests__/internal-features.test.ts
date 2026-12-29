@@ -180,18 +180,18 @@ describe("internal feature flags", () => {
     expect((await freshStore()).isInternalFeatureActive("resourceSummary")).toBe(false);
   });
 
-  it("reads the retired Cloud Computer key without granting access or losing other flags", async () => {
+  it.each(["cloudComputerV2", "releaseCandidates"])("reads the retired %s key without granting access or losing other flags", async retired => {
     const backing = installLocalStorageStub();
-    backing.set("zeros.internalFeatures", JSON.stringify({ cloudComputerV2: true, copyLogs: true }));
+    backing.set("zeros.internalFeatures", JSON.stringify({ [retired]: true, copyLogs: true }));
     const store = await freshStore();
     for (const role of [null, "developer", "platform_owner", "support_admin"] as const) {
       signedInAs(role);
-      expect(store.isInternalFeatureEnabled("cloudComputerV2" as never)).toBe(false);
-      expect(store.isInternalFeatureActive("cloudComputerV2" as never)).toBe(false);
+      expect(store.isInternalFeatureEnabled(retired as never)).toBe(false);
+      expect(store.isInternalFeatureActive(retired as never)).toBe(false);
     }
     expect(store.isInternalFeatureEnabled("copyLogs")).toBe(true);
     store.setInternalFeatureEnabled("copyLogs", false);
-    expect(JSON.parse(backing.get("zeros.internalFeatures")!)).toEqual({ cloudComputerV2: true, copyLogs: false });
+    expect(JSON.parse(backing.get("zeros.internalFeatures")!)).toEqual({ [retired]: true, copyLogs: false });
   });
   it("starts staged agent control features on for staff only", async () => {
     const backing = installLocalStorageStub();
