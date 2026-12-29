@@ -261,6 +261,7 @@ function unrestoredSubmodules(value: unknown): CloudV2UnrestoredSubmodule[] {
   });
 }
 
+export type CloudV2TokenDelivery = { state: CloudV2WorkspaceState; sandboxId: string; stopGeneration: string; first?: { portKeyVersion: number } };
 export type CloudV2LifecycleWorkspace = CloudV2Workspace & {
   startRequestedAt?: number; priorStopAt?: number;
   /** C4B: the recorded unrestored submodules, with their places: a later start puts their held parts back. */
@@ -1512,6 +1513,8 @@ export class CloudV2Store {
            AND restart_stop_generation=$8::bigint AND archived_at IS NULL AND $12::boolean THEN 'starting' ELSE $3 END,
          restart_stop_generation = CASE WHEN $3 IN ('stopped','starting','failed','deleting','deleted') THEN NULL ELSE restart_stop_generation END,
          boat_sandbox_id = CASE WHEN $4::boolean THEN $5 ELSE boat_sandbox_id END,
+         worker_route_url = CASE WHEN $4::boolean AND boat_sandbox_id IS DISTINCT FROM $5::text THEN NULL ELSE worker_route_url END,
+         worker_port_token = CASE WHEN $4::boolean AND boat_sandbox_id IS DISTINCT FROM $5::text THEN NULL ELSE worker_port_token END,
          error_code = CASE WHEN $6::boolean THEN $7 ELSE error_code END,
          worker_refusal_code = $14, worker_refused_at = NULL,
          worker_token_hash = CASE WHEN $3 IN ('starting','deleted') THEN NULL ELSE worker_token_hash END,
@@ -1744,21 +1747,23 @@ export class CloudV2Store {
   }
 
   /** Internal only: private route data is deliberately absent from workspace(). */
-  async workerRoute(id: string): Promise<{ workspace: CloudV2Workspace; executionMode?: "legacy" | "prepared" | "active"; recoveryAttemptId?: string; accessEpoch: string; url: string | null; portToken: unknown; bootId: string | null; workerTokenHash: string | null } | null> {
+  async workerRoute(id: string): Promise<{ workspace: CloudV2Workspace; executionMode?: "legacy" | "prepared" | "active"; recoveryAttemptId?: string; accessEpoch: string; stopGeneration: string; url: string | null; portToken: unknown; bootId: string | null; workerTokenHash: string | null } | null> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<Row & { execution_mode: "legacy" | "prepared" | "active"; recovery_attempt_id: string | null; access_epoch: string; worker_route_url: string | null; worker_port_token: unknown; worker_boot_id: string | null; worker_token_hash: string | null }>(
       `SELECT ${COLUMNS}, execution_mode, recovery_attempt_id, access_epoch::text, worker_route_url, worker_port_token, worker_boot_id, encode(worker_token_hash,'hex') AS worker_token_hash
        FROM cloud_v2_workspaces w WHERE id=$1 AND state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}`, [id]));
     const row = rows[0];
     return row ? { workspace: workspace(row), executionMode: row.execution_mode,
       ...(row.recovery_attempt_id ? { recoveryAttemptId: row.recovery_attempt_id } : {}),
-      accessEpoch: row.access_epoch, url: row.worker_route_url, portToken: row.worker_port_token, bootId: row.worker_boot_id, workerTokenHash: row.worker_token_hash } : null;
+      accessEpoch: row.access_epoch, stopGeneration: row.stop_generation!, url: row.worker_route_url, portToken: row.worker_port_token, bootId: row.worker_boot_id, workerTokenHash: row.worker_token_hash } : null;
   }
 
-  /** A running workspace's route asked for again came back different: kept only while it still runs on that machine. */
-  async replaceWorkerRoute(id: string, sandboxId: string, url: string, portToken: unknown): Promise<boolean> {
+  /** A running workspace's route asked for again came back different: kept only while it still runs on that machine, and
+   * with `stopGeneration` only in the start it was asked for. */
+  async replaceWorkerRoute(id: string, sandboxId: string, url: string, portToken: unknown, stopGeneration?: string): Promise<boolean> {
     const result = await withSystemTx(this.pool, tx => tx.query(
       `UPDATE cloud_v2_workspaces SET worker_route_url=$3, worker_port_token=$4
-       WHERE id=$1 AND boat_sandbox_id=$2 AND state='running'`, [id, sandboxId, url, JSON.stringify(portToken)]));
+       WHERE id=$1 AND boat_sandbox_id=$2 AND state='running' AND ($5::bigint IS NULL OR stop_generation=$5::bigint)`,
+      [id, sandboxId, url, JSON.stringify(portToken), stopGeneration ?? null]));
     return Boolean(result.rowCount);
   }
 
@@ -2284,6 +2289,7 @@ export class CloudV2Store {
   async recordInitialSandbox(id: string, generation: string, sandboxId: string, renewedAt: Date): Promise<(CloudV2LifecycleWorkspace & { attempts: number }) | null> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<LifecycleRow & { attempts: number }>(
       `UPDATE cloud_v2_workspaces SET boat_sandbox_id=$3, lease_renewed_at=greatest(lease_renewed_at,$4::timestamptz),
+         worker_route_url=CASE WHEN boat_sandbox_id=$3 THEN worker_route_url END, worker_port_token=CASE WHEN boat_sandbox_id=$3 THEN worker_port_token END,
          state=CASE WHEN state='deleted' THEN 'deleting' ELSE state END,
          attempts=CASE WHEN state IN ('creating','deleted') OR (state='deleting' AND boat_sandbox_id IS NULL) THEN 0 ELSE attempts END,
          next_attempt_at=CASE WHEN state IN ('creating','deleted') OR (state='deleting' AND boat_sandbox_id IS NULL) THEN clock_timestamp() ELSE next_attempt_at END,
@@ -2546,7 +2552,7 @@ export class CloudV2Store {
    * ready build's installed dependencies, so the worker receives setup again. */
   async replaceSandbox(id: string, attempt: string, sandboxId: string, renewedAt: Date): Promise<CloudV2WorkspaceState | null> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ state: CloudV2WorkspaceState }>(
-      `UPDATE cloud_v2_workspaces SET boat_sandbox_id=$3, lease_renewed_at=$4,
+      `UPDATE cloud_v2_workspaces SET boat_sandbox_id=$3, lease_renewed_at=$4, worker_route_url=NULL, worker_port_token=NULL,
          ready_copy_restore_sandbox_id=NULL, ready_copy_restore_empty_repository_ids=NULL
        WHERE id=$1 AND restore_attempt=$2 AND restore_pending AND boat_sandbox_id IS NULL AND state<>'deleted'
          AND NOT EXISTS (SELECT 1 FROM cloud_v2_kept_machines WHERE workspace_id=$1 AND sandbox_id=$3) RETURNING state`,
@@ -3060,7 +3066,9 @@ export class CloudV2Store {
   async defer(id: string, state: CloudV2WorkspaceState, ms: number, patch: { boatSandboxId?: string; expectedSandboxId?: string | null; failure?: boolean; stopGeneration?: string } = {}): Promise<void> {
     await withSystemTx(this.pool, tx => tx.query(
       `UPDATE cloud_v2_workspaces SET next_attempt_at = clock_timestamp() + make_interval(secs => $3::double precision / 1000),
-         boat_sandbox_id = coalesce($4, boat_sandbox_id), attempts = CASE WHEN $5::boolean THEN attempts ELSE 0 END
+         boat_sandbox_id = coalesce($4, boat_sandbox_id),
+         worker_route_url = CASE WHEN $4 IS NULL OR boat_sandbox_id=$4 THEN worker_route_url END,
+         worker_port_token = CASE WHEN $4 IS NULL OR boat_sandbox_id=$4 THEN worker_port_token END, attempts = CASE WHEN $5::boolean THEN attempts ELSE 0 END
        WHERE id = $1 AND state = $2 AND ($6::bigint IS NULL OR stop_generation = $6::bigint)
          AND (NOT $7::boolean OR boat_sandbox_id IS NOT DISTINCT FROM $8::text)`,
       [id, state, ms, patch.boatSandboxId ?? null, patch.failure === true, patch.stopGeneration ?? null,
@@ -3068,17 +3076,19 @@ export class CloudV2Store {
     ));
   }
 
-  /** Replaces the worker credential; the plaintext goes only to the VM. */
+  /** Replaces the worker credential; the plaintext goes only to the VM. `first`: only for a start that has none yet, on a
+   * machine whose stored address is sealed with that key. */
   async rotateWorkerToken(id: string): Promise<string>;
-  async rotateWorkerToken(id: string, delivery: { state: CloudV2WorkspaceState; sandboxId: string; stopGeneration: string }): Promise<string | null>;
-  async rotateWorkerToken(id: string, delivery?: { state: CloudV2WorkspaceState; sandboxId: string; stopGeneration: string }): Promise<string | null> {
+  async rotateWorkerToken(id: string, delivery: CloudV2TokenDelivery): Promise<string | null>;
+  async rotateWorkerToken(id: string, delivery?: CloudV2TokenDelivery): Promise<string | null> {
     const worker = newCloudV2Token("worker");
     const changed = await withSystemTx(this.pool, tx => tx.query(
       `UPDATE cloud_v2_workspaces w SET worker_token_hash = $2, worker_boot_id = NULL, worker_refusal_code=NULL, worker_refused_at=NULL
        WHERE id = $1 AND state IN ('creating','starting','running') AND ${LIVE_ACCESS}
          AND ($3::text IS NULL OR (state=$3 AND state IN ('creating','starting') AND boat_sandbox_id=$4
-           AND stop_generation=$5::bigint AND worker_boot_id IS NULL))`,
-      [id, worker.hash, delivery?.state ?? null, delivery?.sandboxId ?? null, delivery?.stopGeneration ?? null],
+           AND stop_generation=$5::bigint AND worker_boot_id IS NULL
+           AND ($6::int IS NULL OR worker_token_hash IS NULL AND worker_route_url IS NOT NULL AND worker_port_token->>'keyVersion'=$6::text)))`,
+      [id, worker.hash, delivery?.state ?? null, delivery?.sandboxId ?? null, delivery?.stopGeneration ?? null, delivery?.first?.portKeyVersion ?? null],
     ));
     if (!changed.rowCount) { if (delivery) return null; throw notFound(); }
     return worker.token;
