@@ -547,3 +547,39 @@ it("removes the old copy when several remote renames arrive together", async () 
   expect(m.list(d).map((x) => x.path)).toEqual(["new"]);
   c.close();
 });
+
+it("moves a large file on the writer, a reader and a sleeping reader without fetching it elsewhere", async () => {
+  const d = "large-move",
+    data = Buffer.alloc(1000001, 65);
+  const writer = await open(d, "writer");
+  mkdirSync(join(root(d, "writer"), "old"));
+  writeFileSync(join(root(d, "writer"), "old/film"), data);
+  await expect.poll(() => writer.list(d).length, { timeout: 9000 }).toBe(1);
+  for (const id of ["awake", "away", "changed", "absent"]) {
+    const m = await open(d, id);
+    if (id !== "absent") await m.fetch(d, "old/film");
+    if (id === "away" || id === "changed") await m.stop();
+  }
+  const changed = Buffer.alloc(data.length, 66);
+  writeFileSync(join(root(d, "changed"), "old/film"), changed);
+  const c = await connect(h, d, "tab");
+  c.send("save", {
+    entries: [{ operation: "rename", path: "old", name: "new", folder: true, saveId: crypto.randomUUID() }],
+  });
+  expect((await c.next("answers")).counter).toBe(2);
+  await open(d, "away");
+  for (const id of ["writer", "awake", "away"]) {
+    const folder = root(d, id);
+    await expect
+      .poll(() => existsSync(join(folder, "new/film")) && !existsSync(join(folder, "old/film")), { timeout: 6000 })
+      .toBe(true);
+    expect(readFileSync(join(folder, "new/film")).equals(data)).toBe(true);
+  }
+  expect(existsSync(join(root(d, "absent"), "new/film"))).toBe(false);
+  expect((await h.inspect(d).stats()).counter).toBe(2);
+  await open(d, "changed");
+  await expect
+    .poll(() => read(join(root(d, "changed"), "new/film")) === changed.toString(), { timeout: 10000 })
+    .toBe(true);
+  c.close();
+}, 30000);

@@ -144,6 +144,12 @@ export class Journal {
     });
     return moved;
   }
+  location(file: string) {
+    const row = this.sql("SELECT k FROM heads WHERE json_extract(value,'$.file_id')=?").get(file) as
+      | { k: string }
+      | undefined;
+    return row?.k;
+  }
   head(key: string) {
     const row = this.sql("SELECT value FROM heads WHERE k=?").get(key) as { value: string } | undefined;
     return row && (JSON.parse(row.value) as Head);
