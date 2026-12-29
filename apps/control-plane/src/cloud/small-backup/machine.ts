@@ -1,15 +1,21 @@
 import type { Budget } from "./deadline.js";
 import type { Source } from "./format.js";
 import { check } from "./git.js";
-import type { MachineTicket } from "./requests.js";
+import type { Address } from "./object.js";
+import type { Snapshot } from "./storage.js";
 import { writeOnMachine } from "./transfer.js";
 
+type ListGrant = { address: Address; size: number; listBytes: number; url: string; key: string };
+export type MachineTicket = {
+  address: Address; snapshot: Snapshot; url: string; latest: ListGrant | undefined; older: ListGrant | undefined;
+  key: string; envelope: { keyVersion: number; ciphertext: string; nonce: string; authTag: string };
+};
 export type MachineInput = { url: string; id: string; sources: Source[]; projectRoot?: string };
 
 // Runs on the stopped worker's machine. The stock credential is sent only to
 // the configured control plane. Storage gets single-object, short-lived URLs.
 export async function runOnMachine(input: MachineInput, token: string, budget: Budget, request = fetch) {
-  const endpoint = new URL("/v2/cloud/worker/small-backup", input.url);
+  const endpoint = new URL(input.url);
   check(endpoint.protocol === "https:");
   async function call(op: string, fields = {}) {
     budget.check();
@@ -51,6 +57,7 @@ export async function runOnMachine(input: MachineInput, token: string, budget: B
       return { address, key: Buffer.from(ticket.key, "base64url"), prepare(receipt, keep) {
         return {
           async put(data) {
+            check(data.buffer instanceof ArrayBuffer);
             bytes = data.length;
             const response = await request(ticket.url, { method: "PUT", headers: { "If-None-Match": "*" },
               signal: budget.signal, redirect: "error", body: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) });

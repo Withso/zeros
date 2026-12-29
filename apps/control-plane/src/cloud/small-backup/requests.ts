@@ -4,6 +4,7 @@ import type { CloudAgentCredentialKeys } from "../../agent-credentials/agent-cre
 import { cloudStorageClient, presignCloudStorage, type StaticCloudStorage } from "../storage-credentials.js";
 import { check } from "./git.js";
 import { issueKey, unlockKey, type Envelope } from "./keys.js";
+import type { MachineTicket } from "./machine.js";
 import type { Address } from "./object.js";
 import { GRANT_SECONDS, type SmallBackupStops } from "./stop-store.js";
 import { validate, type Pointer } from "./storage.js";
@@ -46,7 +47,7 @@ export function smallBackupRequests(store: Pick<SmallBackupStops, "ticket" | "fi
         url: await storage.range(object, listBytes), key: encoded(slot, slot.envelope) };
     } catch { return; } // An unreadable list cannot prevent the next save.
   }
-  return async (token: string, body: unknown, signal: AbortSignal) => {
+  return async (token: string, body: unknown, signal: AbortSignal): Promise<MachineTicket | { ok: true }> => {
     const input = request.parse(body);
     const auth = { token, id: input.id };
     const { address, snapshot, latest, older } = await store.ticket(auth);
@@ -74,4 +75,3 @@ export function smallBackupRequests(store: Pick<SmallBackupStops, "ticket" | "fi
     return { ok: true as const };
   };
 }
-export type MachineTicket = Exclude<Awaited<ReturnType<ReturnType<typeof smallBackupRequests>>>, { ok: true }>;
