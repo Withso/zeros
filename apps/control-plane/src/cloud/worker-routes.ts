@@ -94,6 +94,7 @@ export type CloudV2WorkerRouteDeps = {
   runtimeSha256ForWorkspace?(workspace: CloudV2Workspace): Promise<string | { sha256: string; channel: boolean }>;
   runtimeUpdates?: RuntimeAdoption;
   runtimeHandoffs?: RuntimeHandoffStore;
+  smallBackup?: ReturnType<typeof import("./small-backup/requests.js").smallBackupRequests>;
   promptOutbox?: boolean;
   /** live-waiting-v1: activity reports may name the chats waiting for a person (live flag and prompt outbox). */
   liveWaiting?: boolean;
@@ -465,6 +466,17 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   };
   app.use(`${CLOUD_V2_WORKER_API}/*`, bodyLimit({ maxSize: CLOUD_V2_MAX_FRAME_BYTES, onError: c => c.json({ error: { code: "payload_too_large" } }, 413) }));
   app.use(`${CLOUD_V2_WORKER_API}/*`, async (c, next) => { bearer(c); c.header("Cache-Control", "no-store"); await next(); });
+  const backup = deps.smallBackup;
+  if (backup) app.post(`${CLOUD_V2_WORKER_API}/small-backup`, async c => {
+    // The ordinary worker session has ended. Each phase checks the bearer,
+    // boot and single-use reservation on the stopping machine under the lock.
+    if (!smallWorkerBody(c)) throw unauthorized();
+    try {
+      const grant = await backup(bearer(c), await c.req.json(), AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(5000)]));
+      credentialVerified(c);
+      return c.json(grant);
+    } catch { throw unauthorized(); }
+  });
   if (deps.execution) {
     const execution = deps.execution;
     app.post(`${CLOUD_V2_WORKER_API}/execution-leases/boot-clean`, async c => {
@@ -737,7 +749,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         accessEpoch: workspace.accessEpoch, loginRevision: config.loginRevision ?? workspace.loginRevision,
       }, tx);
       if (!accepted) throw unauthorized();
-      if (features.has("runtime-update-v1")) await deps.runtimeHandoffs?.recordRuntime(token, input.bootId, input.runtimeSha256, tx);
+      if (features.has("runtime-update-v1")) await deps.runtimeHandoffs?.recordRuntime(token, input.bootId, input.runtimeSha256, tx,
+        !!backup && features.has("small-backup-v2"));
       return accepted;
     });
     if (ready.helloTiming) emitCloudV2Timing(deps.timing, { workspaceId: ready.id.slice(0, 8), phase: "worker_hello", ...ready.helloTiming, configMs });

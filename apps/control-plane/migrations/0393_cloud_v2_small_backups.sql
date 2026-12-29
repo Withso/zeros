@@ -68,6 +68,7 @@ BEGIN
   RETURN OLD;
 END;
 $$;
+-- zeros-expand-exception: privilege-tightening Keep the new key retirement function private to its triggers.
 REVOKE ALL ON FUNCTION retire_cloud_v2_small_backups() FROM PUBLIC;
 CREATE TRIGGER cloud_v2_small_backups_before_purge BEFORE DELETE ON cloud_v2_workspaces
   FOR EACH ROW EXECUTE FUNCTION retire_cloud_v2_small_backups();
@@ -77,3 +78,30 @@ CREATE TRIGGER cloud_v2_small_backups_before_purge BEFORE DELETE ON cloud_v2_wor
 CREATE TRIGGER cloud_v2_small_backups_on_deletion AFTER UPDATE OF state ON cloud_v2_workspaces
   FOR EACH ROW WHEN (NEW.state IN ('deleting','deleted') AND OLD.state IS DISTINCT FROM NEW.state)
   EXECUTE FUNCTION retire_cloud_v2_small_backups();
+
+-- This is a cancellation hint only. The row lock at publication checks the
+-- durable restart and prompt intents again, including across server restarts.
+CREATE FUNCTION cancel_cloud_v2_small_backup() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE workspace uuid;
+BEGIN
+  IF TG_TABLE_NAME = 'cloud_v2_workspaces' THEN
+    workspace := NEW.id;
+  ELSE
+    SELECT id INTO workspace FROM public.cloud_v2_workspaces
+      WHERE id=NEW.workspace_id AND state='stopping' AND worker_small_backup_boot_id=worker_boot_id;
+  END IF;
+  IF workspace IS NOT NULL AND pg_notification_queue_usage() < 0.5 THEN
+    PERFORM pg_notify('zeros_cloud_v2_backup_wake', workspace::text);
+  END IF;
+  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER cloud_v2_small_backup_restart AFTER UPDATE OF restart_stop_generation ON cloud_v2_workspaces
+  FOR EACH ROW WHEN (NEW.state='stopping' AND NEW.restart_stop_generation=NEW.stop_generation
+    AND NEW.worker_small_backup_boot_id=NEW.worker_boot_id)
+  EXECUTE FUNCTION cancel_cloud_v2_small_backup();
+CREATE TRIGGER cloud_v2_small_backup_prompt AFTER INSERT OR UPDATE OF wake_after_stop ON cloud_v2_prompt_outbox
+  FOR EACH ROW WHEN (NEW.wake_after_stop) EXECUTE FUNCTION cancel_cloud_v2_small_backup();

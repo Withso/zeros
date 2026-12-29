@@ -110,7 +110,8 @@ export class SmallBackupStops {
       const id = ticket.address.workspace;
       const layout = (await tx.query<{ repository: string; folder: string | null; checkout_path: string | null;
         base_commit: string | null }>("SELECT repository,folder,checkout_path,base_commit FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0]!;
-      const first = { id, repository: layout.repository, folder: layout.folder, checkoutFolder: layout.checkout_path };
+      const first = { id, repository: layout.repository, ...(layout.folder && { folder: layout.folder }),
+        ...(layout.checkout_path && { checkoutFolder: layout.checkout_path }) };
       const workspaceRoot = workspaceRootPath(first);
       const source = (id: string, root: string, base: string | null): Source => ({ id, root, workspaceRoot, bases: base ? [base] : [] });
       const sources = [source("0", workspaceCheckoutPath(first), layout.base_commit)];

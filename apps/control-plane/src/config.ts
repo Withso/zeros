@@ -487,7 +487,7 @@ export type CloudV2Config = {
    * found work or could not tell. Every retention clock starts when it first
    * applies to a workspace, never from history. */
   retention?: boolean;
-  /** CLOUD_V2_SMALL_BACKUP_ENABLED. Reserved for the isolated v2 writer. No lifecycle caller yet. */
+  /** CLOUD_V2_SMALL_BACKUP_ENABLED. Optional extra stop save. Off by default. Recovery still uses the existing checkpoint. */
   smallBackup?: boolean;
   /** CLOUD_V2_SLEEP_RULES_ENABLED. Keep off until the shorter idle timeout and wake controls ship together. */
   sleepRules?: boolean;

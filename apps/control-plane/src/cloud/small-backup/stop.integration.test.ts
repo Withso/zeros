@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withSystemTx } from "../../db.js";
 import { resetMigratedTestDatabase } from "../../test-database.js";
 import { grantTestPro } from "../../test-pro.js";
+import { RuntimeHandoffStore } from "../runtime-handoff-store.js";
 import { SmallBackupStops } from "./stop-store.js";
 import { withinBudget } from "./deadline.js";
 import { hashCloudV2Token } from "../tokens.js";
@@ -74,6 +75,31 @@ database("small saves on the stopping machine", () => {
   const stop = { id, boatSandboxId: "bx_fixture", stopGeneration: "3" };
   const reserve = (supports = true) => withinBudget(undefined, budget =>
     new SmallBackupStops(pool).reserve(stop, async pin => supports && pin === "a".repeat(64), budget));
+  it("forgets a helper that the current boot did not offer", async () => {
+    await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [id]);
+    const handoffs = new RuntimeHandoffStore(pool);
+    await handoffs.recordRuntime("fixture", boot, "a".repeat(64));
+    await pool.query("UPDATE cloud_v2_workspaces SET state='stopping' WHERE id=$1", [id]);
+    expect(await reserve()).toBeNull();
+  });
+
+  it("signals the lifecycle server when a wake arrives during a save", async () => {
+    const listener = await pool.connect();
+    const notices: string[] = [];
+    const received = (notice: pg.Notification) => notices.push(notice.payload!);
+    try {
+      listener.on("notification", received);
+      await listener.query("LISTEN zeros_cloud_v2_backup_wake");
+      await reserve();
+      await pool.query("UPDATE cloud_v2_workspaces SET restart_stop_generation=stop_generation WHERE id=$1", [id]);
+      await listener.query("SELECT 1");
+      expect(notices).toEqual([id]);
+    } finally {
+      listener.off("notification", received);
+      await listener.query("UNLISTEN zeros_cloud_v2_backup_wake");
+      listener.release();
+    }
+  });
   it("requires matching evidence from the release and this boot before reserving a slot", async () => {
     expect(await reserve(false)).toBeNull();
     await pool.query("UPDATE cloud_v2_workspaces SET worker_small_backup_boot_id=gen_random_uuid()");

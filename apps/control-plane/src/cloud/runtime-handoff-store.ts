@@ -59,14 +59,14 @@ export class RuntimeHandoffStore {
    * relay's 30 s renewal writes nothing. A client admitted without a live lease renews by time, as without it. */
   constructor(private readonly pool: pg.Pool, private readonly options: { lease?: ProcessLease } = {}) {}
 
-  async recordRuntime(token: string, bootId: string, sha256: string, transaction?: Tx): Promise<void> {
+  async recordRuntime(token: string, bootId: string, sha256: string, transaction?: Tx, backup = false): Promise<void> {
     if (!/^[a-f0-9]{64}$/.test(sha256)) throw unavailable();
     const record = async (tx: Tx) => {
       const changed = await tx.query<{ id: string }>(`UPDATE cloud_v2_workspaces w SET worker_runtime_sha256=$3,
         worker_runtime_unknown_activity=CASE WHEN worker_runtime_boot_id IS DISTINCT FROM $2::uuid THEN false ELSE worker_runtime_unknown_activity END,
         worker_runtime_handoff_id=CASE WHEN worker_runtime_boot_id IS DISTINCT FROM $2::uuid THEN NULL ELSE worker_runtime_handoff_id END,
-        worker_runtime_boot_id=$2 WHERE worker_token_hash=$1 AND worker_boot_id=$2 AND state IN ('starting','running') AND ${CLOUD_V2_LIVE_ACCESS}
-        RETURNING id`, [hashCloudV2Token(token), bootId, sha256]);
+        worker_small_backup_boot_id=CASE WHEN $4 THEN $2 END, worker_runtime_boot_id=$2 WHERE worker_token_hash=$1 AND worker_boot_id=$2 AND state IN ('starting','running') AND ${CLOUD_V2_LIVE_ACCESS}
+        RETURNING id`, [hashCloudV2Token(token), bootId, sha256, backup]);
       if (changed.rows[0]) {
         await tx.query("DELETE FROM cloud_worker_runtime_clients WHERE workspace_id=$1 AND boot_id IS DISTINCT FROM $2::uuid", [changed.rows[0].id, bootId]);
         await tx.query(`UPDATE cloud_worker_runtime_handoffs SET state='cancelled',updated_at=clock_timestamp()
