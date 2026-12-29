@@ -1323,7 +1323,7 @@ export class HostAdapter {
     return this.deps.port.openHistory?.(notify);
   }
 
-  async read(session: RemotePrincipal, input: unknown, includeTranscriptBinding = false, history?: StoredChatHistory, rewinds = false): Promise<HostResult> {
+  async read(session: RemotePrincipal, input: unknown, includeTranscriptBinding = false, history?: StoredChatHistory, rewinds = false, answer?: Promise<void>): Promise<HostResult> {
     const parsed = ReadEnvelopeSchema.safeParse(input);
     if (!parsed.success) return refuse("invalid-request");
     const { principal, operation, destination, params } = parsed.data;
@@ -1337,7 +1337,7 @@ export class HostAdapter {
     const refused = this.refusedDevice(session);
     if (refused) return refuse(refused);
     try {
-      return await this.readChecked(session, operation, destination, checked.data, includeTranscriptBinding, history, rewinds);
+      return await this.readChecked(session, operation, destination, checked.data, includeTranscriptBinding, history, rewinds, answer);
     } catch (error) {
       return hostFailed(error);
     }
@@ -2266,7 +2266,7 @@ export class HostAdapter {
     return remoteRepositoriesWith(grant, session, ["run-agent"], this.now()).some(id => this.permits(session, id, "run-agent")) ? null : "capability-not-granted";
   }
 
-  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown, includeTranscriptBinding: boolean, history?: StoredChatHistory, rewinds = false): Promise<HostResult> {
+  private async readChecked(session: RemotePrincipal, operation: HostReadName, destination: z.infer<typeof ReadEnvelopeSchema>["destination"], params: unknown, includeTranscriptBinding: boolean, history?: StoredChatHistory, rewinds = false, answer?: Promise<void>): Promise<HostResult> {
     if (operation === "workspace.list") {
       if (destination) return refuse("invalid-request");
       const standing = this.answers(session);
@@ -2397,6 +2397,7 @@ export class HostAdapter {
       const result = await this.deps.port.terminal(binding.nativeWorkspaceId, binding.repositoryId, {
         controllerId: session.controllerId, grantEpoch: session.grantEpoch,
         workspaceId: binding.workspaceId, bindingGeneration: binding.generation,
+        answer,
       }, { operation, params: params as TerminalQuery }, allowed);
       const after = this.recheck(session, login ? "run-agent" : "terminal", target, binding.workspaceId);
       if (!after.ok) return refuse(after.reason);

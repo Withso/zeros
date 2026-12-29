@@ -36,6 +36,7 @@ export function readyShell(pty: IPty): IsolatedPty {
   const ready = new Promise<void>(resolve => { acknowledge = resolve; });
   return {
     ready,
+    pause: () => pty.pause(), resume: () => pty.resume(),
     write: data => pty.write(data), resize: (x, y) => pty.resize(x, y),
     kill: signal => pty.kill(signal), onExit: cb => pty.onExit(cb),
     onData(cb) {

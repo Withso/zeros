@@ -38,7 +38,7 @@ def door():
             for pair in ((client, host), (host, client)): threading.Thread(target=copy, args=pair, daemon=True).start()
         except (OSError, RuntimeError): client.close()
 
-def read(name, source):
+def read(name, source, child, credit):
     while True:
         try: data = os.read(source, 65536)
         # A terminal says its end this way.
@@ -47,19 +47,25 @@ def read(name, source):
         # Whoever writes line by line, and fast, is passed on in larger pieces.
         until = time.monotonic() + 0.015
         while len(data) < 65536 and select.select([source], [], [], max(0, until - time.monotonic()))[0]:
-            try: more = os.read(source, 65536)
+            try: more = os.read(source, 65536 - len(data))
             except OSError: more = b""
             if not more: break
             data += more
         say(id=name, out=base64.b64encode(data).decode())
+        # Only this terminal waits. Other jobs use the same control socket.
+        if credit and child.returncode is None:
+            credit.wait()
+            credit.clear()
 
 def follow(name, child, source, whole):
-    reader = threading.Thread(target=read, args=(name, source), daemon=True)
+    credit = typed[name][2] if name in typed else None
+    reader = threading.Thread(target=read, args=(name, source, child, credit), daemon=True)
     reader.start()
     if whole:
         # Whatever it left running ends with it, and can't keep its output open.
         child.wait()
         end(child.pid)
+        if credit: credit.set()
         reader.join(1)
     else: reader.join()
     say(id=name, exit=child.wait())
@@ -99,8 +105,8 @@ def start(request):
         os.close(ends[1])
         running[name] = child
         if size:
-            typed[name] = (ends[0], queue.Queue(1000))
-            threading.Thread(target=write, args=typed[name], daemon=True).start()
+            typed[name] = (ends[0], queue.Queue(1000), threading.Event())
+            threading.Thread(target=write, args=typed[name][:2], daemon=True).start()
         threading.Thread(target=follow, args=(name, child, ends[0], bool(size) or request.get("whole", False)), daemon=True).start()
     except (OSError, RuntimeError) as error: say(id=name, out=base64.b64encode(str(error).encode()).decode(), exit=126)
 
@@ -112,8 +118,9 @@ with control.makefile("r") as lines:
         elif "stop" in request and request["stop"] in running:
             end(running[request["stop"]].pid)
         elif request.get("to") in typed:
-            target, words = typed[request["to"]]
-            if "size" in request: resize(target, request["size"])
+            target, words, credit = typed[request["to"]]
+            if "read" in request: credit.set()
+            elif "size" in request: resize(target, request["size"])
             else:
                 # Whoever types faster than anything reads loses it, as in any terminal, and nobody else waits.
                 try: words.put_nowait(base64.b64decode(request["typed"]))

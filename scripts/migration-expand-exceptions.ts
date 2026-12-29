@@ -8,7 +8,7 @@ const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[
       `REVOKE ALL ON FUNCTION record_usage(uuid,text,uuid,numeric,timestamptz) FROM PUBLIC;`,
     ],
   },
-  "0394_cloud_v2_small_backups.sql": {
+  "0396_cloud_v2_small_backups.sql": {
     "privilege-tightening": [`REVOKE ALL ON FUNCTION retire_cloud_v2_small_backups() FROM PUBLIC;`],
   },
   "0390_cloud_awake_observations.sql": {

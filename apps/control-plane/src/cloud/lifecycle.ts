@@ -423,11 +423,35 @@ function writeSignInNumber(number: string, started = ""): string {
   return `printf '%s\\n' ${started ? `'${number} ${started}'` : number} > ${SIGN_IN_NUMBER}.tmp && mv -f ${SIGN_IN_NUMBER}.tmp ${SIGN_IN_NUMBER}`;
 }
 
+// Run the first restart directly. Only a refusal starts another process. The retries
+// share one deadline and the original sign-in's lock. Preserve the first exit even
+// when timeout interrupts a later systemctl.
+const restartWorker = `sudo -n systemctl restart zeros-worker.service || {
+  first=$?
+  timeout -k 1s 5s sh -c '
+    n=1
+    for pause in 0.25 0.5 0.75 1.25 1.75; do
+      sleep "$pause" || exit 1
+      n=$((n + 1))
+      echo "zeros-restart-retry-$n-$1"
+      sudo -n systemctl restart zeros-worker.service && exit 0
+    done
+    exit 1
+  ' retry "$first" || (exit "$first")
+}`;
+
 /** Only closed markers cross the machine boundary into logs and start records. */
 function workerRestart(result: CloudV2CommandResult): WorkerRestart {
-  const code = /^zeros-restart-failed-([1-9]\d{0,2})$/m.exec(result.stdout)?.[1];
-  if (code && Number(code) <= 255) return { restart: "failed", restartFailure: `systemctl_exit_${Number(code)}` };
-  return { restart: !result.timedOut && result.exitCode === 0 && /^zeros-(?:worker-started|wake-(?:started|running)-(?:pin|kept))$/m.test(result.stdout)
+  const code = Number(/^zeros-restart-failed-([1-9]\d{0,2})$/m.exec(result.stdout)?.[1]);
+  const failed = code > 0 && code <= 255;
+  const worked = !result.timedOut && result.exitCode === 0 && /^zeros-(?:worker-started|wake-started-(?:pin|kept))$/m.test(result.stdout);
+  const retry = [...result.stdout.matchAll(/^zeros-restart-retry-([2-6])-([1-9]\d{0,2})\r?$/gm)].at(-1);
+  const attempts = retry && Number(retry[2]) <= 255
+    ? { restartAttempts: Number(retry[1]), restartFirstExit: Number(retry[2]) } : { restartAttempts: 1 };
+  if (failed) return { restart: "failed", restartFailure: `systemctl_exit_${code}`, ...attempts, restartFirstExit: code };
+  if (worked) return { restart: "worked", ...attempts };
+  // A replay can find the worker already running. No restart happened on this call.
+  return { restart: !result.timedOut && result.exitCode === 0 && /^zeros-wake-running-(?:pin|kept)$/m.test(result.stdout)
     ? "worked" : "unknown" };
 }
 
@@ -459,7 +483,7 @@ export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Recor
     // Each delivery gets a fresh start limit, so a worker the unit stopped retrying starts again.
     `(sudo -n systemctl reset-failed zeros-worker.service >/dev/null 2>&1 || true) && ` +
     // Boat answered at once for a detached child in braces with an echo behind it, and late for a trailing `&`.
-    (report ? "if sudo -n systemctl restart zeros-worker.service; then " +
+    (report ? `if ${restartWorker}; then ` +
       (later ? `${switchOnLater(SERVICES_PENDING, later.watchdog)} && ` : "") +
       "echo zeros-worker-started; else echo zeros-restart-failed-$?; fi)"
       : "(sudo -n systemctl restart zeros-worker.service || true))");
@@ -499,7 +523,7 @@ export function wakeWorkerCommand(input: { token: string; number: string; sha256
     `printf %s "$credential" > ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp`, `mv -f ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp ${CLOUD_V2_WORKER_TOKEN_PATH}`,
     `if [ -e ${SERVICES_PENDING} ]; then echo ${SERVICES_UNFINISHED}; fi`, `: > ${SERVICES_PENDING}`,
     "sudo -n systemctl reset-failed zeros-worker.service >/dev/null 2>&1 || true",
-    'sudo -n systemctl restart zeros-worker.service || { rc=$?; echo "zeros-restart-failed-$rc"; exit "$rc"; }',
+    `${restartWorker} || { rc=$?; echo "zeros-restart-failed-$rc"; exit "$rc"; }`,
     ...writeSignInNumber(number, "started").split(" && "),
     switchOnLater(SERVICES_PENDING, input.watchdog),
     'echo "zeros-wake-started-$version"',

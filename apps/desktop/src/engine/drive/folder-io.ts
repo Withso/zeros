@@ -4,7 +4,7 @@ import { copyFile, lstat, open, readdir, mkdir, unlink } from "node:fs/promises"
 import { basename, dirname, join } from "node:path";
 import { openBoundedDirectorySync } from "../files/bounded-read-sync";
 import { excludeLocalGitPath } from "../git/local-path-exclude";
-import { checkPath, DriveError, Refusal, maxBytes, maxFiles, pathKey } from "./names";
+import { checkPath, DriveError, Refusal, maxBytes, maxFiles, pathKey } from "@zeros/protocol/drive/names";
 
 export const mark = ".zeros-drive";
 export const relativeDrive = ".context/drive";
