@@ -27,6 +27,7 @@ export const accountShell = (github: Pick<HostGithubCommands, "terminal"> | null
   pty.onExit(() => clearTimeout(force));
   return {
     idle: shellIdle(pty.pid, shell, mark.ZEROS_TERMINAL),
+    pause: () => pty.pause(), resume: () => pty.resume(),
     write: data => pty.write(data), resize: (cols, rows) => pty.resize(cols, rows),
     kill(signal) {
       // Give the login shell a chance to hang up its jobs before forcing it to exit.

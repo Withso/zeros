@@ -8,7 +8,11 @@ const admin = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("../admin-channel", async original => ({ ...await original<typeof import("../admin-channel")>(), callHostAdmin: admin.call }));
 vi.mock("@zeros/protocol/relay/pairing", async original => ({ ...await original<typeof import("@zeros/protocol/relay/pairing")>(), RelayInvitationSchema: { parse: (value: unknown) => value } }));
 import { RemoteCapabilitySchema } from "@zeros/protocol/remote-host";
-import { inviteMachine } from "../machine-invite";
+import { inviteMachine, PAIRING_ENDED } from "../machine-invite";
+import { writeServiceMarker } from "../service-marker";
+import { SERVICE_EXIT } from "../service-exit";
+import * as windowsProfile from "../windows-profile";
+import { madeProfileRoot, onWindows, windowsTimeout } from "./profile-fixtures";
 
 /** An organization's computer whose administrator approved a device. `offers`: what each look at its list says of the full terminal. */
 function computer(offers: (look: number) => boolean | undefined | Error, called: string | null = "org-host", kind: string | null = "organization") {
@@ -93,9 +97,10 @@ it("gives one's own device everything here, now and later, and still asks for th
 }, 20_000);
 
 describe("beside the line, a device that asks through Zeros", () => {
-  function own({ kind = "personal", listens = (_look: number): unknown => ({ state: "listening" }), comes = "asked", named = () => true }: { kind?: string; listens?: (look: number) => unknown; comes?: "asked" | "line" | null; named?: () => boolean } = {}) {
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-invite-")));
-    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  function own({ review, kind = "personal", listens = (_look: number): unknown => ({ state: "listening" }), comes = "asked", named = () => true }: { review?: (root: string, profileId: string) => void; kind?: string; listens?: (look: number) => unknown; comes?: "asked" | "line" | null; named?: () => boolean } = {}) {
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-invite-")));
+    const root = review ? madeProfileRoot(join(dir, "profile")) : dir;
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const profileId = randomUUID(), hostId = randomUUID(), bootId = randomUUID(), pairingId = randomUUID(), refused: string[] = [], approved: string[] = [], controllers: string[] = [], revoked: string[] = [];
     let looks = 0, reviews = 0, asked = false;
     admin.call.mockImplementation(async (_root: string, request: { op: string; invitationId?: string; pairingId?: string; controllerId?: string }) => {
@@ -110,6 +115,7 @@ describe("beside the line, a device that asks through Zeros", () => {
       }
       if (op === "relay.review") {
         reviews += 1;
+        review?.(root, profileId);
         const from = comes === "line" ? "line" : comes === "asked" && asked ? "asked" : null;
         return { ok: true, offer: from ? { invitationId: from, pairingId, state: "connected", confirmed: true, name: "My Mac" } : null };
       }
@@ -123,6 +129,48 @@ describe("beside the line, a device that asks through Zeros", () => {
     const run = (everything = true) => inviteMachine(["--profile", root], { out: () => {}, err: line => { said.push(line); }, name: "Studio", ...(everything && { everything }), prompt: async question => question.startsWith("Which") ? "web" : question.startsWith("What may") ? "read" : question.startsWith("Type the code") ? "ABC123" : "" });
     return { run, said, refused, approved, controllers, revoked, pairingId, looks: () => looks, reviews: () => reviews };
   }
+
+  describe("losing the host while waiting for a device", () => {
+    it.each(["personal", "organization"])("recognizes a delayed removal of the same %s computer", async kind => {
+      if (onWindows) {
+        const inspect = windowsProfile.inspectWindowsFile;
+        const timing = vi.spyOn(windowsProfile, "inspectWindowsFile").mockImplementation(async (...args) => {
+          const start = performance.now();
+          try { return await inspect(...args); }
+          finally { console.log(kind, Math.round(performance.now() - start), "ms"); }
+        });
+        onTestFinished(() => timing.mockRestore());
+      }
+      const w = own({ kind, review(root, profileId) {
+        const timer = setTimeout(() => writeServiceMarker(root, profileId, SERVICE_EXIT.ended), 50);
+        onTestFinished(() => clearTimeout(timer));
+        throw new Error("host stopped");
+      } });
+      expect(await w.run()).toBe(SERVICE_EXIT.ended);
+      expect(w.said).toEqual(["This computer was removed from your Zeros account."]);
+    });
+
+    it.each(["missing", "older", "other profile", "other reason"])("keeps the connection error for a %s stop record", async why => {
+      const w = own({ review(root, profileId) {
+        if (why !== "missing") writeServiceMarker(root, why === "other profile" ? randomUUID() : profileId,
+          why === "other reason" ? SERVICE_EXIT.needsSignIn : SERVICE_EXIT.ended, new Date(Date.now() + (why === "older" ? -60_000 : 1)));
+        throw new Error("host stopped");
+      } });
+      expect(await w.run()).toBe(1);
+      expect(w.said).toEqual(["Check that the Relay host is online and try again."]);
+    }, windowsTimeout(60_000) ?? 8_000);
+
+    it("cancels immediately while waiting for the supervisor", async () => {
+      const existing = new Set(process.listeners("SIGINT"));
+      const w = own({ review() {
+        const interrupt = process.listeners("SIGINT").find(fn => !existing.has(fn))!;
+        setTimeout(() => interrupt("SIGINT"), 30);
+        throw new Error("host stopped");
+      } });
+      expect(await w.run()).toBe(1);
+      expect(w.said).toEqual([PAIRING_ENDED]);
+    }, windowsTimeout(60_000) ?? 2_000);
+  });
 
   it("is approved with its code like one with the line, which then ends", async () => {
     const w = own({ listens: look => look < 2 ? { state: "listening" } : { state: "asked", invitationId: "asked", name: "My Mac" } });

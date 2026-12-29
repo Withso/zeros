@@ -21,11 +21,12 @@ import { MAX_TEXT_BYTES } from "../files/read-file";
 import { readSource } from "./blobs";
 import { isUtf8 } from "node:buffer";
 import { ignored } from "./folder-io";
-import { maxTextBytes } from "./merge";
+import { maxTextBytes } from "@zeros/protocol/drive/merge";
 import { searchTerms } from "./commands";
 import { driveFolders } from "./folders";
-import { checkPath, Refusal, maxFiles, pathKey } from "./names";
-import { openDriveStore, type DriveStore, type Entry, type Version } from "./store";
+import { checkPath, Refusal, maxFiles, pathKey } from "@zeros/protocol/drive/names";
+import type { Entry, Version } from "@zeros/protocol/drive/decide";
+import { openDriveStore, type DriveStore } from "./store";
 
 const person = { who: "person" } as const;
 const id = z.string().min(1).max(128);
