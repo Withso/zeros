@@ -21,3 +21,7 @@ LANGUAGE sql STABLE AS $$
     CASE WHEN o.is_personal THEN public.organization_plan_rules(o.id)
          ELSE public.organization_plan_rules(o.id) END)
 $$;
+
+-- The lookup always targets one primary key. Reuse its query plan from the first call,
+-- still reading the current row and validity window. Preserve this SET on replacement.
+ALTER FUNCTION public.organization_plan_at(uuid,timestamptz) SET plan_cache_mode = force_generic_plan;
