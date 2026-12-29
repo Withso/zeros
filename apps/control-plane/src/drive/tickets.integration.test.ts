@@ -212,6 +212,135 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
     return { id, creatorUserId: me, projectId: project, organizationId: org };
   };
   const pending = async () => (await pool.query("SELECT * FROM drive_grants WHERE due_at IS NOT NULL")).rowCount;
+  // Confirm the issuer is waiting for our first row before changing the second.
+  // A bounded lock wait fails even if a retry would hide a deadlock from the caller.
+  async function race(renew: () => Promise<unknown>, first: [string, string], change: [string, string]) {
+    await renew();
+    const tx = await pool.connect();
+    let result: Promise<unknown> | undefined;
+    try {
+      await tx.query("BEGIN");
+      await tx.query("SET LOCAL lock_timeout='300ms'");
+      const { pid } = (await tx.query("SELECT pg_backend_pid() AS pid")).rows[0];
+      await tx.query(first[0], [first[1]]);
+      result = renew().catch((error: unknown) => error);
+      await expect
+        .poll(
+          async () =>
+            (
+              await pool.query(
+                "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))",
+                [pid],
+              )
+            ).rowCount,
+          { timeout: 3000 },
+        )
+        .toBe(1);
+      expect((await tx.query(change[0], [change[1]])).rowCount).toBe(1);
+      await tx.query("COMMIT");
+    } catch (error) {
+      await tx.query("ROLLBACK");
+      await result;
+      throw error;
+    } finally {
+      tx.release();
+    }
+    expect(await result).toMatchObject({ status: 403 });
+    expect((await pool.query("SELECT 1 FROM drive_grants WHERE due_at IS NULL")).rowCount).toBe(0);
+    expect(await pending()).toBe(1);
+  }
+
+  const renewMac = () => issuer.desktop(mac(), ask());
+  const revoke: [string, string] = ["UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE user_id=$1", me];
+  it("lets account closure revoke the session while a ticket waits for the person", async () => {
+    await race(renewMac, ["SELECT 1 FROM users WHERE id=$1 FOR UPDATE", me], revoke);
+  });
+  it("locks the person before the organization", async () => {
+    await race(
+      renewMac,
+      ["SELECT 1 FROM users WHERE id=$1 FOR UPDATE", me],
+      ["UPDATE organizations SET lifecycle_status='scheduled' WHERE id=$1", org],
+    );
+  });
+  it("locks membership before the project", async () => {
+    await race(
+      renewMac,
+      ["SELECT 1 FROM organization_members WHERE user_id=$1 FOR UPDATE", me],
+      ["DELETE FROM cloud_projects WHERE id=$1", project],
+    );
+  });
+  it("lets the organization remove a member before renewal", async () => {
+    await race(
+      renewMac,
+      ["SELECT 1 FROM organizations WHERE id=$1 FOR UPDATE", org],
+      ["DELETE FROM organization_members WHERE user_id=$1", me],
+    );
+  });
+  it("queues new tickets behind a shared person lock so account closure cannot starve", async () => {
+    await race(renewMac, ["SELECT 1 FROM users WHERE id=$1 FOR SHARE", me], revoke);
+  });
+  it("queues new tickets behind a shared organization lock so removals cannot starve", async () => {
+    await race(
+      renewMac,
+      ["SELECT 1 FROM organizations WHERE id=$1 FOR SHARE", org],
+      ["DELETE FROM organization_members WHERE user_id=$1", me],
+    );
+  });
+  it("lets the organization delete a project before renewal", async () => {
+    await race(
+      renewMac,
+      ["SELECT 1 FROM organizations WHERE id=$1 FOR NO KEY UPDATE", org],
+      ["DELETE FROM cloud_projects WHERE id=$1", project],
+    );
+  });
+  it("checks sign-out after waiting for the project", async () => {
+    await race(renewMac, ["SELECT 1 FROM cloud_projects WHERE id=$1 FOR UPDATE", project], revoke);
+  });
+  it("checks the current session after waiting for sign-out itself", async () => {
+    await race(renewMac, ["SELECT 1 FROM auth_sessions WHERE user_id=$1 FOR UPDATE", me], revoke);
+  });
+  it("lets a project detach its shared workspace before renewal", async () => {
+    const w = await workspace("active");
+    await race(
+      () => issuer.cloud(w, ask()),
+      ["SELECT 1 FROM cloud_projects WHERE id=$1 FOR UPDATE", project],
+      ["UPDATE cloud_v2_workspaces SET project_id=NULL WHERE id=$1", w.id],
+    );
+  });
+  it("lets a workspace become shared before private renewal", async () => {
+    const w = await workspace("active", me);
+    await race(
+      () => issuer.cloud(w, ask(project, "private")),
+      ["SELECT 1 FROM cloud_projects WHERE id=$1 FOR UPDATE", project],
+      ["UPDATE cloud_v2_workspaces SET private_owner_user_id=NULL WHERE id=$1", w.id],
+    );
+  });
+  it("rechecks private access after waiting for the workspace itself", async () => {
+    const w = await workspace("active", me);
+    await race(
+      () => issuer.cloud(w, ask(project, "private")),
+      ["SELECT 1 FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", w.id],
+      ["UPDATE cloud_v2_workspaces SET private_owner_user_id=NULL WHERE id=$1", w.id],
+    );
+  });
+  it("retries a rolled-back ticket in a fresh transaction", async () => {
+    await pool.query(`CREATE SEQUENCE drive_retry_test;
+      GRANT USAGE ON SEQUENCE drive_retry_test TO zeros_app;
+      CREATE FUNCTION fail_first_grant() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF nextval('drive_retry_test')=1 THEN RAISE deadlock_detected; END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER fail_first_grant BEFORE INSERT ON drive_grants FOR EACH ROW EXECUTE FUNCTION fail_first_grant()`);
+    try {
+      expect((await renewMac()).drives).toHaveLength(1);
+      expect((await pool.query("SELECT 1 FROM drive_grants")).rowCount).toBe(1);
+    } finally {
+      await pool.query(
+        "DROP TRIGGER fail_first_grant ON drive_grants; DROP FUNCTION fail_first_grant(); DROP SEQUENCE drive_retry_test",
+      );
+    }
+  });
   it("never grants a private Drive to shared execution", async () => {
     await expect(issuer.cloud(await workspace("active"), ask(project, "private"))).rejects.toMatchObject({
       status: 403,

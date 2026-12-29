@@ -4,11 +4,11 @@ import type pg from "pg";
 import { z } from "zod";
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
-import { PROJECT_MEMBERS, visibleProject } from "../cloud/projects.js";
+import { PROJECT_ORGANIZATION, PROJECT_USER, visibleProject } from "../cloud/projects.js";
 import { cloudV2ActorAccess, CLOUD_V2_LIVE_ACCESS, CLOUD_V2_SHARED_EXECUTION } from "../cloud/workspace-access.js";
 import { memberNotOnHoldSql } from "../organization-seats.js";
 import type { CloudV2WorkerSession } from "../cloud/store.js";
-import { withSystemTx } from "../db.js";
+import { withRetryableSystemTx } from "../db-retry.js";
 import { ORGANIZATION_PLANS, type PlanId } from "../plans.js";
 
 export const DriveRequest = z.strictObject({
@@ -54,43 +54,61 @@ type Row = {
   expires_at: Date;
 };
 
-// One statement per machine. Hold membership and project locks until all grants
-// exist, so a concurrent delete either wins first or queues every grant.
+// Keep one statement per machine. Each locking SELECT marks just one table.
+// ARRAY and count consume the entire preceding set before taking the next
+// lock, even across organizations. A materialized CTE alone can stream rows.
+// Queue issuers per person and organization. Compatible SHARE locks can
+// starve a waiting removal. NO KEY UPDATE still allows foreign key checks.
+// Recheck the machine last, including any change to the workspace's sharing.
 const issue = `
 WITH wanted AS (
  SELECT project,kind FROM unnest($1::uuid[], $2::text[]) AS request(project,kind)
-), desktop AS MATERIALIZED (
- SELECT id FROM auth_sessions WHERE provider='workos' AND provider_session_id=$5 AND user_id=$3
-   AND status='active' AND client_kind='desktop' AND (provider_session_expires_at IS NULL OR provider_session_expires_at>now())
- FOR SHARE
-), boot AS MATERIALIZED (
+), shared AS (
+ SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=$6 AND ${CLOUD_V2_SHARED_EXECUTION}
+), person AS (
+ SELECT u.id FROM users u WHERE u.id=$3 AND ${PROJECT_USER} AND NOT EXISTS (SELECT 1 FROM shared)
+ FOR NO KEY UPDATE OF u
+), teams AS (
+ SELECT o.id,o.created_by,actor.user_id FROM organizations o
+ CROSS JOIN (SELECT id AS user_id FROM person UNION ALL SELECT NULL::uuid FROM shared) actor
+ WHERE o.id IN (SELECT org_id FROM cloud_projects WHERE id=ANY($1)) AND ${PROJECT_ORGANIZATION}
+   AND (actor.user_id IS NULL OR EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id=o.id AND m.user_id=actor.user_id))
+ ORDER BY o.id FOR NO KEY UPDATE OF o
+), members AS (
+ SELECT m.org_id,m.user_id,m.role FROM organization_members m
+ WHERE m.user_id=$3 AND m.org_id=ANY(ARRAY(SELECT id FROM teams WHERE user_id IS NOT NULL))
+   AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}
+ ORDER BY m.org_id FOR SHARE OF m
+), principals AS (
+ SELECT org_id,user_id,role FROM members
+ UNION ALL SELECT id,NULL::uuid,'member'::organization_role FROM teams WHERE user_id IS NULL
+), projects AS (
+ SELECT id,org_id,level,owner_user_id FROM cloud_projects
+ WHERE id=ANY($1) AND org_id=ANY(ARRAY(SELECT org_id FROM principals))
+ ORDER BY id FOR SHARE
+), boot AS (
  SELECT w.id,w.org_id,w.project_id,${CLOUD_V2_SHARED_EXECUTION} AS shared
  FROM cloud_v2_workspaces w WHERE w.id=$6 AND w.state='running' AND w.bot_parent IS NULL
-   AND ${CLOUD_V2_LIVE_ACCESS}
+   AND w.project_id=ANY(ARRAY(SELECT id FROM projects)) AND ${CLOUD_V2_LIVE_ACCESS}
    AND (${CLOUD_V2_SHARED_EXECUTION} OR (w.creator_user_id=$3 AND ${cloudV2ActorAccess("$3")}))
  FOR SHARE OF w
-), personal AS (
- SELECT cloud_projects.id AS project_id,cloud_projects.level,cloud_projects.owner_user_id,o.id AS org_id,
-        m.role,req.kind,m.user_id,CASE WHEN req.kind='private' THEN m.user_id END AS person_id,o.created_by
- ${PROJECT_MEMBERS}
- JOIN cloud_projects ON cloud_projects.org_id=o.id
- JOIN wanted req ON req.project=cloud_projects.id
- WHERE m.user_id=$3 AND ${visibleProject("m.user_id")} AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}
-   AND (EXISTS (SELECT 1 FROM desktop) OR EXISTS (SELECT 1 FROM boot WHERE NOT shared AND project_id=cloud_projects.id AND org_id=o.id))
- ORDER BY cloud_projects.id,req.kind FOR SHARE OF m,u,o,cloud_projects
-), shared AS (
- SELECT cloud_projects.id,cloud_projects.level,cloud_projects.owner_user_id,o.id,
-        'member'::organization_role,req.kind,NULL::uuid,NULL::uuid,o.created_by
- FROM boot JOIN organizations o ON o.id=boot.org_id
- JOIN cloud_projects ON cloud_projects.id=boot.project_id AND cloud_projects.org_id=o.id
- JOIN wanted req ON req.project=cloud_projects.id
- WHERE boot.shared AND req.kind='project' AND ${visibleProject("NULL")}
-   AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND cloud_organization_enabled(o)
- FOR SHARE OF o,cloud_projects
+), desktop AS (
+ SELECT id FROM auth_sessions WHERE provider='workos' AND provider_session_id=$5 AND user_id=$3
+   AND (SELECT count(*) FROM projects)>0 AND status='active' AND client_kind='desktop'
+   AND (provider_session_expires_at IS NULL OR provider_session_expires_at>clock_timestamp())
+ FOR SHARE
+), allowed AS (
+ SELECT cloud_projects.id AS project_id,cloud_projects.level,cloud_projects.owner_user_id,m.org_id,
+        m.role,req.kind,m.user_id,CASE WHEN req.kind='private' THEN m.user_id END AS person_id,
+        coalesce(organization_plan_at(m.org_id,now())::text,
+          CASE WHEN account_pro_active(o.created_by) THEN 'pro' ELSE 'free' END) AS plan
+ FROM projects cloud_projects JOIN principals m ON m.org_id=cloud_projects.org_id
+ JOIN teams o ON o.id=m.org_id JOIN wanted req ON req.project=cloud_projects.id
+ WHERE ${visibleProject("m.user_id")} AND (m.user_id IS NOT NULL OR req.kind='project')
+   AND (EXISTS (SELECT 1 FROM desktop) OR EXISTS (SELECT 1 FROM boot
+     WHERE shared=(m.user_id IS NULL) AND project_id=cloud_projects.id AND org_id=m.org_id))
 ), visible AS MATERIALIZED (
- SELECT * FROM (SELECT p.*,coalesce(organization_plan_at(org_id,now())::text,
-        CASE WHEN account_pro_active(created_by) THEN 'pro' ELSE 'free' END) AS plan
-        FROM (SELECT * FROM personal UNION ALL SELECT * FROM shared) p) allowed WHERE plan<>'free'
+ SELECT * FROM allowed WHERE plan<>'free'
 ), existing AS (
  SELECT d.* FROM visible v JOIN drives d USING(project_id,kind)
  WHERE d.person_id IS NOT DISTINCT FROM v.person_id
@@ -165,7 +183,7 @@ export class DriveTickets {
           ]
         : [p],
     );
-    return withSystemTx(this.pool, async (tx) => {
+    return withRetryableSystemTx(this.pool, async (tx) => {
       const params = [wanted.map((w) => w.project), wanted.map((w) => w.kind), user, machine, session, workspace];
       let { rows } = await tx.query<Row>(issue, params);
       // A concurrent first open can insert after this statement took its

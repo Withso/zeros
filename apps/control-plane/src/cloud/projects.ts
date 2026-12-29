@@ -69,9 +69,11 @@ export const projectRepositoryLimit = () =>
 export const projectNameTaken = () => new HttpError(409, "project_name_taken", "A project with this name already exists.");
 /** One without a repository only places an organization's own machines, so Cloud neither lists nor opens it. */
 const IN_CLOUD = "EXISTS (SELECT 1 FROM cloud_project_repositories r WHERE r.project_id=cloud_projects.id)";
-export const PROJECT_MEMBERS = `FROM organization_members m
-       JOIN users u ON u.id=m.user_id AND u.auth_status='active' AND u.deleted_at IS NULL
-       JOIN organizations o ON o.id=m.org_id AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND cloud_organization_enabled(o)`;
+export const PROJECT_USER = "u.auth_status='active' AND u.deleted_at IS NULL";
+export const PROJECT_ORGANIZATION = "o.deleted_at IS NULL AND o.lifecycle_status='active' AND cloud_organization_enabled(o)";
+const PROJECT_MEMBERS = `FROM organization_members m
+       JOIN users u ON u.id=m.user_id AND ${PROJECT_USER}
+       JOIN organizations o ON o.id=m.org_id AND ${PROJECT_ORGANIZATION}`;
 export const visibleProject = (user: "$2" | "$3" | "m.user_id" | "NULL") =>
   `(cloud_projects.level='organization' OR cloud_projects.owner_user_id=${user}) AND ${IN_CLOUD}`;
 const projectNotFound = () => new HttpError(404, "not_found", "Project not found");
