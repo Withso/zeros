@@ -1,3 +1,5 @@
+import { FRAME_SEED, TOKENS_SEED } from "@zeros/design-runtime/document-seeds";
+import { designCaptureFrameSource } from "@zeros/design-runtime/frame-capture";
 import { chromium, type Frame, type Page } from "@playwright/test";
 import { expect, it } from "vitest";
 
@@ -7,7 +9,7 @@ import { designLiveCaptureHtml } from "../../design-workspace/design-live-captur
 function capture(page: Page, selector: string) {
   return page.evaluate((target) => {
     const child = window.frames[0];
-    return new Promise<{ ok: boolean; snapshot: { html: string; css: string; extractionMode: string } }>((resolve) => {
+    return new Promise<{ ok: boolean; snapshot: { html: string; css: string; extractionMode: string; contentWidth: number; contentHeight: number } }>((resolve) => {
       function receive(event: MessageEvent) {
         if (event.source !== child || event.data?.type !== "zeros:picker:fork-result" || event.data.requestId !== target) return;
         window.removeEventListener("message", receive);
@@ -104,6 +106,42 @@ it.each([
     const html = designLiveCaptureHtml({ ...result.snapshot, url, name: "Plans" });
     await frame.setContent(`<!doctype html>${html}`);
     expect(await appearance(frame)).toEqual(original);
+  } finally {
+    await browser.close();
+  }
+});
+
+it("makes a whole-page frame with the page background and one layer of body padding", async () => {
+  const browser = await chromium.launch();
+  try {
+    const url = "http://localhost:4123/";
+    const page = await browser.newPage();
+    await page.route(url, route => route.fulfill({ contentType: "text/html", body: `<!doctype html>
+      <style>body { margin: 0; padding: 12px; background: floralwhite }</style>
+      <section style="height: 280px">Plans</section>` }));
+    await page.setContent(`<iframe src="${url}" width="360" height="240"></iframe>`);
+    const frame = page.frames()[1];
+    const { transparent, floralwhite } = await frame.locator("section").evaluate(section => ({
+      transparent: getComputedStyle(section).backgroundColor,
+      floralwhite: getComputedStyle(document.body).backgroundColor,
+    }));
+    expect(floralwhite).not.toBe(transparent);
+    await frame.evaluate(PICKER_SCRIPT);
+    const { snapshot } = await capture(page, "body");
+    const { contentWidth, contentHeight } = snapshot;
+    expect([contentWidth, contentHeight]).toEqual([360, 304]);
+    const html = designLiveCaptureHtml({ ...snapshot, url, name: "Plans" });
+    const seed = FRAME_SEED("Plans", "test", contentWidth, contentHeight);
+    const source = designCaptureFrameSource(seed, "test-main", html, "plans.html");
+    await page.setViewportSize({ width: contentWidth, height: contentHeight });
+    await page.setContent(source.replace(/<link[^>]+>/, `<style>${TOKENS_SEED}</style>`));
+    const result = await page.locator("section").evaluate((section, transparent) => {
+      const { x, y, width, height } = section.getBoundingClientRect();
+      let ground = section;
+      while (ground.parentElement && getComputedStyle(ground).backgroundColor === transparent) ground = ground.parentElement;
+      return { x, y, width, height, color: getComputedStyle(ground).backgroundColor, pageHeight: document.documentElement.scrollHeight };
+    }, transparent);
+    expect(result).toEqual({ x: 12, y: 12, width: 336, height: 280, color: floralwhite, pageHeight: 304 });
   } finally {
     await browser.close();
   }
