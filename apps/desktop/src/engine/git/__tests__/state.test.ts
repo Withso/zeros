@@ -133,6 +133,28 @@ describe("state", () => {
     expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api"]);
   });
 
+  it("keeps every row when an existing local project shares a slug with cloud and a connected computer", () => {
+    const local = { repoRoot: stateRoot, repoSlug: "api" };
+    upsertRepoByRoot(local);
+    insertWorkspace(sampleWorkspace(local));
+    for (const [i, repoRoot] of [stateRoot, path.join(stateRoot, "other"), ""].entries()) {
+      insertWorkspace(sampleWorkspace({ id: "ws_cloud_" + i, repoRoot, repoSlug: "api", placement: "cloud", organizationId: "org" }));
+    }
+    openZerosDb().prepare("INSERT INTO repos (id, canonical_id, root_path, repo_slug) VALUES ('remote', ?, 'remote://computer/repo', 'api')").run(randomUUID());
+    const snapshot = () => ({
+      projects: openZerosDb().prepare("SELECT * FROM repos ORDER BY id").all(),
+      workspaces: openZerosDb().prepare("SELECT * FROM workspaces ORDER BY id").all(),
+    });
+    const before = snapshot();
+    closeState();
+    listProjects(listWorkspaces());
+    expect(snapshot()).toEqual(before);
+    const second = path.join(stateRoot, "second");
+    upsertRepoByRoot({ repoRoot: second, repoSlug: "api" });
+    expect(projectForRoot(stateRoot)?.repoSlug).toBe("api");
+    expect(projectForRoot(second)?.repoSlug).toBe("api-2");
+  });
+
   it("reserves the slugs of a non-local project and a cloud workspace", () => {
     const db = openZerosDb();
     db.prepare("INSERT INTO repos (id, canonical_id, root_path, repo_slug, hidden) VALUES ('remote', ?, 'remote://computer/repo', 'api', 1)").run(randomUUID());
