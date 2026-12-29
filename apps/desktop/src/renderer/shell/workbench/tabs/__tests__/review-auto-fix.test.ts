@@ -74,6 +74,15 @@ it("has the switch left of View deployment, named by its words", async () => {
   expect(onChange.mock.calls).toEqual([[true], [false]]);
 });
 
+it("leaves the two icon buttons in the first row, whatever wraps beside them", async () => {
+  await render({ state: "paused", onChange: () => {} });
+  const row = host.querySelector("[data-review-header]")!.firstElementChild!, more = row.querySelector('[aria-label^="More"]')!;
+  const icons = [...row.children].find((part) => part.contains(more))!;
+  expect(icons.querySelectorAll("a,button")).toHaveLength(2);
+  expect(icons.className).toContain("shrink-0");
+  expect(icons.className).not.toContain("flex-wrap");
+});
+
 it("is off and says so while paused, and a press turns it on again", async () => {
   const onChange = vi.fn(), paused = await render({ state: "paused", onChange });
   expect(paused!.closest("label")!.textContent).toBe("Auto-fix paused");

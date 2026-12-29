@@ -21,6 +21,12 @@ export const AUTO_FIX_WORDS = {
   pausedNotification: (prNumber: number): string => `Auto-fix paused on #${prNumber}`,
 } as const;
 
+/** The check's name, and what stays readable behind it where there is little room. */
+export function splitNoteDetail(detail: string): [name: string, rest: string] {
+  const at = detail.search(/(?: and \d+ more)? on #\d+$/);
+  return at > 0 ? [detail.slice(0, at), detail.slice(at).trimStart()] : [detail, ""];
+}
+
 /** Where Auto-fix is on, as the engine tells its own Mac's window. */
 export interface AutoFixState { workspaceId: string; prNumber: number; chatId: string; paused: boolean }
 

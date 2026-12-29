@@ -267,9 +267,10 @@ interface ReviewAutoFix { state: "on" | "off" | "paused"; onChange: (on: boolean
 
 function AutoFixSwitch({ state, onChange }: ReviewAutoFix) {
   return (
-    <label data-review-auto-fix={state} className="text-fg2 mr-3 inline-flex h-7 shrink-0 cursor-pointer items-center gap-2 text-xs">
+    <label data-review-auto-fix={state} className="text-fg2 inline-flex h-7 min-w-0 cursor-pointer items-center text-xs whitespace-nowrap">
       {state === "paused" ? AUTO_FIX_WORDS.paused : AUTO_FIX_WORDS.label}
-      <Switch checked={state === "on"} onCheckedChange={onChange} />
+      <Switch checked={state === "on"} onCheckedChange={onChange} className="ml-2" />
+      <span aria-hidden className="w-3 min-w-0" />
     </label>
   );
 }
@@ -314,21 +315,23 @@ export function ReviewHeader({
         ? `Closed ${relTime(pr.updatedAt)}`
         : `Opened ${relTime(pr.createdAt)}`;
   return (
-    <header data-review-header="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
-      <div className="flex min-h-7 min-w-0 items-center gap-0.5">
+    <header data-review-header="" className="@container/header flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
+      <div className="flex min-h-7 min-w-0 flex-wrap items-start gap-0.5">
         <span
           data-review-state={pr.state}
           className={cn(
-            "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs leading-4.5 font-medium [&_svg]:size-3.5",
+            "mt-0.5 inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs leading-4.5 font-medium [&_svg]:size-3.5",
             chip.className,
           )}
         >
           <StateIcon aria-hidden />
           {chip.label}
         </span>
-        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-0.5">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-0.5 pl-1 empty:hidden @max-[273px]/header:order-last @max-[273px]/header:basis-full">
           {autoFix && (pr.state === "ready" || pr.state === "draft") ? <AutoFixSwitch {...autoFix} /> : null}
           <ViewDeployment deployments={deployments} />
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {url ? (
             <IconButton size="standard" label={`Open pull request #${pr.number} on ${hostLabel}`} asChild>
               <a href={url} target="_blank" rel="noreferrer">

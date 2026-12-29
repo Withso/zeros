@@ -1,6 +1,7 @@
 import { GitPullRequest, Terminal } from "lucide-react";
 import type { LocalMessageNote } from "@zeros/protocol/agent-messages";
-import { AUTO_FIX_WORDS } from "../../../../../shared/auto-fix";
+import { cn } from "@/renderer/shared/ui/cn";
+import { AUTO_FIX_WORDS, splitNoteDetail } from "../../../../../shared/auto-fix";
 import { LocalLinkPill } from "./pill";
 import { useLocalLinks } from "./context";
 import { localLinkSpans } from "./model";
@@ -26,22 +27,24 @@ function NoteRow({ note }: { note: LocalMessageNote }) {
   const related = links.enabled && detail && !check
     ? [...new Set(localLinkSpans(detail, links.scheme).map((span) => span.href))].filter((href) => href !== note.link)
     : [];
+  const [name, rest] = check && detail ? splitNoteDetail(detail) : [detail, ""];
   return (
     <div
       data-local-note={note.event}
-      className="text-fg3 -ml-2 flex min-w-0 flex-wrap items-center gap-2 px-2 py-1 text-xs"
+      className={cn("text-fg3 -ml-2 flex min-w-0 items-center gap-2 px-2 py-1 text-xs", !check && "flex-wrap")}
     >
       {check
         ? <GitPullRequest className="text-fg2 size-3 shrink-0" aria-hidden="true" />
         : <Terminal className="text-fg2 size-3 shrink-0" aria-hidden="true" />}
-      <span className="text-fg1 text-reading leading-5">{LABELS[note.event]}</span>
+      <span className={cn("text-fg1 text-reading leading-5", check && "shrink-0")}>{LABELS[note.event]}</span>
       {!check && <LocalLinkPill href={note.link} fallback={note} />}
       {related.map((href) => <LocalLinkPill key={href} href={href} />)}
-      {detail && (
+      {name && (
         <span data-tool-preview="" className="text-fg3 min-w-0 truncate">
-          {detail}
+          {name}
         </span>
       )}
+      {rest && <span className="-ml-1 shrink-0 tabular-nums">{rest}</span>}
     </div>
   );
 }
