@@ -8,6 +8,7 @@ import { authorizeWorkspaceMcpServer, keptForSignIn, keptWorkspaceMcpServers, re
 import type { CloudWorkspaceEnvironment } from "./environment-contract.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { readyCopyRestoreSource } from "./retention-restore-source.js";
+import { startReleasedRuntime } from "./released-runtimes.js";
 import { withExecutionLifetimeRetry } from "./execution/lifetime.js";
 // Assembles cloud workspace v2 from configuration: one store, Boat, the relay
 // (realtime role), the lifecycle loop (worker role), the HTTP routes and the
@@ -1354,8 +1355,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       const acting = execution.maintenance.start(async (id, frames) => { await connections?.revokeContexts(id, frames); }, console, wakes);
       const links = fileLinkPasses ? startFileLinkRunner(fileLinkPasses) : async () => {};
       const stopDeletions = deletions?.start(compute);
+      const stopReleased = startReleasedRuntime(pool, v2.runtime.sha256);
       handoverChecks?.start();
-      return async () => { await Promise.all([local(), acting(), links(), stopDeletions?.(), handoverChecks?.stop()]); };
+      return async () => { await Promise.all([local(), acting(), links(), stopDeletions?.(), stopReleased(), handoverChecks?.stop()]); };
     },
     handoverDelivery,
     stopHandoverSignals: async () => { await handoverSignals?.stop(); } };
