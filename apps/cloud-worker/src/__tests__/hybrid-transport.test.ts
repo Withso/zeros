@@ -18,7 +18,7 @@ import * as notifyProtocol from "@zeros/protocol/notify-user";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
-async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
+async function fixture(options: { firstWordsUntil?: number; hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
   eventResult?: (event: any) => unknown; batchStatus?: (body: any, encoding: string | null) => number | undefined; activityStatus?: (body: any) => number | undefined;
   activityPrompts?: boolean; waitingConfirmed?: (body: any) => boolean;
   /** The control plane is unreachable: every route answers 503 (the request is still recorded, with `down`). */
@@ -43,7 +43,7 @@ async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) 
       ...(path === "batch" ? { bytes: typeof init!.body === "string" ? Buffer.byteLength(init!.body) : (init!.body as Uint8Array).byteLength } : {}) });
     if (options.down?.()) { requests.at(-1)!.down = true; return new Response(null, { status: 503 }); }
     if (path === "hello") await options.hello;
-    if (path === "hello" || path === "config") return Response.json({ config: { ...config, ...options.config, loginRevision: revision } });
+    if (path === "hello" || path === "config") return Response.json({ firstWordsUntil: options.firstWordsUntil, config: { ...config, ...options.config, loginRevision: revision } });
     const activityStatus = path === "activity" && options.activityStatus?.(body);
     if (activityStatus) return new Response(null, { status: activityStatus });
     if (path === "activity") return Response.json({ state: "running", loginRevision: revision,
@@ -389,6 +389,21 @@ it("holds dial-in config and app admission until the initial HTTPS hello has bee
     expect(f.incoming.filter(frame => frame.t === "config").map(frame => frame.loginRevision)).toEqual(["0", "1"]);
   } finally { release(); socket.terminate(); }
 });
+it("sends one authenticated first-words notice only when invited, and tolerates a missing route", async () => {
+  const { transport, requests } = await fixture({ firstWordsUntil: 90_000 });
+  const deliveryId = randomUUID();
+  expect(transport.firstWordsUntil).toBe(90_000);
+  transport.reportFirstWords(deliveryId);
+  transport.reportFirstWords(randomUUID());
+  await expect.poll(() => requests.filter(r => r.path === "first-words"))
+    .toEqual([{ path: "first-words", body: { deliveryId }, authorized: true }]);
+  const legacy = await fixture();
+  expect(legacy.transport.firstWordsUntil).toBeUndefined();
+  legacy.transport.reportFirstWords(deliveryId);
+  await legacy.transport.promptRequest("pull", { waitMs: 0 });
+  expect(legacy.requests.some(r => r.path === "first-words")).toBe(false);
+});
+
 it("registers its process boot and rereads the worker credential on every HTTP call", async () => {
   const f = await fixture();
   expect(f.requests[0]).toMatchObject({ path: "hello", body: { protocol: 2, runtimeSha256: "a".repeat(64) }, authorized: true });
