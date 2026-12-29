@@ -12,6 +12,7 @@
 // Shared by the standalone editor and file-viewer.tsx Edit mode.
 // ──────────────────────────────────────────────────────────
 
+import { lineEdits } from "@zeros/protocol/drive/merge";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import CodeMirror, { ExternalChange } from "@uiw/react-codemirror";
 import {
@@ -59,6 +60,8 @@ export interface CodeEditorProps {
   value: string;
   /** An explicit discard/reload also retires history when the text is equal. */
   historyRevision?: number;
+  /** Same document, with concurrent changes from another writer. */
+  liveUpdates?: boolean;
   /** File path — drives lazy language detection. */
   filePath?: string;
   /** Read-only "preview" mode (still selectable; no edits). */
@@ -96,6 +99,27 @@ export interface CodeEditorProps {
   reveal?: LineReveal;
   onCreateView?: (view: EditorView) => void;
   className?: string;
+}
+
+// Include exactly one separator per inserted or removed line, even at EOF.
+// CodeMirror maps the selection, viewport and undo stack through these edits.
+function liveChanges(doc: Text, next: Text) {
+  const edits = lineEdits(doc.toJSON(), next.toJSON());
+  if (!edits) {
+    const a = doc.toString(), b = next.toString();
+    let from = 0, to = a.length, end = b.length;
+    while (from < to && a[from] === b[from]) from++;
+    while (to > from && end > from && a[to - 1] === b[end - 1]) { to--; end--; }
+    return { from, to, insert: b.slice(from, end) };
+  }
+  const offset = (line: number) => line < doc.lines ? doc.line(line + 1).from : doc.length;
+  return edits.map(({ start, end, lines }) => {
+    let from = offset(start), insert = lines.join("\n");
+    if (start === doc.lines) insert = "\n" + insert;
+    else if (end === doc.lines && !lines.length && from) from--;
+    else if (end < doc.lines && lines.length) insert += "\n";
+    return { from, to: offset(end), insert };
+  });
 }
 
 const editorHistory = new Compartment();
@@ -239,6 +263,7 @@ export function CodeEditor({
   tokenCacheScope,
   value,
   historyRevision = 0,
+  liveUpdates = false,
   filePath,
   readOnly = false,
   onChange,
@@ -285,7 +310,7 @@ export function CodeEditor({
     const view = viewRef.current;
     if (!view) return;
     const previous = received.current;
-    const reset = previous.historyRevision !== historyRevision || previous.filePath !== filePath;
+    const reset = previous.historyRevision !== historyRevision || (!liveUpdates && previous.filePath !== filePath);
     if (!reset && previous.value === value) return;
     received.current = { value, historyRevision, filePath };
     const incoming = view.state.toText(value);
@@ -305,6 +330,13 @@ export function CodeEditor({
     pendingChanges.current = [];
     liveValue.current = value;
     lineBreak.current = firstLineBreak(value);
+    if (liveUpdates && !reset) {
+      view.dispatch({
+        changes: liveChanges(view.state.doc, incoming),
+        annotations: [ExternalChange.of(true), Transaction.addToHistory.of(false)],
+      });
+      return;
+    }
     const selection = EditorSelection.create(view.state.selection.ranges.map(range =>
       EditorSelection.range(Math.min(range.anchor, incoming.length), Math.min(range.head, incoming.length))), view.state.selection.mainIndex);
     view.dispatch({
@@ -314,7 +346,7 @@ export function CodeEditor({
       effects: editorHistory.reconfigure([]),
     });
     view.dispatch({ effects: editorHistory.reconfigure(history()) });
-  }, [value, historyRevision, filePath, scrollDom]);
+  }, [value, historyRevision, filePath, scrollDom, liveUpdates]);
 
   // After the document and scroll memory settle, so the cited line wins.
   useLayoutEffect(() => {

@@ -107,7 +107,10 @@ export interface DriveOperations {
   find: [{ search: string }, { hits: DriveHit[]; more: boolean; cancelled?: boolean }];
   rename: [Item & { name: string; fileId?: string }, { path: string; count: number }];
   create: [Item, { path: string; file?: DriveFile }];
-  save: [DriveId & { base: string; text: string; encoding?: string }, { file: DriveFile; beside?: string }];
+  save: [
+    DriveId & { path?: string; base: string; text: string; encoding?: string },
+    { file: DriveFile; beside?: string },
+  ];
   deleteFolder: [Location, { count: number; groupId: string | null; skipped: number; kept: boolean }];
   downloadFolder: [Location, { saved: string }];
   chatChanges: [{ chatId: string; turnId?: string }, { changes: (DriveChatChange & { turnId: string })[] }];

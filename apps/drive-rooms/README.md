@@ -38,9 +38,9 @@ Frames carry `v: 1` and a `type`. One frame holds at most 256 entries and
 | save with entries | answers in order, current counter and gatherMs |
 | start with the original entries and their requested base text or null | answers |
 | got with the applied page counter | the next available changes page |
-| list with optional bin and after | files with inline texts, counter and next |
+| list with optional bin and after | files with optional inline text, counter and next |
 | history with fileId and optional before | versions and next |
-| read with path or versionId | version and text |
+| read with path or versionId | version and optional inline text |
 | renew with a fresh grant for the same machine | renewed or close |
 
 A machine that must compare lists from scratch records the initial welcome
@@ -54,14 +54,72 @@ the original operation on retry. A need result asks for the missing starting
 version. A null start preserves competing files when that text is unavailable.
 Only refusal codes cross the wire. Use the welcome limits for display.
 
+## Files above 64 KiB
+
+The local harness binds a private Miniflare bucket as `FILES`. Every transfer
+uses the ticket in the Authorization header. No bucket URL or account
+credentials go to a machine. The welcome limits give the maximum file size
+in bytes (100,000,000), text merge limit (1,000,000) and inline limit
+(65,536). Without the binding only inline saves are available.
+
+1. Send an ordinary `save` entry with operation `save`, path, base, saveId,
+   bytes and lowercase hex sha256. Omit text. The room applies the same
+   name, writer and organization rules as for an inline save. It persists
+   a reservation for growth, separate from actual usage, until the earlier
+   of ten minutes or ticket expiry. Each Drive can hold 256 pending saves.
+   A retry of the same upload takes over immediately. Another machine
+   waits at most two seconds before trying to store the same content.
+   If the reservation expires during transfer, ask again with the same
+   saveId. If the bytes landed, the next PUT can reuse the checked object.
+2. For a result of `upload`, PUT the raw bytes to
+   `/<drive>/upload/<upload>` with the exact Content-Length and the same
+   ticket. The Worker checks the reservation and scans for keys while
+   streaming into R2. A single conditional PUT checks SHA-256. The key is
+   `<drive>/<sha256>`. Concurrent writers of the same object share that PUT.
+3. The PUT returns the save answer. The room rechecks authority, current
+   head and actual growth before committing. A text merge or append can
+   fetch inputs and create an output in R2. Each wait ends with a fresh
+   decision. A missing response is ambiguous. Retry from step 1 with the
+   same saveId and original inputs. Back off on 503 or `unavailable`.
+   Expiry releases space even after a restart. A complete but unreferenced
+   object stays private until reuse or collection.
+4. A live entry without text in changes, list or read needs
+   `GET /<drive>/content/<versionId>`. Use a single bytes range for a
+   partial read. The room checks the retained version and revocation.
+   Responses are downloads with no sniffing, caching or active content.
+   Verify the full digest before acknowledging the page.
+
+### Object operations
+
+A fresh upload costs one HEAD and one PUT. Each follower or retry after the
+object landed needs one HEAD. Replaying an existing receipt takes no object
+operation. A range or full download costs one GET. A three-way merge
+reads at most three distinct large inputs per attempt and writes one new
+large output if needed. A changed head can require another read and write.
+An append over the threshold reads its large base and writes the new
+snapshot. Copying a retained object into history or restoring it reuses
+its reference. This upload path runs zero nightly bucket operations.
+
+Run `pnpm exec tsx apps/drive-rooms/load/large.ts` for the exact boundary
+and the 50-machine burst. A local run verified the 100 MB digest, then
+50 distinct saves of the same 20 MB produced one object. The longest
+small save during the burst took 219 ms.
+
+`pnpm exec tsx apps/drive-rooms/load/parallel.ts 60 1 --large` used the
+grown room below, 50 machines, 1,000 agents, a restart and ten 100,000-byte
+uploads. All 49,000 observations arrived, including the large bytes.
+Delivery took 1.285 s at p95 and 2.112 s at p99. The run counted 4,020
+Drive SQL writes including reservation inserts and deletes, 21 Drive key
+writes and 61 organization writes, or 4.102 per version. These local counts
+exclude seeding and the final audit. Hosted limits and latency remain untested.
+
 ## Storage limits
 
 The private `ORGANIZATIONS` binding selects an organization from the verified
 ticket. Its room accounts for the full space granted to each Drive, including
 unused space. A Drive can grow within its reservation without another call.
 An edit to an existing text may use the additional five percent, including
-a conflict copy with a verified base. The text exception ends at 1 MB and
-the current inline transport still ends at 64 KiB. On `full` or `unavailable`,
+a conflict copy with a verified base. The text exception ends at 1 MB. On `full` or `unavailable`,
 **keep the file on the originating computer** and keep its pending save.
 Retry `unavailable` with backoff and `full` when space is available. Reuse
 the save ID. Neither refusal consumes a receipt.
