@@ -27,6 +27,12 @@ const page = (personal: boolean | undefined) =>
 
 beforeEach(() => Object.assign(state, { files: 0 }));
 
+it("explains the tab until the first file", () => {
+  expect(page(true)).toContain("Agents keep their notes here too.");
+  state.files = 1;
+  expect(page(true)).not.toContain("Agents keep their notes here too.");
+});
+
 it("shows this Mac's drives whichever workspace was open last", () => {
   expect(page(true)).toContain("data-drive-entry");
 });

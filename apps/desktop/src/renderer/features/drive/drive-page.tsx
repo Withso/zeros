@@ -7,6 +7,7 @@ import { useAddProject } from "../../shell/add-project-provider";
 import { setSidebarCollapsed } from "../../shell/sidebar-collapsed";
 import { Button, Input } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
+import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { useInternalFeatureActive } from "../settings/internal-features";
 import { localWorkShowsEverywhere } from "../team/organization-capabilities";
@@ -275,7 +276,12 @@ function LocalDrives({
             </EmptyState>
           </div>
         ) : (
-          <DriveList entries={entries} onOpen={actions.open} />
+          <>
+            {entries.length && entries.every((entry) => !entry.files) ? (
+              <MessageRow bar>Files for all chats of a project. Agents keep their notes here too.</MessageRow>
+            ) : null}
+            <DriveList entries={entries} onOpen={actions.open} />
+          </>
         )}
       </>
     );
