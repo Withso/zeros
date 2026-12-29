@@ -43,6 +43,19 @@ database("start records", () => {
     return (await store.claimPending(1, 0))[0]!;
   }
 
+  it("keeps the first restart failure when a second delivery works", async () => {
+    const w = await begin();
+    records.phase(w, "token_delivery");
+    records.step(w, "token_delivery", 100, undefined, { restart: "failed", restartFailure: "systemctl_exit_1" });
+    records.phase(w, "token_delivery");
+    records.step(w, "token_delivery", 70, undefined, { restart: "worked" });
+    await store.transition(id, ["creating"], "running");
+    await deliver();
+    expect((await read())[0].steps.token_delivery).toMatchObject({
+      attempts: 2, restart: "worked", restartFailure: "systemctl_exit_1",
+    });
+  });
+
   it.each(["new", "ready_copy", "wake", "warm_wake", "restore", "maintenance"] as const)("keeps one row for %s with two observers", async kind => {
     const other = new CloudStartRecords(pool, warn);
     await create(); await deliver(records, other);
@@ -382,6 +395,21 @@ database("start records", () => {
     await deliver();
     const [{ steps }] = await read();
     expect(steps).toEqual({ runtime_install: { attempts: 1, ms: 4_000 }, token_delivery: { attempts: 2, ms: 150, failure: "start_failed" }, worker_hello: expect.anything() });
+  });
+
+  it("keeps zero and missing waits distinct even after a later retry", async () => {
+    const w = await begin();
+    records.phase(w, "token_delivery");
+    records.step(w, "runtime_install", 80, undefined, { wakeFallback: "install" }, 0);
+    records.step(w, "runtime_install", 900, "worker_runtime_install_failed");
+    await records.drain();
+    records.step(w, "runtime_install", 500, undefined, {}, 200);
+    records.step(w, "token_delivery", 80);
+    await store.transition(id, ["creating"], "running");
+    await deliver();
+    const [{ steps }] = await read();
+    expect(steps.wake_command).toEqual({ reason: "install", firstWaited: 0, secondWaited: null });
+    expect(steps.runtime_install).not.toHaveProperty("waited");
   });
 
   it.each([[3_000, undefined], [undefined, 3_000], [3_000, undefined, 200]].flatMap(waits => [[waits, "together"], [waits, "one by one"]] as const))(

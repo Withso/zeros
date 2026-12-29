@@ -1223,10 +1223,27 @@ describe("cloud v2 lifecycle", () => {
       const today = { install: timedCommand(installRuntimeCommand(runtime, { restart: false, watchdog: true })),
         signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }) };
       expect(await sent("starting", woken, false)).toEqual(today);
-      expect(await sent("creating", {}, true)).toEqual(today);
-      expect((await sent("starting", restoring, true)).signIn).toBe(today.signIn);
+      const reporting = deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }, undefined, true);
+      expect(await sent("creating", {}, true)).toEqual({ ...today, signIn: reporting });
+      expect((await sent("starting", restoring, true)).signIn).toBe(reporting);
       expect(await sent("starting", woken, true)).toEqual({ install: timedCommand(installRuntimeCommand(runtime, { restart: false, watchdog: "later" })),
         signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }, { watchdog: true, number: "5", wake: true }) });
+    });
+
+    it.each([true, false])("keeps unexpected restart output private (fast wake %s)", async fastWake => {
+      const timing = vi.fn();
+      const f = setup([workspace("creating")], { fastWake, timing });
+      const check = f.store.missingWorkerHello = vi.fn(async () => true);
+      vi.mocked(f.compute.exec).mockResolvedValue({ exitCode: 0, timedOut: false, stdout: "zeros-restart-failed-private/file" });
+      vi.useFakeTimers();
+      try {
+        await f.lifecycle.tick();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(check).toHaveBeenCalledTimes(fastWake ? 1 : 0);
+        const report = timing.mock.calls.find(([row]) => row.phase === "token_delivery")![0];
+        expect(report.restart).toBe(fastWake ? "unknown" : undefined);
+        expect(JSON.stringify(timing.mock.calls)).not.toContain("private/file");
+      } finally { vi.useRealTimers(); }
     });
 
     it("logs that an earlier start did not finish switching its services on", async () => {

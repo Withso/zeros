@@ -6,7 +6,7 @@ import type { Pass } from "@zeros/protocol/relay/passes";
 import type { RelayChildLink } from "./relay-child";
 import { preparePrivateSocket, assertPrivateSocket } from "./remote-host";
 import {
-  connectorReply, controlHello, dataHello, keyOf, localFrames, packetRoute, records, RelayRestoreRefused,
+  connectorReply, controlHello, dataHello, relayChannels, relayStreams, keyOf, localFrames, packetRoute, records, RelayRestoreRefused,
   sendLocal, sendPacket, streamInfo, type StreamInfo,
 } from "./relay-link";
 import { type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
@@ -35,7 +35,7 @@ export interface HostLinkOptions {
   roomKey: string;
   accept(peer: EngineStream): RelayReceiver;
   /** Each connector run: whether the room charges this host socket only for its own records. */
-  rates?(split: boolean): void;
+  rates?(split: boolean, many: boolean): void;
   slow?(slow: boolean): void;
   /** Each connector run: the registration's epoch, and whether its room keeps recovery passes. */
   connected?(room: { epoch: number; recovery: boolean }): void;
@@ -55,7 +55,7 @@ export class HostRelaySockets {
   private readonly sockets = new Set<Duplex>();
   private readonly streams = new Map<string, { socket: Duplex; info: StreamInfo }>();
   private readonly questions = new Map<string, Question>();
-  private control?: { socket: Duplex; dataToken: string; epoch: number; recovery: boolean };
+  private control?: { socket: Duplex; dataToken: string; epoch: number; recovery: boolean; many: boolean };
   private running = false;
   private constructor(private readonly options: HostLinkOptions) {}
 
@@ -81,7 +81,7 @@ export class HostRelaySockets {
   get connected() { return !!this.control && !this.control.socket.destroyed; }
 
   private accept(name: string, socket: Duplex) {
-    if (!this.running || this.sockets.size >= 16) return socket.destroy();
+    if (!this.running || this.sockets.size >= relayChannels(!!this.control?.many)) return socket.destroy();
     this.sockets.add(socket);
     const deadline = setTimeout(() => socket.destroy(), 5_000);
     socket.once("close", () => {
@@ -118,9 +118,10 @@ export class HostRelaySockets {
         // New on every connector run. Data sockets from a previous run cannot attach.
         const dataToken = randomToken(32);
         const recovery = hello.features?.includes("recovery") ?? false;
-        this.control = { socket, dataToken, epoch: hello.epoch, recovery };
+        const many = hello.features?.includes("many") ?? false;
+        this.control = { socket, dataToken, epoch: hello.epoch, recovery, many };
         this.options.slow?.(hello.slow === true);
-        this.options.rates?.(hello.rates === "split");
+        this.options.rates?.(hello.rates === "split", many);
         sendLocal(socket, { kind: "connected", token: dataToken });
         this.options.connected?.({ epoch: hello.epoch, recovery });
         return;
@@ -160,7 +161,7 @@ export class HostRelaySockets {
           this.streams.delete(id);
           prior.socket.destroy();
         }
-        if (this.streams.size >= 9) throw offline();
+        if (this.streams.size >= relayStreams(control.many)) throw offline();
         clearTimeout(deadline);
         const route = Object.freeze(streamInfo.parse(metadata));
         info = route;

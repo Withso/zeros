@@ -16,6 +16,12 @@ import build.zeros.core.composer.TileContent
 internal class RecordedActions : ComposerActions {
     val done = mutableListOf<String>()
 
+    var insertions = 0
+
+    override fun inserted() {
+        insertions++
+    }
+
     override fun send() = note("send")
 
     override fun stopAgent() = note("stop")

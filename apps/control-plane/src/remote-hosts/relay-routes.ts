@@ -23,14 +23,14 @@ const eligible = (user: AuthedUser | undefined): user is AuthedUser =>
   !!user && user.accountStatus === "active" && !!user.authentication.sessionId;
 
 /** The verdict that admitted this request may be cached. Read the session and role themselves. */
-async function stillEntitled(pool: pg.Pool, user: AuthedUser, named: z.infer<typeof machine>, room: MachineRoom) {
+async function stillEntitled(pool: pg.Pool, user: AuthedUser, named: z.infer<typeof machine>, room: MachineRoom, countUsage: boolean) {
   return withSystemTx(pool, async tx => {
     const row = (await tx.query<{ entitled: boolean }>(
       `SELECT (${SECURITY_STREAM_AUTHORITY}) AND ${PERSON_MAY_CONNECT("$1")} AS entitled`, securityStreamParameters(user))).rows[0];
     if (row?.entitled !== true) return false;
     await requireNotPaused(tx);
     // In the same transaction: a release either sees this room or refuses it.
-    if (named) await admitMachineToRelay(tx, user.id, named, room);
+    if (named) await admitMachineToRelay(tx, user.id, named, room, countUsage);
     return true;
   });
 }
@@ -42,8 +42,8 @@ async function stillEntitled(pool: pg.Pool, user: AuthedUser, named: z.infer<typ
  * reserves with the first signature, and the second call checks the session
  * again before signing the ticket for what the Relay reserved.
  */
-export function createRelayIssuerRoutes({ pool, issuer, now = Date.now }: {
-  pool: pg.Pool; issuer: RelayIssuer; now?: () => number;
+export function createRelayIssuerRoutes({ pool, issuer, countUsage = false, now = Date.now }: {
+  pool: pg.Pool; issuer: RelayIssuer; countUsage?: boolean; now?: () => number;
 }) {
   const app = new Hono();
   app.onError((error, c) => !(error instanceof HttpError) ? c.json({ ok: false }, 503)
@@ -83,7 +83,7 @@ export function createRelayIssuerRoutes({ pool, issuer, now = Date.now }: {
       return c.json({ ok: false }, 400);
     const user = c.get("user");
     const { machine: named, ...reservation } = input.data;
-    if (!await stillEntitled(pool, user, named, reservation)) return c.json({ ok: false }, 403);
+    if (!await stillEntitled(pool, user, named, reservation, countUsage)) return c.json({ ok: false }, 403);
     // A slot the Relay never reserved yields a ticket that its owner ledger refuses.
     return c.json({ ticket: issuer.ticket(issuer.owner(user.id), reservation), expiresAt: reservation.issuedAt + TICKET_LIFE_MS });
   });
