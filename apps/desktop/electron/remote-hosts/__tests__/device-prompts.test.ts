@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync, utimesSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   FULL, HOST, repoDestination, startHarness, tempDir, uuid, workspaceDestination, type Harness,
 } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { TransferPacer } from "../checkout-transfer";
+import { createPromptFiles } from "../prompt-files";
 import type { DeviceDraftAction, DevicePromptAction, DevicePromptsView } from "../device-prompts";
 import { RemoteHostsService, type RemoteHostsCaller, type RemoteHostsEvent, type RemoteHostsIdentity } from "../service";
 import { pairWithHarness, socketCarrier, testController, type CarrierScript } from "./controller-fixtures";
@@ -175,6 +177,82 @@ describe("files that come with a message", () => {
       expect(take).toHaveBeenCalledTimes(1);
       take.mockClear();
     }
+  });
+
+  describe("and wait on this Mac with it", () => {
+    /** A minute without a change passes in a moment, and every file looks as old. */
+    async function waitingFiles() {
+      const real = setTimeout, w = await world(), folder = join(w.c.profile.root, "message-files"), store = createPromptFiles(w.c.profile.root, w.c.sealing);
+      vi.spyOn(globalThis, "setTimeout").mockImplementation(((work: () => void, ms?: number, ...rest: []) => real(work, ms === 60_000 ? 60 : ms, ...rest)) as typeof setTimeout);
+      onTestFinished(() => { vi.restoreAllMocks(); });
+      const names = () => { try { return readdirSync(folder); } catch { return []; } };
+      const put = async (n: number, host = HOST) => {
+        const writer = (await store.begin(host, notes(n)))!, then = Date.now() / 1000 - 120;
+        await writer.write(NOTES);
+        await writer.finish();
+        utimesSync(join(folder, names().find(name => name.includes(notes(n).attachmentId))!), then, then);
+      };
+      const here = () => [1, 2, 3].filter(n => names().some(name => name.includes(notes(n).attachmentId)));
+      await w.offline();
+      return { ...w, put, here, quiet: () => new Promise(resolve => { real(resolve, 200); }) };
+    }
+
+    it("go once their message is deleted, and stay with one that is edited or still waits", async () => {
+      const w = await waitingFiles();
+      for (const n of [1, 2, 3]) {
+        await w.put(n);
+        expect(await w.ask({ do: "save", operationId: id(n), text: `prompt ${n}`, files: [notes(n)] })).toMatchObject({ ok: true });
+      }
+      await w.quiet();
+      expect(w.here()).toEqual([1, 2, 3]);
+      expect(await w.ask({ do: "cancel", operationId: id(1) })).toMatchObject({ ok: true });
+      // Edit takes the message back first. The box saves what it holds a moment later.
+      expect(await w.ask({ do: "cancel", operationId: id(2) })).toMatchObject({ ok: true });
+      await new Promise(resolve => { setImmediate(resolve); });
+      expect(w.here()).toEqual([1, 2, 3]);
+      expect(await w.ask({ do: "keep-draft", text: "", files: [notes(2)] })).toMatchObject({ ok: true });
+      await expect.poll(w.here).toEqual([2, 3]);
+      await w.quiet();
+      expect(w.here()).toEqual([2, 3]);
+      expect(await w.ask({ do: "keep-draft", text: "without it" })).toMatchObject({ ok: true });
+      await expect.poll(w.here).toEqual([3]);
+    });
+
+    it("stay when their folder can't be opened, and the app goes on", async () => {
+      const w = await waitingFiles(), open = vi.spyOn(w.c.controller, "openPromptFiles").mockImplementation(() => { throw new Error("gone"); });
+      await w.put(1);
+      await w.save(1);
+      await expect.poll(() => open.mock.calls.length).toBeGreaterThan(0);
+      expect(w.here()).toEqual([1]);
+      expect(await w.view()).toEqual({ here: ["prompt 1: unsent"], failed: [] });
+      open.mockRestore();
+      await w.save(2);
+      await expect.poll(w.here).toEqual([]);
+    });
+
+    it("go at the next start when the app was quit right after their message was deleted", async () => {
+      const w = await waitingFiles();
+      await w.put(1);
+      await w.save(1);
+      await w.relaunch();
+      await expect.poll(w.here).toEqual([]);
+    });
+
+    it("go when the person removes the computer, and stay when it only took this device off or is paired again", async () => {
+      const w = await waitingFiles();
+      for (const n of [1, 2]) await w.ask({ do: "save", operationId: id(n), text: `prompt ${n}`, files: [notes(n)] });
+      await w.put(1);
+      await w.put(2, uuid(999));
+      w.c.controller.accessRevoked(HOST);
+      expect(w.here()).toEqual([1, 2]);
+      // As pairing again does with what stood there before.
+      const alias = w.c.controller.paired()[0]!;
+      w.c.controller.forget(HOST);
+      expect(w.here()).toEqual([1, 2]);
+      w.c.store.add(alias);
+      expect(w.service.forget(OWNER, HOST)).toEqual({ ok: true });
+      expect(w.here()).toEqual([2]);
+    });
   });
 
   it("leave nothing to look after when a piece got no answer", async () => {

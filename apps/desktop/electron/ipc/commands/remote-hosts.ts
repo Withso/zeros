@@ -5,13 +5,15 @@ import { applicationController } from "../../remote-hosts/application-controller
 import { localDevicesAt } from "../../remote-hosts/local-attachment";
 import { localProfileRoot } from "../../remote-hosts/local-carrier";
 import { accountControllerRoot } from "../../remote-hosts/controller-identity";
+import { clearLeftFiles, tidyAllPromptFiles } from "../../remote-hosts/prompt-files";
 import { forgetSaved as forgetSavedIn } from "../../remote-hosts/workspace-storage";
 import { watchDeviceConsent } from "../../../src/engine/host/admin-channel";
 import { app, powerMonitor, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { CommandHandler } from "../router";
 import { emitEvent, getMainWindow, IPC_EVENT_CHANNEL, type ZerosEventEnvelope } from "../events";
 import {
-  getSessionUserForMain, getValidAccessTokenForMain, listSignedInAccountsForMain, onBeforeMainSignOut, onMainAuthSessionChanged, onMainAuthSessionRetired, onMainSignOutFailed,
+  getSessionUserForMain, getValidAccessTokenForMain, listSignedInAccountsForMain, onBeforeMainSignOut, onMainAccountsLeft, onMainAuthSessionChanged, onMainAuthSessionRetired,
+  onMainSignOutFailed,
 } from "./auth-session";
 import { IS_LOCAL_DEVELOPMENT, IS_PACKAGED } from "../../runtime-mode";
 import { controlPlaneBaseUrl, resolveWorkOSDesktopAccount } from "../../workos-desktop-account";
@@ -175,6 +177,22 @@ service = new RemoteHostsService({
 
 // Not in wireAuth: a Mac that was signed out from elsewhere hears it at its next start, before a window asks for any computer.
 onMainAuthSessionRetired(({ accountId }) => service.forgetSavedOf(accountId));
+
+/** Runs over the files of waiting messages, which have no other copy. What can't be removed is left to the next time. */
+function overFiles(work: (userData: string) => void): void {
+  try { work(app.getPath("userData")); }
+  catch { console.warn("[remote-hosts] Files of waiting messages could not be removed"); }
+}
+// Every build, as above. A sign-in that only ran out keeps its files. The window drops what was picked in Create in the same way.
+onMainAccountsLeft(left => {
+  overFiles(userData => clearLeftFiles(userData, left));
+  emitEvent("message-files-left", left);
+});
+/** Every account's files that waited for a month: now, then once a day. */
+export function tidyMessageFiles(): void {
+  overFiles(tidyAllPromptFiles);
+  setInterval(() => overFiles(tidyAllPromptFiles), 24 * 60 * 60_000).unref?.();
+}
 
 let authWired = false;
 /**

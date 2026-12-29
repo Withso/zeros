@@ -19,6 +19,7 @@ import {
 } from "@zeros/protocol/remote-authority";
 import { remoteArchivedList, RemoteWorkspaceArchiveResultSchema, RemoteWorkspaceRestoreResultSchema } from "@zeros/protocol/remote-archive";
 import { remoteMachineDeviceProof } from "@zeros/protocol/remote-machines";
+import type { StoredPromptFiles } from "./prompt-files";
 import { promptQueueKey, type StoredHistoryCache, type StoredWorkspaceNames, type StoredPromptQueue } from "./workspace-storage";
 import { workspaceScopeKey, type DevicePrompt, type WorkspaceScope } from "@zeros/protocol/workspace-client";
 import { terminalResults, terminalView } from "../../shared/remote-terminal-contract";
@@ -187,6 +188,9 @@ export interface RemoteControllerDeps {
   workspaceNames?: () => StoredWorkspaceNames;
   /** Removes this account's saved chat history from one host. */
   clearHistory?: (hostId: string) => void;
+  promptFiles?: () => StoredPromptFiles;
+  /** Removes the files that wait here for one host. */
+  clearFiles?: (hostId: string) => void;
   open: OpenCarrier;
   openLocal?: (profileId: string) => AdmittedChannel | null;
   discoverLocalProfile?: () => string | null;
@@ -871,6 +875,7 @@ export class RemoteHostController {
   private readonly leftovers = new Set<string>();
   /** Hosts whose saved history could not be cleared yet: retried with {@link leftovers}. */
   private readonly unclearedHistory = new Set<string>();
+  private readonly unclearedFiles = new Set<string>();
 
   readonly github: GithubAgreements;
   readonly reconnects: ReconnectList;
@@ -895,6 +900,10 @@ export class RemoteHostController {
 
   openPromptQueue(): StoredPromptQueue | undefined {
     return this.deps.promptQueue?.();
+  }
+
+  openPromptFiles(): StoredPromptFiles | undefined {
+    return this.deps.promptFiles?.();
   }
 
   openHistoryCache(): StoredHistoryCache | undefined {
@@ -1181,6 +1190,17 @@ export class RemoteHostController {
   private retryLeftovers(): void {
     for (const alias of [...this.leftovers]) this.removePairingFiles(alias);
     for (const hostId of [...this.unclearedHistory]) this.clearHistory(hostId);
+    for (const hostId of [...this.unclearedFiles]) this.clearFiles(hostId);
+  }
+
+  /** The person removed this host. One that only took this device off, or that is paired again, still gets what waits for it. */
+  clearFiles(hostId: string): void {
+    try {
+      this.deps.clearFiles?.(hostId);
+      this.unclearedFiles.delete(hostId);
+    } catch {
+      this.unclearedFiles.add(hostId);
+    }
   }
 
   /** Also what this device saved of its workspaces' names. */

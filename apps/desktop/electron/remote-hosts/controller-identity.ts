@@ -83,6 +83,13 @@ export function accountControllerRoot(userData: string, account: string): string
   return path.join(userData, "remote-hosts", "accounts", name);
 }
 
+/** The folder of every account that was used here. */
+export function accountControllerRoots(userData: string): string[] {
+  const accounts = path.join(userData, "remote-hosts", "accounts");
+  try { return readdirSync(accounts).map(name => path.join(accounts, name)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
+}
+
 function profileAt(root: string): ControllerProfile {
   const profile = {
     root,

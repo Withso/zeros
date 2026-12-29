@@ -5,7 +5,10 @@
 // factory returns null, so an entitled account still reaches no host.
 
 import { EventEmitter } from "node:events";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({
   window: null as null | { webContents: unknown },
@@ -14,15 +17,18 @@ const native = vi.hoisted(() => ({
   retired: [] as Array<(session: { accountId: string; sessionId: string }) => void>,
   signOut: [] as Array<() => Promise<void>>,
   signOutFailed: [] as Array<() => void>,
+  left: [] as Array<(left: { signedOut: string } | { held: string[] }) => void>,
+  events: [] as Array<[string, unknown]>,
 }));
 vi.mock("electron", async () => { const os = await import("node:os"); return { app: { getPath: () => os.tmpdir() } }; });
-vi.mock("../../events", () => ({ getMainWindow: () => native.window, emitEvent: () => {}, IPC_EVENT_CHANNEL: "zeros:event" }));
+vi.mock("../../events", () => ({ getMainWindow: () => native.window, emitEvent: (name: string, payload: unknown) => { native.events.push([name, payload]); }, IPC_EVENT_CHANNEL: "zeros:event" }));
 vi.mock("../../../sidecar", () => ({ attachHandovers: () => ({ write: () => false, any: () => {} }) }));
 vi.mock("../app", () => ({ getAppSetting: () => null, setAppSetting: () => {} }));
 vi.mock("../auth-session", () => ({
   getSessionUserForMain: () => native.user,
   onMainAuthSessionChanged: (listener: () => void) => native.changed.push(listener),
   onMainAuthSessionRetired: (listener: (session: { accountId: string; sessionId: string }) => void) => native.retired.push(listener),
+  onMainAccountsLeft: (listener: (typeof native.left)[number]) => native.left.push(listener),
   getValidAccessTokenForMain: async () => (native.user ? "synthetic-access" : null),
   onBeforeMainSignOut: (listener: () => Promise<void>) => native.signOut.push(listener),
   onMainSignOutFailed: (listener: () => void) => native.signOutFailed.push(listener),
@@ -32,8 +38,9 @@ import {
   installRemoteHostsLocalFixture, remoteHostsAnswer, remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsConnect, remoteHostsDisconnect, remoteHostsFeature, remoteHostsHistory,
   remoteHostsForTests, remoteHostsHandout, remoteHostsList, remoteHostsMacAccess, remoteHostsOperate, remoteHostsPending, remoteHostsWatch, remoteHostsPrompts, remoteHostsRead, setRemoteHostsServiceForTests,
   remoteHostsLocalDevices, remoteHostsForget, remoteHostsPair, remoteHostsPairAbandon, remoteHostsPairAnswer, remoteHostsPairCancel, remoteHostsPairings,
-  remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan,
+  remoteHostsPairRecover, remoteHostsSshIdentity, remoteHostsSshScan, tidyMessageFiles,
 } from "../remote-hosts";
+import { accountControllerRoot } from "../../../remote-hosts/controller-identity";
 import { REMOTE_HOSTS_ARGS } from "../remote-hosts-args";
 import { testHostKey } from "../../../remote-hosts/__tests__/ssh-keys";
 import { RemoteHostsService } from "../../../remote-hosts/service";
@@ -174,6 +181,56 @@ it("forgets what a signed-out account saved here although no window has asked fo
     signedIn: account => account === "stays", forgetSaved: account => forgotten.push(account) }) as never);
   for (const account of ["gone", "stays"]) for (const listener of native.retired.slice(heard)) listener({ accountId: account, sessionId: "session" });
   expect(forgotten).toEqual(["gone"]);
+});
+
+describe("the files of messages that wait for other computers", () => {
+  const FILES = "message-files", DAY = 24 * 60 * 60_000;
+  let userData = "";
+  const at = (account: string) => join(accountControllerRoot(userData, account), FILES);
+  const kept = (...accounts: string[]) => accounts.filter(account => readdirSync(at(account)).length > 0);
+  beforeEach(() => {
+    userData = mkdtempSync(join(tmpdir(), "zeros-left-files-"));
+    vi.stubEnv("TMPDIR", userData);
+    native.events.length = 0;
+    for (const account of ["one", "two", "three"]) {
+      mkdirSync(at(account), { recursive: true, mode: 0o700 });
+      writeFileSync(join(at(account), `${"a".repeat(24)}-${FILE.attachmentId}.sealed`), "sealed", { mode: 0o600 });
+    }
+  });
+  afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); rmSync(userData, { recursive: true, force: true }); });
+  const left = (who: { signedOut: string } | { held: string[] }) => native.left[0]!(who);
+
+  it("go with a click on Sign out or another account's sign-in, and stay when a sign-in only ran out", () => {
+    for (const listener of native.retired) listener({ accountId: "one", sessionId: "session" });
+    expect(kept("one", "two", "three")).toEqual(["one", "two", "three"]);
+    left({ signedOut: "one" });
+    expect(kept("one", "two", "three")).toEqual(["two", "three"]);
+    left({ held: ["three", "four"] });
+    expect(kept("one", "two", "three")).toEqual(["three"]);
+    // The window drops what was picked in Create in the same way.
+    expect(native.events).toEqual([["message-files-left", { signedOut: "one" }], ["message-files-left", { held: ["three", "four"] }]]);
+  });
+
+  it("go after thirty days, for every account, at the app's start and while it stays open", () => {
+    const old = (account: string) => { const [name] = readdirSync(at(account)), then = (Date.now() - 31 * DAY) / 1000; utimesSync(join(at(account), name!), then, then); };
+    old("one");
+    vi.useFakeTimers({ toFake: ["setInterval"] });
+    tidyMessageFiles();
+    expect(kept("one", "two", "three")).toEqual(["two", "three"]);
+    old("two");
+    vi.advanceTimersByTime(DAY);
+    expect(kept("one", "two", "three")).toEqual(["three"]);
+  });
+
+  it("are looked for without making a folder where nobody ever used another computer", () => {
+    const empty = mkdtempSync(join(tmpdir(), "zeros-no-files-"));
+    vi.stubEnv("TMPDIR", empty);
+    vi.useFakeTimers({ toFake: ["setInterval"] });
+    tidyMessageFiles();
+    left({ signedOut: "one" });
+    left({ held: [] });
+    expect(readdirSync(empty)).toEqual([]);
+  });
 });
 
 describe("remote_hosts_* arguments", () => {
@@ -773,6 +830,7 @@ describe("remote_hosts_* Add a Mac", () => {
         return false;
       },
       forget: (hostId: string) => void calls.forgot.push(hostId),
+      clearFiles: () => {},
       shutdown: () => {},
       noAccess: fakeReconnects(), addedAgain: fakeReconnects(), takenOff: fakeReconnects(), reconnects: fakeReconnects(), overdue: fakeOverdue(),
     } as unknown as RemoteHostController;
