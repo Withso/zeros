@@ -45,11 +45,15 @@ const entries = new Map<Element, Entry>();
 let intersection: IntersectionObserver | undefined;
 let mutations: MutationObserver | undefined;
 let unwatch: (() => void) | undefined;
+let walkQueued = false;
+
+const isActive = (element: Element, entry: Entry, foreground: boolean) =>
+  foreground && entry.intersects && isElementActuallyVisible(element);
 
 function refresh(force = false) {
   const foreground = documentIsForeground();
   for (const [element, entry] of entries) {
-    const active = foreground && entry.intersects && isElementActuallyVisible(element);
+    const active = isActive(element, entry, foreground);
     if (!force && entry.active === active) continue;
     entry.active = active;
     for (const changed of [...entry.listeners]) changed(active);
@@ -70,9 +74,23 @@ function watchAncestors() {
   }
 }
 
-/** Shared event-driven visibility for opted-in Local surfaces. No polling and
- * no per-frame layout reads. The first visible paint never waits for an IO
- * delivery; off-screen and retained-hidden transitions disarm ongoing work. */
+/** Rows that come or go together share one walk of their parents. */
+function queueWalk() {
+  if (!mutations || walkQueued) return;
+  walkQueued = true;
+  queueMicrotask(() => {
+    walkQueued = false;
+    if (!entries.size) return;
+    watchAncestors();
+    // A parent can have changed before the walk reached it.
+    refresh();
+  });
+}
+
+/** Shared event-driven visibility for display work, wherever its workspace
+ * runs. No polling and no per-frame layout reads. An element is answered at
+ * once: its first paint waits neither for an IO delivery nor for the walk of
+ * its parents. Off-screen and retained-hidden transitions disarm ongoing work. */
 export function observeElementActivity(element: Element, changed: (active: boolean) => void): () => void {
   if (!entries.size) {
     unwatch = observeForeground(() => refresh(true));
@@ -90,11 +108,10 @@ export function observeElementActivity(element: Element, changed: (active: boole
     entry = { listeners: new Set(), intersects: true };
     entries.set(element, entry);
     intersection?.observe(element);
-    watchAncestors();
+    queueWalk();
   }
   entry.listeners.add(changed);
-  if (entry.active === undefined) refresh();
-  else changed(entry.active);
+  changed(entry.active ??= isActive(element, entry, documentIsForeground()));
   let disposed = false;
   return () => {
     if (disposed) return;
@@ -103,7 +120,7 @@ export function observeElementActivity(element: Element, changed: (active: boole
     if (!entry.listeners.size) {
       entries.delete(element);
       intersection?.unobserve(element);
-      watchAncestors();
+      queueWalk();
     }
     if (entries.size) return;
     intersection?.disconnect(); intersection = undefined;

@@ -14,6 +14,7 @@ import { usePaneLayout } from "../../state/chat-panes-store";
 import { workspaceLabel } from "../workspace-tabs";
 import { cn } from "../../shared/ui/cn";
 import { MENU_SURFACE_RADIUS } from "../../shared/ui/menu-surface";
+import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { resolvePopoverBoundary } from "../../shared/ui/popover-boundary";
 import { Popover, PopoverContent, PopoverTrigger, Tooltip } from "../../shared/ui/primitives";
 import { prefetchSettingsForRepo } from "../../features/settings/use-settings";
@@ -252,12 +253,14 @@ function SummaryCard({ state }: { state: SummaryState }) {
           </span>
         </Tooltip>
       </div>
-      <SummaryContents
-        key={state.folder}
-        folder={state.folder}
-        active={state.open}
-        onNavigate={state.navigate}
-      />
+      <ActivityScope.Provider value={state.open}>
+        <SummaryContents
+          key={state.folder}
+          folder={state.folder}
+          active={state.open}
+          onNavigate={state.navigate}
+        />
+      </ActivityScope.Provider>
     </>
   );
 }
