@@ -802,6 +802,10 @@ jobs:
       - name: Copy files whose names differ only in case
         run: pnpm exec vitest run apps/desktop/src/engine/git/__tests__/snapshot-reuse.test.ts -t "names that differ only in case"
 
+      - name: Name who listens on a port of a Mac
+        # A Mac answers this in its own way, and pages of other computers never reach Zeros itself by it.
+        run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/port-listeners.test.ts
+
       - name: Check installed fixed-width fonts with AppKit
         run: pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts
 

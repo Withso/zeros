@@ -1,0 +1,161 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { createServer, type AddressInfo } from "node:net";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PreviewHostFrameSchema, type PreviewAppPart, type PreviewHostPart } from "@zeros/protocol/remote-previews";
+import { HostCredentialTripwire } from "../credential-sources";
+import { hostOperationCatalog } from "../operation-catalog";
+import { peopleOnOneHost } from "./people-fixtures";
+
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); });
+const ECHO = "const s=require('net').createServer(c=>{c.on('error',()=>{});c.on('data',b=>c.write(`<${b}>`))}).listen(0,'127.0.0.1',()=>console.log(s.address().port))";
+
+/** Somebody's own server, a program apart from the host. */
+async function serve() {
+  const child = spawn(process.execPath, ["-e", ECHO], { stdio: ["ignore", "pipe", "inherit"] });
+  cleanups.push(() => child.kill("SIGKILL"));
+  return new Promise<number>((resolve, reject) => { child.stdout.once("data", (line: Buffer) => resolve(Number(line))); child.once("error", reject); });
+}
+
+type Name = "arun" | "priya" | "sam";
+async function world({ personal = false } = {}) {
+  const refresh = vi.spyOn(HostCredentialTripwire.prototype, "refresh").mockImplementation(() => {});
+  cleanups.push(() => refresh.mockRestore());
+  const w = await peopleOnOneHost(["arun", "priya", "sam"] as const, clean => cleanups.push(clean), personal);
+  const id = await w.workspace("arun"), port = await serve();
+  if (!personal) await w.share("arun", id, "project");
+  const publish = async (change: Partial<Record<Name, Parameters<typeof w.member>[1]>> = {}) => {
+    w.plane.publish({ members: (["arun", "priya", "sam"] as const).map(name => w.member(name, { fullTerminal: true, ...change[name] })) });
+    await w.heard();
+  };
+  const accept = (...names: Name[]) => { for (const name of names) w.db.prepare("INSERT INTO host_device_consents VALUES (?, 'full-terminal', 1, 0)").run(w.principals[name].controllerId); };
+  /** An app of theirs, with its own connection. */
+  const app = async (name: Name, { asks = true, live = true } = {}) => {
+    const client = await w.connect(name), principal = w.principals[name], home = { kind: "host", hostId: w.hostId };
+    if (live) await client.call("resume", {});
+    const ask = (params: object = { version: 1 }, destination: object = home) => client.call("read", { request: { principal, operation: "previews.open", destination, params } }) as Promise<{ ok: boolean; reason?: string }>;
+    if (asks) expect(await ask()).toEqual({ ok: true, result: { version: 1 } });
+    let last = 0;
+    const said = () => client.frames.filter(frame => frame.type === "preview").flatMap(frame => PreviewHostFrameSchema.parse(frame).parts as PreviewHostPart[]);
+    const take = (...parts: PreviewAppPart[]) => client.send({ type: "preview", parts });
+    const say = (at: number, text: string) => take({ kind: "data", id: at, bytes: Buffer.from(text).toString("base64") });
+    const heard = (at: number) => said().filter(part => part.id === at);
+    const text = (at: number) => heard(at).map(part => part.kind === "data" ? Buffer.from(part.bytes, "base64").toString() : "").join("");
+    /** A connection there, and what became of it: what the server answered, or the word that says no. */
+    const reach = async (to = port, workspaceId = id) => {
+      const at = ++last;
+      take({ kind: "open", id: at, workspaceId, port: to }, { kind: "data", id: at, bytes: Buffer.from("hi").toString("base64") });
+      return vi.waitFor(() => {
+        const part = heard(at).find(({ kind }) => kind === "refused" || kind === "data" || kind === "cut");
+        expect(part).toBeTruthy();
+        return part!.kind === "data" ? text(at) : (part as { reason: string }).reason;
+      }, { timeout: 10_000, interval: 20 });
+    };
+    const ended = (at = last) => vi.waitFor(() => { const part = heard(at).at(-1)!; expect(part.kind).toBe("cut"); return (part as { reason: string }).reason; }, { timeout: 10_000, interval: 20 });
+    return { client, ask, take, say, heard, text, reach, ended, said, last: () => last };
+  };
+  return { ...w, id, port, publish, accept, app };
+}
+
+// A Windows computer offers no pages yet, and says so.
+describe.runIf(process.platform === "linux" || process.platform === "darwin")("pages of a computer that people share", () => {
+  it("opens them for exactly those who may press Run there, and says no with Run's own word", async () => {
+    const w = await world(), run = async (name: Name) => { const reply = await w.operate(name, "workspace.startRun", w.id, { actionId: "absent" }); return "reason" in reply && reply.reason !== "failed" ? reply.reason : "may"; };
+    const both = async (name: Name) => [await (await w.app(name)).reach(), await run(name)];
+    // The administrator's word alone, then the computer's own as well.
+    expect(await both("priya")).toEqual(["full-terminal-required", "full-terminal-required"]);
+    await w.publish();
+    expect(await both("priya")).toEqual(["full-terminal-required", "full-terminal-required"]);
+    w.accept("priya", "sam");
+    expect(await both("priya")).toEqual(["<hi>", "may"]);
+    await w.publish({ priya: { projects: [{ projectId: w.projectId, revision: 1, capabilities: ["read", "edit"], otherWorkspaces: true, workspaceLimit: null }] } });
+    expect(await both("priya")).toEqual(["capability-not-granted", "capability-not-granted"]);
+    // Somebody nobody trusts can change files there now, so nobody runs anything of it on the computer itself.
+    await w.publish({ sam: { trusted: false, fullTerminal: false } });
+    expect(await both("priya")).toEqual(["isolation-unavailable", "isolation-unavailable"]);
+    await w.publish();
+    await w.share("arun", w.id, "private");
+    expect(await both("priya")).toEqual(["no-workspace", "unknown-workspace"]);
+  }, 60_000);
+
+  it("ends what is open when the right goes, whichever way it does", async () => {
+    const w = await world(), limited = { projects: [{ projectId: w.projectId, revision: 1, capabilities: ["read" as const], otherWorkspaces: true, workspaceLimit: null }] };
+    await w.publish();
+    w.accept("arun", "priya", "sam");
+    const owner = await w.app("arun"), priya = await w.app("priya"), sam = await w.app("sam");
+    const stands = async () => { for (const app of [owner, priya, sam]) expect(await app.reach()).toBe("<hi>"); };
+    await stands();
+    await w.publish({ priya: { fullTerminal: false } });
+    expect(await priya.ended()).toBe("full-terminal-required");
+    await w.publish({ priya: limited });
+    expect(await priya.reach()).toBe("capability-not-granted");
+    // The others' pages go on.
+    sam.say(sam.last(), "still");
+    await vi.waitFor(() => expect(sam.text(sam.last())).toBe("<hi><still>"));
+    await w.publish();
+    await stands();
+    // The computer's own word for one device.
+    w.db.prepare("DELETE FROM host_device_consents WHERE controller_id = ?").run(w.principals.priya.controllerId);
+    expect(await priya.ended()).toBe("full-terminal-required");
+    await w.share("arun", w.id, "private");
+    expect(await sam.ended()).toBe("no-workspace");
+    expect(owner.heard(owner.last()).at(-1)!.kind).toBe("data");
+    // Archived, for everybody.
+    await w.must(w.operate("arun", "workspace.archive", w.id, {}));
+    expect(await owner.ended()).toBe("no-workspace");
+    expect(await owner.reach()).toBe("no-workspace");
+  }, 90_000);
+
+  it("closes everything with a device that is removed, and with a line that ends", async () => {
+    const w = await world();
+    await w.publish();
+    w.accept("arun", "priya", "sam");
+    const priya = await w.app("priya"), sam = await w.app("sam"), open = () => w.services.adapter["deps"].previews!.connections.size;
+    expect([await priya.reach(), await sam.reach(), open()]).toEqual(["<hi>", "<hi>", 2]);
+    w.services.controllers.revoke(w.principals.priya.controllerId);
+    await vi.waitFor(() => expect(open()).toBe(1), { timeout: 5_000 });
+    await sam.client.close();
+    await vi.waitFor(() => expect(open()).toBe(0), { timeout: 5_000 });
+  }, 60_000);
+
+  it("reaches no port of Zeros itself, and only a workspace that this person has", async () => {
+    const w = await world({ personal: true }), arun = await w.app("arun");
+    expect(await arun.reach()).toBe("full-terminal-required");
+    w.accept("arun");
+    expect(await arun.reach()).toBe("<hi>");
+    const own = createServer(socket => socket.end("Zeros")).listen(0, "127.0.0.1");
+    cleanups.push(() => own.close());
+    await vi.waitFor(() => expect(own.address()).toBeTruthy());
+    expect([await arun.reach((own.address() as AddressInfo).port), await arun.reach(w.port, randomUUID())]).toEqual(["not-allowed", "no-workspace"]);
+  }, 60_000);
+
+  it("lists it, and speaks of pages only to an app that asked", async () => {
+    const w = await world();
+    await w.publish();
+    w.accept("arun");
+    expect(w.services.adapter.operationCatalog().operations.find(row => row.operation === "previews.open")).toEqual({ operation: "previews.open", revision: 1, state: "available" });
+    const asked = await w.app("arun"), older = await w.app("arun", { asks: false }), early = await w.app("arun", { asks: false, live: false });
+    expect(await early.ask()).toMatchObject({ ok: false, reason: "not-available" });
+    expect([(await older.ask({ version: 2 })).reason, (await asked.ask({ version: 1 }, { kind: "host", hostId: randomUUID() })).reason]).toEqual(["invalid-params", "invalid-request"]);
+    expect(await asked.reach()).toBe("<hi>");
+    expect(early.said()).toEqual([]);
+    // One that never asked is outside the protocol, as with any frame that a host doesn't know.
+    early.take({ kind: "open", id: 1, workspaceId: w.id, port: w.port });
+    await vi.waitFor(() => expect(early.client.closed).toBe(true));
+    // A word of a later version costs that connection, and never the line with the chats on it.
+    const lost = asked.last();
+    asked.client.send({ type: "preview", parts: [{ kind: "pause", id: lost, until: 5 }, { kind: "greeting" }] });
+    expect(await asked.ended()).toBe("failed");
+    expect([await asked.reach(), asked.client.closed]).toEqual(["<hi>", false]);
+    // Bytes of pages take no request's place, however many there are.
+    const at = asked.last();
+    for (let sent = 0; sent < 100; sent++) asked.say(at, ".");
+    await vi.waitFor(() => expect(asked.text(at).replace(/[<>]/g, "")).toBe(`hi${".".repeat(100)}`));
+    expect(await asked.ask()).toMatchObject({ ok: true });
+  }, 60_000);
+});
+
+it("isn't offered where the computer can't say who listens on a port", () => {
+  expect(hostOperationCatalog(new Set()).operations.find(row => row.operation === "previews.open")).toMatchObject({ state: "unavailable", reason: "not-in-this-version" });
+});

@@ -7,8 +7,10 @@ import { answersRemoteQuestions, RemoteQuestionAnswersSchema, type RemoteQuestio
 import { UNSHOWN_QUESTIONS, type UnshownQuestion } from "./remote-questions";
 import { RemoteChatAgentSchema, type RemoteChatAgent } from "@zeros/protocol/remote-chat-agent";
 import type { RemoteHistoryEvent, RemoteHistoryParams, RemoteHistoryChangesParams } from "@zeros/protocol/remote-history";
+import { PREVIEW_READS } from "@zeros/protocol/remote-previews";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_FAILURES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import { ScriptFailure, type HostScripts, type ScriptScope } from "./scripts";
+import type { HostPreviews, PreviewChannel, PreviewLine, PreviewWord } from "./previews";
 import type { HostGithubAccess, SignedFetch } from "./github-access";
 import type { HostGithubCommands } from "./github-commands";
 import type { HostGithubStanding } from "./github-standing";
@@ -528,6 +530,7 @@ export interface HostAdapterDeps {
   ledger: RemoteOperationLedger & RemoteReceiptReader & { redactDigests?(operationIds: readonly string[]): boolean };
   access?: HostAccessDirectory;
   scripts?: HostScripts;
+  previews?: HostPreviews;
   github?: HostGithubAccess;
   /** For `git` and `gh` on a person's own computer. */
   standing?: HostGithubStanding;
@@ -2021,6 +2024,7 @@ export class HostAdapter {
 
   /** A workspace was made, archived or removed: what waits in its chats and may no longer start leaves its queue. */
   workspaceChanged(): void {
+    if (this.deps.previews) queueMicrotask(() => this.deps.previews?.recheck());
     if (this.prompts) queueMicrotask(() => this.prompts?.recheck());
   }
 
@@ -2033,6 +2037,7 @@ export class HostAdapter {
   async endTurnsWithoutAccess(controllerId?: string): Promise<void> {
     if (controllerId) this.deps.port.recheckTerminals?.();
     this.deps.scripts?.recheck();
+    this.deps.previews?.recheck();
     this.prompts?.recheck();
     this.deps.port.recheckAgents?.();
     for (const turn of [...this.turns.values()]) {
@@ -2355,6 +2360,8 @@ export class HostAdapter {
         if (!this.managesAgents(session)) return refuse("capability-not-granted");
         return this.deps.port.spaceState ? { ok: true, result: HostSpacesSchema.parse({ state: await this.deps.port.spaceState() }) } : refuse("not-available");
       }
+      // Its answer opens a line, which only the connection it came over has (`openPreviews`).
+      if (operation === "previews.open") return refuse("not-available");
       if (operation === "agent.handoverState" || operation === "agent.handoverStop") return this.readHandedWork(session, operation, params);
       if (operation === "hostAutomation.show") {
         if (!offersHandovers(this.deps) || !this.deps.automation) return refuse("not-available");
@@ -2715,7 +2722,7 @@ export class HostAdapter {
     const terminals = !!port.terminal && (port.terminalsEnabled !== false || (!!this.deps.access && !!port.fullTerminalsEnabled));
     const signIn = !!port.signIn && port.signInEnabled !== false;
     const has: Record<HostFeature, boolean> = {
-      handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, standingGithub: this.offersGithub(), approvals: !!this.deps.keptApprovals, handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
+      handovers: offersHandovers(this.deps), automation: offersHandovers(this.deps) && !!this.deps.automation, standingGithub: this.offersGithub(), approvals: !!this.deps.keptApprovals, handouts: offersHandovers(this.deps) && !!this.deps.handouts, handedWork: offersHandovers(this.deps), scripts: !!this.deps.scripts, previews: !!this.deps.previews, publishing: this.deps.access ? !!this.deps.github : !!port.publishingEnabled, preparation: this.offersPreparation(),
       terminals, signIn, terminalUse: terminals || (signIn && !!port.terminal),
       names: !!port.renameChat, rewinds: !!this.deps.rewinds && !!port.forgetSession && !!this.prompts, archive: !!this.deps.archives, agents: !!port.listAgents, chatAgent: !!port.chatAgent, choices: !!port.setChatMode && !!port.setChatModel,
       hostAgents: !!port.hostAgents, hostUpdate: !!this.deps.update, hostSpaces: !!port.spaceState, storedHistory: !!port.openHistory, history: !!transcript && !port.openHistory, attachments: !!this.deps.attachments, checkoutReads: !!port.readCheckout, checkoutWrites: !!port.changeCheckout,
@@ -2890,6 +2897,42 @@ export class HostAdapter {
       if (operation === "handout.press") { const { askId, yes } = params.data as { askId: string; yes: boolean }; return { ok: true, result: { go: handouts.press(app, askId, yes) } }; }
       const { askId, answer } = params.data as Extract<typeof params.data, { answer: unknown }>;
       return { ok: true, result: { taken: handouts.answer(app, askId, answer) } };
+    } };
+  }
+
+  /**
+   * One app's line to pages that run here. Whoever may press Run in a workspace may open them, by that same answer: it is
+   * asked for each connection, and again for as long as one is open.
+   */
+  openPreviews(session: RemotePrincipal, line: Pick<PreviewLine, "send" | "room">): PreviewChannel & { read(request: unknown): HostResult } | undefined {
+    const { previews, access } = this.deps;
+    if (!previews || !access) return undefined;
+    const asks = (workspaceId: string): { account: string; binding: RemoteWorkspaceBinding } | { reason: PreviewWord } => {
+      const refused = this.refusedDevice(session);
+      if (refused) return { reason: refused };
+      const binding = this.visibleBinding(session, workspaceId);
+      if (!binding) return { reason: "no-workspace" };
+      const run = this.launchDecision(session, binding, "run"), account = access.member(session.controllerId, binding.repositoryId)?.accountId;
+      if (!run.ok) return { reason: run.reason };
+      if (!account) return { reason: "not-a-member" };
+      // What runs in a closed space has a network of its own, which isn't this computer's.
+      return run.shell === "full" ? { account, binding } : { reason: "isolation-unavailable" };
+    };
+    const why = (workspaceId: string, otherwise: PreviewWord) => { const now = asks(workspaceId); return "reason" in now ? now.reason : otherwise; };
+    const channel = previews.open({ ...line, who: asks, right: async workspaceId => {
+      const now = asks(workspaceId);
+      if ("reason" in now) return now;
+      const scope = await this.scriptScope(session, workspaceTarget(now.binding), workspaceId, "run", true);
+      if (!scope) return { reason: why(workspaceId, "failed") };
+      return { refused: () => scope.current() && scope.launch() ? null : why(workspaceId, "no-workspace") };
+    } });
+    return { take: channel.take.bind(channel), close: channel.close.bind(channel), read: request => {
+      const parsed = ReadEnvelopeSchema.safeParse(request), spec = PREVIEW_READS["previews.open"];
+      if (!parsed.success || !spec.params.safeParse(parsed.data.params).success) return refuse("invalid-params");
+      if (!samePrincipal(parsed.data.principal, session)) return refuse("identity-changed");
+      const { destination } = parsed.data, standing = this.answers(session);
+      if (destination?.kind !== "host" || destination.hostId !== session.hostId) return refuse("invalid-request");
+      return standing.ok ? { ok: true, result: spec.result.parse({ version: 1 }) } : refuse(standing.reason);
     } };
   }
 
@@ -3485,7 +3528,7 @@ export class HostAdapter {
   }
 
   /** Before the terminals: somebody in a closed space can keep each program there from ending, but not the space. */
-  async stopScripts() { await Promise.all([this.deps.scripts?.close(), this.deps.port.stopSpaces?.()]); }
+  async stopScripts() { this.deps.previews?.close(); await Promise.all([this.deps.scripts?.close(), this.deps.port.stopSpaces?.()]); }
 
   stopQueuedTurns(): void {
     this.deps.port.stopPreparations?.();

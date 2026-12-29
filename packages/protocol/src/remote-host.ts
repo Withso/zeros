@@ -442,6 +442,8 @@ const REMOTE_HOST_OPERATIONS: Readonly<Record<string, RemoteHostPermission>> = O
     'hostGithub.projects': 'own-automation', 'hostGithub.show': 'own-automation', 'hostGithub.allow': 'own-automation', 'hostGithub.end': 'own-automation',
     // remote-host-approvals.ts
     'hostApprovals.list': 'own-automation', 'hostApprovals.remove': 'own-automation',
+    // remote-previews.ts. Opens the line only: whether somebody may open a page is asked for each connection.
+    'previews.open': 'own-automation',
     // remote-host-spaces.ts
     'hostSpaces.show': 'manage-agents',
     'hostUpdate.show': 'manage-agents', 'hostUpdate.start': 'manage-agents', 'hostUpdate.cancel': 'manage-agents',

@@ -1,3 +1,4 @@
+import { PREVIEW_READS } from "@zeros/protocol/remote-previews";
 import { REMOTE_SCRIPT_CHANGES, REMOTE_SCRIPT_READS } from "@zeros/protocol/remote-scripts";
 import {
   REMOTE_EXCLUDED_OPERATIONS, type OperationCatalog, type UnsupportedOperation,
@@ -49,6 +50,7 @@ export const HOST_FEATURE_OPERATIONS = {
   automation: { missing: absent, operations: ["hostAutomation.show", "hostAutomation.set"] },
   standingGithub: { missing: absent, operations: [...Object.keys(HOST_GITHUB_CHANGES), "hostGithub.show"] },
   approvals: { missing: absent, operations: ["hostApprovals.list", "hostApprovals.remove"] },
+  previews: { missing: absent, operations: Object.keys(PREVIEW_READS) },
   scripts: { missing: absent, operations: [...Object.keys(REMOTE_SCRIPT_CHANGES), ...Object.keys(REMOTE_SCRIPT_READS)] },
   publishing: { missing: notSetUp("github"), operations: ["git.fetch", "git.push", "git.merge", "hostGithub.projects"] },
   preparation: { missing: notSetUp("clone-folder"), operations: ["repository.prepare", "repository.cancelPrepare"] },
