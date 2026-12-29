@@ -1553,11 +1553,12 @@ export class SessionStore {
     });
   }
 
-  /** The control plane holds no dispatch for this waiting message any more: its next begin gets a new one. */
+  /** The control plane took this declined message back. Its delivery is named after the declined dispatch from now on, so
+   * that a late begin under the old one is refused, and its next begin gets a new dispatch. */
   async releaseOutboxDispatch(chatId: string, requestId: string, dispatchId: string): Promise<void> {
     await this.update(chatId, draft => {
       const entry = draft.inbox.find(value => value.requestId === requestId);
-      if (entry?.outbox && entry.state === "queued" && entry.outbox.dispatchId === dispatchId) entry.outbox.dispatchId = undefined;
+      if (entry?.outbox?.dispatchId === dispatchId) { entry.outbox.deliveryId = dispatchId; entry.outbox.dispatchId = undefined; }
     });
   }
 

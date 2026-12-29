@@ -19,6 +19,7 @@ import { CloudExecutionClients } from "./clients.js";
 import { CLEAN_EXECUTION_BOOT, CloudExecutionBoots } from "./boots.js";
 import { CloudExecutionMaintenance } from "./maintenance.js";
 import { CloudExecutionSync } from "./sync.js";
+import { returnSteer } from "./declined-steer.js";
 import { executionContextAuthority, matchesExecutionSignature, type VersionedExecutionAuthority } from "./signatures.js";
 import { openExecution, sealExecution } from "./envelope.js";
 import { mcpEditableServers } from "../../mcp/editable.js";
@@ -468,12 +469,11 @@ export class CloudExecutionContexts {
         if (!chat || row.cancel_requested || row.epoch !== chat.epoch || row.access_epoch !== workspace.access_epoch || workspace.state !== "running")
           return { dispatch: false as const, state: "cancelled" as const };
         if (row.worker_boot_id !== identity.bootId || row.delivery_id !== input.deliveryId) throw new HttpError(409, "prompt_conflict", "This dispatch is no longer current");
-        let late = false;
         if (row.dispatch_id) {
           const context = row.execution_context_id ? await this.context(tx, row.execution_context_id, workspace.id) : null;
           const mode = row.execution_parent_context_id === null ? "prompt" : linkedMode(row);
           // A begin that offers a context to reuse is a next turn's, even while the turn's own outcome is still on its way.
-          late = !!context && mode === "steer" && row.state === "dispatching" &&
+          const late = !!context && mode === "steer" && row.state === "dispatching" &&
             (!!input.reuseContextId || context.state === "retired" || !await this.foreground(tx, context));
           if (!late) {
             if (row.dispatch_id !== input.dispatchId || !context) throw new HttpError(409, "prompt_conflict", "This dispatch is no longer current");
@@ -485,10 +485,10 @@ export class CloudExecutionContexts {
           }
           // The turn ended without taking this steer (a worker never begins again what its agent may have read), so it runs as
           // the next turn: unlinked from the ended one, it is admitted below like any waiting message.
-          await tx.query(`UPDATE cloud_v2_prompt_outbox SET dispatch_id=NULL,execution_context_id=NULL,execution_parent_context_id=NULL,begun_at=NULL
-            WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, row.user_message_id]);
+          row.state = await returnSteer(tx, workspace.id, row.user_message_id);
+          if (row.state === "cancelled") return { dispatch: false as const, state: row.state };
         }
-        if (!late && row.state !== "inboxed" && !(input.acknowledges && row.state === "queued"))
+        if (row.state !== "inboxed" && !(input.acknowledges && row.state === "queued"))
           throw new HttpError(409, "prompt_inbox_required", "Persist the message before dispatch");
         // Serialize reuse with authority polls before evaluating the queue and the context.
         let active = chat.active_context_id ? await this.context(tx, chat.active_context_id, workspace.id, input.reuseContextId === chat.active_context_id) : null;

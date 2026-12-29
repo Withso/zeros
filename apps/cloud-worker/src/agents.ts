@@ -176,7 +176,9 @@ export class Agents {
   private personal?: PersonalEnvironments;
   private outboxStop?: OutboxStop;
   private commitCutStop?: OutboxStop;
-  private outboxDeclined?: (chatId: string, entry: InboxEntry) => void;
+  private outboxDeclined?: (chatId: string, entry: InboxEntry) => Promise<void>;
+  /** By chat: the control plane's answer for its last declined steer. That message's own begin waits for it, never the turn's end. */
+  private readonly outboxDeclining = new Map<string, Promise<void>>();
   private readonly chatMutations = new Map<string, Promise<unknown>>();
   private readonly mutationEpochs = new Map<string, number>();
   private readonly outboxOpenings = new Map<string, Promise<void>>();
@@ -382,7 +384,7 @@ export class Agents {
   /** Between an activated chat's turns no driver exists; selections apply at the next open. */
   private idle(route: Runtime): boolean { return this.acting && !route.context; }
 
-  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: OutboxStop, commitCutStop?: OutboxStop, declined?: (chatId: string, entry: InboxEntry) => void): void {
+  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: OutboxStop, commitCutStop?: OutboxStop, declined?: (chatId: string, entry: InboxEntry) => Promise<void>): void {
     this.outboxDispatch = dispatch; this.outboxStop = stop; this.commitCutStop = commitCutStop; this.outboxDeclined = declined;
   }
 
@@ -598,7 +600,7 @@ export class Agents {
           else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)), { sendNow: true });
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
-        if (outcome === "queued" && this.acting) this.outboxDeclined?.(chatId, entry);
+        if (outcome === "queued" && this.acting && this.outboxDeclined) this.outboxDeclining.set(chatId, this.outboxDeclined(chatId, entry));
         if (outcome === "delivered") await this.update(route, { sessionId: route.id,
           update: { sessionUpdate: "user_message_recorded", message: userMessage(entry, active.userMessageId) } });
       })().catch(async () => {
@@ -1713,6 +1715,7 @@ export class Agents {
           if (acting) {
             // §10a: nothing is begun for anyone until this boot's clean start is accepted.
             await this.contexts?.ready();
+            await this.outboxDeclining.get(route.chatId);
             const prepared = await this.store.prepareOutboxDispatch(route.chatId, entry.requestId);
             if (!prepared) response = { stopReason: "cancelled" };
             else {

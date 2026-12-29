@@ -505,16 +505,18 @@ it.each(["accepts", "refuses"])("reports a steer that the turn did not take, onc
   f.drivers[0]!.steerResult = "queued";
   f.relay.deliver(second);
   const reports = () => f.relay.calls.filter(call => call.op === "ack" && call.body.declinedDispatchId).map(call => call.body);
-  const begins = () => f.relay.calls.filter(call => call.op === "begin" && call.body.userMessageId === id).map(call => call.body.dispatchId);
+  const begins = () => f.relay.calls.filter(call => call.op === "begin" && call.body.userMessageId === id).map(call => call.body);
   await until(() => reports().length).toBe(1);
-  expect(reports()[0]).toEqual({ userMessageId: id, deliveryId: second.deliveryId, declinedDispatchId: begins()[0] });
+  expect(reports()[0]).toEqual({ userMessageId: id, deliveryId: second.deliveryId, declinedDispatchId: begins()[0].dispatchId });
   const saved = () => (f.worker as unknown as { store: SessionStore }).store.outboxEntries("chat").find(({ entry }) => entry.userMessageId === id)!.entry;
   if (answer === "accepts") await until(() => saved().outbox!.dispatchId).toBeUndefined();
   steering = false; f.drivers[0]!.complete();
   await until(() => f.drivers.flatMap(driver => driver.prompts).length).toBe(2);
   expect(f.drivers.flatMap(driver => driver.prompts)[1]).toEqual([{ type: "text", text: "also this" }]);
-  // Refused, as by an older control plane: the same dispatch again. Accepted: a new one.
-  expect(begins()).toHaveLength(2); expect(begins()[1] === begins()[0]).toBe(answer === "refuses");
+  // Refused, as by an older control plane: the same dispatch again. Accepted: a new one, under the delivery that has the declined one's name.
+  expect(begins()).toHaveLength(2);
+  if (answer === "refuses") expect(begins()[1]).toEqual(begins()[0]);
+  else { expect(begins()[1].dispatchId).not.toBe(begins()[0].dispatchId); expect(begins()[1].deliveryId).toBe(begins()[0].dispatchId); }
   expect(reports()).toHaveLength(1);
   f.drivers.at(-1)!.complete();
   await until(() => saved().state).toBe("completed");

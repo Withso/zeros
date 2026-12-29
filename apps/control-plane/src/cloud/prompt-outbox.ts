@@ -27,6 +27,7 @@ import { workspaceCommandWaits } from "./local-commands/workspace-targets.js";
 import type { OrganizationLimits } from "../organization-limits.js";
 import { memberOnHoldSql } from "../organization-seats.js";
 import { assertNoExecutionTransition } from "./execution/activation-state.js";
+import { returnSteer } from "./execution/declined-steer.js";
 import { ExecutionActive } from "./execution/errors.js";
 import { CLOUD_RECOVERY_TURN_HOLD, assertRecoveryTurnReady } from "./recovery-state.js";
 import { cacheCounter } from "./history-cache.js";
@@ -618,16 +619,17 @@ export class CloudV2PromptOutbox {
     return withSystemTx(this.pool, async tx => {
       const workspace = await this.worker(tx, token, bootId, input.userMessageId), row = this.row(workspace);
       if (terminal(row.state)) return { state: row.state };
+      const declined = input.declinedDispatchId;
+      // Taken back already, and its delivery is named after the declined dispatch: the answer was lost.
+      if (declined && row.worker_boot_id === bootId && row.delivery_id === declined) return { state: row.state };
       if (row.worker_boot_id !== bootId || row.delivery_id !== input.deliveryId) throw conflict();
+      // A steer that no turn has, or that is still linked to the one that declined it. One that began as a turn of its own stays.
+      if (declined && !row.cancel_requested && (!row.dispatch_id || row.state === "dispatching" && row.dispatch_id === declined &&
+          !!row.execution_parent_context_id && row.payload?.mode === "steer"))
+        return { state: await returnSteer(tx, workspace.id, input.userMessageId, declined) };
       if (row.state === "queued") await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='inboxed',updated_at=clock_timestamp()
         WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId]);
-      // A declined steer leaves its turn and waits like any other message, for this process or the next. Only while it is
-      // still linked to that turn: a report that arrives after it began as a turn of its own changes nothing.
-      const declined = row.state === "dispatching" && !!input.declinedDispatchId && row.dispatch_id === input.declinedDispatchId &&
-        !!row.execution_parent_context_id && row.payload?.mode === "steer" && !row.cancel_requested;
-      if (declined) await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='inboxed',dispatch_id=NULL,execution_context_id=NULL,
-        execution_parent_context_id=NULL,begun_at=NULL,updated_at=clock_timestamp() WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId]);
-      return { state: row.state === "queued" || declined ? "inboxed" : row.state };
+      return { state: row.state === "queued" ? "inboxed" : row.state };
     });
   }
 

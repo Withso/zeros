@@ -6,6 +6,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthedUser } from "../../auth.js";
+import { withSystemTx } from "../../db.js";
 import { cloudAgentModels } from "../../agent-credentials/agent-models.js";
 import { executionFixture, type ExecutionFixture } from "./test-fixture.js";
 
@@ -23,8 +24,12 @@ database("a follow-up that comes too late for the running turn, with the real wo
   /** Runs before a begin reaches the server, so a test can end or stop a turn exactly there. */
   let beforeBegin: ((userMessageId: string) => Promise<void>) | undefined;
   /** What becomes of the worker's report that a steer was declined: "refused" as by an older control plane (and as an
-   * older worker, which sends none), "unanswered" when the server's reply is lost. */
+   * older worker, which sends none), "unanswered" when the server's first reply is lost. */
   let report: "answered" | "unanswered" | "refused";
+  /** Runs before that report reaches the server. */
+  let beforeReport: (() => Promise<void>) | undefined;
+  /** The first begin of this message stays on its way: the worker asks again, and `arrive` brings the first one in. */
+  let delayed: string | undefined, arrive: () => Promise<Response>;
   /** Ends a steer that its agent never answers. */
   let release: (() => void) | undefined;
   beforeAll(async () => {
@@ -44,11 +49,16 @@ database("a follow-up that comes too late for the running turn, with the real wo
         if (!path.startsWith("/v2/cloud/worker/")) return f.fetcher(input, init);
         if (own.cut) throw new TypeError("This process is gone");
         const body = path.endsWith("/prompts/begin") ? await request.clone().json() as { userMessageId: string } : undefined;
+        if (body && body.userMessageId === delayed) {
+          delayed = undefined; const late = request.clone(); arrive = async () => f.app.fetch(late);
+          throw new TypeError("No answer in time");
+        }
         if (body) await beforeBegin?.(body.userMessageId);
         const declined = path.endsWith("/prompts/ack") && "declinedDispatchId" in await request.clone().json() as object;
         if (declined && report === "refused") return Response.json({ error: { code: "invalid_request" } }, { status: 400 });
+        if (declined) { await beforeReport?.(); beforeReport = undefined; }
         const response = await f.app.fetch(request);
-        if (declined && report === "unanswered") throw new TypeError("The answer was lost");
+        if (declined && report === "unanswered") { report = "answered"; throw new TypeError("The answer was lost"); }
         if (body) begins.push({ userMessageId: body.userMessageId, status: response.status, reply: await response.clone().json() });
         return response;
       } });
@@ -69,7 +79,7 @@ database("a follow-up that comes too late for the running turn, with the real wo
     release?.(); await worker.dispose();
   };
   beforeEach(async () => {
-    drivers = []; begins = []; failures = []; beforeBegin = release = undefined; report = "answered";
+    drivers = []; begins = []; failures = []; beforeBegin = beforeReport = release = delayed = undefined; report = "answered";
     directory = await mkdtemp(join(tmpdir(), "late-follow-up-")); state = join(directory, "state");
     await mkdir(state);
     await mkdir(join(directory, "home")); await mkdir(join(directory, "checkout"));
@@ -99,16 +109,19 @@ database("a follow-up that comes too late for the running turn, with the real wo
   const stop = async (user: AuthedUser, throughEpoch = "0") => expect((await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/prompts/stop`, "POST",
     { chatId: "chat", throughEpoch }, user, { "X-Zeros-Team-Sharing": "1" })).status).toBe(200);
   /** A runs; B is handed to it, and its agent says that the turn is over. */
-  const declined = async (user = f.creator, provider: Provider = "claude") => {
+  const declined = async (user = f.creator, provider: Provider = "claude", on: { arrivesLate?: boolean; state?: string } = {}) => {
     await f.login(f.creator, provider); await start();
     const first = await send(message("first", provider), user);
     await until(() => texts("prompts")).toEqual(["first"]);
     current().steerResult = "queued";
-    const second = await send(late(provider), user);
+    const input = late(provider);
+    if (on.arrivesLate) delayed = input.userMessageId;
+    const second = await send(input, user);
     await until(() => texts("steers")).toEqual(["late image"]);
     // Reported at once: it waits on the server like any other message. Without the report it stays linked to the turn.
     if (report === "refused") expect(await row(second)).toMatchObject({ state: "dispatching", execution_parent_context_id: expect.any(String) });
-    else await until(() => row(second)).toEqual({ state: "inboxed", dispatch_id: null, execution_context_id: null, execution_parent_context_id: null, cancel_requested: false });
+    else await until(() => row(second)).toEqual({ state: on.state ?? "inboxed", dispatch_id: null, execution_context_id: null, execution_parent_context_id: null,
+      cancel_requested: on.state === "cancelled" });
     return { first, second };
   };
   const runsNext = async (id: string) => {
@@ -118,6 +131,13 @@ database("a follow-up that comes too late for the running turn, with the real wo
     await until(async () => (await row(id)).state).toBe("completed");
     expect(texts("prompts")).toEqual(["first", "late image"]);
     expect(failures).toEqual([]);
+  };
+  /** The chat goes on: the next message is not held up. */
+  const goesOn = async (user = f.creator, before = ["first", "late image"]) => {
+    const next = await send(message("next", "claude"), user);
+    await until(() => texts("prompts")).toEqual([...before, "next"]);
+    current().complete();
+    await until(async () => (await row(next)).state).toBe("completed");
   };
   /** Longer than the worker needs to begin a waiting message. */
   const settle = () => new Promise(resolve => setTimeout(resolve, 1_500));
@@ -227,5 +247,92 @@ database("a follow-up that comes too late for the running turn, with the real wo
     await until(async () => (await row(second)).state).toBe("interrupted");
     await settle();
     expect(texts("prompts")).toEqual(["first"]);
+  });
+
+  it.each([{ restart: false }, { restart: true }])("refuses a hand-over that arrives after its message was declined (restart: $restart)", async ({ restart }) => {
+    const { second } = await declined(f.viewer, "claude", { arrivesLate: true });
+    expect((await arrive()).status).toBe(409);
+    expect(await row(second)).toMatchObject({ state: "inboxed", dispatch_id: null });
+    if (restart) { await crash(); await start(); } else current().complete();
+    await runsNext(second);
+    await goesOn();
+  });
+
+  it.each(["answered", "unanswered"] as const)("refuses a hand-over that arrives once the turn is over (report %s)", async reported => {
+    report = reported;
+    const { second } = await declined(f.creator, "claude", { arrivesLate: true });
+    let status = 0;
+    beforeBegin = async () => { beforeBegin = undefined; status = (await arrive()).status; };
+    current().complete();
+    await runsNext(second);
+    expect(status).toBe(409);
+    await goesOn();
+  });
+
+  it("lets the turn end while its report has no answer yet, and starts the message only then", async () => {
+    const answer = Promise.withResolvers<void>();
+    await f.login(); await start();
+    const first = await send(message("first", "claude"), f.creator);
+    await until(() => texts("prompts")).toEqual(["first"]);
+    current().steerResult = "queued";
+    beforeReport = () => answer.promise;
+    const second = await send(late(), f.creator);
+    await until(() => texts("steers")).toEqual(["late image"]);
+    current().complete();
+    await until(async () => (await row(first)).state).toBe("completed");
+    await settle();
+    expect(begins.filter(begin => begin.userMessageId === second)).toHaveLength(1);
+    answer.resolve();
+    await runsNext(second);
+  });
+
+  it("never starts after a Stop that comes while its report has no answer yet", async () => {
+    const answer = Promise.withResolvers<void>();
+    await f.login(); await start();
+    const first = await send(message("first", "claude"), f.viewer);
+    await until(() => texts("prompts")).toEqual(["first"]);
+    current().steerResult = "queued";
+    beforeReport = () => answer.promise;
+    const second = await send(late(), f.viewer);
+    await until(() => texts("steers")).toEqual(["late image"]);
+    current().complete();
+    await until(async () => (await row(first)).state).toBe("completed");
+    await stop(f.viewer);
+    await until(async () => (await pool.query("SELECT stop_acked_epoch=epoch AS done FROM cloud_v2_prompt_chats WHERE workspace_id=$1", [f.workspace.id])).rows[0].done).toBe(true);
+    answer.resolve();
+    await until(async () => (await row(second)).state).toBe("cancelled");
+    await settle();
+    expect(texts("prompts")).toEqual(["first"]);
+    expect(failures).toEqual([]);
+    await goesOn(f.viewer, ["first"]);
+  });
+
+  const leave = async () => {
+    await withSystemTx(pool, tx => tx.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.viewer.id]));
+    await f.cp.execution.maintenance.workspace(f.workspace.id);
+    await withSystemTx(pool, tx => tx.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [f.organizationId, f.viewer.id]));
+  };
+  it.each(["answered", "unanswered", "refused"] as const)("never starts for a member who was removed and came back in between (report %s)", async reported => {
+    report = reported; beforeReport = leave;
+    const { first, second } = await declined(f.viewer, "claude", { state: "cancelled" });
+    if (reported === "refused") await leave();
+    current().complete();
+    await until(async () => (await row(first)).state).toBe("completed");
+    await until(async () => (await row(second)).state).toBe("cancelled");
+    await settle();
+    expect(texts("prompts")).toEqual(["first"]);
+    expect(failures).toEqual([]);
+    await goesOn(f.viewer, ["first"]);
+  });
+
+  it.each(["answered", "refused"] as const)("still starts for a member who signed out on a device in between (report %s)", async reported => {
+    report = reported;
+    const signOut = async () => { await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=clock_timestamp() WHERE provider_session_id=$1", [f.viewer.authentication!.sessionId]);
+      await f.cp.execution.maintenance.workspace(f.workspace.id); };
+    beforeReport = signOut;
+    const { second } = await declined(f.viewer);
+    if (reported === "refused") await signOut();
+    current().complete();
+    await runsNext(second);
   });
 });
