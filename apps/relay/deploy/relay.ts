@@ -27,7 +27,7 @@ export interface Keys {
   next?: { issuer: string; ticket: string };
 }
 
-export function config(place: Place, { issuer, ticket, next }: Keys, on: boolean) {
+export function config(place: Place, { issuer, ticket, next }: Keys, on: boolean, manyDevices = false) {
   const { name, title, limits, domain } = RELAYS[place];
   const all = [issuer, ticket, ...next ? [next.issuer, next.ticket] : []];
   if (!all.every(validKey) || new Set(all).size !== all.length) throw new Error(`${place}.json needs both public keys of ${title}'s issuer`);
@@ -39,10 +39,10 @@ export function config(place: Place, { issuer, ticket, next }: Keys, on: boolean
     durable_objects: { code_update_strategy: { mode: "immediate" }, bindings: Object.entries(classes).map(([name, class_name]) => ({ name, class_name })) },
     migrations: [{ tag: "v1", new_sqlite_classes: Object.values(classes) }],
     ratelimits: [
-      { name: "ROOM_LIMIT", namespace_id: limits[0], simple: { limit: 30, period: 60 } },
+      { name: "ROOM_LIMIT", namespace_id: limits[0], simple: { limit: manyDevices ? 120 : 30, period: 60 } },
       { name: "PASS_LIMIT", namespace_id: limits[1], simple: { limit: 10, period: 60 } },
     ],
-    vars: { ENVIRONMENT: place, SLOW_AFTER_DAILY: "0", MANY_DEVICES: "0", ENABLED: on ? "1" : "0", TICKET_PUBLIC_KEY: ticket, ISSUER_KEY: issuer,
+    vars: { ENVIRONMENT: place, SLOW_AFTER_DAILY: "0", MANY_DEVICES: manyDevices ? "1" : "0", ENABLED: on ? "1" : "0", TICKET_PUBLIC_KEY: ticket, ISSUER_KEY: issuer,
       ...next && { NEXT_TICKET_PUBLIC_KEY: next.ticket, NEXT_ISSUER_KEY: next.issuer } },
   };
 }

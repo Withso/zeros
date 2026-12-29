@@ -138,6 +138,8 @@ it("counts as many while the computer is away, until an older one takes its plac
   };
   s.host.socket.close();
   await expect.poll(async () => (await room.inspect()).connections).toBe(0);
+  // A sleeping room must remember the computer even after the Relay restarts.
+  await restart(true);
   expect(await tries(40)).toEqual({ 503: 40, last: 503 });
   await s.connect();
   expect(await tries(1)).toEqual({ 101: 1, last: 101 });

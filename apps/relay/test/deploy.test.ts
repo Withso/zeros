@@ -170,3 +170,11 @@ it("puts Production's up at the address its app has built in, and does nothing w
   const file = JSON.parse(readFileSync(new URL("../deploy/production.json", import.meta.url), "utf8")) as { origin: string };
   if (!file.origin) await expect(switchRelay("production", true, file as never, env, other.deps)).rejects.toThrow("production.json");
 });
+
+it.each(places)("sets the outer room rate together with the device switch in %s", place => {
+  for (const enabled of [false, true]) {
+    const deployed = config(place, keys, true, enabled);
+    expect(deployed.vars.MANY_DEVICES).toBe(enabled ? "1" : "0");
+    expect(deployed.ratelimits.find(binding => binding.name === "ROOM_LIMIT")?.simple).toEqual({ limit: enabled ? 120 : 30, period: 60 });
+  }
+});

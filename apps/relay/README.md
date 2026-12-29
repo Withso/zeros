@@ -159,7 +159,10 @@ times as many at once. A device that left still counts for half a minute, until
 the host has surely heard of it. Bytes and the daily allowance don't grow. One
 device too many is closed and the others stay: it hears `full` if it named
 `many`, otherwise `quota`, and the host always hears `quota`.
-`deploy/relay.ts` sets the switch to `0`.
+The deployment defaults to off. Its outer room limit changes from 30 to
+120 with the same switch. The control plane also defaults to off. Setting
+`MANY_DEVICES=1` there lets a person enroll 200 computers instead of 20.
+Turning it off preserves existing registrations.
 
 Restores share the host's control rate (20 messages a second, bursts of 40);
 a host that exceeds it is closed with `quota`. A host therefore paces its
