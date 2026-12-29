@@ -341,6 +341,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     checkoutUpstream: z.literal(1).optional(),
     /** direct-github-v1: the worker answers github.prRead on its read sockets. */
     directGithub: z.literal(1).optional(),
+    /** drive-v1: only a project binding. The worker obtains its own short-lived ticket. */
+    drive: z.strictObject({ project: z.uuid(), private: z.boolean() }).optional(),
     gitIdentity: CloudV2GitIdentitySchema.nullable().optional(),
     gitIdentitySource: z.enum(["creator", "actor"]).optional(),
   githubPullRequests: z.literal(1).optional(),

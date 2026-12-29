@@ -9,6 +9,8 @@
     ".": "./src/machine.ts",
     "./folder-io": "./src/folder-io.ts",
     "./blobs": "./src/blobs.ts",
+    "./cli-parse": "./src/cli-parse.ts",
+    "./instructions": "./src/instructions.ts",
     "./directory": "./src/directory.ts"
   },
   "dependencies": {

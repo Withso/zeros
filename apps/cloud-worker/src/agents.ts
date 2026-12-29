@@ -1271,7 +1271,12 @@ export class Agents {
           });
           route.workspaceTools = await this.botParent.mcp.admit(executionId, route.botTools);
         } else route.workspaceTools = await this.workspaceToolFactory?.({ coordination, agentId: route.agentId, conversationId: route.chatId, executionId, nativeExecutionId: route.id,
-          assertCurrent: assertToolsCurrent, assertExecutionCurrent });
+          assertCurrent: assertToolsCurrent, assertExecutionCurrent, assertDriveWrite: () => {
+            assertToolsCurrent();
+            if (!route.active || route.active.cancelRequested || !route.nativeRunning || route.cancelling ||
+              route.activePermissionMode !== "bypass" || (context && (context !== route.context || context.ended || !this.contexts?.live(context.id))))
+              throw new WorkspaceToolError("MODE_FORBIDS", "A running writable turn is required.");
+          } });
         assertToolsCurrent();
         this.assertCurrent(route);
         const interactions = route.interactions;

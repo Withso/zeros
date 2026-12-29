@@ -87,7 +87,7 @@ WITH wanted AS (
  WHERE id=ANY($1) AND org_id=ANY(ARRAY(SELECT org_id FROM principals))
  ORDER BY id FOR SHARE
 ), boot AS (
- SELECT w.id,w.org_id,w.project_id,${CLOUD_V2_SHARED_EXECUTION} AS shared
+ SELECT w.id,w.org_id,w.project_id,w.private_owner_user_id,${CLOUD_V2_SHARED_EXECUTION} AS shared
  FROM cloud_v2_workspaces w WHERE w.id=$6 AND w.state='running' AND w.bot_parent IS NULL
    AND w.project_id=ANY(ARRAY(SELECT id FROM projects)) AND ${CLOUD_V2_LIVE_ACCESS}
    AND (${CLOUD_V2_SHARED_EXECUTION} OR (w.creator_user_id=$3 AND ${cloudV2ActorAccess("$3")}))
@@ -106,7 +106,11 @@ WITH wanted AS (
  JOIN teams o ON o.id=m.org_id JOIN wanted req ON req.project=cloud_projects.id
  WHERE ${visibleProject("m.user_id")} AND (m.user_id IS NOT NULL OR req.kind='project')
    AND (EXISTS (SELECT 1 FROM desktop) OR EXISTS (SELECT 1 FROM boot
-     WHERE shared=(m.user_id IS NULL) AND project_id=cloud_projects.id AND org_id=m.org_id))
+     WHERE shared=(m.user_id IS NULL) AND project_id=cloud_projects.id AND org_id=m.org_id
+       -- A creator-only boot on a shareable disk may become shared without
+       -- replacing that disk. Only a private workspace can retain a private copy.
+       AND (req.kind='project' OR (private_owner_user_id=m.user_id
+         AND cloud_projects.level='personal' AND cloud_projects.owner_user_id=m.user_id))))
 ), visible AS MATERIALIZED (
  SELECT * FROM allowed WHERE plan<>'free'
 ), existing AS (

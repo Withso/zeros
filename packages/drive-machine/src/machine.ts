@@ -1,3 +1,5 @@
+import { command, type Caller } from "./commands";
+import { setTimeout as wait } from "node:timers/promises";
 import { checkPath, pathKey } from "@zeros/protocol/drive/names";
 import { Connection, batch, body, type Answer } from "./connection";
 import { Folder } from "./folder";
@@ -436,6 +438,30 @@ class Replica {
       }
     });
   }
+  async command(args: string[], caller: Caller) {
+    if (!this.socket || this.paused || this.stopped) throw Error("Drive unavailable");
+    const folder = this.folders[0];
+    return command(
+      this.db,
+      folder,
+      this.socket,
+      args,
+      caller,
+      (path) => this.fetch(path),
+      (k) => this.serial(() => folder.apply(k)),
+    );
+  }
+  async drain(signal?: AbortSignal) {
+    if (this.stopped || this.expired) return;
+    await this.scan();
+    while (
+      !this.stopped &&
+      !this.expired &&
+      (this.pumping || this.db.pending || this.folders.some((f) => f.unsettled))
+    ) {
+      await wait(40, undefined, { signal });
+    }
+  }
   async fetch(path: string) {
     const k = pathKey(checkPath(path)),
       file = this.db.head(k);
@@ -518,8 +544,17 @@ export class DriveMachine {
   renew(ticket: string | null) {
     return this.all((r) => r.renew(ticket));
   }
+  has(drive: string, path: string) {
+    return !!this.replicas.get(drive)?.db.head(pathKey(path));
+  }
   list(drive: string) {
     return this.replicas.get(drive)!.db.list();
+  }
+  drain(signal?: AbortSignal) {
+    return this.all((r) => r.drain(signal));
+  }
+  async command(drive: string, args: string[], caller: Caller) {
+    return this.replicas.get(drive)!.command(args, caller);
   }
   fetch(drive: string, path: string) {
     return this.replicas.get(drive)!.fetch(path);

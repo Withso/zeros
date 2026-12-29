@@ -1,3 +1,4 @@
+import { DRIVE_FEATURE } from "./drive-config.js";
 import { ENVIRONMENT_RELOAD_FEATURE } from "./environment-contract.js";
 import WebSocket from "ws";
 import { AGENT_HANDOVERS_WORKER_FEATURE, CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CHECKOUT_SOURCE_FEATURE, DEV_FIXTURE_GIT_FEATURE, DIRECT_GITHUB_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_TOOL_ACCOUNT_WORKER_FEATURE } from "./contract.js";
@@ -40,6 +41,7 @@ export const workerSupportsHistoryReplacement = (socket: WebSocket): boolean => 
 export const workerSupportsBootTimings = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("boot-timings-v1") ?? false;
 export const workerSupportsCheckoutFailureCause = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("checkout-failure-cause-v1") ?? false;
 export const workerSupportsCheckoutUpstream = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("checkout-upstream-v1") ?? false;
+export const workerSupportsDrive = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(DRIVE_FEATURE) ?? false;
 export const workerSupportsDirectGithub = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(DIRECT_GITHUB_FEATURE) ?? false;
 export const workerSupportsHistoryCadence = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(HISTORY_CADENCE_FEATURE) ?? false;
 export const workerSupportsHistoryGzip = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(HISTORY_GZIP_FEATURE) ?? false;

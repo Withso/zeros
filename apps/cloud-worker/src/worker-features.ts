@@ -101,4 +101,4 @@ export const CLOUD_WORKER_FEATURES = ["cut-revision-v1", "attachment-resume-v1",
   /** Offers RunLocalCommand's workspace (with config.workspaceCommands) and runs a command approved for this workspace. */
   WORKSPACE_COMMANDS_FEATURE,
   /** Offers the person's own computers in the workspace tools (with config.agentHandovers, or the turn lease's). */
-  AGENT_HANDOVERS_WORKER_FEATURE].join(",");
+  AGENT_HANDOVERS_WORKER_FEATURE, "drive-v1"].join(",");

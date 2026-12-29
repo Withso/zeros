@@ -115,8 +115,14 @@ it("bundles every runtime entry point from the staged source alone, so the Docke
   const tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: repository, encoding: "utf8" }).split("\0");
   await stageRuntimeSource(repository, staged, tracked);
   const protocol = JSON.parse(await readFile(join(staged, "packages/protocol/package.json"), "utf8")) as { exports: Record<string, string | Record<string, string>> };
+  const machine = JSON.parse(await readFile(join(staged, "packages/drive-machine/package.json"), "utf8")) as typeof protocol;
   const stagedOnly: Plugin = { name: "staged-runtime-source", setup(bundle) {
     bundle.onResolve({ filter: /^[^./]/ }, args => {
+      if (args.path === "@zeros/drive-machine" || args.path.startsWith("@zeros/drive-machine/")) {
+        const target = machine.exports[args.path === "@zeros/drive-machine" ? "." : "./" + args.path.slice("@zeros/drive-machine/".length)];
+        if (typeof target !== "string") throw Error("Unknown Drive machine entry");
+        return { path: join(staged, "packages/drive-machine", target) };
+      }
       if (args.path !== "@zeros/protocol" && !args.path.startsWith("@zeros/protocol/")) return { path: args.path, external: true };
       const target = protocol.exports[args.path === "@zeros/protocol" ? "." : `./${args.path.slice("@zeros/protocol/".length)}`];
       const file = typeof target === "string" ? target : target?.import ?? target?.default;

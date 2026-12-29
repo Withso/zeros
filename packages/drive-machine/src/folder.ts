@@ -160,6 +160,9 @@ export class Folder {
     await this.prepare();
     await this.scanDir("");
   }
+  get unsettled() {
+    return this.busy || this.timers.size > 0;
+  }
   get busy() {
     return this.reset || this.dirs.size > 0 || this.paths.size > 0;
   }
