@@ -150,7 +150,11 @@ export class HostInstalls {
       ...(own && installable && own.release.version !== installable && { newer: installable }), ...(lastInstall && { lastInstall }) };
   }
 
-  get activeForUpdate(): boolean { return this.running.size > 0; }
+  get activeForUpdate(): boolean { return this.updateCount > 0; }
+
+  get updateCount(): number {
+    return this.running.size;
+  }
 
   async stop(): Promise<void> {
     this.stopped = true;

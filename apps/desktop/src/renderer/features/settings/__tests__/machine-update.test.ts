@@ -5,8 +5,9 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { HostUpdate } from "@zeros/protocol/remote-host-update";
 
 const hostUpdate = vi.hoisted(() => ({ show: vi.fn(), start: vi.fn(), cancel: vi.fn() }));
-const page = vi.hoisted(() => ({ generation: 0, said: vi.fn() }));
+const page = vi.hoisted(() => ({ generation: 0, details: true, said: vi.fn() }));
 vi.mock("../../../platform/bridge/remote-host-bridge", () => ({ activeRemoteHostBridge: () => ({ hostUpdate }) }));
+vi.mock("../internal-features", () => ({ useInternalFeatureActive: () => page.details }));
 vi.mock("../../team/team-store", () => ({ getOrganizationStoreGeneration: () => page.generation }));
 vi.mock("../../../shared/ui/primitives/tooltip", async original => ({ ...await original<object>(),
   Tooltip: ({ label, children }: { label: string; children: ReactElement }) => cloneElement(children, { "data-reason": label }) }));
@@ -22,6 +23,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   vi.resetAllMocks();
   page.generation++;
+  page.details = true;
   there = newer;
   hostUpdate.show.mockImplementation(async () => structuredClone(there));
 });
@@ -68,6 +70,7 @@ it("offers a newer version that the computer only finds once somebody looks, and
   expect(button("Update")).not.toBeNull();
   there = { version: "0.4.2", state: "idle" };
   page.generation++;
+  page.details = true;
   await show();
   hostUpdate.show.mockClear();
   await settle(600_000);
@@ -125,4 +128,42 @@ it("says when the computer refuses, and offers nothing while it is offline", asy
   hostUpdate.start.mockClear();
   await press("Update");
   expect(hostUpdate.start).not.toHaveBeenCalled();
+});
+
+const counts = { terminals: 0, agents: 0, signIns: 0, installations: 0 };
+it.each([
+  [{ terminals: 1 }, "once 1 terminal is closed"],
+  [{ terminals: 2 }, "once 2 terminals are closed"],
+  [{ agents: 1 }, "once 1 agent is finished"],
+  [{ agents: 2 }, "once 2 agents are finished"],
+  [{ signIns: 1 }, "once 1 sign-in is finished"],
+  [{ installations: 2 }, "once 2 installations are finished"],
+  [{ terminals: 2, agents: 1 }, "once 2 terminals are closed and 1 agent is finished"],
+  [{}, "when nothing runs"],
+] as const)("shows what holds an update with %o", (change, words) => {
+  const blockers = { ...counts, ...change };
+  expect(machineUpdateView({ ...newer, state: "waiting", blockers }).line).toBe("Updates to 0.4.2 " + words);
+});
+
+it("refreshes the reason while waiting and clears it when the last agent ends", async () => {
+  there = { ...newer, state: "waiting", blockers: { ...counts, agents: 2 } };
+  const { parent } = await show();
+  expect(parent.textContent).toContain("once 2 agents are finished");
+  there.blockers = { ...counts, agents: 1 };
+  await settle(3000);
+  expect(parent.textContent).toContain("once 1 agent is finished");
+  there.blockers = counts;
+  await settle(3000);
+  expect(parent.textContent).toContain("when nothing runs");
+});
+
+it("stops asking for and showing counts when the staff feature turns off", async () => {
+  there = { ...newer, state: "waiting", blockers: { ...counts, terminals: 2 } };
+  const { parent, draw } = await show();
+  expect(hostUpdate.show).toHaveBeenLastCalledWith("h", true);
+  expect(parent.textContent).toContain("once 2 terminals are closed");
+  page.details = false;
+  await draw(true);
+  expect(hostUpdate.show).toHaveBeenLastCalledWith("h", false);
+  expect(parent.textContent).toContain("when nothing runs");
 });
