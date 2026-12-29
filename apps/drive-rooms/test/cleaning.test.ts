@@ -17,7 +17,18 @@ async function save(c: Machine, ...entries: object[]) {
 }
 async function read(c: Machine, id: string) {
   c.send("read", { versionId: id });
-  return (await c.next("read")).text;
+  const answer = await c.next("read");
+  if (!answer.packed) return answer.text;
+  const response = await texts(c, [id]);
+  expect(response.status).toBe(200);
+  return response.text();
+}
+async function texts(c: Machine, ids: string[], mode = "", token = c.token) {
+  return fetch(new URL("/" + c.drive + "/texts", await h.url()), {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token, "X-Test-Get": mode },
+    body: JSON.stringify(ids),
+  });
 }
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 async function upload(c: Machine, drive: string, path: string, bytes: Buffer, base: string | null = null) {
@@ -54,12 +65,25 @@ it("packs retained small texts after a day and still sends their bytes after res
   await h.replace();
   const d = await connect(h, drive, "two");
   const reader = h.inspect(drive);
-  expect((await d.next("changes")).files.map((f) => f.text)).toEqual(["hello", "with é", ""]);
-  expect(await reader.getCount()).toBe(1);
+  const changes = (await d.next("changes")).files;
+  expect(changes.every((v) => v.packed && v.text === undefined)).toBe(true);
   d.send("list");
-  expect((await d.next("list")).files.map((f) => f.text)).toEqual(["hello", "with é", ""]);
-  expect(await reader.getCount()).toBe(2);
-  expect(await read(d, files[1].saved!)).toBe("with é");
+  expect((await d.next("list")).files).toEqual(changes);
+  expect(await reader.getCount()).toBe(0);
+  const ids = changes.map((v) => v.id);
+  const response = await texts(d, ids);
+  expect(response.headers.get("X-Test-Gets")).toBe("1");
+  expect(response.headers.get("Content-Disposition")).toBe("attachment");
+  expect(await response.text()).toBe("hellowith é");
+  expect(await (await texts(d, [ids[1], ids[0], ids[1]])).text()).toBe("with éhellowith é");
+  expect((await texts(d, ids, "", ticket("foreign"))).status).toBe(404);
+  expect((await texts(d, [ids[0], "unknown"])).status).toBe(404);
+  expect((await texts(d, Array(257).fill(ids[0]))).status).toBe(404);
+  await reader.revoke("two", 1);
+  expect((await texts(d, ids)).status).toBe(404);
+  const e = await connect(h, drive, "three");
+  expect(await read(e, files[1].saved!)).toBe("with é");
+  e.close();
   d.close();
 });
 it("waits beyond the full rollback window and keeps newly reused names", async () => {
@@ -109,7 +133,8 @@ it("checks every byte before freeing local texts and retries after a failed PUT,
   expect(await room.packed()).toBe(1);
   await room.inject("get");
   c.send("read", { versionId: v.saved });
-  expect((await c.next("error")).code).toBe("unavailable");
+  expect((await c.next("read")).packed).toBe(true);
+  expect((await texts(c, [v.saved!], "fail")).status).toBe(503);
   const [next] = await save(c, entry("still", "works"));
   expect(await read(c, next.saved!)).toBe("works");
   await room.inject("");
@@ -466,8 +491,14 @@ it("reads each pack only once when files from several packs interleave in a page
   expect(packs).toBeGreaterThan(1);
   const count = await room.getCount();
   c.send("list", { after: 36 });
-  expect((await c.next("list")).files.map((f) => f.text)).toEqual(small.map((f) => f.text));
-  expect((await room.getCount()) - count).toBeLessThanOrEqual(packs);
+  const page = (await c.next("list")).files;
+  const response = await texts(
+    c,
+    page.map((v) => v.id),
+  );
+  expect(await response.text()).toBe(small.map((v) => v.text).join(""));
+  expect(Number(response.headers.get("X-Test-Gets"))).toBeLessThanOrEqual(packs);
+  expect(await room.getCount()).toBe(count);
   c.close();
 }, 30000);
 
@@ -573,5 +604,138 @@ it("does not scan every minute when SQLite stays above the pressure threshold", 
   await save(c, entry("two", "y"));
   await room.trigger(now + 140000);
   expect(await room.packed()).toBe(1);
+  c.close();
+});
+it("lists, catches up and saves fresh text with the bucket offline", async () => {
+  const drive = "offline",
+    room = h.inspect(drive),
+    c = await connect(h, drive, "mac");
+  const [old] = await save(c, entry("old", "from yesterday"));
+  await room.night(Date.now() + 2 * day);
+  const [today] = await save(c, entry("new", "today"));
+  await room.inject("get");
+  const before = await room.getCount();
+  const d = await connect(h, drive, "newcomer");
+  d.send("list");
+  const answer = await d.next("list");
+  expect(answer.files).toMatchObject([
+    { id: old.saved, packed: true },
+    { id: today.saved, text: "today" },
+  ]);
+  const changes = await d.next("changes");
+  expect(changes.files).toEqual(answer.files);
+  expect(await read(d, today.saved!)).toBe("today");
+  expect((await save(d, entry("further", "also fresh")))[0].result).toBe("saved");
+  expect(await room.getCount()).toBe(before);
+  c.close();
+  d.close();
+});
+
+it("reads 1,000 files in list order with one front fetch per pack", async () => {
+  const drive = "ordered",
+    room = h.inspect(drive),
+    writer = await connect(h, drive, "mac");
+  for (let i = 0; i < 10; i++)
+    await save(
+      writer,
+      ...Array.from({ length: 100 }, (_, j) => entry("f" + i + "-" + j, "text " + i + " " + j + "\n")),
+    );
+  await room.night(Date.now() + 2 * day);
+  const reader = await connect(h, drive, "reader");
+  let after = 0,
+    gets = 0,
+    total = 0;
+  for (;;) {
+    reader.send("list", { after });
+    const page = await reader.next("list");
+    if (!page.files.length) break;
+    const response = await texts(
+      reader,
+      page.files.map((f) => f.id),
+    );
+    expect(response.status).toBe(200);
+    gets += Number(response.headers.get("X-Test-Gets"));
+    const bytes = Buffer.from(await response.arrayBuffer());
+    let offset = 0;
+    for (const f of page.files) {
+      expect(hash(bytes.subarray(offset, offset + f.bytes))).toBe(f.sha256);
+      offset += f.bytes;
+      total++;
+    }
+    after = page.next!;
+  }
+  expect(total).toBe(1000);
+  expect(gets).toBe(8);
+  reader.close();
+  writer.close();
+}, 30000);
+it("raises the nightly allowance to five percent above 400 objects", async () => {
+  const drive = "proportional",
+    c = await connect(h, drive, "mac"),
+    bucket = await h.bucket(),
+    room = h.inspect(drive),
+    now = Date.now();
+  for (let i = 0; i < 440; i += 10)
+    await Promise.all(
+      Array.from({ length: 10 }, (_, j) => {
+        const data = String(i + j);
+        return bucket.put(drive + "/" + hash(Buffer.from(data)), data);
+      }),
+    );
+  await room.night(now);
+  await room.night(now + 8 * day);
+  expect((await bucket.list()).objects.length).toBe(418);
+  await room.night(now + 8 * day + 1);
+  expect((await bucket.list()).objects.length).toBe(418);
+  c.close();
+}, 30000);
+it("fences a late delete when the room dies before getting any reply", async () => {
+  const drive = "crash",
+    c = await connect(h, drive, "mac"),
+    room = h.inspect(drive),
+    bucket = await h.bucket();
+  const bytes = Buffer.alloc(66666, 90),
+    key = drive + "/" + hash(bytes);
+  await bucket.put(key, bytes, { sha256: hash(bytes) });
+  await room.night(Date.now() - 8 * day);
+  await room.inject("pause-delete");
+  const result = room.night(Date.now()).then(
+    () => false,
+    () => true,
+  );
+  await expect.poll(() => room.waiting()).toBe(true);
+  await room.crash().catch(() => {});
+  expect(await result).toBe(true);
+  c.close();
+  const d = await connect(h, drive, "second");
+  const [answer] = await save(d, {
+    operation: "save",
+    path: "a",
+    saveId: randomUUID(),
+    base: null,
+    sha256: hash(bytes),
+    bytes: bytes.length,
+  });
+  expect(answer.code).toBe("unavailable");
+  await bucket.delete(key);
+  expect((await h.inspect(drive).stats()).counter).toBe(0);
+  d.close();
+}, 15000);
+it("invalidates a shared bin page when an older tombstone expires behind the high water mark", async () => {
+  const drive = "bin-cache",
+    room = h.inspect(drive),
+    c = await connect(h, drive, "mac"),
+    now = Date.now();
+  const [a, b] = await save(c, entry("a", "a"), entry("b", "b"));
+  await room.setTime(now + day);
+  await save(c, remove(a.newest));
+  await room.setTime(now);
+  await save(c, remove(b.newest));
+  await room.cleanup(now + 30 * day);
+  c.send("list", { bin: true });
+  expect((await c.next("list")).files.map((f) => f.path)).toEqual(["a"]);
+  await room.cleanup(now + 31 * day);
+  c.send("list", { bin: true });
+  expect((await c.next("list")).files).toHaveLength(0);
   c.close();
 });

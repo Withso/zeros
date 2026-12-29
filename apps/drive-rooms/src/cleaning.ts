@@ -8,6 +8,7 @@ const grace = 7 * day + 3600000;
 const pageSize = 128;
 
 type Scan = {
+  heads: boolean;
   file: string;
   seq: number;
   cutoff: number;
@@ -62,18 +63,24 @@ export class Cleaning {
     );
   }
   private async pack(scan: Scan, store: Storage, bucket: R2Bucket, drive: string) {
-    const rows = this.sql
-      .exec<{
-        meta: string;
-        n: number;
-        local: number;
-      }>(
-        "SELECT meta,length(data) n,typeof(data)='blob' local FROM versions WHERE (file,seq)>(?,?) ORDER BY file,seq LIMIT ?",
-        scan.file,
-        scan.seq,
-        pageSize,
-      )
-      .toArray();
+    // Live heads in change order share the same boundaries as a list.
+    // Then walk the primary key for older versions and the bin.
+    type Row = { meta: string; n: number; local: number };
+    const rows = (
+      scan.heads
+        ? this.sql.exec<Row>(
+            "SELECT v.meta,length(v.data) n,typeof(v.data)='blob' local FROM files f CROSS JOIN versions v ON v.file=f.file AND v.seq=f.seq WHERE f.seq>? AND f.seq<=? AND f.deleted_at IS NULL ORDER BY f.seq LIMIT ?",
+            scan.seq,
+            scan.upper,
+            pageSize,
+          )
+        : this.sql.exec<Row>(
+            "SELECT meta,length(data) n,typeof(data)='blob' local FROM versions WHERE (file,seq)>(?,?) ORDER BY file,seq LIMIT ?",
+            scan.file,
+            scan.seq,
+            pageSize,
+          )
+    ).toArray();
     // Keep only ids across alarms so a few edits among a million old
     // versions still share a pack. No text is duplicated in the cursor.
     let done = rows.length < pageSize;
@@ -95,6 +102,12 @@ export class Cleaning {
       await this.writePack(scan, store, bucket, drive);
       scan.items = [];
       scan.size = 1;
+    }
+    if (done && scan.heads && store.counter > store.count()) {
+      scan.heads = false;
+      scan.file = "";
+      scan.seq = 0;
+      return false;
     }
     return done;
   }
@@ -214,6 +227,7 @@ export class Cleaning {
       ? prior
       : {
           scan: {
+            heads: true,
             file: "",
             seq: 0,
             upper: store.counter,

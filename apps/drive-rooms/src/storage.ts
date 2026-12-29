@@ -15,7 +15,7 @@ import { checkContent, pathKey, Refusal, maxBytes } from "@zeros/protocol/drive/
 import { retainFile, retainVersion, receiptCutoff, overBudget } from "@zeros/protocol/drive/retention";
 import type { Entry, Version } from "@zeros/protocol/drive/decide";
 
-import { inline, Objects, type Packed } from "./objects";
+import { inline, Objects, type Packed, type Slice } from "./objects";
 import type { Quota } from "./quota";
 export const limits = {
   bytes: maxBytes,
@@ -37,6 +37,12 @@ function head(row: FileRow | undefined): Entry | undefined {
   if (row) return { ...JSON.parse(row.meta), path: row.path, deleted_at: row.deleted_at };
 }
 const heads = "SELECT v.meta,f.path,f.deleted_at FROM files f JOIN versions v ON v.file=f.file AND v.seq=f.seq ";
+const listing =
+  "SELECT v.meta,f.path,f.deleted_at,typeof(v.data)='text' packed FROM files f CROSS JOIN versions v ON v.file=f.file AND v.seq=f.seq ";
+function listed(row: FileRow & { packed: number }): Entry & { packed?: true } {
+  const file = head(row)!;
+  return row.packed ? { ...file, packed: true } : file;
+}
 const day = 86400000;
 
 export const content = (data: Uint8Array) => ({ sha256: hash(data), bytes: data.length });
@@ -232,8 +238,22 @@ export class Storage implements DriveView {
       );
     }
   }
+  listRevision = 0;
+  locate(id: string): Slice | undefined {
+    const [file, seq] = id.split(":");
+    if (!Number.isSafeInteger(Number(seq))) return;
+    const row = this.run<{ data: string; meta: string }>(
+      "SELECT data,meta FROM versions WHERE file=? AND seq=? AND typeof(data)='text'",
+      file,
+      Number(seq),
+    )[0];
+    if (!row) return;
+    const v = JSON.parse(row.meta) as Version;
+    if (v.id === id) return { bytes: v.bytes, sha256: v.sha256, ref: JSON.parse(row.data) };
+  }
   archive(v: Version, pointer: Packed) {
     if (!this.version(v.id, true)) return;
+    this.listRevision++;
     this.detach(v.file_id, v.change);
     this.run(
       "UPDATE versions SET data=?,anchor=NULL,fragment=0 WHERE file=? AND seq=? AND typeof(data)='blob'",
@@ -244,14 +264,16 @@ export class Storage implements DriveView {
     if (this.cached?.id === v.id) this.cached = undefined;
   }
   list(bin = false, after = 0, limit = 256) {
-    return this.run<FileRow>(
-      heads + "WHERE f.deleted_at IS " + (bin ? "NOT NULL" : "NULL") + " AND f.seq>? ORDER BY f.seq LIMIT ?",
+    return this.run<FileRow & { packed: number }>(
+      listing + "WHERE f.deleted_at IS " + (bin ? "NOT NULL" : "NULL") + " AND f.seq>? ORDER BY f.seq LIMIT ?",
       after,
       limit,
-    ).map((row) => head(row)!);
+    ).map(listed);
   }
   changes(after: number, limit = 256) {
-    return this.run<FileRow>(heads + "WHERE f.seq>? ORDER BY f.seq LIMIT ?", after, limit).map((row) => head(row)!);
+    return this.run<FileRow & { packed: number }>(listing + "WHERE f.seq>? ORDER BY f.seq LIMIT ?", after, limit).map(
+      listed,
+    );
   }
   history(file: string, before = Number.MAX_SAFE_INTEGER, limit = 256) {
     return this.run(
@@ -432,6 +454,7 @@ export class Storage implements DriveView {
       if (!this.run("SELECT 1 FROM files WHERE file=? AND seq=?", s.file, seq).length) return;
       this.run("DELETE FROM versions WHERE file=? AND seq=?", s.file, seq);
       this.run("DELETE FROM files WHERE file=?", s.file);
+      this.listRevision++;
       this.forgotten = Math.max(this.forgotten, seq);
       this.run("UPDATE state SET forgotten=?", this.forgotten);
     };

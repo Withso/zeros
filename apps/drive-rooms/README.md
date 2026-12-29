@@ -83,7 +83,7 @@ in bytes (100,000,000), text merge limit (1,000,000) and inline limit
    same saveId and original inputs. Back off on 503 or `unavailable`.
    Expiry releases space even after a restart. A complete but unreferenced
    object stays private until reuse or collection.
-4. A live entry without text in changes, list or read needs
+4. A live entry above the inline limit in changes, list or read needs
    `GET /<drive>/content/<versionId>`. Use a single bytes range for a
    partial read. The room checks the retained version and revocation.
    Responses are downloads with no sniffing, caching or active content.
@@ -116,23 +116,42 @@ exclude seeding and the final audit. Hosted limits and latency remain untested.
 ## Packing and cleanup
 
 The room first applies the ordinary history and bin rules. It packs surviving
-inline texts at least a day old, or earlier when SQLite exceeds 5 GB. It
-walks 128 versions per alarm and carries pending IDs across pages. Each
-immutable object at `<drive>/packs/<sha256>` holds at most 128 complete texts
-and 2 MiB including a format byte. The room reads the entire object back
-and verifies its length and SHA-256 before replacing the local bytes in one
-transaction. An unpacked addition keeps a local base. The wire format,
-version IDs, quotas and history stay the same.
+inline texts at least a day old. Above 5 GB in SQLite, writes can bring the
+next pass forward, at most once in six hours. This avoids repeated scans
+even when SQLite keeps freed pages for reuse. A pass visits 128 live heads
+at a time in list order, then walks older versions by file. Each immutable
+object at `<drive>/packs/<sha256>` contains up to 128 complete texts and
+2 MiB including a format byte. The room reads the whole pack back and checks
+its length and SHA-256 before replacing local bytes in one transaction.
+Unpacked additions retain a local base. A single unchanged text can keep
+a whole pack alive for years. Repacking sparse packs is future work.
+
+The room returns `packed: true` in place of `text` on a packed file in
+`list` and `changes`, or alongside `version` in a `read` reply. These
+requests make no bucket calls. While R2 is down, keep the pending reads
+and continue with local texts and unrelated saves. Merges and additions
+that need a packed base can return `unavailable`.
+
+To read these texts, POST a JSON array of up to 256 version IDs with a
+known Content-Length to `/<drive>/texts`, using the same Bearer ticket.
+Limit the sum of version sizes to 2 MiB. The front Worker asks the room
+once to authorize the entire batch and locate its slices, then fetches
+up to four packs at a time. A successful response is an attachment with
+the exact file bytes concatenated in request order. Split at the sizes
+from the list and check each digest. An empty text uses zero bytes. On
+413 split the batch, on 503 retry later, and on 404 recheck the grant and
+refresh the list. No pack address or unrequested bytes go to a machine.
 
 | Operation | Local R2 request count on success |
 | --- | --- |
 | New inline version, before packing | None |
 | Pack of N texts | One conditional PUT and one verification GET, or 1/N of each per text. An existing pack adds a HEAD. |
 | Read one packed text or use it in a merge | One range GET per nonempty input |
-| List or changes | At most one GET per distinct pack in the page. Peers on the same cursor can share a changes frame. |
+| List, changes or read metadata | None |
+| POST to read packed texts | At most one GET per distinct pack in the request |
 | Copy a retained range on delete or restore | None |
 | Nightly inventory | One LIST per page of up to 128 objects, including an initial LIST for an empty prefix. No per-object HEAD or GET. |
-| Collection | At most one bulk DELETE of up to 20 keys in 24 hours |
+| Collection | One bulk DELETE per group of up to 128 selected keys |
 
 Retries add the operations they repeat. At R2 Standard request prices,
 a million PUTs or LISTs cost $4.50, a million GETs or HEADs cost $0.36,
@@ -145,16 +164,30 @@ and pending uploads. It marks unreferenced contents, including abandoned
 uploads and packs whose last version expired. Reuse cancels a mark. Only a
 later complete inventory more than seven days and one hour after marking
 can delete an object. The extra hour allows for recovery time uncertainty.
-From 20 objects up, more than 5% unreferenced stops all deletion and logs
-only counts. Smaller Drives still require both inventories and the full
-delay. Each candidate is checked again immediately before deletion.
-A competing upload gets `unavailable` until that key is free.
+Each night the room can remove up to 5% of all recognized objects
+(rounded down), or 20 if that is more. If more than a quarter become
+**newly** unused in one inventory of at least 20 objects, the room logs
+the counts and pauses deletion for seven days. Waiting objects do not
+retrigger the pause. Each candidate is checked again before deletion.
+The room durably reserves the names before sending DELETE. A competing
+save gets `unavailable` until success, or for ten minutes after an
+uncertain result. Bucket failures log once and retry after one minute,
+doubling to one hour. Ordinary local history expiry continues independently.
 
-After restoring SQLite, call `resetAfterRestore` before reopening the room.
+**After restoring SQLite, wait ten minutes before reopening the room**
+to allow any outstanding deletes to finish. Call `resetAfterRestore` before admission.
 It discards the old marks, inventory cursor and outstanding grants, rotates
 the comparison sign and schedules a fresh pass. R2 stays in place. The
 local rollback test restores the room tables and accounting snapshot
 while retaining the same bucket. Hosted point-in-time recovery is untested.
+
+Run `pnpm exec tsx apps/drive-rooms/load/packed.ts` on Linux for a cold
+local read of 100,000 distinct short texts. With a 20 ms delay on every
+bucket GET and up to six batches in flight, 391 pages and 782 GETs took
+7.38 seconds including byte comparisons. After a fresh restart, 64 peers
+connecting and requesting their first changes and list pages together
+added 48.34 MiB at peak. This is the increase in local workerd process
+RSS, including runtime overhead. It does not measure a hosted isolate.
 
 ## Storage limits
 

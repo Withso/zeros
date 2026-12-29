@@ -35,40 +35,6 @@ export async function verified(bucket: R2Bucket, name: string, info: Content, of
   return checked(new Uint8Array(await object.arrayBuffer()), info);
 }
 
-// Resolve one pack at a time and retain only the requested slices.
-// File order on the wire can be completely different from pack order.
-type Text = Content & { text?: string };
-export class PageReader {
-  private packs = new Map<string, { file: Text; ref: Packed }[]>();
-  private decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-  add(file: Text, read: () => Uint8Array) {
-    try {
-      file.text = this.decoder.decode(read());
-    } catch (e) {
-      if (!(e instanceof NeedObject) || !e.packed) throw e;
-      const ref = e.packed;
-      const group = this.packs.get(ref.key) ?? [];
-      group.push({ file, ref });
-      this.packs.set(ref.key, group);
-    }
-  }
-  async fill(bucket: R2Bucket | undefined, drive: string) {
-    for (const [key, group] of this.packs) {
-      if (!bucket) throw Error("object");
-      const name = drive + "/" + key;
-      const { file, ref } = group[0];
-      if (group.length === 1) {
-        file.text = this.decoder.decode(await verified(bucket, name, file, ref.offset));
-        continue;
-      }
-      const data = await verified(bucket, name, { bytes: ref.size, sha256: key.slice("packs/".length) });
-      for (const { file, ref } of group) {
-        file.text = this.decoder.decode(checked(data.subarray(ref.offset, ref.offset + file.bytes), file));
-      }
-    }
-  }
-}
-
 // The transaction stops before changing a head or its charge. After I/O
 // prepare runs again, so concurrent edits can change the decision.
 export class NeedObject {
@@ -134,6 +100,59 @@ function parseRange(value: string, size: number) {
 }
 const missing = () => new Response(null, { status: 404 });
 const retry = () => new Response(null, { status: 503, headers: { "Retry-After": "1" } });
+const attachment = {
+  "Content-Type": "application/octet-stream",
+  "Content-Disposition": "attachment",
+  "X-Content-Type-Options": "nosniff",
+  "Content-Security-Policy": "default-src 'none'; sandbox",
+  "Cache-Control": "private, no-store",
+};
+export type Slice = Content & { ref: Packed };
+
+// Only the front Worker sees pack addresses. Return exactly the authorized
+// byte ranges in request order, even when the pack contains expired files.
+async function texts(request: Request, room: DurableObjectStub<Room>, bucket: R2Bucket, drive: string, ticket: Ticket) {
+  const length = Number(request.headers.get("Content-Length"));
+  if (!length || length > 34000) return missing();
+  const ids: unknown = await request.json().catch(() => null);
+  if (
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.length > 256 ||
+    !ids.every((id) => typeof id === "string" && id.length <= 128)
+  )
+    return missing();
+  const slices = await room.locateTexts(ticket, ids);
+  if (!slices) return missing();
+  const groups = new Map<string, { slice: Slice; start: number }[]>();
+  let size = 0;
+  for (const slice of slices) {
+    const group = groups.get(slice.ref.key) ?? [];
+    group.push({ slice, start: size });
+    groups.set(slice.ref.key, group);
+    size += slice.bytes;
+  }
+  if (size > maxPack) return new Response(null, { status: 413 });
+  const result = new Uint8Array(size);
+  const jobs = groups.entries();
+  const run = async () => {
+    for (const [key, group] of jobs) {
+      const name = drive + "/" + key;
+      const { slice, start } = group[0];
+      if (group.length === 1) {
+        result.set(await verified(bucket, name, slice, slice.ref.offset), start);
+        continue;
+      }
+      const data = await verified(bucket, name, { bytes: slice.ref.size, sha256: key.slice("packs/".length) });
+      for (const { slice, start } of group) {
+        const offset = slice.ref.offset;
+        result.set(checked(data.subarray(offset, offset + slice.bytes), slice), start);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(groups.size, 4) }, run));
+  return new Response(result, { headers: attachment });
+}
 async function download(
   request: Request,
   room: DurableObjectStub<Room>,
@@ -154,11 +173,7 @@ async function download(
   const object = await bucket.get(key(drive, info), { range });
   if (!object || !("body" in object) || !matches(object, info)) return retry();
   const headers = new Headers({
-    "Content-Type": "application/octet-stream",
-    "Content-Disposition": "attachment",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; sandbox",
-    "Cache-Control": "private, no-store",
+    ...attachment,
     "Accept-Ranges": "bytes",
     "Content-Length": String(range?.length ?? info.bytes),
   });
@@ -173,7 +188,7 @@ export async function transfer(
     TICKET_KEY?: string;
   },
 ) {
-  const path = /^\/([\w-]+)\/(upload|content)\/([\w:-]{1,128})$/.exec(new URL(request.url).pathname);
+  const path = /^\/([\w-]+)\/(?:(upload|content)\/([\w:-]{1,128})|texts)$/.exec(new URL(request.url).pathname);
   if (!path || !env.FILES) return missing();
   const [, drive, action, id] = path;
   const ticket = verify(
@@ -185,6 +200,7 @@ export async function transfer(
   if (!ticket) return missing();
   const room = env.ROOMS.getByName(drive);
   try {
+    if (!action && request.method === "POST") return await texts(request, room, env.FILES, drive, ticket);
     if (action === "content" && request.method === "GET")
       return await download(request, room, env.FILES, drive, ticket, id);
     if (action !== "upload" || request.method !== "PUT" || !ticket.write || !request.body) return missing();

@@ -6,7 +6,31 @@ import { Room as Real } from "../src/index";
 import { Storage, content, type Sweep } from "../src/storage";
 import { example } from "./examples";
 import type { Version } from "@zeros/protocol/drive/decide";
-export { default } from "../src/index";
+import worker from "../src/index";
+
+// Local-only timing and fault injection at the Worker boundary.
+export default {
+  async fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {
+    if (!new URL(request.url).pathname.endsWith("/texts")) return worker.fetch(request, env);
+    let gets = 0;
+    const mode = request.headers.get("X-Test-Get");
+    const bucket = env.FILES!;
+    const files = new Proxy(bucket, {
+      get(target, key) {
+        if (key !== "get") return Reflect.get(target, key);
+        return async (...args: Parameters<R2Bucket["get"]>) => {
+          gets++;
+          if (mode === "fail") throw Error("offline");
+          if (mode === "delay") await new Promise((resolve) => setTimeout(resolve, 20));
+          return Reflect.apply(target.get, target, args);
+        };
+      },
+    });
+    const response = await worker.fetch(request, { ...env, FILES: files });
+    response.headers.set("X-Test-Gets", String(gets));
+    return response;
+  },
+};
 import { Organization as RealOrganization } from "../src/organization";
 
 // Fixture-only counters include the quota keys, which don't pass through Storage.run.
@@ -147,6 +171,9 @@ export class Room extends Real {
   private high = false;
   private barrier?: () => void;
   private gets = 0;
+  crash() {
+    this.ctx.abort("Simulated room restart");
+  }
   inject(kind: string) {
     this.fail = kind;
   }
@@ -241,13 +268,16 @@ export class Room extends Real {
     this.resetAfterRestore();
   }
   // Generate an existing Drive without charging setup to the measured workload.
-  seed(count: number) {
+  seed(count: number, distinct = false) {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
-    const bytes = new TextEncoder().encode("initial\n");
-    const digest = content(bytes);
+    const encode = new TextEncoder();
+    const initial = encode.encode("initial\n");
+    const first = content(initial);
     this.ctx.storage.transactionSync(() => {
       for (let n = 1; n <= count; n++) {
+        const bytes = distinct ? encode.encode("initial " + n + "\n") : initial;
+        const digest = distinct ? content(bytes) : first;
         const file = crypto.randomUUID();
         const path = n === 1 ? "MEMORY.md" : n === 2 ? "AGENTS.md" : "note" + n;
         const v: Version = {

@@ -7,7 +7,7 @@ import { maxTicket, removal, spaceChange, verify, type Ticket } from "./ticket";
 
 import { Cleaning } from "./cleaning";
 import { Organization } from "./organization";
-import { inline, NeedObject, Objects, PageReader, transfer } from "./objects";
+import { inline, NeedObject, Objects, type Slice, transfer } from "./objects";
 import { Uploads, type Upload } from "./uploads";
 import { NeedSpace, Quota } from "./quota";
 export { Organization };
@@ -149,6 +149,16 @@ export class Room extends DurableObject<Env> {
     if (this.revoked(ticket) || ticket.expires <= Date.now()) return;
     const v = this.store.version(id);
     if (v && v.bytes > inline) return { sha256: v.sha256, bytes: v.bytes };
+  }
+  locateTexts(ticket: Ticket, ids: string[]) {
+    if (this.revoked(ticket) || ticket.expires <= Date.now()) return;
+    const slices: Slice[] = [];
+    for (const id of ids) {
+      const slice = this.store.locate(id);
+      if (!slice) return;
+      slices.push(slice);
+    }
+    return slices;
   }
   private permitted(ticket: Ticket, id: string) {
     if (this.revoked(ticket) || ticket.expires <= Date.now()) return;
@@ -325,7 +335,7 @@ export class Room extends DurableObject<Env> {
   }
   // Peers catching up after got or a restart frequently need the same page.
   // Share at most eight frames per room, independent of the number of peers.
-  protected pages = new Map<number, Promise<{ counter: number; message: string }>>();
+  protected pages = new Map<number, { counter: number; message: string }>();
   private notify() {
     if (this.wake) return;
     this.wake = setTimeout(() => {
@@ -333,42 +343,38 @@ export class Room extends DurableObject<Env> {
 
       for (const ws of this.ctx.getWebSockets()) {
         try {
-          this.deliver(ws, session(ws)).catch(() => ws.close(1011));
+          this.deliver(ws, session(ws));
         } catch {
           ws.close(1011);
         }
       }
     }, 200);
   }
-  private async pageOf(rows: Entry[], drive: string) {
-    const reader = new PageReader();
-    const files: (Entry & { text?: string })[] = [];
-    let bytes = 1000;
-    for (const row of rows) {
-      const file = { ...row };
-      if (row.deleted_at === null && row.bytes <= inline) {
-        bytes += row.bytes;
-        if (bytes > maxFrame) break;
-        reader.add(file, () => this.store.read(row.id));
-      }
-      files.push(file);
+  private cachedRevision = 0;
+  private lastList?: { key: string; message: string };
+  private checkFrames() {
+    if (this.cachedRevision !== this.store.listRevision) {
+      this.pages.clear();
+      this.lastList = undefined;
+      this.cachedRevision = this.store.listRevision;
     }
-    await reader.fill(this.bucket, drive);
-    // JSON escaping can expand text. Trim at an entry boundary.
+  }
+  private pageOf(rows: (Entry & { packed?: true })[]) {
+    const files = [];
     let size = 1000;
-    for (const [i, file] of files.entries()) {
+    for (const row of rows) {
+      const text =
+        !row.packed && row.deleted_at === null && row.bytes <= inline
+          ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.store.read(row.id))
+          : undefined;
+      const file = { ...row, text };
       size += encoder.encode(JSON.stringify(file)).length + 1;
-      if (size > maxFrame) return files.slice(0, i);
+      if (size > maxFrame) break;
+      files.push(file);
     }
     return files;
   }
-  private async changes(s: Session) {
-    const end = this.store.counter;
-    const files = await this.pageOf(this.store.changes(s.cursor), s.drive);
-    const counter = files.at(-1)?.change ?? end;
-    return { counter, message: JSON.stringify({ v: 1, type: "changes", files, counter }) };
-  }
-  private async deliver(ws: WebSocket, s: Session) {
+  private deliver(ws: WebSocket, s: Session) {
     if (
       !s.ready ||
       s.sent !== undefined ||
@@ -383,31 +389,17 @@ export class Room extends DurableObject<Env> {
       send(ws, "compare", { sign: this.store.sign });
       return;
     }
-    let pending = this.pages.get(s.cursor);
-    if (!pending) {
-      pending = this.changes(s);
+    this.checkFrames();
+    let packet = this.pages.get(s.cursor);
+    if (!packet) {
+      const files = this.pageOf(this.store.changes(s.cursor));
+      const counter = files.at(-1)?.change ?? this.store.counter;
+      packet = { counter, message: JSON.stringify({ v: 1, type: "changes", files, counter }) };
       if (this.pages.size === 8) this.pages.delete(this.pages.keys().next().value!);
-      this.pages.set(s.cursor, pending);
+      this.pages.set(s.cursor, packet);
     }
-    let packet;
-    try {
-      packet = await pending;
-    } catch {
-      if (this.pages.get(s.cursor) === pending) this.pages.delete(s.cursor);
-      if (ws.readyState === 1) ws.close(1011, "unavailable");
-      return;
-    }
-    const current = session(ws);
-    if (
-      ws.readyState !== 1 ||
-      current.cursor !== s.cursor ||
-      current.sent !== undefined ||
-      !current.ready ||
-      current.expires <= Date.now()
-    )
-      return;
-    current.sent = packet.counter;
-    ws.serializeAttachment(current);
+    s.sent = packet.counter;
+    ws.serializeAttachment(s);
     ws.send(packet.message);
   }
   private apply(
@@ -558,7 +550,7 @@ export class Room extends DurableObject<Env> {
           s.ready = true;
           s.cursor = cursor;
           ws.serializeAttachment(s);
-          await this.deliver(ws, s);
+          this.deliver(ws, s);
         }
         return;
       }
@@ -573,16 +565,17 @@ export class Room extends DurableObject<Env> {
         ws.serializeAttachment(s);
       }
       if (msg.type === "list") {
-        const counter = this.store.counter;
-        const rows = this.store.list(msg.bin === true, number(msg.after ?? 0));
-        try {
-          const files = await this.pageOf(rows, s.drive);
-          if (ws.readyState === 1 && s.expires > Date.now())
-            send(ws, "list", { files, counter, next: files.at(-1)?.change ?? null });
-        } catch {
-          send(ws, "error", { code: "unavailable" });
+        const after = number(msg.after ?? 0),
+          bin = msg.bin === true;
+        this.checkFrames();
+        const { sign, counter, forgotten } = this.store;
+        const key = [sign, counter, forgotten, bin, after].join(":");
+        if (this.lastList?.key !== key) {
+          const files = this.pageOf(this.store.list(bin, after));
+          const message = JSON.stringify({ v: 1, type: "list", files, counter, next: files.at(-1)?.change ?? null });
+          this.lastList = { key, message };
         }
-        return;
+        return ws.send(this.lastList.message);
       }
       if (msg.type === "history") {
         const versions = this.store.history(str(msg.fileId), number(msg.before ?? Number.MAX_SAFE_INTEGER));
@@ -593,20 +586,14 @@ export class Room extends DurableObject<Env> {
           ? this.store.fileAt(pathKey(str(msg.path, 1024)))
           : this.store.version(str(msg.versionId));
         if (!version) return send(ws, "error", { code: "gone" });
+        if (version.bytes > inline) return send(ws, "read", { version });
         try {
-          const reader = new PageReader();
-          const body: { bytes: number; sha256: string; text?: string } = {
-            bytes: version.bytes,
-            sha256: version.sha256,
-          };
-          if (version.bytes <= inline) reader.add(body, () => this.store.read(version.id));
-          await reader.fill(this.bucket, s.drive);
-          const text = body.text;
-          if (ws.readyState === 1 && s.expires > Date.now()) send(ws, "read", { version, text });
-        } catch {
-          send(ws, "error", { code: "unavailable" });
+          const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(this.store.read(version.id));
+          return send(ws, "read", { version, text });
+        } catch (e) {
+          if (e instanceof NeedObject && e.packed) return send(ws, "read", { version, packed: true });
+          return send(ws, "error", { code: "unavailable" });
         }
-        return;
       }
       if (!s.ready) return send(ws, "error", { code: "hello" });
       if (msg.type === "got") {
@@ -615,7 +602,7 @@ export class Room extends DurableObject<Env> {
         s.cursor = counter;
         delete s.sent;
         ws.serializeAttachment(s);
-        await this.deliver(ws, s);
+        this.deliver(ws, s);
         return;
       }
       if (msg.type !== "save" && msg.type !== "start") return send(ws, "error", { code: "invalid" });
