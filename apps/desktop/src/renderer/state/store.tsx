@@ -128,6 +128,7 @@ export type { WorkspaceListFilter } from "./workspace-list-filter";
 /** One repository hub's durable inner destination. */
 export type RepoPageView =
   | "workspaces"
+  | "drive"
   | "environment"
   | "git"
   | "actions"

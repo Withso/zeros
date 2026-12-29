@@ -58,6 +58,7 @@ const VALID_PAGES = new Set<WorkspacePage>([
 ]);
 const VALID_REPO_VIEWS = new Set<RepoPageView>([
   "workspaces",
+  "drive",
   "environment",
   "git",
   "actions",

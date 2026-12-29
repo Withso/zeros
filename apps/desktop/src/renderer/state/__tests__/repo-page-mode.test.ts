@@ -48,4 +48,12 @@ describe("repository settings capabilities", () => {
       }
     },
   );
+
+  it.each([true, false])("has a Drive only while its switch is on (Git: %s)", (isGitRepository) => {
+    const project = { ...folder, isGitRepository };
+    expect(isRepoPageViewAvailable(project, "drive")).toBe(false);
+    expect(effectiveRepoPageView(project, "drive")).toBe(isGitRepository ? "workspaces" : "environment");
+    expect(isRepoPageViewAvailable(project, "drive", true)).toBe(true);
+    expect(effectiveRepoPageView(project, "drive", true)).toBe("drive");
+  });
 });

@@ -6,7 +6,9 @@ import type { Project } from "./projects-store";
 export function isRepoPageViewAvailable(
   project: Project,
   view: RepoPageView,
+  driveOn = false,
 ): boolean {
+  if (view === "drive") return driveOn;
   return (
     project.isGitRepository !== false ||
     (view !== "workspaces" && view !== "git" && view !== "files")
@@ -18,6 +20,8 @@ export function isRepoPageViewAvailable(
 export function effectiveRepoPageView(
   project: Project,
   view: RepoPageView,
+  driveOn = false,
 ): RepoPageView {
-  return isRepoPageViewAvailable(project, view) ? view : "environment";
+  if (isRepoPageViewAvailable(project, view, driveOn)) return view;
+  return view === "drive" && isRepoPageViewAvailable(project, "workspaces") ? "workspaces" : "environment";
 }

@@ -101,6 +101,11 @@ import { restoreWorkspaceWithFeedback, useArchiveWorkspace } from "../../state/a
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { formatCompactAge } from "../agent/format-age";
+import { DriveFilePage } from "../drive/drive-file-page";
+import { openDriveFile, useOpenDriveFile } from "../drive/drive-open";
+import { DriveView } from "../drive/drive-view";
+import { useInternalFeatureActive } from "../settings/internal-features";
+import { dayGroupLabel } from "./day-group";
 import type { Workspace } from "../../platform/git";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
 import { useScrollMemoryRef } from "../../shell/scroll-memory";
@@ -164,26 +169,6 @@ interface ListRow {
   branch: string;
   /** Recency the list sorts and groups by. */
   ts: number;
-}
-
-/** Day bucket for the list groups: Today / Yesterday / "N days ago" (the
- *  founder's reference list), then coarser recency like the Commits tab
- *  (review-model recencyLabel). Clock skew clamps to Today. */
-function dayGroupLabel(ms: number, now: number): string {
-  const startOfDay = (t: number) => {
-    const d = new Date(t);
-    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  };
-  const dayDiff = Math.round((startOfDay(now) - startOfDay(ms)) / 86_400_000);
-  if (dayDiff <= 0) return "Today";
-  if (dayDiff === 1) return "Yesterday";
-  if (dayDiff < 7) return `${dayDiff} days ago`;
-  if (dayDiff < 30) return "Last 30 days";
-  const d = new Date(ms);
-  const month = d.toLocaleDateString("en-US", { month: "long" });
-  return d.getFullYear() === new Date(now).getFullYear()
-    ? month
-    : `${month} ${d.getFullYear()}`;
 }
 
 /** One workspace row — status, title, branch, PR link, age. Click opens the
@@ -495,7 +480,10 @@ export function RepoPage({ project }: { project: Project }) {
   const persistedView = useWorkspaceStore((state) =>
     selectRepoPageView(state, project.id),
   );
-  const view = effectiveRepoPageView(project, persistedView);
+  const driveOn = useInternalFeatureActive("drive");
+  const view = effectiveRepoPageView(project, persistedView, driveOn);
+  const openedDriveFile = useOpenDriveFile(project.id);
+  const driveFile = view === "drive" ? openedDriveFile : null;
   const configViews = CONFIG_VIEWS.filter((section) =>
     isRepoPageViewAvailable(project, section.id),
   );
@@ -519,7 +507,7 @@ export function RepoPage({ project }: { project: Project }) {
         ...target,
         project: availableProjectById.get(target.project.id) ?? target.project,
       }))
-      .filter((target) => isRepoPageViewAvailable(target.project, target.view));
+      .filter((target) => isRepoPageViewAvailable(target.project, target.view, driveOn));
     const activeProject = availableProjectById.get(project.id) ?? null;
     const current = next[next.length - 1];
     if (
@@ -545,7 +533,7 @@ export function RepoPage({ project }: { project: Project }) {
       return retainedTargets;
     }
     return next;
-  }, [activeTargetKey, project.id, projects, view]);
+  }, [activeTargetKey, driveOn, project.id, projects, view]);
   useLayoutEffect(() => {
     retainedTargetsRef.current = targetsToRender;
   }, [targetsToRender]);
@@ -571,7 +559,7 @@ export function RepoPage({ project }: { project: Project }) {
   return (
     <div
       ref={pageSurfaceRef}
-      className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
+      className="bg-bg1 relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
     >
       {/* Header strip — a window drag band above the page column. */}
       <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
@@ -579,7 +567,11 @@ export function RepoPage({ project }: { project: Project }) {
       {/* Left-aligned page column: logo + name, the tabs, then the
           active view. The left gutter is responsive, growing with the window
           width but capped at 100px so the content hugs the left on wide screens. */}
-      <div ref={pageScrollRef} className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={pageScrollRef}
+        className="min-h-0 flex-1 overflow-y-auto"
+        {...(driveFile ? { inert: "" } : {})}
+      >
         <div className="flex w-full max-w-5xl flex-col pt-10 pr-6 pb-12 pl-[clamp(1.5rem,5vw,6.25rem)]">
           <div className="flex flex-col items-start gap-5">
             <div className="flex min-w-0 items-center gap-2.5">
@@ -611,6 +603,9 @@ export function RepoPage({ project }: { project: Project }) {
                     <TabsTrigger value="workspaces">
                       Workspaces
                     </TabsTrigger>
+                  )}
+                  {isRepoPageViewAvailable(project, "drive", driveOn) && (
+                    <TabsTrigger value="drive">Drive</TabsTrigger>
                   )}
                   {configViews.map((s) => (
                     <TabsTrigger
@@ -645,6 +640,12 @@ export function RepoPage({ project }: { project: Project }) {
                 >
                   {target.view === "workspaces" ? (
                     <RepoWorkspacesList project={target.project} />
+                  ) : target.view === "drive" ? (
+                    <DriveView
+                      project={target.project}
+                      active={pageActive && isActive}
+                      onOpenFile={(file) => openDriveFile(target.project.id, file)}
+                    />
                   ) : (
                     <RepoDetail
                       project={target.project}
@@ -660,6 +661,12 @@ export function RepoPage({ project }: { project: Project }) {
           </div>
         </div>
       </div>
+      <DriveFilePage
+        repoRoot={project.repoRoot}
+        file={driveFile}
+        active={pageActive}
+        onClose={() => openDriveFile(project.id, null)}
+      />
     </div>
   );
 }

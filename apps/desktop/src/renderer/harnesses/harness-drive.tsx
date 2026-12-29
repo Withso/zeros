@@ -1,0 +1,201 @@
+// The real window frame, sidebar and project page with a made-up project's
+// Drive. Only the engine's answers are synthetic.
+import "../../../../../styles/zeros-tokens.css";
+import "../../../../../styles/semantic-tokens.css";
+import "../../../../../styles/globals.css";
+import "./isolated-editor-drafts";
+import { createRoot } from "react-dom/client";
+import type { DriveFile, DriveOperations, DrivePreview, DriveUpload } from "../platform/drive";
+import type { Workspace } from "../platform/git";
+import type { RuntimeClient } from "../platform/bridge/ws-client";
+import type { SessionsActions } from "../features/agent/sessions-context";
+import type { AuthContextValue } from "../features/auth/auth-context";
+import type { ChatThread } from "../state/store";
+import type { Project } from "../state/projects-store";
+
+const params = new URLSearchParams(location.search);
+const scene = params.get("scene") ?? "list";
+localStorage.clear();
+const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+// A fixed afternoon keeps the day groups the same whenever this runs.
+const now = new Date(new Date().setHours(16, 40, 0, 0)).getTime();
+Date.now = () => now;
+
+const projects: Project[] = [["lantern", "Lantern"], ["harbor", "Harbor"], ["field-notes", "Field notes"]].map(([slug, name], index) => ({
+  id: `project-${slug}`, name: name!, repoRoot: `/fixture/${slug}`, repoSlug: slug!,
+  originUrl: `https://github.com/example/${slug}.git`, isGitRepository: true, addedAt: index + 1,
+}));
+localStorage.setItem("zeros-projects-v1", JSON.stringify(projects));
+localStorage.setItem("zeros.internalFeatures", JSON.stringify({ drive: !params.has("today") }));
+const rows: Workspace[] = ([
+  ["lantern", "oslo", "Shorten the sign-up", "in-progress", 24 * MIN],
+  ["lantern", "lisbon", "Compare trip prices", "in-review", 3 * HOUR],
+  ["lantern", "kyoto", "Offline maps", "in-progress", DAY],
+  ["harbor", "quito", "Berth calendar", "backlog", 2 * DAY],
+  ["field-notes", "tunis", "Import old notes", "done", 4 * DAY],
+] as const).map(([slug, name, title, status, age]) => ({
+  id: `ws-${name}`, repoSlug: slug, repoRoot: `/fixture/${slug}`, branch: `zeros/${name}`, baseBranch: "main",
+  path: `/fixture-workspaces/${slug}/${name}`, status, createdAt: now - age - DAY, archivedAt: null, stashRef: null,
+  prNumber: null, prState: null, prUrl: null, agentId: null, lastActiveAt: now - age, present: true, title,
+}) as unknown as Workspace);
+
+const file = (path: string, bytes: number, age: number, who: string, versions = 1, chat?: string): DriveFile => ({
+  fileId: `file:${path}`, versionId: `version:${path}`, path, bytes, when: now - age, who, versions, chatId: chat ? `chat-ws-${chat}` : null,
+});
+const pinned = [file("MEMORY.md", 640, 24 * MIN, "claude", 6, "oslo"), file("AGENTS.md", 2_180, 6 * DAY, "person", 3)];
+const files = [
+  file("results/sign-up-test.csv", 48_200, 41 * MIN, "codex", 2, "lisbon"),
+  file("notes/launch-plan.md", 6_900, 2 * HOUR, "person", 5),
+  file("logs/price-checks.log", 1_240, 5 * HOUR, "claude", 3, "lisbon"),
+  file("pictures/sign-up-dark.png", 1_340_000, DAY + 2 * HOUR, "cursor", 1, "oslo"),
+  file("pictures/sign-up-light.png", 1_290_000, DAY + 2 * HOUR + 4 * MIN, "cursor", 1, "oslo"),
+  file("notes/interview-questions.md", 2_750, DAY + 6 * HOUR, "person", 2),
+  file("research/trip-prices.csv", 91_300, 9 * DAY, "codex", 4, "lisbon"),
+  file("Brand guide.pdf", 4_800_000, 12 * DAY, "person"),
+];
+const all = [...pinned, ...files];
+const refusal = ["cloud", "organization", "remote"].find((reason) => reason === scene);
+
+const memory = `# Memory
+
+What every agent should know about Lantern.
+
+- The app is called Lantern. Its first name was Compass.
+- Prices are compared in euros. The price list is \`research/trip-prices.csv\`.
+- Sign-up asks for an email address only. Name and home airport come later.
+- The map tiles are cached for seven days, so a new style shows up late.
+- Test the sign-up on a small window first. That is where it broke twice.
+`;
+const log = Array.from({ length: 14 }, (_, index) =>
+  `2026-12-${String(16 + index).padStart(2, "0")} 08:00  ${["Lisbon", "Oslo", "Kyoto"][index % 3]}  ${212 + index * 7} EUR  ${index % 4 ? "unchanged" : "changed"}`).join("\n") + "\n";
+function preview(versionId: string): DrivePreview {
+  const text = (path: string, content: string): DrivePreview => ({ kind: "text", path, versionId, content, bytes: content.length, media: { mimeType: "text/plain", version: "1" } });
+  if (versionId === "version:MEMORY.md") return text("MEMORY.md", memory);
+  if (versionId.endsWith(".log")) return text("logs/price-checks.log", log);
+  if (versionId.endsWith(".png")) return { kind: "image", path: versionId.slice(8), versionId, bytes: 1_340_000, media: { mimeType: "image/png", version: "1" } };
+  return versionId.endsWith(".pdf") ? { kind: "binary", path: "Brand guide.pdf", versionId, bytes: 1, media: { mimeType: "application/pdf", version: "1" } }
+    : text(versionId.slice(8), "Lantern\n");
+}
+
+function listFiles({ search }: { search?: string }) {
+  if (scene === "empty") return { pinned: [], files: [], more: false };
+  if (!search) return { pinned, files, more: false };
+  const lines: Record<string, string> = {
+    "MEMORY.md": "Prices are compared in euros. The price list is research/trip-prices.csv.",
+    "notes/launch-plan.md": "Decide the price of the family trip before the launch.",
+  };
+  const term = search.toLowerCase();
+  return { more: false, files: all.filter((entry) => entry.path.toLowerCase().includes(term)), lines: all.flatMap((entry) => {
+    const text = lines[entry.path];
+    return text?.toLowerCase().includes(term) ? [{ ...entry, line: 4, text }] : [];
+  }) };
+}
+
+const uploads: DriveUpload[] = scene === "exists"
+  ? [{ source: "/Users/sam/Desktop/launch-plan.md", path: "launch-plan.md", code: "taken", versionId: "version:notes/launch-plan.md" }]
+  : [{ source: "/Users/sam/Desktop/flights.csv", path: "flights.csv" },
+    { source: "/Users/sam/Desktop/server.txt", path: "server.txt", code: "key" },
+    { source: "/Users/sam/Desktop/screen-recording.mov", path: "screen-recording.mov", code: "size" }];
+
+/** The picture an agent saved: a made-up sign-up screen. */
+const picture = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" font-family="Inter,Arial,sans-serif"><rect width="1200" height="800" fill="black"/><circle cx="980" cy="120" r="260" fill="midnightblue"/><circle cx="1040" cy="90" r="120" fill="sandybrown"/><g transform="translate(130 200)"><text y="40" fill="white" font-size="54" font-weight="700">Lantern</text><text y="92" fill="silver" font-size="26">Trips that light up your week.</text><rect y="150" width="460" height="64" rx="12" fill="black" stroke="dimgray"/><text x="24" y="190" fill="gray" font-size="22">you@example.com</text><rect y="236" width="460" height="64" rx="12" fill="sandybrown"/><text x="230" y="277" fill="black" font-size="24" font-weight="600" text-anchor="middle">Start</text></g></svg>',
+)}`;
+Object.assign(window, { __ZEROS_NATIVE__: {
+  localDevelopment: true,
+  on: () => () => {},
+  pathForFile: (dropped: File) => `/Users/sam/Desktop/${dropped.name}`,
+  invoke: async (op: string) => op === "workspace_clone_list" ? [] : op === "file_media_open" ? picture : null,
+} });
+
+type Answers = { [K in keyof DriveOperations as `drive.${K}`]?: (params: DriveOperations[K][0]) => DriveOperations[K][1] };
+const driveAnswers: Answers = {
+  "drive.get": () => ({ id: "drive", name: "Lantern", finder: "/Users/sam/Zeros/Drive/Lantern", files: scene === "empty" ? 0 : all.length,
+    current: all.reduce((sum, entry) => sum + entry.bytes, 0), history: 0, bin: 0, counter: 1 }),
+  "drive.list": listFiles,
+  "drive.search": ({ search }) => ({ files: listFiles({ search }).lines ?? [], after: null }),
+  "drive.changes": () => ({ files: [], more: false, next: 1, reset: false }),
+  "drive.upload": () => ({ results: uploads }),
+  "drive.delete": () => ({ groupId: "deleted", count: 1, skipped: [] }),
+  "drive.undoDelete": () => ({ count: 1, besideCount: 0, beside: [] }),
+  "drive.read": ({ versionId }) => preview(versionId),
+};
+const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
+  ...Object.fromEntries(Object.entries(driveAnswers).map(([op, answer]) => [op, (given: Record<string, unknown>) =>
+    refusal ? { available: false, reason: refusal } : { available: true, ...(answer as (value: unknown) => object)(given) }])),
+  "workspace.list": (given) => ({ workspaces: given.archived === true ? [] : rows.filter((row) => !given.repoSlug || row.repoSlug === given.repoSlug) }),
+  "git.status": () => ({ staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null }),
+  "git.changeCounts": () => ({ all: 2, uncommitted: 2, staged: 0, unstaged: 2 }),
+  "git.diff": () => ({ diff: "" }),
+  "git.log": () => ({ commits: [] }),
+  "file.tree": () => ({ files: [] }),
+  "settings.resolve": () => ({ effective: {}, sources: {}, warnings: [] }),
+  "settings.read": () => ({ doc: {}, text: "", exists: false }),
+  "git.changeLineCounts": () => ({ additions: 0, deletions: 0 }),
+  "workspace.runInfo": () => ({ actions: {} }),
+};
+const { RuntimeClient: Client } = await import("../platform/bridge/ws-client");
+const { setActiveBridge } = await import("../platform/bridge/active-bridge");
+const requests: { op: string; params: unknown }[] = [];
+Object.assign(window, { __drive: { requests: () => requests } });
+const request = async (message: { op: string; params?: Record<string, unknown> }) => {
+  if (message.op?.startsWith("drive.")) requests.push({ op: message.op, params: message.params });
+  if (scene === "loading" && message.op === "drive.list") await new Promise(() => {});
+  return { type: "WORKSPACE_RESPONSE", result: answers[message.op]?.(message.params ?? {}) ?? {} };
+};
+Client.prototype.connect = async function () { (this as unknown as { setStatus(status: string): void }).setStatus("connected"); };
+Client.prototype.request = request as unknown as RuntimeClient["request"];
+setActiveBridge({ executionIdentity: { kind: "local", sidecar: "active" }, status: "connected", onStatusChange: () => () => {},
+  onMessage: () => () => {}, on: () => () => {}, request } as unknown as RuntimeClient);
+
+const { setPrefs } = await import("../shared/theme/store");
+Object.assign(window, { driveTheme: (theme: "dark" | "light") => setPrefs({ mode: theme }) });
+const { useWorkspaceStore } = await import("../state/store");
+useWorkspaceStore.setState({ chats: rows.map((row) => ({ id: `chat-${row.id}`, folder: row.path, agentId: "claude", agentName: "Claude",
+  model: null, effort: "high", title: row.title, createdAt: 1, updatedAt: row.lastActiveAt, archived: false, messages: [] }) as unknown as ChatThread) });
+useWorkspaceStore.getState().dispatch({ type: "OPEN_REPO_PAGE", projectId: projects[0]!.id, view: params.has("today") ? "workspaces" : "drive" });
+const { AppSidebar } = await import("../shell/app-sidebar");
+const { ShellFrame } = await import("../shell/shell-frame");
+const { ShellTabStrip } = await import("../shell/shell-tab-strip");
+const { RepoPage } = await import("../features/repositories/repo-page");
+const { BridgeProvider } = await import("../platform/bridge/use-bridge");
+const { useProjects } = await import("../state/use-projects");
+const { AddProjectProvider } = await import("../shell/add-project-provider");
+const { ActionsCtx } = await import("../features/agent/sessions-context");
+const { AuthContext } = await import("../features/auth/auth-context");
+const { TooltipProvider } = await import("../shared/ui/primitives/tooltip");
+const { Toaster } = await import("../shared/ui/primitives/elements/toast");
+
+const sessions = { listAgents: async () => [], ensureSession: async () => {}, prepareForSend: () => null, releaseQueue: () => {}, loadIntoChat: async () => true, getSession: () => undefined, hydrateChat: async () => {}, setRetainedChatIds: () => {},
+  getCloseActivity: () => ({ running: false, queuedCount: 0 }) } as unknown as SessionsActions;
+const auth = { status: "unauthenticated", session: null, userId: null, email: null, accounts: [], refreshAccounts: async () => {},
+  startBrowserSignIn: async () => ({ ok: false }), oauthError: null, clearOAuthError() {}, cancelPendingOAuth() {},
+  signOut: async () => {}, signOutEverywhere: async () => {} } as unknown as AuthContextValue;
+
+function Window() {
+  const { projects: registered } = useProjects();
+  const id = useWorkspaceStore((value) => value.activeRepoId);
+  const project = registered.find((entry) => entry.id === id);
+  return (
+    <div data-zeros-root="" className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
+      <Toaster />
+      <ShellFrame sidebar={<AppSidebar hidden={false} />} sidebarNavActive={false} sidebarAvailable tabStrip={<ShellTabStrip />}>
+        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {project ? <RepoPage project={project} /> : null}
+        </main>
+      </ShellFrame>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  <AuthContext.Provider value={auth}>
+    <BridgeProvider>
+      <ActionsCtx.Provider value={sessions}>
+        <TooltipProvider>
+          <AddProjectProvider><Window /></AddProjectProvider>
+        </TooltipProvider>
+      </ActionsCtx.Provider>
+    </BridgeProvider>
+  </AuthContext.Provider>,
+);
