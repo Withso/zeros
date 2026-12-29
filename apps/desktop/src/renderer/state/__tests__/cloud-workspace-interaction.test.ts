@@ -343,8 +343,10 @@ describe("with the sleep rules", () => {
   });
 
   it("does not lose a click that comes just as the time runs out", async () => {
-    const page = await fixture(a, -1 / 60);
+    const page = await fixture(a, 10);
     try {
+      const until = await page.evaluate(a => Date.parse((window as any).cloudWake.docs[a].wakesOnUseUntil), a);
+      await page.clock.setFixedTime(until + 1_000);
       await page.locator("#composer").click();
       expect(await calls(page)).toHaveLength(1);
     } finally { await page.close(); }
