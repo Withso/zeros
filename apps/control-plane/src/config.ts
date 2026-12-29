@@ -519,6 +519,8 @@ export type CloudV2Config = {
    * Unset uses 4 and 30 (computer.ts CLOUD_V2_AUTOMATIC_BASE_BUDGET). */
   automaticBasePerHour?: number;
   automaticBasePerDay?: number;
+  /** CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED. Reuse healthy images across worker releases for up to a week. */
+  weeklyBaseRefresh?: boolean;
   /** CLOUD_V2_SHARED_BASE_SNAPSHOT when it names a snapshot: the Boat named snapshot organizations
    * without an install script start from when ready copies are on. Unset (or off),
    * each organization builds its own base. */
@@ -732,6 +734,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   const backupForks = env.CLOUD_V2_RETENTION_BACKUP_FORKS_PER_HOUR?.trim();
   if (backupForks && (!/^\d{1,3}$/.test(backupForks) || Number(backupForks) < 1 || Number(backupForks) > 200))
     throw new Error("Invalid environment: CLOUD_V2_RETENTION_BACKUP_FORKS_PER_HOUR must be an integer from 1 to 200");
+  const weeklyBaseRefresh = env.CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED?.trim().toLowerCase();
+  if (weeklyBaseRefresh && !["true", "false"].includes(weeklyBaseRefresh)) throw new Error("Invalid environment: CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED must be true or false");
   const sharedBaseSetting = env.CLOUD_V2_SHARED_BASE_SNAPSHOT?.trim() || undefined;
   if (sharedBaseSetting && sharedBaseSetting !== "off" && sharedBaseSetting !== "auto" && !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(sharedBaseSetting))
     throw new Error("Invalid environment: CLOUD_V2_SHARED_BASE_SNAPSHOT must be a Boat snapshot name, off or auto");
@@ -871,6 +875,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     ...(maintenancePerHour ? { maintenancePerHour } : {}), ...(maintenancePerDay ? { maintenancePerDay } : {}),
     ...(automaticBasePerHour ? { automaticBasePerHour } : {}), ...(automaticBasePerDay ? { automaticBasePerDay } : {}),
     ...(sharedBaseSnapshot ? { sharedBaseSnapshot } : {}),
+    weeklyBaseRefresh: weeklyBaseRefresh === "true",
     sharedBaseOverride,
     asyncCreate: asyncCreate !== "false",
     executionAuthCache: executionAuthCache as "off" | "shadow" | "on",

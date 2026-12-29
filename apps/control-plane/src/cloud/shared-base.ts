@@ -1,14 +1,14 @@
-// Zeros's shared standard base: one Boat named snapshot per worker runtime with the runtime and Git LFS on Boat's stock
+// Zeros's shared standard base: a named snapshot with the runtime and Git LFS on Boat's stock
 // image, and nothing private (no source, no credentials, no token). Organizations without an install script start
-// from it, so they need no machine of their own. The builder makes it for the channel's pinned runtime whatever
-// CLOUD_V2_READY_COPIES_ENABLED says; CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off.
+// from it, so they need no machine of their own. With weekly refresh, a newer runtime can reuse it for up to seven days.
+// CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off, independently of ready copies.
 // Every name is recorded in cloud_v2_shared_bases (0268) before its save, and deleted only when nothing refers to it.
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { withSystemTx, type Tx } from "../db.js";
 import type { CloudV2SharedBaseOverride } from "../config.js";
 import { deleteBoatMachine, type CloudV2Compute } from "./boat.js";
-import { installBase } from "./computer.js";
+import { installBase, reusableBaseRuntime } from "./computer.js";
 import { cloudV2BoatSnapshotName, cloudV2ResourcePrefix, cloudV2SandboxName, cloudV2SharedBaseName, cloudV2SharedSnapshotReference, cloudV2SnapshotName, type CloudV2ResourceOwner } from "./resource-names.js";
 import { buildClaimAllowed } from "./runtime-build-drain.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
@@ -57,6 +57,13 @@ const leftoverWhere = (prefix: SqlFragment, channel: SqlFragment) => sql`starts_
 /** The current base as state() reads it: the newest ready base of this runtime, else of any runtime. */
 const currentReady = (prefix: SqlFragment, channel: SqlFragment, runtime: SqlFragment) => sql`(SELECT name FROM cloud_v2_shared_bases
   WHERE starts_with(name, ${prefix}) AND channel = ${channel} AND state = 'ready' ORDER BY runtime_sha256 = ${runtime} DESC, ready_at DESC, name DESC LIMIT 1)`;
+/** A fallback can keep serving after the newest image was lost. In that
+ * case rebuild immediately, even if the fallback itself is still fresh. */
+const reusableSharedBase = (prefix: SqlFragment, channel: SqlFragment, runtime: SqlFragment, now: SqlFragment) => sql`
+  SELECT s.name FROM cloud_v2_shared_bases s WHERE s.name = ${currentReady(prefix, channel, runtime)}
+    AND ${reusableBaseRuntime(sql`s.runtime_sha256`, sql`s.ready_at`, now)}
+    AND NOT EXISTS (SELECT 1 FROM cloud_v2_shared_bases lost WHERE starts_with(lost.name, ${prefix}) AND lost.channel=${channel}
+      AND lost.missing_at > s.ready_at AND (lost.runtime_sha256 = ${runtime} OR lost.ready_at > s.ready_at))`;
 /** Organizations whose live build is a shared base other than `current` (repointOrganizations), with nothing queued. */
 const repointFrom = (current: SqlFragment) => sql`FROM cloud_v2_computers c
      JOIN cloud_v2_computer_builds b ON b.id = c.active_build_id AND b.org_id = c.org_id AND b.state = 'succeeded' AND b.base_shared
@@ -68,7 +75,7 @@ const HEARTBEAT_MS = 60_000;
 /** How long the resolver keeps an answer. */
 export const SHARED_BASE_CACHE_MS = 60_000;
 
-export type SharedBaseScope = { channel: string; owner?: CloudV2ResourceOwner | undefined };
+export type SharedBaseScope = { channel: string; owner?: CloudV2ResourceOwner | undefined; weeklyRefresh?: boolean };
 export function sharedBasePrefix(scope: SharedBaseScope): string {
   return `${cloudV2ResourcePrefix(scope.channel, scope.owner)}base-`;
 }
@@ -128,6 +135,11 @@ export class CloudV2SharedBases {
     if (ready) return { kind: "exists", name: ready.name };
     const building = rows.find(row => row.state === "building");
     if (building) return { kind: "building", name: building.name };
+    if (scope.weeklyRefresh) {
+      const reuse = reusableSharedBase(sql`$1`, sql`$2`, sql`$3`, sql`$4::timestamptz`);
+      const serving = (await tx.query<{ name: string }>(reuse.text, [prefix, scope.channel, runtimeSha256, now])).rows[0];
+      if (serving) return { kind: "exists", name: serving.name };
+    }
     const last = rows[0];
     if (last?.state === "failed" && last.next_attempt_at && last.next_attempt_at > now)
       return { kind: "backoff", name: last.name, nextAttemptAt: last.next_attempt_at };
@@ -499,7 +511,7 @@ export type SharedBaseSweepDeps = SharedBaseBuildDeps & {
 
 /**
  * The builder's claim, each tick, whenever cloud is enabled on the channel, whatever CLOUD_V2_READY_COPIES_ENABLED
- * says: this runtime's base is built once (one builder machine per runtime release), retried after its backoff.
+ * says. A new runtime can reuse a recent base with weekly refresh on. Failures keep their backoff.
  * Off (CLOUD_V2_SHARED_BASE_SNAPSHOT=off) builds nothing; a pinned name still builds, ready for when the pin goes.
  * A claimed build runs to its end here (minutes): the builder runs this beside admission, never before it.
  */
@@ -741,12 +753,13 @@ export class CloudV2SharedBaseSweeper {
     const repoint = repointFrom(deps.override?.kind === "name" ? SqlFragment.text(deps.override.name, NAME) : current);
     if (!sharedBaseBuilds(deps.scope, deps.override)) return anyRow([repoint]);
     const rows = sql`FROM cloud_v2_shared_bases WHERE starts_with(name, ${prefix}) AND channel = ${channel}`;
+    const reuse = deps.scope.weeklyRefresh ? sql`AND NOT EXISTS (${reusableSharedBase(prefix, channel, runtime, SqlFragment.timestamp(now))})` : sql``;
     const runtimeRows = sql`${rows} AND runtime_sha256 = ${runtime}`;
     return anyRow([sql`FROM cloud_v2_shared_bases WHERE ${interruptedWhere(prefix)}`, sql`FROM cloud_v2_shared_bases WHERE ${leftoverWhere(prefix, channel)}`,
       // A claim (CloudV2SharedBases.decide): no ready or building base of this runtime, not in a failed build's backoff,
       // and rebuilds left. The backoff is read on the claimant's clock, to the millisecond its Date holds.
       sql`FROM (SELECT 1) one WHERE NOT EXISTS (SELECT 1 ${runtimeRows} AND state IN ('ready', 'building'))
-        AND NOT EXISTS (SELECT 1 FROM (SELECT state, next_attempt_at, rebuild ${runtimeRows} ORDER BY rebuild DESC LIMIT 1) last
+        ${reuse} AND NOT EXISTS (SELECT 1 FROM (SELECT state, next_attempt_at, rebuild ${runtimeRows} ORDER BY rebuild DESC LIMIT 1) last
           WHERE (last.state = 'failed' AND date_trunc('milliseconds', last.next_attempt_at) > ${SqlFragment.timestamp(now)})
             OR last.rebuild >= 999)`,
       // A supersession (supersede): another ready base not superseded, or the current one still superseded.

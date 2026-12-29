@@ -284,6 +284,14 @@ it("keeps account-stream content off until a deployment enables it, and refuses 
   expect(() => loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_WAKES: "true" })).toThrow("CLOUD_V2_ACCOUNT_STREAM_WAKES");
 });
 
+it("weekly base refresh is opt-in", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.weeklyBaseRefresh).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED: " TRUE " }).cloudV2?.weeklyBaseRefresh).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED: "yes" })).toThrow("CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED");
+});
+
 it("keeps ready copies off until a deployment enables them, and validates the shared base", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

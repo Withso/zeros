@@ -343,7 +343,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const proxyBase = `${v2.apiUrl}${CLOUD_V2_PROXY_PREFIX}`;
   // Zeros's shared base for the pinned runtime (shared-base.ts): the builder makes it whatever the ready-copies switch
   // says; CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off. Read through one resolver (cached a minute).
-  const sharedBaseScope = { channel: config.deploymentChannel, owner };
+  const weeklyRefresh = !preview && v2.weeklyBaseRefresh === true;
+  const sharedBaseScope = { channel: config.deploymentChannel, owner, weeklyRefresh };
   const sharedBases = new CloudV2SharedBases(pool);
   const sharedBase = new CloudV2SharedBaseResolver(sharedBases, { ...sharedBaseScope, runtimeSha256: runtime.sha256, override: v2.sharedBaseOverride ?? null });
   // Whether Boat has a shared base, asked at most once a minute per name (a base made from it costs no machine).
@@ -359,7 +360,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const verifiedPreview = preview && config.deploymentChannel === "development" && v2.boat.preview?.id === preview.id ? preview : undefined;
   const previewBotHomes = !!verifiedPreview && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
   const computers = new CloudV2Computers(pool, lockPool, github.resolveRepository, github.resolveRecentRepository,
-    { readyCopies: v2.readyCopies === true, previewBotHomes, sharedBase,
+    { readyCopies: v2.readyCopies === true, previewBotHomes, sharedBase, weeklyRefresh,
       ...(v2.readyCopies === true ? { sharedBaseAvailable, runtimeSha256: runtime.sha256 } : {}),
       ...(v2.automaticBasePerHour || v2.automaticBasePerDay ? { automaticBaseBudget: { perHour: v2.automaticBasePerHour ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perHour,
         perDay: v2.automaticBasePerDay ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perDay } } : {}) });
@@ -1186,7 +1187,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       if (readyCopyBuilder) await readyCopyBuilder.baseActivated(organizationId, reason);
       else await readyCopies.markStale(organizationId);
     } } : {}),
-    // The shared base: built for each pinned runtime, organizations re-pointed onto it, missing ones repaired, old ones
+    // The shared base: refreshed when due, organizations re-pointed onto it, missing ones repaired, old ones
     // deleted once nothing refers to them, and Boat's named snapshots inventoried daily (shared-base.ts).
     sharedBases: new CloudV2SharedBaseSweeper({ bases: sharedBases, compute, pool, scope: sharedBaseScope, runtime, publicKeys: signer.publicKeys,
       workerWatchdog: v2.workerWatchdog === true, designPreview: v2.directDesign === true,

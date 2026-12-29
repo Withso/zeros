@@ -367,6 +367,37 @@ d("cloud v2 shared base sweeps", () => {
     const sweeper = (sha256: string, extra: Partial<SharedBaseSweepDeps> = {}) => new CloudV2SharedBaseSweeper({ ...deps(sha256, extra), now: () => clock });
     beforeEach(() => { clock = 0; });
 
+    it("weekly base refresh uses the same seven-day boundary for the probe and the locked claim", async () => {
+      const a = await built(A), since = (await bases.row(a))!.ready_at!.getTime();
+      const before = new Date(since + 7 * 86_400_000 - 1), boundary = new Date(before.getTime() + 1);
+      const scope = { channel: "alpha", weeklyRefresh: true };
+      const at = async (sha: string, now: Date) => (await pool.query(
+        `SELECT (${sweeper(sha, { scope }).due(now).text}) AS due`)).rows[0].due;
+      expect(await at(B, before)).toBe(false);
+      expect(await bases.plan(scope, B, before)).toEqual({ kind: "exists", name: a });
+      expect(await bases.claim(scope, B, before)).toEqual({ kind: "exists", name: a });
+      expect(await bases.plan({ channel: "alpha" }, B, before)).toMatchObject({ kind: "claimed" });
+      expect(await at(A, boundary)).toBe(false);
+      expect(await at(B, boundary)).toBe(true);
+      expect(await bases.claim(scope, B, boundary)).toMatchObject({ kind: "claimed" });
+    });
+
+    it("weekly base refresh does not suppress a block or the replacement of a lost image", async () => {
+      await built(A);
+      const scope = { channel: "alpha", weeklyRefresh: true };
+      expect(await due(sweeper(B, { scope }))).toBe(false);
+      await pool.query("INSERT INTO cloud_v2_released_runtimes (sha256,blocked_at) VALUES ($1,now())", [A]);
+      expect(await due(sweeper(B, { scope }))).toBe(true);
+      expect((await claimSharedBaseBuild(deps(B, { scope }))).code).toBe("shared_base_ready");
+      await pool.query("UPDATE cloud_v2_released_runtimes SET blocked_at=NULL");
+      boat.snapshots.delete(name(B));
+      expect((await checkMissingSharedBases(deps(B, { scope }))).missing).toEqual([]);
+      expect((await checkMissingSharedBases(deps(B, { scope }))).missing).toEqual([name(B)]);
+      // A can serve while B is rebuilt, but its age cannot hide B's loss.
+      expect(await due(sweeper(B, { scope }))).toBe(true);
+      expect((await claimSharedBaseBuild(deps(B, { scope }))).code).toBe("shared_base_ready");
+    });
+
     it("is false once the runtime's base is ready and current, and a probed tick then touches neither the rows nor Boat", async () => {
       const a = await built(A);
       await onShared(a);
