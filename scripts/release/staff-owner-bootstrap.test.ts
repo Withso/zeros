@@ -359,8 +359,13 @@ describe("one-time owner login and audited staff operation", () => {
 describe("first owner bootstrap", () => {
   it("requires two distinct valid secrets only for the first pair", () => {
     expect(() => staffOwnerBootstrapConfig(env(), event())).not.toThrow();
-    expect(() => staffOwnerBootstrapConfig(env(), event(first))).toThrow(/second account/i);
-    expect(() => staffOwnerBootstrapConfig({ ...env(), STAFF_EXPECTED_EMAIL: "" }, event(first))).toThrow(/first account/i);
+    for (const name of ["STAFF_EXPECTED_EMAIL", "STAFF_DEVELOPER_EMAIL"]) {
+      for (const value of [undefined, "", "invalid"]) {
+        const secrets = { ...env(), STAFF_DEVELOPER_EMAIL: "developer@example.test", [name]: value };
+        expect(() => staffOwnerBootstrapConfig(secrets, event(first)))
+          .toThrow(`The secret ${name} is missing or isn't an address.`);
+      }
+    }
     expect(() => staffOwnerBootstrapConfig({ ...env(), STAFF_DEVELOPER_EMAIL: " OWNER@example.test " }, event(first))).toThrow(/different/i);
   });
 

@@ -447,8 +447,8 @@ export interface FirstStaffRequest {
 
 // Only fixed messages are safe to return to the public workflow.
 export const firstStaffRefusals = {
-  firstAccount: "The first account must match exactly one active account.",
-  secondAccount: "The second account must match exactly one active account.",
+  firstAccount: "No active account fits the first address. Sign in with it once, then try again.",
+  secondAccount: "No active account fits the second address. Sign in with it once, then try again.",
   firstIdentity: "The first account needs a confirmed WorkOS sign-in with the same address.",
   secondIdentity: "The second account needs a confirmed WorkOS sign-in with the same address.",
   different: "The two accounts must have different addresses.",

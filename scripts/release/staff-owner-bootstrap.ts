@@ -10,10 +10,12 @@ const providerId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const counter = z.string().regex(/^[1-9]\d{0,19}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const failures = ["configuration", "intent", "source", "approval", "identity", "journal", "create", "role", "staff", "database", "cleanup", "recovery", "cancelled",
-  "firstAccount", "secondAccount", "firstIdentity", "secondIdentity", "different", "outsideStaff", "secondOwner",
+  "firstSecret", "secondSecret", "firstAccount", "secondAccount", "firstIdentity", "secondIdentity", "different", "outsideStaff", "secondOwner",
   "removal", "approvalChanged", "identifiers", "operation"] as const;
 const messages: Partial<Record<typeof failures[number], string>> = {
   ...firstStaffRefusals,
+  firstSecret: "The secret STAFF_EXPECTED_EMAIL is missing or isn't an address.",
+  secondSecret: "The secret STAFF_DEVELOPER_EMAIL is missing or isn't an address.",
   identifiers: "Leave all three identifiers empty for first-owner.",
   operation: "Removal requires first-owner.",
 };
@@ -86,7 +88,7 @@ export function staffOwnerBootstrapConfig(env: NodeJS.ProcessEnv, event: unknown
   const email = z.string().trim().email().max(320).toLowerCase();
   const expectedEmail = email.safeParse(env.STAFF_EXPECTED_EMAIL);
   if (!expectedEmail.success) {
-    if (basis === "first-owner") throw new StaffOwnerBootstrapError("firstAccount");
+    if (basis === "first-owner") throw new StaffOwnerBootstrapError("firstSecret");
     return reject();
   }
   const target = (() => {
@@ -95,7 +97,7 @@ export function staffOwnerBootstrapConfig(env: NodeJS.ProcessEnv, event: unknown
       return { basis, subjectUserId, actorUserId, ownerOrganizationId } as const;
     }
     const second = email.safeParse(env.STAFF_DEVELOPER_EMAIL);
-    if (!second.success) throw new StaffOwnerBootstrapError("secondAccount");
+    if (!second.success) throw new StaffOwnerBootstrapError("secondSecret");
     if (expectedEmail.data === second.data) throw new StaffOwnerBootstrapError("different");
     return { basis, change, developerEmail: second.data } as const;
   })();

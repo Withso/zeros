@@ -131,14 +131,14 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("first platform owner and develo
   it("requires two different addresses and rechecks both before writing", async () => {
     const { first, second, grant } = await pair();
     await expect(plan({ ...grant, developerEmail: first.email })).rejects.toThrow(/different/i);
-    await expect(plan({ ...grant, expectedEmail: "absent@example.test" })).rejects.toThrow(/first account/i);
+    await expect(plan({ ...grant, expectedEmail: "absent@example.test" })).rejects.toThrow("No active account fits the first address. Sign in with it once, then try again.");
     const planned = await plan(grant);
     await pool.query("UPDATE user_identities SET email_verified_at=NULL WHERE user_id=$1", [second.id]);
     await expect(apply(grant, planned.approval!)).rejects.toThrow(/second account.*sign-in/i);
     await pool.query("UPDATE user_identities SET email_verified_at=now(),email_at_link='other@example.test' WHERE user_id=$1", [second.id]);
     await expect(plan(grant)).rejects.toThrow(/second account.*sign-in/i);
     await pool.query("UPDATE users SET deleted_at=now(),auth_status='deleted' WHERE id=$1", [second.id]);
-    await expect(plan(grant)).rejects.toThrow(/second account/i);
+    await expect(plan(grant)).rejects.toThrow("No active account fits the second address. Sign in with it once, then try again.");
     expect((await rights(first.id)).pro).toBe(false);
     expect(await audit()).toHaveLength(0);
   });
