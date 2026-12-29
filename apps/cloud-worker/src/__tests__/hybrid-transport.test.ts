@@ -18,7 +18,7 @@ import * as notifyProtocol from "@zeros/protocol/notify-user";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
-async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
+async function fixture(options: { firstWordsUntil?: number; hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
   eventResult?: (event: any) => unknown; batchStatus?: (body: any, encoding: string | null) => number | undefined; activityStatus?: (body: any) => number | undefined;
   activityPrompts?: boolean; waitingConfirmed?: (body: any) => boolean;
   /** The control plane is unreachable: every route answers 503 (the request is still recorded, with `down`). */
@@ -43,7 +43,7 @@ async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) 
       ...(path === "batch" ? { bytes: typeof init!.body === "string" ? Buffer.byteLength(init!.body) : (init!.body as Uint8Array).byteLength } : {}) });
     if (options.down?.()) { requests.at(-1)!.down = true; return new Response(null, { status: 503 }); }
     if (path === "hello") await options.hello;
-    if (path === "hello" || path === "config") return Response.json({ config: { ...config, ...options.config, loginRevision: revision } });
+    if (path === "hello" || path === "config") return Response.json({ firstWordsUntil: options.firstWordsUntil, config: { ...config, ...options.config, loginRevision: revision } });
     const activityStatus = path === "activity" && options.activityStatus?.(body);
     if (activityStatus) return new Response(null, { status: activityStatus });
     if (path === "activity") return Response.json({ state: "running", loginRevision: revision,
@@ -389,6 +389,21 @@ it("holds dial-in config and app admission until the initial HTTPS hello has bee
     expect(f.incoming.filter(frame => frame.t === "config").map(frame => frame.loginRevision)).toEqual(["0", "1"]);
   } finally { release(); socket.terminate(); }
 });
+it("sends one authenticated first-words notice only when invited, and tolerates a missing route", async () => {
+  const { transport, requests } = await fixture({ firstWordsUntil: 90_000 });
+  const deliveryId = randomUUID();
+  expect(transport.firstWordsUntil).toBe(90_000);
+  transport.reportFirstWords(deliveryId);
+  transport.reportFirstWords(randomUUID());
+  await expect.poll(() => requests.filter(r => r.path === "first-words"))
+    .toEqual([{ path: "first-words", body: { deliveryId }, authorized: true }]);
+  const legacy = await fixture();
+  expect(legacy.transport.firstWordsUntil).toBeUndefined();
+  legacy.transport.reportFirstWords(deliveryId);
+  await legacy.transport.promptRequest("pull", { waitMs: 0 });
+  expect(legacy.requests.some(r => r.path === "first-words")).toBe(false);
+});
+
 it("registers its process boot and rereads the worker credential on every HTTP call", async () => {
   const f = await fixture();
   expect(f.requests[0]).toMatchObject({ path: "hello", body: { protocol: 2, runtimeSha256: "a".repeat(64) }, authorized: true });
@@ -565,7 +580,7 @@ it("ignores an older control plane that rejects a newer timing phase", async () 
 });
 it("advertises outbox support without changing the strict hello body, and rereads credentials on pull", async () => {
   const f = await fixture();
-  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("cut-revision-v1,attachment-resume-v1,file-sizes-v1,interaction-result-v1,merge-preview-v1,setup-rerun-v1,mcp-form-fields-v1,context-compact-v1,repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,prompt-speed-v1,dev-fixture-git-v1,live-waiting-v1,plan-usage-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1,bot-parent-v1,bot-projects-v1,bot-claude-56-v1,sync-repositories-v1,file-link-v1,file-link-v2,device-commands-v1,workspace-commands-v1,agent-handovers-v1");
+  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("cut-revision-v1,attachment-resume-v1,file-sizes-v1,interaction-result-v1,merge-preview-v1,setup-rerun-v1,mcp-form-fields-v1,context-compact-v1,repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,prompt-speed-v1,dev-fixture-git-v1,live-waiting-v1,plan-usage-v1,mcp-keep-running-v1,mcp-off-here-v1,mcp-tool-permissions-v1,mcp-member-tool-rules-v1,mcp-always-allow-v1,mcp-tool-account-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2,prompt-sender-name-v1,review-effort-v1,repository-run-actions-v1,bot-parent-v1,bot-projects-v1,bot-claude-56-v1,bot-claude-reply-v1,sync-repositories-v1,file-link-v1,file-link-v2,device-commands-v1,workspace-commands-v1,agent-handovers-v1");
   expect(Object.keys(f.requests[0]!.body).sort()).toEqual(["bootId", "protocol", "runtimeSha256"]);
   await f.rotate();
   vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {

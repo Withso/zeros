@@ -334,6 +334,13 @@ export class HybridTransport implements Transport {
     if (response.ok !== true) throw new Error("Bot delivery not confirmed.");
   }
 
+  firstWordsUntil?: number;
+  reportFirstWords(deliveryId: string): void {
+    if (this.firstWordsUntil === undefined) return;
+    this.firstWordsUntil = undefined;
+    void this.request("first-words", { deliveryId }, undefined, 3000).catch(() => {});
+  }
+
   async promptRequest(operation: PromptOperation, body: unknown, signal?: AbortSignal, reuseContextId?: string): Promise<unknown> {
     // turn-events-v1: an outcome rides in the next history batch (401 is handled where the batch settles).
     const overloaded = operation === "outcome" && (body as { modelOverloaded?: unknown } | null)?.modelOverloaded === true;
@@ -668,6 +675,7 @@ export class HybridTransport implements Transport {
       if (!this.registered) {
         this.helloSequence++; this.mark("worker_hello_sent");
         const reply = await this.request("hello", helloBody(this.options.runtimeSha256, this.bootId), undefined, 30_000);
+        if (typeof reply.firstWordsUntil === "number" && Number.isSafeInteger(reply.firstWordsUntil)) this.firstWordsUntil = reply.firstWordsUntil;
         this.mark("worker_hello_acked");
         this.registered = true;
         await this.handlers!.open();
