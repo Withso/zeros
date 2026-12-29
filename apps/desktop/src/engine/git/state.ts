@@ -15,7 +15,7 @@
 // recovered by the legacy scan for back-compat.
 
 import { GitError } from "./errors";
-import { canonicalRepoRoot, ensureReposFromWorkspaces, workspaceRepoSlug } from "../db/projects";
+import { canonicalRepoRoot, workspaceRepoSlug } from "../db/projects";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import {
@@ -1243,7 +1243,6 @@ function recoverSeed(file: string, checkout?: string): boolean {
     const repoSlug = recoveredRepositorySlug(seed.repoSlug ?? path.basename(path.dirname(folder)));
     if (!repoSlug) return false;
     const ownership = recoveredWorkspaceOwnership(seed);
-    if (ownership.placement === "local" && adoptedPathOwner(folder)) return false;
     insertWorkspace({
       id: seed.id,
       kind: seed.kind === "design" ? "design" : "code",
@@ -1304,8 +1303,7 @@ function seedFromRoot(root: string): { inserted: number; skipped: number } {
  *  equal, e.g. under the test override), so a worktree the Phase-0 relocation
  *  couldn't move is still recovered. Idempotent — existing ids are skipped. */
 export function seedFromDisk(): { inserted: number; skipped: number } {
-  // A restored database may still give two clones the same branch reservation.
-  ensureReposFromWorkspaces([]);
+  open(); // ensure DB exists
   // Primary: the app-data seeds (the current home). Then the legacy in-worktree
   // `.zeros/workspace.json` seeds (older worktrees, pre-retirement) so nothing
   // created before the move is lost.

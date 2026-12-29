@@ -52,7 +52,6 @@ import { isRepo, readOriginUrl, repoSlugFromOriginUrl } from "./repo";
 import {
   HOST_OPERATION_META_KEY,
   hostContainment,
-  checkOfflineBranch,
   clearWorkspaceBranchOwnershipMarker,
   createOwnedWorkspaceBranch,
   getWorkspace,
@@ -534,7 +533,6 @@ async function createWorkspaceFromBranchInner(
       break;
     }
   }
-  if (!host) await checkOfflineBranch(opts.repoRoot, opts.branchName);
   const workspaceId = host?.nativeWorkspaceId ?? generateWorkspaceId(opts.branchName);
   const baseWorkspacePath = managedWorkspacePath(
     opts.repoRoot,
@@ -861,7 +859,6 @@ async function adoptExistingWorktreeInner(
   } catch {
     baseBranch = opts.branchName;
   }
-  await checkOfflineBranch(opts.repoRoot, opts.branchName);
   // The Git identity/base checks above are asynchronous. Recheck exact row
   // ownership immediately before publication so two stale picker actions
   // cannot register the same path/branch under distinct workspace ids.

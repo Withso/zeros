@@ -71,60 +71,103 @@ describe("cross-tool interop", () => {
     }
   });
 
-  it.each(["create", "adopt", "restore"])("refuses %s over a live checkout whose repository link is offline", async action => {
-    const link = path.join(workdir, "link");
+  it.each(["link", "both links", "archive", "pruned", "backlink", "checkout away"])(
+    "keeps the reservation without proof of a distinct repository (%s)", async kind => {
+      const disk = path.join(workdir, "disk"), saved = path.join(disk, "repo");
+      await mkdir(disk);
+      if (kind === "checkout away") await execFileAsync("git", ["clone", "-q", repoRoot, saved]);
+      else await symlink(repoRoot, saved);
+      upsertRepoByRoot({ repoRoot, repoSlug: "api" });
+      openZerosDb().exec("UPDATE repos SET added_at = 1");
+      await execFileAsync("git", ["-C", repoRoot, "branch", "topic"]);
+      if (kind === "checkout away") await execFileAsync("git", ["-C", saved, "branch", "topic"]);
+      const args = { repoRoot: saved, repoSlug: "api", branchName: "topic" };
+      const checkout = path.join(workdir, "checkout");
+      const alias = path.join(disk, "checkout");
+      let id: string;
+      if (kind === "archive") {
+        id = (await createWorkspaceFromBranch(args)).workspaceId;
+        await archiveWorkspace({ workspaceId: id, stashUncommitted: true, keepBranch: true });
+      } else {
+        const folder = kind === "checkout away" ? alias : checkout;
+        await execFileAsync("git", ["-C", saved, "worktree", "add", folder, "topic"]);
+        if (kind === "both links") await symlink(checkout, alias);
+        id = (await adoptExistingWorktree({ ...args, worktreePath: kind === "both links" ? alias : folder })).workspaceId;
+        await writeFile(path.join(folder, "unsaved"), "keep");
+        const admin = path.join(repoRoot, ".git", "worktrees", "checkout");
+        if (kind === "pruned") {
+          await rm(admin, { recursive: true });
+          await writeFile(path.join(folder, ".git"), "gitdir: " + path.relative(folder, admin) + "\n");
+        }
+        if (kind === "backlink") {
+          await writeFile(path.join(folder, ".git"), "gitdir: " + path.join(saved, ".git/worktrees/checkout") + "\n");
+          await writeFile(path.join(admin, "gitdir"), path.relative(admin, path.join(folder, ".git")) + "\n");
+        }
+      }
+      await rename(disk, disk + "-away");
+      upsertRepoByRoot({ repoRoot: saved, repoSlug: "api" });
+      openZerosDb().exec("UPDATE workspaces SET repo_slug = 'api'");
+      closeState();
+      expect(listProjects(listWorkspaces()).map(p => p.repoSlug)).toEqual(["api", "api"]);
+      expect(getWorkspace(id).repoSlug).toBe("api");
+      if (kind === "checkout away") await execFileAsync("git", ["-C", repoRoot, "worktree", "add", checkout, "topic"]);
+      const first = { ...args, repoRoot };
+      await expect(kind === "both links" || kind === "checkout away"
+        ? adoptExistingWorktree({ ...first, worktreePath: checkout }) : createWorkspaceFromBranch(first))
+        .rejects.toMatchObject({ code: "WORKSPACE_ALREADY_EXISTS" });
+      await rename(disk + "-away", disk);
+      expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", kind === "checkout away" ? "api-2" : "api"]);
+      expect(listWorkspaces().map(w => w.id)).toEqual([id]);
+      if (kind === "archive") {
+        expect(getWorkspace(id).archivedAt).not.toBeNull();
+        await execFileAsync("git", ["-C", repoRoot, "show-ref", "--verify", "refs/heads/topic"]);
+      } else expect(await readFile(path.join(getWorkspace(id).path, "unsaved"), "utf8")).toBe("keep");
+    },
+  );
+
+  it("gives two missing paths to one distinct registry the same name", async () => {
+    const disk = path.join(workdir, "disk"), link = path.join(workdir, "link");
+    await execFileAsync("git", ["clone", "-q", repoRoot, disk]);
+    await symlink(disk, link);
     upsertRepoByRoot({ repoRoot, repoSlug: "api" });
-    await execFileAsync("git", ["-C", repoRoot, "branch", "topic"]);
-    const args = { repoRoot, repoSlug: "api", branchName: "topic" };
-    let archive: Awaited<ReturnType<typeof createWorkspaceFromBranch>> | undefined;
-    if (action === "restore") {
-      await execFileAsync("git", ["-C", repoRoot, "branch", "prior"]);
-      archive = await createWorkspaceFromBranch({ ...args, branchName: "prior" });
-      await archiveWorkspace({ workspaceId: archive.workspaceId, stashUncommitted: true, keepBranch: true });
-    }
     openZerosDb().exec("UPDATE repos SET added_at = 1");
-    await symlink(repoRoot, link);
-    const worktreePath = path.join(workdir, "external");
-    await execFileAsync("git", ["-C", link, "worktree", "add", worktreePath, "topic"]);
-    const live = await adoptExistingWorktree({ ...args, repoRoot: link, worktreePath });
-    await writeFile(path.join(worktreePath, "unsaved"), "keep");
-    await rename(link, link + "-away");
-    upsertRepoByRoot({ repoRoot: link, repoSlug: "api-2" });
-    openZerosDb().prepare("UPDATE workspaces SET repo_slug = 'api-2' WHERE id = ?").run(live.workspaceId);
-    if (archive) openZerosDb().prepare("UPDATE workspaces SET branch = 'topic' WHERE id = ?").run(archive.workspaceId);
-    closeState();
-    listProjects([]);
-    const before = listWorkspaces().map(w => w.id);
-    await expect(archive ? restoreWorkspace(archive.workspaceId) : action === "adopt"
-      ? adoptExistingWorktree({ ...args, worktreePath }) : createWorkspaceFromBranch(args))
-      .rejects.toMatchObject({ code: "WORKSPACE_ALREADY_EXISTS" });
-    expect(listWorkspaces().map(w => w.id)).toEqual(before);
-    expect(await readFile(path.join(worktreePath, "unsaved"), "utf8")).toBe("keep");
-    await rename(link + "-away", link);
-    expect(listProjects([]).every(p => p.repoSlug === "api")).toBe(true);
-    expect(listWorkspaces({ repoSlug: "api", archived: false }).map(w => w.id)).toEqual([live.workspaceId]);
-    if (archive) {
-      await restoreWorkspace(archive.workspaceId);
-      expect(getWorkspace(archive.workspaceId).branch).toBe("topic-restored");
+    for (const [i, root] of [disk, link].entries()) {
+      const branchName = "shared-" + i;
+      await execFileAsync("git", ["-C", root, "branch", branchName]);
+      await createWorkspaceFromBranch({ repoRoot: root, repoSlug: "api", branchName });
     }
+    await rename(disk, disk + "-away");
+    for (const root of [disk, link]) upsertRepoByRoot({ repoRoot: root, repoSlug: "api" });
+    openZerosDb().exec("UPDATE repos SET repo_slug = 'api'; UPDATE workspaces SET repo_slug = 'api'");
+    closeState();
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2", "api-2"]);
+    await rename(disk + "-away", disk);
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2", "api-2"]);
+    expect(listWorkspaces({ repoSlug: "api-2" })).toHaveLength(2);
   });
 
-  it("does not adopt the same checkout when both saved links disappeared", async () => {
-    const disk = path.join(workdir, "disk"), link = path.join(disk, "api");
-    const checkout = path.join(workdir, "checkout"), alias = path.join(disk, "checkout");
-    await mkdir(disk);
-    await symlink(repoRoot, link);
-    await execFileAsync("git", ["-C", repoRoot, "worktree", "add", checkout, "-b", "topic"]);
-    await symlink(checkout, alias);
+  it.each(["running", "restart", "older writer"])("brings a second spelling along when a renamed clone returns (%s)", async mode => {
+    const disk = path.join(workdir, "disk"), link = path.join(workdir, "link");
+    await execFileAsync("git", ["clone", "-q", repoRoot, disk]);
+    await symlink(disk, link);
     upsertRepoByRoot({ repoRoot, repoSlug: "api" });
     openZerosDb().exec("UPDATE repos SET added_at = 1");
-    await adoptExistingWorktree({ repoRoot: link, worktreePath: alias, branchName: "topic" });
+    upsertRepoByRoot({ repoRoot: disk, repoSlug: "api" });
+    const ids = [];
+    for (const [i, root] of [disk, link].entries()) {
+      const branchName = "topic-" + i;
+      await execFileAsync("git", ["-C", root, "branch", branchName]);
+      ids.push((await createWorkspaceFromBranch({ repoRoot: root, branchName })).workspaceId);
+    }
+    openZerosDb().exec("UPDATE repos SET repo_slug = 'api'; UPDATE workspaces SET repo_slug = 'api'");
     await rename(disk, disk + "-away");
     closeState();
-    expect(listProjects(listWorkspaces()).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
-    await expect(adoptExistingWorktree({ repoRoot, worktreePath: checkout, branchName: "topic" }))
-      .rejects.toMatchObject({ code: "WORKSPACE_ALREADY_EXISTS" });
-    expect(listWorkspaces()).toHaveLength(1);
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+    await rename(disk + "-away", disk);
+    if (mode === "older writer") openZerosDb().exec("UPDATE repos SET repo_slug = 'api'");
+    if (mode !== "running") closeState();
+    listProjects(listWorkspaces());
+    expect(listWorkspaces({ repoSlug: "api-2" }).map(w => w.id).sort()).toEqual(ids.sort());
   });
 
   it.each(["create", "adopt", "review", "restore"])("can %s while the later clone holding the branch is offline", async action => {
@@ -137,6 +180,11 @@ describe("cross-tool interop", () => {
     }
     const first = { repoRoot, repoSlug: "api", branchName: "topic" };
     const other = await createWorkspaceFromBranch({ ...first, repoRoot: disk });
+    if (action === "review") {
+      const file = path.join(other.path, ".git");
+      const admin = (await readFile(file, "utf8")).trim().slice("gitdir: ".length);
+      await writeFile(file, "gitdir: " + path.relative(other.path, admin) + "\n");
+    }
     await writeFile(path.join(other.path, "unsaved"), "keep");
     const archived = action === "restore" ? await createWorkspaceFromBranch(first) : null;
     if (archived) await archiveWorkspace({ workspaceId: archived.workspaceId, stashUncommitted: true, keepBranch: true });
