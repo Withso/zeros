@@ -561,7 +561,7 @@ it("attributes the end scan after a retry, even with another prompt queued, and 
   expect(await ask()).toMatchObject({ changes: [{ turnId: "first" }, { turnId: "second" }] });
 });
 
-it.each(["same", "different", "interleaved"])("keeps additions separate by answer (%s)", async (scenario) => {
+it.each(["same", "different", "interleaved", "unterminated", "terminated"])("keeps additions separate by answer (%s)", async (scenario) => {
   const { handleDrive } = await import("../drive/window");
   const { randomUUID } = await import("node:crypto");
   const folders = driveFolders()!;
@@ -571,6 +571,10 @@ it.each(["same", "different", "interleaved"])("keeps additions separate by answe
     drive = await store.project(projectForRoot(a)!.canonicalId);
   const add = async (chatId: string, line: string) =>
     (await store.add(drive, "log.md", Buffer.from(line), { who: "agent", chatId }, randomUUID())).saved!;
+  const start = scenario === "unterminated" ? "start" : scenario === "terminated" ? "start\n" : "";
+  const before = start
+    ? (await store.save(drive, "log.md", Buffer.from(start), null, { who: "person" }, randomUUID())).saved!.id
+    : null;
   const q = scenario === "same" ? "p" : "q";
   const endP = await folders.begin(null, a, { chatId: "p", turnId: "one" });
   const first = await add("p", "first");
@@ -592,7 +596,7 @@ it.each(["same", "different", "interleaved"])("keeps additions separate by answe
     expect(one).toEqual([]);
     return;
   }
-  expect(one).toMatchObject([{ before: null, after: first.id }]);
+  expect(one).toMatchObject([{ before, after: first.id }]);
   expect(await handleDrive("drive.undoChange", { ...one[0] }, true)).toMatchObject({ available: true });
-  expect(String(await store.read(store.byPath(drive, "log.md")!.id))).toBe("second\n");
+  expect(String(await store.read(store.byPath(drive, "log.md")!.id))).toBe(start ? "start\nsecond\n" : "second\n");
 });
