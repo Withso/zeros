@@ -217,6 +217,74 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
     }, ID);
     await page.locator('[data-design-frame="home.html"][data-design-preparing]').waitFor();
   };
+  // Keep the original target when a file notice interrupts a command.
+  const releaseRecheck = () => page.evaluate(() => window.__zerosHarnessDesignSurface.lazy.release());
+  const pickAction = () => page.evaluate(id => window.__zerosHarnessDesignSurface.ui.getState().setSelection(id, "home.html", "home-action"), ID);
+  const remaining = () => page.evaluate(() => {
+    const doc = new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html");
+    return ["home-heading", "home-action"].map(id => !!doc.querySelector(`[data-oid="${id}"]`));
+  });
+  await open("&autoLayout&measureManipulation&engineDelayMs=60");
+  await select("home-heading");
+  await holdRecheck();
+  await page.keyboard.press("Delete");
+  await pickAction();
+  await page.keyboard.press("Backspace");
+  await releaseRecheck();
+  await expect.poll(remaining).toEqual([false, false]);
+  await page.keyboard.press("Control+z");
+  await expect.poll(remaining).toEqual([false, true]);
+  await page.keyboard.press("Control+z");
+  await expect.poll(remaining).toEqual([true, true]);
+  check("Delete and Backspace keep their own targets through one recheck, with one undo each", true);
+
+  await open("&autoLayout&measureManipulation&engineDelayMs=60");
+  await select("home-heading");
+  await holdRecheck();
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Escape");
+  await pickAction();
+  await page.keyboard.press("Control+d");
+  await releaseRecheck();
+  await expect.poll(() => page.evaluate(() => window.__zerosHarnessHomeSource().includes("home-action-copy-"))).toBe(true);
+  check("Escape cancels a waiting Delete and a later Duplicate still runs", (await remaining()).every(Boolean));
+
+  await open("&autoLayout&measureManipulation&engineDelayMs=60");
+  await select("home-heading");
+  await holdRecheck();
+  await page.keyboard.press("Delete");
+  await page.evaluate((id) => {
+    const surface = window.__zerosHarnessDesignSurface;
+    const { frames } = surface.snapshots.peekSnapshot(id).data;
+    surface.frames(frames.map(frame => frame.file === "home.html" ? { ...frame, sourceVersion: "c".repeat(24) } : frame));
+    surface.lazy.release();
+  }, ID);
+  await expect(page.locator("[data-sonner-toast]")).toContainText("The frame changed. Try again.");
+  check("a different version refuses Delete once and keeps both layers", (await remaining()).every(Boolean));
+
+  await open("&autoLayout&measureManipulation&engineDelayMs=60");
+  await select("home-heading");
+  await holdRecheck();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(() => navigator.clipboard.writeText("Before Cut"));
+  await page.keyboard.press("Control+x");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("Zeros Design selection:");
+  await releaseRecheck();
+  await expect.poll(remaining).toEqual([false, true]);
+  check("Cut keeps the selected layer on the clipboard through a recheck", true);
+
+  await open("&autoLayout&measureManipulation&engineDelayMs=60");
+  await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setSelectedTargets(id, [
+    { frame: "home.html", nodeId: "home-heading" }, { frame: "pricing.html", nodeId: "pricing-heading" },
+  ], { activeFrame: "home.html" }), ID);
+  await canvas.focus();
+  await holdRecheck();
+  await page.keyboard.press("Control+d");
+  await releaseRecheck();
+  await expect.poll(() => page.evaluate(id => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id]
+    .selectedTargets.map(target => target.nodeId).sort(), ID)).toEqual([expect.stringMatching(/^home-heading-copy-/), expect.stringMatching(/^pricing-heading-copy-/)]);
+  check("Duplicate waits for both selected frames before copying either layer", true);
+
   await open("&autoLayout&measureManipulation&engineDelayMs=60");
   const positions = () => page.evaluate(() => {
     const doc = new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html");
@@ -234,7 +302,7 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await page.keyboard.press("Escape");
   await page.keyboard.press("Shift+ArrowDown");
   await page.keyboard.press("ArrowRight");
-  await page.evaluate(() => window.__zerosHarnessDesignSurface.lazy.release());
+  await releaseRecheck();
   await expect.poll(positions).toEqual([["18px", "30px"], ["198px", "30px"]]);
   await fits("home-heading");
   await fits("home-action");
@@ -255,7 +323,7 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await holdRecheck();
   await page.keyboard.up("ArrowRight");
   await page.keyboard.press("ArrowRight");
-  await page.evaluate(() => window.__zerosHarnessDesignSurface.lazy.release());
+  await releaseRecheck();
   await page.locator('[data-design-frame="home.html"][data-design-preparing]').waitFor({ state: "detached" });
   for (let press = 2; press < 20; press++) await page.keyboard.press("ArrowRight");
   await page.keyboard.up("Control");

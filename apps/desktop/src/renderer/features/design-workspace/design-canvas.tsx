@@ -65,7 +65,7 @@ import {
 } from "@zeros/protocol/design-runtime";
 
 import { designFrameRuntime, waitForDesignFrameRuntime, type DesignFrameRuntimeConnection } from "../../platform/bridge/design-frame-runtime";
-import { applyDesignNodeAction, captureDesignPendingDeletion, runDesignLayersCommand, type DesignPendingDeletion } from "./state/design-node-actions";
+import { applyDesignNodeAction, captureDesignPendingDeletion, runDesignLayersCommand, waitForDesignNodeFrames, type DesignPendingDeletion } from "./state/design-node-actions";
 import {
   designFrame,
   type DesignCanvasFrameWire,
@@ -3038,16 +3038,22 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (later && !queuedNudgeRef.current) queuedNudgeRef.current = { ...later, follows: followedCopyRef.current ?? undefined };
   }, []);
 
+  const nodeCommands = useRef(new AbortController());
+  const cancelWaitingCommands = useCallback(() => {
+    nodeCommands.current.abort();
+    nodeCommands.current = new AbortController();
+  }, []);
+
   const duplicateSelectedNode = useCallback(
     async (duplicateMode: "copy" | "duplicate" = "duplicate"): Promise<boolean> => {
       if (!workspaceId || !folder) return false;
       try {
-        const save = applyDesignNodeAction({ workspaceId, folder, action: "duplicate", copy: duplicateMode === "copy" });
+        const save = applyDesignNodeAction({ workspaceId, folder, signal: nodeCommands.current.signal, action: "duplicate", copy: duplicateMode === "copy" });
         savedEditingSession?.retain(save);
         const copies = (await save)?.copies, { selectedNodeIds } = designWorkspaceView(workspaceId);
         return !!copies && selectedNodeIds.length === copies.length && copies.every((id) => selectedNodeIds.includes(id));
       } catch (error) {
-        toast.error(duplicateMode === "copy" ? "Couldn’t copy the element" : "Couldn’t duplicate the element", { description: errorMessage(error) });
+        toast.error(duplicateMode === "copy" ? "Couldn’t copy the element" : "Couldn’t duplicate the element", { id: `design-duplicate:${workspaceId}`, description: errorMessage(error) });
         return false;
       }
     },
@@ -3248,11 +3254,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
     }
     try {
-      const save = applyDesignNodeAction({ workspaceId, folder, action: "delete", ...(confirmed ? { expect: confirmed } : {}) });
+      const save = applyDesignNodeAction({ workspaceId, folder, signal: nodeCommands.current.signal, action: "delete", ...(confirmed ? { expect: confirmed } : {}) });
       savedEditingSession?.retain(save);
       await save;
     } catch (error) {
-      toast.error("Couldn’t delete the element", { description: errorMessage(error) });
+      toast.error("Couldn’t delete the element", { id: `design-delete:${workspaceId}`, description: errorMessage(error) });
     }
   }, [workspaceId, folder, boundDeleteConfirmable, askBoundDelete, deleteSelectedFrame, savedEditingSession]);
 
@@ -7510,6 +7516,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   useEffect(() => {
     if (!active) return;
     const keyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") cancelWaitingCommands();
       // A held pointer gesture is modal and owns the keyboard while it runs, wherever
       // focus sits (a drag often starts from a Layers selection). Escape aborts it;
       // nothing else may retarget, delete, duplicate or resize the held element. An
@@ -7741,9 +7748,22 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           void waitedMoveRef.current.then(() => viewportRef.current?.dispatchEvent(again));
           return;
         }
+        if (newDesignTab && workspaceId && selectionShortcut !== "cut" && shortcutView.selectedTargets.length > 1) {
+          const across = designAcrossSelection(workspaceId);
+          const checking = across && waitForDesignNodeFrames(workspaceId, across.partly.map(({ frame }) => frame), nodeCommands.current.signal);
+          if (checking) {
+            void checking.then(ready => {
+              if (!ready || !designSelectionUnchangedSince(workspaceId, shortcutView)) return;
+              if (selectionShortcut === "delete") deleteAcrossFrames();
+              else duplicateAcrossFrames();
+            }).catch(error => toast.error(selectionShortcut === "delete" ? "Couldn’t delete everything" : "Couldn’t duplicate everything", { description: errorMessage(error) }));
+            return;
+          }
+        }
         if (selectionShortcut === "cut") {
+          const { signal } = nodeCommands.current;
           void keyboardCutRef.current().then(cut => {
-            if (!cut) return;
+            if (!cut || signal.aborted || !workspaceId || !designSelectionUnchangedSince(workspaceId, shortcutView)) return;
             if (selectedNodeIsTarget) void deleteSelectedNode();
             else if (shortcutFrame) void onDeleteFrame(shortcutFrame);
           });
@@ -8135,6 +8155,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     askRequested,
     deleteSelectedFrame,
     deleteAcrossFrames,
+    cancelWaitingCommands,
     deleteSelectedNode,
     duplicateAcrossFrames,
     duplicateSelectedFrame,
@@ -8209,6 +8230,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         setViewport(workspaceId, settled, canvasPageOwner);
       hitStackGenerationRef.current += 1;
       canvasLifetimeRef.current += 1;
+      cancelWaitingCommands();
       for (const retire of provisionalCopiesRef.current) retire();
       provisionalCopiesRef.current.clear();
       nudgeLifetimeRef.current += 1;
@@ -8217,7 +8239,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       setSelectionOverlaySuppressed(false);
       activateTool("select");
     },
-    [active, canvasDocumentOwner, canvasPageOwner, folder, view.directoryId, workspaceId, activateTool, finishNodeNudge, cancelPendingWheelGesture, setViewport],
+    [active, canvasDocumentOwner, canvasPageOwner, folder, view.directoryId, workspaceId, activateTool, finishNodeNudge, cancelWaitingCommands, cancelPendingWheelGesture, setViewport],
   );
 
   // Hiding keeps the host-owned draft (including IME) mounted. Only a real
