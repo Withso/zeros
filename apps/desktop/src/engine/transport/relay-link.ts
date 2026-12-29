@@ -112,13 +112,18 @@ export function localFrames(socket: Duplex, receive: (value: unknown) => void) {
 }
 
 /** Length-delimited binary records. Bound before allocation even for a one-byte trickle. */
-export function records(socket: Duplex, receive: (bytes: Buffer) => void) {
+export function records(socket: Duplex, receive: (bytes: Buffer) => void, finished?: () => boolean) {
   let frame: Buffer | undefined;
   const header = Buffer.alloc(4);
   let offset = 0;
   return (chunk: Buffer) => {
     try {
       while (chunk.length && !socket.destroyed) {
+        // Even part of another length prefix after a final record is invalid.
+        if (finished?.()) {
+          socket.destroy(new Error("Data after relay close"));
+          return;
+        }
         const target = frame ?? header;
         const n = chunk.copy(target, offset);
         chunk = chunk.subarray(n);

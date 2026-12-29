@@ -90,6 +90,31 @@ it("treats a signed access end as authoritative over Relay", async () => {
   expect(await session.ended).toMatchObject({ state: "access-revoked" });
 });
 
+it("drops an admitted device's queue on revocation and refuses its next connection", async () => {
+  await mf.dispose();
+  await start();
+  onTestFinished(async () => { await mf.dispose(); await start(); });
+  const c = await setup();
+  expect(await (await c.connect()).enableRelay()).toBe(true);
+  expect(c.select("relay")).toBe(true);
+  const session = await c.connect();
+  const pace = c.connector["pace"]!;
+  const original = pace.wait.bind(pace);
+  const wait = vi.spyOn(pace, "wait").mockImplementation((lane, bytes) => lane === "bulk" ? 5000 : original(lane, bytes));
+  const reply = session.read("workspace.list");
+  await expect.poll(() => c.connector["waiting"].bulk.size).toBeGreaterThan(0);
+  c.h.controllers.revoke(c.host.controllerId);
+  await expect.poll(() => c.connector["links"].size).toBe(0);
+  wait.mockRestore();
+  c.connector["flush"]();
+  await session.ended;
+  expect((await reply).ok).toBe(false);
+  await c.authority.flush();
+  expect(await c.controller.connect(HOST)).toMatchObject({ ok: false, reading: { cause: "relay-pass-revoked" } });
+  expect(c.select("ssh")).toBe(true);
+  expect(await c.controller.connect(HOST)).toMatchObject({ ok: false, reading: { state: "access-revoked" } });
+});
+
 it("never opens SSH when Relay goes offline, and lets the same owner select SSH", async () => {
   const c = await setup();
   expect(await (await c.connect()).enableRelay()).toBe(true);

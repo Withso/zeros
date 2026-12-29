@@ -178,6 +178,7 @@ export class HostRelaySockets {
           promote: async stage => {
             if (socket.destroyed || socket.writableEnded || this.control !== control || promoted ||
               (stage === "pairing-verified" ? route.scope !== "pairing" : route.scope !== "session")) throw offline();
+            if (this.questions.size >= relayRequestLimit(control.manyPasses, false)) throw offline();
             promoted = true;
             const answer = await this.ask({ kind: stage, stream: route.stream, generation: route.generation });
             if (socket.destroyed || socket.writableEnded || this.control !== control) throw offline();

@@ -138,7 +138,9 @@ it("keeps revoked recovery passes apart, evicting the earliest to expire", async
   again.host.send({ kind: "revoke", passId: pass.passId });
   expect(await again.host.json()).toMatchObject({ kind: "revoked" });
   const stored = await room.passes();
-  expect(Object.values(stored).filter(Boolean)).toHaveLength(4000);
+  // Count inside the room instead of reading 4,000 values over the test connection.
+  expect((await room.inspect()).passCount).toBe(4000);
+  expect(await room.ledger()).toMatchObject({ live: 0, revoked: 4000 });
   expect(stored[pass.passId]).toBe(true);
   expect(stored[fill("R", 0)]).toBeUndefined();
   expect(stored[fill("R", 1)]).toBe(true);

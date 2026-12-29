@@ -382,6 +382,82 @@ it("routes 32 admissions and leaves all of them up when the room refuses the nex
   expect(peers.filter(peer => !peer.closed).map(peer => peer.info.passId)).toEqual(admitted);
 }, 30_000);
 
+async function heldReply(scope: "pairing" | "reentry") {
+  await mf.dispose();
+  await start();
+  const { options, server, roomTicket, connect, peers, packets } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  const connector = await connect();
+  const client = await open("/stream", await server.issue(scope));
+  const hello = handshake(await client.json());
+  client.binary(hello);
+  await expect.poll(() => packets.length).toBe(1);
+  const peer = peers[0]!;
+  peer.send(hello);
+  await client.receive();
+  if (scope === "pairing") await peer.promote("pairing-verified");
+  const wait = vi.spyOn(connector["pace"]!, "wait").mockReturnValue(5000);
+  const release = () => { wait.mockRestore(); connector["flush"](); };
+  const reply = Buffer.alloc(296);
+  hello.copy(reply);
+  reply[1] = 1;
+  const close = Buffer.from(reply);
+  close[1] = 3;
+  peer.send(reply);
+  await expect.poll(() => connector["waitingBytes"]).toBe(reply.length);
+  return { connector, client, peer, reply, close, release };
+}
+
+it.each(["pairing", "reentry"] as const)("sends the last %s reply and clean close before ending the stream", async scope => {
+  const { connector, client, peer, reply, close, release } = await heldReply(scope);
+  const link = [...connector["links"].values()][0]!;
+  peer.send(close);
+  peer.close();
+  await expect.poll(() => link.socket.destroyed).toBe(true);
+  expect(connector["links"].size).toBe(1);
+  expect(connector["waitingBytes"]).toBeGreaterThanOrEqual(reply.length + close.length);
+  release();
+  expect(Buffer.from(await client.receive() as ArrayBuffer)).toEqual(reply);
+  expect(Buffer.from(await client.receive() as ArrayBuffer)).toEqual(close);
+  expect(await client.json()).toMatchObject({ kind: "relay-notice", code: "ended" });
+  expect(connector["links"].size).toBe(0);
+  expect(connector["waitingBytes"]).toBe(0);
+});
+
+it.each(["interruption", "second close", "data after close", "partial data", "invalid close", "socket error"])("drops a waiting pairing reply on %s", async reason => {
+  const { connector, client, peer, reply, close, release } = await heldReply("pairing");
+  const link = [...connector["links"].values()][0]!;
+  if (reason === "invalid close") {
+    close[2] = 0;
+    peer.send(close);
+  } else if (reason === "partial data" || reason === "socket error") {
+    peer.send(close);
+    await expect.poll(() => link.final).toBe("close");
+    if (reason === "partial data") link.socket.emit("data", Buffer.alloc(1));
+    else link.socket.destroy(new Error("stream ended"));
+  } else if (reason !== "interruption") {
+    peer.send(close);
+    peer.send(reason === "second close" ? close : reply);
+  }
+  peer.close();
+  await expect.poll(() => connector["links"].size).toBe(0);
+  release();
+  expect(await client.json()).toMatchObject({ kind: "relay-notice", code: "ended" });
+  expect(connector["waitingBytes"]).toBe(0);
+});
+
+it.each(["device", "connector"])("drops a clean final reply if the %s leaves before its turn", async side => {
+  const { connector, client, peer, close, release } = await heldReply("reentry");
+  peer.send(close);
+  peer.close();
+  await expect.poll(() => [...connector["links"].values()][0]?.final).toBe("ending");
+  if (side === "device") client.socket.close();
+  else connector.stop();
+  await expect.poll(() => connector["links"].size).toBe(0);
+  expect(connector["waitingBytes"]).toBe(0);
+  release();
+});
+
 it("discards waiting records and commands when their peer goes away", async () => {
   await mf.dispose();
   await start();

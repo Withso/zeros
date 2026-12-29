@@ -30,9 +30,17 @@ async function canonicalPath(candidate: string): Promise<string> {
 }
 
 /** Resolve the repository-global ref/stash namespace without invoking Git while
- * an app mutation is already admitted. Linked worktrees point at a per-worktree
- * gitdir whose `commondir` resolves to the shared repository `.git` directory. */
+ * an app mutation is already admitted. */
 async function repositoryMutationKey(
+  workspacePath: string,
+): Promise<string | null> {
+  const common = await commonGitDirectory(workspacePath);
+  return common && `repository:${common}`;
+}
+
+/** Linked worktrees point at a per-worktree gitdir whose `commondir` resolves to
+ * the shared repository `.git` directory. */
+export async function commonGitDirectory(
   workspacePath: string,
 ): Promise<string | null> {
   const workspace = path.resolve(workspacePath);
@@ -64,7 +72,7 @@ async function repositoryMutationKey(
   } catch {
     // A primary worktree's .git directory is already the common directory.
   }
-  return `repository:${await canonicalPath(commonDir)}`;
+  return canonicalPath(commonDir);
 }
 
 async function withMutationKey<T>(
