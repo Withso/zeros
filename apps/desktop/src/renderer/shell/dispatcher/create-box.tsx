@@ -166,11 +166,13 @@ export function CreateBox({ composer, active, writable, focusOnReady = false, on
                 data-create-submit=""
                 aria-keyshortcuts={sendKey === "enter" ? undefined : sendKeyNames(sendKey).aria}
                 className="h-7 gap-1.5"
+                aria-label={busy ? "Create" : undefined}
+                aria-busy={busy || undefined}
                 disabled={busy || create.disabled}
                 aria-disabled={off ? true : undefined}
               >
                 {busy ? (
-                  <ZerosSpinner size={14} tone="inverted" />
+                  <span aria-hidden="true" className="flex"><ZerosSpinner size={14} tone="inverted" /></span>
                 ) : (
                   <>
                     <span>Create</span>
