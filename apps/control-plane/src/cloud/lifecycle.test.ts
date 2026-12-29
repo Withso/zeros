@@ -1207,8 +1207,8 @@ describe("cloud v2 lifecycle", () => {
     it.each([
       ["the runtime is not in place", { stdout: "zeros-wake-install\n" }],
       ["a later sign-in is there", { stdout: "zeros-wake-late\n" }],
-      ["the command fails", { exitCode: 1, stdout: "" }],
-      ["the command runs out of time", { exitCode: -1, stdout: "", timedOut: true }],
+      ["the command fails", { exitCode: 1, stdout: "zeros-wake-started-pin\n" }],
+      ["the command runs out of time", { exitCode: -1, stdout: "zeros-wake-started-pin\n", timedOut: true }],
     ])("takes the two commands in the same step when %s, with a new check and a new sign-in", async (_name, answer) => {
       const authorizeWorkspace = vi.fn(async () => {}), timing = vi.fn();
       const f = setup([workspace("starting", woken)], { ...on, authorizeWorkspace, timing });
@@ -1294,6 +1294,14 @@ describe("cloud v2 lifecycle", () => {
       expect((f.store as unknown as { replaceLostSandbox: ReturnType<typeof vi.fn> }).replaceLostSandbox).toHaveBeenCalledOnce();
       expect(kinds(f)).not.toContain("one command");
       expect(kinds(f)).toEqual(expect.arrayContaining(["install", "sign-in"]));
+    });
+
+    it("has the watchdog switched on behind the start where it is used", async () => {
+      const f = setup([workspace("starting", woken)], { ...on, workerWatchdog: true });
+      answering(f);
+      await f.lifecycle.tick();
+      expect(f.compute.exec).toHaveBeenCalledExactlyOnceWith("bx_test", wakeWorkerCommand({ token, number: "14", sha256: PIN, publicKeys, watchdog: true,
+        bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } }), 120);
     });
 
     it("reads an answer whose lines end as a terminal's do", async () => {
