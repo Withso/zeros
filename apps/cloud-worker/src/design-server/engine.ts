@@ -2,6 +2,7 @@ import fs from "node:fs";
 import nodePath from "node:path";
 import { DESIGN_PREVIEW_JOB_TIMEOUT_MS } from "@zeros/protocol/design-capture";
 import type { DesignCatalogOwner, DesignCatalogRead } from "@zeros/protocol/design-catalog";
+import { DesignAgentService } from "@zeros/design-engine/agent-service";
 import { DesignCatalogError, DesignCatalogReader, type DesignCatalogAdmission } from "@zeros/design-engine/catalog";
 import { inspectDesignCatalog, readDesignCatalogMetadata } from "@zeros/design-engine/catalog-storage";
 import { noteDesignSnapshotDirectory } from "@zeros/design-engine/change-poller";
@@ -29,7 +30,7 @@ import { MAX_DESIGN_HISTORY_WORKSPACES, pruneWorkspaceDesignFrameHistory, pruneW
 import type { Workspace } from "@zeros/design-engine/host/git";
 import { getWorkspaceById } from "@zeros/design-engine/host/git";
 import { DESIGN_DOCUMENT_MUTATIONS, GIT_MUTATIONS } from "./checkouts";
-import { designHost } from "./host-state";
+import { designCheckouts, designHost } from "./host-state";
 import { DesignPictures, type DesignPictureHost } from "./pictures";
 
 type Snapshot = DesignWorkspaceSnapshot & { protocolCapability: string | null };
@@ -79,6 +80,14 @@ export class DesignEngine {
   private readonly historyLayouts = new WeakMap<WorkspaceDesignHistoryState, { directory: string; generation: string | null }>();
   private readonly routeHost: DesignWorkspaceRouteHost;
   private readonly pictures?: DesignPictures;
+  /** The design tools for the agents on this machine. */
+  readonly agents = new DesignAgentService({
+    checkouts: designCheckouts,
+    prepareBrowser: () => this.pictures?.ready(),
+    record: (root, entry) => this.recordDesignHistory(root, entry),
+    // The canvas reads again once the checkout's watcher reports the files, and must not get what was read before them.
+    changed: fenceDesignSnapshotReads,
+  });
 
   constructor(private readonly options: DesignEngineOptions = {}) {
     this.pictures = options.pictures && new DesignPictures(options.pictures, options.underPressure);
@@ -378,6 +387,7 @@ export class DesignEngine {
   }
 
   private renameDesignHistory(workspacePath: string, rename: DesignDirectoryRename): void {
+    this.agents.renamed(workspacePath, rename);
     const state = this.history.get(nodePath.resolve(workspacePath));
     if (!state) return;
     renameWorkspaceDesignHistory(state, rename);
