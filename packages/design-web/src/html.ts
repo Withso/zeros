@@ -5,6 +5,7 @@ import {
   type ParserError,
 } from "parse5";
 import postcss from "postcss";
+import selectorParser from "postcss-selector-parser";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import {
@@ -491,6 +492,117 @@ function duplicateIdentity(
   return designNodeIdSchema.parse(candidate);
 }
 
+/** Give each copy its own editable rule. Reusing a selector list makes the
+ * editor treat an individual declaration as shared and prevents removals. */
+export function remapDesignSelectors(css: string, ids: ReadonlyMap<string, string>, keepOriginal: boolean): string {
+  if (!ids.size || !/data-(?:oid|zd-part)/i.test(css)) return css;
+  let sheet: postcss.Root;
+  try { sheet = postcss.parse(css); } catch { return css; }
+
+  function replace(target: selectorParser.Selector) {
+    let changed = false;
+    let positive = false;
+    target.walkAttributes(attribute => {
+      if (!/^(data-oid|data-zd-part)$/i.test(attribute.attribute) || attribute.operator !== "=" || !attribute.value) return;
+      const next = ids.get(attribute.value);
+      if (!next) return;
+      let parent = attribute.parent;
+      while (parent && !(parent.type === "pseudo" && parent.value === ":not")) parent = parent.parent;
+      if (!parent) positive = true;
+      const escaped = next.replace(/["\\<]/g, character => character === "<" ? "\\3c " : "\\" + character);
+      attribute.setValue(next, { quoteMark: '"' });
+      attribute.setPropertyAndEscape("value", next, '"' + escaped + '"');
+      changed = true;
+    });
+    return { changed, positive };
+  }
+
+  function rewrite(rule: postcss.Rule, duplicate: boolean) {
+    if (!/data-(?:oid|zd-part)/i.test(rule.selector)) return;
+    const exact = /^\[data-oid="([a-zA-Z0-9_.:-]+)"\]$/.exec(rule.selector);
+    if (exact && !ids.has(exact[1]!)) return;
+    let selectors: selectorParser.Root;
+    try { selectors = selectorParser().astSync(rule.selector); } catch { return; }
+    const copies: string[] = [];
+    let changed = false;
+    for (const selector of selectors.nodes) {
+      if (!duplicate) {
+        if (replace(selector).changed) changed = true;
+        continue;
+      }
+      const copy = selector.clone();
+      // An exclusion such as b:not([data-oid=label]) must exclude both
+      // labels. A second rule would make the first label match again.
+      const result = replace(copy);
+      if (!result.changed) continue;
+      if (result.positive) {
+        copies.push(copy.toString().trim());
+      } else {
+        selector.walkPseudos(pseudo => {
+          if (pseudo.value !== ":not") return;
+          for (const branch of [...pseudo.nodes]) {
+            const extra = branch.clone();
+            if (replace(extra).changed) {
+              pseudo.append(extra);
+              changed = true;
+            }
+          }
+        });
+      }
+    }
+    if (changed) rule.selector = selectors.toString();
+    if (copies.length) {
+      const copy = rule.cloneAfter({ selector: copies.join(", ") });
+      copy.walkRules(child => { rewrite(child, false); });
+      return false;
+    }
+  }
+  // Walk only the input rules. A cloned subtree has already been remapped.
+  const rules: postcss.Rule[] = [];
+  sheet.walkRules(rule => { rules.push(rule); });
+  const copied = new Set<postcss.Container>();
+  for (const rule of rules) {
+    let parent: postcss.Container | postcss.Document | undefined = rule.parent;
+    while (parent && !(parent.type === "rule" && copied.has(parent))) parent = parent.parent;
+    if (!parent && rewrite(rule, keepOriginal) === false) copied.add(rule);
+  }
+  return sheet.toString();
+}
+
+export function remapDesignStyleElements(
+  source: string, ids: ReadonlyMap<string, string>, keepOriginal: boolean,
+  transfer?: DesignCopyStyles,
+): string {
+  if (!ids.size || !/<style\b/i.test(source)) return source;
+  const root = parse(source, { sourceCodeLocationInfo: true });
+  const edits: Array<{ start: number; end: number; text: string }> = [];
+  for (const element of designElements(root)) {
+    if (element.tagName !== "style") continue;
+    // A style inside the subtree already travels in the remapped fragment.
+    // Only sheets outside it need extra rules beside the originals.
+    if (keepOriginal) {
+      let parent = element.parentNode;
+      while (parent) {
+        if ("tagName" in parent && ids.has(oid(parent) ?? "")) break;
+        parent = "tagName" in parent ? parent.parentNode :
+          parent.nodeName === "#document-fragment" ? designShadowHostOfContent(parent) : null;
+      }
+      if (parent) continue;
+    }
+    const location = element.sourceCodeLocation;
+    if (!location?.startTag || !location.endTag) continue;
+    const start = location.startTag.endOffset, end = location.endTag.startOffset;
+    const css = source.slice(start, end);
+    // Shadow sheets already have their own boundary.
+    let parent = element.parentNode;
+    while (parent && "tagName" in parent) parent = parent.parentNode;
+    const text = transfer && parent?.nodeName !== "#document-fragment"
+      ? transfer.css(css) : remapDesignSelectors(css, ids, keepOriginal);
+    if (text !== css) edits.push({ start, end, text });
+  }
+  return applySourceEdits(source, edits);
+}
+
 /** Duplicate one authored subtree immediately after itself. Every identity in
  * the clone is replaced before insertion so the resulting document remains
  * addressable without a follow-up healing pass. */
@@ -499,11 +611,20 @@ export function mutateDesignNodeDuplicateSource(
   nodeId: string,
   rawDuplicateNodeId: string,
 ): string {
-  const { fragment, offset } = designDuplicateReader(source)(nodeId, rawDuplicateNodeId);
-  return source.slice(0, offset) + fragment + source.slice(offset);
+  const { fragment, offset, ids } = designDuplicateReader(source)(nodeId, rawDuplicateNodeId);
+  const updated = source.slice(0, offset) + fragment + source.slice(offset);
+  return remapDesignStyleElements(updated, ids, true);
 }
 
-export function designDuplicateReader(source: string) {
+export interface DesignCopyStyles {
+  css(text: string): string;
+  defaults: string;
+}
+
+export function designDuplicateReader(
+  source: string,
+  transferStyles?: (element: Element, ids: ReadonlyMap<string, string>) => DesignCopyStyles,
+) {
   const document = parse(source, { sourceCodeLocationInfo: true });
   const records = elements(document);
   // Shadow content carries identities too, so the copy's must avoid them.
@@ -530,6 +651,7 @@ export function designDuplicateReader(source: string) {
       throw new Error(`Design element cannot be duplicated: ${nodeId}`);
     }
     const used = new Set(existingIds);
+    const ids = new Map<string, string>();
     const edits: Array<{ start: number; end: number; text: string }> = [];
     cloneRecords.forEach((record, index) => {
       const originalId = oid(record);
@@ -539,6 +661,7 @@ export function designDuplicateReader(source: string) {
           ? duplicateNodeId
           : duplicateIdentity(duplicateNodeId, originalId, index, used);
       used.add(nextId);
+      ids.set(originalId, nextId);
       const attribute = record.sourceCodeLocation?.attrs?.["data-oid"];
       if (!attribute) {
         throw new Error(`Design identity has no authored span: ${originalId}`);
@@ -549,7 +672,10 @@ export function designDuplicateReader(source: string) {
         text: copiedDesignOidAttribute(record, originalId, nextId),
       });
     });
-    return { fragment: applySourceEdits(cloneSource, edits), offset: location.endOffset, span: location };
+    const markup = applySourceEdits(cloneSource, edits);
+    const transfer = transferStyles?.(element, ids);
+    return { fragment: remapDesignStyleElements(markup, ids, false, transfer),
+      ids, transfer, offset: location.endOffset, span: location };
   };
 }
 
@@ -765,67 +891,82 @@ function elementText(element: Element): string {
     .join("");
 }
 
+/** A few problems are named at once, so that one try is enough to repair them. */
 function assertSafeElements(records: readonly Element[], sourceFile: string): void {
+  const problems = new Map<string, Error>();
   for (const element of records) {
-    if (ACTIVE_ELEMENTS.has(element.tagName)) {
+    try {
+      assertSafeElement(element, sourceFile);
+    } catch (error) {
+      problems.set((error as Error).message, error as Error);
+      if (problems.size === MAX_NAMED_PROBLEMS) break;
+    }
+  }
+  const [first] = problems.values();
+  if (first) throw problems.size === 1 ? first : new Error([...problems.keys()].join(" "));
+}
+
+const MAX_NAMED_PROBLEMS = 5;
+
+function assertSafeElement(element: Element, sourceFile: string): void {
+  if (ACTIVE_ELEMENTS.has(element.tagName)) {
+    throw new Error(
+      `Active design element is not allowed: <${element.tagName}>.`,
+    );
+  }
+  const httpEquiv = element.attrs
+    .find((attribute) => attribute.name.toLowerCase() === "http-equiv")
+    ?.value.trim()
+    .toLowerCase();
+  if (
+    element.tagName === "meta" &&
+    (httpEquiv === "refresh" || httpEquiv === "content-security-policy")
+  ) {
+    throw new Error(`Active design metadata is not allowed: ${httpEquiv}.`);
+  }
+  if (element.tagName === "style") {
+    assertSafeStyleSource(elementText(element), "<style>", sourceFile);
+  }
+  for (const attribute of element.attrs) {
+    const name = attribute.name.toLowerCase();
+    if (name === "data-zd-own-style" || name === "data-zd-source-style") throw new Error("Render-only style provenance cannot be authored.");
+    if (/^on/i.test(name)) {
       throw new Error(
-        `Active design element is not allowed: <${element.tagName}>.`,
+        `Event handler attributes are not allowed: ${attribute.name}.`,
       );
     }
-    const httpEquiv = element.attrs
-      .find((attribute) => attribute.name.toLowerCase() === "http-equiv")
-      ?.value.trim()
-      .toLowerCase();
-    if (
-      element.tagName === "meta" &&
-      (httpEquiv === "refresh" || httpEquiv === "content-security-policy")
-    ) {
-      throw new Error(`Active design metadata is not allowed: ${httpEquiv}.`);
+    if (name === "srcdoc") {
+      throw new Error("The srcdoc attribute is not allowed in design HTML.");
     }
-    if (element.tagName === "style") {
-      assertSafeStyleSource(elementText(element), "<style>", sourceFile);
+    // SVG animation can set a URL attribute (`<set attributeName="href"
+    // to="https://…">`), which the URL checks below never see.
+    if (name === "attributename" && /^(?:xlink:)?href$/i.test(attribute.value.trim())) {
+      throw new Error("Animating a link attribute is not allowed in design HTML.");
     }
-    for (const attribute of element.attrs) {
-      const name = attribute.name.toLowerCase();
-      if (name === "data-zd-own-style" || name === "data-zd-source-style") throw new Error("Render-only style provenance cannot be authored.");
-      if (/^on/i.test(name)) {
-        throw new Error(
-          `Event handler attributes are not allowed: ${attribute.name}.`,
-        );
-      }
-      if (name === "srcdoc") {
-        throw new Error("The srcdoc attribute is not allowed in design HTML.");
-      }
-      // SVG animation can set a URL attribute (`<set attributeName="href"
-      // to="https://…">`), which the URL checks below never see.
-      if (name === "attributename" && /^(?:xlink:)?href$/i.test(attribute.value.trim())) {
-        throw new Error("Animating a link attribute is not allowed in design HTML.");
-      }
-      if (name === "style") {
-        assertSafeInlineStyle(attribute.value, sourceFile);
-        continue;
-      }
-      if (name === "srcset") {
-        const candidates = designSrcsetReferences(attribute.value).map((candidate) => candidate.url);
-        if (
-          candidates.length === 0 ||
-          candidates.some((candidate) => !isContainedDesignReference(candidate, sourceFile))
-        ) {
-          throw new Error(
-            "srcset references must stay inside the design document.",
-          );
-        }
-        continue;
-      }
+    if (name === "style") {
+      assertSafeInlineStyle(attribute.value, sourceFile);
+      continue;
+    }
+    if (name === "srcset") {
+      const candidates = designSrcsetReferences(attribute.value).map((candidate) => candidate.url);
       if (
-        URL_ATTRIBUTES.has(name) &&
-        !isContainedDesignReference(attribute.value, sourceFile) &&
-        !isDesignTextLink(element, attribute)
+        candidates.length === 0 ||
+        candidates.some((candidate) => !isContainedDesignReference(candidate, sourceFile))
       ) {
         throw new Error(
-          `URL in ${attribute.name} must stay inside the design document.`,
+          "srcset references must stay inside the design document.",
         );
       }
+      continue;
+    }
+    if (
+      URL_ATTRIBUTES.has(name) &&
+      !isContainedDesignReference(attribute.value, sourceFile) &&
+      !isDesignTextLink(element, attribute)
+    ) {
+      throw new Error(
+        `URL in ${attribute.name} must stay inside the design document.`,
+      );
     }
   }
 }

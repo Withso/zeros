@@ -7,13 +7,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BridgeRegistryAgent } from "../../../platform/bridge/messages";
 
-const fixture = vi.hoisted(() => ({ connections: [] as { provider: "claude" | "codex" | "cursor"; connected: boolean }[] }));
+const fixture = vi.hoisted(() => ({ failed: false, connections: [] as { provider: "claude" | "codex" | "cursor"; connected: boolean }[] }));
 vi.mock("../../../features/settings/cloud-provider-connection", async original => ({
   ...(await original<typeof import("../../../features/settings/cloud-provider-connection")>()),
-  readCloudOrganizationConnections: vi.fn(async () => ({
-    credentials: [],
-    connections: fixture.connections.map(row => ({ ...row, revision: 1, credentialId: null, models: [] })),
-  })),
+  readCloudOrganizationConnections: vi.fn(async () => {
+    if (fixture.failed) throw new Error("unreachable");
+    return { credentials: [], connections: fixture.connections.map(row => ({ ...row, revision: 1, credentialId: null, models: [] })) };
+  }),
 }));
 
 import { cloudOrganizationConnectionsCache } from "../../../features/settings/cloud-provider-connection";
@@ -34,12 +34,13 @@ describe("the agents a cloud create offers", () => {
     expect(missingCloudAgent(agents, "opencode")).toBeNull();
   });
 
-  it("says nothing about this Mac's program or its Bedrock region", () => {
-    const [claude] = cloudCreateAgents([{ ...local("claude", true), installedVersion: "2.1.300", bedrockRegion: "eu-west-1" }],
+  it("says nothing about this Mac's program or its company cloud", () => {
+    const [claude] = cloudCreateAgents([{ ...local("claude", true), installedVersion: "2.1.300", bedrockRegion: "eu-west-1", vertexRegion: "global" }],
       [{ provider: "claude", connected: true }])!.filter(agent => agent.id === "claude");
     expect(claude).toMatchObject({ name: "claude (this Mac)", authenticated: true });
     expect(claude!.installedVersion).toBeUndefined();
     expect(claude!.bedrockRegion).toBeUndefined();
+    expect(claude!.vertexRegion).toBeUndefined();
   });
 
   it("follows the organization's cloud logins, not this Mac's", () => {
@@ -65,7 +66,7 @@ describe("the agents a cloud create offers", () => {
 });
 
 describe("a login connected in Settings reaches the create page", () => {
-  let container: HTMLDivElement, root: Root, seen: (BridgeRegistryAgent[] | null)[];
+  let container: HTMLDivElement, root: Root, seen: ReturnType<typeof useCloudCreateAgents>[];
   const USER = "22222222-2222-4222-8222-222222222222", ORG = "33333333-3333-4333-8333-333333333333";
   function Probe() { seen.push(useCloudCreateAgents(USER, ORG, true, [local("claude", false)])); return null; }
   beforeEach(() => {
@@ -78,11 +79,31 @@ describe("a login connected in Settings reaches the create page", () => {
     fixture.connections = [{ provider: "claude", connected: false }];
     await act(async () => { root.render(createElement(Probe)); });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-    expect(seen.at(-1)?.find(agent => agent.id === "claude")?.authenticated).toBe(false);
+    expect(seen.at(-1)?.agents?.find(agent => agent.id === "claude")?.authenticated).toBe(false);
     fixture.connections = [{ provider: "claude", connected: true }];
     await act(async () => { cloudOrganizationConnectionsCache.invalidate(settingsOwnerKey(USER, ORG)); });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-    expect(seen.at(-1)?.find(agent => agent.id === "claude")?.authenticated).toBe(true);
+    expect(seen.at(-1)?.agents?.find(agent => agent.id === "claude")?.authenticated).toBe(true);
+  });
+
+  it("tells a read that failed from one that is on its way, and reads again when asked", async () => {
+    vi.useFakeTimers();
+    try {
+      cloudOrganizationConnectionsCache.forget(settingsOwnerKey(USER, ORG));
+      fixture.failed = true;
+      await act(async () => { root.render(createElement(Probe)); });
+      expect(seen.at(-1)).toMatchObject({ agents: null, failed: false });
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(seen.at(-1)).toMatchObject({ agents: null, failed: true });
+      fixture.failed = false;
+      fixture.connections = [{ provider: "claude", connected: true }];
+      await act(async () => { seen.at(-1)!.retry(); await vi.advanceTimersByTimeAsync(0); });
+      expect(seen.at(-1)).toMatchObject({ failed: false });
+      expect(seen.at(-1)?.agents?.find(agent => agent.id === "claude")?.authenticated).toBe(true);
+    } finally {
+      fixture.failed = false;
+      vi.useRealTimers();
+    }
   });
 });
 

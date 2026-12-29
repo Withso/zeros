@@ -22,11 +22,17 @@ describe("Antigravity turn failures", () => {
     [direct, "Antigravity couldn't load the MCP tool \"bad_bad_tool\", so it stopped before replying. Turn that tool or its server off in Settings → MCP."],
     [conflict, "Antigravity found two MCP tools named \"bad_dup_tool\", so it stopped before replying. Turn one of them off in Settings → MCP."],
     [declaration, "Gemini rejected an MCP tool's description, so Antigravity stopped before replying. Turn recently added MCP tools off in Settings → MCP to find it."],
-    [quota, "Antigravity stopped before replying (RESOURCE_EXHAUSTED)."],
+
   ])("shows %j as an error, not as the agent's reply", (text, message) => {
     const { result, notices } = deliver(text);
     expect(result).toBe(false);
-    expect(notices).toEqual([{ sessionUpdate: "error_notice", noticeId: expect.any(String), severity: "error", message, rawMessage: text.trim() }]);
+    expect(notices).toEqual([{ sessionUpdate: "error_notice", noticeId: expect.any(String), severity: "error", message }]);
+  });
+
+  it("keeps the provider's limit message without private diagnostics", () => {
+    const { notices } = deliver(quota + "\n    at load (/Users/private/agent.js:12)");
+    expect(notices).toEqual([{ sessionUpdate: "error_notice", noticeId: expect.any(String), severity: "error",
+      message: "Quota exceeded for this model.", failureKind: "rate-limited" }]);
   });
 
   it.each([
@@ -38,4 +44,9 @@ describe("Antigravity turn failures", () => {
     expect(result).not.toBe(false);
     expect(notices).toEqual([]);
   });
+});
+
+it("does not retain a private tool name from a startup failure", () => {
+  const { notices } = deliver(toolbox.replace(/tool "[^"]+"/, 'tool "/home/fixture/private.json"'));
+  expect(JSON.stringify(notices)).not.toContain("private.json");
 });

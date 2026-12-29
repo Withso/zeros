@@ -182,10 +182,10 @@ it.each(["local", "cloud"])("keeps a shown picture, and the cards below it, whil
   await page.close();
 }, 90_000);
 
-it("offers Retry for a picture whose source can't be read although its diff can", async () => {
+it.each(["local", "cloud"])("offers Retry for a picture whose source can't be read although its diff can (%s)", async placement => {
   const page = await browser.newPage({ viewport: { width: 1100, height: 2200 } });
   await page.route("https://**", route => route.abort());
-  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-markdown-preview.html`);
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-markdown-preview.html${placement === "cloud" ? "?cloud" : ""}`);
   await expect.poll(() => page.getByText("goldenrod").count(), { timeout: 30_000 }).toBeGreaterThan(0);
   const retry = page.getByRole("button", { name: "Retry assets/logo.svg" });
   expect(await retry.count()).toBe(0);
@@ -200,12 +200,12 @@ it("offers Retry for a picture whose source can't be read although its diff can"
   await page.close();
 }, 90_000);
 
-it("keeps every card when several are folded right after a refresh", async () => {
+it.each(["local", "cloud"])("keeps every card when several are folded right after a refresh (%s)", async placement => {
   const page = await browser.newPage({ viewport: { width: 1100, height: 2200 } });
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.route("https://**", route => route.abort());
-  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-markdown-preview.html`);
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-changes-markdown-preview.html${placement === "cloud" ? "?cloud" : ""}`);
   await expect.poll(() => page.getByText("This image couldn't be shown.").count(), { timeout: 30_000 }).toBe(1);
   const paths = (await cards(page)).headers.map(header => header.path);
   // The refresh leaves an update that changes nothing waiting while the folds are drawn.

@@ -1,12 +1,18 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { Search } from "lucide-react";
+import { Search, TextSearch } from "lucide-react";
 
 import {
   WorkspaceFileTree,
   type WorkspaceFileTreeHandle,
 } from "./workspace-file-tree";
+import { Kbd } from "@/renderer/shared/ui/primitives/kbd";
+import { ListRow } from "@/renderer/shared/ui/primitives/list-row";
 import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
+import { cn } from "@/renderer/shared/ui/cn";
 import type { FileChangeStatus } from "@/renderer/platform/git";
+import { textSearchObstacle } from "@/renderer/shell/file-search/text-search-obstacle";
+import { requestTextSearch } from "@/renderer/shell/palette-requests";
+import { useShortcutText } from "@/renderer/state/shortcuts";
 
 interface FilesSearchSidebarProps {
   active?: boolean;
@@ -31,6 +37,12 @@ export function FilesSearchSidebar({
   onClose,
 }: FilesSearchSidebarProps) {
   const [search, setSearch] = useState("");
+  const [found, setFound] = useState(true);
+  const searchTextKeys = useShortcutText("search-text");
+  const words = search.trim();
+  // No file has this name: the word may be in the text of one.
+  const offered = !found && !!words;
+  const offersText = offered && !!cwd && !textSearchObstacle(cwd);
   const treeRef = useRef<WorkspaceFileTreeHandle | null>(null);
 
   // The first keystroke creates the tree after the input's change event, so
@@ -42,25 +54,32 @@ export function FilesSearchSidebar({
 
   const handleSearchChange = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
-      setSearch(event.currentTarget.value);
+      const next = event.currentTarget.value;
+      setSearch(next);
+      // The tree goes with the last word, and the next one asks a new tree.
+      if (!next.trim()) setFound(true);
     },
     [],
   );
 
   const handleSearchKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
         event.preventDefault();
-        if (event.shiftKey) treeRef.current?.focusPreviousSearchMatch();
+        if (offersText) requestTextSearch(words);
+        else if (event.shiftKey) treeRef.current?.focusPreviousSearchMatch();
         else treeRef.current?.focusNextSearchMatch();
         return;
       }
       if (event.key !== "Escape") return;
       event.preventDefault();
-      if (search) setSearch("");
+      if (search) {
+        setSearch("");
+        setFound(true);
+      }
       else onClose();
     },
-    [onClose, search],
+    [offersText, onClose, search, words],
   );
 
   return (
@@ -73,6 +92,7 @@ export function FilesSearchSidebar({
         <input
           autoFocus={active}
           aria-label="Search workspace files"
+          data-search-words=""
           placeholder="Search…"
           value={search}
           onChange={handleSearchChange}
@@ -80,10 +100,23 @@ export function FilesSearchSidebar({
           className="placeholder:text-fg3 text-fg1 h-full min-w-0 flex-1 bg-transparent text-xs outline-hidden"
         />
       </PanelHeader>
-      {search.trim() && (
-        <div className="min-h-0 flex-1">
+      {offered && (
+        <div className="@container/offer flex flex-col gap-1 px-1 py-2">
+          <p role="status" className="text-fg3 text-3xxs px-2">No file has this name</p>
+          {offersText && (
+            <ListRow variant="panel" size="sm" className="bg-bg1-hover" onClick={() => requestTextSearch(words)}>
+              <TextSearch aria-hidden="true" className="text-fg2 size-3.5 shrink-0" />
+              <span className="text-fg1 min-w-0 flex-1 truncate">Search text in files for “{words}”</span>
+              {searchTextKeys && <span className="flex @max-[280px]/offer:hidden"><Kbd>{searchTextKeys}</Kbd></span>}
+            </ListRow>
+          )}
+        </div>
+      )}
+      {words && (
+        <div className={cn("min-h-0 flex-1", offered && "hidden")}>
           <WorkspaceFileTree
             ref={treeRef}
+            onSearchFound={setFound}
             active={active}
             cwd={cwd}
             reloadKey={reloadKey}

@@ -35,6 +35,7 @@ export interface Transport {
   setTurnEvents?(on: boolean): void;
   /** live-waiting-v1 (config.liveWaiting): activity reports may carry the waiting set. */
   setLiveWaiting?(on: boolean): void;
+  reportPlanUsage?(reading: import("@zeros/protocol/cloud-v2-relay").CloudPlanObservation): void;
   /** history-gzip-v1 (config.historyGzip, with historyBatch): history batches may go gzipped. */
   setHistoryGzip?(on: boolean): void;
   /** The chats whose running turn waits for a person, whole. Reported once per change; `report: false` lets the idle

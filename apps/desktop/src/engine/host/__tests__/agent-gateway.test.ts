@@ -207,7 +207,7 @@ describe("host sessions through the Local agent gateway", () => {
     vi.stubEnv("FIXTURE_AUDIT", "1");
     const agent = new URL("../../agents/adapters/acp/__tests__/fake-agent.mjs", import.meta.url);
     const { checkout, runtime } = await checkoutAndRuntime("opencode", kind === "native" ? null
-      : `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.4.4; exit 0; fi\nexec "${process.execPath}" "${fileURLToPath(agent)}"\n`);
+      : `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.4.4; exit 0; fi\nif [ -r /proc/self/oom_score_adj ]; then cat /proc/self/oom_score_adj > score; fi\nexec "${process.execPath}" "${fileURLToPath(agent)}"\n`);
     if (kind === "native") await writeFile(path.join(checkout, "acp"), `import(${JSON.stringify(agent.href)});\n`);
     const published: HostAgentEvent[] = [];
     const sessions = new HostAgentSessions(events => hostSessionGateway({
@@ -229,6 +229,10 @@ describe("host sessions through the Local agent gateway", () => {
     const first = start("hello");
     expect(await done(first)).toMatchObject({ stopReason: "end_turn" });
     expect(reply(published, first)).toBe("Hello");
+    if (process.platform === "linux" && kind === "script") {
+      const host = Number(await readFile("/proc/self/oom_score_adj", "utf8"));
+      expect(Number(await readFile(path.join(checkout, "score"), "utf8"))).toBe(Math.max(800, host));
+    }
 
     // The provider asks before an edit; allowing it selects only its once-only choice.
     const gated = start("gate");

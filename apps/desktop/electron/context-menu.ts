@@ -23,6 +23,7 @@
 import { Menu, clipboard, shell, type BrowserWindow, type DownloadItem, type MenuItemConstructorOptions, type WebContents } from "electron";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { FILE_MEDIA_SCHEME, fileMediaType } from "@zeros/protocol/file-media";
+import { isLoopbackUrl } from "../shared/loopback-url";
 import { editHistoryItem } from "./edit-history";
 import { downloadWindowFileMedia } from "./file-media-protocol";
 
@@ -76,7 +77,22 @@ export function setupContextMenu(
     const link = linkTarget(params.linkURL, isAppUrl);
     if (link) {
       if (items.length > 0) items.push({ type: "separator" });
-      if (link.open) items.push({ label: "Open link", click: () => void shell.openExternal(link.copy) });
+      if (link.open) {
+        const frame = params.frame;
+        const appLoopback = frame === win.webContents.mainFrame && isLoopbackUrl(link.copy);
+        items.push({
+          label: "Open link",
+          click: () => {
+            if (win.isDestroyed()) return;
+            if (appLoopback) {
+              if (frame === win.webContents.mainFrame)
+                win.webContents.send("zeros:event", { name: "open-loopback-link", payload: link.copy });
+              return;
+            }
+            void shell.openExternal(link.copy);
+          },
+        });
+      }
       items.push({ label: "Copy link", click: () => clipboard.writeText(link.copy) });
     }
 

@@ -141,6 +141,22 @@ describe("database context usage", () => {
     ]);
   });
 
+  it("reviews independent operator pools for seat-affecting writes", () => {
+    const commands = ["src", "../../scripts/release"].flatMap(dir => readdirSync(dir)
+      .filter(name => name.endsWith(".ts") && name !== "db.ts" && !name.startsWith("test-") && !name.includes(".test"))
+      .filter(name => /\b(?:createMigrationPool|new (?:pg\.)?Pool)\s*\(/.test(readFileSync(path.join(dir, name), "utf8"))));
+    expect(commands.sort()).toEqual([
+      // Benefit writers, which all use the first two transaction entry points below, and the execution command.
+      "alpha-test-pro.ts", "alpha-test-staff.ts", "dev-preview-pro.ts", "manage-account-pro.ts",
+      "manage-staff.ts", "staff-owner-bootstrap-cli.ts", "manage-cloud-execution.ts",
+      // Server pools, legacy workspace quotas, provider evidence and schema administration.
+      "index.ts", "manage-cloud-workspace-entitlement.ts", "manage-release-migration.ts",
+      "manage-workos-provider-erasure.ts", "migrate.ts", "migration-cli.ts", "reset-database.ts",
+    ].sort());
+    for (const file of ["account-pro.ts", "manage-staff.ts", "manage-cloud-execution.ts"])
+      expect(readFileSync(path.join("src", file), "utf8")).toContain("operatorDatabaseContext(pool)");
+  });
+
   it("takes every pool connection through an RLS context helper or a reviewed site", () => {
     const root = path.resolve(".");
     const unreviewed: string[] = [];

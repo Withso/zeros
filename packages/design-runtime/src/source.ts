@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
-import { designTemplateOfContent, registerDesignTemplateContent } from "@zeros/design-web";
+import { registerDesignTemplateContent } from "@zeros/design-web";
 import { DESIGN_RUNTIME_SOURCE } from "@zeros/protocol/design-runtime";
 import { parseDesignSource } from "./shared-parse";
 
@@ -117,20 +117,6 @@ function leavesDesign(value: string): boolean {
 
 const isLink = ({ tagName }: DefaultTreeAdapterTypes.Element) => tagName === "a" || tagName === "area";
 
-/** The runtime hears no click in a closed shadow root. */
-function inClosedRoot(element: DefaultTreeAdapterTypes.Element): boolean {
-  for (let node: DefaultTreeAdapterTypes.ParentNode | null = element.parentNode; node; ) {
-    if ("parentNode" in node) {
-      node = node.parentNode;
-      continue;
-    }
-    const template = node.nodeName === "#document-fragment" ? designTemplateOfContent(node) : null;
-    if (template?.attrs.some(({ name, value }) => name === "shadowrootmode" && value.trim().toLowerCase() === "closed")) return true;
-    node = template;
-  }
-  return false;
-}
-
 /** An SVG can give a link its address later, by an animation. */
 const movesAddress = ({ tagName, attrs }: DefaultTreeAdapterTypes.Element) => (tagName === "set" || tagName === "animate") &&
   attrs.some(({ name, value }) => name.toLowerCase() === "attributename" && /^(?:xlink:)?href$/i.test(value.trim()));
@@ -153,7 +139,16 @@ export function sanitizeDesignFrameMarkup(source: string): string {
     "poster",
     "src",
   ]);
+  // Records are in parent-first order. A template's children belong to
+  // its content fragment, including when another component is nested in it.
+  const closed = new Set<DefaultTreeAdapterTypes.ParentNode>();
   for (const { element } of elementRecords(document)) {
+    const inside = element.parentNode !== null && closed.has(element.parentNode);
+    if (inside) closed.add(element);
+    if (element.tagName === "template" && "content" in element &&
+        (inside || element.attrs.some(attr => attr.name === "shadowrootmode" && attr.value.toLowerCase() === "closed")))
+      closed.add((element as DefaultTreeAdapterTypes.Template).content);
+    const plainLink = inside && isLink(element);
     const location = element.sourceCodeLocation;
     const httpEquiv = element.attrs
       .find((attribute) => attribute.name === "http-equiv")
@@ -184,13 +179,12 @@ export function sanitizeDesignFrameMarkup(source: string): string {
         if (/^a(?:rea)?$/i.test(tag[1] ?? "")) edits.push({ start, end: start + tag[0].length, text: "" });
       }
     }
-    const heard = !isLink(element) || !inClosedRoot(element);
     for (const attribute of element.attrs) {
       const name = attribute.name.toLowerCase();
       const dangerous =
         name.startsWith("on") ||
         name === "srcdoc" ||
-        (name === "href" && !heard) ||
+        (plainLink && (name === "href" || name === "xlink:href")) ||
         (urlAttributes.has(name) && activeUrl(attribute.value));
       const away = !dangerous && name === "href" && isLink(element) && leavesDesign(attribute.value);
       if (!dangerous && !away) continue;
@@ -255,16 +249,24 @@ export function insertDesignRuntimeScript(
   };
 }
 
-export function insertDesignHeadMarkup(source: string, markup: string): string {
+export function insertDesignHeadMarkup(source: string, markup: string, afterStyles = false): string {
   const document = parseDesignSource(source);
   const records = elementRecords(document);
   const html = records.find(
     ({ element }) => element.tagName === "html",
   )?.element;
+  // Equally specific rules for a paste must follow the existing sheets.
+  let lastStyle: number | undefined;
+  if (afterStyles) {
+    for (const { element } of records) {
+      if (element.parentNode?.nodeName === "head" && (element.tagName === "style" || element.tagName === "link"))
+        lastStyle = element.sourceCodeLocation?.endOffset ?? lastStyle;
+    }
+  }
   // An implicit head still accepts metadata after the opening html/doctype.
   // Keep the doctype first so inserting styles cannot switch to quirks mode.
   const insertAt =
-    explicitHeadEnd(records) ??
+    lastStyle ?? explicitHeadEnd(records) ??
     html?.sourceCodeLocation?.startTag?.endOffset ??
     document.childNodes.find((node) => node.nodeName === "#documentType")
       ?.sourceCodeLocation?.endOffset ??

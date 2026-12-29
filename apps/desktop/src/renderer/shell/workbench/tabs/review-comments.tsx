@@ -63,7 +63,7 @@ function CommentTitle({ text }: { text: string }) {
     <>
       {parts.map((part, index) =>
         index % 2 === 1 && index < parts.length - 1 ? (
-          <code key={index} className="bg-bg2 text-fg1 text-3xxs rounded-sm px-1 py-px font-mono leading-4">
+          <code key={index} className="bg-bg2 text-fg1 text-3xxs rounded-sm px-1 py-px font-code leading-4">
             {part}
           </code>
         ) : (

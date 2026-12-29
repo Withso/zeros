@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What fits to an @, a / or a #. -->
+    <string name="composer_list_nothing">No matches</string>
+    <string name="composer_list_no_command">No commands match</string>
+    <string name="composer_list_files_failed">Couldn’t load files</string>
+    <string name="composer_list_skills_failed">Couldn’t load commands</string>
+    <string name="composer_list_pull_requests_failed">Couldn’t load pull requests</string>
+    <string name="composer_list_connect_github">Connect GitHub again in Zeros on your Mac</string>
+    <string name="composer_list_loading">Loading</string>
+    <string name="composer_list_asleep">The workspace is asleep</string>
+    <string name="composer_list_start">Start</string>
+    <string name="composer_start_failed">Couldn’t start the workspace</string>
+    <string name="composer_starting">Starting workspace…</string>
+    <string name="composer_wake">Wake workspace</string>
+    <string name="composer_wake_waiting">Waiting for workspace</string>
+    <string name="composer_list_whole_folder">The whole folder</string>
+    <string name="composer_skill_failed">Couldn’t load skill</string>
+    <string name="composer_folder_more">Some files may be missing</string>
+    <string name="composer_list_all">All</string>
+    <string name="composer_list_commands">Commands</string>
+    <string name="composer_list_skills">Skills</string>
+    <string name="composer_pull_request_draft">Draft</string>
+    <string name="composer_pull_request_merged">Merged</string>
+    <string name="composer_pull_request_closed">Closed</string>
+
+    <!-- More than one message can carry. -->
+    <plurals name="composer_left_out">
+        <item quantity="one">%1$d file was left out</item>
+        <item quantity="other">%1$d files were left out</item>
+    </plurals>
+    <plurals name="composer_left_out_why">
+        <item quantity="one">%1$d fits in one message</item>
+        <item quantity="other">%1$d fit in one message</item>
+    </plurals>
+
+    <!-- One short line at the top of the chat that goes by itself. -->
+    <string name="composer_notice_removed">Removed</string>
+    <string name="composer_notice_undo">Undo</string>
+    <string name="composer_notice_too_large">One file may have up to 500 MB</string>
+    <string name="composer_notice_not_allowed">Packed files and programs can’t go along</string>
+    <string name="composer_notice_not_found">The file was moved or deleted</string>
+    <string name="composer_notice_no_app">No app on this phone opens this</string>
+</resources>

@@ -359,6 +359,7 @@ export async function startHarness(
     hostId, profileId: PROFILE, ledger: new HostReceiptLedger(db, bootId), bindings, port,
     grant: controllerId => controllers.grant(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
+    streamView: (scope, workspaceId, chatId) => sink.transport?.streamView(scope, workspaceId, chatId) ?? "standard",
     showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
     now,
     transcript: new HostTranscript(db, now, options.sharedTurns ? new SqliteTranscriptSenders(db) : undefined), rewinds: options.sharedTurns ? new HostRewinds(db, new SqliteTranscriptSenders(db), now) : undefined,

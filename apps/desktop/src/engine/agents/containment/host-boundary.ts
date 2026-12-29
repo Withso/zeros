@@ -124,6 +124,7 @@ export interface HostExecutionBoundaryOptions {
   /** Compatibility input only. Workspace paths never select executable assets. */
   readonly projectRoot?: string;
   readonly supervisorScript?: string;
+  readonly linuxOomScoreAdj?: number;
   readonly supervisorRuntime?: string;
   /** Test seam for simulating an engine that died while its child remains. */
   readonly ownerProcessId?: number;
@@ -787,6 +788,7 @@ export class HostExecutionBoundary implements ExecutionBoundary {
   readonly backend = "none" as const;
 
   private readonly supervisorScript: string;
+  private readonly linuxOomScoreAdj?: number;
   private readonly supervisorRuntime: string;
   private readonly ownerProcessId: number;
   private readonly retainSessionDirectories: boolean;
@@ -797,6 +799,7 @@ export class HostExecutionBoundary implements ExecutionBoundary {
   private readonly failedPreparationProofs = new Map<string, Promise<void>>();
 
   constructor(options: HostExecutionBoundaryOptions = {}) {
+    this.linuxOomScoreAdj = options.linuxOomScoreAdj;
     this.supervisorScript =
       options.supervisorScript ??
       process.env.ZEROS_HOST_SUPERVISOR_SCRIPT ??
@@ -1156,6 +1159,9 @@ export class HostExecutionBoundary implements ExecutionBoundary {
           String(process.pid),
           ...(spawnRequest.cpuPriority === "below-normal"
             ? ["--priority", "below-normal"]
+            : []),
+          ...(process.platform === "linux" && this.linuxOomScoreAdj !== undefined
+            ? ["--oom-score-adj", String(this.linuxOomScoreAdj)]
             : []),
           "--",
           spawnRequest.command,

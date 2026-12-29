@@ -76,6 +76,8 @@ it("auto-starts a visible Run PTY and counts it in the runtime census until stop
   services.push(service);
   const action = { id: "dev", name: "Dev", command: "npm run dev" };
   await service.startRun(scope.root, action);
+  expect(service.runBusy(scope.root)).toBe(true);
+  expect(service.runBusy(scope.root + "/other")).toBe(false);
   const sessionId = runSessionId(scope.root, action.id);
   const viewer = client("viewer");
   await service.handle(viewer.client, frame("PTY_LIST"));
@@ -89,6 +91,7 @@ it("auto-starts a visible Run PTY and counts it in the runtime census until stop
   expect(viewer.frames.at(-1)).toMatchObject({ type: "PTY_CREATED", reattached: true, replay: expect.stringContaining("Listening") });
   await service.handle(viewer.client, frame("PTY_KILL", { sessionId }));
   expect(native.killed).toBe(true);
+  expect(service.runBusy(scope.root)).toBe(false);
   expect(service.runtimeBusy).toBe(false);
 });
 
@@ -419,4 +422,46 @@ it("selects the most recent terminal of a kind: run scripts by their run session
   expect((await service.output({ maxLines: 5, kind: "terminal" }))?.lines).toEqual(["shell line"]);
   expect((await service.output({ maxLines: 5, kind: "run_script" }))?.lines).toEqual(["dev server ready"]);
   expect(await service.output({ maxLines: 5, kind: "run_script", terminalId: "shell" })).toBeUndefined();
+});
+
+it("clears a shared terminal for every view, at one point of its output, without typing into it", async () => {
+  const { scope } = await repositoryFixture(); const native = new FakeProcess();
+  const service = new Terminals(scope, { spawn: async () => native }); services.push(service);
+  const a = client("a"), b = client("b"), create = (fields = {}) => frame("PTY_CREATE", { sessionId: "shared", cols: 40, rows: 10, ...fields });
+  await service.handle(a.client, create()); await service.handle(b.client, create());
+  native.emit("secret\r\n$ git st");
+  const clearing = service.handle(a.client, frame("PTY_WRITE", { sessionId: "shared", data: "", clear: true }));
+  native.emit("atus\r\nclean\r\n"); await clearing; await service.flush();
+  for (const { frames } of [a, b])
+    expect(frames.filter(message => message.type === "PTY_DATA").map(({ data, clear, outputOffset }) => [data, clear, outputOffset]))
+      .toEqual([["secret\r\n$ git st", undefined, 16], ["", true, 16], ["atus\r\nclean\r\n", undefined, 29]]);
+  expect(native.written).toEqual([]);
+
+  const first = a.frames.find(message => message.type === "PTY_CREATED");
+  if (first?.type !== "PTY_CREATED") throw new Error("Missing create reply");
+  // One view's connection dropped before the clear, another's after it: neither may keep or get back what was cleared.
+  for (const outputOffset of [16, 29]) {
+    const late = client("late"); await service.handle(late.client, create({ outputStream: first.outputStream, outputOffset }));
+    const created = late.frames.find(message => message.type === "PTY_CREATED");
+    if (created?.type !== "PTY_CREATED") throw new Error("Missing create reply");
+    expect(created.resumed).toBeUndefined();
+    expect(created.replay).toContain("$ git status"); expect(created.replay).not.toContain("secret");
+  }
+  expect((await service.output({ maxLines: 50 }))?.lines).toEqual(["$ git status", "clean"]);
+
+  native.finish(1); await service.flush();
+  await service.handle(b.client, frame("PTY_WRITE", { sessionId: "shared", data: "", clear: true }));
+  expect((await service.output({ maxLines: 50 }))?.lines).toEqual([]);
+});
+
+it("does nothing for an empty write without a clear, or for a clear of someone else's terminal", async () => {
+  const { scope } = await repositoryFixture(); const native = new FakeProcess();
+  const service = new Terminals(scope, { spawn: async () => native }); services.push(service);
+  const a = client("a"), b = client("b");
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "mine", ephemeral: true }));
+  native.emit("kept"); await service.flush(); const before = a.frames.length;
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "mine", data: "" }));
+  await service.handle(b.client, frame("PTY_WRITE", { sessionId: "mine", data: "", clear: true }));
+  await service.flush();
+  expect(a.frames).toHaveLength(before); expect(native.written).toEqual([]);
 });

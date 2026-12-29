@@ -1,3 +1,4 @@
+import { workspaceWork } from "../../state/create-draft-notes";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { BotOff } from "lucide-react";
 import { bareInlineSlashCommand } from "@zeros/protocol/builtin-commands";
@@ -15,6 +16,7 @@ import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
 import { ComposerReplacementBar } from "../../shell/composer-replacement-bar";
 import { usePaneComposerCollapsed } from "../../shell/conversation/pane-portal-store";
+import { isButtonRequest } from "../../shell/pr/pr-action-prompts";
 import { chooseForNewRemoteChat, isNewRemoteChat, useIsNewRemoteChat, useNewRemotePicks } from "../../state/remote-new-chats";
 import { useActiveChatId, type ChatThread } from "../../state/store";
 import { useWorkspaceDispatch } from "../../state/workspace-store";
@@ -28,13 +30,16 @@ import { FOLLOW_UP_COMPOSER_PLACEHOLDER } from "../agent/composer-placeholder";
 import { composerSendButton, composerSubmitState } from "../agent/composer-submit-action";
 import { permissionModeShowsFrame } from "../agent/model-catalog";
 import { canSwitchPristineChat } from "../agent/pristine-chat";
+import { ownPrompts, usePromptRecall, type PromptRecall } from "../agent/prompt-recall";
 import { QueuedMessagesCard, type QueuedRowAction } from "../agent/queued-messages-card";
 import { useOptionalAgentSessions } from "../agent/sessions-hooks";
 import { useSessionsStore } from "../agent/sessions-store";
+import { presentLeadingPrompt } from "../agent/transcript-leading-prompt";
 import type { AgentTextMessage } from "../agent/use-agent-session";
 import { useAttachFilesShortcut } from "../agent/use-attach-files-shortcut";
 import { useComposerKeyboard, useStopTurnKeys } from "../agent/use-composer-keyboard";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "../agent/use-queued-edit";
+import { useSendKeyNames } from "../settings/send-key";
 import { agentForNewChat, startChoice, startRemoteChat, readyAgents } from "./new-remote-chat";
 import { useHandoutAsks } from "./handout-approval";
 import { agentNeedsHelp, configuredModel, currentRemoteMode, type ModelChange, noAgentReady, offeredAgents, offeredCatalog, pickedModel, sentChoice, shownModel, useAgentsAskedAgain, useOwnModels, useRemoteAgents, waitsForAgent } from "./offered-agents";
@@ -176,7 +181,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   };
 
   const takesFiles = useTakesFiles(bridge, hostId, surfaceActive && connected);
-  const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef(NOTHING), draftRef = useRef(NOTHING);
+  const cycle = useRef<(() => boolean) | null>(null), submitRef = useRef(NOTHING), draftRef = useRef(NOTHING), recallRef = useRef<PromptRecall | null>(null);
   const composer = useComposerEditor({
     agentId: provider, agentName: null, agentSupportsImage: false, modelId: null, cwd: chat.folder, originUrl: null, availableCommands: there.commands, offersCommand: there.offersCommand,
     attachmentImagesActive: surfaceActive, ...remoteBox(takesFiles, connected, true),
@@ -185,10 +190,11 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     placeholder: started ? FOLLOW_UP_COMPOSER_PLACEHOLDER : "What do you want to work on?",
     onSubmit: () => submitRef.current(),
     onSlashCommand: name => name === "compact" && compactInstead(),
+    onOpenRow: () => keysRef.current.openRow(),
     onEscape: () => keysRef.current.escape(),
     onModEnter: () => keysRef.current.modEnter(),
-    onArrowUp: () => keysRef.current.arrowUp(),
-    onArrowDown: () => keysRef.current.arrowDown(),
+    onArrowUp: () => keysRef.current.arrowUp() || !!recallRef.current?.older(),
+    onArrowDown: () => keysRef.current.arrowDown() || !!recallRef.current?.newer(),
     onDeleteKey: () => keysRef.current.deleteKey(),
     onMoveUp: () => keysRef.current.move(-1),
     onMoveDown: () => keysRef.current.move(1),
@@ -201,10 +207,10 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     },
     initialContent: useRef(boxContent(queues?.drafts.get(chatId)?.text ?? "", queues?.drafts.get(chatId)?.files)).current,
   });
-  // What is typed is kept while this chat isn't shown. A waiting message in the box is no draft.
+  // What is typed is kept while this chat isn't shown. A waiting message in the box is no draft, nor is an old one that only shows there.
   draftRef.current = () => {
     const typed = composer.serialize();
-    if (!queues || !typed || editingRef.current) return;
+    if (!queues || !typed || editingRef.current || recallRef.current?.shown()) return;
     queues.drafts.set(chatId, typed.isEmpty ? "" : typed.displayText, boxFiles(typed.attachments).slice(0, ATTACHMENT_LIMITS.perMessage));
   };
   useEffect(() => draftRef.current(), [queues, composer.editor]);
@@ -251,6 +257,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
         // With its plan approved the chat has left Plan there, for a mode that this window may not have heard of yet.
         const left = plan !== null && decision === "allow";
         await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...(files.length && { files }), ...rest, ...(modeId !== undefined && !left && { modeId }) });
+        workspaceWork(chat.folder);
       });
     });
   };
@@ -309,12 +316,30 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
   };
   const edit = useQueuedEdit({ state: rowsState, queue, editor: composer, interactive: surfaceActive, onDraft: () => draftRef.current(), onLeave: NOTHING, onOtherSend: () => void submit() });
   submitRef.current = () => { if (!edit.enter()) void submit(); };
+  recallRef.current = usePromptRecall({
+    editor: composer, interactive: surfaceActive,
+    prompts: () => {
+      const slot = useSessionsStore.getState().sessions[chatId];
+      if (!slot || editingRef.current) return [];
+      return ownPrompts(presentLeadingPrompt(slot.messages, slot.leadingPrompt), message => {
+        const { sender, text } = message as RemotePrompt;
+        return (!sender?.accountId || sender.accountId === me) && !isButtonRequest(text);
+      });
+    },
+    missing: async files => {
+      const target = parseRemoteWorkspaceKey(chat.folder);
+      const gone = await Promise.all(files.map(async ({ attachmentId, diskPath }) =>
+        target && bridge && attachmentId && diskPath && await bridge.attachments.gone(target, attachmentId) ? diskPath : ""));
+      return new Set(gone.filter(Boolean));
+    },
+  });
 
   /** One that came back is a new message: the host already settled the old one. */
   const sendAgain = (id: string) => void attempt(async () => {
     const message = failed.find(item => item.operationId === id);
     if (!queues || !message) return;
     await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text: message.text, ...(message.files && { files: message.files }), ...(view.choice && sentChoice(agent, view.choice)) });
+    workspaceWork(chat.folder);
     await queues.act(chatId, { do: "dismiss", operationId: id });
   });
   const editAgain = (id: string) => {
@@ -331,7 +356,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     copyToClipboard(message.text);
     setCopiedId(id);
   };
-  const stop = useLatestCallback(() => void attempt(() => queues?.stop(chatId)));
+  const stop = useLatestCallback(() => attempt(() => queues?.stop(chatId)));
 
   const activeChatId = useActiveChatId(), collapsed = usePaneComposerCollapsed(paneId) && surfaceActive;
   const handoutAsks = useHandoutAsks(chatId);
@@ -343,7 +368,8 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     composerEditor: composer.editor, focusComposer: composer.focus, composerCardRef: cardRef, composerDockRef: dockRef, askLabelRef, askPillRef,
   });
   const submitState = composerSubmitState({ streaming: turnId !== null && plan === null, hasDraft: !composer.isEmpty, editingQueuedMessage: editingId !== null, followUpPolicy: "steer" });
-  useStopTurnKeys({ chatId, live: surfaceActive && mayRun && !collapsed && submitState.stop, stop, composerCardRef: cardRef, composerDockRef: dockRef, canvasComposerSlotRef: NO_CANVAS });
+  const canStop = mayRun && submitState.stop;
+  useStopTurnKeys({ chatId, live: surfaceActive && canStop && !collapsed, stop, composerCardRef: cardRef, composerDockRef: dockRef, canvasComposerSlotRef: NO_CANVAS });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const onAttachFiles = useLatestCallback(() => connected ? fileInputRef.current?.click() : void toast.info(NOT_CONNECTED));
   const onFiles = useLatestCallback((files: FileList | null) => void composer.insertFiles(files).finally(() => { if (fileInputRef.current) fileInputRef.current.value = ""; }));
@@ -352,6 +378,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
 
   const guarded = !!choice && !!agent && permissionModeShowsFrame(agent.provider, currentRemoteMode(agent, choice));
   const blocked = !isNew ? undefined : !connected ? firstWaits(host, machine) : agents && !agent && bridge?.agentLists.answered(hostId) ? noAgentReady(agents.agents, host, manages) : undefined;
+  const sendKey = useSendKeyNames();
   const send = composerSendButton({ ...submitState, followUpBehaviorOverride: undefined }, {
     preparing: starting, failed: false, held: false, empty: composer.isEmpty, canSend: !composer.isEmpty && !(isNew && connected && !agent), canSave: !composer.isEmpty,
   });
@@ -403,7 +430,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     />
   ), [copiedId, mayRun, onCopyReturned, onEditAgain, onForget, onSendAgain, problem, returned, returnedCollapsed, surfaceActive]);
   const onNote = useLatestCallback(() => void submit("allow")), noted = plan !== null && editingId === null && !composer.isEmpty;
-  const asks = useMemo(() => <RemoteApprovals plan={plan} onNote={noted ? onNote : undefined} chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, chatId, noted, onNote, plan, surfaceActive]);
+  const asks = useMemo(() => <RemoteApprovals plan={plan} onNote={noted ? onNote : undefined} stop={canStop ? stop : undefined} chatId={chatId} surfaceActive={surfaceActive} ask={ask} />, [ask, canStop, chatId, noted, onNote, plan, stop, surfaceActive]);
   const held = !connected || starting;
   const offered = useMemo(() => agent && offeredAgents(isNew ? ready : [agent]), [agent, isNew, ready]);
   const catalog = useMemo(() => offeredCatalog(offered?.find(row => row.id === agent?.provider)?.models ?? []), [agent, offered]);
@@ -433,7 +460,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
           composerEditorContent={composer.editorContent} composerSuggestionPopup={composer.suggestionPopup} dragActive={composer.dragActive} dragHandlers={composer.dragHandlers}
           composerSubmit={submitState} submitComposer={() => void submit()} saveQueuedEdit={edit.saveQueuedEdit}
           edit={editingId ? { onCancel: () => edit.exitQueuedEdit(), canSave: !composer.isEmpty } : undefined}
-          send={{ ...send, blocked }} place={place}
+          send={{ ...send, blocked }} sendKey={sendKey} place={place}
         />
       </div>
     </TooltipProvider>

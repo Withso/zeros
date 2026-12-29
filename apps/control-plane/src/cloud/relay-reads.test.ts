@@ -141,6 +141,22 @@ describe("activated relay read admission", () => {
     return new Promise<void>(resolve => socket.once("message", () => resolve()));
   };
 
+  it("checks each greeting against the acting client even with fresh room authority", async () => {
+    const greeting = { type: "CONNECTED", source: "browser", timestamp: now, id: "hello", protocolVersion: 22, capabilities: ["element-select"] };
+    app.send(JSON.stringify(greeting));
+    await read("after-greeting");
+    expect(clients.forward).toHaveBeenCalledExactlyOnceWith(workspaceId, contextId, greeting);
+    expect.soft(forwarded(greeting.id)).toBe(false);
+    const checks = clients.current.mock.calls.length;
+    allowed = false;
+    app.send(JSON.stringify({ ...greeting, id: "revoked" }));
+    await expect.poll(() => replies.at(-1)).toMatchObject({ requestId: "revoked", code: "member_access_revoked" });
+    expect(clients.current).toHaveBeenCalledTimes(checks);
+    expect(clients.forward).toHaveBeenCalledTimes(2);
+    expect(forwarded("revoked")).toBe(false);
+    expect(markPersonActivity).not.toHaveBeenCalled();
+  });
+
   it("opens each admitted device once on a worker that reconnects during its grant check", async () => {
     const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
     validateGrant.mockImplementationOnce(async () => ({ until: now + 30_000 })).mockImplementationOnce(async () => {

@@ -6,13 +6,13 @@ import React, {
   useEffect,
   useMemo,
 } from "react";
-import { ChevronDown, Copy } from "lucide-react";
+import { ChevronDown, Copy, Plus, X } from "lucide-react";
 
 import { Button } from "../../shared/ui";
 import { toast } from "../../shared/ui/primitives/elements";
 import { Kbd, Pill, Tooltip } from "@/renderer/shared/ui/primitives";
 import { branchDisplayName } from "../../shared/lib/branch-name";
-import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
+import { useShortcut, useShortcutText } from "../../state/shortcuts";
 import { WorkbenchToggleButton } from "../workbench/toggle-button";
 import {
   DropdownMenu,
@@ -52,6 +52,7 @@ import {
   useOpenInDefaultId,
   type DetectedOpenApp,
 } from "../../platform/open-apps";
+import { addAppAndOpen, openAppFailure, removeApp } from "../open-app-actions";
 import { canOpenPathLocally } from "../../platform/app";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { shownWorkbenchFile } from "../workbench/shown-file";
@@ -124,8 +125,7 @@ async function openShownFileWith(app: DetectedOpenApp, file: { folder: string; p
   try {
     await openItemWithApp(app.id, { path: file.path, root: { kind: "local", folder: file.folder } });
   } catch (err: unknown) {
-    toast.error(`Couldn't open ${file.path} in ${app.name}: ${err instanceof Error ? err.message : String(err)}`);
-    void refreshDetectedOpenApps();
+    openAppFailure(app, "file", err);
   }
 }
 
@@ -153,14 +153,7 @@ function useOpenInMenu(path: string) {
       try {
         await openPathWithApp(app.id, path);
       } catch (err: unknown) {
-        toast.error(
-          `Couldn't open in ${app.name}: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-        // Most likely a stale detection (app uninstalled) — re-probe so
-        // the menu heals itself.
-        void refreshDetectedOpenApps();
+        openAppFailure(app, "folder", err);
       }
     },
     [path],
@@ -187,6 +180,7 @@ function useOpenInMenu(path: string) {
 
   return {
     canOpenLocally: canOpenPathLocally(path),
+    addApp: () => void addAppAndOpen(path),
     defaultId,
     ides,
     defaultApp,
@@ -200,10 +194,6 @@ function useOpenInMenu(path: string) {
 
 type OpenInMenu = ReturnType<typeof useOpenInMenu>;
 
-/** The shared app rows (Finder → detected IDEs → Terminal → Copy path),
- *  identical in the topbar split-button dropdown and the pane-menu
- *  submenu. The current default is marked with the ⌘O hint (and
- *  data-selected, which the menu's focus-on-open pass highlights). */
 function OpenInMenuRows({ menu, shortcuts = true }: { menu: OpenInMenu; shortcuts?: boolean }) {
   const {
     ides,
@@ -213,8 +203,13 @@ function OpenInMenuRows({ menu, shortcuts = true }: { menu: OpenInMenu; shortcut
     selectApp,
     handleCopyPath,
   } = menu;
+  const canManage = shortcuts && menu.canOpenLocally && typeof navigator !== "undefined" && /^Mac/i.test(navigator.platform);
+  useEffect(() => {
+    if (canManage) void refreshDetectedOpenApps();
+  }, [canManage]);
+  const openKeys = useShortcutText("open-worktree");
   const shortcutHint = (appId: string) =>
-    shortcuts && defaultApp.id === appId ? <Kbd className="ml-auto">⌘O</Kbd> : null;
+    shortcuts && openKeys && defaultApp.id === appId ? <Kbd className="ml-auto">{openKeys}</Kbd> : null;
 
   return (
     <>
@@ -228,16 +223,28 @@ function OpenInMenuRows({ menu, shortcuts = true }: { menu: OpenInMenu; shortcut
         {shortcutHint(FINDER_APP_ID)}
       </DropdownMenuItem>
       {ides.map((app) => (
-        <DropdownMenuItem
-          key={app.id}
-          disabled={!menu.canOpenLocally}
-          data-selected={defaultApp.id === app.id || undefined}
-          onSelect={() => selectApp(app)}
-        >
-          <OpenAppIcon app={app} />
-          <span>{app.name}</span>
-          {shortcutHint(app.id)}
-        </DropdownMenuItem>
+        <div key={app.id} className="group/app flex items-center">
+          <DropdownMenuItem
+            className="min-w-0 flex-1"
+            disabled={!menu.canOpenLocally}
+            data-selected={defaultApp.id === app.id || undefined}
+            onSelect={() => selectApp(app)}
+          >
+            <OpenAppIcon app={app} />
+            <span className="max-w-60 truncate" title={app.name}>{app.name}</span>
+            {shortcutHint(app.id)}
+          </DropdownMenuItem>
+          {canManage && app.added && (
+            <DropdownMenuItem
+              aria-label={`Remove ${app.name}`}
+              title={`Remove ${app.name}`}
+              className="size-7 shrink-0 justify-center p-0 opacity-0 group-hover/app:opacity-100 group-focus-within/app:opacity-100 focus-visible:ring-accent focus-visible:ring-1 focus-visible:ring-inset"
+              onSelect={() => void removeApp(app)}
+            >
+              <X className="size-3.5" />
+            </DropdownMenuItem>
+          )}
+        </div>
       ))}
       <DropdownMenuItem
         disabled={!menu.canOpenLocally}
@@ -248,6 +255,12 @@ function OpenInMenuRows({ menu, shortcuts = true }: { menu: OpenInMenu; shortcut
         <span>Terminal</span>
         {shortcutHint(TERMINAL_APP_ID)}
       </DropdownMenuItem>
+      {canManage && (
+        <DropdownMenuItem onSelect={menu.addApp}>
+          <Plus className="text-fg2 size-3.5" />
+          <span>Add app…</span>
+        </DropdownMenuItem>
+      )}
       <DropdownMenuSeparator />
       <DropdownMenuItem onSelect={handleCopyPath}>
         <Copy className="text-fg2 size-3.5" />
@@ -260,8 +273,7 @@ function OpenInMenuRows({ menu, shortcuts = true }: { menu: OpenInMenu; shortcut
 
 /** Split button: the logo half opens `path` in the current default app
  *  (Finder until the user picks something else; also ⌘O), the chevron
- *  half opens the menu. Menu order: Finder, detected IDEs, Terminal,
- *  Copy path — picking anything except Copy path becomes the new
+ *  half opens the menu. Picking an app makes it the new
  *  default and its logo takes over the trigger. Also the sole owner of
  *  the ⌘O / ⌘C shortcuts (the pane-menu submenu is a pure visual entry
  *  point; see OpenInSubmenu). */
@@ -273,24 +285,14 @@ export function OpenInDropdown({ path, sidePanelOpen }: OpenInDropdownProps & { 
   );
 
   // ⌘O — open in the current default app: the file the side panel shows,
-  // else the workspace. Reaches the renderer because the native menu's
-  // Open Folder… accelerator moved to ⌘⇧O (menu.ts).
-  useEffect(() => {
-    if (!menu.canOpenLocally) return;
-    const handler = (e: KeyboardEvent) => {
-      if (!workspacePageActive) return;
-      if (e.defaultPrevented) return;
-      if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (!matchesShortcutLetter(e, "o")) return;
-      e.preventDefault();
-      const app = resolveOpenInDefault(getDetectedOpenApps(), defaultId);
-      const file = sidePanelOpen ? shownWorkbenchFile(useWorkspaceStore.getState()) : null;
-      if (file && canOpenPathLocally(file.folder)) void openShownFileWith(app, file);
-      else void openWith(app);
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [defaultId, openWith, workspacePageActive, menu.canOpenLocally, sidePanelOpen]);
+  // else the workspace.
+  const openKeys = useShortcutText("open-worktree");
+  useShortcut("open-worktree", () => {
+    const app = resolveOpenInDefault(getDetectedOpenApps(), defaultId);
+    const file = sidePanelOpen ? shownWorkbenchFile(useWorkspaceStore.getState()) : null;
+    if (file && canOpenPathLocally(file.folder)) void openShownFileWith(app, file);
+    else void openWith(app);
+  }, { enabled: menu.canOpenLocally && workspacePageActive });
 
   // ⌘C — copy the worktree path, but ONLY when it can't be a real copy.
   // A folder on another computer has no path to give here.
@@ -312,7 +314,7 @@ export function OpenInDropdown({ path, sidePanelOpen }: OpenInDropdownProps & { 
 
   return (
     <div className="flex shrink-0 items-center">
-      <Tooltip label={`Open in ${defaultApp.name}`} shortcut="⌘O">
+      <Tooltip label={`Open in ${defaultApp.name}`} shortcut={openKeys}>
         <IconButton
           size="standard"
           className="shrink-0"

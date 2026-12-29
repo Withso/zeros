@@ -116,8 +116,9 @@ describe("cloud v2 relay", () => {
     await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
     return connectedWorkers[0]!;
   };
-  const app = async (explicit = false) => {
-    const ws = new WebSocket(`${url}/v2/cloud/workspaces/${workspaceId}/bridge`, [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`, ...(explicit ? [explicitWakeProtocol] : [])]);
+  const app = async (explicit = false, features = "") => {
+    const ws = new WebSocket(`${url}/v2/cloud/workspaces/${workspaceId}/bridge`, [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`, ...(explicit ? [explicitWakeProtocol] : [])],
+      { headers: { "X-Zeros-Client-Features": features } });
     sockets.push(ws);
     await opened(ws);
     return ws;
@@ -181,6 +182,62 @@ describe("cloud v2 relay", () => {
     await new Promise(resolve => setTimeout(resolve, 300));
     expect(deps.reroute).toHaveBeenCalledOnce();
     client.terminate();
+  });
+
+  describe("a stored address (CLOUD_V2_FAST_WAKE_ENABLED)", () => {
+    const refusing = (status: number | "hangs") => {
+      let healed = false; const dials: number[] = [];
+      workerServer.options.verifyClient = ({ req }, done) => {
+        dials.push(Date.now());
+        if (healed) done(true);
+        else if (status !== "hangs") done(false, status);
+        // Never answered, but closed with the dial: an upgrade's half-open socket would keep the server from closing.
+        else req.socket.on("end", () => req.socket.destroy());
+      };
+      deps.reroute = vi.fn(async () => { healed = true; return true; });
+      return dials;
+    };
+    it.each([302, 401, 403, 404, "hangs"] as const)("asks for it again once when it answers %s, and connects", async status => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), rerouteStored: true, dialTimeoutMs: 100, refusedRereadMs: 50 });
+      refusing(status);
+      await worker();
+      expect(deps.reroute).toHaveBeenCalledOnce();
+    });
+
+    it("asks once in a connect window, whatever it keeps answering", async () => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), rerouteStored: true, refusedRereadMs: 20 });
+      const dials = refusing(404); deps.reroute = vi.fn(async () => true);
+      const client = await app();
+      await expect.poll(() => dials.length).toBeGreaterThan(4);
+      expect(deps.reroute).toHaveBeenCalledOnce();
+      client.terminate();
+    });
+
+    it("never asks without the switch", async () => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), refusedRereadMs: 20 });
+      const dials = refusing(404), client = await app();
+      await expect.poll(() => dials.length).toBeGreaterThan(2);
+      expect(deps.reroute).not.toHaveBeenCalled();
+      client.terminate();
+    });
+
+    it.each([429, 503])("leaves %s to the retries of today", async status => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), rerouteStored: true, refusedRereadMs: 20 });
+      const dials = refusing(status), client = await app();
+      await expect.poll(() => dials.length).toBeGreaterThan(1);
+      expect(deps.reroute).not.toHaveBeenCalled();
+      client.terminate();
+    });
+
+    it.each((["running", "stopping"] as const).flatMap(at => ([302, 403, 404, "hangs"] as const).map(status => [at, status] as const)))(
+      "never asks for a Stop of a %s workspace when it answers %s", async (at, status) => {
+        state = at;
+        Object.assign(deps, { waitReady: vi.fn(async () => {}), rerouteStored: true, dialTimeoutMs: 30, stopUnreachableMs: 100, refusedRereadMs: 20 });
+        const dials = refusing(status);
+        expect(await relay.stopWorkspace(workspace(at), 400)).toBe(false);
+        expect(dials.length).toBeGreaterThan(0);
+        expect(deps.reroute).not.toHaveBeenCalled();
+      });
   });
 
   it("does not configure a carrier whose boot changed during the gateway wait", async () => {
@@ -499,6 +556,31 @@ describe("cloud v2 relay", () => {
         expect(lived).toBeGreaterThanOrEqual(280);
         expect(lived).toBeLessThan(700);
       }
+    });
+
+    it("finishes one start from the first open when the next window connects", async () => {
+      state = "starting";
+      const finish = vi.fn(), waiting = vi.fn((_id: string, _opened: number) => finish);
+      const opened = Date.now();
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, starts: { waiting }, connectWindowMs: 600 });
+      vi.mocked(deps.workerRoute).mockImplementationOnce(async () => {
+        state = "running";
+        return { workspace: workspace(state), accessEpoch, url: dead.url, token: "synthetic-port-token", bootId };
+      }).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: workerUrl, token: "synthetic-port-token", bootId }));
+      const first = closed(await app());
+      await vi.waitFor(() => expect(dead.dials()).toBe(1));
+      await new Promise(resolve => setTimeout(resolve, 200));
+      const second = await app();
+      await first;
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
+      // The worker's side sees the connection a moment before the relay does.
+      await vi.waitFor(() => expect(finish).toHaveBeenCalled());
+      expect(second.readyState).toBe(WebSocket.OPEN);
+      expect(waiting).toHaveBeenCalledOnce();
+      expect(waiting.mock.calls[0]![1]).toBeGreaterThanOrEqual(opened);
+      expect(finish).toHaveBeenCalledExactlyOnceWith("ready", expect.any(Number), 2);
+      expect(finish.mock.calls[0]![1] - waiting.mock.calls[0]![1]).toBeGreaterThanOrEqual(550);
     });
 
     it("bounds a carried open's readiness wait by the time left in its window", async () => {
@@ -1608,6 +1690,19 @@ describe("cloud v2 relay", () => {
     expect(JSON.stringify(window)).not.toMatch(/terminal"|語/);
   });
 
+  it("passes a terminal clear on by itself, in turn with what is typed before and after it", async () => {
+    const w = await worker();
+    await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+    const received: Array<{ data: string; clear?: true }> = [];
+    w.on("message", data => { const { frame } = JSON.parse(String(data)); if (frame?.type === "PTY_WRITE") received.push(frame); });
+    for (const fields of [{ data: "l", inputSource: "user" }, { data: "s\r", inputSource: "user" }, { data: "", clear: true }, { data: "p", inputSource: "user" }, { data: "wd", inputSource: "user" }])
+      sockets[0]!.send(JSON.stringify({ type: "PTY_WRITE", sessionId: "terminal", ...fields, source: "browser", timestamp: 1 }));
+    await vi.waitFor(() => expect(received.map(frame => frame.data).join("")).toBe("ls\rpwd"));
+    const at = received.findIndex(frame => frame.clear);
+    expect(received.filter(frame => frame.clear)).toEqual([expect.objectContaining({ data: "", clear: true })]);
+    expect(received.slice(0, at).map(frame => frame.data).join("")).toBe("ls\r");
+  });
+
   it("counts a write the worker socket's buffer guard drops as dropped, not forwarded", async () => {
     const timing = vi.fn(); deps.timing = timing;
     const w = await worker();
@@ -2403,6 +2498,261 @@ describe("cloud v2 relay", () => {
     await Promise.all([first, second]);
     await vi.waitFor(() => expect(frames).toHaveLength(1));
     expect(frames[0]).toEqual({ ...base, loginRevision: "2", agents: {} });
+  });
+
+  // The two desktop releases put the same greeting on the wire. Only the envelope ID and time vary.
+  const desktopGreeting = (id: string) => ({
+    id, timestamp: 1, type: "CONNECTED", source: "browser", capabilities: ["element-select"], protocolVersion: 22,
+  });
+  const greetings = [
+    { client: "desktop 0.1.32", greeting: desktopGreeting("first") },
+    { client: "desktop 0.1.33", greeting: desktopGreeting("next") },
+  ];
+  const cases = greetings.flatMap(client => [21, 23].flatMap(max =>
+    ["cold", "second", "reconnect"].map(connection => ({ ...client, max, connection }))));
+  cases.push({ client: "iPhone", greeting: { ...desktopGreeting("phone"), capabilities: [] }, max: 21, connection: "second" });
+
+  it.each(cases)("ends the $client greeting at the relay on a $connection connection to worker v$max", async ({ connection, greeting, max }) => {
+    const opened: string[] = [], received: unknown[] = [], replies: unknown[] = [];
+    const detached = Promise.withResolvers<void>();
+    const timing = vi.fn();
+    deps.timing = timing;
+    delete deps.idleMs; // Exercise the normal 30 s retention window.
+    const activity = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = activity;
+    workerServer.on("connection", socket => {
+      // Like the worker, open establishes the client. A rejected client ignores every subsequent request.
+      const rejected = new Set<string>();
+      socket.on("message", raw => {
+        const { t, clientId, frame } = JSON.parse(String(raw));
+        const reply = (body: object) => socket.send(JSON.stringify({ t: "frame", clientId, frame: body }));
+        if (t === "open") {
+          opened.push(clientId);
+          reply({ type: "ENGINE_READY", protocolVersion: max });
+        }
+        if (t === "close") detached.resolve();
+        if (t !== "frame") return;
+        received.push({ clientId, frame });
+        if (!opened.includes(clientId) || rejected.has(clientId)) return;
+        if (frame.type === "CONNECTED") {
+          if (frame.protocolVersion > max) {
+            reply({ type: "CONNECTION_REJECTED", reason: "protocol-too-new", engineProtocolVersion: max, minProtocolVersion: 2 });
+            rejected.add(clientId);
+          }
+        } else if (frame.type === "WORKSPACE_REQUEST") {
+          reply({ type: "WORKSPACE_RESPONSE", requestId: frame.id, op: frame.op, result: {} });
+        } else if (frame.type === "AGENT_PROMPT") {
+          reply({ type: "AGENT_PROMPT_COMPLETE", requestId: frame.id });
+        }
+      });
+    });
+
+    if (connection === "cold") {
+      // Don't finish the dial until the app's first read has followed its greeting through the offline path.
+      const dial = Promise.withResolvers<void>(), config = deps.config;
+      deps.config = async (...args) => { await dial.promise; return config(...args); };
+      vi.mocked(deps.answerOffline).mockImplementationOnce(async () => { dial.resolve(); return null; });
+    } else {
+      const first = await app(true);
+      await expect.poll(() => opened.length).toBe(1);
+      if (connection === "reconnect") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          first.close();
+          await detached.promise;
+          vi.advanceTimersByTime(29_999);
+        } finally { vi.useRealTimers(); }
+      }
+    }
+
+    const client = await app(true);
+    client.on("message", raw => replies.push(JSON.parse(String(raw))));
+    const envelope = { source: "browser", timestamp: 2 };
+    const list = { ...envelope, type: "WORKSPACE_REQUEST", id: "list", op: "workspace.list", params: {} };
+    const read = { ...envelope, type: "WORKSPACE_REQUEST", id: "read", op: "messages.window", params: { chatId: "chat" } };
+    const prompt = { ...envelope, type: "AGENT_PROMPT", id: "send", agentId: "codex", sessionId: "session",
+      userMessageId: "message", prompt: [{ type: "text", text: "Hello" }] };
+    client.send(JSON.stringify(greeting));
+    client.send(JSON.stringify(list));
+    await expect.poll(() => replies.length).toBe(2);
+    expect(activity).not.toHaveBeenCalled();
+    client.send(JSON.stringify(read));
+    client.send(JSON.stringify(prompt));
+    await expect.poll(() => received.at(-1)).toMatchObject({ frame: prompt });
+    await expect.poll(() => replies.at(-1)).toMatchObject({ type: expect.stringMatching(/^(CONNECTION_REJECTED|AGENT_PROMPT_COMPLETE)$/) });
+    if (connection === "cold") expect(deps.answerOffline).toHaveBeenNthCalledWith(1, expect.anything(), list);
+    else expect(deps.answerOffline).not.toHaveBeenCalled();
+    expect(connectedWorkers).toHaveLength(1);
+    expect(new Set(opened).size).toBe(connection === "cold" ? 1 : 2);
+    expect.soft(received).toEqual([list, read, prompt].map(frame => ({ clientId: opened.at(-1), frame })));
+    expect(replies).toMatchObject([
+      { type: "ENGINE_READY" }, { type: "WORKSPACE_RESPONSE", requestId: "list" },
+      { type: "WORKSPACE_RESPONSE", requestId: "read" }, { type: "AGENT_PROMPT_COMPLETE", requestId: "send" },
+    ]);
+    expect(activity).toHaveBeenCalledOnce();
+    relay.close();
+    const window = timing.mock.calls.map(([record]) => record).find(record => record.phase === "relay_window");
+    expect(window.counters).toMatchObject({ frames: 4, frameCount: 4, queueWaitCount: 4, appWrite: 1, appChat: 1 });
+  });
+
+  it("checks a revoked session on the first greeting before any other app frame", async () => {
+    const w = await worker(), open = nextMessage(w);
+    ticketSession = "session-b";
+    const client = await app(true);
+    const { clientId } = await open;
+    const activity = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = activity;
+    const closed = new Promise<number>(resolve => client.once("close", resolve));
+    const detached = nextMessage(w);
+    vi.mocked(deps.store.appAccessSnapshot).mockClear();
+    revokedSessions.add(ticketSession);
+    client.send(JSON.stringify(desktopGreeting("revoked")));
+    await expect(closed).resolves.toBe(4001);
+    expect(deps.store.appAccessSnapshot).toHaveBeenCalledOnce();
+    await expect(detached).resolves.toEqual({ t: "close", clientId });
+    expect(activity).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("requests mcp-form-fields-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: mcp-form-fields-v1"));
+    const w = await worker();
+    for (const features of ["mcp-form-fields-v10", "other, mcp-form-fields-v1"]) {
+      const opening = nextMessage(w);
+      await app(false, features);
+      const open = await opening;
+      expect(open).toEqual({ t: "open", clientId: expect.any(String), ...(features.startsWith("other") && supported ? { mcpFormFields: true } : {}) });
+    }
+  });
+
+  it.each([false, true])("protects a guarded cut on the connected worker (cut-revision-v1=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: cut-revision-v1"));
+    const w = await worker();
+    const legacy = nextMessage(w);
+    await app(false, "cut-revision-v10");
+    expect(await legacy).toEqual({ t: "open", clientId: expect.any(String) });
+    const opening = nextMessage(w);
+    const a = await app(false, "other, cut-revision-v1");
+    const open = await opening;
+    expect(open).toEqual({ t: "open", clientId: expect.any(String), ...(supported ? { cutRevision: true } : {}) });
+    const frames: unknown[] = [], replies: unknown[] = [];
+    w.on("message", data => frames.push(JSON.parse(String(data))));
+    a.on("message", data => replies.push(JSON.parse(String(data))));
+    const params = { chatId: "a", fromMsgId: "one" };
+    const request = { type: "WORKSPACE_REQUEST", id: "cut", op: "messages.truncateFrom",
+      params: { ...params, expectedHistory: { revision: 0, lastMsgId: "two" } } };
+    const reset = { ...request, id: "reset", op: "turns.reset" };
+    a.send(JSON.stringify(request));
+    a.send(JSON.stringify(reset));
+    a.send(JSON.stringify({ ...request, id: "legacy", params }));
+    await vi.waitFor(() => expect(frames).toContainEqual({ t: "frame", clientId: open.clientId, frame: { ...request, id: "legacy", params } }));
+    expect(frames).toHaveLength(supported ? 3 : 1);
+    if (supported) expect(frames.slice(0, 2)).toMatchObject([{ frame: request }, { frame: reset }]);
+    else expect(replies[0]).toMatchObject({ type: "WORKSPACE_ERROR", requestId: "cut", code: "CLOUD_V2_UNSUPPORTED" });
+  });
+
+  it("negotiates setup and merge preview together without adding preview to the worker open frame", async () => {
+    const features = "setup-rerun-v1, merge-preview-v1, file-sizes-v1";
+    workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: " + features));
+    const w = await worker();
+    const opening = nextMessage(w);
+    const a = await app(false, features);
+    expect(await opening).toEqual({ t: "open", clientId: expect.any(String), setupRerun: true, fileSizes: true });
+    const forwarded = nextMessage(w);
+    a.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "preview", op: "git.mergePreview" }));
+    expect(await forwarded).toMatchObject({ t: "frame", frame: { id: "preview", op: "git.mergePreview" } });
+  });
+
+  it("answers a stopped merge preview without waking or queuing it", async () => {
+    state = "stopped"; ticketWake = false;
+    const a = await app(false, "merge-preview-v1");
+    const replies: unknown[] = [];
+    a.on("message", raw => replies.push(JSON.parse(String(raw))));
+    a.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "preview", op: "git.mergePreview" }));
+    await vi.waitFor(() => expect(replies.length || vi.mocked(deps.wake).mock.calls.length).toBeTruthy());
+    expect(deps.wake).not.toHaveBeenCalled();
+    expect(replies[0]).toMatchObject({ type: "WORKSPACE_RESPONSE", requestId: "preview", result: { state: "unknown" } });
+    expect(connectedWorkers).toHaveLength(0);
+  });
+
+  it.each([[true, true], [false, true], [true, false]])("requires both merge preview peers (worker=%s, app=%s)", async (workerOpt, appOpt) => {
+    if (workerOpt) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: merge-preview-v1"));
+    const frames: any[] = [];
+    workerServer.on("connection", socket => socket.on("message", data => frames.push(JSON.parse(String(data)))));
+    const a = await app(false, appOpt ? "other, merge-preview-v1" : "merge-preview-v10");
+    await vi.waitFor(() => expect(frames.some(f => f.t === "open")).toBe(true));
+    const replies: any[] = [];
+    a.on("message", raw => replies.push(JSON.parse(String(raw))));
+    a.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "preview", op: "git.mergePreview" }));
+    await vi.waitFor(() => expect(frames.some(f => f.t === "frame") || replies.length > 0).toBe(true));
+    expect(frames.some(f => f.t === "frame")).toBe(workerOpt && appOpt);
+    if (!workerOpt || !appOpt) expect(replies[0]).toMatchObject({ requestId: "preview", result: { state: "unknown" } });
+  });
+
+  it.each([false, true])("requests file-sizes-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: file-sizes-v1"));
+    const opens: unknown[] = [];
+    workerServer.on("connection", socket => socket.on("message", data => {
+      const frame = JSON.parse(String(data));
+      if (frame.t === "open") opens.push(frame);
+    }));
+    await app(false, "file-sizes-v10");
+    await vi.waitFor(() => expect(opens).toEqual([{ t: "open", clientId: expect.any(String) }]));
+    await app(false, "other, file-sizes-v1");
+    await vi.waitFor(() => expect(opens[1]).toEqual({
+      t: "open", clientId: expect.any(String), ...(supported ? { fileSizes: true } : {}),
+    }));
+  });
+
+  it.each([false, true])("requests interaction results only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: interaction-result-v1"));
+    const w = await worker();
+    for (const features of ["interaction-result-v10", "other, interaction-result-v1"]) {
+      const opening = nextMessage(w);
+      await app(false, features);
+      const open = await opening;
+      expect(open).toEqual({ t: "open", clientId: expect.any(String), ...(features.startsWith("other") && supported ? { interactionResults: true } : {}) });
+    }
+  });
+
+  it.each([false, true])("requests setup-rerun-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: setup-rerun-v1"));
+    const opens: unknown[] = [];
+    workerServer.on("connection", socket => socket.on("message", data => {
+      const frame = JSON.parse(String(data));
+      if (frame.t === "open") opens.push(frame);
+    }));
+    await app(false, "setup-rerun-v10");
+    await vi.waitFor(() => expect(opens).toEqual([{ t: "open", clientId: expect.any(String) }]));
+    await app(false, "other, setup-rerun-v1");
+    await vi.waitFor(() => expect(opens[1]).toEqual({
+      t: "open", clientId: expect.any(String), ...(supported ? { setupRerun: true } : {}),
+    }));
+  });
+
+  it.each([false, true])("requests context-compact-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: context-compact-v1"));
+    const w = await worker();
+    for (const features of ["context-compact-v10", "other, context-compact-v1"]) {
+      const opening = nextMessage(w);
+      await app(false, features);
+      const open = await opening;
+      expect(open).toEqual({ t: "open", clientId: expect.any(String), ...(features.startsWith("other") && supported ? { contextCompact: true } : {}) });
+    }
+  });
+
+  it.each([false, true])("requests attachment-resume-v1 only for an opted-in socket and worker (worker=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: attachment-resume-v1"));
+    const opens: unknown[] = [];
+    workerServer.on("connection", socket => socket.on("message", data => {
+      const frame = JSON.parse(String(data));
+      if (frame.t === "open") opens.push(frame);
+    }));
+    await app(false, "attachment-resume-v10");
+    await vi.waitFor(() => expect(opens).toEqual([{ t: "open", clientId: expect.any(String) }]));
+    await app(false, "other, attachment-resume-v1");
+    await vi.waitFor(() => expect(opens[1]).toEqual({
+      t: "open", clientId: expect.any(String), ...(supported ? { attachmentResume: true } : {}),
+    }));
   });
 
   it("relays app frames to the worker verbatim and worker frames back", async () => {

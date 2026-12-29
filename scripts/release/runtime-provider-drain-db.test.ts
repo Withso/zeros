@@ -4,6 +4,7 @@ import { createMigrationPool } from "../../apps/control-plane/src/db";
 import { resetMigratedTestDatabase } from "../../apps/control-plane/src/test-database";
 import { runtimeDrain } from "./runtime-drain";
 import { runtimeReleaseIdentity } from "../../apps/control-plane/src/cloud/runtime-release";
+import { requireCurrentAlphaRuntime } from "./runtime-alpha";
 import { runtimeProvider } from "./runtime-provider";
 import type { RuntimeReleaseConfig } from "./runtime-contracts";
 import type { RuntimeProviderIntent } from "./runtime-journal";
@@ -56,7 +57,8 @@ function fixture() {
     }
     throw new Error("unexpected test request");
   };
-  const provider = runtimeProvider(config, env, storage, { fetch: fetcher, pause: async () => {}, inspectDrain, record, signal: controller.signal });
+  const provider = runtimeProvider(config, env, storage, { fetch: fetcher, pause: async () => {}, inspectDrain, record,
+    checkPromotion: pin => requireCurrentAlphaRuntime(pin.sha256, fetcher), signal: controller.signal });
   return { config, env, target, storage, pin, previous, variables, state, identity, deployments, calls, lease, inspectDrain, provider, identityStatuses,
     intents, record, controller, loseMutation: () => { loseMutation = true; } };
 }

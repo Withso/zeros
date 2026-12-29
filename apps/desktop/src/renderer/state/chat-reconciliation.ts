@@ -7,6 +7,7 @@ import { isNamedChatTitle } from "../shared/lib/workspace-name";
 import type { ChatThread } from "./store";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudWorkspaceKey, type CloudWorkspaceTarget } from "../platform/bridge/cloud-workspace-key";
 import { isRemoteChatRow } from "./remote-destination";
+import { sameStatusNote } from "./status-note";
 
 /** A backend snapshot says nothing about an unqueried owner. Retain its boot
  * cache, but wait for that backend's confirmation before writing it back. */
@@ -65,6 +66,7 @@ const PERSISTED_CHAT_FIELDS: readonly PersistedChatField[] = [
   ["sourceChatId", (l, r) => l.sourceChatId === r.sourceChatId],
   ["parentChatId", (l, r) => l.parentChatId === r.parentChatId],
   ["rootChatId", (l, r) => l.rootChatId === r.rootChatId],
+  ["statusNote", (l, r) => sameStatusNote(l.statusNote, r.statusNote)],
   ["additionalDirectories", (l, r) => sameDirectories(l.additionalDirectories ?? [], r.additionalDirectories ?? [])],
 ];
 
@@ -79,13 +81,15 @@ export function samePersistedChat(
 
 /** Fields a cloud worker keeps from its own row on every upsert
  * (SessionStore.upsert); a pushed difference in these alone changes nothing. */
-const WORKER_OWNED_CHAT_FIELDS = new Set(["createdAt", "composerModeRevision", "sessionId", "providerBinding", "providerMetadata"]);
+const WORKER_OWNED_CHAT_FIELDS = new Set(["createdAt", "composerModeRevision", "sessionId", "providerBinding", "providerMetadata", "statusNote"]);
+/** Fields the Local engine alone writes. */
+const ENGINE_OWNED_CHAT_FIELDS = new Set(["statusNote"]);
 
-/** Whether pushing `left` over `right` could change the stored row: Local
- * compares every persisted field, a cloud chat only those its worker accepts. */
+/** Whether pushing `left` over `right` could change the stored row: a chat
+ * compares only the fields its engine or worker accepts from here. */
 export function sameMirroredChat(left: ChatThread, right: ChatThread): boolean {
-  if (!isCloudWorkspace(left.folder)) return samePersistedChat(left, right);
-  return PERSISTED_CHAT_FIELDS.every(([name, same]) => WORKER_OWNED_CHAT_FIELDS.has(name) || same(left, right));
+  const owned = isCloudWorkspace(left.folder) ? WORKER_OWNED_CHAT_FIELDS : ENGINE_OWNED_CHAT_FIELDS;
+  return PERSISTED_CHAT_FIELDS.every(([name, same]) => owned.has(name) || same(left, right));
 }
 
 /** The rows a chat-list change writes back: new to the engine copy, or no older
@@ -176,7 +180,9 @@ export function reconcileChatSnapshot(
     if (localChat.updatedAt > remoteChat.updatedAt) {
       const merged = modeOwner === remoteChat && !sameComposerMode(localChat, remoteChat)
         ? { ...localChat, ...modeFields } : localChat;
-      chats.push(merged);
+      // A status moves no `updatedAt`, so a row that is newer here still takes it, or its end, from the sender.
+      const current = sameStatusNote(merged.statusNote, remoteChat.statusNote) ? merged : { ...merged, statusNote: remoteChat.statusNote };
+      chats.push(current);
       if (canMirrorChat(merged, confirmed, confirmedLocalChats)) rowsToPush.push(merged);
     } else if (samePersistedChat(localChat, remoteChat)) {
       chats.push(localChat);

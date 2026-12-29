@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, truncateSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ZerosEngine } from "../zeros-engine";
-import { closeZerosDb, setZerosDbPathForTesting } from "../db";
+import { openZerosDb, closeZerosDb, setZerosDbPathForTesting } from "../db";
 import { getChat, upsertChat, updateChatProviderIdentity, type ChatRow } from "../db/chats";
 import { startTurn, finishTurn, getTurn, getRawTurnsFrom } from "../db/turns";
 import { upsertChatMessagesBulk, windowChatMessages } from "../db/messages";
@@ -104,6 +105,93 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+it.for([false, true])("never resets an unreadable pre-image after a retry (tracked: %s)", async (tracked, { skip }) => {
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  writeFileSync(path.join(root, ".gitignore"), "zeros.db*\n");
+  const file = path.join(root, "own.txt");
+  writeFileSync(file, "initial");
+  if (tracked) {
+    execFileSync("git", ["add", "own.txt"], { cwd: root });
+    execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.test", "commit", "-qm", "seed"], { cwd: root });
+  }
+  writeFileSync(file, "my private work");
+  chmodSync(file, 0);
+  if (await readFile(file).then(() => true, () => false)) skip("This account can read mode 000 files");
+  upsertChat({ ...chat("a", "claude"), folder: realpathSync(root) });
+  const sessionId = route("a", "claude");
+  vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+    chmodSync(file, 0o600);
+    for (const name of ["own.txt", "new.txt"]) {
+      writeFileSync(path.join(root, name), "edited");
+      state.agents.events.onSessionUpdate("claude", { sessionId, update: {
+        sessionUpdate: "tool_call", toolCallId: name, title: "Edit", kind: "edit", status: "completed", rawInput: { path: name },
+      } });
+    }
+    return { stopReason: "end_turn" };
+  });
+  await state.handleMessage({ type: "AGENT_PROMPT", source: "browser", id: "start", timestamp: Date.now(),
+    agentId: "claude", sessionId, userMessageId: "start", prompt: [{ type: "text", text: "edit" }] }, client);
+  const { resetId } = await request("turns.reset", { chatId: "a", turnId: "start" });
+  expect(readFileSync(file, "utf8")).toBe("edited");
+  expect(existsSync(path.join(root, "new.txt"))).toBe(false);
+  await request("turns.undoReset", { resetId });
+  expect(readFileSync(file, "utf8")).toBe("edited");
+  expect(getTurn("a", "start")?.files.map(file => file.path)).toEqual(["new.txt"]);
+});
+
+it("never unwinds a deletion across an unreadable observation", async () => {
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  writeFileSync(path.join(root, ".gitignore"), "zeros.db*\n");
+  upsertChat(chat("a", "claude"));
+  const sessionId = route("a", "claude");
+  vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+    writeFileSync(path.join(root, "mine"), "own");
+    state.agents.events.onSessionUpdate("claude", { sessionId, update: { sessionUpdate: "tool_call",
+      toolCallId: "edit", title: "Edit", kind: "edit", status: "completed", rawInput: { path: "mine" } } });
+    return { stopReason: "end_turn" };
+  });
+  await state.handleMessage({ type: "AGENT_PROMPT", source: "browser", id: "one", timestamp: Date.now(),
+    agentId: "claude", sessionId, userMessageId: "one", prompt: [{ type: "text", text: "edit" }] }, client);
+  expect(getTurn("a", "one")?.files).toHaveLength(1);
+  const scope = () => request("turns.get", { chatId: "a", turnId: "one", resetScope: true });
+  expect(await scope()).toMatchObject({ resetCount: 1 });
+  openZerosDb().prepare("UPDATE turns SET observation = ? WHERE chat_id = ?").run("{", "a");
+  expect(await scope()).toMatchObject({ resetCount: 0 });
+  await request("turns.reset", { chatId: "a", turnId: "one", mode: "filesOnly" });
+  expect(readFileSync(path.join(root, "mine"), "utf8")).toBe("own");
+});
+
+it("persists a skipped file before prompt and protects a skipped-only change through reset and undo", async () => {
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  writeFileSync(path.join(root, ".gitignore"), "zeros.db*\n");
+  const movie = path.join(root, "movie.mov");
+  writeFileSync(movie, "before");
+  truncateSync(movie, 51_000_000);
+  upsertChat({ ...chat("a", "claude"), folder: realpathSync(root) });
+  const sessionId = route("a", "claude");
+  let saved;
+  vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+    saved = getTurn("a", "opening", { resettableOnly: true });
+    writeFileSync(movie, "tiny");
+    state.agents.events.onSessionUpdate("claude", { sessionId, update: {
+      sessionUpdate: "tool_call", toolCallId: "edit", title: "Edit", kind: "edit",
+      status: "completed", rawInput: { path: "movie.mov" },
+    } });
+    return { stopReason: "end_turn" };
+  });
+  await state.handleMessage({ type: "AGENT_PROMPT", source: "browser", id: "opening", timestamp: Date.now(),
+    agentId: "claude", sessionId, userMessageId: "opening", prompt: [{ type: "text", text: "edit" }] }, client);
+  expect(saved).toMatchObject({ preSnapshot: expect.any(String), skippedFiles: [{ path: "movie.mov" }] });
+  expect(getTurn("a", "opening")?.files).toMatchObject([{ path: "movie.mov", status: "modified", tooLarge: true }]);
+  expect(getTurn("a", "opening", { resettableOnly: true })?.files).toEqual([]);
+  const { resetId } = await request("turns.reset", { chatId: "a", turnId: "opening" });
+  expect(readFileSync(movie, "utf8")).toBe("tiny");
+  writeFileSync(movie, "mine");
+  await request("turns.undoReset", { resetId });
+  expect(readFileSync(movie, "utf8")).toBe("mine");
+  expect(getTurn("a", "opening")?.files).toMatchObject([{ path: "movie.mov", tooLarge: true }]);
+});
+
 describe("Local background file history", () => {
   it.each(["while taking the checkpoint for", "during", "with a metadata-only command during", "after", "with an idle chat after", "with another active chat after", "with another chat settled after", "with another chat settled during", "with opaque output and a sibling settled during", "with opaque output and a sibling settled after"])("keeps a background write observed %s the follow-up on that turn", async (when) => {
     execFileSync("git", ["init", "-q"], { cwd: root });
@@ -193,13 +281,13 @@ describe("Local background file history", () => {
       const heldSnapshot = new Promise<void>(resolve => { release = resolve; });
       const capture = turnsGit.snapshotWorkingTree;
       let held = false;
-      const spy = vi.spyOn(turnsGit, "snapshotWorkingTree").mockImplementation(async (cwd, ref) => {
+      const spy = vi.spyOn(turnsGit, "snapshotWorkingTree").mockImplementation(async (cwd, ref, options) => {
         if (!held && ref === turnsGit.snapshotRef("a", "follow-up", "pre")) {
           held = true;
           snapshotStarted();
           await heldSnapshot;
         }
-        return capture(cwd, ref);
+        return capture(cwd, ref, options);
       });
       try {
         const followUp = run("follow-up");
@@ -322,6 +410,87 @@ describe("reset provider context", () => {
     await state.handleMessage({ type: "AGENT_PROMPT", id: "next", timestamp: 6, source: "browser", agentId: provider,
       sessionId: execution, userMessageId: "next-user", prompt: [{ type: "text", text: "Next task" }] }, client);
     expect(JSON.stringify(prompt.mock.calls[1][2])).not.toContain("previous_conversation");
+  });
+
+  it("accepts the replacement in the same commit as the cut and keeps it on restart", async () => {
+    seed("claude");
+    const { resetId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true, mode: "transcriptOnly",
+      lastMsgId: "discard-answer", replacement: { id: "accepted", text: "new direction" } });
+    closeZerosDb();
+    expect(windowChatMessages("a", 20).map(row => row.msgId)).toEqual(["keep-user", "keep-answer", "accepted"]);
+    expect(await request("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: true });
+    expect(windowChatMessages("a", 20).at(-1)?.msgId).toBe("discard-answer");
+  });
+
+  it("refuses an edit from a stale window before stopping the new session", async () => {
+    seed("claude");
+    await state.handleMessage({ type: "WORKSPACE_REQUEST", source: "browser", id: "edit", timestamp: 1, op: "turns.reset",
+      params: { chatId: "a", turnId: "keep-user", edit: true, mode: "transcriptOnly", lastMsgId: "keep-answer",
+        replacement: { id: "stale", text: "new" } } }, client);
+    expect(windowChatMessages("a", 20)).toHaveLength(4);
+    expect(state.agents.endSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps Undo after an accepted edit failed to start and identifies only its queued replacement", async () => {
+    seed("claude");
+    const { resetId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true, mode: "transcriptOnly",
+      lastMsgId: "discard-answer", replacement: { id: "accepted", text: "new direction" } });
+    upsertChatMessagesBulk("a", [{ msgId: "failure", kind: "error_notice", createdAt: 9,
+      payload: JSON.stringify({ kind: "error_notice", turnFailure: { turnId: "accepted" } }) }]);
+    expect(await request("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: true });
+    expect(windowChatMessages("a", 20).at(-1)?.msgId).toBe("discard-answer");
+    expect(replies).toContainEqual(expect.objectContaining({ type: "DB_CHANGED", undoneEditId: "accepted" }));
+  });
+
+  it("undoes an edit before the queued prompt reaches the engine", async () => {
+    seed("claude");
+    const { resetId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true, mode: "transcriptOnly" });
+    expect(await request("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: true });
+    expect(windowChatMessages("a", 20).map(row => row.msgId)).toEqual(["keep-user", "keep-answer", "discard-user", "discard-answer"]);
+  });
+
+  it.each(["claude", "codex"])("undoes just the pending edit and replays the restored transcript for %s", async provider => {
+    seed(provider);
+    const { resetId, replacementId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true, mode: "transcriptOnly" }) as { resetId: string; replacementId: string };
+    expect(replacementId).toBeTruthy();
+    const resetNotice = replies.findIndex(message => message.type === "DB_CHANGED" && message.kinds.includes("conversationContext"));
+    expect(resetNotice).toBeGreaterThanOrEqual(0);
+    expect(resetNotice).toBeLessThan(replies.findIndex(message => message.type === "WORKSPACE_RESPONSE"));
+    expect(getChat("a")?.providerBinding).toBeNull();
+    const sessionId = route("a", provider, "replacing");
+    const prompt = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    const send = (id: string, execution: string) => state.handleMessage({ type: "AGENT_PROMPT", id, timestamp: 5, source: "browser", agentId: provider,
+      sessionId: execution, userMessageId: id, prompt: [{ type: "text", text: id }] }, client);
+    await send(replacementId, sessionId);
+    expect(JSON.stringify(prompt.mock.calls[0][2])).not.toContain("discard");
+    expect(await request("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: true });
+    expect(windowChatMessages("a", 20).map(row => row.msgId)).toEqual(["keep-user", "keep-answer", "discard-user", "discard-answer"]);
+    expect(getTurn("a", replacementId)).toBeNull();
+    await send("next", route("a", provider, "restored"));
+    expect(JSON.stringify(prompt.mock.calls[1][2])).toContain("a discard answer");
+    expect(JSON.stringify(prompt.mock.calls[1][2])).not.toContain(replacementId);
+  });
+
+  it("edits an old prompt without a turn, forgetting its answer and later turns without saving undo", async () => {
+    seed("claude");
+    expect(await request("turns.reset", { chatId: "a", turnId: "keep-user", edit: true, mode: "transcriptOnly" }))
+      .toMatchObject({ truncated: 4, resetId: "" });
+    expect(windowChatMessages("a", 20)).toEqual([]);
+    expect(getTurn("a", "discard-user")).toBeNull();
+    expect(getConversationContext("a")?.replayPending).toBe(true);
+  });
+
+  it.each(["answer", "other"])("refuses an edit undo after %s without retiring the new session", async kind => {
+    seed("codex");
+    const { resetId, replacementId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true }) as { resetId: string; replacementId: string };
+    expect(replacementId).toBeTruthy();
+    route("a", "codex", "fresh");
+    upsertChatMessagesBulk("a", (kind === "answer" ? [replacementId, "answer"] : ["other"]).map(msgId => ({
+      msgId, kind: "text", createdAt: 8, payload: JSON.stringify({ id: msgId, kind: "text", role: msgId === "answer" ? "agent" : "user", text: msgId }),
+    })));
+    expect(await request("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: false, restored: [] });
+    expect(state.agents.endSession).toHaveBeenCalledTimes(1);
+    expect(windowChatMessages("a", 20).at(-1)?.msgId).toBe(kind);
   });
 
   it("undo invalidates a replacement execution when it restores the old history", async () => {

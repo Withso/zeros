@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Hono } from "hono";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,13 +32,13 @@ suite("durable cloud prompt delivery", () => {
     token = await store.rotateWorkerToken(workspace.id);
     await store.acceptWorkerHello(token, boot);
   });
-  function app(userId = creator, enabled = true) {
+  function app(userId = creator, enabled = true, promptSpeedReady = async (): Promise<boolean | undefined> => true) {
     const api = new Hono();
     api.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });
     api.onError((error, c) => error instanceof HttpError
       ? c.json({ error: { code: error.code } }, error.status)
       : c.json({ error: { code: "internal" } }, 500));
-    api.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://example.test", promptOutbox: enabled } as CloudV2RouteDeps));
+    api.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://example.test", promptOutbox: enabled, promptSpeedReady } as CloudV2RouteDeps));
     api.route("/", createCloudV2WorkerRoutes({ store, runtimeSha256: "a".repeat(64), promptOutbox: enabled } as CloudV2WorkerRouteDeps));
     return api;
   }
@@ -100,6 +101,80 @@ suite("durable cloud prompt delivery", () => {
     expect(legacy).not.toHaveProperty("personActivity");
   });
 
+  it.each([false, undefined])("refuses speed writes when wake support is %s without touching legacy sends", async ready => {
+    const api = app(creator, true, async () => ready);
+    const send = (body: object) => api.request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" }, body: JSON.stringify(body) });
+    for (const speed of ["fast", "off"]) {
+      const refused = await send(prompt(undefined, { speed }));
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({ error: { code: "prompt_speed_unavailable" } });
+    }
+    expect((await (await status()).json()).items).toEqual([]);
+    expect((await send(prompt())).status).toBe(201);
+  });
+
+  it.each([undefined, false])("replays accepted Fast messages when wake support is %s on a cold server", async ready => {
+    const input = prompt(undefined, { speed: "fast" });
+    const send = (api: Hono, change = {}) => api.request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, {
+      method: "POST", headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" },
+      body: JSON.stringify({ ...input, ...change }),
+    });
+    const first = await send(app());
+    expect(first.status).toBe(201);
+    const cold = app(creator, true, async () => ready);
+    const replay = await send(cold);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(await first.json());
+    expect((await send(cold, { speed: "off" })).status).toBe(409);
+    expect((await send(cold, { userMessageId: randomUUID() })).status).toBe(503);
+    expect((await (await status()).json()).items).toHaveLength(1);
+  });
+
+  it.each(["fast", "off"])("freezes %s with the message, including replay and the first chat read", async speed => {
+    const input = prompt(undefined, { speed }), path = `/v1/cloud-v2/workspaces/${workspace.id}/prompts`;
+    const features = "prompt-cancel-cause-v1, prompt-speed-v1";
+    const send = (change = {}) => app().request(path, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": features }, body: JSON.stringify({ ...input, ...change }) });
+    expect((await submit(input)).status).toBe(400);
+    expect((await send({ speed: "unknown" })).status).toBe(400);
+    expect((await send({ planReview: { id: randomUUID(), decision: "approve" } })).status).toBe(400);
+    const first = await send();
+    expect(first.status).toBe(201);
+    expect(await (await send()).json()).toEqual(await first.json());
+    expect((await send({ speed: speed === "fast" ? "off" : "fast" })).status).toBe(409);
+    const list = async (features: string) => (await (await app().request(`${path}?chatId=native-chat&includePayload=true`, {
+      headers: { "X-Zeros-Client-Features": features },
+    })).json()).items[0].payload;
+    expect(await list(features)).toEqual(input);
+    expect(await list("prompt-speed-v10")).toEqual(prompt(input.userMessageId));
+    expect((await (await status()).json()).items[0].payload).toEqual(prompt(input.userMessageId));
+    expect((await store.listChats(workspace.id)).chats).toMatchObject([{ id: input.chatId, speed, fast: speed === "fast" }]);
+    const batch = await (await worker("pull", { waitMs: 0 }, boot, token, "prompt-outbox-v1,prompt-speed-v1")).json();
+    expect(batch.prompts[0].payload).toEqual(input);
+  });
+
+  it.each(["fast", "off"])("refuses an explicit %s before an older worker can run it", async speed => {
+    const input = prompt(undefined, { speed });
+    const sent = await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" }, body: JSON.stringify(input) });
+    expect(sent.status).toBe(201);
+    const released = JSON.parse(readFileSync(new URL("../client-contracts/released/worker-0.1.32.json", import.meta.url), "utf8"));
+    const features = released.headers["X-Zeros-Worker-Features"];
+    expect(features).toContain("prompt-outbox-v1");
+    expect(features).not.toContain("prompt-speed-v1");
+    const batch = await (await worker("pull", { waitMs: 0 }, boot, token, features)).json();
+    expect(batch.prompts).toEqual([]);
+    const item = (await (await status()).json()).items[0];
+    expect(item).toMatchObject({ state: "failed", payload: prompt(input.userMessageId) });
+    expect(item.payload).not.toHaveProperty("speed");
+    expect((await pool.query("SELECT begun_at FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [input.userMessageId])).rows[0].begun_at).toBeNull();
+    const next = prompt();
+    expect((await submit(next)).status).toBe(201);
+    const followup = await (await worker("pull", { waitMs: 0 }, boot, token, features)).json();
+    expect(followup.prompts[0].payload).toEqual(next);
+  });
+
   it("commits before replying, replays the original receipt after a lost reply, and rejects a changed payload", async () => {
     const input = prompt();
     const first = await submit(input); expect(first.status).toBe(201);
@@ -117,6 +192,123 @@ suite("durable cloud prompt delivery", () => {
     expect((await submit()).status).toBe(201);
     const woke = await store.get(workspace.id, creator);
     expect(woke.state).toBe("starting"); expect(woke.archivedAt).toBeNull();
+  });
+
+  describe("a message that the app sends by itself", () => {
+    const planned = (lastStop: string | null, input = prompt()) => app().request(
+      `/v1/cloud-v2/workspaces/${workspace.id}/prompts?lastStop=${encodeURIComponent(lastStop ?? "none")}`,
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) });
+    const lifecycle = (action: "start" | "stop" | "archive" | "restart") =>
+      app().request(`/v1/cloud-v2/workspaces/${workspace.id}/${action}`, { method: "POST" });
+    const current = () => store.get(workspace.id, creator);
+    const finishStop = () => store.transition(workspace.id, ["stopping"], "stopped");
+    const refused = async (response: Response) => {
+      expect(response.status).toBe(409); expect(await response.json()).toMatchObject({ error: { code: "workspace_stopped" } });
+      expect((await (await status()).json()).items).toEqual([]);
+    };
+
+    it("is refused after a Stop from any device, also while it is still stopping, and leaves the workspace stopped", async () => {
+      const { personStoppedAt: before } = await current(); expect(before).toBeNull();
+      const stopped = await lifecycle("stop"); expect(stopped.status).toBe(202);
+      expect((await stopped.json()).workspace.personStoppedAt).toMatch(/Z$/);
+      await refused(await planned(before));
+      expect((await current()).state).toBe("stopping");
+      await finishStop();
+      await refused(await planned(before));
+      expect((await current()).state).toBe("stopped");
+      // A message that the person sends still starts it, and a resume planned after the Stop does too.
+      const { personStoppedAt: after } = await current();
+      expect((await planned(after)).status).toBe(201); expect((await current()).state).toBe("starting");
+    });
+
+    it("starts a workspace that went to sleep by itself", async () => {
+      await pool.query("UPDATE cloud_v2_workspaces SET active_at=now()-interval '1 hour' WHERE id=$1", [workspace.id]);
+      await store.stopIdle(workspace.id, new Date(Date.now() - 20 * 60_000)); expect((await current()).state).toBe("stopping");
+      await finishStop();
+      expect(await current()).toMatchObject({ state: "stopped", personStoppedAt: null });
+      expect((await planned(null)).status).toBe(201); expect((await current()).state).toBe("starting");
+    });
+
+    it("counts a person's Stop or Archive of a workspace that is already asleep or on its way there", async () => {
+      await store.transition(workspace.id, ["running"], "stopping");
+      expect((await lifecycle("stop")).status).toBe(200); const { personStoppedAt: first } = await current();
+      expect(first).not.toBeNull(); await refused(await planned(null));
+      await finishStop(); expect((await current()).personStoppedAt).toBe(first);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      expect((await lifecycle("archive")).status).toBe(200); expect((await current()).personStoppedAt).not.toBe(first);
+      await refused(await planned(first));
+    });
+
+    // A message sent while the workspace stops would wake it afterwards. A person's Stop that comes later ends that too.
+    it.each([
+      ["goes to sleep", "stop"], ["goes to sleep", "archive"], ["restarts", "stop"], ["is asleep", "archive"], ["goes to sleep", null], ["restarts", null],
+    ] as const)("sent while the workspace %s: %s decides whether it still runs", async (when, action) => {
+      if (when === "restarts") await lifecycle("restart");
+      else await store.transition(workspace.id, ["running"], "stopping");
+      for (const sent of [await planned(null), await submit()]) expect(sent.status).toBe(201);
+      if (when === "is asleep") await finishStop();
+      if (action) expect((await lifecycle(action)).status).toBe(200);
+      if (when !== "is asleep") await finishStop();
+      await store.prompts.wakePending();
+      const states = (await (await status()).json()).items.map((item: { state: string }) => item.state);
+      expect(await current()).toMatchObject(action ? { state: "stopped", archivedAt: action === "archive" ? expect.any(String) : null } : { state: "starting" });
+      expect(states).toEqual(action ? ["cancelled", "cancelled"] : ["queued", "queued"]);
+    });
+
+    it("ends with an Archive of a workspace that failed to stop, so nothing starts it later", async () => {
+      await store.transition(workspace.id, ["running"], "stopping");
+      expect((await planned(null)).status).toBe(201);
+      await store.transition(workspace.id, ["stopping"], "failed");
+      expect((await lifecycle("archive")).status).toBe(200);
+      await store.transition(workspace.id, ["failed"], "stopped"); await store.prompts.wakePending();
+      expect(await current()).toMatchObject({ state: "stopped", archivedAt: expect.any(String) });
+      expect((await (await status()).json()).items).toMatchObject([{ state: "cancelled" }]);
+    });
+
+    it("doesn't wake a workspace whose Archive holds it at the very moment it would", async () => {
+      await store.transition(workspace.id, ["running"], "stopping");
+      expect((await planned(null)).status).toBe(201); await finishStop();
+      const holder = await pool.connect(), waiting = () => pool.query<{ n: number }>("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'").then(({ rows }) => rows[0]!.n);
+      try {
+        await holder.query("BEGIN"); await holder.query("SELECT 1 FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [workspace.id]);
+        // The Archive queues for the row first, the wake behind it.
+        const archive = lifecycle("archive"); await vi.waitFor(async () => expect(await waiting()).toBe(1));
+        const wake = store.prompts.wakePending(); await vi.waitFor(async () => expect(await waiting()).toBe(2));
+        await holder.query("COMMIT"); expect((await archive).status).toBe(200); await wake;
+      } finally { holder.release(); }
+      expect(await current()).toMatchObject({ state: "stopped", archivedAt: expect.any(String) });
+    });
+
+    it("keeps its place through a Restart, and an ordinary message never asks", async () => {
+      expect((await lifecycle("restart")).status).toBe(202); expect((await current()).personStoppedAt).toBeNull();
+      expect((await planned(null)).status).toBe(201);
+      await lifecycle("stop"); await finishStop();
+      expect((await submit()).status).toBe(201); expect((await current()).state).toBe("starting");
+    });
+
+    it("returns the saved receipt when its reply was lost, though a Stop came since, and that Stop cancelled it", async () => {
+      const input = prompt(); const sent = await planned(null, input); expect(sent.status).toBe(201);
+      await lifecycle("stop"); await finishStop();
+      const again = await planned(null, input); expect(again.status).toBe(200); expect(await again.json()).toEqual(await sent.json());
+      expect((await (await status()).json()).items).toMatchObject([{ state: "cancelled" }]);
+      expect((await current()).state).toBe("stopped");
+    });
+
+    it("never outlives a Stop that arrives at the same time", async () => {
+      for (let round = 0; round < 8; round++) {
+        const { personStoppedAt: known } = await current();
+        await Promise.all(round % 2 ? [planned(known), lifecycle("stop")] : [lifecycle("stop"), planned(known)]);
+        await finishStop(); await store.prompts.wakePending();
+        expect((await current()).state).toBe("stopped");
+        expect((await (await status()).json()).items.filter((item: { state: string }) => item.state !== "cancelled")).toEqual([]);
+        await store.transition(workspace.id, ["stopped"], "running");
+      }
+    });
+
+    it("refuses a last Stop that isn't a time", async () => {
+      for (const value of ["", "yesterday", "NONE"]) expect((await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts?lastStop=${value}`,
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(prompt()) })).status).toBe(400);
+    });
   });
 
   it("saves without a socket or VM, owns one explicit wake, and passive status never wakes", async () => {
@@ -154,6 +346,19 @@ suite("durable cloud prompt delivery", () => {
     expect((await pull()).prompts).toEqual([]);
     expect((await worker("outcome", { userMessageId: first.receipt.userMessageId, dispatchId, state: "completed" })).status).toBe(200);
     expect((await pull()).prompts[0]?.receipt.sequence).toBe("2");
+  });
+
+  it("delivers an edit during an answer, keeping an ordinary follow-up behind it", async () => {
+    expect((await submit()).status).toBe(201);
+    const first = await inbox();
+    const { userMessageId } = first.receipt;
+    const dispatchId = randomUUID();
+    expect((await worker("begin", { userMessageId, deliveryId: first.deliveryId, dispatchId })).status).toBe(200);
+    expect((await worker("outcome", { userMessageId, dispatchId, state: "accepted" })).status).toBe(200);
+    const edit = prompt(undefined, { userMessageId: "edit-v1-" + randomUUID() });
+    expect((await submit(edit)).status).toBe(201);
+    expect((await submit()).status).toBe(201);
+    expect((await pull()).prompts.map(item => item.payload)).toEqual([edit]);
   });
 
   it("separates inbox ACK from provider dispatch and never replays an ambiguous old-boot dispatch", async () => {
@@ -526,6 +731,102 @@ suite("durable cloud prompt delivery", () => {
     });
   });
 
+  const targetedStop = (expectedSequence?: unknown, expectedUserMessageId?: unknown, features = "prompt-stop-target-v1") =>
+    app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts/stop`, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": features },
+      body: JSON.stringify({ chatId: "native-chat", throughEpoch: "0", expectedSequence, expectedUserMessageId }) });
+
+  it("requires an exact opt-in and both receipt identifiers, leaving untargeted Stop unchanged", async () => {
+    const first = prompt(), id = first.userMessageId;
+    expect((await submit(first)).status).toBe(201);
+    for (const features of ["", "prompt-stop-target-v10"]) expect((await targetedStop("1", id, features)).status).toBe(400);
+    for (const invalid of [undefined, 1, "0", "01", "-1", null, "9223372036854775808"]) expect((await targetedStop(invalid, id)).status).toBe(400);
+    for (const invalid of [undefined, "", null]) expect((await targetedStop("1", invalid)).status).toBe(400);
+    expect((await (await status()).json()).items[0].state).toBe("queued");
+    expect(await (await targetedStop("1", id)).json()).toEqual({ chatId: "native-chat", epoch: "1", result: "stopped" });
+    expect(await (await targetedStop()).json()).toEqual({ chatId: "native-chat", epoch: "1" });
+  });
+
+  it("protects the latest delivered steer until the underlying turn ends, even after compaction", async () => {
+    const begin = async (input: ReturnType<typeof prompt>) => {
+      expect((await submit(input)).status).toBe(201);
+      const { deliveryId } = await inbox(), turn = { userMessageId: input.userMessageId, dispatchId: randomUUID() };
+      expect((await worker("begin", { ...turn, deliveryId })).status).toBe(200);
+      return turn;
+    };
+    const first = await begin(prompt());
+    const second = await begin(prompt(undefined, { mode: "steer" }));
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    expect((await worker("outcome", { ...second, state: "completed" })).status).toBe(200);
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0 WHERE workspace_id=$1 AND state='completed'", [workspace.id]);
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    expect(await (await targetedStop("2", second.userMessageId)).json()).toMatchObject({ epoch: "1", result: "stopped" });
+    expect((await (await status()).json()).items[0].cancelRequested).toBe(true);
+  });
+
+  it("keeps a replacement chat's first message safe from a retried Stop with the same numbers", async () => {
+    const first = prompt(), next = prompt();
+    const request = (id: string) => targetedStop("1", id);
+    expect((await submit(first)).status).toBe(201);
+    expect(await (await request(first.userMessageId)).json()).toMatchObject({ result: "stopped" });
+    await pool.query("UPDATE cloud_v2_chats SET deleted_at=now() WHERE workspace_id=$1", [workspace.id]);
+    await pool.query("UPDATE cloud_v2_chats SET deleted_at=NULL WHERE workspace_id=$1", [workspace.id]);
+    expect(await (await submit(next)).json()).toMatchObject({ receipt: { epoch: "0", sequence: "1" } });
+    const unbound = await targetedStop("1");
+    expect(unbound.status).toBe(400);
+    expect(await unbound.json()).toMatchObject({ error: { code: "invalid_request" } });
+    expect(await (await request(first.userMessageId)).json()).toEqual({ chatId: "native-chat", epoch: "0", result: "newer_turn" });
+    expect((await pull()).prompts[0]?.payload).toEqual(next);
+    expect(await (await request(next.userMessageId)).json()).toMatchObject({ epoch: "1", result: "stopped" });
+  });
+
+  it("still closes the chat to agents when an agent stopped the same turn first", async () => {
+    const chatId = "native-chat", first = prompt();
+    expect((await submit(first)).status).toBe(201);
+    await store.prompts.stop(workspace.id, creator, chatId, "0", undefined, "agent");
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "1", result: "already_finished" });
+    const send = () => store.prompts.enqueueApi(workspace.id, creator, { chatId, userMessageId: randomUUID(), agentId: "codex",
+      message: "Continue", senderCredential: { kind: "workspace_token", credentialId: randomUUID() } });
+    await expect(send()).rejects.toMatchObject({ code: "stopped_by_person" });
+    expect((await submit()).status).toBe(201);
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "1", result: "newer_turn" });
+    await send();
+  });
+
+  it("stops only a pending target, and a retry of the Stop never consumes a later send", async () => {
+    const first = prompt(), newer = prompt();
+    const result = async (sequence: string) => (await targetedStop(sequence,
+      sequence === "1" ? first.userMessageId : newer.userMessageId, "other-v1, prompt-stop-target-v1")).json();
+    expect(await result("1")).toEqual({ chatId: "native-chat", epoch: "0", result: "already_finished" });
+    expect((await submit(first)).status).toBe(201);
+    expect(await result("2")).toMatchObject({ epoch: "0", result: "already_finished" });
+    expect(await result("1")).toEqual({ chatId: "native-chat", epoch: "1", result: "stopped" });
+    expect(await result("1")).toMatchObject({ epoch: "1", result: "already_finished" });
+    expect((await submit(newer)).status).toBe(201);
+    expect(await result("1")).toMatchObject({ epoch: "1", result: "newer_turn" });
+    expect(await result("2")).toMatchObject({ epoch: "1", result: "already_finished" });
+    expect((await pull()).prompts.map(item => item.payload)).toEqual([newer]);
+  });
+
+  it("does not advance the epoch after the targeted turn completes or when another already runs", async () => {
+    const dispatch = async () => {
+      expect((await submit()).status).toBe(201);
+      const item = await inbox(), input = { userMessageId: item.receipt.userMessageId, dispatchId: randomUUID() };
+      expect((await worker("begin", { ...input, deliveryId: item.deliveryId })).status).toBe(200);
+      return input;
+    };
+    const first = await dispatch();
+    expect((await worker("outcome", { ...first, state: "completed" })).status).toBe(200);
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "0", result: "already_finished" });
+    const second = await dispatch();
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    expect((await pull()).stops).toEqual([]);
+    expect((await (await status()).json()).items[1]).toMatchObject({ state: "dispatching", cancelRequested: false });
+    expect(await (await targetedStop("2", second.userMessageId)).json()).toMatchObject({ epoch: "1", result: "stopped" });
+    expect((await pull()).stops).toEqual([{ chatId: "native-chat", epoch: "1" }]);
+  });
+
   it("compacts old terminal payloads while retaining idempotency and pending payloads", async () => {
     const input = prompt(); expect((await submit(input)).status).toBe(201);
     await stop();
@@ -537,6 +838,166 @@ suite("durable cloud prompt delivery", () => {
     expect((await submit(input)).status).toBe(200);
     expect((await submit({ ...input, model: "changed" })).status).toBe(409);
     expect((await pull()).prompts[0]?.payload.chatId).toBe("another-chat");
+  });
+
+  describe("the text of a message that never reached an agent", () => {
+    const send = async (text: string, extra: object = {}) => {
+      const input = prompt(randomUUID(), { prompt: [{ type: "text", text }], ...extra });
+      expect((await submit(input)).status).toBe(201);
+      return input;
+    };
+    /** An agent has the next message, up to `outcome`. */
+    const reach = async (outcome?: "completed") => {
+      const item = await inbox(), sent = { userMessageId: item.receipt.userMessageId, dispatchId: randomUUID() };
+      expect((await worker("begin", { ...sent, deliveryId: item.deliveryId })).status).toBe(200);
+      if (outcome) expect((await worker("outcome", { ...sent, state: outcome })).status).toBe(200);
+    };
+    /** The machine's own stop after 12 hours without a person, and a later wake. */
+    const sleepAndWake = async () => {
+      await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '13 hours',machine_person_activity_at=NULL WHERE id=$1", [workspace.id]);
+      await store.stopIdle(workspace.id, new Date(Date.now() - 60_000));
+      expect((await store.get(workspace.id, creator)).state).toBe("stopping");
+      await store.transition(workspace.id, ["stopping"], "stopped");
+      await store.transition(workspace.id, ["stopped"], "starting");
+      token = await store.rotateWorkerToken(workspace.id); boot = randomUUID();
+      await store.acceptWorkerHello(token, boot);
+      expect((await pull()).prompts).toEqual([]);
+    };
+    const pass = (days: number) => pool.query(`UPDATE cloud_v2_prompt_outbox SET terminal_at=terminal_at-make_interval(days=>$2),
+      begun_at=begun_at-make_interval(days=>$2) WHERE workspace_id=$1`, [workspace.id, days]);
+    /** What is left once old text went, by the regular clean-up or as another message comes in. */
+    const texts = async (by: "the clean-up" | "a new message" = "the clean-up") => {
+      if (by === "the clean-up") await store.prompts.prune();
+      else {
+        await send("New", { chatId: "new-chat" });
+        await pool.query("DELETE FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id='new-chat'", [workspace.id]);
+      }
+      return stored();
+    };
+    const stored = async () => (await pool.query<{ text: string }>(`SELECT payload#>>'{prompt,0,text}' AS text FROM cloud_v2_prompt_outbox
+      WHERE workspace_id=$1 AND payload IS NOT NULL ORDER BY chat_id,sequence`, [workspace.id])).rows.map(row => row.text);
+
+    it.each(["the clean-up", "a new message"] as const)("stays for 45 days, and a retry never sends it again (%s)", async by => {
+      const slept = await send("Slept");
+      await send("Refused", { chatId: "refused-chat" });
+      const refused = (await pull()).prompts.find(item => item.payload.chatId === "refused-chat")!;
+      expect((await worker("outcome", { userMessageId: refused.receipt.userMessageId, deliveryId: refused.deliveryId, state: "failed" })).status).toBe(200);
+      await sleepAndWake();
+      await pass(8);
+      expect(await texts(by)).toEqual(["Slept", "Refused"]);
+      await pass(36);
+      expect(await texts(by)).toEqual(["Slept", "Refused"]);
+      expect((await (await status()).json()).items).toMatchObject([{ state: "cancelled", payload: slept }]);
+      for (const last of [false, true]) {
+        const again = await submit(slept);
+        expect(again.status).toBe(200);
+        expect(await again.json()).toMatchObject({ receipt: { userMessageId: slept.userMessageId, sequence: "1" } });
+        expect((await submit({ ...slept, model: "changed" })).status).toBe(409);
+        expect((await pull()).prompts).toEqual([]);
+        if (last) break;
+        await pass(2);
+        expect(await texts(by)).toEqual([]);
+      }
+    });
+
+    it.each(["the clean-up", "a new message"] as const)("goes after 7 days when an agent had the message or a person stopped it (%s)", async by => {
+      await send("Stopped"); await stop();
+      await send("Answered", { chatId: "answered-chat" }); await reach("completed");
+      await send("Cut off", { chatId: "cut-chat" }); await reach();
+      await sleepAndWake();
+      await send("Woke again", { chatId: "waiting-chat" });
+      await pass(6);
+      expect(await texts(by)).toEqual(["Answered", "Cut off", "Stopped", "Woke again"]);
+      await pass(2);
+      expect(await texts(by)).toEqual(["Woke again"]);
+    });
+
+    it.each(["the clean-up", "a new message"] as const)("goes 7 days after the chat went on, and never later than after 45 (%s)", async by => {
+      await send("Before"); await reach("completed");
+      await send("Day 30"); await send("Day 42", { chatId: "other-chat" }); await send("Never", { chatId: "quiet-chat" });
+      await sleepAndWake();
+      await pass(30);
+      expect(await texts(by)).toEqual(["Day 30", "Day 42", "Never"]);
+      await send("Goes on"); await reach("completed");
+      await pass(6);
+      expect(await texts(by)).toEqual(["Day 30", "Goes on", "Day 42", "Never"]);
+      await pass(2);
+      expect(await texts(by)).toEqual(["Day 42", "Never"]);
+      await pass(4);
+      await send("Goes on late", { chatId: "other-chat" }); await reach("completed");
+      await pass(2);
+      expect(await texts(by)).toEqual(["Day 42", "Goes on late", "Never"]);
+      await pass(2);
+      expect(await texts(by)).toEqual(["Goes on late"]);
+    });
+
+    it("goes 7 days after its end when the chat had gone on before", async () => {
+      // The queue's order doesn't let a later message overtake a waiting one, so this one is marked by hand.
+      await send("Waited"); const later = await send("Overtook");
+      await pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',begun_at=now(),terminal_at=now() WHERE user_message_id=$1", [later.userMessageId]);
+      await pass(3);
+      await sleepAndWake();
+      await pass(6);
+      expect(await texts()).toEqual(["Waited"]);
+      await pass(2);
+      expect(await texts()).toEqual([]);
+    });
+
+    it("is kept by no other unsent message of the chat, and ended by none", async () => {
+      await send("First"); await sleepAndWake();
+      await pass(20);
+      await send("Second"); await sleepAndWake();
+      await pass(24);
+      expect(await texts()).toEqual(["First", "Second"]);
+      await pass(2);
+      expect(await texts()).toEqual(["Second"]);
+      await pass(18);
+      expect(await texts()).toEqual(["Second"]);
+      await pass(2);
+      expect(await texts()).toEqual([]);
+    });
+
+    it("goes last when there is too much text, the oldest first", async () => {
+      const long = (name: string) => name.padEnd(1000, ".");
+      const size = Buffer.byteLength(JSON.stringify(prompt(randomUUID(), { prompt: [{ type: "text", text: long("") }] })));
+      // Twice the limit holds three of them and a bit.
+      const outbox = new CloudV2PromptOutbox(pool, { ...CLOUD_V2_PROMPT_LIMITS, bytes: Math.ceil(size * 1.6) });
+      const fill = (name: string) => outbox.enqueue(workspace.id, creator, prompt(randomUUID(), { chatId: name, prompt: [{ type: "text", text: long(name) }] }) as never);
+      const kept = async () => (await stored()).map(text => text.replaceAll(".", ""));
+      await fill("a-oldest"); await sleepAndWake(); await pass(1);
+      await fill("b-newer"); await sleepAndWake(); await pass(1);
+      await fill("c-answered"); await reach("completed");
+      expect(await kept()).toEqual(["a-oldest", "b-newer", "c-answered"]);
+      await fill("d-third");
+      expect(await kept()).toEqual(["a-oldest", "b-newer", "d-third"]);
+      await sleepAndWake(); await pass(1);
+      await fill("e-fourth");
+      expect(await kept()).toEqual(["b-newer", "d-third", "e-fourth"]);
+      expect((await pull()).prompts.map(item => item.payload.chatId)).toEqual(["e-fourth"]);
+    });
+
+    it("never keeps the clean-up from what may go", async () => {
+      await send("Unsent"); await sleepAndWake();
+      await send("Answered", { chatId: "answered-chat" }); await reach("completed");
+      // More than one round holds, all older than the answered one. Without the triggers, which would take seconds.
+      await pool.query(`BEGIN; SET LOCAL session_replication_role=replica;
+        INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload,payload_bytes,receipt,state,terminal_at)
+        SELECT workspace_id,'unsent-'||n,chat_id,creator_user_id,sequence+n,epoch,access_epoch,payload_hash,payload,payload_bytes,receipt,state,terminal_at-interval '1 day'
+        FROM cloud_v2_prompt_outbox, generate_series(1,1000) n WHERE workspace_id='${workspace.id}' AND state='cancelled'; COMMIT`);
+      await pass(8);
+      const left = await texts();
+      expect(left).toHaveLength(1001);
+      expect(left).not.toContain("Answered");
+    });
+
+    it("goes at once with its chat and with its workspace", async () => {
+      await send("Its chat"); await send("Its workspace", { chatId: "other-chat" });
+      await sleepAndWake();
+      await store.writeHistory(workspace.id, { chatDeletions: ["native-chat"] });
+      expect(await stored()).toEqual(["Its workspace"]);
+      await store.revoke(workspace.id, true);
+      expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rowCount).toBe(0);
+    });
   });
 
   it("names a failed start's cancellation only to a reader that opted in, and never a Stop's", async () => {
@@ -581,6 +1042,7 @@ suite("durable cloud prompt delivery", () => {
     expect((await read("prompt-start-failed-v1")).map(item => [item.state, item.cancelCause])).toEqual([["cancelled", undefined], ["cancelled", undefined]]);
     expect((await read("prompt-start-failed-v1, prompt-cancel-cause-v1")).map(item => [item.state, item.cancelCause]))
       .toEqual([["cancelled", "user"], ["cancelled", "idle_stop"]]);
+    expect((await read("prompt-stopper-v1")).map(item => item.stoppedByUserId)).toEqual([creator, null]);
   });
 
   it("keeps the first cause of a cancellation, and names none for a Stop the worker relays", async () => {
@@ -590,6 +1052,9 @@ suite("durable cloud prompt delivery", () => {
     const item = await inbox();
     expect((await worker("begin", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).status).toBe(200);
     await stop("1");
+    const pending = await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts?chatId=native-chat`,
+      { headers: { "X-Zeros-Client-Features": "prompt-stopper-v1" } });
+    expect((await pending.json()).items[1]).toMatchObject({ state: "dispatching", cancelRequested: true, stoppedByUserId: null });
     // The automatic stop that follows leaves the person's Stop as the cause.
     await withSystemTx(pool, async tx => {
       await tx.query("SELECT set_config('app.prompt_cancel_cause','worker_silent',true)");
@@ -612,6 +1077,21 @@ suite("durable cloud prompt delivery", () => {
     await pool.query("UPDATE cloud_v2_workspaces SET state=$2,error_code=$3,access_epoch=access_epoch+1 WHERE id=$1", [workspace.id, to, code]);
     expect((await pool.query("SELECT state,start_failed FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows)
       .toEqual([{ state, start_failed: startFailed }]);
+  });
+
+  it("says of a failed workspace's messages that they never ran only when no worker had begun them", async () => {
+    expect((await submit()).status).toBe(201);
+    const item = await inbox();
+    expect((await worker("begin", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).status).toBe(200);
+    expect((await submit()).status).toBe(201);
+    // As the environment's report does when it fails on a running workspace.
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',error_code='environment_failed',access_epoch=access_epoch+1 WHERE id=$1", [workspace.id]);
+    expect((await pool.query("SELECT state,cancel_requested,start_failed FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY sequence", [workspace.id])).rows)
+      .toEqual([{ state: "interrupted", cancel_requested: false, start_failed: false },
+        { state: "cancelled", cancel_requested: true, start_failed: true }]);
+    // The chat's last message never ran, so that is what the chat says.
+    expect((await pool.query("SELECT state,turn->>'reason' AS reason FROM cloud_v2_chat_live WHERE workspace_id=$1", [workspace.id])).rows)
+      .toEqual([{ state: "failed", reason: "start_failed" }]);
   });
 
   it("ends what a rights change cuts off as interrupted, and what a person had stopped as cancelled", async () => {
@@ -815,6 +1295,29 @@ suite("durable cloud prompt delivery", () => {
     expect((await retry.json()).prompts[0]).toEqual(first);
     const held = await worker("pull", { waitMs: 0, held: [first.receipt.userMessageId] });
     expect((await held.json()).prompts).toEqual([]);
+  });
+
+  it("checks a cut without sending a Stop notice and checks again at commit", async () => {
+    await submit();
+    const body = { chatId: "native-chat", throughEpoch: "0", expectedSequence: "1" };
+    const check = { ...body, checkOnly: true };
+    expect(await store.prompts.stopWorker(token, boot, check)).toEqual({ chatId: body.chatId, epoch: "0" });
+    expect(await (await worker("stop", check)).json()).toEqual({ chatId: body.chatId, epoch: "0" });
+    await submit();
+    expect(await (await worker("stop", body)).json()).toMatchObject({ historyChanged: true });
+    expect(await (await status()).json()).toMatchObject({ epoch: "0", items: [{ state: "queued" }, { state: "queued" }] });
+    expect((await pull()).stops).toEqual([]);
+  });
+
+  it("keeps a receipt accepted before a guarded cut queued, even before the worker pulls it", async () => {
+    await submit();
+    const body = { chatId: "native-chat", throughEpoch: "0", expectedSequence: "0" };
+    const result = await store.prompts.stopWorker(token, boot, body);
+    expect(await (await status()).json()).toMatchObject({ epoch: "0", items: [{ state: "queued" }] });
+    expect(result).toEqual({ chatId: body.chatId, epoch: "0", historyChanged: true });
+    expect(await (await worker("stop", body)).json()).toEqual(result);
+    expect(await (await worker("stop", { ...body, expectedSequence: "1" })).json()).toEqual({ chatId: body.chatId, epoch: "1" });
+    expect(await (await status()).json()).toMatchObject({ epoch: "1", items: [{ state: "cancelled" }] });
   });
 
   it("lets the current worker durably fence an older desktop's bridge Stop", async () => {

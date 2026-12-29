@@ -22,7 +22,7 @@ import { useMemo } from "react";
 
 import type { Workspace, WorkspaceRepository } from "../platform/git";
 import { repositoryWorkspace, selectedRepository } from "./workspace-repositories";
-import { findWorkspaceForFolder } from "./workspace-resolution";
+import { findWorkspaceForFolder, projectForWorkspace } from "./workspace-resolution";
 import {
   buildLocalMainWorkspace,
   canRestoreFolderWorkspace,
@@ -76,10 +76,8 @@ export function useActiveWorkspace(): ActiveWorkspaceResolution {
             normalizeProjectRoot(linked.workspace.repoRoot),
         )
       : null) ??
-    inferredProject ??
-    (archived
-      ? (projects.find((row) => row.repoSlug === archived.repoSlug) ?? null)
-      : null);
+    (archived ? projectForWorkspace(archived, projects) : null) ??
+    inferredProject;
 
   const { workspaces, resolved } = useWorkspaceRowsFor(project?.repoSlug ?? null);
 

@@ -16,7 +16,7 @@ export type LocalStack = {
   target: RehearsalTarget;
   /** The stack's runtime login (reads) and migration login (a clock shift, the Pro operator), on its own PostgreSQL. */
   readUrl: string; ownerUrl: string;
-  /** The rehearsal switches the running stack has on, and every cloud v2 switch it was started with (names only). */
+  /** The rehearsal switches the running stack has on, and every switch it was started with. */
   switches: Set<Switch>; started: Record<string, string>;
   storage: { endpoint: string; bucket: string; accessKeyId: string; secretAccessKey: string };
 };

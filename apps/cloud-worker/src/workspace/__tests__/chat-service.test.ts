@@ -13,6 +13,69 @@ async function setup() {
   return { store, service, chat, state, scope, root };
 }
 
+it("rechecks expected history inside the cut after waiting for the running turn", async () => {
+  const { store, scope, chat } = await setup();
+  await chat("a");
+  await store.importMessages("a", [row("u", "user", "First")]);
+  const service = new ChatService(store, scope, async () => {
+    await store.importMessages("a", [row("later", "user", "Second")]);
+  }, undefined, { historyReplacement: () => true });
+  await expect(service.handle("messages.truncateFrom", { chatId: "a", fromMsgId: "u", expectedHistory: { revision: 0, lastMsgId: "u" } }))
+    .rejects.toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
+  expect(store.history("a").map(r => r.msgId)).toEqual(["u", "later"]);
+});
+
+it("protects changed user text under the same ID across restart and ignores status updates", async () => {
+  const { store, scope, chat, state } = await setup();
+  await chat("a");
+  await store.importMessages("a", [row("u", "user", "First"), row("r", "agent", "Reply")]);
+  const expectedHistory = { revision: 0, lastMsgId: "r" };
+  await store.importMessages("a", [row("u", "user", "Changed")]);
+  await store.flush();
+  const reopened = await SessionStore.open(state, scope.key);
+  const service = new ChatService(reopened, scope, async () => {}, undefined, { historyReplacement: () => true });
+  const cut = (expected: object) => service.handle("messages.truncateFrom", { chatId: "a", fromMsgId: "u", expectedHistory: expected });
+  await expect(cut(expectedHistory)).rejects.toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
+  expect(await service.handle("messages.window", { chatId: "a" }, { cutRevision: true })).toMatchObject({ userRevision: 1 });
+  await reopened.importMessages("a", [row("u", "user", "Changed", { status: "done" })]);
+  await expect(cut({ ...expectedHistory, userRevision: 1 })).resolves.toEqual({ removed: 2 });
+});
+
+it("allows more text in the same streaming row", async () => {
+  const { store, scope, chat } = await setup();
+  await chat("a");
+  await store.importMessages("a", [row("u", "user", "First")]);
+  const chunk = () => store.fold("a", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "answer",
+    content: { type: "text", text: "more" } } });
+  await chunk();
+  const expectedHistory = { revision: store.historyRevision("a"), lastMsgId: store.history("a").at(-1)!.msgId };
+  await chunk();
+  const service = new ChatService(store, scope, async () => {}, undefined, { historyReplacement: () => true });
+  await expect(service.handle("messages.truncateFrom", { chatId: "a", fromMsgId: "u", expectedHistory })).resolves.toEqual({ removed: 2 });
+});
+
+it("checks replacement even at the same tail and retries a lost cut reply without another stop", async () => {
+  const { store, scope, chat } = await setup();
+  await chat("a");
+  await store.importMessages("a", [row("u", "user", "First"), row("r", "agent", "In")]);
+  const stop = vi.fn(async () => {});
+  const service = new ChatService(store, scope, stop, undefined, { historyReplacement: () => true });
+  const cut = (expectedHistory: unknown) => service.handle("messages.truncateFrom", { chatId: "a", fromMsgId: "u", expectedHistory });
+  for (const bad of [null, 0, {}, { revision: -1, lastMsgId: "r" }, { revision: 0, lastMsgId: "" }])
+    await expect(cut(bad)).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  await store.saveReset("a", { resetId: "reset", snapshot: null, postSnapshot: null, paths: [], rows: [], turns: [] }, "r");
+  await store.undoReset("a", "reset");
+  await expect(cut({ revision: 0, lastMsgId: "r" })).rejects.toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
+  expect(stop).not.toHaveBeenCalled();
+  const expected = { revision: store.historyRevision("a"), lastMsgId: "r" };
+  await expect(cut(expected)).resolves.toEqual({ removed: 2 });
+  await store.enqueue("a", { requestId: "next", userMessageId: "next", prompt: [{ type: "text", text: "Next" }], startedAt: 200 });
+  await store.claim("a");
+  await expect(cut(expected)).resolves.toEqual({ removed: 0 });
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(store.history("a").map(r => r.msgId)).toEqual(["next"]);
+});
+
 it("returns bounded title seeds for at most 50 native IDs, excluding notes and fallback replies", async () => {
   const { store, service, chat } = await setup();
   await chat("first");

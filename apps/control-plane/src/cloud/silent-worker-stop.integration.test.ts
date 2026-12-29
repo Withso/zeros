@@ -1,10 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSystemTx } from "../db.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 import { CLOUD_V2_SILENT_WORKER_MS, CloudV2Lifecycle, type CloudV2LifecycleDeps } from "./lifecycle.js";
+import type { LiveRecoveryDeps } from "./live-recovery.js";
+import type { CloudV2RelayDeps } from "./relay.js";
 import type { CloudV2Store } from "./store.js";
+import { openPortToken, sealPortToken } from "./worker-port-token.js";
 
 // A worker that crashed while a message waited (Alpha 2026-12-09): the workspace stayed running and its message queued
 // until the 12-hour cap, because the waiting message holds the idle stop open and nothing else acts on a dead worker.
@@ -159,6 +165,41 @@ database("a running workspace whose worker went silent with work pending", () =>
         if (on) expect(await deps(shipped).silentWorkerAbsent!(shipped.workspace.id)).toBe(false);
       } finally { await shipped.close(); }
     }
+  });
+
+  // Both take refusals at the stored address as proof, so with plain wakes that trust it both ask for it first.
+  it.each([true, false])("asks the provider for the address before a silent stop and before a rebuild only with CLOUD_V2_FAST_WAKE_ENABLED (%s)", async fastWake => {
+    const shipped = await executionFixture(pool, { lifecycle: true, relay: true, silentWorkerStop: true, fastWake });
+    try {
+      const { liveRecovery } = (shipped.cp.connections as unknown as { deps: CloudV2RelayDeps }).deps;
+      const { confirm } = (liveRecovery as unknown as { deps: LiveRecoveryDeps }).deps;
+      expect(typeof confirm === "function").toBe(fastWake);
+      await shipped.login(shipped.creator); await shipped.activate(); expect((await shipped.hello()).status).toBe(200);
+      let dials = 0;
+      const refusing = createServer((_request, response) => response.end()).on("upgrade", (_request, socket) => { dials++; socket.end("HTTP/1.1 502 Refused\r\nContent-Length: 0\r\n\r\n"); });
+      refusing.listen(0, "127.0.0.1"); await once(refusing, "listening");
+      try {
+        const url = `http://127.0.0.1:${(refusing.address() as AddressInfo).port}`, token = "synthetic-port-token";
+        const keys = { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 27).toString("base64url") } };
+        await system("UPDATE cloud_v2_workspaces SET worker_route_url=$2,worker_port_token=$3 WHERE id=$1",
+          [shipped.workspace.id, url, JSON.stringify(sealPortToken(token, shipped.workspace.id, keys))]);
+        const asked = vi.spyOn(shipped.cp.compute, "hostPort").mockRejectedValue(new Error("synthetic provider outage"));
+        const absent = (shipped.cp.lifecycle as unknown as { deps: CloudV2LifecycleDeps }).deps.silentWorkerAbsent!;
+        expect(await absent(shipped.workspace.id)).toBe(!fastWake);
+        expect(asked).toHaveBeenCalledTimes(fastWake ? 1 : 0); expect(dials).toBe(fastWake ? 0 : 2);
+        if (!fastWake) return;
+        // The same address comes back: its two refusals count.
+        asked.mockResolvedValue({ url, token });
+        expect(await absent(shipped.workspace.id)).toBe(true);
+        expect(asked).toHaveBeenCalledTimes(2); expect(dials).toBe(2);
+        // Another one is kept, so the next scan dials that.
+        asked.mockResolvedValue({ url, token: "synthetic-other-token" });
+        expect(await absent(shipped.workspace.id)).toBe(false);
+        expect(dials).toBe(2);
+        const kept = (await system("SELECT worker_port_token FROM cloud_v2_workspaces WHERE id=$1", [shipped.workspace.id])).rows[0].worker_port_token;
+        expect(openPortToken(kept, shipped.workspace.id, keys)).toBe("synthetic-other-token");
+      } finally { refusing.closeAllConnections(); await new Promise<void>(resolve => refusing.close(() => resolve())); }
+    } finally { await shipped.close(); }
   });
 
   // A control-plane or database outage loses a live worker's busy reports, so the database alone cannot tell it apart.

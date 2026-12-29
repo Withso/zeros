@@ -390,6 +390,7 @@ function ContractBody({
           {tab.title}
           {tab.type === "changes" && (
             <ChangesScopeMenu
+              workspaceId={folder}
               scope={{ kind: "all" }}
               commits={[]}
               turns={[]}

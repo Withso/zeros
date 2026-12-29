@@ -134,7 +134,8 @@ export class CloudApiService {
     }
     const requestHash = createHash("sha256").update(JSON.stringify({ api: "v0", organizationId: credential.organizationId,
       ...input, repository: input.repository.toLowerCase() })).digest("hex");
-    const document = (workspace: CloudV2Workspace) => ({ workspace: this.workspaceDocument(credential, workspace),
+    const document = (workspace: CloudV2Workspace, repositories?: string[]) => ({
+      workspace: { ...this.workspaceDocument(credential, workspace), ...(repositories && { repositories }) },
       ...(initialPrompt ? { session: this.sessionDocument(credential, { workspaceId: workspace.id, id: initialPrompt.chatId,
         createdBySessionId,
         row: { title: initialPrompt.sessionName ?? "", agentId: initialPrompt.agentId, model: initialPrompt.model,

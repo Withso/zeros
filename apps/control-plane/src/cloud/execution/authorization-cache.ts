@@ -31,7 +31,8 @@ export const EXECUTION_AUTHORIZATION_INPUTS = {
   cloud_v2_github_sources: ["hint"],
   cloud_api_access_settings: ["hint"],
   organization_member_seat_periods: ["hint", "age"],
-  organization_members: ["fence"],
+  organization_members: ["fence", "hint"],
+  organization_plans: ["hint", "age"],
   organizations: ["fence"],
   users: ["fence"],
   // Read for terminal tokens. Status and revocation are fenced; a shortened expiry hints; a passed one or a deleted row: age.

@@ -49,6 +49,27 @@ export interface CheckboxProps {
 const BOX =
   "peer-focus-visible:outline-accent grid size-4 shrink-0 place-items-center rounded-sm border transition-[background-color,border-color] duration-fast ease-out peer-focus-visible:outline-1 peer-focus-visible:outline-offset-1";
 
+/** The painted box alone, for a row that is itself the choice and says so
+ * (`role="option"` or a menu row, with `aria-checked`). Everything else takes
+ * the real Checkbox. */
+export function CheckboxMark({ checked, className }: { checked: CheckedState; className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        BOX,
+        checked === false
+          ? "border-border4 hover:border-fg3 group-hover/choice:border-fg3"
+          : "bg-accent border-accent text-accent-fg",
+        className,
+      )}
+    >
+      {checked === true && <ControlIcon name="check" className="text-accent-fg size-3" strokeWidth={2.5} />}
+      {checked === "indeterminate" && <ControlIcon name="minus" className="text-accent-fg size-3" strokeWidth={2.5} />}
+    </span>
+  );
+}
+
 export function Checkbox({
   checked,
   onChange,
@@ -64,7 +85,6 @@ export function Checkbox({
   useEffect(() => {
     if (ref.current) ref.current.indeterminate = checked === "indeterminate";
   }, [checked]);
-  const off = checked === false;
   const box = (
     <>
       <input
@@ -77,21 +97,8 @@ export function Checkbox({
         disabled={disabled}
         onChange={onChange}
       />
-      <span
-        aria-hidden
-        className={cn(
-          BOX,
-          off
-            ? "border-border4 hover:border-fg3 group-hover/choice:border-fg3"
-            : "bg-accent border-accent text-accent-fg",
-          // A row dims as a whole, so its box does not dim twice.
-          disabled && label === undefined && "opacity-50",
-          label === undefined && className,
-        )}
-      >
-        {checked === true && <ControlIcon name="check" className="size-3" strokeWidth={2.5} />}
-        {checked === "indeterminate" && <ControlIcon name="minus" className="size-3" strokeWidth={2.5} />}
-      </span>
+      {/* A row dims as a whole, so its box does not dim twice. */}
+      <CheckboxMark checked={checked} className={label === undefined ? cn(disabled && "opacity-50", className) : undefined} />
     </>
   );
   if (label === undefined) return box;

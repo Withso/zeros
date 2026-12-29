@@ -20,7 +20,7 @@ const record = z.object({ type: z.string(), id: CloudV2PromptIdSchema.optional()
   sessionId: CloudV2PromptIdSchema.optional(), params: z.unknown().optional() }).passthrough();
 export const READ_OPERATIONS: ReadonlySet<string> = new Set([
   "workspace.list", "workspace.get", "workspace.resources", "skills.list",
-  "file.read", "file.readRange", "file.tree", "file.ignored", "fs.listDir",
+  "file.read", "file.readRange", "file.tree", "file.ignored", "file.search", "fs.listDir",
   "chats.list", "chats.changes", "chats.titleSeeds", "chats.summariesForFolder", "messages.window", "messages.changes", "messages.windowOlder", "messages.windowPart", "messages.rowPart", "messages.search",
   "turns.get", "turns.list", "turns.diff", "turns.commits",
   "git.status", "git.changeCounts", "git.changeLineCounts", "git.hasChanges", "git.diff", "git.show", "git.blame", "git.log",
@@ -34,8 +34,10 @@ function preparesArchive(request: z.infer<typeof record>): boolean {
 
 /** New and unknown operations retain current admission until their worker behavior is reviewed. */
 export function cloudClientReadFrame(frame: unknown): boolean {
+  // Merge previews are relay-only so both the app and the worker must opt in.
   const parsed = record.safeParse(frame);
-  if (!parsed.success || parsed.data.type !== "WORKSPACE_REQUEST" || !parsed.data.id || !parsed.data.op || !READ_OPERATIONS.has(parsed.data.op)) return false;
+  if (!parsed.success || parsed.data.type !== "WORKSPACE_REQUEST" || !parsed.data.id || !parsed.data.op ||
+      (parsed.data.op !== "git.mergePreview" && !READ_OPERATIONS.has(parsed.data.op))) return false;
   if (preparesArchive(parsed.data)) return false;
   if (parsed.data.op === "git.status") return (parsed.data.params as { includeFirstPush?: unknown } | null)?.includeFirstPush !== true;
   return parsed.data.op !== "git.repoBranchCatalog" || (parsed.data.params as { fetch?: unknown } | null)?.fetch !== true;

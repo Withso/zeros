@@ -1,0 +1,19 @@
+{
+  "title": "Steps that wait or run",
+  "exportedAt": 1790000320000,
+  "messages": [
+    {"msgId":"t1","kind":"text","createdAt":1790000020000,"payload":{"id":"t1","kind":"text","createdAt":1790000020000,"role":"user","text":"Are the checks done?"}},
+    {"msgId":"t2","kind":"tool","createdAt":1790000040000,"payload":{"id":"t2","kind":"tool","createdAt":1790000040000,"toolCallId":"call-2","title":"gh pr checks","toolKind":"execute","status":"failed","rawInput":{"command":"gh pr checks 12"},"rawOutput":{"exitCode":8,"stdout":"build pending"},"turnId":"t1"}},
+    {"msgId":"t3","kind":"tool","createdAt":1790000060000,"payload":{"id":"t3","kind":"tool","createdAt":1790000060000,"toolCallId":"call-3","title":"gh pr checks","toolKind":"execute","status":"completed","rawInput":{"command":"bash -lc 'gh pr checks --json name,bucket'"},"rawOutput":{"value":{"exitCode":0,"stdout":"[{\"name\":\"build\",\"bucket\":\"pending\"},{\"name\":\"lint\",\"bucket\":\"pass\"}]"}},"turnId":"t1"}},
+    {"msgId":"t4","kind":"tool","createdAt":1790000080000,"payload":{"id":"t4","kind":"tool","createdAt":1790000080000,"toolCallId":"call-4","title":"gh pr checks","toolKind":"execute","status":"failed","rawInput":{"command":"gh pr checks; echo"},"rawOutput":{"exitCode":8},"turnId":"t1"}},
+    {"msgId":"t5","kind":"tool","createdAt":1790000100000,"payload":{"id":"t5","kind":"tool","createdAt":1790000100000,"toolCallId":"call-5","title":"Reading file","toolKind":"read","status":"pending","rawInput":{},"turnId":"t1"}},
+    {"msgId":"t6","kind":"tool","createdAt":1790000120000,"payload":{"id":"t6","kind":"tool","createdAt":1790000120000,"toolCallId":"call-6","title":"Bash","toolKind":"execute","status":"in_progress","rawInput":{"command":""},"turnId":"t1"}},
+    {"msgId":"t7","kind":"tool","createdAt":1790000140000,"payload":{"id":"t7","kind":"tool","createdAt":1790000140000,"toolCallId":"call-7","title":"Bash","toolKind":"execute","status":"in_progress","rawInput":{"command":"sleep 5"},"turnId":"t1"}},
+    {"msgId":"t8","kind":"tool","createdAt":1790000160000,"payload":{"id":"t8","kind":"tool","createdAt":1790000160000,"toolCallId":"call-8","title":"Sleeping","toolKind":"other","status":"completed","rawInput":{"type":"sleep","id":"pause-1","durationMs":500},"rawOutput":{"type":"sleep","id":"pause-1","durationMs":500},"turnId":"t1","nativeToolCallId":"pause-1"}},
+    {"msgId":"t9","kind":"tool","createdAt":1790000180000,"payload":{"id":"t9","kind":"tool","createdAt":1790000180000,"toolCallId":"call-9","title":"Finding tools","toolKind":"tool_search","status":"completed","rawInput":{"query":"select:mcp__zeros_workspace__open,mcp__zeros_workspace__close"},"turnId":"t1"}},
+    {"msgId":"t10","kind":"tool","createdAt":1790000200000,"payload":{"id":"t10","kind":"tool","createdAt":1790000200000,"toolCallId":"call-10","title":"Finding tools","toolKind":"tool_search","status":"completed","rawInput":{"query":"calendar"},"rawOutput":{"content":[{"type":"tool_reference","tool_name":"mcp__calendar__list"}]},"turnId":"t1"}},
+    {"msgId":"t11","kind":"tool","createdAt":1790000220000,"payload":{"id":"t11","kind":"tool","createdAt":1790000220000,"toolCallId":"call-11","title":"Fetching URL","toolKind":"fetch","status":"in_progress","rawInput":{},"rawOutput":{"_zerosToolCompletion":"unreported"},"turnId":"t1"}},
+    {"msgId":"t12","kind":"tool","createdAt":1790000240000,"payload":{"id":"t12","kind":"tool","createdAt":1790000240000,"toolCallId":"call-12","title":"Reading notes","toolKind":"read","status":"completed","rawInput":{"file_path":"notes"},"content":[{"type":"content","content":{"type":"text","text":"<system-reminder>\nNot for people\n</system-reminder>\nFor people"}}],"turnId":"t1"}},
+    {"msgId":"t13","kind":"text","createdAt":1790000260000,"payload":{"id":"t13","kind":"text","createdAt":1790000260000,"role":"agent","text":"Not yet.","turnId":"t1"}}
+  ]
+}

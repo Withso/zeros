@@ -207,6 +207,10 @@ export class CodexThreadNotifications {
     if (firstOwner && completed) owner.completeAgentThread(threadId, completed);
   }
 
+  get hasPendingRuntimeWork(): boolean {
+    return this.root.hasPendingRuntimeWork || [...this.children.values()].some(child => child.hasPendingRuntimeWork);
+  }
+
   endAgentActivity(): void {
     this.root.endAgentActivity();
     for (const child of this.children.values()) child.endAgentActivity();

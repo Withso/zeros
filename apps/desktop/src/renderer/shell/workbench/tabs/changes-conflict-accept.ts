@@ -4,11 +4,13 @@ import {
   parseMergeConflicts,
   type ConflictChoice,
 } from "@zeros/protocol/merge-conflicts";
+import { encodingName } from "@zeros/protocol/text-encoding";
 import { actionableConflicts } from "@/renderer/features/code-review/merge-conflict-rows";
 import { writeWorkspaceFile } from "@/renderer/platform/files";
 import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
 import { recordWorkspaceActivity } from "@/renderer/state/workspace-store";
 import { loadWorkspaceFileReadForWrite } from "../../workspace-file-data-cache";
+import { READ_ONLY_ENCODING } from "../read-only-encoding";
 
 /** Accepting from a card writes the file like a save. It writes only over
  * the text the card shows; a file that changed since is refreshed instead. */
@@ -35,6 +37,11 @@ export async function acceptCardConflict(
     triggerGitRefresh(cwd);
     return;
   }
+  // Its text has � for letters that couldn't be read.
+  if (fresh.encoding === "unknown") {
+    toast.error(`Couldn't save ${path}`, { description: READ_ONLY_ENCODING });
+    return;
+  }
   const content =
     shown.slice(0, conflict.start) +
     conflictReplacement(shown, conflict, choice) +
@@ -43,6 +50,7 @@ export async function acceptCardConflict(
   // The write itself refuses a file that changed after that read.
   const result = await writeWorkspaceFile(cwd, path, content, {
     expectedContent: shown,
+    ...(encodingName(fresh.encoding) ? { encoding: fresh.encoding } : {}),
   }).catch((error: unknown) => ({
     kind: "error" as const,
     error: error instanceof Error ? error.message : String(error),

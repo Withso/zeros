@@ -1,3 +1,4 @@
+import { CLOUD_V2_CLIENT_OPERATIONS, CloudV2ControlFrameSchema } from "@zeros/protocol/cloud-v2-relay";
 // A workspace of several repositories (workspace-repositories-v1): each
 // repository's checkout is prepared on its branch, Git requests go to the
 // repository they name (or whose folder they give), and the project folder
@@ -16,6 +17,8 @@ import type { DesignEngineHost } from "../inbound-bridge";
 import { configureDesignFonts, resetDesignFontsForTests } from "@zeros/design-engine/style-fonts";
 import { workerChildEnvironment } from "../drivers/shared/agent-environment";
 import { SessionStore } from "../sessions/session-store";
+import { isGitMutation } from "../workspace/git";
+import { WorkspaceService } from "../workspace/service";
 import { WorkspaceScope } from "../workspace/scope";
 import { gitCredential } from "../credentials/broker";
 import { fetchPlannedSubmodules } from "../workspace/submodules";
@@ -31,11 +34,20 @@ const exec = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; chat?: string; design?: (host: DesignEngineHost) => void } = {}) {
+async function fixture(options: {
+  startup?: SetupRunner; savedWeb?: "succeeded" | "running"; runtimeClock?: () => number;
+  single?: boolean; sizes?: boolean; rerun?: boolean; setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; chat?: string; design?: (host: DesignEngineHost) => void } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-repositories-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "zeros-app"), state = join(directory, "state");
   await mkdir(state);
+  if (options.savedWeb) {
+    const setup = join(state, "repositories", "1", "workspace-setup");
+    await mkdir(setup, { recursive: true });
+    await writeFile(join(setup, `${config.workspace.id}.json`), JSON.stringify({
+      workspaceId: config.workspace.id, state: options.savedWeb, startedAt: new Date(1000).toISOString(), rerunOf: 500,
+    }));
+  }
   // A wake: the second repository's own saved state from an earlier boot of this workspace.
   if (options.woken) {
     await mkdir(join(state, "repositories", "1"), { recursive: true });
@@ -48,7 +60,8 @@ async function fixture(options: { setup?: boolean; unborn?: boolean; environment
     await store.upsert({ id: options.chat, folder: join(root, "api"), agentId: "claude", createdAt: 1, updatedAt: 2 });
     await store.flush();
   }
-  for (const name of ["api", "web"]) {
+  const names = options.startup ? ["api", "web", "docs"] : ["api", "web"];
+  for (const name of names) {
     const checkout = join(root, name);
     await mkdir(checkout, { recursive: true });
     const git = (...args: string[]) => exec("git", args, { cwd: checkout, env: workerChildEnvironment(), timeout: 10_000 });
@@ -70,34 +83,36 @@ async function fixture(options: { setup?: boolean; unborn?: boolean; environment
   }
   const repository = (name: string, owner = "withso"): NonNullable<typeof config.workspace.repositories>[number] => ({
     repository: `${owner}/${name}`, checkoutPath: join(root, name), branch: "zeros/app", baseBranch: "main",
-    ...((options.setup || options.unborn) && name === "web" ? { setup: "true" } : {}),
+    ...(options.startup || ((options.setup || options.unborn || options.savedWeb) && name === "web") ? { setup: "true" } : {}),
     ...((options.terminal || options.unborn) && name === "web" ? { environment: { versionId: "88888888-8888-4888-8888-888888888888", repositoryId: "43",
       variables: { WEB_ONLY: "yes" }, files: [] } } : {}),
     ...(options.environment && name === "web" ? { environment: { versionId: "88888888-8888-4888-8888-888888888888", repositoryId: "43",
       variables: {}, files: [{ path: ".env.local", content: "WEB_VALUE=synthetic-web\n" }] } } : {}) });
   const workspace = { ...config.workspace, repository: "withso/api", checkoutPath: join(root, "api"), branch: "zeros/app", baseBranch: "main",
-    root, repositories: [repository("api"), repository("web")] };
+    root, ...(options.startup ? { setup: "true" } : {}), repositories: names.map(name => repository(name)) };
   const relay = Object.assign(new FakeRelay(), {
     ...(options.design ? { setDesignEngine: options.design } : {}),
     reportSetup: vi.fn(async (_status: unknown) => {}), reportRepositorySetup: vi.fn(async (_repository: string, _status: unknown) => {}),
     ...(!options.unborn ? { reportRepositoryEnvironment: vi.fn(async (_repository: string, _report: unknown) => {}) } : {}) });
   const prepareCheckout = vi.fn(async (repo: typeof config.workspace) => {
     const unborn = options.unborn === true && repo.repository === "withso/web";
-    return { createdBranch: options.setup === true || unborn, unborn };
+    return { createdBranch: options.setup === true || unborn || (!!options.startup && repo.repository !== "withso/web"), unborn };
   });
   const cloneCheckout = vi.fn(async () => false);
-  const setupRunner = vi.fn<SetupRunner>(async () => 0);
-  const worker = new CloudWorker({ directory: state, homeDirectory: directory, transport: relay, prepareCheckout, cloneCheckout, setupRunner, drivers: {}, workspaceServices: { watch: false } });
+  const setupRunner = vi.fn<SetupRunner>(options.startup ?? (async () => 0));
+  const worker = new CloudWorker({ directory: state, homeDirectory: directory, transport: relay, prepareCheckout, cloneCheckout, setupRunner, runtimeClock: options.runtimeClock, drivers: {}, workspaceServices: { watch: false } });
   cleanups.push(() => worker.dispose());
   worker.start();
-  await relay.receive({ ...config, agents: {}, workspace });
+  await relay.receive({ ...config, agents: {}, workspace: options.single ? { ...workspace, root: undefined, repositories: undefined } : workspace });
   const request = async (op: string, params: Record<string, unknown> = {}) => {
     const frame = browserFrame("WORKSPACE_REQUEST", { op, params });
     await relay.request(CLIENT_A, frame);
     return relay.response(frame.id) as Extract<BridgeMessage, { type: "WORKSPACE_RESPONSE" | "WORKSPACE_ERROR" }>;
   };
-  await relay.receive({ t: "open", clientId: CLIENT_A });
-  return { root, workspace, relay, prepareCheckout, cloneCheckout, setupRunner, request };
+  const open = CloudV2ControlFrameSchema.parse({ t: "open", clientId: CLIENT_A,
+    ...(options.rerun ? { setupRerun: true } : {}), ...(options.sizes ? { fileSizes: true } : {}) });
+  await relay.receive(open);
+  return { root, workspace, relay, prepareCheckout, cloneCheckout, setupRunner, request, worker };
 }
 const changed = (reply: { type: string; result?: unknown }) => JSON.stringify(reply.result);
 
@@ -152,6 +167,62 @@ it("prepares every repository's checkout and sends each Git request to the repos
   }
   const other = await f.request("git.status", { repository: "acme/other" });
   expect(other).toMatchObject({ type: "WORKSPACE_ERROR" });
+});
+
+const gitChanges = [
+  "git.prepareGithub", "git.stage", "git.unstage", "git.discard", "git.clean", "git.commit", "git.push", "git.pull",
+  "git.rebase", "git.fetch", "git.stashSave", "git.stashPop", "git.stashApply", "git.stashDrop", "git.checkoutBranch",
+  "git.createBranch", "git.renameBranch", "git.changeTarget", "git.merge", "git.cherryPick", "git.revert", "git.continue",
+  "git.abort", "git.deleteBranch", "git.tagCreate", "git.tagDelete", "git.reset", "git.restore", "git.repoBranchCatalog",
+];
+
+it.each([true, false])("dispatches every checkout change to the selected service (single: %s)", async single => {
+  const { root, request } = await fixture({ single });
+  const service = vi.spyOn(WorkspaceService.prototype, "handle").mockImplementation(async function (this: WorkspaceService) {
+    return { checkout: this.scope.root };
+  });
+  try {
+    for (const op of [...gitChanges, "workspace.prepareGithub", "settings.write", "file.write"]) {
+      const params = single ? { fetch: true } : { fetch: true, repository: "withso/web" };
+      expect(await request(op, params), op).toMatchObject({
+        type: "WORKSPACE_RESPONSE", result: { checkout: join(root, single ? "api" : "web") },
+      });
+    }
+    for (const op of ["git.repoBranchCatalog", "git.status", "file.read"]) {
+      expect(await request(op, { fetch: false }), op).toMatchObject({ result: { checkout: join(root, "api") } });
+    }
+  } finally {
+    service.mockRestore();
+  }
+});
+
+it("requires an explicit repository for each checkout change, even with a folder hint", async () => {
+  const { root, request } = await fixture();
+  const git = async (folder: string, ...args: string[]) =>
+    (await exec("git", args, { cwd: join(root, folder), env: workerChildEnvironment() })).stdout;
+  expect(CLOUD_V2_CLIENT_OPERATIONS.filter(op => op.startsWith("git.") && op !== "git.status").sort()).toEqual([...gitChanges].sort());
+  expect(CLOUD_V2_CLIENT_OPERATIONS.filter(op => op.startsWith("file."))).toEqual(["file.write"]);
+  expect(gitChanges.every(op => isGitMutation(op, { fetch: true }))).toBe(true);
+  expect(await request("file.write", { path: "readme.txt", content: "new" })).toMatchObject({
+    type: "WORKSPACE_RESPONSE", result: { kind: "error", path: "readme.txt", bytes: 0, error: "Couldn’t tell which repository this file belongs to. Try again." },
+  });
+  for (const op of [...gitChanges, "workspace.prepareGithub", "settings.write"]) {
+    const reply = await request(op, { fetch: true, paths: ["readme.txt"], folder: join(root, "web") });
+    expect(reply, op).toMatchObject({ type: "WORKSPACE_ERROR", code: "VALIDATION_FAILED", message: "Couldn’t tell which repository this change belongs to. Try again." });
+  }
+  for (const op of ["file.delete", "file.rename"]) {
+    expect(await request(op, { path: "readme.txt", newPath: "new.txt" })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  }
+  for (const folder of ["api", "web"]) {
+    expect(await readFile(join(root, folder, "readme.txt"), "utf8")).toBe(`${folder}\n`);
+    expect(await git(folder, "status", "--porcelain")).toBe("");
+  }
+  const repository = "withso/web";
+  expect(await request("file.write", { repository, path: "readme.txt", content: "new" })).toMatchObject({ result: { kind: "success" } });
+  expect(await request("git.stage", { repository, paths: ["readme.txt"] })).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  expect(await git("web", "diff", "--cached", "--name-only")).toBe("readme.txt\n");
+  expect(await readFile(join(root, "web", "readme.txt"), "utf8")).toBe("new");
+  expect(await git("api", "status", "--porcelain")).toBe("");
 });
 
 it("reads the project folder's .context folder for a request that names it, and nothing else there", async () => {
@@ -280,7 +351,7 @@ it("reports a later repository's setup under its own name, never as the workspac
 });
 
 it("resumes a later repository's deferred setup with its own application variables", async () => {
-  const f = await fixture({ unborn: true });
+  const f = await fixture({ unborn: true, rerun: true });
   await expect.poll(() => f.relay.reportRepositorySetup.mock.calls).toContainEqual(["withso/web", expect.objectContaining({ state: "succeeded" })]);
   expect(f.setupRunner.mock.calls).toHaveLength(0);
 
@@ -292,6 +363,12 @@ it("resumes a later repository's deferred setup with its own application variabl
   expect(await f.request("git.rebase", { repository: "withso/web", ontoBranch: "origin/main" })).toMatchObject({ result: { conflicts: [] } });
 
   await expect.poll(() => f.setupRunner.mock.calls.map(([, , { cwd, env }]) => [cwd, env.WEB_ONLY])).toEqual([[web, "yes"]]);
+  await f.worker["repositories"].get("withso/web")!.setup!.done();
+  await expect.poll(() => f.relay.reportRepositorySetup.mock.calls.at(-1)?.[1]).toMatchObject({ state: "succeeded" });
+  const { startedAt } = f.relay.reportRepositorySetup.mock.calls.at(-1)![1] as { startedAt: number };
+  const reply = await f.request("workspace.rerunSetup", { repository: "withso/web", expectedStartedAt: startedAt });
+  expect(reply, reply.type === "WORKSPACE_ERROR" ? reply.code : undefined).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  await expect.poll(() => f.setupRunner.mock.calls.length).toBe(2);
 });
 
 it("seeds a later repository's own environment into its own checkout, reported under its name", async () => {
@@ -411,4 +488,114 @@ it("reads and conditionally replaces only a registered frame in the exact reposi
   await rename(join(path, "page/home.html"), join(root, "web", "private.html"));
   await symlink("../../private.html", join(path, "page/home.html"));
   await expect(design(read, live)).rejects.toThrow();
+});
+
+it.each([false, true])("routes a deliberate setup rerun only to the named repository (opted in=%s)", async rerun => {
+  const f = await fixture({ setup: true, rerun });
+  const reports = () => f.relay.reportRepositorySetup.mock.calls.map(([, status]) => status as { state: string; startedAt: number });
+  await expect.poll(() => reports().at(-1)?.state).toBe("succeeded");
+  const expectedStartedAt = reports().at(-1)!.startedAt;
+  const send = (params: object) => f.request("workspace.rerunSetup", { ...params });
+  expect(await send({ expectedStartedAt })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  expect(await send({ repository: "other/repo", expectedStartedAt })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  expect(await send({ repository: "withso/web" })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  const params = { repository: "withso/web", expectedStartedAt };
+  const reply = await send(params);
+  if (!rerun) {
+    expect(reply.type).toBe("WORKSPACE_ERROR");
+    expect(f.setupRunner).toHaveBeenCalledTimes(1);
+    return;
+  }
+  expect(reply).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { startedAt: expect.any(Number) } });
+  const startedAt = (reply as { result: { startedAt: number } }).result.startedAt;
+  expect(startedAt).toBeGreaterThan(expectedStartedAt);
+  await expect.poll(() => reports().slice(-2)).toMatchObject([{ state: "running", startedAt }, { state: "succeeded", startedAt }]);
+  expect(await send(params)).toMatchObject({ result: { startedAt } });
+  expect(f.setupRunner.mock.calls.map(call => call[2].cwd)).toEqual([join(f.root, "web"), join(f.root, "web")]);
+  expect(f.relay.reportSetup).not.toHaveBeenCalled();
+});
+
+it("refuses a setup rerun while that repository still has a Run action", async () => {
+  const f = await fixture({ setup: true, rerun: true });
+  const report = () => f.relay.reportRepositorySetup.mock.calls.at(-1)?.[1] as { state: string; startedAt: number } | undefined;
+  await expect.poll(() => report()?.state).toBe("succeeded");
+  await f.worker["repositories"].get("withso/web")!.setup!.done();
+  await f.worker["terminals"]!.startRun(join(f.root, "web"), { id: "dev", name: "Dev", command: "exec sleep 60" });
+  expect(f.worker.runtimeCensus.terminals).toBe(true);
+  const params = { repository: "withso/web", expectedStartedAt: report()!.startedAt };
+  expect(await f.request("workspace.rerunSetup", params)).toMatchObject({ type: "WORKSPACE_ERROR", code: "SETUP_BUSY",
+    message: expect.stringContaining("Stop this repository's Run action") });
+  expect(f.setupRunner).toHaveBeenCalledTimes(1);
+});
+
+function heldSetup() {
+  let release!: () => void;
+  const result = new Promise<number>(resolve => { release = () => resolve(0); });
+  return { result, release };
+}
+
+it("continues startup at the third repository during a manual rerun of the second", async () => {
+  const first = heldSetup(), manual = heldSetup();
+  try {
+    const f = await fixture({ savedWeb: "succeeded", rerun: true, startup: async (_, __, { cwd }) =>
+      cwd.endsWith("/api") ? first.result : cwd.endsWith("/web") ? manual.result : 0 });
+    const calls = () => f.setupRunner.mock.calls.map(([, , { cwd }]) => cwd);
+    await expect.poll(calls).toEqual([join(f.root, "api")]);
+    expect(await f.request("workspace.rerunSetup", { repository: "withso/web", expectedStartedAt: 1000 }))
+      .toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    await expect.poll(calls).toHaveLength(2);
+    first.release();
+    await expect.poll(calls).toEqual(["api", "web", "docs"].map(name => join(f.root, name)));
+  } finally { first.release(); manual.release(); }
+});
+
+it("blocks both runtime and recovery handoffs during a secondary setup rerun", async () => {
+  let now = 0;
+  const f = await fixture({ savedWeb: "succeeded", rerun: true, runtimeClock: () => now });
+  const manual = heldSetup();
+  try {
+    f.setupRunner.mockImplementationOnce(() => manual.result);
+    expect(await f.request("workspace.rerunSetup", { repository: "withso/web", expectedStartedAt: 1000 }))
+      .toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    await expect.poll(() => f.setupRunner.mock.calls.length).toBe(1);
+    await f.relay.receive({ t: "close", clientId: CLIENT_A });
+    const tickets = () => (["runtime", "recovery"] as const).map(scope => f.worker["runtimeGate"].ticket(scope));
+    await expect.poll(() => Object.entries(f.worker.runtimeCensus).filter(([key, busy]) => key !== "setup" && busy !== false)).toEqual([]);
+    tickets();
+    now += 31_000;
+    expect(tickets()).toEqual([null, null]);
+    expect(f.worker.runtimeCensus.setup).toBe(true);
+    manual.release();
+    await expect.poll(() => f.worker.runtimeCensus.setup).toBe(false);
+    tickets();
+    now += 31_000;
+    expect(tickets()).toEqual([expect.any(Object), expect.any(Object)]);
+  } finally { manual.release(); }
+});
+
+it("reports an interrupted secondary rerun on first configuration and retains its receipt", async () => {
+  const f = await fixture({ savedWeb: "running", rerun: true });
+  await expect.poll(() => f.relay.reportRepositorySetup.mock.calls)
+    .toContainEqual(["withso/web", { state: "interrupted", startedAt: 1000 }]);
+  expect(await f.request("workspace.rerunSetup", { repository: "withso/web", expectedStartedAt: 500 }))
+    .toMatchObject({ result: { startedAt: 1000 } });
+  expect(f.setupRunner).not.toHaveBeenCalled();
+});
+
+it("checks both preview commits in the named repository only", async () => {
+  const { request, root } = await fixture();
+  const sha = (await exec("git", ["rev-parse", "HEAD"], { cwd: join(root, "web"), env: workerChildEnvironment() })).stdout.trim();
+  const preview = (repository: string) => request("git.mergePreview", { repository, baseSha: sha, headSha: sha });
+  expect(await preview("withso/web")).toMatchObject({ result: { state: "clean", files: [] } });
+  expect(await preview("withso/api")).toMatchObject({ result: { state: "unknown" } });
+  expect(await preview("elsewhere/web")).toMatchObject({ type: "WORKSPACE_ERROR" });
+});
+
+it.each([false, true])("offers file sizes only on a negotiated listing for the selected repository (sizes=%s)", async sizes => {
+  const f = await fixture({ sizes });
+  await writeFile(join(f.root, "web", "readme.txt"), "web content");
+  for (const [repository, size] of [["withso/api", 4], ["withso/web", 11]] as const) {
+    const response = await f.request("file.tree", { repository, query: "readme.txt", limit: 1, includeSizes: true });
+    expect(response.type === "WORKSPACE_RESPONSE" && response.result).toEqual({ files: ["readme.txt"], ...(sizes ? { sizes: [size] } : {}) });
+  }
 });

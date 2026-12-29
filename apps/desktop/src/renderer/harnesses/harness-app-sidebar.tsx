@@ -16,7 +16,13 @@ import type { Project } from "../state/projects-store";
 import type { ProcessMetricsSnapshot } from "../platform/process-metrics";
 
 const params = new URLSearchParams(location.search);
+const removal = params.get("removal");
 const hoverCards = params.has("hover-cards");
+const baseRetry = params.get("older-base");
+const clonePreview = params.has("clone-progress");
+let showClone: (payload: unknown) => void = () => {};
+let stopClone: () => void = () => {};
+let behind = 0;
 const shortcutHarness = params.has("shortcuts");
 let shortcutCloudRows: () => readonly Workspace[] = () => [];
 const legacyMainFolder = params.has("legacy-main")
@@ -69,6 +75,13 @@ const projects: Project[] = [
   isGitRepository: true,
   addedAt: index + 1,
 }));
+if (removal) {
+  const original = projects[0];
+  projects.splice(0, projects.length,
+    { ...original, name: "zeros-old", repoRoot: "/Users/sam/Code/zeros-old" },
+    { ...original, id: "project-copy", name: "zeros", repoRoot: "/Users/sam/Code/zeros", addedAt: 2 },
+    projects[2]);
+}
 if (params.has("unopened-folder")) {
   projects.push({
     id: "project-empty-folder",
@@ -107,6 +120,19 @@ const rows: Workspace[] = [
   agentId: null,
   lastActiveAt: null,
 })).filter((row) => !params.has("no-workspaces") || row.repoSlug !== "zeros");
+if (removal) {
+  const names = removal === "empty" ? [] : removal === "single" ? ["boston"]
+    : removal === "many" ? ["atlanta", "boston", "cairo", "denver", "oslo", "vienna"] : ["atlanta", "boston"];
+  const workspaces = (project: Project, names: string[], minutes: number) => names.map((name, i) => ({
+    ...rows[0], id: "ws-" + name, repoRoot: project.repoRoot, repoSlug: project.repoSlug,
+    ...(removal === "long" && name === "boston" ? { title: "boston-".repeat(20) } : {}),
+    branch: "zeros/" + name, path: "/Users/sam/zeros/workspaces/zeros/" + name,
+    createdAt: Date.now() - (minutes + i * 8) * 60_000,
+  }));
+  rows.splice(0, rows.length, ...workspaces(projects[0], names, 4),
+    ...workspaces(projects[1], ["seville", "new-york"], 20),
+    ...workspaces(projects[2], ["paris-mumbai-city-docs"], 8));
+}
 if (params.has("long-list")) {
   rows.push(
     ...Array.from({ length: 30 }, (_, index) => ({
@@ -161,6 +187,24 @@ if (hoverCards) {
 }
 const runningIds = new Set(["ws-boston"]);
 const requests: { op: string; params?: Record<string, unknown> }[] = [];
+/** `?palette`: the files ⌘P and ⇧⌘F find. */
+const textFiles: Record<string, string> | null = !params.has("palette") ? null : {
+  "docs/sign-in.md": "# Sign in\n\nThe callback saves the session and sets the cookie.\nThe cookie lasts thirty days.\n",
+  "src/auth/callback.ts": "// Safari drops a cookie that arrives after a redirect.\nconst cookie = serializeSession(session);\nresponse.headers.append(\"Set-Cookie\", cookie);\n",
+  "src/auth/session.ts": `export const COOKIE_NAME = "session";\n${"\n".repeat(118)}export function serializeSession(session: Session) {\n  return COOKIE_NAME;\n}\n`,
+};
+/** A cloud workspace of several repositories has these files in each of their folders. */
+const readTextFile = (path: string) => {
+  const content = textFiles?.[path] ?? textFiles?.[path.slice(path.indexOf("/") + 1)] ?? "";
+  return { kind: "text", path, content, bytes: content.length };
+};
+function searchTextFiles({ query, matchCase, regex }: Record<string, unknown>) {
+  const find = new RegExp(regex ? String(query) : String(query).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), matchCase ? "g" : "gi");
+  return { files: Object.entries(textFiles ?? {}).map(([path, content]) => ({ path, hits: content.split("\n").flatMap((text, index) => {
+    const ranges = [...text.matchAll(find)].map((match) => [match.index, match.index + match[0].length]);
+    return ranges.length ? [{ line: index + 1, column: ranges[0]![0]! + 1, text, ranges }] : [];
+  }) })).filter(({ hits }) => hits.length) };
+}
 let deferChangeLines = false;
 const pendingChangeLines: (() => void)[] = [];
 let deferDashboardArchives = params.has("defer-dashboard-archives");
@@ -168,8 +212,15 @@ let deferDashboardArchives = params.has("defer-dashboard-archives");
 // refuse it as the engine does with the given context, and, like the
 // engine's lifecycle single-flight, a restore during it is refused.
 const archiveFlow = params.has("archive-flow");
+// ?create: Create makes a Local workspace, which stays in preparation until
+// appSidebarFinishCreate answers for it, with or without a failure.
+const createFlow = params.has("create");
+const heldCreates: Array<(failure?: string) => void> = [];
+let createdCount = 0;
 const pendingArchives = new Map<string, (refusal?: Record<string, unknown>) => void>();
 let failDashboardArchives = false;
+let holdStatuses = false;
+const heldStatuses: ((refusal?: string) => void)[] = [];
 const pendingDashboardArchives: { resolve: () => void; reject: (error: Error) => void }[] = [];
 const resourceTotals = params.has("resource-pressure")
   ? {
@@ -341,9 +392,9 @@ Object.assign(window, {
     Object.assign(window, { appSidebarSelectOwner: (id: string | null) => {
       setActiveOrganizationSelection(id, id === null);
       landOwnerPage();
-    }, appSidebarSetCloudStatus: (key: string, status: string) => {
+    }, appSidebarSetCloudStatus: (key: string, status: string, more?: Partial<CloudWorkspaceDocument>) => {
       const prior = cloudWorkspaceDocument(parseCloudWorkspaceKey(key)!)!;
-      acceptCloudWorkspaceDocument({ ...prior, status, version: prior.version + 1, updatedAt: new Date().toISOString(),
+      acceptCloudWorkspaceDocument({ ...prior, ...more, status, version: prior.version + 1, updatedAt: new Date().toISOString(),
         generation: { ...prior.generation, observedState: status } } as CloudWorkspaceDocument);
     } });
     return { organizationId, otherOrganizationId, keys: fixtures.map(fixture => `cloud://${fixture.organizationId}/${fixture.id}`),
@@ -358,9 +409,24 @@ Object.assign(window, {
   },
   __ZEROS_NATIVE__: {
     localDevelopment: params.has("internal"),
-    on: () => () => {},
+    on: (name: string, handler: (payload: unknown) => void) => {
+      if (name === "workspace-clone-progress") showClone = handler;
+      return () => { if (showClone === handler) showClone = () => {}; };
+    },
     invoke: async (op: string, invokeParams?: Record<string, unknown>) => {
+      if (op === "workspace_clone_list") return [];
+      if (op === "workspace_clone_forget") return;
+      if (clonePreview && op === "workspace_clone_cancel") return stopClone();
+      if (clonePreview && op === "workspace_clone") return new Promise((resolve, reject) => {
+        stopClone = () => reject(new Error("NativeCommandError(CLONE_CANCELLED): Cancelled"));
+        Object.assign(window, {
+          cloneProgress: (progress: unknown) => showClone({ id: invokeParams?.id, progress }),
+          cloneDone: () => resolve({ repoRoot: "/Users/you/code/city-maps", defaultBranch: "main" }),
+          cloneTimeout: (code = "CLONE_TIMEOUT") => reject(new Error(`NativeCommandError(${code}): Failed`)),
+        });
+      });
       requests.push({ op, params: invokeParams });
+      if (textFiles && op === "read_file") return readTextFile(String(invokeParams?.path));
       if (params.has("bots")) {
         if (op === "auth_get_access_token") return { access_token: "synthetic-bots-session" };
         if (op === "auth_get_session_user") {
@@ -368,6 +434,8 @@ Object.assign(window, {
           return { sub: userId, accountId: userId, email: "fixture@example.test", name: "Fixture", provider: "workos" };
         }
       }
+      if (createFlow && op === "workspace_inspect_folder")
+        return { isRepo: true, isWorktree: false, hasCommits: true, originUrl: projects.find(project => project.repoRoot === invokeParams?.path)?.originUrl ?? null };
       if (op === "process_metrics_snapshot") return structuredClone(resourceSnapshot);
       if (op === "process_diagnostics_report")
         return {
@@ -392,10 +460,22 @@ const fixtureBridge = {
   }) => {
     requests.push(message);
     let result: unknown = {};
+    if (baseRetry && message.op === "workspace.baseRefresh") {
+      if (message.params?.retry && baseRetry === "has-work") behind = 3;
+      result = message.params?.retry && baseRetry !== "offline" ? { state: baseRetry }
+        : { state: "failed", days: 3, name: "atlanta", branch: "main" };
+    }
+    if (baseRetry && message.op === "git.status") {
+      result = { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null,
+        summary: { branch: "zeros/atlanta", base: { ref: "origin/main", ahead: 0, behind } } };
+    }
+    if (baseRetry && message.op === "git.changeCounts") result = { all: 0, staged: 0, unstaged: 0, uncommitted: 0 };
     if (shortcutHarness && message.op === "git.status") {
       result = { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null };
     }
-    if (shortcutHarness && message.op === "file.tree") result = { files: [] };
+    if (shortcutHarness && message.op === "file.tree") result = { files: Object.keys(textFiles ?? {}) };
+    if (message.op === "file.search") result = searchTextFiles(message.params ?? {});
+    if (textFiles && message.op === "file.read") result = readTextFile(String(message.params?.path));
     if (shortcutHarness && message.op === "git.diff") result = { diff: "" };
     if (shortcutHarness && message.op === "git.log") result = { commits: [] };
     if (shortcutHarness && message.op === "design.listDirectories") {
@@ -411,6 +491,19 @@ const fixtureBridge = {
       rows[index] = { ...rows[index], title };
       result = { ok: true, title };
     }
+    if (removal && message.op === "project.removalWorkspaces")
+      result = { workspaces: rows.filter(row => row.repoRoot === message.params?.repoRoot) };
+    if (removal && message.op === "project.removalChanges") {
+      const boston = message.params?.workspaceId === "ws-boston";
+      if (removal === "unknown" && boston) throw new Error("Unavailable");
+      if (removal === "slow" && boston) await new Promise(resolve => setTimeout(resolve, 6500));
+      result = { uncommitted: removal === "many" || removal === "single" ? 1 : boston && removal !== "clean" ? 2 : 0 };
+    }
+    if (removal && message.op === "workspace.deleteFromRepository") {
+      const index = rows.findIndex(row => row.id === message.params?.workspaceId && row.repoRoot === message.params?.expectedRepoRoot);
+      if (index < 0) throw new Error("Wrong checkout");
+      rows.splice(index, 1);
+    }
     if (message.op === "workspace.list") {
       if (deferDashboardArchives && message.params?.archived === true)
         await new Promise<void>((resolve, reject) => pendingDashboardArchives.push({ resolve, reject }));
@@ -424,6 +517,19 @@ const fixtureBridge = {
           [...rows, ...shortcutCloudRows()].filter((row) => (!slug || row.repoSlug === slug) &&
             (message.params?.archived === true ? row.archivedAt != null : row.archivedAt == null)),
       };
+    }
+    if (createFlow && message.op === "workspace.prepareCreate") {
+      const number = ++createdCount, repoSlug = String(message.params?.repoSlug);
+      result = { workspaceId: `ws-created-${number}`, path: `/fixture/workspaces/created-${number}`, repoSlug, branch: `zeros/created-${number}`, number };
+    }
+    if (createFlow && message.op === "workspace.create") {
+      const failure = await new Promise<string | undefined>(resolve => heldCreates.push(resolve));
+      if (failure) return { type: "WORKSPACE_ERROR", op: message.op, code: "VALIDATION_FAILED", message: failure };
+      const { preparedId, preparedBranch, repoRoot, repoSlug } = message.params as Record<string, string>;
+      const row = { ...rows[0], id: preparedId, branch: preparedBranch, repoRoot, repoSlug, title: null, createdAt: Date.now(), lastActiveAt: null,
+        path: `/fixture/workspaces/${preparedId.replace("ws-", "")}` } as Workspace;
+      rows.push(row);
+      result = { ...row, status: "created" };
     }
     if (archiveFlow && ["workspace.archive", "workspace.restore"].includes(message.op)) {
       const id = String(message.params?.workspaceId);
@@ -439,6 +545,10 @@ const fixtureBridge = {
       return { type: "WORKSPACE_RESPONSE", result: message.op === "workspace.restore"
         ? { workspace: rows[index], restoredAt: Date.now(), path: rows[index].path, branch: rows[index].branch, conflicts: [], adaptations: [] }
         : { workspace: rows[index], archivedAt: rows[index].archivedAt, stashRef: null } };
+    }
+    if (message.op === "workspace.setStatus" && holdStatuses) {
+      const refusal = await new Promise<string | undefined>((resolve) => heldStatuses.push(resolve));
+      if (refusal) return { type: "WORKSPACE_ERROR", op: message.op, code: "CLOUD_V2_UNSUPPORTED", message: refusal };
     }
     if (params.has("dashboard") && ["workspace.archive", "workspace.restore", "workspace.setStatus"].includes(message.op)) {
       const index = rows.findIndex(row => row.id === message.params?.workspaceId);
@@ -507,8 +617,8 @@ setActiveBridge(fixtureBridge);
 // PR buttons and Dashboard recovery observe the provider's connection as well
 // as the request singleton. Give those scenarios the connected Local transport.
 const { BridgeProvider } = await import("../platform/bridge/use-bridge");
-const { Fragment, useCallback, useState } = await import("react");
-const withBridge = hoverCards || params.has("dashboard");
+const { Fragment, useCallback, useEffect, useState } = await import("react");
+const withBridge = !!baseRetry || hoverCards || createFlow || params.has("dashboard");
 const FixtureBridgeProvider = withBridge ? BridgeProvider : Fragment;
 if (withBridge) {
   const { RuntimeClient: FixtureRuntimeClient } = await import("../platform/bridge/ws-client");
@@ -517,10 +627,21 @@ if (withBridge) {
   };
   FixtureRuntimeClient.prototype.request = fixtureBridge.request;
 }
+if (textFiles) {
+  // A cloud workspace has no machine here: its files come from the same stand-in.
+  const { WorkspaceRuntimeClient } = await import("../platform/bridge/workspace-runtime-client");
+  const client = WorkspaceRuntimeClient.prototype, request = client.request;
+  client.request = function (this: typeof client, ...given: Parameters<typeof request>) {
+    const { op } = given[0] as { op?: string };
+    return (op === "file.search" || op === "file.read" ? fixtureBridge.request : request).apply(this, given);
+  } as typeof request;
+}
 
 const { useWorkspaceStore } = await import("../state/store");
+if (removal) useWorkspaceStore.getState().dispatch({ type: "OPEN_REPO_PAGE", projectId: projects[0].id, view: "paths" });
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { useSidebarCollapsed } = await import("../shell/sidebar-collapsed");
+const { useBothSidesToggle } = await import("../shell/both-sides");
 const { ShellFrame } = await import("../shell/shell-frame");
 const { sidebarPeekShown, useSidebarPeekPhase } = await import("../shell/sidebar-peek");
 const { ShellTabStrip } = await import("../shell/shell-tab-strip");
@@ -536,7 +657,12 @@ const WorkbenchPane = shortcutHarness
   ? (await import("../shell/workbench/workbench-pane")).WorkbenchPane : null;
 const { selectWorkbench } = await import("../state/workspace-store");
 const { ShortcutsPalette } = await import("../shell/shortcuts-palette");
+const { CommandPaletteController } = await import("../shell/command-palette-controller");
+const { useCommandPaletteHotkey } = await import("../shell/use-command-palette-hotkey");
+const { FileSearch } = await import("../shell/file-search/file-search");
+const { useFileSearchRequest } = await import("../shell/file-search/use-file-search-request");
 const { useShortcutsHotkey } = await import("../shell/use-shortcuts-hotkey");
+const { useArchiveWorkspaceHotkey } = await import("../shell/use-archive-workspace-hotkey");
 const { DispatcherPage } = await import("../shell/dispatcher/dispatcher-modal");
 // The real Settings page is opt-in (?settings) so navigation checks stay light.
 const SettingsPage = params.has("settings")
@@ -552,7 +678,7 @@ const { AddProjectProvider, useAddProject } =
 const { ActionsCtx } = await import("../features/agent/sessions-context");
 const { AuthContext } = await import("../features/auth/auth-context");
 const { TooltipProvider } = await import("../shared/ui/primitives/tooltip");
-const { Toaster } = await import("sonner");
+const { Toaster } = baseRetry || clonePreview ? await import("../shared/ui/primitives/elements/toast") : await import("sonner");
 const { setHomeSidebarWidth } = await import("../shell/home-sidebar-width");
 const { triggerGitRefresh } = await import("../shell/use-git-refresh-key");
 
@@ -773,6 +899,8 @@ Object.assign(window, {
   },
   dashboardPendingArchiveReads: () => pendingDashboardArchives.length,
   dashboardFailArchives: (fail: boolean) => { failDashboardArchives = fail; },
+  dashboardHoldStatuses: () => { holdStatuses = true; },
+  dashboardAnswerStatus: (refusal?: string) => heldStatuses.shift()!(refusal),
   dashboardAddPending: async () => {
     const { beginPendingCreate } = await import("../state/pending-workspaces");
     return beginPendingCreate({ repoRoot: projects[0].repoRoot, repoSlug: projects[0].repoSlug, label: "Prepare integration tests" });
@@ -781,6 +909,7 @@ Object.assign(window, {
     const { finishPendingCreate } = await import("../state/pending-workspaces");
     finishPendingCreate(token);
   },
+  appSidebarFinishCreate: (failure?: string) => heldCreates.shift()!(failure),
   appSidebarArchivePending: (id: string) => pendingArchives.has(id),
   appSidebarFinishArchive: (id: string, refusal?: Record<string, unknown>) => pendingArchives.get(id)?.(refusal),
   appSidebarUpdateWorkspace: (id: string, patch: Partial<Workspace>) => {
@@ -883,10 +1012,39 @@ function ShortcutReference() {
   return <ShortcutsPalette open={open} onOpenChange={setOpen} />;
 }
 
+/** `?palette`: ⌘K, ⌘P and ⇧⌘F over the sidebar, mounted as in AppShell. */
+function CommandReference({ revealWorkbench, toggleWorkbench }: { revealWorkbench: () => void; toggleWorkbench: () => void }) {
+  const [open, setOpen] = useState<"commands" | "files" | "text" | null>(null);
+  const toggle = (palette: "commands" | "files") => setOpen(value => value && value !== "text" ? null : palette);
+  useCommandPaletteHotkey(() => toggle("commands"), () => toggle("files"));
+  const textSearch = useFileSearchRequest(open === "text", useCallback(() => setOpen("text"), []));
+  if (open === "text") return <FileSearch request={textSearch} revealWorkbench={revealWorkbench}
+    onDismiss={() => setOpen(value => value === "text" ? null : value)} />;
+  return open && <CommandPaletteController initialCategory={open === "files" ? "files" : "all"} onShowShortcuts={() => {}}
+    onDismiss={() => setOpen(value => value === "text" ? value : null)}
+    revealWorkbench={revealWorkbench} toggleWorkbench={toggleWorkbench} />;
+}
+
+if (baseRetry) {
+  await sessions.hydrateChat(chats[0].id);
+  useWorkspaceStore.getState().dispatch({
+    type: "OPEN_WORKSPACE", folder: rows[0].path, repoRoot: rows[0].repoRoot, chatId: chats[0].id,
+  });
+}
+
 function Harness() {
+  useEffect(() => {
+    if (!baseRetry) return;
+    const row = rows[0];
+    void import("../shell/workspace-base-toast").then(({ observeBaseRefresh }) =>
+      observeBaseRefresh({ workspaceId: row.id, path: row.path, baseRefresh: "fixture" }));
+  }, []);
   const [workbenchCollapsed, setWorkbenchCollapsed] = useState(false);
   const toggleWorkbench = useCallback(() => setWorkbenchCollapsed(value => !value), []);
   const { openProject, openGithubProject, quickStart } = useAddProject();
+  useEffect(() => {
+    if (clonePreview) openGithubProject({ placement: "local", url: "https://github.com/example/city-maps" });
+  }, [openGithubProject]);
   const { projects: registered } = useProjects();
   const page = useWorkspaceStore((state) => state.activePage);
   const activeRepoId = useWorkspaceStore((state) => state.activeRepoId);
@@ -896,15 +1054,22 @@ function Harness() {
   const folder = useWorkspaceStore((state) => state.lastWorkspaceFolder);
   const repoProject = registered.find((row) => row.id === activeRepoId);
   const { workspace: activeWorkspace } = useActiveWorkspace();
+  useArchiveWorkspaceHotkey(activeWorkspace, page === "workspace");
   // Mirrors MainShellBody: the title bar, sidebar column and island panel.
   const collapsed = useSidebarCollapsed();
   // Home and Customize have no sidebar, as in MainShellBody.
   const sidebarAvailable = page !== "customize" && page !== "dashboard" && !(page === "repo" && !repoProject);
   const peeking = sidebarPeekShown(useSidebarPeekPhase());
+  const revealWorkbench = useCallback(() => setWorkbenchCollapsed(false), []);
+  useBothSidesToggle({
+    available: { sidebar: sidebarAvailable, panel: page === "workspace" && !!WorkbenchPane },
+    workbenchCollapsed, toggleWorkbench, revealWorkbench,
+  });
   return (
     <div className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
       <Toaster />
       {shortcutHarness && <ShortcutReference />}
+      {params.has("palette") && <CommandReference revealWorkbench={revealWorkbench} toggleWorkbench={toggleWorkbench} />}
       <ShellFrame
         sidebar={<>
           <AppSidebar hidden={page === "settings" || page === "bots" || ((collapsed || !sidebarAvailable) && !peeking)} />

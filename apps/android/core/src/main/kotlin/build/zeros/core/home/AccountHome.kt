@@ -11,7 +11,11 @@ import build.zeros.core.auth.AuthFailure
 import build.zeros.core.auth.AuthSession
 import build.zeros.core.auth.HttpException
 import build.zeros.core.auth.SignInState
+import build.zeros.core.chat.KeptChats
+import build.zeros.core.chat.SavedChats
 import build.zeros.core.live.LiveConnection
+import build.zeros.core.rooms.AccountEdits
+import build.zeros.core.send.SavedSends
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -33,11 +37,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.time.Clock
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
 
 /** Where a signed-in person is in the app. */
 public sealed interface AccountPlace {
@@ -62,20 +66,29 @@ public class AccountHome(
     private val account: AccountKey,
     api: String,
     private val session: AuthSession,
-    streams: StreamTransport,
+    private val streams: StreamTransport,
     private val accountPictures: AccountPictures,
     private val saved: SavedReads,
+    savedChats: SavedChats,
+    private val savedSends: SavedSends,
+    /** Whether messages leave this phone. */
+    private val sends: Boolean,
     isOnline: Flow<Boolean>,
     private val scope: CoroutineScope,
     private val clock: Clock = Clock.systemUTC(),
+    targetsStop: Boolean = false,
 ) {
     /** Whose home it is. */
     public val accountId: String get() = account.accountId
 
-    private val client = CloudClient(api) { session.send(it, account) }
+    private val client = CloudClient(api, targetsStop) { session.send(it, account) }
     private val saves = OrderedSaves(account, saved, scope, clock)
+    private val keptChats = KeptChats(account, savedChats, scope)
+    private val edits = AccountEdits(client, scope)
     private val preferences = HomePreferences(account, saved, saves, scope)
     private val live = LiveConnection(session, account, api, streams)
+
+    private val hasNetwork = isOnline.stateIn(scope, SharingStarted.Eagerly, true)
 
     private val mutablePlace = MutableStateFlow<AccountPlace>(AccountPlace.Opening)
     public val place: StateFlow<AccountPlace> = mutablePlace.asStateFlow()
@@ -89,24 +102,39 @@ public class AccountHome(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     public val connection: StateFlow<Connection> =
-        combine(isOnline, live.isAway, ::Pair)
+        combine(isOnline, live.isAway, live.updating) { online, away, updating -> online to (away || updating) }
             .distinctUntilChanged()
             .transformLatest { (isOnline, isAway) ->
                 emit(if (isOnline) Connection.Live else Connection.Offline)
                 if (isOnline && isAway) {
-                    delay(PATIENCE)
+                    delay(Connection.PATIENCE)
                     emit(Connection.Reconnecting)
                 }
+            }.combine(live.updating) { state, updating ->
+                if (state == Connection.Reconnecting && updating) Connection.Updating else state
             }.stateIn(scope, SharingStarted.Eagerly, Connection.Live)
 
-    private var inside: CoroutineScope? = null
+    private class Active(
+        val home: OrganizationHome,
+        val scope: CoroutineScope,
+    ) {
+        var followed = emptyList<String>()
+    }
+
+    private var inside: Active? = null
+    private var delivery: Active? = null
+    private val deliveries = Mutex()
+
+    private val active get() = listOfNotNull(inside, delivery).distinct()
+
+    private fun follow() = live.follow(active.flatMap { it.followed }.distinct())
 
     init {
         scope.launch {
             val last = saved.read(account, SavedReadOwner.Account, ORGANIZATION)?.value
             session.state.filterIsInstance<SignInState.SignedIn>().collect { arrive(it.me.organizations, last) }
         }
-        scope.launch { live.turns.collect { home?.heard(it) } }
+        scope.launch { live.turns.collect { turns -> active.forEach { it.home.heard(turns) } } }
         // A server that is back may answer what it didn't before.
         scope.launch { connection.collect { if (it == Connection.Live) home?.catchUp() } }
         scope.launch {
@@ -122,6 +150,9 @@ public class AccountHome(
         organizations: List<Organization>,
         last: String?,
     ) {
+        delivery?.let { serving ->
+            if (organizations.none { it.id == serving.home.organizationId }) serving.scope.cancel()
+        }
         when (val place = place.value) {
             is AccountPlace.Inside -> {
                 val organization = organizations.find { it.id == place.organization.id }
@@ -147,36 +178,91 @@ public class AccountHome(
         scope.launch {
             val organization = organizations.value.find { it.id == organizationId } ?: return@launch
             if ((place.value as? AccountPlace.Inside)?.organization?.id == organizationId) return@launch
+            val previous = home?.organizationId
             enter(organization)
+            if (previous != null) scope.launch { savedSends.leaving(account, previous) }
             saves.save(SavedReadOwner.Account, ORGANIZATION, organizationId)
         }
     }
 
     private fun enter(organization: Organization) {
         leave()
+        val next = delivery?.takeIf { it.home.organizationId == organization.id } ?: open(organization)
+        inside = next
+        mutablePlace.value = AccountPlace.Inside(organization, next.home)
+        follow()
+    }
+
+    private fun open(organization: Organization): Active {
         val inside = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
-        this.inside = inside
         val home =
             OrganizationHome(
                 account = account,
                 organizationId = organization.id,
+                slug = organization.slug,
                 client = client,
+                streams = streams,
                 accountPictures = accountPictures,
                 preferences = preferences,
                 saved = saved,
+                keptChats = keptChats,
+                savedSends = savedSends,
+                sends = sends,
+                isOnline = hasNetwork,
+                isLive =
+                    combine(hasNetwork, live.isAway, live.updating) { online, away, updating ->
+                        online && !away && !updating
+                    }.distinctUntilChanged(),
+                isCloudOff =
+                    organizations.map { all ->
+                        all.find { it.id == organization.id }?.workspaceCapabilities?.cloud == false
+                    },
                 saves = saves,
+                edits = edits,
                 scope = inside,
                 clock = clock,
             )
-        inside.launch { home.followed.collect(live::follow) }
+        val opened = Active(home, inside)
+        inside.launch {
+            home.followed.collect {
+                opened.followed = it
+                follow()
+            }
+        }
         inside.launch { home.isRefused.collect { if (it) ask() } }
-        mutablePlace.value = AccountPlace.Inside(organization, home)
+        return opened
     }
 
     private fun leave() {
-        inside?.cancel()
+        // A delivery can keep the old home alive beyond the switch.
+        home?.rooms?.forgetTools()
+        if (inside !== delivery) inside?.scope?.cancel()
         inside = null
-        live.follow(emptyList())
+        follow()
+    }
+
+    /** The worker borrows the open home or holds one more. Selecting it hands over the same senders. */
+    public suspend fun deliver(
+        organizationId: String,
+        run: suspend (OrganizationHome) -> Unit,
+    ) {
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            deliveries.withLock {
+                val organization = organizations.value.find { it.id == organizationId } ?: return@withLock
+                val serving = inside?.takeIf { it.home.organizationId == organizationId } ?: open(organization)
+                delivery = serving
+                follow()
+                val task = serving.scope.async { run(serving.home) }
+                try {
+                    task.await()
+                } finally {
+                    task.cancel()
+                    delivery = null
+                    if (serving !== inside) serving.scope.cancel()
+                    follow()
+                }
+            }
+        }
     }
 
     /** Reads what the person sees again. False when the server didn't answer. */
@@ -213,17 +299,18 @@ public class AccountHome(
             false
         }
 
-    /** Keeps Home up to date until it is cancelled. The app calls it while it is on screen. */
+    private val listening = Mutex()
+
+    /** The activity and background delivery take turns listening on the same account. */
     public suspend fun stayLive() {
         withContext(scope.coroutineContext.minusKey(Job)) {
             home?.catchUp()
             if (isWaiting) scope.launch { ask() }
-            live.run { home?.notice(it) }
+            listening.withLock { live.run { notice -> active.forEach { it.home.notice(notice) } } }
         }
     }
 
     private companion object {
         const val ORGANIZATION = "organization"
-        val PATIENCE: Duration = 5.seconds
     }
 }

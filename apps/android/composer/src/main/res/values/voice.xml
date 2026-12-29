@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_voice_starting">Getting ready…</string>
+    <string name="composer_voice_listening">Listening…</string>
+    <string name="composer_voice_finishing">Finishing</string>
+    <string name="composer_voice_wave">Your voice</string>
+    <string name="composer_voice_throw_away">Throw away</string>
+    <string name="composer_voice_done">Done</string>
+
+    <!-- Why there is no dictation. -->
+    <string name="composer_voice_nothing">Nothing heard</string>
+    <string name="composer_voice_off">Microphone is off</string>
+    <string name="composer_voice_cant_start">Dictation can’t start</string>
+    <string name="composer_voice_call">A call is running</string>
+    <string name="composer_voice_taken">Another app has the microphone</string>
+    <string name="composer_voice_language">The language is not on the phone yet</string>
+    <string name="composer_voice_keyboard">Use the microphone of your keyboard</string>
+    <string name="composer_voice_settings">Settings</string>
+</resources>

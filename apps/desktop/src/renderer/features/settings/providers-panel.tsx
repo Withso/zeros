@@ -47,6 +47,8 @@ import { AgentIcon } from "../agent/agent-icon";
 import { InlineLoginTerminal } from "./inline-login-terminal";
 import { ProviderConnectionDialog } from "./provider-connection-dialog";
 import { BedrockConnectionFields } from "./bedrock-connection-fields";
+import { VertexConnectionFields } from "./vertex-connection-fields";
+import { CLAUDE_ROUTE_NAMES, type ClaudeRoute } from "@zeros/protocol/claude-route";
 import { CloudAgentConnection, CloudProviderConnections } from "./cloud-provider-connections";
 import { getActiveOrganizationIdSnapshot, useActiveOrganization, useTeams } from "../team/team-store";
 import { usableCloudOrganization } from "../team/cloud-owner";
@@ -171,7 +173,7 @@ function AgentConfigCard({ agentId }: { agentId: string }) {
     <div className="border-border1 flex flex-row items-center justify-between gap-3 rounded-lg border px-4 py-3">
       <div className="flex flex-col gap-0.5">
         <div className="text-fg1 text-xs leading-4.5 font-medium">{cfg.title}</div>
-        <code className="text-fg2 text-xs">{cfg.path}</code>
+        <code className="text-fg2 font-mono text-xs">{cfg.path}</code>
       </div>
       <DropdownMenu>
         <DropdownMenuTrigger
@@ -316,15 +318,15 @@ function LocalProvidersPanel({
     listAgentsRef.current = listAgents;
   }, [listAgents]);
 
-  const refreshingBedrock = visible && !cloud && activeId === "claude" &&
-    agents?.some(agent => agent.id === "claude" && agent.bedrockRegion && agent.authenticated === false);
+  const refreshingRoute = visible && !cloud && activeId === "claude" &&
+    agents?.some(agent => agent.id === "claude" && (agent.bedrockRegion || agent.vertexRegion) && agent.authenticated === false);
   useEffect(() => {
-    if (!refreshingBedrock) return;
+    if (!refreshingRoute) return;
     const interval = window.setInterval(() => {
       if (documentIsVisible()) void loadAgents(listAgentsRef.current, 5_000).catch(() => {});
     }, 10_000);
     return () => window.clearInterval(interval);
-  }, [refreshingBedrock]);
+  }, [refreshingRoute]);
 
   // A sibling app may change shared credentials while this panel is hidden.
   useEffect(() => {
@@ -604,11 +606,13 @@ function NativeProviderCard({
     subscription.data?.method,
     surfaceActive,
   ]);
-  const bedrockSelected = agent.id === "claude" && (agent.bedrockRegion !== undefined ||
-    (method === "cli" && prefs.bedrock === true));
+  const routeRegion = agent.bedrockRegion ?? agent.vertexRegion;
+  const route: ClaudeRoute | undefined = agent.id !== "claude" ? undefined
+    : agent.bedrockRegion !== undefined ? "bedrock" : agent.vertexRegion !== undefined ? "vertex"
+    : method !== "cli" ? undefined : prefs.bedrock ? "bedrock" : prefs.vertex ? "vertex" : undefined;
   const connected =
     !changingMethod &&
-    (bedrockSelected ? agent.authenticated === true && !!agent.bedrockRegion : method === "apiKey"
+    (route ? agent.authenticated === true && !!routeRegion : method === "apiKey"
       ? agent.authenticated === true && keyAvailable
       : (!subscription.data?.method || subscription.data.method === method) &&
         subscription.data?.state === "connected" &&
@@ -678,8 +682,8 @@ function NativeProviderCard({
     [agent.id],
   );
 
-  const changeConnectionMethod = async (nextMethod: ConnectionMethod, bedrock = false, aws?: Pick<ProviderPrefs, "awsRegion" | "awsProfile">) => {
-    if (methodInFlight.current || (nextMethod === method && bedrock === bedrockSelected)) return;
+  const changeConnectionMethod = async (nextMethod: ConnectionMethod, nextRoute?: ClaudeRoute, routePrefs?: Partial<ProviderPrefs>) => {
+    if (methodInFlight.current || (nextMethod === method && nextRoute === route)) return;
     methodInFlight.current = true;
     setChangingMethod(true);
     setCliOpen(false);
@@ -694,7 +698,7 @@ function NativeProviderCard({
       rememberConnectionMethod(agent.id, nextMethod);
       writePrefs({
         authMethod: nextMethod === "apiKey" ? "apiKey" : "cli",
-        ...(agent.id === "claude" ? { bedrock, ...aws } : {}),
+        ...(agent.id === "claude" ? { bedrock: nextRoute === "bedrock", vertex: nextRoute === "vertex", ...routePrefs } : {}),
       });
       setMethod(nextMethod);
       await flushAgentPreferences();
@@ -707,6 +711,16 @@ function NativeProviderCard({
       methodInFlight.current = false;
       setChangingMethod(false);
     }
+  };
+
+  const saveRoute = async (nextRoute: ClaudeRoute, routePrefs: Partial<ProviderPrefs>) => {
+    if (route !== nextRoute) {
+      if (!await changeConnectionMethod("cli", nextRoute, routePrefs)) throw new Error("Could not select the provider.");
+      return;
+    }
+    writePrefs(routePrefs);
+    await flushAgentPreferences();
+    await onRefresh();
   };
 
   const handleSaveApiKey = async () => {
@@ -896,7 +910,7 @@ function NativeProviderCard({
               onFocus={warmConnection}
               onClick={() => setConnectionOpen(true)}
             >
-              {bedrockSelected && agent.bedrockRegion ? `Amazon Bedrock · ${agent.bedrockRegion}` : connectionLabel(
+              {route && routeRegion ? `${CLAUDE_ROUTE_NAMES[route]} · ${routeRegion}` : connectionLabel(
                 connected,
                 prefs,
                 agent.id === "claude" ? "Claude" : agent.name,
@@ -907,7 +921,7 @@ function NativeProviderCard({
               )}
             </Button>
           </div>
-          {!bedrockSelected && isSubscriptionProvider(agent.id) && (
+          {!route && isSubscriptionProvider(agent.id) && (
             <ProviderInformation provider={agent.id} connected={connected} method={method} status={subscription.data} surfaceActive={surfaceActive} />
           )}
           <ProviderConnectionDialog
@@ -925,21 +939,28 @@ function NativeProviderCard({
             busy={changingMethod || savingApiKey}
             codexProviders={codexProviders}
             scopeKey={JSON.stringify([agent.id, method, subscription.data?.activeAccountId, subscription.data?.email, prefs.binaryPath, agent.version])}
-            bedrock={agent.id === "claude" ? {
-              selected: bedrockSelected,
-              region: prefs.awsRegion,
-              fields: onSaved => <BedrockConnectionFields onSaved={onSaved} key={JSON.stringify([prefs.awsRegion, prefs.awsProfile])}
-                adding={!bedrockSelected} needsAttention={!!agent.bedrockRegion && agent.authenticated === false}
-                region={prefs.awsRegion} profile={prefs.awsProfile} onSave={async (awsRegion, awsProfile) => {
-                  if (!bedrockSelected) {
-                    if (!await changeConnectionMethod("cli", true, { awsRegion, awsProfile })) throw new Error("Could not select Bedrock.");
-                    return;
-                  }
-                  writePrefs({ awsRegion, awsProfile });
-                  await flushAgentPreferences();
-                  await onRefresh();
-                }} />,
-            } : undefined}
+            claudeRoutes={agent.id === "claude" ? [
+              {
+                id: "bedrock",
+                description: "Use AWS credentials from this computer.",
+                selected: route === "bedrock",
+                detail: prefs.awsRegion ?? "AWS credentials",
+                fields: onSaved => <BedrockConnectionFields onSaved={onSaved} key={JSON.stringify([prefs.awsRegion, prefs.awsProfile])}
+                  adding={route !== "bedrock"} needsAttention={!!agent.bedrockRegion && agent.authenticated === false}
+                  region={prefs.awsRegion} profile={prefs.awsProfile}
+                  onSave={(awsRegion, awsProfile) => saveRoute("bedrock", { awsRegion, awsProfile })} />,
+              },
+              {
+                id: "vertex",
+                description: "Use Google Cloud credentials from this computer.",
+                selected: route === "vertex",
+                detail: prefs.vertexProject ?? "Google Cloud credentials",
+                fields: onSaved => <VertexConnectionFields onSaved={onSaved} key={JSON.stringify([prefs.vertexProject, prefs.vertexRegion])}
+                  adding={route !== "vertex"} needsAttention={!!agent.vertexRegion && agent.authenticated === false}
+                  project={prefs.vertexProject} region={prefs.vertexRegion}
+                  onSave={(vertexProject, vertexRegion) => saveRoute("vertex", { vertexProject, vertexRegion })} />,
+              },
+            ] : undefined}
           >
             {method === "apiKey" ? (
               <div className="flex flex-col gap-2 py-3.5">

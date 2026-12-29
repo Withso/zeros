@@ -9,9 +9,9 @@ const HEIGHT = 120;
 let host: HTMLElement;
 let root: Root;
 
-function Probe({ html, source, live = true, phase }: { html: string; source: string; live?: boolean; phase?: string }) {
+function Probe({ html, source, live = true, phase, paused }: { html: string; source: string; live?: boolean; phase?: string; paused?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  useTextReveal(ref, { source, live, turnLive: live, active: true, createdAt: Date.now(), phase });
+  useTextReveal(ref, { source, live, turnLive: live, active: true, createdAt: Date.now(), phase, paused });
   return createElement("div", { ref, className: "zeros-agent-md", dangerouslySetInnerHTML: { __html: html } });
 }
 
@@ -60,6 +60,19 @@ describe("useTextReveal", () => {
     expect(second.dataset.revealInert).toBe("");
   });
 
+  it("does not hold back lines for a sign inside code", () => {
+    vi.spyOn(Range.prototype, "getClientRects").mockReturnValue(
+      Array.from({ length: 5 }, (_, line) => new DOMRect(0, line * 20, 100, 18)) as unknown as DOMRectList);
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 10, 18));
+    const words = "is the shell's own number, over several lines";
+    render({ html: `<p>Then <code>$$</code> ${words}</p>`, source: `Then \`\`$$\`\` ${words}`, phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("79.0px");
+    act(() => root.unmount());
+    root = createRoot(host);
+    render({ html: `<p>Then <code data-formula="$$">$$</code></p>`, source: "Then $$", phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("0.0px");
+  });
+
   it("keeps a released unit whole when an image in it loads and grows it", () => {
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       const bottom = Number(this.getAttribute("data-bottom") ?? HEIGHT);
@@ -82,5 +95,91 @@ describe("useTextReveal", () => {
     render({ html: "<p>Settled answer.</p>", source: "Settled answer.", live: false });
     expect(observe).not.toHaveBeenCalled();
     expect(rect).not.toHaveBeenCalled();
+  });
+
+  /** Every element with `data-bottom` is 20px high and ends there. */
+  const place = () => vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const bottom = Number(this.getAttribute("data-bottom") ?? HEIGHT);
+    return new DOMRect(0, this.hasAttribute("data-bottom") ? bottom - 20 : 0, 100, this.hasAttribute("data-bottom") ? 20 : HEIGHT);
+  });
+
+  /** Every element with `data-line` is one 18px line that starts there, and so is each line of a growing text. */
+  const placeLines = (lines: number[]) => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.hasAttribute("data-line")) return new DOMRect(0, Number(this.getAttribute("data-line")), 40, 18);
+      const [top, bottom] = (this.getAttribute("data-box") ?? `0 ${HEIGHT}`).split(" ").map(Number);
+      return new DOMRect(0, top, 100, bottom - top);
+    });
+    vi.spyOn(Range.prototype, "getClientRects").mockReturnValue(lines.map((top) => new DOMRect(0, top, 100, 18)) as unknown as DOMRectList);
+  };
+  /** Shows the first block, then the finished lines of the one that grows. */
+  const grow = (html: string, source: string) => {
+    const time = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    render({ html, source, phase: "final_answer" });
+    time.mockReturnValue(1_200);
+    render({ html, source, phase: "final_answer" });
+  };
+  const reachable = (selector: string) => !prose().querySelector<HTMLElement>(selector)!.closest("[data-reveal-inert]");
+
+  it.each([
+    ["paragraph", "p", "One.\n\nWords `src/a.ts` and more `src/b.ts`"],
+    ["list item", "li", "One.\n\n- Words `src/a.ts` and more `src/b.ts`"],
+  ])("puts the lines a growing %s shows in reach, and only those", (_name, tag, source) => {
+    placeLines([30, 54, 78, 102]);
+    const item = `<${tag} data-box="30 120">Words <code id="shown" tabindex="0" data-line="54">src/a.ts</code> and more <code id="coming" tabindex="0" data-line="98">src/b.ts</code></${tag}>`;
+    grow(`<p data-box="0 20">One.</p>${tag === "li" ? `<ul data-box="30 120">${item}</ul>` : item}`, source);
+    // Down to between the third line and the fourth. A chip is a little taller than its line.
+    expect(prose().style.maxHeight).toBe("99.0px");
+    expect(reachable(`${tag}[data-box="30 120"]`)).toBe(true);
+    expect(reachable("#shown")).toBe(true);
+    expect(reachable("#coming")).toBe(false);
+  });
+
+  it("puts a growing code block and its copy button in reach once lines of it show", () => {
+    placeLines([42, 62, 82, 102, 122, 142]);
+    const html = '<p data-box="0 20">One.</p><div class="zeros-md-codeblock" data-box="30 170"><div role="toolbar"><button data-line="38">Copy</button></div>' +
+      '<pre tabindex="0" data-box="30 170"><code>const a = 1;</code></pre></div>';
+    const source = "One.\n\n```ts\nconst a = 1;";
+    const time = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    render({ html, source, phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("20.0px");
+    expect(reachable("button")).toBe(false);
+    expect(reachable("pre")).toBe(false);
+    time.mockReturnValue(1_200);
+    render({ html, source, phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("141.0px");
+    expect(reachable("button")).toBe(true);
+    expect(reachable("pre")).toBe(true);
+  });
+
+  it("shows nothing more while a press is on it, and goes on after", () => {
+    place();
+    const one = '<p data-bottom="20">One.</p><p data-bottom="50">Two</p>';
+    const two = '<p data-bottom="20">One.</p><p data-bottom="50">Two.</p><p data-bottom="80">Three</p>';
+    const time = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    render({ html: one, source: "One.\n\nTwo", phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("20.0px");
+    time.mockReturnValue(2_000);
+    render({ html: two, source: "One.\n\nTwo.\n\nThree", phase: "final_answer", paused: true });
+    expect(prose().style.maxHeight).toBe("20.0px");
+    render({ html: two, source: "One.\n\nTwo.\n\nThree", phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("50.0px");
+  });
+
+  it("puts a list item in reach once its nested list is what counts", () => {
+    place();
+    vi.spyOn(performance, "now").mockReturnValue(1_000);
+    render({ html: '<p data-bottom="20">One.</p><ul><li data-bottom="50">Item</li></ul>', source: "One.\n\n- Item", phase: "final_answer" });
+    const item = prose().querySelector("li")!;
+    expect(item.inert).toBe(true);
+    // The same element grows a nested list, whose items are now the units.
+    const nested = document.createElement("ul");
+    nested.innerHTML = '<li data-bottom="70">Nested</li>';
+    item.append(nested);
+    render({ html: '<p data-bottom="20">One.</p><ul><li data-bottom="50">Item</li></ul>', source: "One.\n\n- Item\n  - Nested", phase: "final_answer" });
+    expect(prose().querySelector("li")).toBe(item);
+    expect(item.inert).toBeFalsy();
+    expect(item.dataset.revealInert).toBeUndefined();
+    expect(nested.querySelector("li")!.inert).toBe(true);
   });
 });

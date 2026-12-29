@@ -13,7 +13,9 @@ import { localCommandsFixture } from "../local-commands/test-fixture.js";
 import { CloudV2Store } from "../store.js";
 import type { WorkerRoute } from "../worker-connection.js";
 import { FILE_LINK_LIMITS, FileLinkListSchema, fileLinkFoldersDigestInput, fileLinkPathOrder, fileLinkPathsDigestInput, type FileLinkListResult, type FileLinkReadEntry, type FileLinkReadResult, type FileLinkWriteParams, type FileLinkWriteResult } from "./contract.js";
-import { CloudFileLinkPasses } from "./passes.js";
+import { executionFixture } from "../execution/test-fixture.js";
+import type { CloudV2RelayDeps } from "../relay.js";
+import { CloudFileLinkPasses, type FileLinkPassDeps } from "./passes.js";
 import { createCloudFileLinkRoutes } from "./routes.js";
 import { CloudFileLinks } from "./store.js";
 import { FileLinkTransient, FileLinkWorkerError, type FileLinkConnection, type FileLinkDial } from "./worker-session.js";
@@ -467,6 +469,47 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     expect(t.fake(t.destination).writes.map(write => write.path)).toEqual(["a.md", "b.md", "c.md"]);
     // The confirmed paths cost digests only: one content read per written file.
     expect(t.fake(t.source).contentReads).toBe(3);
+  });
+
+  // With nobody in the app, no relay asks for a dead address again: the pass does (CLOUD_V2_FAST_WAKE_ENABLED).
+  describe("an address that refuses the dial", () => {
+    const refusedAt = async (...ends: Array<"source" | "destination">) => {
+      const t = await setup();
+      await t.run(t.source); await t.run(t.destination);
+      t.fake(t.source).files.set("a.md", "a");
+      const { body } = await t.create(["a.md"]), refused = new Set(ends.map(end => t[end]));
+      const dial: FileLinkDial = async (target, signal) => { if (refused.has(target.workspace.id)) throw new FileLinkTransient(true); return t.dial(target, signal); };
+      // The provider names another address: the next dial goes through.
+      const confirm = vi.fn(async (target: WorkerRoute) => { refused.delete(target.workspace.id); return "changed" as const; });
+      const waits = async () => (await pool.query("SELECT extract(epoch FROM next_pass_at-clock_timestamp())::float AS seconds,failures FROM cloud_v2_file_links WHERE id=$1", [body.id])).rows[0];
+      return { t, id: body.id as string, dial, confirm, waits };
+    };
+    it.each([[["destination"]], [["source"]], [["source", "destination"]]] as const)("is asked for again by the pass, and the next pass copies (%j)", async ends => {
+      const { t, id, dial, confirm, waits } = await refusedAt(...ends);
+      await t.tick(t.passes({ dial, confirm }));
+      expect(confirm.mock.calls.map(([target]) => target.workspace.id)).toEqual(ends.map(end => t[end]));
+      expect(confirm.mock.calls[0]![0]).toMatchObject({ url: "https://worker.example.test/", token: "synthetic-port-credential" });
+      expect(t.fake(t.destination).writes).toEqual([]);
+      const { seconds, failures } = await waits();
+      expect(seconds).toBeGreaterThan(50); expect(seconds).toBeLessThanOrEqual(60); expect(failures).toBe(0);
+      await t.due(id); await t.tick(t.passes({ dial, confirm }));
+      expect(t.fake(t.destination).writes.map(write => write.path)).toEqual(["a.md"]);
+      expect(confirm).toHaveBeenCalledTimes(ends.length);
+    });
+    it("is dialed again as before without the switch", async () => {
+      const { t, dial, waits } = await refusedAt("destination");
+      await t.tick(t.passes({ dial }));
+      expect((await waits()).seconds).toBeGreaterThan(50);
+      expect(t.fake(t.destination).writes).toEqual([]);
+    });
+    it("is not asked for when a connection broke instead", async () => {
+      const { t, id, confirm } = await refusedAt("destination");
+      t.fake(t.destination).beforeWrite = () => { throw new FileLinkTransient(); };
+      await t.tick(t.passes({ confirm }));
+      await t.due(id);
+      await t.tick(t.passes({ dial: async () => { throw new FileLinkTransient(); }, confirm }));
+      expect(confirm).not.toHaveBeenCalled();
+    });
   });
 
   it("gives a link to one of two racing runners, and frees a crashed runner's link at its lease's end", async () => {
@@ -949,6 +992,25 @@ suite("file links (CLOUD_V2_FILE_LINKS) through PostgreSQL", () => {
     await purgeRemoved(pool);
     expect(await left()).toEqual([other]);
     expect((await pool.query("SELECT id FROM cloud_v2_file_links")).rows).toEqual([{ id: other }]);
+  });
+
+  it.each([true, false])("asks the provider under a key of its own for a refused address, in a pass and in the relay, only with CLOUD_V2_FAST_WAKE_ENABLED (%s)", async fastWake => {
+    const f = await executionFixture(pool, { lifecycle: true, relay: true, fileLinks: true, fastWake });
+    try {
+      const { confirm } = (f.cp.fileLinkPasses as unknown as { deps: FileLinkPassDeps }).deps, { reroute } = (f.cp.connections as unknown as { deps: CloudV2RelayDeps }).deps;
+      const target = { workspace: { id: f.workspace.id, state: "running", boatSandboxId: "bx_fixture1234" }, url: "https://stored-41783.on.boat.dev", token: "synthetic-port-token",
+        bootId: f.boot, accessEpoch: "1", workerTokenHash: "a".repeat(64) } as unknown as WorkerRoute;
+      const asked = vi.spyOn(f.cp.compute, "hostPort").mockResolvedValue({ url: target.url!, token: target.token! });
+      expect(typeof confirm === "function").toBe(fastWake);
+      if (confirm) expect(await confirm(target)).toBe("same");
+      expect(await reroute!(target)).toBe(true); expect(await reroute!(target)).toBe(true);
+      const keys = asked.mock.calls.map(([, input]) => input.key);
+      if (fastWake) { expect(new Set(keys).size).toBe(3); for (const key of keys) expect(key).toMatch(/^bx_fixture1234:host:41783:.{36}$/); }
+      else expect(keys).toEqual([undefined, undefined]);
+      // No answer leaves the relay with the address it has.
+      asked.mockRejectedValue(new Error("synthetic provider outage"));
+      expect(await reroute!(target).catch(() => false)).toBe(false);
+    } finally { await f.close(); }
   });
 
   it("builds nothing of connected computers with the flags off, nor in Alpha without their switch: no route answers", async () => {

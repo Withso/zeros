@@ -58,6 +58,8 @@ function update(fault: "before" | "rename" | "sync" | "record" | "stat" | "run-l
   if (fault === "record") fs.writeFileSync(rejected, JSON.stringify({ version: 1, at: new Date().toISOString() }));
   const fail = () => { throw new Error("injected failure"); };
   const modules: Record<string, unknown> = {
+    "../../src/engine/host/installation-exchange": {},
+    "../../src/engine/host/release-feed": {},
     "node:fs": {
       ...fs,
       writeFileSync(fd: number, bytes: Buffer) {

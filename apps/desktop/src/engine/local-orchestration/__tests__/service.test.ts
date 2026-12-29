@@ -2539,3 +2539,398 @@ describe("work for another computer", () => {
     expect(elsewhere.send).not.toHaveBeenCalled(); expect(elsewhere.computers).not.toHaveBeenCalled();
   });
 });
+
+describe("project Drive through Local chat admission", () => {
+  let root: string, workspace: string, folder: string;
+  let finish: (() => Promise<void>) | undefined;
+  let stop: () => Promise<void>;
+  const run = async (...argv: string[]) => {
+    const { parseLocalCliArgs } = await import("../cli-parse");
+    const parsed = parseLocalCliArgs(["drive", ...argv]);
+    return call(parent, parsed.command!, parsed.args);
+  };
+  beforeEach(async () => {
+    const { setStateRootForTesting } = await import("../../git/state");
+    const { upsertRepoByRoot } = await import("../../db/projects");
+    const { driveFolders } = await import("../../drive/folders");
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "local-drive-"));
+    workspace = path.join(root, "one");
+    folder = path.join(workspace, ".context/drive");
+    fs.mkdirSync(workspace);
+    fs.mkdirSync(path.join(root, "data/.appdata"), { recursive: true });
+    setStateRootForTesting(path.join(root, "data"));
+    vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+    upsertRepoByRoot({ repoRoot: workspace });
+    ports.projects = [project("one", workspace, "one")];
+    ports.upsertChat(chat("p", workspace));
+    const folders = driveFolders()!;
+    await folders.open(null, workspace);
+    stop = folders.start();
+    finish = await folders.begin(null, workspace, { chatId: "p", author: "claude" });
+  });
+  afterEach(async () => {
+    await finish?.();
+    await stop?.();
+    vi.unstubAllEnvs();
+    (await import("../../git/state")).setStateRootForTesting(null);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  it("saves, describes, searches, fetches large files and restores by file and version", async () => {
+    fs.writeFileSync(path.join(workspace, "draft"), "intro\n# Winter\nrelease detail");
+    expect(ok(await run("save", "draft", "--as", "docs/release.md"))).toMatchObject({ version: 1 });
+    expect(ok(await run("list", "docs"))).toMatchObject({
+      files: [{ path: "docs/release.md", firstLine: "Winter", chat: "p" }],
+    });
+    expect(ok(await run("search", "release"))).toMatchObject({
+      hits: [{ path: "docs/release.md" }, { line: 3, text: "release detail" }],
+    });
+    expect(ok(await run("history", "docs/release.md"))).toMatchObject({ versions: [{ version: 1, who: "claude" }] });
+    const large = Buffer.alloc(1000001, 0);
+    fs.writeFileSync(path.join(workspace, "large"), large);
+    ok(await run("save", "large"));
+    expect(fs.existsSync(path.join(folder, "large"))).toBe(false);
+    expect(ok(await run("get", "large"))).toMatchObject({ replaced: false });
+    expect(fs.readFileSync(path.join(folder, "large")).equals(large)).toBe(true);
+    expect(ok(await run("delete", "large"))).toMatchObject({ result: "deleted" });
+    expect(ok(await run("history", "large"))).toMatchObject({ versions: [{ kind: "deleted" }, { kind: "saved" }] });
+    expect(code(await run("restore", "large", "999"))).toBe("NOT_FOUND");
+    expect(ok(await run("restore", "large", "1"))).toMatchObject({ version: 3 });
+  });
+  it("takes in a pending local edit before explicitly replacing it mid-turn", async () => {
+    const { openDriveStore } = await import("../../drive/store");
+    const store = openDriveStore()!;
+    const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+    fs.writeFileSync(path.join(workspace, "one"), "a\nb");
+    ok(await run("save", "one"));
+    ok(await run("get", "one"));
+    const head = store.byPath(drive, "one")!;
+    await store.save(drive, "one", Buffer.from("A\nb"), head.id, { who: "person" }, crypto.randomUUID());
+    fs.writeFileSync(path.join(folder, "one"), "a\nB");
+    expect(ok(await run("get", "one"))).toMatchObject({ replaced: true });
+    expect(fs.readFileSync(path.join(folder, "one"), "utf8")).toBe("A\nB");
+    const history = await Promise.all(store.history(head.file_id).map((v) => store.read(v.id).then(String)));
+    expect(history).toContain("a\nB");
+  });
+  it("allows reads in Plan and rejects mutations, foreign chats and project overrides", async () => {
+    fs.writeFileSync(path.join(workspace, "sample"), "one");
+    ok(await run("save", "sample"));
+    ports.setLive("p", "turn-p", "plan");
+    for (const argv of [["list"], ["status"], ["search", "one"], ["history", "sample"]]) ok(await run(...argv));
+    for (const argv of [
+      ["save", "sample"],
+      ["get", "sample"],
+      ["delete", "sample"],
+      ["restore", "sample", "1"],
+    ])
+      expect(code(await run(...argv))).toBe("MODE_FORBIDS");
+    expect(code(await call({ ...parent, executionId: "wrong" }, "drive.list"))).toBe("NO_CAPABILITY");
+    expect(code(await call({ ...parent, chatId: "x" }, "drive.list"))).toBeTruthy();
+    expect(code(await call(parent, "drive.list", { workspace: "ws_b" }))).toBe("USAGE");
+    expect(code(await call({ ...parent, chatId: "o" }, "drive.list"))).toBe("NOT_LOCAL");
+    vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+    expect(code(await call(parent, "drive.list"))).toBe("USAGE");
+  });
+  it("keeps refused content out of results and never follows an outside source", async () => {
+    const secret = "NEVER_INCLUDE_THIS_TEXT";
+    fs.writeFileSync(path.join(root, "outside"), secret);
+    fs.symlinkSync(path.join(root, "outside"), path.join(workspace, "alias"));
+    fs.writeFileSync(path.join(folder, "private.pem"), secret);
+    const { driveFolders } = await import("../../drive/folders");
+    await driveFolders()!.open(null, workspace, { end: true });
+    for (const source of ["alias", "../outside", ".context/drive/private.pem", "/etc/passwd"]) {
+      const result = await run("save", source, "--as", "public");
+      expect(result.ok).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(secret);
+    }
+    expect(ok(await run("status"))).toMatchObject({ refused: [{ path: "private.pem" }] });
+    expect(ok(await run("search", secret))).toEqual({ hits: [] });
+    expect(ok(await run("list"))).toMatchObject({ files: [] });
+  });
+  it("does not revive a save from the Drive folder after an immediate delete", async () => {
+    fs.writeFileSync(path.join(folder, "once"), "an edit");
+    ok(await run("save", ".context/drive/once"));
+    ok(await run("delete", "once"));
+    await finish!();
+    finish = undefined;
+    const { openDriveStore } = await import("../../drive/store");
+    const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+    expect(openDriveStore()!.list(drive)).toEqual([]);
+    expect(fs.existsSync(path.join(folder, "once"))).toBe(false);
+  });
+  it("pages the map, caps search and warns about the combined opening files through zeros_local", async () => {
+    const { openDriveStore } = await import("../../drive/store");
+    const { callLocalTool } = await import("../admission");
+    const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+    const store = openDriveStore()!;
+    const write = async (file: string, content: string) =>
+      store.save(drive, file, Buffer.from(content), null, { who: "person" }, crypto.randomUUID());
+    for (let n = 0; n < 199; n++) await write("reports/r" + n, "intro\n# " + "heading".repeat(20));
+    await write("MEMORY.md", "a".repeat(5000));
+    await write("AGENTS.md", "b".repeat(4000));
+    const page = ok<{ files: { firstLine: string }[]; next: number; warning: string }>(await run("list"));
+    expect(page.files).toHaveLength(200);
+    expect(page.files[2].firstLine).toBe("heading".repeat(20).slice(0, 80));
+    expect(page.next).toBe(2);
+    expect(page.warning).toContain("8 KB");
+    expect(ok<{ files: unknown[] }>(await run("list", "--page", "2")).files).toHaveLength(1);
+    expect(ok<{ hits: unknown[] }>(await run("search", "heading")).hits).toHaveLength(50);
+    const response = await callLocalTool(service, parent, { args: ["drive", "status"] }, new AbortController().signal);
+    expect(JSON.stringify(response.content)).toContain("Please shorten");
+    await write("MEMORY.md", "conflicting");
+    expect(ok<{ beside: string[] }>(await run("status")).beside).toHaveLength(1);
+  }, 30000);
+  async function sharedFile(file = "a.md", data = "one\n") {
+    const { openDriveStore } = await import("../../drive/store");
+    const store = openDriveStore()!;
+    const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+    const writer = { who: "agent" as const, author: "codex", chatId: "other" };
+    const save = (text: string, base: string | null = null) =>
+      store.save(drive, file, Buffer.from(text), base, writer, crypto.randomUUID());
+    const head = (await save(data)).newest!;
+    return { store, drive, head, save };
+  }
+  it("captures a pending edit before deleting and removes the local copy immediately", async () => {
+    const { store, drive, head } = await sharedFile();
+    ok(await run("get", "a.md"));
+    fs.writeFileSync(path.join(folder, "a.md"), "edited");
+    expect(ok(await run("delete", "a.md"))).toMatchObject({ result: "deleted" });
+    expect(fs.existsSync(path.join(folder, "a.md"))).toBe(false);
+    await finish!();
+    finish = undefined;
+    expect(store.list(drive)).toEqual([]);
+    expect(String(await store.read(store.history(head.file_id)[1].id))).toBe("edited");
+  });
+  it("keeps unseen changes and names the last writer until get", async () => {
+    const { save, head, store, drive } = await sharedFile();
+    ok(await run("get", "a.md"));
+    await save("new", head.id);
+    expect(ok(await run("delete", "a.md"))).toMatchObject({
+      result: "kept",
+      message: expect.stringMatching(/codex.*get/),
+    });
+    expect(store.byPath(drive, "a.md")?.number).toBe(2);
+    ok(await run("get", "a.md"));
+    expect(ok(await run("delete", "a.md"))).toMatchObject({ result: "deleted" });
+  });
+  it("requires a copy before replacing shared memory and reports the replaced version", async () => {
+    const { store, drive, head } = await sharedFile("MEMORY.md");
+    fs.writeFileSync(path.join(workspace, "n.md"), "mine");
+    const save = () => run("save", "n.md", "--as", "MEMORY.md");
+    const refused = await save();
+    expect(refused.ok).toBe(false);
+    expect(JSON.stringify(refused)).toMatch(/version 1.*codex.*get/);
+    expect(store.list(drive)).toEqual([head]);
+    ok(await run("get", "MEMORY.md"));
+    expect(ok(await save())).toMatchObject({ replaced: { version: 1, who: "codex" } });
+  });
+  it("names both files and identifies the submitted bytes on conflict", async () => {
+    const { store, drive, head, save } = await sharedFile();
+    ok(await run("get", "a.md"));
+    await save("theirs", head.id);
+    fs.writeFileSync(path.join(workspace, "n.md"), "mine");
+    const result = ok<{ path: string; otherPath: string; result: string }>(await run("save", "n.md", "--as", "a.md"));
+    expect(result.result).toBe("both");
+    for (const [file, body] of [
+      [result.path, "mine"],
+      [result.otherPath, "theirs"],
+    ]) {
+      expect(String(await store.read(store.byPath(drive, file)!.id))).toBe(body);
+    }
+  });
+  it.each([1_500_000, 2])(
+    "forgets a removed on-demand copy (%i bytes) without deleting the shared file",
+    async (size) => {
+      fs.writeFileSync(path.join(workspace, "big.bin"), Buffer.alloc(size, size === 2 ? 0 : 1));
+      ok(await run("save", "big.bin"));
+      ok(await run("get", "big.bin"));
+      fs.rmSync(path.join(folder, "big.bin"));
+      await finish!();
+      finish = undefined;
+      const { openDriveStore } = await import("../../drive/store");
+      const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+      expect(openDriveStore()!.byPath(drive, "big.bin")?.number).toBe(1);
+    },
+  );
+  it("accepts workspace and Drive paths consistently and refuses escapes", async () => {
+    fs.writeFileSync(path.join(workspace, "a.md"), "one");
+    ok(await run("save", "./a.md", "--as", ".context/drive/docs/a.md"));
+    ok(await run("save", path.join(workspace, "a.md"), "--as", path.join(folder, "docs/b.md")));
+    for (const base of [".context/drive", "./", folder]) {
+      const file = base.replace(/\/$/, "") + "/docs/a.md";
+      ok(await run("get", file));
+      ok(await run("history", file));
+      expect(ok(await run("list", path.dirname(file)))).toMatchObject({
+        files: [{ path: "docs/a.md" }, { path: "docs/b.md" }],
+      });
+    }
+    for (const file of [path.join(workspace + "-other", "a.md"), ".context/drive/../a.md", "./../a.md"])
+      expect((await run("get", file)).ok).toBe(false);
+  });
+  it("skips large bodies and bounds heading reads while matching names", async () => {
+    const { store } = await sharedFile("large.txt", "needle".repeat(200000));
+    await sharedFile("small.txt", "opening\n" + "x".repeat(70000) + "\n# Too late");
+    const read = vi.spyOn(store, "read");
+    try {
+      expect(ok(await run("list"))).toMatchObject({ files: [{ path: "large.txt" }, { firstLine: "opening" }] });
+      expect(read).not.toHaveBeenCalled();
+      expect(ok(await run("search", "large"))).toEqual({ hits: [{ path: "large.txt" }] });
+      expect(ok(await run("search", "needle"))).toEqual({ hits: [] });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      read.mockRestore();
+    }
+  });
+  it("explains a key refusal in both save and status", async () => {
+    const secret = "-----BEGIN PRIVATE" + " KEY-----\n";
+    fs.writeFileSync(path.join(workspace, "k.md"), secret);
+    const result = await run("save", "k.md");
+    fs.writeFileSync(path.join(folder, "k.md"), secret);
+    const { driveFolders } = await import("../../drive/folders");
+    await driveFolders()!.open(null, workspace, { end: true });
+    const { refused } = ok<{ refused: { reason: string }[] }>(await run("status"));
+    expect(refused[0].reason).toMatch(/key.*Remove/);
+    expect(JSON.stringify(result)).toContain(refused[0].reason);
+  });
+  it("keeps a missing blob isolated while taking in deletions and delivering other files", async () => {
+    const { store, drive } = await sharedFile("a.md", "one\n");
+    const { head } = await sharedFile("b.md", "two\n");
+    await sharedFile("c.md", "three\n");
+    await sharedFile("stays.md", "s\n");
+    for (const file of ["a.md", "b.md", "c.md", "stays.md"]) ok(await run("get", file));
+    const { driveFolders } = await import("../../drive/folders");
+    // Drain deliveries started by get before removing the content.
+    await stop();
+    fs.rmSync(path.join(root, "data/.appdata/drive/blobs", head.sha256.slice(0, 2), head.sha256));
+    for (const file of ["a.md", "b.md", "c.md"]) fs.rmSync(path.join(folder, file));
+    await sharedFile("from-others.md", "new\n");
+    await finish!();
+    finish = undefined;
+    for (let n = 0; n < 3; n++) {
+      if (n) await driveFolders()!.open(null, workspace, { end: true });
+      expect(store.list(drive).map((row) => row.path)).toEqual(["b.md", "from-others.md", "stays.md"]);
+      expect(fs.readFileSync(path.join(folder, "from-others.md"), "utf8")).toBe("new\n");
+      expect(fs.existsSync(path.join(folder, "b.md"))).toBe(false);
+    }
+  });
+  it("lets the same chat update its own unfetched picture until someone else saves it", async () => {
+    const source = path.join(workspace, "shot.png");
+    const save = () => run("save", "shot.png", "--as", "reports/shot.png");
+    fs.writeFileSync(source, Buffer.alloc(300));
+    expect(ok(await save())).toMatchObject({ version: 1 });
+    fs.writeFileSync(source, Buffer.alloc(400));
+    expect(ok(await save())).toMatchObject({ version: 2, replaced: { chat: "p", version: 1 } });
+    expect(fs.existsSync(path.join(folder, "reports/shot.png"))).toBe(false);
+    const { openDriveStore } = await import("../../drive/store");
+    const store = openDriveStore()!;
+    const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+    const head = store.byPath(drive, "reports/shot.png")!;
+    await store.save(drive, head.path, Buffer.alloc(500), head.id,
+      { who: "agent", author: "claude", chatId: "other" }, crypto.randomUUID());
+    expect((await save()).ok).toBe(false);
+    expect(store.byPath(drive, head.path)).toMatchObject({ bytes: 500, number: 3 });
+  });
+  it("adds text and file contents without overwriting a dirty copy and honors Plan", async () => {
+    const target = path.join(folder, "log");
+    ok(await run("add", "log", "hello world"));
+    expect(fs.readFileSync(target, "utf8")).toBe("hello world\n");
+    fs.writeFileSync(path.join(workspace, "more"), "next");
+    ok(await run("add", "log", "--file", "more"));
+    expect(fs.readFileSync(target, "utf8")).toBe("hello world\nnext\n");
+    fs.writeFileSync(target, "changed\nnext\n");
+    ok(await run("add", "log", "third"));
+    expect(fs.readFileSync(target, "utf8")).toBe("changed\nnext\n");
+    ok(await run("get", "log"));
+    expect(fs.readFileSync(target, "utf8")).toBe("changed\nnext\nthird\n");
+    ports.setLive("p", "turn-p", "plan");
+    for (const args of [["add", "log", "x"], ["undo"], ["undo", "--yes"]])
+      expect(code(await run(...args))).toBe("MODE_FORBIDS");
+  });
+  it("retries an add through the chat with one request ID and reports the text limit", async () => {
+    const requestId = crypto.randomUUID();
+    const add = (text: string) => call(parent, "drive.add", { file: "log", text }, requestId);
+    ok(await add("once"));
+    ok(await add("once"));
+    expect((await add("other")).ok).toBe(false);
+    expect(fs.readFileSync(path.join(folder, "log"), "utf8")).toBe("once\n");
+    const { store, drive } = await sharedFile("full", "a".repeat(1000000));
+    expect(JSON.stringify(await run("add", "full", "x"))).toContain("Begin a new file");
+    expect(store.byPath(drive, "full")?.number).toBe(1);
+    fs.writeFileSync(path.join(workspace, "secret"), "-----BEGIN PRIVATE" + " KEY-----");
+    expect((await run("add", "log", "--file", "secret")).ok).toBe(false);
+    expect((await run("add", "log", "--file", "../outside")).ok).toBe(false);
+  });
+  it("previews and confirms a deletion batch", async () => {
+    const { store, drive } = await sharedFile();
+    for (let i = 0; i < 20; i++) await sharedFile("file" + i);
+    await store.deleteMany(
+      drive,
+      store.list(drive).map((v) => ({ file: v.file_id, base: v.id })),
+      { who: "person" },
+    );
+    expect(ok(await run("undo"))).toMatchObject({ count: 21, who: "person" });
+    expect(store.list(drive)).toHaveLength(0);
+    expect(ok(await run("undo", "--yes"))).toMatchObject({ restored: 21 });
+    expect(store.list(drive)).toHaveLength(21);
+  });
+  it("folds a burst into one waiting delivery without scanning the caller after add", async () => {
+    const { store, drive } = await sharedFile("log", "start\n");
+    const { Reconciler } = await import("../../drive/reconcile");
+    // Drain the initial poll. Only commands can start a scan during this test.
+    await stop();
+    const original = Reconciler.prototype.sync;
+    const scanned: string[] = [];
+    let resume!: () => void;
+    const pause = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const spy = vi.spyOn(Reconciler.prototype, "sync").mockImplementation(async function (
+      this: InstanceType<typeof Reconciler>,
+      place,
+      options,
+    ) {
+      scanned.push(place.key);
+      const result = await original.call(this, place, options);
+      if (scanned.length === 1) await pause;
+      return result;
+    });
+    try {
+      for (let n = 0; n < 60; n++) ok(await run("add", "log", "result " + n));
+      expect(scanned).toEqual(["finder:" + drive]);
+      resume();
+      await stop();
+      expect(scanned).toEqual(["finder:" + drive, "finder:" + drive]);
+      const finder = path.join(root, "data/drive", store.details(drive)!.finder_name);
+      expect(fs.readFileSync(path.join(finder, "log"), "utf8")).toMatch(/result 59\n$/);
+      const history = ok<{ versions: { contributors: unknown[] }[] }>(await run("history", "log"));
+      expect(history.versions[0].contributors).toEqual([{ who: "claude", chat: "p", additions: 60 }]);
+    } finally {
+      resume();
+      spy.mockRestore();
+    }
+  });
+  it("limits history to 50 versions but can still restore an older one", async () => {
+    const { head, save } = await sharedFile();
+    let latest = head;
+    for (let n = 2; n <= 53; n++) latest = (await save("version " + n, latest.id)).newest!;
+    const history = ok<{ versions: { version: number }[]; older: number }>(await run("history", "a.md"));
+    expect(history.older).toBe(3);
+    expect(history.versions).toHaveLength(50);
+    expect(history.versions[0].version).toBe(53);
+    expect(history.versions[49].version).toBe(4);
+    expect(ok(await run("restore", "a.md", "1"))).toMatchObject({ version: 54 });
+  });
+  it("names at most 20 files restored beside recreated paths", async () => {
+    const { store, drive } = await sharedFile("file0");
+    for (let i = 1; i < 25; i++) await sharedFile("file" + i);
+    await store.deleteMany(
+      drive,
+      store.list(drive).map((v) => ({ file: v.file_id, base: v.id })),
+      { who: "person" },
+    );
+    for (let i = 0; i < 25; i++) await sharedFile("file" + i, "replacement");
+    const result = ok<{ beside: string[] }>(await run("undo", "--yes"));
+    expect(result).toMatchObject({ restored: 25, besideCount: 25 });
+    expect(new Set(result.beside).size).toBe(20);
+    for (const file of result.beside) expect(String(await store.read(store.byPath(drive, file)!.id))).toBe("one\n");
+  });
+});

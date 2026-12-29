@@ -38,7 +38,7 @@ export async function parentMachine(tx: Tx, bot: CloudBot, state: BotState, mode
   const target = await binding(tx, bot.id, state);
   if (!target) return;
   const row = (await tx.query<Machine & { boot: string | null; archived: boolean; matches: boolean }>(
-    `SELECT state,worker_boot_id AS boot,archived_at IS NOT NULL AS archived,error_code,running_at,stopped_at,boat_sandbox_id,checkpoint_object,
+    `SELECT state,worker_boot_id AS boot,archived_at IS NOT NULL AS archived,error_code,worker_refusal_code,running_at,stopped_at,boat_sandbox_id,checkpoint_object,
       (org_id=$2 AND creator_user_id=$3 AND private_owner_user_id=$3 AND execution_mode<>'active'
         AND bot_parent->>'id'=$4 AND bot_parent->>'chatId'=$5 AND bot_parent->>'agent'=$6
         AND project_id IS NOT DISTINCT FROM $7::uuid

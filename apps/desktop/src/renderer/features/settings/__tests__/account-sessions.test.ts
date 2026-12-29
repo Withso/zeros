@@ -35,6 +35,38 @@ function pendingRead() {
   return { promise, resolve };
 }
 
+it("waits for the first device list before offering any sign-out action", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const held = pendingRead();
+  vi.mocked(controlPlane.listAccountSessions).mockReturnValueOnce(held.promise);
+  try {
+    await act(() =>
+      root.render(
+        createElement(AccountSessionsGroup, {
+          active: true,
+          sessionKey: "new-account",
+          signOut: vi.fn(),
+          signOutEverywhere: vi.fn(),
+        }),
+      ),
+    );
+    expect(host.querySelector('[aria-label="Loading sessions"]')).toBeTruthy();
+    expect(host.querySelector("button")).toBeNull();
+    await act(async () => {
+      held.resolve({
+        sessions: [row("here", "Laptop", true), row("away", "Studio Mac")],
+      });
+    });
+    expect(host.querySelectorAll("button")).toHaveLength(4);
+    expect(host.querySelector('[aria-label="Sign out Studio Mac"]')).toBeTruthy();
+    expect(host.textContent).toContain("Sign out other sessions");
+    expect(host.textContent).toContain("Sign out everywhere");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it("explains the one-minute limit and the bulk sign-out action after a 429", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
@@ -118,6 +150,7 @@ it("reads on open and action only, retains confirmed rows and isolates sign-in s
       away.id,
     );
     expect(host.textContent).toContain(away.name);
+    expect(host.querySelector("button:enabled")).toBeNull();
     read.mockResolvedValueOnce({ sessions: [row("b", "Laptop B", true)] });
     await draw(true, "account-b", "cloud");
     await act(async () => pending.resolve({ sessions: [here] }));
@@ -170,17 +203,18 @@ it("keeps native sign-out available offline and refreshes after a partially fail
         }),
       ),
     );
-    expect(
-      host.querySelector('[aria-label="Sign out on this device"]'),
-    ).toBeTruthy();
+    expect(host.querySelector('button:enabled[aria-label="Sign out on this device"]')).toBeTruthy();
     expect(host.querySelector('[role="alert"]')?.textContent).toContain(
       "Couldn’t load sessions",
     );
     expect(read).toHaveBeenCalledTimes(1);
-    read.mockResolvedValueOnce({ sessions: [here, other] });
+    const retry = pendingRead();
+    read.mockReturnValueOnce(retry.promise);
     await act(async () => {
       button("Retry").click();
     });
+    expect(host.querySelector("button")).toBeNull();
+    await act(async () => retry.resolve({ sessions: [here, other] }));
     vi.mocked(controlPlane.revokeOtherAccountSessions).mockRejectedValueOnce(
       new Error("Could not finish signing out. Try again."),
     );

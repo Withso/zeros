@@ -98,7 +98,10 @@ describe("Cursor tool approvals", () => {
     expect(approval).toBeTypeOf("function");
 
     const signal = new AbortController().signal;
+    vi.useFakeTimers();
     const approving = approval(SHELL, { signal });
+    try { vi.advanceTimersByTime(2 * 60 * 60_000); } finally { vi.useRealTimers(); }
+    expect(settled).toEqual([]);
     expect(asked).toHaveLength(1);
     expect(asked[0]!.request).toMatchObject({
       sessionId,
@@ -135,6 +138,28 @@ describe("Cursor tool approvals", () => {
     open.finish();
     await turn;
     await adapter.dispose();
+  });
+
+  it("withdraws an approval on Stop before send returns the run handle and refuses a late Yes", async () => {
+    const asked: Asked[] = [], settled: string[] = [];
+    const adapter = new CursorSdkAdapter(makeCtx(asked, settled));
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj", env: { CURSOR_API_KEY: "key_test" } });
+    let decision: unknown;
+    const open = openRun();
+    sendSpy.mockImplementation(async (_message, options: CursorSdkSendOptions) => {
+      decision = await options.local!.onToolApproval!(SHELL, { signal: new AbortController().signal });
+      return open.run;
+    });
+    const turn = adapter.prompt({ sessionId, prompt: TEXT });
+    try {
+      await vi.waitFor(() => expect(asked).toHaveLength(1));
+      const permissionId = asked[0]!.permissionId;
+      await adapter.cancel({ sessionId });
+      expect(adapter.respondToPermission({ permissionId, response: { outcome: { outcome: "selected", optionId: "allow_once" } } })).toBe(false);
+      expect(settled).toEqual([permissionId]);
+      await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
+      expect(decision).toEqual({ kind: "rejected", reason: "This action needs approval and no one approved it." });
+    } finally { open.finish(); await adapter.dispose(); }
   });
 
   it("rejects unknown kinds without asking and withdraws a card when Cursor or Stop abandons it", async () => {

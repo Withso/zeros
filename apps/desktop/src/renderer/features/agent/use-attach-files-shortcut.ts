@@ -1,5 +1,5 @@
-import { useEffect, useRef, type RefObject } from "react";
-import { isAttachFilesShortcut } from "../../shared/lib/navigation-shortcuts";
+import type { RefObject } from "react";
+import { useShortcut } from "../../state/shortcuts";
 
 /** ⌘U opens the composer's file picker while focus is inside the composer
  * card, or nowhere (the body) while this is the active composer. Focus in any
@@ -9,22 +9,13 @@ export function useAttachFilesShortcut(
   enabled: boolean,
   onAttach: () => void,
 ): void {
-  const attachRef = useRef(onAttach);
-  attachRef.current = onAttach;
-  useEffect(() => {
-    if (!enabled) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || !isAttachFilesShortcut(event)) return;
-      const card = cardRef.current;
-      if (!card) return;
+  useShortcut("attach-files", () => onAttach(), {
+    enabled,
+    capture: true,
+    once: true,
+    when: () => {
       const focus = document.activeElement;
-      const idle = !focus || focus === document.body;
-      if (!idle && !card.contains(focus)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      attachRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [cardRef, enabled]);
+      return !!cardRef.current && (!focus || focus === document.body || cardRef.current.contains(focus));
+    },
+  });
 }

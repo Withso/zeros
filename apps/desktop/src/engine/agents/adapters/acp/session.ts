@@ -18,6 +18,7 @@ import {
   type AgentAdapterContext,
   type McpServerRegistration,
 } from "../../types";
+import { acpRequestFailure } from "./failure";
 import { mcpServerEnvironment } from "../../mcp-process-env";
 import {
   JSON_RPC_NO_RESPONSE,
@@ -25,7 +26,7 @@ import {
   JsonRpcStdioClient,
 } from "../shared/jsonrpc";
 import { type StdioAgentProcess } from "../shared/stdio-process";
-import type { AcpExtensionContext, AcpProviderDescriptor, AcpSessionGuard } from "./descriptor";
+import type { AcpBackgroundCommands, AcpExtensionContext, AcpProviderDescriptor, AcpSessionGuard } from "./descriptor";
 import { gatewaySchemaDialectUrl, MCP_GATEWAY_SERVER_NAME, type McpSchemaDialect } from "../../gateway/capability";
 import {
   configOptions,
@@ -195,6 +196,7 @@ export class AcpSession {
   private closing?: Promise<void>;
   private configPending = false;
   private replaying = false;
+  backgroundCommands?: AcpBackgroundCommands;
   get busy() {
     return !!this.active || this.gates.size > 0 || this.configPending;
   }
@@ -234,7 +236,8 @@ export class AcpSession {
       this.settleGates();
       void this.close().catch(() => {});
     });
-    void process.exited.then(({ code, signal }) => {
+    void process.exited.then(async ({ code, signal }) => {
+      await this.backgroundCommands?.close().catch(() => {});
       this.clearTimers();
       this.settleGates();
       if (!this.closing || lostTransport)
@@ -344,10 +347,7 @@ export class AcpSession {
           this.earlyBytes = 0;
           continue;
         }
-        throw new JsonRpcRequestError(method, {
-          code: error.code,
-          message: "The agent could not open the session.",
-        });
+        throw error;
       }
     }
     if (this.earlyBytes > MAX_REPLAY_BYTES) {
@@ -369,6 +369,14 @@ export class AcpSession {
     this.early = [];
     this.earlyBytes = 0;
     this.replaying = false;
+    const pid = this.process.child.pid;
+    if (!this.ctx.onHost && pid && !this.closing) {
+      this.backgroundCommands = this.descriptor.backgroundCommands?.({ pid, env, changed: update => {
+        // A final shell snapshot can arrive while the session is closing.
+        this.ctx.emit.onSessionUpdate(this.descriptor.id, { sessionId: this.executionId, executionId: this.executionId, update });
+        if (!this.closing) this.onActivity();
+      } });
+    }
     return !!resumeId && method === "session/new";
   }
 
@@ -405,7 +413,16 @@ export class AcpSession {
       nativeSessionId: this.nativeId!,
       runtimeVersion: this.runtimeVersion,
       mcpServers: this.mcpServerNames,
-      emit: (update) => this.emit(update, turnId),
+      emit: (update) => {
+        // Antigravity can report a limit as text and then return end_turn.
+        // Hold it until we know whether the agent went on to reply.
+        if (this.active && !parent && turnId === this.lastTurn &&
+            update.sessionUpdate === "error_notice" && update.failureKind === "rate-limited") {
+          this.emptyPromptNotice = update;
+          return;
+        }
+        this.emit(update, turnId);
+      },
       forwardChildUpdate: (sid, update) => {
         if (!sid || sid === this.nativeId) return;
         if (this.children.has(sid)) {
@@ -548,6 +565,8 @@ export class AcpSession {
       if (raw.status === "completed" || raw.status === "failed")
         this.nativeTools.delete(scopedId);
     }
+    if (scopedId && (raw.sessionUpdate === "tool_call" || raw.sessionUpdate === "tool_call_update"))
+      this.backgroundCommands?.observe(scopedId, raw);
     if (nativeId && (raw.status === "completed" || raw.status === "failed") && !this.askedTools.delete(nativeId) && raw.status === "completed")
       this.stopUnasked(String(raw.name), raw.rawInput);
     if (
@@ -594,7 +613,8 @@ export class AcpSession {
       }
     }
     const output = transcript || update.sessionUpdate === "usage_update";
-    if (this.emptyPromptNotice && output && (!ownerTurn || ownerTurn === this.lastTurn)) {
+    if (this.emptyPromptNotice && output && (!ownerTurn || ownerTurn === this.lastTurn) &&
+        (transcript || this.emptyPromptNotice.failureKind !== "rate-limited")) {
       this.emptyPromptNotice = undefined;
     }
     if (transcript && this.active && ownerTurn === this.lastTurn)
@@ -903,23 +923,22 @@ export class AcpSession {
         stopReason: stopReason.parse(result.stopReason),
         usage: turnUsage(result.usage, this.descriptor.outputTokens),
       };
-      if (this.emptyPromptNotice && response.stopReason === "end_turn" &&
-          result.usage === undefined && !signal.aborted && !this.cancelTimer) {
-        this.emit(this.emptyPromptNotice, this.lastTurn);
+      if (this.emptyPromptNotice && response.stopReason === "end_turn" && !signal.aborted && !this.cancelTimer) {
+        if (this.emptyPromptNotice.failureKind === "rate-limited")
+          throw new AgentFailureError({
+            agentId: this.descriptor.id, stage: "prompt", kind: "rate-limited", message: this.emptyPromptNotice.message,
+          });
+        if (result.usage === undefined) this.emit(this.emptyPromptNotice, this.lastTurn);
       }
       return { response, stopReason: response.stopReason };
     } catch (error) {
-      if (error instanceof JsonRpcRequestError)
+      if (!(error instanceof JsonRpcRequestError)) throw error;
+      if (error.code === -32000)
         throw new AgentFailureError({
-          agentId: this.descriptor.id,
-          stage: "prompt",
-          kind: error.code === -32000 ? "auth-required" : "protocol-error",
-          message:
-            error.code === -32000
-              ? "Sign in to continue this chat."
-              : "The agent could not complete the turn.",
+          agentId: this.descriptor.id, stage: "prompt", kind: "auth-required",
+          message: "Sign in to continue this chat.",
         });
-      throw error;
+      throw acpRequestFailure(error, this.descriptor.id, "prompt");
     } finally {
       this.emptyPromptNotice = undefined;
       this.active = undefined;
@@ -977,6 +996,9 @@ export class AcpSession {
     this.closing ??= Promise.resolve().then(async () => {
       this.settleGates();
       this.clearTimers();
+      // Keep the provider alive until its detached shells have been reaped.
+      // The exit handler retries if the process table was unavailable.
+      await this.backgroundCommands?.close().catch(() => {});
       if (
         this.nativeId &&
         record(this.capabilities.sessionCapabilities).close

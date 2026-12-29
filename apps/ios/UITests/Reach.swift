@@ -6,7 +6,28 @@ extension XCUIElement {
     @MainActor var isShown: Bool { exists && isHittable }
 }
 
+extension XCTestCase {
+    /// Waits until the element's frame holds still across two reads, up to 5 s.
+    @MainActor func waitUntilStill(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        var last = element.frame
+        for _ in 0..<20 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            let now = element.frame
+            if now == last { return }
+            last = now
+        }
+        XCTFail("“\(element.identifier)” kept moving", file: file, line: line)
+    }
+}
+
 extension XCUIApplication {
+    // A failed test may have left notes off. The chat reads this default once, so the toggle still works across chats.
+    @MainActor func launchForTest() {
+        let notes = "-session.inBetweenMessages"
+        if !launchArguments.contains(notes) { launchArguments += [notes, "YES"] }
+        launch()
+    }
+
     /// Whether the keyboard covers the bottom of the screen. Below the screen it is still listed.
     @MainActor var showsKeyboard: Bool {
         let keyboard = keyboards.firstMatch

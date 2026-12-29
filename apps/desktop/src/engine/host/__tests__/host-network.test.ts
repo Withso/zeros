@@ -50,7 +50,8 @@ async function serveOneTurn(wrap: string[] = []): Promise<Run> {
 
   const { client, principal } = await connectController(status.status.controllerSocket!, world.identity, world.issued);
   expect((await client.call("resume", {})).ok).toBe(true);
-  const created = await client.call("operate", createRequest(principal, randomUUID()));
+  // Under strace on a busy machine, making the worktree takes Git longer than the 2 s a call waits by default.
+  const created = await client.call("operate", createRequest(principal, randomUUID()), 20_000);
   expect(created).toMatchObject({ ok: true });
   const workspaceId = (created.result as { workspaceId: string }).workspaceId;
   const destination = { kind: "workspace" as const, hostId: principal.hostId, workspaceId };

@@ -46,7 +46,7 @@ export function prepareRuntimePublication(config: RuntimeReleaseConfig, manifest
   return { intent, release };
 }
 
-function assertRuntimePublication(record: RuntimePublication): void {
+export function assertRuntimePublication(record: RuntimePublication): void {
   const { intent, receipt, release, manifest } = record, proof = release.qualification;
   requireCheck(record.repository === intent.repository && record.repository === receipt.repository && record.repository === manifest.repository &&
     record.workflowSha === intent.workflowSha && record.workflowSha === receipt.workflowSha && runtimeJson(intent.manifest) === runtimeJson(manifest) &&
@@ -67,11 +67,11 @@ export function completeRuntimePublication(prepared: ReturnType<typeof prepareRu
   return record;
 }
 
-const WorkflowRun = z.object({ id: z.number().int().positive(), run_attempt: z.number().int().positive(),
+export const WorkflowRun = z.object({ id: z.number().int().positive(), run_attempt: z.number().int().positive(),
   head_sha: z.string(), head_branch: z.string(), path: z.string(), event: z.string(),
   status: z.enum(["queued", "in_progress", "completed", "waiting", "pending", "requested"]), conclusion: z.string().nullable(),
   repository: z.object({ full_name: z.string() }), head_repository: z.object({ full_name: z.string() }) });
-const Jobs = z.object({ total_count: z.number().int().min(0).max(100), jobs: z.array(z.object({
+export const Jobs = z.object({ total_count: z.number().int().min(0).max(100), jobs: z.array(z.object({
   run_id: z.number(), run_attempt: z.number().optional(), head_sha: z.string(), name: z.string(), status: z.string(), conclusion: z.string().nullable(),
   steps: z.array(z.object({ name: z.string(), conclusion: z.string().nullable() })),
 })) });

@@ -3,8 +3,9 @@ import { CURSOR_TEAM_ENV_VAR } from "@zeros/protocol/provider-auth";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { opSettingsResolve } from "./ops";
-import { applyBedrockEnv, claudeUserBedrockSettings } from "./bedrock-env";
-import { claudeUsesBedrock } from "@zeros/protocol/claude-bedrock";
+import { applyBedrockEnv, claudeUserBedrockSettings, readClaudeUserSettings } from "./bedrock-env";
+import { applyVertexEnv, claudeUserVertexSettings } from "./vertex-env";
+import { claudeRouteFlag } from "@zeros/protocol/claude-route";
 import { CODEX_AUTH_ENV } from "../agents/adapters/shared/provider-connection";
 import {
   desktopProviderDetached,
@@ -155,21 +156,27 @@ export function applyUserProviderConfig(
   }
 
   if (agentId === "claude") {
-    const native = claudeUserBedrockSettings(profile?.configDir ?? undefined);
-    const enabled = trusted("providers.claude.bedrock")
-      ? cfg.bedrock === true
-      : claudeUsesBedrock(process.env.CLAUDE_CODE_USE_BEDROCK);
-    applyBedrockEnv(
-      env,
-      native?.enabled ?? (enabled && selection.auth !== "api-key" && !profile &&
-        providerAuthenticationMethod("claude") !== "account"),
-      native?.region ?? (trusted("providers.claude.aws_region") && typeof cfg.aws_region === "string"
-        ? cfg.aws_region
-        : undefined),
-      native?.profile ?? (trusted("providers.claude.aws_profile") && typeof cfg.aws_profile === "string"
-        ? cfg.aws_profile
-        : undefined),
-    );
+    const settings = readClaudeUserSettings(profile?.configDir ?? undefined);
+    const aws = claudeUserBedrockSettings(settings);
+    const google = claudeUserVertexSettings(settings);
+    const choice = (leaf: "bedrock" | "vertex") => trusted(`providers.claude.${leaf}`) ? cfg[leaf] === true : undefined;
+    const value = (leaf: string) => trusted(`providers.claude.${leaf}`) && typeof cfg[leaf] === "string" ? cfg[leaf] : undefined;
+    const allowed = selection.auth !== "api-key" && !profile && providerAuthenticationMethod("claude") !== "account";
+    // A route picked in Zeros replaces the other one from the environment.
+    const bedrock = aws?.enabled ?? (allowed && (choice("bedrock") ??
+      (choice("vertex") !== true && claudeRouteFlag(process.env.CLAUDE_CODE_USE_BEDROCK))));
+    // Claude prefers Bedrock when both are on. With no choice made in Zeros, a
+    // route set up as plain variables stays on: turning it off would send that
+    // person's work to Anthropic instead.
+    const picked = choice("vertex");
+    const vertex = bedrock ? false : google?.enabled ?? (picked !== undefined ? picked && allowed
+      : (allowed && claudeRouteFlag(process.env.CLAUDE_CODE_USE_VERTEX)) || undefined);
+    applyBedrockEnv(env, bedrock, aws?.region ?? value("aws_region"), aws?.profile ?? value("aws_profile"));
+    applyVertexEnv(env, vertex, {
+      picked: picked === true,
+      project: google?.project ?? value("vertex_project"),
+      region: google?.region ?? value("vertex_region"),
+    });
   }
   const gatewayVar = GATEWAY_ENV_VAR[agentId];
   const baseUrl = cfg.base_url;

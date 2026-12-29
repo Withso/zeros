@@ -13,6 +13,7 @@ import { Terminal as XTerm, type IEvent } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import type { PtyWriteMessage } from "@zeros/protocol/messages";
+import { clearTerminal } from "@zeros/protocol/terminal-clear";
 import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 import { terminalScrollbackLines } from "@zeros/protocol/terminal-scrollback";
 import "@xterm/xterm/css/xterm.css";
@@ -21,12 +22,14 @@ import "@xterm/xterm/css/xterm.css";
 // force-loses the oldest and would freeze panes in multi-agent sessions.
 
 import {
+  ptyClear,
   ptyCreate,
   ptyResize,
   ptyTerminals,
   ptyWrite,
   type PtyOutputPosition,
 } from "../../platform/pty";
+import { IDLE_TERMINAL_LINE } from "../../../../shared/remote-terminal-contract";
 import { watchRemoteTerminalView } from "../../platform/bridge/pty-bridge";
 import { isDirectPty, onDirectPtyReconnected, watchCloudTerminalView } from "../../platform/bridge/direct-terminals";
 import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
@@ -34,11 +37,12 @@ import { terminalExitPolicy } from "./terminal-exit-policy";
 import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
 import { startLocalTerminalOutput } from "./local-terminal-output";
 import { trackTerminalOutput } from "./terminal-chat-output";
-import { addTerminalSelectionToChat } from "./terminal-chat-attach";
 import { TerminalAddToChat } from "./terminal-add-to-chat";
+import { useTerminalFind } from "./terminal-find";
 import { WheelLineAccumulator } from "./wheel-scroll";
 import {
-  TERMINAL_FONT_FAMILY,
+  terminalFontFamily,
+  useTerminalFont,
   enableUnicode11Widths,
   loadTerminalFonts,
   remeasureTerminalGlyphs,
@@ -70,7 +74,9 @@ import {
   getTerminalScrollbackBytes,
   subscribeTerminalScrollbackBytes,
 } from "../../features/settings/terminal-scrollback";
+import { useShortcut } from "../../state/shortcuts";
 import { recordWorkspaceActivity } from "../../state/workspace-store";
+import { isMacPlatform } from "../../platform/mac";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { getActiveBridge, onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
@@ -197,7 +203,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const trySpawnRef = useRef<((allowFallback?: boolean) => void) | null>(null);
   const spawnStartedRef = useRef(false);
   /** Keep an early prompt behind any history the create result will restore. */
-  const createOutputRef = useRef<Array<{ data: string; outputOffset?: number }> | null>(null);
+  const createOutputRef = useRef<Array<{ data: string; outputOffset?: number; clear?: true }> | null>(null);
   /** The end of the cloud output this xterm has applied; a reattach on the direct socket resumes from it. */
   const outputPositionRef = useRef<PtyOutputPosition | null>(null);
   const localOutputRef = useRef<ReturnType<typeof startLocalTerminalOutput>>(undefined);
@@ -217,6 +223,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const [readPending, setReadPending] = useState(false);
   const [hasScrollback, setHasScrollback] = useState(false);
   const [linkDestination, setLinkDestination] = useState<string | null>(null);
+  const find = useTerminalFind(xtermRef, visible);
   const managed = useWorkbenchStatusSource(
     {
       error: readFailure,
@@ -278,13 +285,31 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     return () => host.removeEventListener("focusin", refuse);
   }, [visible]);
 
+  const clearable = !ephemeral && !loginProvider;
+  const clearView = () => {
+    const term = xtermRef.current;
+    if (term) clearTerminal(term, () => localOutputRef.current?.clear());
+  };
+  // Before the shell.
+  useShortcut("clear-terminal", () => {
+    // At once, because an older cloud or remote machine doesn't answer with the clear.
+    if (createOutputRef.current) createOutputRef.current.push({ data: "", clear: true });
+    else clearView();
+    void ptyClear({ sessionId }).catch(() => {});
+  }, {
+    enabled: clearable,
+    capture: true,
+    once: true,
+    when: ({ target }) => target instanceof Node && !!hostRef.current?.contains(target),
+  });
+
   // Mount xterm once and defer the PTY spawn until the host reports a real size
   // (see the header).
   useLayoutEffect(() => {
     if (!hostRef.current) return;
     const host = hostRef.current;
     const term = new XTerm({
-      fontFamily: TERMINAL_FONT_FAMILY,
+      fontFamily: terminalFontFamily(),
       fontSize: TERMINAL_FONT_SIZE_PX,
       cursorBlink: true,
       cursorStyle: "bar",
@@ -301,7 +326,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       theme: resolveTerminalTheme(surfaceToken),
       convertEol: false,
       linkHandler: {
-        activate: activateTerminalLink,
+        activate: (event, text) => activateTerminalLink(cwd, event, text),
         hover: (_event, url) => {
           if (visibleRef.current) setLinkDestination(normalizeExternalHttpUrl(url));
         },
@@ -313,7 +338,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     enableUnicode11Widths(term);
     term.open(host);
     const links = term.registerLinkProvider({
-      provideLinks: (line, callback) => callback(terminalLinksAt(term, line)),
+      provideLinks: (line, callback) => callback(terminalLinksAt(term, line, cwd)),
     });
     onTerminalReady?.(term);
     if (loginProvider)
@@ -367,10 +392,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       host.addEventListener("compositionend", noteBrowserInput);
     }
 
-    // Cmd/Ctrl shortcuts: bracketed-paste-safe Ctrl/Cmd+V and copy-
-    // when-selection on Ctrl/Cmd+C. Returning `false` from the
-    // handler stops xterm from processing the key further so our
-    // clipboard path wins.
+    // Returning `false` keeps a key from the shell. On a Mac only Command copies
+    // and pastes, because Control with a letter belongs to the program; elsewhere
+    // Control is the only key for both.
     term.attachCustomKeyEventHandler((evt) => {
       // Only act on keydown so we don't double-fire on the matching
       // keyup. Letting keyup through means xterm still gets it (we
@@ -393,25 +417,18 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // window handlers; macOS terminals never deliver Cmd+Option to the shell.
       // editable-target.ts exempts xterm's hidden textarea for the same reason.
       if (mod && evt.altKey) return false;
-      if (!mod || evt.altKey) return true;
+      if (isMacPlatform() ? !evt.metaKey : !mod) return true;
       const key = evt.key.toLowerCase();
       if (key === "v") {
         // Do not call term.paste(): the platform paste path (Electron's paste role, the
         // context menu, or a relay client's Cmd/Ctrl+V) already fires xterm's native
         // paste handler, which adds bracketed-paste markers, so calling it pasted a
         // second copy. Returning false only stops xterm from also sending Ctrl+V (0x16)
-        // to the PTY; it does not preventDefault, so exactly one paste happens.
+        // to the PTY off macOS; it does not preventDefault, so exactly one paste happens.
         return false;
       }
-      // With a selection, ⌘L adds it to the chat; without one it reaches the
-      // shell (Ctrl+L clears the screen).
-      if (key === "l" && !evt.shiftKey && chatOutput && term.hasSelection()) {
-        addTerminalSelectionToChat(sessionId, term);
-        return false;
-      }
-      if (key === "c" && term.hasSelection()) {
-        // Copy the selection instead of sending SIGINT. If there's no
-        // selection we fall through so Ctrl/Cmd+C still interrupts.
+      // ⌃⌘C is the workspace's Copy link. Off macOS, Ctrl+C without a selection still interrupts.
+      if (key === "c" && evt.metaKey !== evt.ctrlKey && term.hasSelection()) {
         try {
           const sel = term.getSelection();
           if (sel) void writeClipboard(sel);
@@ -746,7 +763,11 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         const held = createOutputRef.current;
         createOutputRef.current = null;
         if (held?.length && xtermRef.current === term) {
-          for (const { data, outputOffset } of held) {
+          for (const { data, outputOffset, clear } of held) {
+            if (clear) {
+              clearView();
+              continue;
+            }
             localOutput?.noteOutput(data);
             term.write(data);
             noteOutputPosition(data, outputOffset);
@@ -942,12 +963,13 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   // One nativeListen per event in the store's router, dispatched by sessionId;
   // per-mount listeners cost O(tabs) per PTY byte.
   useEffect(() => {
-    return bindPtyWriter(sessionId, (data, outputOffset) => {
+    return bindPtyWriter(sessionId, (data, outputOffset, clear) => {
       // A parked view waiting for its first attach will receive the engine's
       // replay. Appending live bytes now would duplicate that history. Once
       // attachment starts, continue buffering output through later hides.
       if (!spawnStartedRef.current) return;
-      if (createOutputRef.current) { createOutputRef.current.push({ data, outputOffset }); return; }
+      if (createOutputRef.current) { createOutputRef.current.push({ data, outputOffset, clear }); return; }
+      if (clear) { clearView(); return; }
       localOutputRef.current?.noteOutput(data);
       if (!xtermRef.current) return;
       xtermRef.current.write(data);
@@ -974,6 +996,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       restartBlockedRef.current = exitPolicy.restartBlocked;
       const term = spawnStartedRef.current ? xtermRef.current : null;
       if (term) {
+        if (evt.idle) {
+          term.write(IDLE_TERMINAL_LINE);
+          return;
+        }
         const code = evt.exitCode ?? evt.signal;
         if (exitPolicy.restartBlocked) {
           // In a tab, what failed is the one row under the toolbar and the
@@ -1009,6 +1035,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       }
     });
   }, [sessionId, markExited, cwd]);
+
+  useTerminalFont(xtermRef, resizeSchedulerRef, visible);
 
   // Re-resolve when painted token values change or the code theme or surface
   // changes: bg/fg are app tokens and ANSI comes from the code theme. Keyed on
@@ -1164,8 +1192,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
 
   return (
     <div className="relative size-full min-h-0 min-w-0" onMouseLeave={() => setLinkDestination(null)}>
-      <div ref={hostRef} className="size-full overflow-hidden" />
-      <TerminalAddToChat term={chatTerm} sessionId={sessionId} active={visible} />
+      <div ref={hostRef} data-clearable-terminal={clearable ? "" : undefined} className="size-full overflow-hidden" />
+      {find.bar}
+      <TerminalAddToChat term={chatTerm} sessionId={sessionId} active={visible} finding={find.open} />
       {visible && linkDestination && (
         <div
           role="status"

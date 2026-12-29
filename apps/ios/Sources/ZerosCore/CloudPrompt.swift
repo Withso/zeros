@@ -300,6 +300,8 @@ public struct CloudPromptBubbleValue<Format: CloudPromptFormat>: Codable, Sendab
     }
 }
 
+public enum CloudPromptSpeed: String, Codable, Sendable { case off, fast }
+
 public enum CloudPromptMode: String, Codable, Sendable {
     case prompt
     case steer
@@ -333,6 +335,7 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
     public let agentId: Format.Agent
     public let model: String?
     public let effort: String?
+    public let speed: Format.Speed?
     public let mode: Format.Mode?
     public let permissionMode: Format.PermissionMode?
     public let planReview: CloudPromptPlanReviewValue<Format>?
@@ -342,7 +345,7 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
     public let bubble: CloudPromptBubbleValue<Format>?
 
     public init(chatId: String, userMessageId: String, agentId: Format.Agent, model: String? = nil,
-                effort: String? = nil, mode: Format.Mode? = nil, permissionMode: Format.PermissionMode? = nil,
+                effort: String? = nil, speed: Format.Speed? = nil, mode: Format.Mode? = nil, permissionMode: Format.PermissionMode? = nil,
                 planReview: CloudPromptPlanReviewValue<Format>? = nil, prompt: [Format.Content], startedAt: Int,
                 bubble: CloudPromptBubbleValue<Format>? = nil) {
         self.chatId = chatId
@@ -350,6 +353,7 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
         self.agentId = agentId
         self.model = model
         self.effort = effort
+        self.speed = speed
         self.mode = mode
         self.permissionMode = permissionMode
         self.planReview = planReview
@@ -359,10 +363,18 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
     }
 }
 
+extension CloudPromptBodyValue {
+    /// The same request under another id, for a message that the server took and never ran.
+    public func renamed(_ id: String, startedAt: Int) -> Self {
+        Self(chatId: chatId, userMessageId: id, agentId: agentId, model: model, effort: effort, speed: speed, mode: mode,
+             permissionMode: permissionMode, planReview: planReview, prompt: prompt, startedAt: startedAt, bubble: bubble)
+    }
+}
+
 extension CloudPromptBodyValue where Format.Mode == CloudPromptMode {
     /// The same request, as a steer of the chat's running turn.
     public var steering: Self {
-        Self(chatId: chatId, userMessageId: userMessageId, agentId: agentId, model: model, effort: effort, mode: .steer,
+        Self(chatId: chatId, userMessageId: userMessageId, agentId: agentId, model: model, effort: effort, speed: speed, mode: .steer,
              permissionMode: permissionMode, planReview: planReview, prompt: prompt, startedAt: startedAt, bubble: bubble)
     }
 }
@@ -392,17 +404,38 @@ public enum CloudPromptState: String, Codable, Sendable {
     case interrupted
 }
 
+/// What asked to cancel a message.
+public enum CloudPromptCancelCause: String, Codable, Sendable {
+    case person = "user"
+    case workspaceSilent = "worker_silent"
+    case workspaceAsleep = "idle_stop"
+}
+
 public struct CloudPromptStatus: Codable, Sendable {
     public let receipt: CloudPromptReceipt
     public let state: CloudResponseValue<CloudPromptState>
     public let payload: CloudStoredPrompt?
     public let cancelRequested: Bool
+    /// The workspace didn't start, so the message never ran.
+    public let startFailed: Bool
+    /// What ended a cancelled message; nil when the server doesn't say, which reads as a Stop.
+    public let cancelCause: CloudPromptCancelCause?
+    public let stoppedByUserId: String?
+    /// For a failed message, whether an agent ran it. One that never ran may go again.
+    public let begun: Bool
+
+    /// Asks the server for optional fields: it leaves them out for an app that doesn't know them.
+    static let features = "prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1, prompt-stopper-v1, prompt-speed-v1"
 
     private enum CodingKeys: String, CodingKey {
         case receipt
         case state
         case payload
         case cancelRequested
+        case startFailed
+        case stoppedByUserId
+        case cancelCause
+        case begun
     }
 
     public init(from decoder: Decoder) throws {
@@ -411,6 +444,10 @@ public struct CloudPromptStatus: Codable, Sendable {
         state = try container.decode(CloudResponseValue<CloudPromptState>.self, forKey: .state)
         payload = try container.decode(CloudStoredPrompt?.self, forKey: .payload)
         cancelRequested = try container.decode(Bool.self, forKey: .cancelRequested)
+        startFailed = try container.decodeIfPresent(Bool.self, forKey: .startFailed) ?? false
+        stoppedByUserId = try container.decodeIfPresent(String.self, forKey: .stoppedByUserId)
+        cancelCause = try container.decodeIfPresent(String.self, forKey: .cancelCause).flatMap(CloudPromptCancelCause.init(rawValue:))
+        begun = try container.decodeIfPresent(Bool.self, forKey: .begun) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -419,6 +456,10 @@ public struct CloudPromptStatus: Codable, Sendable {
         try container.encode(state, forKey: .state)
         try container.encode(payload, forKey: .payload)
         try container.encode(cancelRequested, forKey: .cancelRequested)
+        if startFailed { try container.encode(true, forKey: .startFailed) }
+        try container.encodeIfPresent(stoppedByUserId, forKey: .stoppedByUserId)
+        try container.encodeIfPresent(cancelCause, forKey: .cancelCause)
+        if begun { try container.encode(true, forKey: .begun) }
     }
 }
 
@@ -453,12 +494,16 @@ public struct CloudPromptListQuery: Codable, Sendable {
     }
 
     public func request(to endpoint: URL) throws -> URLRequest {
-        try CloudWorkspaceAPI.get(endpoint, queryItems: queryItems)
+        var request = try CloudWorkspaceAPI.get(endpoint, queryItems: queryItems)
+        request.setValue(CloudPromptStatus.features, forHTTPHeaderField: "X-Zeros-Client-Features")
+        CloudWorkspaceAPI.setCapabilities(on: &request)
+        return request
     }
 }
 
 public struct CloudPromptListResponse: Codable, Sendable {
     public let epoch: String
+    public let stopCount: String?
     public let items: [CloudPromptStatus]
     public let nextAfter: String?
     public let queueRevision: Int
@@ -491,6 +536,7 @@ public struct CloudChatPromptPages: Sendable {
 public enum CloudPromptStopOutcome: Sendable {
     /// The old epoch has ended. A stale Stop has this same reply without cancelling anything.
     case epochAdvanced
+    case newerTurn, alreadyFinished
     case readEpochAndOfferStop
 }
 
@@ -498,19 +544,37 @@ public struct CloudPromptStopRequest: Codable, Sendable, Equatable {
     public let chatId: String
     public let throughEpoch: String
 
+    public let expectedSequence: String?
+    public let expectedUserMessageId: String?
+
     public init(chatId: String, throughEpoch: String) {
         self.chatId = chatId
         self.throughEpoch = throughEpoch
+        expectedSequence = nil
+        expectedUserMessageId = nil
+    }
+
+    public init(chatId: String, throughEpoch: String, expectedSequence: String, expectedUserMessageId: String) {
+        self.chatId = chatId
+        self.throughEpoch = throughEpoch
+        self.expectedSequence = expectedSequence
+        self.expectedUserMessageId = expectedUserMessageId
     }
 
     public func outcome(for reply: CloudPromptStopReply) -> CloudPromptStopOutcome {
         guard reply.chatId == chatId, let sent = Int64(throughEpoch), let observed = Int64(reply.epoch),
-              sent >= 0, observed > sent else { return .readEpochAndOfferStop }
-        return .epochAdvanced
+              sent >= 0, observed >= 0 else { return .readEpochAndOfferStop }
+        switch reply.result {
+        case "newer_turn": return .newerTurn
+        case "already_finished": return .alreadyFinished
+        case "stopped", nil: return observed > sent ? .epochAdvanced : .readEpochAndOfferStop
+        default: return .newerTurn
+        }
     }
 }
 
 public struct CloudPromptStopReply: Codable, Sendable {
+    public let result: String?
     public let chatId: String
     public let epoch: String
 }

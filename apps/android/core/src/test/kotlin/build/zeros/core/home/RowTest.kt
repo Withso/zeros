@@ -90,6 +90,13 @@ class RowTest {
     }
 
     @Test
+    fun `a setup failure in a later repository is visible from Home`() {
+        val first = WorkspaceRepository(workspace.repository, null, setup = WorkspaceSetup("succeeded", 0, null))
+        val other = WorkspaceRepository("example/tools", null, setup = WorkspaceSetup("failed", 1, null))
+        assertEquals(RowState.SetupFailed, state { copy(setup = first.setup, repositories = listOf(first, other)) })
+    }
+
+    @Test
     fun `only a turn at work counts as working`() {
         for (state in LiveState.entries) {
             val expected =

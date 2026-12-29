@@ -32,6 +32,7 @@ export const KNOWN_MESSAGE_TYPES = [
   "AGENT_SET_MODE",
   "AGENT_SET_MODEL",
   "AGENT_COMPACT",
+  "LOCAL_CHAT_QUEUE_STATE",
   "AGENT_UPDATE_CONFIG",
   "AGENT_MEMORY_SETTINGS_READ",
   "AGENT_MEMORY_SETTINGS_UPDATE",
@@ -499,6 +500,10 @@ function assertInboundPayload(env: Record<string, unknown>): void {
       if (!isNonEmptyStr(executionRoute(env))) bad("executionId");
       if (!isNonEmptyStr(env.model)) bad("model");
       break;
+    case "LOCAL_CHAT_QUEUE_STATE":
+      if (!isNonEmptyStr(env.chatId) || env.chatId.length > 512) bad("chatId");
+      if (typeof env.pending !== "boolean") bad("pending");
+      break;
     case "AGENT_UPDATE_CONFIG":
       if (env.option !== undefined && !z.object({
         configId: z.string().min(1).max(256), revision: z.number().int().nonnegative().optional(), value: z.union([z.string().max(8192), z.boolean()]),
@@ -573,6 +578,7 @@ function assertInboundPayload(env: Record<string, unknown>): void {
       if (!isNonEmptyStr(env.sessionId)) bad("sessionId");
       if (!isStr(env.data)) bad("data");
       if (env.inputSource !== undefined && env.inputSource !== "user" && env.inputSource !== "auto") bad("inputSource");
+      if (env.clear !== undefined && env.clear !== true) bad("clear");
       break;
     case "PTY_RESIZE":
       if (!isNonEmptyStr(env.sessionId)) bad("sessionId");

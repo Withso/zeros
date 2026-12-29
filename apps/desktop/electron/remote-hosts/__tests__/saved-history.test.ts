@@ -33,6 +33,7 @@ function fixture() {
 it("lets a personal computer's chats open for as long as they are kept, whatever the host's own limit", async () => {
   const { history, clock, read } = fixture();
   history.access(scope.hostId, frame("personal"));
+  expect(history.openUntil(scope.hostId)).toBeUndefined();
   await history.save(scope, page);
   clock.now += 10 * 24 * 60 * 60_000;
   expect(await read()).toEqual(page);

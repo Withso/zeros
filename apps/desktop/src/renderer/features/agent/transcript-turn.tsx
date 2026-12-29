@@ -36,6 +36,7 @@ import { MessageView, type RendererContext } from "./renderers";
 import { workOver } from "./renderers/handover-presentation";
 import { WorkOverRows } from "./renderers/handover-row";
 import { isPrAutoAction } from "./auto-action";
+import { findPartKey } from "./find/find-text";
 import { TurnContainer, TurnPromptHeader, type EditAgentContext } from "./turn-container";
 import { TurnEventList } from "./turn-event-list";
 import { TurnDisclosureProvider } from "./turn-disclosures";
@@ -54,6 +55,8 @@ export interface TranscriptTurnActions {
     editedText: string,
     attachments: ComposerAttachment[],
     segments?: ComposerSegment[],
+    resetFiles?: boolean,
+    lastMsgId?: string,
   ) => void | boolean | Promise<void | boolean>;
   retryTurn: (prompt: AgentTextMessage, events: AgentMessage[], newChat: boolean) => Promise<void>;
   compactAndRetryTurn: (prompt: AgentTextMessage, events: AgentMessage[]) => Promise<void>;
@@ -194,8 +197,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
     !!prompt &&
     !((shared.transcriptReadOnly && !rewinds) || prompt.autoAction || prompt.localFrom || prompt.queued || turn.isSteer);
   const onEdit = useCallback(
-    (editedText: string, attachments: ComposerAttachment[], segments: ComposerSegment[]) =>
-      actions.editAndResubmit(promptId!, editedText, attachments, segments),
+    (editedText: string, attachments: ComposerAttachment[], segments: ComposerSegment[], resetFiles?: boolean, lastMsgId?: string) =>
+      actions.editAndResubmit(promptId!, editedText, attachments, segments, resetFiles, lastMsgId),
     [actions, promptId],
   );
   const providerEvents = turn.providerEvents;
@@ -303,11 +306,12 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               originalSegments={prompt.segments}
               autoAction={prompt.autoAction}
               forwardedDraft={hasForwardedDraft && (
-                <MessageView message={{ ...prompt, text: "", autoAction: undefined }} ctx={ctx} />
+                <MessageView message={{ ...prompt, id: findPartKey(prompt.id, "draft"), text: "", autoAction: undefined }} ctx={ctx} />
               )}
               localFrom={prompt.localFrom}
               sender={sender}
               pending={prompt.queued === true && prompt.queuedDelivery === "sending"}
+              rewinds={rewinds}
               onEdit={editable ? onEdit : undefined}
               editToolbarPills={editToolbarPills}
               editAgentContext={editAgentContext}
@@ -429,6 +433,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     onContinue={actions.continueTurn}
                     onFork={prompt && !shared.readOnly ? fork : undefined}
                     onForkIntent={prompt && !shared.readOnly ? forkIntent : undefined}
+                    promptId={promptId}
                     onSideChat={sideChatEnabled && footerSideChat ? sideChatFromFooter : undefined}
                     onSideChatIntent={sideChatEnabled && footerSideChat ? sideChatFromFooterIntent : undefined}
                   />

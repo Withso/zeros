@@ -1,3 +1,5 @@
+import { RELAY_ALLOWANCE } from "@zeros/protocol/relay/allowance";
+import { HOST_NOTICE_PREFIX } from "../../../shared/remote-turn-notice";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { AgentFailureError } from "../agents/types";
@@ -10,17 +12,17 @@ import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
 import type { GitAuthor } from "./git-author";
 import type { HostGithubCommands } from "./github-commands";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, type Hash } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOutcome } from "./publish-tool";
 import { catalogModels, listedModel } from "./catalog-models";
 import { askedSettings, fittingSettings, type HostModelAsk, type HostModelSettings, sameSettings, settingsEnv } from "./model-settings";
-import { BODY } from "@zeros/protocol/relay/records";
+import { BODY, wireSize } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
-  AgentSessionConfigOption, AvailableCommandsUpdate, ContentBlock, InitializeResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
+  AgentSessionConfigOption, AvailableCommandsUpdate, ContentBlock, InitializeResponse, LoadSessionResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
   RequestPermissionResponse, SessionModeState, SessionNotification, StopReason, UsageUpdateNotification,
 } from "@zeros/protocol/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
@@ -130,8 +132,7 @@ export interface HostSessionGateway {
   newSession(agentId: string, opts: HostSessionOpen):
     Promise<{ sessionId: string; providerBinding?: ProviderBinding; modes?: SessionModeState; configOptions?: AgentSessionConfigOption[] }>;
   /** Resumes the provider's own session a binding names, as a new execution. */
-  loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen):
-    Promise<{ executionId?: string; providerBinding?: ProviderBinding; modes?: SessionModeState; configOptions?: AgentSessionConfigOption[] }>;
+  loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen): Promise<LoadSessionResponse>;
   setMode(agentId: string, sessionId: string, modeId: string): Promise<void>;
   setModel(agentId: string, sessionId: string, model: string): Promise<void>;
   /** The session's model, mode, effort and speed together: one of them left out is turned off. */
@@ -247,6 +248,10 @@ const HOST_REST_MS = 2_000;
 const TEXT_PIECE = 8_192;
 /** Activity is gathered this long before it goes out: a tool's changes within it go out as one update. */
 export const HOST_UPDATE_FLUSH_MS = 100;
+const STEADY_MS = 250;
+const UNSEEN_MS = 1_000;
+const PAUSE_MS = 1_000;
+export type StreamView = "standard" | "visible" | "hidden";
 /**
  * What every turn on the host sends together, at most: per second and in one
  * burst, as Relay records and as JSON bytes. The turns share it in turn, one
@@ -272,8 +277,6 @@ export const HOST_OUTBOX_MAX = Object.freeze({ bytes: 4 * 1024 * 1024, updates: 
 const OUTGOING_OVERHEAD = 256;
 /** Tools whose last status a turn remembers. */
 const TOOL_STATUSES_MAX = 1024;
-/** A reply longer than this, in UTF-8 bytes, ends its turn. */
-export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
 export const HOST_SILENT_TEXT = "Nothing came from the agent for an hour, so this turn was stopped.";
 /** An end that the agent chose itself, which nobody could tell from a stop or a finished answer. */
@@ -327,6 +330,8 @@ function authorized(check: () => boolean): boolean {
   }
 }
 
+type PublishedUpdate = Extract<HostAgentEvent, { kind: "update" }>;
+
 interface Turn {
   chatId: string;
   turnId: string;
@@ -360,8 +365,15 @@ interface Turn {
    * out; the bytes the turn replied, and each provider message's text so far.
    */
   outbox: Outgoing[];
+  slowTail?: PublishedUpdate;
+  slowBatch?: { remaining: number; next: number };
   waiting: { bytes: number; updates: number };
   readyAt?: number;
+  streamView?: () => StreamView;
+  lastSentAt?: number;
+  gathering?: StreamView;
+  unattendedSince?: number;
+  lastPiece?: Pick<TextPiece, "kind" | "messageId" | "parentToolId">;
   /** When it last sent something, as a number that only grows. The one that waited longest is next. */
   served?: number;
   /** A digest of the output last published for each tool, so an unchanged one isn't sent and kept again, and each tool's last status. */
@@ -370,8 +382,7 @@ interface Turn {
   /** Seconds since the agent's last sign, and its steps that run now. */
   silent: number;
   steps: Set<string>;
-  bytes: number;
-  messages: Map<string, string>;
+  messages: Map<string, { length: number; hash: Hash }>;
   /** The tripwire's scan of reply and of thinking text, and the message each last held text belongs to. */
   scans: Record<TextKind, { stream: TripwireStream; key: Omit<TextPiece, "text"> } | undefined>;
   /** Set when the output matched a credential: nothing more of the turn is published, and its session ends. */
@@ -450,6 +461,7 @@ export type HostPromptChoice = ReturnType<HostChatChoices["get"]>;
 export type HostSteerOutcome = "steered" | "queued" | "interrupted" | "turn-ended";
 
 export type HostSessionStart = {
+  streamView?: () => StreamView;
   gitActor?: HostGitActor | null;
   /** Whose name commits get where Git there has none. Unlike `gitActor`, it leaves the account's own Git login to the agent. */
   gitAuthor?: GitAuthor;
@@ -487,7 +499,11 @@ export class HostAgentSessions {
   private readonly sessions = new Map<string, OpenSession>();
   private readonly retiring = new Map<string, { provider: HostSessionProvider; sessionId: string; done?: Promise<void> }>();
   /** Each open session's chat, from before the provider can report anything, for the bindings it reports. */
-  private readonly routes = new Map<string, { chatId: string; provider: HostSessionProvider; nativeWorkspaceId: string }>();
+  private readonly routes = new Map<string, {
+    chatId: string; provider: HostSessionProvider; nativeWorkspaceId: string;
+    /** A replacement thread is safe to resume only after it has received the earlier conversation. */
+    pendingReplay?: ProviderBinding;
+  }>();
   private readonly pending = new Map<string, Pending>();
   /** Every session since this host started whose commands may still run. A new start ends them all, so memory is enough. */
   private readonly marked = new Set<Marked>();
@@ -508,6 +524,22 @@ export class HostAgentSessions {
   /** The host-wide update budget left, when it was last worked out, its timer, and how many updates went out. */
   private readonly pace: { messages: number; bytes: number; at: number } = { messages: HOST_UPDATE_RATE.burst, bytes: HOST_UPDATE_RATE.byteBurst, at: Date.now() };
   private paceTimer?: ReturnType<typeof setTimeout>;
+  private scheduledAt = Infinity;
+  private slow = false;
+
+  relaySlow(slow: boolean): void {
+    if (this.slow === slow) return;
+    this.refill();
+    this.slow = slow;
+    if (slow) this.pace.messages = Math.min(1, this.pace.messages);
+    clearTimeout(this.paceTimer);
+    this.paceTimer = undefined;
+    this.viewsChanged(!slow);
+  }
+
+  private get updateRate() {
+    return this.slow ? RELAY_ALLOWANCE.slowUpdatesPerSecond : HOST_UPDATE_RATE.perSecond;
+  }
   private served = 0;
 
   /** The gateway's events, for the host to pass when it creates the gateway. */
@@ -560,13 +592,13 @@ export class HostAgentSessions {
     if (!selected || !authorized(input.authorize) || input.dispatch?.() === false) return false;
     const runtime = { ...selected, interpreter: selected.interpreter && { ...selected.interpreter } };
     const turn: Turn = {
-      chatId, turnId, provider, cwd: input.cwd, controllerId,
+      chatId, turnId, provider, cwd: input.cwd, controllerId, streamView: input.streamView,
       approvals: input.approvals, sender: input.sender && { ...input.sender }, choice: input.choice && { ...input.choice }, exactModel: input.exactModel,
       // Runtime changes cancel preparation only. Access checks continue through the running turn.
       authorize: () => input.authorize() && (!turn.free || turn.mayActFreely()) && (!!turn.sessionId || sameRuntime(runtime, this.runtime(provider))),
       mayActFreely: () => !!input.mayActFreely && authorized(input.mayActFreely), free: false, wasFree: false, answersItself: false,
       abort: new AbortController(), ended: Promise.resolve(), finished: false,
-      outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), silent: 0, steps: new Set(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
+      outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), silent: 0, steps: new Set(), messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
     };
     this.turns.set(chatId, turn);
     for (const marked of this.marked) if (marked.chatId === chatId) marked.askedAt = Date.now();
@@ -811,8 +843,13 @@ export class HostAgentSessions {
       [...this.sessions.values()].some(session => session.provider === provider && session.commands.compacting);
   }
 
-  get activeForUpdate(): boolean {
-    return this.turns.size > 0 || [...this.sessions.values()].some(session => session.commands.compacting);
+  get activeForUpdate(): boolean { return this.updateCount > 0; }
+
+  get updateCount(): number {
+    let count = this.turns.size;
+    for (const [chatId, session] of this.sessions)
+      if (session.commands.compacting && !this.turns.has(chatId)) count++;
+    return count;
   }
 
   /** Since when an update by itself waits, each time anew once nothing is left. */
@@ -952,12 +989,22 @@ export class HostAgentSessions {
         if (turn.exit?.sessionId !== sessionId) turn.exit = undefined;
         this.bySession.set(sessionId, turn);
         this.sessions.get(turn.chatId)?.commands.begin({ controllerId: turn.controllerId, turnId: turn.turnId, authorize: () => input.authorize() && (!turn.wasFree || turn.mayActFreely()) });
-        const before = fresh ? this.chatSoFar(input) : "";
+        const route = this.routes.get(sessionId), replay = route?.pendingReplay;
+        const before = fresh || replay ? this.chatSoFar(input, !!replay) : "";
         const prompt = gateway.prompt(turn.provider, sessionId, [...(before ? [{ type: "text" as const, text: before }] : []), { type: "text", text: input.prompt }], turn.turnId);
         // A provider that outlives its grace period settles after the turn has ended.
         prompt.catch(() => undefined);
         try {
           response = await Promise.race([prompt, this.cancelled(gateway, turn, sessionId)]);
+          // A binding reported while this prompt was running belongs to the next send.
+          if (replay && route?.pendingReplay === replay && this.routes.get(sessionId) === route &&
+              response && response.stopReason !== "cancelled" && allowed()) {
+            delete route.pendingReplay;
+            // The provider has already answered. A failed save leaves the
+            // previous binding in place for recovery after a host restart.
+            try { this.rebind(sessionId, replay); }
+            catch { this.log("Host could not save the replacement Codex binding."); }
+          }
           break;
         } catch (error) {
           const gone = error instanceof AgentFailureError && error.failure.kind === "session-expired";
@@ -985,17 +1032,23 @@ export class HostAgentSessions {
       if (turn.grace) clearTimeout(turn.grace);
       turn.abort.abort();
       if (turn.free && !turn.tripped) await this.rest(turn);
+      let notice = turn.notice ?? (failed ? reason : undefined);
       if (turn.tripped) {
         // The provider's context holds what matched: the chat's next turn opens a new session.
         this.endSessionOf(turn);
-        this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_TRIPWIRE_TEXT });
+        notice = HOST_TRIPWIRE_TEXT;
       } else {
         this.releaseHeld(turn);
-        this.flushAll(turn);
-        if (turn.overflowed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_OVERFLOW_TEXT });
-        else if (turn.notice || failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: turn.notice ?? reason });
+        if (turn.overflowed) notice = HOST_OVERFLOW_TEXT;
       }
-      const stopReason = turn.tripped || failed || turn.overflowed || turn.notice ? "failed" : complete ? "end_turn" : "cancelled";
+      // Include the closing notice in the slow batch before deciding how to deliver it.
+      const closing = notice && { messageId: HOST_NOTICE_PREFIX + turn.turnId, text: bounded(notice, TEXT_PIECE) };
+      const gather = this.slow;
+      if (closing && gather) this.buffer(turn, { kind: "agent_message_chunk", ...closing });
+      this.flushAll(turn);
+      if (closing && !gather) this.publish(turn, { kind: "update", turnId: turn.turnId,
+        update: { sessionUpdate: "agent_message_chunk", ...closing } });
+      const stopReason = notice || failed ? "failed" : complete ? "end_turn" : "cancelled";
       this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
       const session = this.sessions.get(turn.chatId);
       if (turn.exit && session && this.gateway) void this.letGo(this.gateway, turn.chatId, session);
@@ -1062,11 +1115,12 @@ export class HostAgentSessions {
    * What was said before, for a session that knows nothing of it. A credential that the host holds, which a person may have
    * written there, isn't given to the agent again.
    */
-  private chatSoFar({ said }: HostSessionStart): string {
+  private chatSoFar({ said }: HostSessionStart, required: boolean): string {
     try {
       const { messages, older } = said?.() ?? { messages: [], older: false };
       return synthesizeReplayPrompt(messages.filter(message => !this.matches([message.text])), older).text;
     } catch (error) {
+      if (required) throw error;
       this.log(`Host chat not given to its new session: ${error instanceof Error ? error.name : "unknown"}`);
       return "";
     }
@@ -1145,6 +1199,7 @@ export class HostAgentSessions {
     if (turn.tripped) return;
     turn.tripped = true;
     turn.outbox = [];
+    turn.slowTail = undefined;
     turn.waiting = { bytes: 0, updates: 0 };
     turn.readyAt = undefined;
     this.tripwire?.matched(source, turn.turnId);
@@ -1221,7 +1276,19 @@ export class HostAgentSessions {
   /** `size` is a text entry's, which its caller works out from what changed. */
   private enqueue(turn: Turn, entry: Outgoing, size?: number): void {
     turn.outbox.push(entry);
-    turn.readyAt ??= Date.now() + HOST_UPDATE_FLUSH_MS;
+    if (turn.readyAt === undefined) {
+      const now = Date.now(), view = turn.streamView?.() ?? "standard";
+      turn.gathering = view;
+      turn.unattendedSince = view === "hidden" ? now : undefined;
+      const last = turn.lastPiece;
+      const fresh = entry.kind === "text" && (!last || last.kind !== entry.piece.kind ||
+        last.messageId !== entry.piece.messageId || last.parentToolId !== entry.piece.parentToolId);
+      if (this.slow) turn.readyAt = now + RELAY_ALLOWANCE.slowTurnMs;
+      else if (view === "hidden") turn.readyAt = now + UNSEEN_MS;
+      else if (view === "visible" && !fresh && turn.lastSentAt !== undefined && now - turn.lastSentAt < PAUSE_MS)
+        turn.readyAt = Math.max(now + HOST_UPDATE_FLUSH_MS, turn.lastSentAt + STEADY_MS);
+      else turn.readyAt = now + HOST_UPDATE_FLUSH_MS;
+    }
     this.measure(turn, entry, size);
     this.schedule();
   }
@@ -1231,13 +1298,25 @@ export class HostAgentSessions {
    * caller gives it, an activity's measured again (it is bounded). Past the
    * turn's bound the turn fails, and what waits still goes out first.
    */
-  private measure(turn: Turn, entry: Outgoing, given?: number): void {
+  private measure(turn: Turn, entry: Outgoing, given?: number, draining = false): void {
     const size = entry.kind === "text" ? given ?? entry.size : activitySize(entry.update);
     const updates = entry.kind === "text" ? Math.ceil(entry.piece.text.length / TEXT_PIECE) : 1;
     turn.waiting.bytes += size - entry.size;
     turn.waiting.updates += updates - entry.updates;
     entry.size = size;
     entry.updates = updates;
+    if (draining) return;
+    const pressure = turn.waiting.bytes >= HOST_OUTBOX_MAX.bytes / 4 || turn.waiting.updates >= HOST_OUTBOX_MAX.updates / 4;
+    if (this.slow && pressure) {
+      this.recordBatch(turn, true);
+      return;
+    }
+    // Release the gathering delay while there is still room for a burst. The shared
+    // message and byte buckets still decide when this turn can actually send.
+    if (pressure && turn.readyAt !== undefined && turn.readyAt > Date.now()) {
+      turn.readyAt = Date.now();
+      this.schedule();
+    }
     if ((turn.waiting.bytes <= HOST_OUTBOX_MAX.bytes && turn.waiting.updates <= HOST_OUTBOX_MAX.updates) || turn.overflowed) return;
     console.error(`Host agent turn stopped: ${turn.waiting.bytes} bytes in ${turn.waiting.updates} updates were waiting to be delivered`);
     turn.overflowed = true;
@@ -1249,7 +1328,7 @@ export class HostAgentSessions {
     const now = Date.now();
     const seconds = Math.max(0, now - this.pace.at) / 1000;
     this.pace.at = now;
-    this.pace.messages = Math.min(HOST_UPDATE_RATE.burst, this.pace.messages + seconds * HOST_UPDATE_RATE.perSecond);
+    this.pace.messages = Math.min(this.slow ? 1 : HOST_UPDATE_RATE.burst, this.pace.messages + seconds * this.updateRate);
     this.pace.bytes = Math.min(HOST_UPDATE_RATE.byteBurst, this.pace.bytes + seconds * HOST_UPDATE_RATE.bytesPerSecond);
   }
 
@@ -1259,16 +1338,31 @@ export class HostAgentSessions {
     this.pace.bytes = Math.max(-HOST_UPDATE_RATE.byteBurst, this.pace.bytes - bytes);
   }
 
+  /** A new viewer should not have to wait for a hidden chat's full gathering window. */
+  viewsChanged(resuming = false): void {
+    const ready = Date.now() + HOST_UPDATE_FLUSH_MS;
+    for (const turn of this.turns.values()) {
+      if (turn.readyAt === undefined || turn.readyAt <= ready) continue;
+      const view = turn.streamView?.();
+      if (!this.slow && (view === "standard" || (view === "visible" && (resuming || turn.gathering === "hidden")))) turn.readyAt = ready;
+    }
+    this.schedule();
+  }
+
   /** Sends what waits once a turn's gathering window has passed and the host may send again. */
   private schedule(): void {
-    if (this.paceTimer) return;
     let ready = Infinity;
-    for (const turn of this.turns.values()) if (turn.outbox.length && !turn.tripped && turn.readyAt !== undefined) ready = Math.min(ready, turn.readyAt);
-    if (ready === Infinity) return;
+    for (const turn of this.turns.values()) if (!turn.tripped && turn.readyAt !== undefined) ready = Math.min(ready, turn.readyAt);
+    // A new foreground turn may be due before an unseen turn that set the shared timer.
+    if (ready === Infinity || (this.paceTimer && this.scheduledAt <= ready)) return;
     this.refill();
-    const messages = this.pace.messages >= 1 ? 0 : (1 - this.pace.messages) * 1000 / HOST_UPDATE_RATE.perSecond;
+    const messages = this.pace.messages >= 1 ? 0 : (1 - this.pace.messages) * 1000 / this.updateRate;
     const bytes = this.pace.bytes > 0 ? 0 : (1 - this.pace.bytes) * 1000 / HOST_UPDATE_RATE.bytesPerSecond;
     const wait = Math.max(ready - Date.now(), messages, bytes, 0);
+    const due = Date.now() + Math.ceil(wait);
+    if (this.paceTimer && this.scheduledAt <= due) return;
+    clearTimeout(this.paceTimer);
+    this.scheduledAt = due;
     this.paceTimer = setTimeout(() => this.drain(), Math.ceil(wait));
   }
 
@@ -1283,47 +1377,98 @@ export class HostAgentSessions {
     this.paceTimer = undefined;
     this.refill();
     const now = Date.now();
-    const order = [...this.turns.values()].filter(turn => turn.outbox.length && !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now)
+    const order = [...this.turns.values()].filter(turn => !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now)
       .sort((a, b) => (a.served ?? 0) - (b.served ?? 0));
+    // Check again at delivery: the viewer may have moved while we gathered.
+    // Recording for absent readers must not compete with a visible chat.
+    for (const turn of order) if (turn.streamView?.() === "hidden") this.flushAll(turn, true);
     while (order.length && this.pace.messages >= 1 && this.pace.bytes > 0) {
       const turn = order.shift()!;
+      if (turn.readyAt === undefined) continue;
       const bytes = this.sendNext(turn);
       if (bytes) this.spend(bytes);
       turn.served = ++this.served;
-      if (turn.outbox.length) order.push(turn);
+      if (turn.outbox.length && turn.readyAt <= now) order.push(turn);
     }
     this.schedule();
   }
 
   /** Publishes everything the turn has waiting, before a prompt or the turn's end, which must follow it. */
-  private flushAll(turn: Turn): void {
+  private flushAll(turn: Turn, hidden = turn.streamView?.() === "hidden"): void {
     this.refill();
-    while (turn.outbox.length) {
+    while (turn.outbox.length || turn.slowTail) {
       const bytes = this.sendNext(turn);
-      if (bytes) this.spend(bytes);
+      if (bytes && !hidden) this.spend(bytes);
     }
   }
 
-  /**
-   * Publishes the first waiting update: one piece of text, never cut short or
-   * dropped, or a tool's state without output it already showed. Returns its
-   * JSON size, or 0 when that left nothing to send.
-   */
   private sendNext(turn: Turn): number {
+    if (turn.slowTail || (this.slow && cheaperFromHistory(turn))) return this.recordBatch(turn, false);
+    if (this.slow) turn.slowBatch ??= { remaining: turn.waiting.updates, next: Date.now() + RELAY_ALLOWANCE.slowTurnMs };
+    const event = this.takeNext(turn);
+    if (turn.slowBatch && (!this.slow || --turn.slowBatch.remaining <= 0 || !turn.outbox.length)) {
+      if (this.slow && turn.outbox.length) turn.readyAt = turn.slowBatch.next;
+      turn.slowBatch = undefined;
+    }
+    if (!event) return 0;
+    this.publish(turn, event);
+    return activitySize(event.update);
+  }
+
+  /**
+   * Keep the transcript current even when the line cannot keep up. A single
+   * update still goes live as usual. For several, reserve the last entry's
+   * cursor for one marker after the entire batch is readable. Under pressure
+   * hold just that one piece until the existing timer or a control event.
+   */
+  private recordBatch(turn: Turn, early: boolean): number {
+    const ready = turn.readyAt;
+    turn.slowBatch = undefined;
+    let last = turn.slowTail;
+    while (turn.outbox.length) {
+      const event = this.takeNext(turn);
+      if (!event) continue;
+      if (last) {
+        this.publish(turn, { ...last, delivery: "history" });
+        event.delivery = "deferred";
+      }
+      last = event;
+    }
+    if (early && last) {
+      turn.slowTail = last;
+      turn.readyAt = ready;
+      return 0;
+    }
+    turn.slowTail = undefined;
+    turn.readyAt = undefined;
+    if (!last) return 0;
+    this.publish(turn, last);
+    return activitySize(last.update);
+  }
+
+  /** Take one transcript entry, omitting tool output that was already shown. */
+  private takeNext(turn: Turn): PublishedUpdate | undefined {
     const entry = turn.outbox[0]!;
+    turn.lastSentAt = Date.now();
+    // Count the gathering window once, even when the batch splits into several
+    // entries. Waiting for the host's rate budget is not part of that window.
+    const gathered = turn.unattendedSince === undefined ? 0 :
+      Math.min(turn.lastSentAt, turn.readyAt ?? turn.lastSentAt) - turn.unattendedSince;
+    turn.unattendedSince = undefined;
+    const replayUnits = Math.ceil(gathered / HOST_UPDATE_FLUSH_MS);
     if (entry.kind === "text") {
       const { kind, messageId, parentToolId, text } = entry.piece;
+      turn.lastPiece = { kind, messageId, parentToolId };
       let piece = text.slice(0, TEXT_PIECE);
       // A piece never ends in half a surrogate pair.
       if (piece.length < text.length && /[\uD800-\uDBFF]$/.test(piece)) piece = piece.slice(0, -1);
       entry.piece.text = text.slice(piece.length);
-      if (entry.piece.text) this.measure(turn, entry, entry.size - Buffer.byteLength(piece));
+      if (entry.piece.text) this.measure(turn, entry, entry.size - Buffer.byteLength(piece), true);
       else this.shift(turn);
       const update = {
         sessionUpdate: kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}), text: piece,
       } as RemoteAgentUpdate;
-      this.publish(turn, { kind: "update", turnId: turn.turnId, update });
-      return activitySize(update);
+      return { kind: "update", turnId: turn.turnId, update, ...(replayUnits > 1 && { replayUnits }) };
     }
     this.shift(turn);
     let update: ActivityUpdate = entry.update;
@@ -1332,11 +1477,10 @@ export class HostAgentSessions {
       if (turn.shown.get(update.toolCallId) === content) {
         const { content: _same, ...rest } = update;
         update = rest;
-        if (update.sessionUpdate === "tool_call_update" && Object.keys(update).length === 2) return 0;
+        if (update.sessionUpdate === "tool_call_update" && Object.keys(update).length === 2) return;
       } else turn.shown.set(update.toolCallId, content);
     }
-    this.publish(turn, { kind: "update", turnId: turn.turnId, update });
-    return activitySize(update);
+    return { kind: "update", turnId: turn.turnId, update, ...(replayUnits > 1 && { replayUnits }) };
   }
 
   /** Tests only: a turn's running totals, and the same worked out again over what waits. */
@@ -1450,6 +1594,7 @@ export class HostAgentSessions {
     let options: AgentSessionConfigOption[] | undefined;
     let fresh = false;
     let resumeFailed = false;
+    let resumedFresh = false;
     if (turn.abort.signal.aborted) opening.abort();
     turn.abort.signal.addEventListener("abort", stopOpening, { once: true });
     if (marked) this.marked.add(marked);
@@ -1461,6 +1606,7 @@ export class HostAgentSessions {
           if (!loaded.executionId) throw new Error("The provider resumed no session.");
           sessionId = loaded.executionId;
           bound = loaded.providerBinding ?? binding;
+          resumedFresh = loaded.resumedFresh === true;
           modes = loaded.modes;
           options = loaded.configOptions;
         } catch (error) {
@@ -1485,7 +1631,7 @@ export class HostAgentSessions {
     } finally { turn.abort.signal.removeEventListener("abort", stopOpening); }
     for (const id of created) if (id !== sessionId) this.routes.delete(id);
     // Named before the provider could report activity, which is now this chat's.
-    this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider, nativeWorkspaceId: input.nativeWorkspaceId });
+    if (!created.includes(sessionId)) this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider, nativeWorkspaceId: input.nativeWorkspaceId });
     const offered = modes?.availableModes.map(mode => mode.id);
     const reported = model === "option" ? sessionModelOption(options) : null;
     if (reported) this.sessionModels.set(turn.provider, reported.listed);
@@ -1507,7 +1653,7 @@ export class HostAgentSessions {
     }
     // A binding that failed to load is the chat's no longer, whether or not the new session reports one.
     if (resumeFailed && binding) this.bindings?.clear(turn.chatId, turn.provider, binding);
-    if (bound) this.rebind(sessionId, bound);
+    if (bound) this.rebind(sessionId, bound, resumedFresh);
     this.sessions.set(turn.chatId, session);
     // The provider's own list decides too: a mode it doesn't offer this session ends in its ask mode.
     if (offered && !offered.includes(native)) {
@@ -1729,9 +1875,13 @@ export class HostAgentSessions {
   }
 
   /** Keeps the binding a session reported for its chat, unless the session's turn tripped the wire. */
-  private rebind(sessionId: string, binding: ProviderBinding): void {
+  private rebind(sessionId: string, binding: ProviderBinding, resumedFresh = false): void {
     const route = this.routes.get(sessionId);
     if (!route || binding.providerId !== route.provider || this.bySession.get(sessionId)?.tripped) return;
+    if (route.provider === "codex" && (resumedFresh || route.pendingReplay)) {
+      route.pendingReplay = binding;
+      return;
+    }
     this.bindings?.set(route.chatId, route.provider, binding);
     const open = this.sessions.get(route.chatId);
     if (open?.sessionId === sessionId && open.models !== undefined) open.resumeId = binding.resumeId;
@@ -1792,7 +1942,7 @@ export class HostAgentSessions {
       if (preparing && !preparing.sessionId && !this.allowed(preparing)) return;
     }
     if (update.sessionUpdate === "provider_binding_update") {
-      this.rebind(sessionId, update.providerBinding);
+      this.rebind(sessionId, update.providerBinding, update.resumedFresh);
       return;
     }
     if (update.sessionUpdate === "provider_binding_detached") {
@@ -1892,22 +2042,23 @@ export class HostAgentSessions {
 
   private onText(turn: Turn, kind: TextKind, chunk: string, messageId: string | undefined, mode: "replace" | undefined, parentToolId: string | undefined): void {
     let text = chunk;
+    if (messageId?.startsWith(HOST_NOTICE_PREFIX)) messageId = createHash("sha256").update(messageId).digest("hex");
     if (messageId) {
       const key = `${kind}\0${messageId}`;
-      const before = turn.messages.get(key) ?? "";
-      if (mode === "replace") {
-        // Published text can't be taken back: only a replacement that extends it adds anything.
-        if (!text.startsWith(before)) return;
-        turn.messages.set(key, text);
-        text = text.slice(before.length);
-      } else turn.messages.set(key, before + text);
+      // Published text cannot be taken back. Check a replacement's prefix
+      // without retaining the reply. UTF-16 also preserves split surrogate pairs.
+      const before = turn.messages.get(key);
+      if (mode === "replace" && before) {
+        if (text.length <= before.length) return;
+        const prefix = createHash("sha256").update(text.slice(0, before.length), "utf16le");
+        if (!prefix.digest().equals(before.hash.copy().digest())) return;
+        // A substring could otherwise keep the entire replacement alive in the outbox.
+        text = Buffer.from(text.slice(before.length), "utf16le").toString("utf16le");
+      }
+      if (text) turn.messages.set(key, { length: (before?.length ?? 0) + text.length,
+        hash: (before?.hash ?? createHash("sha256")).update(text, "utf16le") });
     }
     if (!text) return;
-    turn.bytes += Buffer.byteLength(text, "utf8");
-    if (turn.bytes > HOST_REPLY_MAX_BYTES) {
-      turn.abort.abort();
-      return;
-    }
     if (kind === "agent_message_chunk" && !parentToolId) turn.replied = true;
     const key = { kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}) };
     if (!this.tripwire) this.buffer(turn, { ...key, text });
@@ -2039,6 +2190,40 @@ export class HostAgentSessions {
       ...(request.expiresAt !== undefined ? { deadline: request.expiresAt } : {}),
     });
   }
+}
+
+/**
+ * One marker plus two window round trips costs at least five records when
+ * the tail doesn't cover the gap. Compare padded bytes too: a page can
+ * round up to a larger record than all its entries would use separately.
+ * The envelope estimates include the event cursor or the window row id.
+ */
+function cheaperFromHistory(turn: Turn): boolean {
+  const tail = RELAY_ALLOWANCE.warmHistoryEntries;
+  if (turn.waiting.updates < tail) return false;
+  const packet = (size: number) => wireSize("bulk", Math.min(BODY.bulk, size));
+  const request = packet(400);
+  let live = 0, history = request, records = 1, page = 0, rows = 0;
+  const finish = () => {
+    if (!rows) return;
+    history += request + packet(page + 256);
+    records += 2;
+    page = rows = 0;
+  };
+  for (let i = turn.outbox.length - 1; i >= 0; i--) {
+    const entry = turn.outbox[i]!;
+    const size = Math.ceil(entry.size / entry.updates);
+    for (let n = 0; n < entry.updates; n++) {
+      live += packet(size + 256);
+      const row = Math.max(128, size - OUTGOING_OVERHEAD + 128);
+      if (page + row + 256 > BODY.bulk) finish();
+      page += row;
+      rows++;
+      if (records === 1 && rows === tail) finish();
+    }
+  }
+  finish();
+  return records < turn.waiting.updates && history < live;
 }
 
 /** An update's size as it waits and as it is sent: its JSON, plus `OUTGOING_OVERHEAD`. */

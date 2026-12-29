@@ -1,5 +1,6 @@
 // The closed spaces of a Linux host: for each workspace of somebody isolated one, which their terminals, setup and run share.
 // It opens with the first of them and ends with the last. The home folder in it stays until the workspace goes.
+import { linuxWorkload } from "./linux-workload";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { totalmem } from "node:os";
@@ -229,7 +230,8 @@ export class HostSpaces {
       const exit = () => { if (gone) return; gone = true; clearTimeout(timer); for (const hear of exits) hear(); };
       // The app asks for what a terminal says, and one that is gone says nothing.
       const last = (line: string) => { note(line); timer = setTimeout(exit, 10_000); };
-      const ready = this.job(native, account, checkout, ["/bin/bash"], { size: [cols, rows], onData: bytes => emit(decoder.decode(bytes, { stream: true })) }, () => !killed && authorized(), note).then(found => {
+      const [shell, args] = linuxWorkload("/bin/bash", []);
+      const ready = this.job(native, account, checkout, [shell, ...args], { size: [cols, rows], onData: bytes => emit(decoder.decode(bytes, { stream: true })) }, () => !killed && authorized(), note).then(found => {
         running = found;
         void found.over.then(({ why }) => { if (why && !killed) last(why); else exit(); });
       }).catch((error: unknown) => {

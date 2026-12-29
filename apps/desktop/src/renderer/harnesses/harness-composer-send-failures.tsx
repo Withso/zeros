@@ -7,6 +7,7 @@ import { createRoot } from "react-dom/client";
 import { AgentChat } from "../features/agent/agent-chat";
 import { ActionsCtx, type SessionsActions } from "../features/agent/sessions-context";
 import { useChatSession } from "../features/agent/sessions-hooks";
+import type { AgentTextMessage } from "../features/agent/use-agent-session";
 import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
 import { closeActivityForSession } from "../features/agent/session-close-lifecycle";
 import { getLiveChatDraft } from "../features/agent/composer-live-drafts";
@@ -21,6 +22,7 @@ import { acceptCloudWorkspaceDocument } from "../state/cloud-workspace-catalog";
 import type { CloudWorkspaceDocument } from "../platform/cloud-workspaces";
 import { useWorkspaceStore } from "../state/workspace-store";
 import { FollowUpBehaviorSetting } from "../features/settings/follow-up-behavior-setting";
+import { SendKeySetting } from "../features/settings/send-key-setting";
 import { SettingsGroup } from "../features/settings/settings-ui";
 import { CloudPromptRuntime } from "../features/agent/use-cloud-prompt-outbox";
 import { cloudScopedId, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
@@ -42,6 +44,7 @@ let reconnects = 0;
 let preparations = 0;
 let modelRefreshes = 0;
 const followUpFixture = new URLSearchParams(location.search).has("follow-up");
+const sendKeyFixture = new URLSearchParams(location.search).has("send-key");
 const cloudFeedback = new URLSearchParams(location.search).has("cloud-feedback");
 const restoredPlan = new URLSearchParams(location.search).get("restored-plan");
 const scheduledWakeup = new URLSearchParams(location.search).has("scheduled-wakeup");
@@ -125,6 +128,8 @@ for (const chat of chats) useSessionsStore.getState().setSession(chat.id, { ...B
 const cloudRuntime = durableCloud ? new CloudPromptRuntime() : null;
 const stopRuntime = cloudRuntime?.start();
 const planDecisions: Array<{ chatId: string; reviewId: string; choice: string }> = [];
+// What a question card asked for: the stopped chat, or the outcome it sent.
+const questionEnds: string[] = [];
 
 const actions = {
   getSession: (chatId: string) => useSessionsStore.getState().sessions[chatId],
@@ -150,7 +155,11 @@ const actions = {
   setModel: (chatId, model) => { controls.push({ chatId, model }); },
   updateConfig: () => {},
   holdQueue: () => {}, releaseQueue: () => {},
-  cancel: async chatId => { await cloudRuntime?.stop(chatId); },
+  cancel: async chatId => { questionEnds.push(`stop ${chatId}`); await cloudRuntime?.stop(chatId); },
+  respondToQuestion: (chatId, response) => {
+    questionEnds.push(response.outcome.outcome);
+    useSessionsStore.getState().patchSession(chatId, { pendingQuestions: [] });
+  },
   resolveCloudPlanReview: (chatId, reviewId, choice) => { planDecisions.push({ chatId, reviewId, choice }); },
   sendPrompt: async (chatId, text, displayText, attachments, bubbleAttachments, segments, autoAction, onAccepted, _cloudQueue, _wakeIntent, followUpBehavior, onCommitted) => {
     sends++;
@@ -190,6 +199,7 @@ Object.assign(window, { composerSendFailureFixture: {
   get cloudChatId() { return chats[0].id; },
   get cloudSession() { return useSessionsStore.getState().sessions[chats[0].id]; },
   planDecisions,
+  questionEnds,
   stopRuntime,
   finishSetup: () => finishSetup(),
   parked: (index: number) => useWorkspaceStore.getState().parkedTurns[chats[index].id]?.map(row => row.text) ?? [],
@@ -207,11 +217,12 @@ Object.assign(window, { composerSendFailureFixture: {
   },
   // A sent message straight into the transcript, so a smoke can size it by
   // its lines.
-  post(index: number, text: string) {
+  post(index: number, text: string, more: Pick<AgentTextMessage, "autoAction"> = {}) {
     const chatId = chats[index].id, store = useSessionsStore.getState(), slot = store.sessions[chatId];
     store.patchSession(chatId, { status: "ready", messages: [...slot.messages,
-      { id: `posted-${crypto.randomUUID()}`, kind: "text" as const, role: "user" as const, text, createdAt: Date.now() }] });
+      { id: `posted-${crypto.randomUUID()}`, kind: "text" as const, role: "user" as const, text, createdAt: Date.now(), ...more }] });
   },
+  draft: (index: number) => getLiveChatDraft(chats[index].id)?.text ?? "",
   refreshCloud() { cloudRuntime?.refresh(chats[0].id); },
   cloudNative(state: "running" | "completed" | "failed" | "cancelled") {
     const chatId = chats[0].id, store = useSessionsStore.getState(), slot = store.sessions[chatId], turnId = slot.foregroundTurnId;
@@ -272,7 +283,7 @@ function Harness() {
     <TooltipProvider delayDuration={100}>
       <Toaster />
       <main className="bg-bg1 text-fg1 flex h-screen flex-col">
-        {followUpFixture && <div data-follow-up-setting className="p-4"><SettingsGroup><FollowUpBehaviorSetting /></SettingsGroup></div>}
+        {followUpFixture && <div data-follow-up-setting className="p-4"><SettingsGroup>{sendKeyFixture && <SendKeySetting />}<FollowUpBehaviorSetting /></SettingsGroup></div>}
         <nav className="flex gap-2 p-4">
           {["Cloud", "Local", "Organization local", ...(createFirstTurn ? ["New cloud workspace"] : [])].map((label, index) => <Button key={label} onClick={() => {
             useWorkspaceStore.setState({ activeChatId: chats[index].id });

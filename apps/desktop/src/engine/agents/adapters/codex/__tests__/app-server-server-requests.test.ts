@@ -148,6 +148,22 @@ describe("codex app-server initiated requests", () => {
     harness.proc = null;
   });
 
+  it("fails a resume immediately when an older server ignores excludeTurns and sends too much history", async () => {
+    const fake = createFakeProcess();
+    harness.proc = fake.proc;
+    const runtime = await bootCodexAppServerRuntime({
+      cwd: "/tmp/project",
+      clientInfo: { name: "Zeros-test", version: "0.0.0" },
+    });
+    try {
+      const resume = runtime.resumeThread({ threadId: "saved", excludeTurns: true }).catch(error => error.message);
+      const { id } = await fake.waitFor(frame => frame.method === "thread/resume");
+      fake.send({ id, result: { thread: { id: "saved", turns: [{ text: "x".repeat(8 * 1024 * 1024) }] } } });
+      expect(await Promise.race([resume, new Promise(resolve => setImmediate(resolve))]))
+        .toBe("Codex could not resume this conversation.");
+    } finally { await runtime.dispose(); }
+  });
+
   it.each([undefined, null, false, true])("forwards process exit drain status without losing older payloads: %s", async outputDrainTimedOut => {
     const fake = createFakeProcess();
     harness.proc = fake.proc;
@@ -455,6 +471,55 @@ describe("codex app-server initiated requests", () => {
     expect(onDynamicToolCall).toHaveBeenCalledOnce();
 
     await runtime.dispose();
+  });
+
+  it("pauses the quiet clock for a connected tool outside the app server", async () => {
+    const fake = createFakeProcess(); harness.proc = fake.proc;
+    let waiting = (_open: boolean) => {};
+    const done = vi.fn(), unsubscribe = vi.fn();
+    const runtime = await bootCodexAppServerRuntime({
+      cwd: "/tmp/project", clientInfo: { name: "Zeros-test", version: "0.0.0" },
+      watchToolApprovals: listener => { waiting = listener; return unsubscribe; },
+    });
+    try {
+      const turn = runtime.runTurn({ threadId: "thread-1", input: [] } as never);
+      void turn.then(done);
+      const start = await fake.waitFor(frame => frame.method === "turn/start" && frame.id != null);
+      vi.useFakeTimers();
+      fake.send({ id: start.id, result: { turn: { id: "turn-1", status: "inProgress" } } });
+      await vi.advanceTimersByTimeAsync(1);
+      waiting(true);
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      expect(done).not.toHaveBeenCalled();
+      waiting(false);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await expect(turn).resolves.toMatchObject({ status: "failed" });
+      expect(unsubscribe).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); await runtime.dispose(); }
+  });
+
+  it("keeps a local approval and its quiet turn alive for two hours", async () => {
+    const fake = createFakeProcess(); harness.proc = fake.proc;
+    const approvals: string[] = [], settled = vi.fn(), done = vi.fn();
+    const runtime = await bootCodexAppServerRuntime({
+      cwd: "/tmp/project", clientInfo: { name: "Zeros-test", version: "0.0.0" },
+      onApprovalRequest: request => approvals.push(request.permissionId), onApprovalSettled: settled,
+    });
+    try {
+      const turn = runtime.runTurn({ threadId: "thread-1", input: [] } as never);
+      void turn.then(done);
+      const start = await fake.waitFor(frame => frame.method === "turn/start" && frame.id != null);
+      vi.useFakeTimers();
+      fake.send({ id: start.id, result: { turn: { id: "turn-1", status: "inProgress" } } });
+      fake.send({ id: 42, method: "item/commandExecution/requestApproval", params: { threadId: "child", turnId: "subturn" } });
+      await vi.advanceTimersByTimeAsync(2 * 60 * 60_000);
+      expect(approvals).toHaveLength(1);
+      expect(settled).not.toHaveBeenCalled();
+      expect(done).not.toHaveBeenCalled();
+      runtime.respondToPermission(approvals[0]!, { decision: "accept" });
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await expect(turn).resolves.toMatchObject({ status: "failed" });
+    } finally { vi.useRealTimers(); await runtime.dispose(); }
   });
 
   it("round-trips a deprecated exec approval instead of returning method-not-found", async () => {

@@ -111,6 +111,11 @@ function setup(change: Partial<RemoteHostView> = {}) {
   };
   return {
     CHAT, chatKey, bridge, client, read, history, sync, write, open, told, deliver,
+    notices: () => sent,
+    focus: (ids: string[] | null) => {
+      store.focus(ids ? new Set(ids.map(id => target.workspaceId + "/" + id)) : undefined);
+      bridge.apply({ kind: "focus", hostId: HOST, stream, chats: ids?.map(chatId => ({ workspaceId: target.workspaceId, chatId })) ?? null });
+    },
     show: async (chatId = CHAT) => (await open(chatId)).messages,
     older: async (beforeMsgId: string, limit = 200) => decoded(await bridgeMessageWindowOlder(client, chatKey(), limit, beforeMsgId)),
     asked: () => read.mock.calls.map(([, operation]) => operation).splice(0),
@@ -373,4 +378,42 @@ it("never asks such a computer for the events it doesn't serve", async () => {
   await expect(bridgeMessageSearch(host.client, "word", 10, `remote://${HOST}/${target.workspaceId}`)).rejects.toMatchObject({ reason: "unsupported" });
   expect(host.asked().filter(operation => !operation.startsWith("chats.history"))).toEqual([]);
   expect(remoteRouter()).toBe(host.bridge);
+});
+
+it("shows a stopped command from a paired Mac using only the title it already shares", async () => {
+  const host = setup();
+  host.write("command", { kind: "tool", toolCallId: "call", title: "Running pnpm test", toolKind: "execute", status: "completed", updatedAt: 120,
+    rawInput: { command: "pnpm test --private-argument", description: "private description" },
+    rawOutput: { _zerosToolCompletion: "stopped", output: "" }, content: [] });
+  const shown = await host.show();
+  expect(JSON.stringify(shown)).not.toContain("private");
+  expect(shown).toMatchObject([{ title: "Running pnpm test", status: "completed", rawInput: { command: "pnpm test" },
+    rawOutput: { _zerosToolCompletion: "stopped" }, content: [] }]);
+});
+
+it("sends one notice per hidden period and checks the stored cursor once on return even after an early read", async () => {
+  const h = setup();
+  await h.show();
+  for (const label of ["hidden", "locked"]) {
+    h.focus([]);
+    const before = h.notices();
+    h.write("answer", { text: label });
+    await h.second();
+    expect(texts(await h.show())).toEqual([label]);
+    for (let i = 0; i < 4; i++) {
+      h.write("answer", { text: label + i });
+      await h.second();
+    }
+    expect(h.notices() - before).toBe(1);
+    const reads = h.asked().length;
+    h.focus([h.CHAT]);
+    const [one, two] = await Promise.all([h.show(), h.show()]);
+    expect(texts(one)).toEqual([label + 3]);
+    expect(two).toEqual(one);
+    expect(h.asked().slice(reads)).toEqual(["chats.historyChanges"]);
+  }
+  h.focus(null);
+  const before = h.notices();
+  for (let i = 0; i < 3; i++) { h.write("answer", { text: String(i) }); await h.second(); }
+  expect(h.notices() - before).toBe(3);
 });

@@ -20,11 +20,19 @@ export const COMMAND_STATE_LABEL: Record<BackgroundCommand["state"], string> = {
   running: "Running", done: "Done", failed: "Failed", stopped: "Stopped",
 };
 
-export function BackgroundCommandOutput({ command, active, onBack }: {
+interface BackgroundCommandOutputProps {
   command: BackgroundCommand;
   active: boolean;
   onBack(): void;
-}) {
+}
+
+export function BackgroundCommandOutput(props: BackgroundCommandOutputProps) {
+  const { chatId, taskId, startedAt } = props.command;
+  // A second run can reuse a task ID while its previous output is still open.
+  return <CommandOutput key={JSON.stringify([chatId, taskId, startedAt])} {...props} />;
+}
+
+function CommandOutput({ command, active, onBack }: BackgroundCommandOutputProps) {
   const bridge = useBridge();
   const sessions = useOptionalAgentSessions();
   const [output, setOutput] = useState<BackgroundTaskOutput | null>(null);
@@ -80,7 +88,7 @@ export function BackgroundCommandOutput({ command, active, onBack }: {
           <span>Read only</span>
         </span>
         <span className="flex-1" />
-        {running && sessions && (
+        {running && command.canStop !== false && sessions && (
           <Button variant="ghost" size="compact" disabled={stopping} onClick={stop}>
             <Square aria-hidden />{stopping ? "Stopping…" : "Stop"}
           </Button>
@@ -98,7 +106,7 @@ export function BackgroundCommandOutput({ command, active, onBack }: {
           pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 8;
         }}
         className={cn(
-          "text-fg1 focus-visible:outline-accent m-0 min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap select-text focus-visible:outline-1 focus-visible:-outline-offset-1",
+          "text-fg1 focus-visible:outline-accent m-0 min-h-0 flex-1 overflow-auto px-3 py-2 font-code text-xs leading-5 whitespace-pre-wrap select-text focus-visible:outline-1 focus-visible:-outline-offset-1",
           !text && "text-fg3",
         )}
       >

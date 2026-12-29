@@ -41,6 +41,7 @@ import {
   writeWorkspaceFile,
   type WriteFileResult,
 } from "../../../src/engine/files/write-file";
+import { encodedSave } from "@zeros/protocol/text-encoding";
 import type { CommandHandler } from "../router";
 import {
   containedThumbnailSize,
@@ -352,7 +353,7 @@ export const readFile: CommandHandler = (args) => {
   // containment checks; the secret denylist stays a REMOTE-only boundary so
   // this stays consistent with Local main and the Files tree (which both show
   // these files). Do NOT pass remote:true here — see the header note.
-  return readWorkspaceFile(approvedRoot, rel, { remote: false, canonicalRoot: approvedRoot, includeVideo: args.includeVideo === true, streamMedia: args.streamMedia === true });
+  return readWorkspaceFile(approvedRoot, rel, { remote: false, canonicalRoot: approvedRoot, includeVideo: args.includeVideo === true, streamMedia: args.streamMedia === true, ...(typeof args.encoding === "string" ? { encoding: args.encoding } : {}) });
 };
 
 export const readFileRange: CommandHandler = (args) => {
@@ -366,11 +367,13 @@ export const readFileRange: CommandHandler = (args) => {
  *  editor (Edit mode). Same trust boundary as readFile: `cwd` MUST be the open
  *  project root or under the Zeros worktrees tree, then writeWorkspaceFile
  *  lexically + realpath-confines the write inside that root. Local write on the
- *  owner's machine → remote:false. */
+ *  owner's machine → remote:false. A file in an older encoding is saved with
+ *  `encodedText` in place of `content` (see EncodedSave). */
 export const writeFile: CommandHandler = (args) => {
   const cwd = String(args.cwd ?? "");
   const rel = String(args.path ?? "");
-  const content = typeof args.content === "string" ? args.content : null;
+  const encoded = encodedSave(args);
+  const content = encoded ? encoded.encodedText : typeof args.content === "string" && args.encodedText === undefined ? args.content : null;
   const expectedContent = args.expectedContent;
   const approvedRoot = cwd ? trustedWorkspaceRoot(cwd) : null;
   if (!approvedRoot) {
@@ -401,5 +404,6 @@ export const writeFile: CommandHandler = (args) => {
     remote: false,
     canonicalRoot: approvedRoot,
     ...(expectedContent !== undefined ? { expectedContent } : {}),
+    ...(encoded ? { encoding: encoded.encoding, convert: encoded.convert } : {}),
   });
 };

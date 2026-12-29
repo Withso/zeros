@@ -111,6 +111,7 @@ class SessionReader {
         link.send(bytes);
       },
       close: () => link.close(),
+      get slow() { return link.slow; },
       ended: link.ended.then(evidence => this.terminal ?? evidence),
     };
   }

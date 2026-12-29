@@ -28,6 +28,10 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The last chats in Android's share window. -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/composer_share_targets" />
         </activity>
 
         <activity

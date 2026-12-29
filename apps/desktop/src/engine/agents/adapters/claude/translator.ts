@@ -1,6 +1,8 @@
 import { distinctProviderLog, quietProviderNotice } from "@zeros/protocol/provider-notice-policy";
 import { claudeUncheckedAutoCode, claudeUncheckedAutoDenials, claudeUncheckedAutoMessage } from "@zeros/protocol/claude-auto-mode";
+import { claudeCompactionContent, CLAUDE_COMPACTION_ID_PREFIX } from "@zeros/protocol/claude-compaction";
 
+import { isBackgroundCommand } from "../../../../../shared/background-command";
 import { ClaudeQueryUsage } from "./usage-accounting";
 import { isClaudeBackgroundAcknowledgement, type ClaudeResultOwnership } from "./result-ownership";
 import { boundedStructuredOutput, canonicalResourceLinks, canonicalToolContent, mergeToolContent, type CanonicalToolContent } from "../shared/tool-content";
@@ -40,11 +42,13 @@ import { LEGACY_TOOL_NAME_ALIASES, type BUILTIN_TOOL_NAMES } from "@anthropic-ai
 
 import type {
   BackgroundTask,
+  ToolCallContent,
   WakeupNoticeInfo,
   WorkflowPhaseProgress,
   WorkflowProgress,
 } from "@zeros/protocol/agent-events";
 import { claudeContextWindow } from "@zeros/protocol/model-context";
+import { claudeLimitResetsAt } from "@zeros/protocol/usage-limit-reset";
 
 import { ClaudeTranscriptState } from "./transcript-state";
 import { ClaudeEventFeedback, isClaudeParentProgress } from "./event-feedback";
@@ -338,12 +342,13 @@ export function mapClaudeTerminalReason(
     case "background_requested":
     case "completed":
       return "end_turn";
+    case "aborted_tools":
+      return "cancelled";
     case "image_error":
     case "model_error":
     case "api_error":
     case "malformed_tool_use_exhausted":
     case "aborted_streaming":
-    case "aborted_tools":
     case "stop_hook_prevented":
     case "hook_stopped":
     case "structured_output_retry_exhausted":
@@ -497,6 +502,8 @@ export class ClaudeStreamTranslator {
     null;
   private activityStartedAt: number | null = null;
   private activityStopped = false;
+  // The interrupted query still owns its commands across subsequent replies.
+  private followInterruptedCommands = false;
   private readonly ambientTaskIds = new Set<string>();
   /** Native Monitor identity is a fallback only when ambient is omitted. */
   private readonly monitorTaskIds = new Set<string>();
@@ -555,7 +562,8 @@ export class ClaudeStreamTranslator {
   private readonly transcript = new ClaudeTranscriptState((update) => {
     this.emit({ sessionId: this.sessionId, update });
   });
-  private readonly scopedTools = new Map<string, { id: string; announced: boolean; inputComplete?: boolean; resultFrameId?: string; resultRetracted?: boolean; status: "pending" | "in_progress" | "completed" | "failed" }>();
+  private commandTurn = 0;
+  private readonly scopedTools = new Map<string, { commandTurn?: number; denied?: boolean; stopped?: boolean; id: string; announced: boolean; inputComplete?: boolean; resultFrameId?: string; resultRetracted?: boolean; status: "pending" | "in_progress" | "completed" | "failed" }>();
   /** A priority-now send can detach a web tool until a later turn. Retain its
    * process without publishing the acknowledgement as a completed result. */
   private readonly detachedToolKeys = new Set<string>();
@@ -625,6 +633,7 @@ export class ClaudeStreamTranslator {
       nativeParent: string;
       pendingToolCallIds: Set<string>;
       status: "in_progress" | "completed" | "failed";
+      stopped?: boolean;
       model?: string;
       subagentType?: string;
       effort?: string;
@@ -640,7 +649,7 @@ export class ClaudeStreamTranslator {
   // and tool_use_id is optional. Preserve its outcome until the task id binds.
   private readonly agentTaskEnds = new Map<
     string,
-    { status: "completed" | "failed"; error?: string }
+    { status: "completed" | "failed"; stopped?: boolean; error?: string }
   >();
 
   private lastStopReason: string = "end_turn";
@@ -693,11 +702,42 @@ export class ClaudeStreamTranslator {
    *  renderer places it standalone (user-initiated) instead of inside the
    *  turn's working group (auto). Cleared when the row opens. */
   private manualCompactionExpected = false;
+  /** What Claude kept, held until the compaction's row settles: Claude reports
+   *  it before it confirms the compaction. */
+  private compactionSummary: ToolCallContent[] = [];
+  /** A settled row whose summary hasn't come. */
+  private unsummarizedCompactionToolCallId: string | null = null;
 
   /** Adapter hook: the next compaction this stream narrates was initiated
    *  by the user (Compact now / typed /compact routed via AGENT_COMPACT). */
   expectManualCompaction(): void {
     this.manualCompactionExpected = true;
+  }
+
+  /** Adapter hook: Claude's raw summary of the compaction this stream narrates.
+   *  It reaches the row with the status that settles it, or on its own when it
+   *  comes after that. */
+  noteCompactionSummary(summary: unknown): void {
+    const content = claudeCompactionContent(summary);
+    if (this.activityStopped || content.length === 0) return;
+    const toolCallId = this.unsummarizedCompactionToolCallId;
+    if (!toolCallId) {
+      this.compactionSummary = content;
+      return;
+    }
+    this.unsummarizedCompactionToolCallId = null;
+    this.emit({
+      sessionId: this.sessionId,
+      update: { sessionUpdate: "tool_call_update", toolCallId, content },
+    });
+  }
+
+  /** The held summary, as the content of the row that settles now. */
+  private takeCompactionSummary(toolCallId: string): { content?: ToolCallContent[] } {
+    const content = this.compactionSummary;
+    this.compactionSummary = [];
+    this.unsummarizedCompactionToolCallId = content.length > 0 ? null : toolCallId;
+    return content.length > 0 ? { content } : {};
   }
 
   // ── Overload-fallback detection ───────────────────────────
@@ -774,6 +814,7 @@ export class ClaudeStreamTranslator {
    * system/init is metadata for every turn, including turns on the SAME query.
    * Preserve transcript identities/history while replacing process ownership. */
   beginProcess(): void {
+    this.commandTurn++;
     this.queryUsage.reset();
     this.currentTurnUsage = undefined;
     this.usageConversationId = null;
@@ -970,6 +1011,7 @@ export class ClaudeStreamTranslator {
   /** The local prompt boundary is authoritative evidence that the parent is
    * running even if this CLI build omits a matching session-state edge. */
   beginTurn(startedAt = Date.now()): void {
+    this.commandTurn++;
     this.feedback.beginTurn();
     this.uncheckedAutoNoticed = false;
     this.uncheckedOnlyResult = false;
@@ -992,21 +1034,25 @@ export class ClaudeStreamTranslator {
     if (wasWaiting || this.activityStartedAt !== null) this.emitBackgroundTasks();
   }
 
-  /** Stop/EOF releases process-owned activity, independently of the already
-   * settled prompt. Buffered frames cannot resurrect it before the next send. */
-  endActivity(): void {
+  /** An interrupted reply can leave shell commands on the same query.
+   * Retain them in place so a concurrent completion always wins. */
+  endActivity({ keepCommands = false } = {}): void {
+    this.followInterruptedCommands = keepCommands;
+    const retained = new Set<string>();
+    if (keepCommands) {
+      for (const [id, task] of this.backgroundTasks) {
+        if (isBackgroundCommand(task)) retained.add(id);
+      }
+    }
     this.feedback.stop();
     this.finishUnconfirmedCompaction();
-    for (const [taskId, agent] of this.agentTasks) {
-      if (agent.status === "in_progress")
-        this.settleAgentTask(
-          taskId,
-          "failed",
-          "Agent ended before reporting completion.",
-        );
-    }
+    this.stopRunningTools();
     for (const [taskId, record] of [...this.taskRecords]) {
-      if (!record.settlement) {
+      if (!record.settlement && !retained.has(taskId)) {
+        if (this.agentTasks.has(taskId)) {
+          this.settleTaskRecord(taskId, { status: "completed", providerStatus: "stopped" });
+          continue;
+        }
         this.settleTaskRecord(taskId, {
           status: "failed", providerStatus: "stopped",
           error: "Background task ended before reporting completion.",
@@ -1014,13 +1060,14 @@ export class ClaudeStreamTranslator {
       }
     }
     for (const taskId of new Set([...this.liveBackgroundTasks.keys(), ...this.backgroundTasks.keys(), ...this.workflows.keys()])) {
+      if (retained.has(taskId)) continue;
       addBoundedSet(this.terminalTaskIds, taskId, MAX_BACKGROUND_TASK_LIFECYCLE);
+      this.backgroundTasks.delete(taskId);
+      this.liveBackgroundTasks.delete(taskId);
     }
     this.activityStopped = true;
     this.sessionActivityState = null;
     this.activityStartedAt = null;
-    this.backgroundTasks.clear();
-    this.liveBackgroundTasks.clear();
     this.detachedToolKeys.clear();
     this.backgroundTaskOverflow = false;
     this.scheduledWakeups.clear();
@@ -1042,6 +1089,7 @@ export class ClaudeStreamTranslator {
     const event = this.withAgentOwner(rawEvent);
     // Side-channel feedback is not model output or proof of successful work.
     // It must not reset the API retry burst or wake the parent for child traffic.
+    if (event.type === "rate_limit_event") this.limitResetsAt = claudeLimitResetsAt(event.rate_limit_info);
     if (this.feedback.feed(event)) return false;
     const parentProgress = isClaudeParentProgress(event);
     if (
@@ -1292,11 +1340,15 @@ export class ClaudeStreamTranslator {
     return this.terminalErrorMsg;
   }
 
-  get terminalFailure(): { message: string; code?: string } | null {
-    return this.terminalErrorMsg
-      ? { message: this.terminalErrorMsg, code: this.terminalErrorCode }
-      : null;
+  get terminalFailure(): { message: string; code?: string; limitResetsAt?: number } | null {
+    if (!this.terminalErrorMsg) return null;
+    // Claude reports a limit once, not again on each turn it refuses. It uses
+    // the same code when its own server is short of room.
+    const limited = this.terminalErrorCode === "rate_limit" && !/not your usage limit/i.test(this.terminalErrorMsg) &&
+      this.limitResetsAt !== undefined && this.limitResetsAt > Date.now();
+    return { message: this.terminalErrorMsg, code: this.terminalErrorCode, ...(limited ? { limitResetsAt: this.limitResetsAt } : {}) };
   }
+  private limitResetsAt: number | undefined;
 
   /** A native failure remains actionable if the transport ends before result.
    * Success, replacement and retraction already clear this candidate. Synthetic
@@ -1398,6 +1450,7 @@ export class ClaudeStreamTranslator {
             title: "Context compacted",
             status: "completed",
             ...(Object.keys(rawInput).length > 0 ? { rawInput } : {}),
+            ...(this.pendingCompactionSettled ? {} : this.takeCompactionSummary(this.pendingCompactionToolCallId)),
           },
         });
         // The boundary is the definitive settle — a second compaction in
@@ -1405,15 +1458,17 @@ export class ClaudeStreamTranslator {
         this.pendingCompactionToolCallId = null;
         this.pendingCompactionSettled = false;
       } else {
+        const toolCallId = `${CLAUDE_COMPACTION_ID_PREFIX}${randomUUID()}`;
         this.emit({
           sessionId: this.sessionId,
           update: {
             sessionUpdate: "tool_call",
-            toolCallId: `compact-${randomUUID()}`,
+            toolCallId,
             title: "Context compacted",
             kind: "compaction",
             status: "completed",
             rawInput,
+            ...this.takeCompactionSummary(toolCallId),
           },
         });
       }
@@ -1532,13 +1587,13 @@ export class ClaudeStreamTranslator {
     });
   }
 
-  private acceptTaskRun(taskId: string, runId?: string): boolean {
+  private acceptTaskRun(taskId: string, runId?: string, allowFirst = false): boolean {
     // Older CLIs omit run_id. Retain their existing task-id-only lifecycle.
     if (!runId) return true;
     const previous = this.taskRuns.get(taskId);
     if (previous && runId < previous.id) return false;
     if (previous?.id === runId) return true;
-    if (this.activityStopped) return false;
+    if (this.activityStopped && (previous || !allowFirst)) return false;
     setBoundedMap(this.taskRuns, taskId, {
       id: runId,
       ordinal: previous ? previous.ordinal + 1 : 1,
@@ -1562,9 +1617,10 @@ export class ClaudeStreamTranslator {
     const agent = this.agentTasks.get(taskId);
     if (agent && agent.status !== "in_progress") {
       agent.status = "in_progress";
+      agent.stopped = false;
       agent.error = undefined;
       for (const tool of this.scopedTools.values()) {
-        if (tool.id === agent.toolCallId) tool.status = "in_progress";
+        if (tool.id === agent.toolCallId) { tool.status = "in_progress"; tool.stopped = false; }
       }
       this.emit({ sessionId: this.sessionId, update: {
         sessionUpdate: "tool_call_update", toolCallId: agent.toolCallId,
@@ -1576,7 +1632,15 @@ export class ClaudeStreamTranslator {
   }
 
   private onTaskStarted(event: ClaudeSystemEvent): void {
-    if (!event.task_id || this.activityStopped || !this.acceptTaskRun(event.task_id, event.run_id)) return;
+    if (!event.task_id) return;
+    // A shell can already be running when both of its first SDK frames
+    // arrive after Stop. Only the retained process may introduce it.
+    const shell = this.followInterruptedCommands && !event.ambient && isBackgroundCommand({
+      taskType: event.task_type,
+      command: event.tool_use_id ? this.toolInputs.get(event.tool_use_id)?.command : undefined,
+    });
+    if (this.activityStopped && !shell && !this.backgroundTasks.has(event.task_id)) return;
+    if (!this.acceptTaskRun(event.task_id, event.run_id, shell)) return;
     if (event.task_type === "local_agent" || this.agentTasks.has(event.task_id))
       this.bindAgentTask(event.task_id, event.tool_use_id, {
         ...event,
@@ -1584,7 +1648,7 @@ export class ClaudeStreamTranslator {
       });
     const priorEnd = this.agentTaskEnds.get(event.task_id);
     if (priorEnd)
-      this.settleAgentTask(event.task_id, priorEnd.status, priorEnd.error);
+      this.settleAgentTask(event.task_id, priorEnd.stopped ? "stopped" : priorEnd.status, priorEnd.error);
     if (this.terminalTaskIds.has(event.task_id)) return;
     addBoundedSet(this.taskStartedIds, event.task_id, MAX_BACKGROUND_TASK_LIFECYCLE);
     if (event.skip_transcript) addBoundedSet(this.skippedTaskRecords, event.task_id, MAX_BACKGROUND_TASK_LIFECYCLE);
@@ -1737,7 +1801,7 @@ export class ClaudeStreamTranslator {
   }
 
   private onBackgroundTasksChanged(event: ClaudeSystemEvent): void {
-    if (this.activityStopped || !Array.isArray(event.tasks)) return;
+    if (!Array.isArray(event.tasks) || (this.activityStopped && !this.followInterruptedCommands)) return;
     const now = Date.now();
     const next = new Map<string, BackgroundTask>();
     const previousOwnership = new Map(this.liveBackgroundTasks);
@@ -1749,7 +1813,12 @@ export class ClaudeStreamTranslator {
       if (!incoming || typeof incoming.task_id !== "string" || !incoming.task_id) {
         continue;
       }
-      if (!this.acceptTaskRun(incoming.task_id, incoming.run_id)) {
+      const shell = this.followInterruptedCommands && !incoming.ambient && isBackgroundCommand({
+        taskType: incoming.task_type ?? this.backgroundTaskMetadata.get(incoming.task_id)?.taskType,
+        command: this.backgroundTaskMetadata.get(incoming.task_id)?.command,
+      });
+      if (this.activityStopped && !shell && !this.backgroundTasks.has(incoming.task_id)) continue;
+      if (!this.acceptTaskRun(incoming.task_id, incoming.run_id, shell)) {
         // A stale entry names this task, but cannot remove its newer run.
         // Tasks omitted entirely still leave through the authoritative level.
         if (previousOwnership.has(incoming.task_id)) this.trackBackgroundOwnership(incoming.task_id, previousOwnership.get(incoming.task_id)!);
@@ -1818,6 +1887,16 @@ export class ClaudeStreamTranslator {
       // an ambient skip_transcript task cannot flash into history.
       if (this.taskStartedIds.has(incoming.task_id)) {
         this.ensureBackgroundTaskRecord(incoming.task_id, task);
+      }
+    }
+    // A shell can disappear without a terminal event. A later notification
+    // can still refine the outcome on the same transcript row.
+    if (this.followInterruptedCommands) {
+      for (const [id, task] of this.backgroundTasks) {
+        if (this.liveBackgroundTasks.has(id) || !isBackgroundCommand(task)) continue;
+        addBoundedSet(this.terminalTaskIds, id, MAX_BACKGROUND_TASK_LIFECYCLE);
+        if (!this.taskRecords.has(id)) continue;
+        this.settleTaskRecord(id, { status: "completed", providerStatus: "stopped" });
       }
     }
     this.backgroundTasks.clear();
@@ -2078,13 +2157,20 @@ export class ClaudeStreamTranslator {
   }
 
   private onTaskUpdated(event: ClaudeSystemEvent): void {
-    if (!event.task_id || this.activityStopped || !this.acceptTaskRun(event.task_id, event.run_id)) return;
-    // Level and edge ordering is unspecified. Once either terminal bookend has
-    // won, no later task_updated edge may mutate or reopen that lifecycle.
-    if (this.terminalTaskIds.has(event.task_id)) return;
     const status = event.patch?.status;
     const terminal =
       status === "completed" || status === "failed" || status === "killed";
+    // A surviving shell can finish before its first start or list arrives.
+    if (!event.task_id || !this.acceptTaskRun(event.task_id, event.run_id, terminal && this.followInterruptedCommands)) return;
+    // Level and edge ordering is unspecified. Once either terminal bookend has
+    // won, no later task_updated edge may mutate or reopen that lifecycle.
+    if (this.terminalTaskIds.has(event.task_id)) return;
+    if (this.activityStopped && !this.backgroundTasks.has(event.task_id) &&
+        !(terminal && this.taskRecords.has(event.task_id))) {
+      if (terminal && this.followInterruptedCommands)
+        addBoundedSet(this.terminalTaskIds, event.task_id, MAX_BACKGROUND_TASK_LIFECYCLE);
+      return;
+    }
     if (this.taskIsAmbient(event)) {
       if (terminal) this.endAmbientTask(event);
       else if (event.patch?.is_backgrounded === true && this.acceptsBackgroundEdge(event.task_id)) {
@@ -2183,8 +2269,8 @@ export class ClaudeStreamTranslator {
     if (terminal) {
       this.settleAgentTask(
         event.task_id,
-        status === "failed" || status === "killed" ? "failed" : "completed",
-        event.patch?.error,
+        status === "killed" ? "stopped" : status === "failed" ? "failed" : "completed",
+        status === "failed" ? event.patch?.error : undefined,
       );
       addBoundedSet(
         this.terminalTaskIds,
@@ -2272,7 +2358,7 @@ export class ClaudeStreamTranslator {
   }
 
   private onTaskNotification(event: ClaudeSystemEvent): void {
-    if (!event.task_id || !this.acceptTaskRun(event.task_id, event.run_id)) return;
+    if (!event.task_id || !this.acceptTaskRun(event.task_id, event.run_id, this.followInterruptedCommands)) return;
     // The SDK joins these links to the originating MCP call by tool_use_id.
     // Never guess a parent or revive a retracted call. Background completion
     // enriches that existing row, including after foreground settlement.
@@ -2291,10 +2377,8 @@ export class ClaudeStreamTranslator {
     this.bindAgentTask(event.task_id, event.tool_use_id, event);
     this.settleAgentTask(
       event.task_id,
-      event.status === "failed" || event.status === "stopped"
-        ? "failed"
-        : "completed",
-      event.status === "completed" ? undefined : event.summary,
+      event.status === "stopped" ? "stopped" : event.status === "failed" ? "failed" : "completed",
+      event.status === "failed" ? event.summary : undefined,
     );
     if (this.workflows.has(event.task_id)) {
       this.onWorkflowTaskUpdated({
@@ -2314,7 +2398,9 @@ export class ClaudeStreamTranslator {
     // row even if this completion bookend arrives without task_started (for
     // example after a transiently missed edge).
     const activeTask = this.backgroundTasks.get(event.task_id);
-    const task = activeTask ?? this.backgroundTaskMetadata.get(event.task_id);
+    // A preceding killed patch already retired the live metadata. The saved
+    // row still owns the command when this notification adds output details.
+    const task = activeTask ?? this.backgroundTaskMetadata.get(event.task_id) ?? this.taskRecords.get(event.task_id)?.task;
     const wasBackground =
       !!activeTask ||
       this.taskRecords.has(event.task_id) ||
@@ -2423,8 +2509,9 @@ export class ClaudeStreamTranslator {
       } });
   }
 
-  private agentMetadata(agent: { agentId?: string; model?: string; subagentType?: string; effort?: string }) {
+  private agentMetadata(agent: { stopped?: boolean; agentId?: string; model?: string; subagentType?: string; effort?: string }) {
     return {
+      ...(agent.stopped && { _zerosToolCompletion: "stopped" }),
       ...(agent.agentId ? { agentId: agent.agentId } : {}),
       ...(agent.model ? { resolvedModel: agent.model } : {}),
       ...(agent.subagentType ? { subagentType: agent.subagentType } : {}),
@@ -2434,25 +2521,28 @@ export class ClaudeStreamTranslator {
 
   private settleAgentTask(
     taskId: string,
-    status: "completed" | "failed",
+    outcome: "completed" | "failed" | "stopped",
     error?: string,
   ): void {
+    const stopped = outcome === "stopped";
+    const status = outcome === "failed" ? "failed" : "completed";
     if (this.agentTaskEnds.get(taskId)?.status !== "failed") {
       setBoundedMap(
         this.agentTaskEnds,
         taskId,
-        { status, error },
+        { status, stopped, error },
         MAX_BACKGROUND_TASK_LIFECYCLE,
       );
     }
     const agent = this.agentTasks.get(taskId);
     if (!agent || agent.status === "failed" || agent.status === status) return;
     agent.status = status;
+    agent.stopped = stopped;
     agent.error = error;
     const toolCallIds = new Set([agent.toolCallId, ...agent.pendingToolCallIds]);
     agent.pendingToolCallIds.clear();
     for (const tool of this.scopedTools.values()) {
-      if (toolCallIds.has(tool.id)) tool.status = status;
+      if (toolCallIds.has(tool.id)) { tool.status = status; tool.stopped = stopped; }
     }
     for (const toolCallId of toolCallIds) this.emit({
       sessionId: this.sessionId,
@@ -2570,6 +2660,7 @@ export class ClaudeStreamTranslator {
     this.pendingCompactionToolCallId = null;
     this.pendingCompactionSettled = false;
     this.manualCompactionExpected = false;
+    this.compactionSummary = [];
   }
 
   /** `system/status` — open/settle the compaction row (see onSystem). */
@@ -2580,9 +2671,10 @@ export class ClaudeStreamTranslator {
   }): void {
     if (event.status === "compacting") {
       if (this.pendingCompactionToolCallId) return; // already narrating one
-      const toolCallId = `compact-${randomUUID()}`;
+      const toolCallId = `${CLAUDE_COMPACTION_ID_PREFIX}${randomUUID()}`;
       this.pendingCompactionToolCallId = toolCallId;
       this.pendingCompactionSettled = false;
+      this.unsummarizedCompactionToolCallId = null;
       const trigger = this.manualCompactionExpected ? "manual" : "auto";
       this.manualCompactionExpected = false;
       this.emit({
@@ -2614,6 +2706,7 @@ export class ClaudeStreamTranslator {
       });
       this.pendingCompactionToolCallId = null;
       this.pendingCompactionSettled = false;
+      this.compactionSummary = [];
     } else if (
       event.compact_result === "success" &&
       !this.pendingCompactionSettled
@@ -2628,6 +2721,7 @@ export class ClaudeStreamTranslator {
           toolCallId: this.pendingCompactionToolCallId,
           title: "Context compacted",
           status: "completed",
+          ...this.takeCompactionSummary(this.pendingCompactionToolCallId),
         },
       });
     }
@@ -2808,6 +2902,9 @@ export class ClaudeStreamTranslator {
       const key = JSON.stringify([event.parent_tool_use_id ?? "", tool.tool_use_id]);
       if (this.retractedTools.has(key)) continue;
       const previous = this.scopedTools.get(key);
+      // A cancellation error cannot replace Stop. A real result already in
+      // flight can, even when the interruption arrived here first.
+      if (previous?.stopped && tool.is_error) continue;
       if (nativeTool?.name === "Monitor" && !tool.is_error && previous?.status !== "failed" &&
           resultCount === 1 && isObj(event.tool_use_result) && typeof event.tool_use_result.taskId === "string") {
         this.rememberMonitorTask(event.tool_use_result.taskId);
@@ -2822,9 +2919,11 @@ export class ClaudeStreamTranslator {
         !tool.is_error &&
         agentResult?.status === "async_launched" &&
         typeof agentResult.agentId === "string";
+      // A late launch receipt can enrich an existing child, never start one.
+      if (asyncAgent && previous?.stopped && !this.agentTasks.has(agentResult.agentId as string)) continue;
       if (
         (previous?.status === "failed" && !asyncAgent) ||
-        (previous?.status === "completed" && !tool.is_error && !agentResult)
+        (previous?.status === "completed" && !previous.stopped && !tool.is_error && !agentResult)
       )
         continue;
       // Since SDK 0.3.287 this envelope means the call is still running. Only
@@ -2854,7 +2953,7 @@ export class ClaudeStreamTranslator {
           ? (agent?.status ?? "in_progress")
           : "completed";
       if (typeof agentResult?.agentId === "string" && status !== "in_progress")
-        this.settleAgentTask(agentResult.agentId, status, agent?.error);
+        this.settleAgentTask(agentResult.agentId, agent?.stopped ? "stopped" : status, agent?.error);
       if (typeof agentResult?.agentId === "string")
         setBoundedMap(
           this.agentTasks,
@@ -2877,6 +2976,7 @@ export class ClaudeStreamTranslator {
         {
           id: toolCallId,
           announced: previous?.announced ?? false,
+          stopped: previous?.stopped && asyncAgent,
           inputComplete: previous?.inputComplete,
           resultFrameId: event.uuid,
           resultRetracted: false,
@@ -3024,6 +3124,42 @@ export class ClaudeStreamTranslator {
     this.emitBackgroundTasks();
   }
 
+  /** An explicit No can precede its tool result. Keep it distinct from a
+   * permission gate dismissed by Stop, even if the query never replies. */
+  noteCommandDenied(nativeId: string | undefined, onHost = false): void {
+    const id = nativeId && this.toolCallIdFor(nativeId);
+    if (!id) return;
+    for (const tool of this.scopedTools.values()) {
+      if (tool.id !== id || tool.commandTurn !== this.commandTurn || tool.status !== "in_progress") continue;
+      tool.denied = true;
+      // The host stops accepting updates as soon as cancellation starts.
+      if (onHost) {
+        tool.status = "failed";
+        this.emit({ sessionId: this.sessionId, update: {
+          sessionUpdate: "tool_call_update", toolCallId: id, status: "failed", rawOutput: "User denied this tool call.", content: [],
+        } });
+      }
+    }
+  }
+
+  /** An interruption can end the query without any tool results. Settle only
+   * this turn's open commands, before a late result can turn them red. */
+  private stopRunningTools(): void {
+    for (const [taskId, agent] of this.agentTasks) {
+      if (agent.status === "in_progress") this.settleAgentTask(taskId, "stopped");
+    }
+    for (const [key, tool] of this.scopedTools) {
+      if (tool.commandTurn !== this.commandTurn || tool.status !== "in_progress" ||
+          this.retractedTools.has(key) || this.detachedToolKeys.has(key)) continue;
+      tool.stopped = !tool.denied;
+      tool.status = tool.denied ? "failed" : "completed";
+      this.emit({ sessionId: this.sessionId, update: {
+        sessionUpdate: "tool_call_update", toolCallId: tool.id, status: tool.status,
+        rawOutput: tool.denied ? "User denied this tool call." : { _zerosToolCompletion: "stopped", output: "" }, content: [],
+      } });
+    }
+  }
+
   private onAssistantTool(block: ClaudeAssistantContentBlock, claudeParentId?: string, parentToolId?: string, partial = false): void {
     if (typeof block.id !== "string" || typeof block.name !== "string") return;
     const key = JSON.stringify([claudeParentId ?? "", block.id]);
@@ -3031,7 +3167,11 @@ export class ClaudeStreamTranslator {
     const previous = this.scopedTools.get(key);
     if (previous?.announced && (partial || previous.inputComplete !== false)) return;
     const toolCallId = previous?.id ?? randomUUID();
-    setBoundedMap(this.scopedTools, key, { ...previous, id: toolCallId, announced: true, inputComplete: !partial, resultFrameId: previous?.resultFrameId, status: previous?.status ?? "in_progress" }, 4_000);
+    const kind = mapToolKind(block.name);
+    setBoundedMap(this.scopedTools, key, {
+      ...previous, id: toolCallId, announced: true, inputComplete: !partial, status: previous?.status ?? "in_progress",
+      ...(kind === "execute" || kind === "subagent" ? { commandTurn: previous?.commandTurn ?? this.commandTurn } : {}),
+    }, 4_000);
     if (!claudeParentId || !this.toolCallIds.has(block.id)) this.toolCallIds.set(block.id, toolCallId);
     if (claudeParentId && !parentToolId) this.transcript.trackParent(claudeParentId, toolCallId);
     const retainedInput = retainToolInput(block.name, block.input);
@@ -3058,13 +3198,15 @@ export class ClaudeStreamTranslator {
         // renderer correlates them to this row through it.
         nativeToolCallId: block.id,
         title: describeTool(block.name, block.input),
-        kind: mapToolKind(block.name),
+        kind,
         status: previous?.status ?? "in_progress",
         rawInput: block.input,
         ...(mergeKey ? { mergeKey } : {}),
         ...(parentToolId ? { parentToolId } : {}),
       },
     });
+    // An already queued tool announcement can follow the interruption.
+    if (this.activityStopped && (kind === "execute" || kind === "subagent")) this.stopRunningTools();
     this.transcript.attachParent(block.id, toolCallId);
     if (block.name === "OfferChromeSetup" && !previous?.announced) this.emit({
       sessionId: this.sessionId, update: {
@@ -3087,6 +3229,7 @@ export class ClaudeStreamTranslator {
     const hasNativeErrors = Array.isArray(event.errors) && event.errors.some((error) => typeof error === "string" && error.trim());
     const terminalReason = typeof event.terminal_reason === "string" ? event.terminal_reason : null;
     const mappedTerminalReason = mapClaudeTerminalReason(terminalReason);
+    if (mappedTerminalReason === "cancelled" && !preserveTurnActivity) this.stopRunningTools();
     const uncheckedAuto = claudeUncheckedAutoDenials(event.permission_denials);
     // From 0.3.337 an otherwise successful run whose only problem is an action
     // Auto mode could not check ends with is_error and the reply as result.

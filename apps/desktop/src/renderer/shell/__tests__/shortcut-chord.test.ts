@@ -7,7 +7,7 @@ import {
   matchesShortcutChord,
   shortcutChordGlyph,
 } from "../shortcut-chord";
-import { SHORTCUT_CATEGORIES } from "../shortcuts-catalog";
+import { SHORTCUT_CATEGORIES } from "../../../../shared/shortcut-table";
 import { ShortcutsPalette } from "../shortcuts-palette";
 import { useShortcutsHotkey } from "../use-shortcuts-hotkey";
 

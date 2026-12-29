@@ -119,6 +119,21 @@ export async function runDesignPagesHistorySmoke({ page, check }) {
     await picker.click();
     await page.getByRole("menuitem", { name: "New page", exact: true }).click();
     await assertEmptyPage("Page 2");
+    const tool = (name) => page.getByRole("button", { name: `${name} tool`, exact: true });
+    await expect(viewport).toBeFocused();
+    await page.keyboard.press("f");
+    await expect(tool("Frame")).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
+    await picker.click();
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeFocused();
+    await picker.click();
+    await page.getByRole("menuitemradio", { name: "Page 2", exact: true }).click();
+    await expect(viewport).toBeFocused();
+    await page.keyboard.press("r");
+    await expect(tool("Rectangle")).toHaveAttribute("aria-pressed", "true");
+    await page.keyboard.press("Escape");
+    check("after a page is made or picked the canvas has its keys, after Escape the menu has them", true);
     const secondPage = (await confirmed()).activePageId;
 
     const beforeUndoCreate = await holdHistory("undo");
@@ -625,6 +640,18 @@ async function exercisePages({ page, check }) {
   await input.press("Escape");
   await expect(picker()).toHaveAccessibleName("Page: Landing screens");
   await expect(picker()).toBeFocused();
+  await picker().click();
+  await page.getByRole("menuitem", { name: "Rename page…", exact: true }).click();
+  await input.fill("Half a title");
+  const renames = () => page.evaluate(() => window.__zerosHarnessWorkbenchOperations.filter((op) => op === "design.page.rename").length);
+  const renamed = await renames();
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.active(false));
+  await expect(input).toBeHidden();
+  await page.waitForTimeout(300);
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.active(true));
+  check("leaving the tab does not save an unfinished page title", (await renames()) === renamed);
+  if (await input.count()) await input.press("Escape");
+  await expect(picker()).toHaveAccessibleName("Page: Landing screens");
   // The picker lives in the Design top bar ("directory / page"), not the panel.
   const topBar = page.locator("[data-design-directory-header]");
   const pageHeaderTitle = page.locator('[data-design-inspector-header][data-design-selection-type="Page"] [data-design-inspector-title]');

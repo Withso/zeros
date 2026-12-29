@@ -1,3 +1,4 @@
+import { workspaceWork } from "../../state/create-draft-notes";
 import { parseRemoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { RemoteRefusedError } from "../../platform/bridge/remote-unavailable";
@@ -27,6 +28,7 @@ export async function sendToRemoteChat(chatId: string | null, folder: string, te
       loaded(chatId);
     }
     await bridge.queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...(choice && sentChoice(its, choice)) });
+    workspaceWork(folder);
   } catch (error) {
     throw error instanceof RemoteRefusedError ? new Error(refusalText(error.reason)) : error;
   }

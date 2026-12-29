@@ -2,7 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
-import { isDuplicateTerminalProse, turnFailureForCard, turnFailureDisplay } from "../turn-failure";
+import { PROVIDER_OUTAGE_CODE } from "@zeros/protocol/provider-notice-policy";
+import { isDuplicateTerminalProse, turnFailureForCard, turnFailureDisplay, type TurnFailure } from "../turn-failure";
 import { resetTimeLabel, TurnFailureCard } from "../turn-failure-card";
 import { AgentNoticeText } from "../agent-notice";
 import { metaForEvent } from "../renderers/event-meta";
@@ -20,6 +21,13 @@ const notice: AgentMessage = {
 };
 
 describe("persistent turn failure card", () => {
+  it.each(["opencode", "antigravity"] as const)("keeps the %s API key rejection in the agent's words", provider => {
+    const message = "Invalid API key provided.";
+    const failure = turnFailureForCard({ events: [{ ...notice, message }], turnId: "u1", provider });
+    expect(failure?.message).toBe(message);
+    expect(failure?.title).toBeUndefined();
+  });
+
   it.each([
     ["ExpiredTokenException: The security token included in the request is expired", "Refresh your AWS credentials"],
     ["UnrecognizedClientException: The security token included in the request is invalid", "Refresh your AWS credentials"],
@@ -45,6 +53,37 @@ describe("persistent turn failure card", () => {
       expect(failure.remedy).toBeUndefined();
       expect(failure.message).toContain(message);
     });
+  it.each([
+    ["auth-required", "Google Cloud credentials expired or invalid · API Error: 401 Request had invalid authentication credentials.",
+      "Run gcloud auth application-default login in a terminal", "Open Claude settings"],
+    ["protocol-error", "Google Cloud authentication failed · if credentials are current, check GCP IAM permissions and Vertex AI model access · API Error: 403 This model requires data sharing to be enabled for your project.",
+      "This model requires data sharing to be enabled for your project.", "Open Claude settings"],
+    ["protocol-error", "The model claude-opus-5-5 is not available on your vertex deployment. Try --model to switch to claude-opus-5, or ask your admin to enable this model.",
+      "Newer models need the region global, us or eu.", "Choose another model"],
+    ["protocol-error", "No projectId was given and it could not be resolved from credentials.", "Add a project ID in Claude settings", "Open Claude settings"],
+  ])("explains a Google Cloud %s and offers what fixes it: %s", (kind, message, detail, action) => {
+    const failure = turnFailureForCard({ events: [], turnId: "u1", provider: "claude", status: "failed",
+      fallback: { kind, message: `Google Cloud Vertex AI: ${message}` } as never })!;
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onReconnect: vi.fn(), onChooseModel: vi.fn(), onRetry: vi.fn() }));
+    expect(html).toContain(detail);
+    expect(html).toContain(action);
+    expect(html).toContain("Open Claude settings");
+    expect(html).toContain("Retry");
+    expect(html).not.toMatch(/API Error|--model|IAM|Sign in|new chat/);
+  });
+  it.each([
+    ["Could not load Google Cloud credentials · Could not load the default credentials.", "Google Cloud credentials need attention"],
+    ["Google Cloud authentication failed · check GCP IAM permissions · API Error: 403 Permission denied.", "Google Cloud refused the request"],
+  ])("recognizes Google Cloud turned on in Claude's own settings: %s", (message, title) => {
+    expect(turnFailureForCard({ events: [], turnId: "u1", provider: "claude", status: "failed",
+      fallback: { kind: "auth-required", message } as never })).toMatchObject({ remedy: "vertex", title });
+  });
+  it("keeps other Google Cloud errors on their own cards", () => {
+    const failure = turnFailureForCard({ events: [{ ...notice, message: "Google Cloud Vertex AI: This image format is not supported" }],
+      turnId: "u1", provider: "claude" })!;
+    expect(failure.remedy).toBeUndefined();
+    expect(failure.message).toContain("This image format is not supported");
+  });
   it("offers a model picker for a saved model without a Bedrock mapping", () => {
     const message = "This model is unavailable on Amazon Bedrock. Choose another Claude model.";
     const failure = turnFailureForCard({ events: [], turnId: "u1", provider: "claude",
@@ -326,6 +365,65 @@ it.each(["apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationS
   }
 });
 
+describe("a company's outage", () => {
+  const outage = (extra: Partial<Extract<AgentMessage, { kind: "error_notice" }>> = {}): AgentMessage => ({
+    ...notice, message: "Codex is temporarily unavailable: Selected model is at capacity.", code: PROVIDER_OUTAGE_CODE,
+    turnFailure: { turnId: "u1", kind: "rate-limited" }, ...extra,
+  } as AgentMessage);
+  const card = (failure: TurnFailure, props = {}) => {
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn(), onRetryNewChat: vi.fn(), ...props }));
+    return { html, links: [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>(?:<svg.*?<\/svg>)?([^<]*)/g)].map(([, href, label]) => [href, label.trim()]) };
+  };
+
+  it.each([
+    ["claude", "https://status.claude.com", "Check Claude’s status"],
+    ["codex", "https://status.openai.com", "Check OpenAI’s status"],
+    ["cursor", "https://status.cursor.com", "Check Cursor’s status"],
+  ] as const)("links the status page of %s after Retry, in Local and Cloud", (provider, href, label) => {
+    const local = turnFailureForCard({ events: JSON.parse(JSON.stringify([outage()])), turnId: "u1", provider, status: "failed" })!;
+    const cloud = turnFailureForCard({ events: [outage({ code: undefined, message: "The provider could not be reached or is temporarily unavailable. Try again later.",
+      cloud: { source: "provider", provider, reason: "provider-unavailable" }, turnFailure: { turnId: "u1", kind: "transport-closed" } })], turnId: "u1", status: "failed" })!;
+    expect(cloud.message).toBe(`${{ claude: "Claude", codex: "Codex", cursor: "Cursor" }[provider]} could not be reached or is temporarily unavailable. Try again later.`);
+    for (const [failure, folder] of [[local, "/repo"], [cloud, "cloud://org/ws"]] as const) {
+      const { html, links } = card(failure, { folder });
+      expect(links).toEqual([[href, label]]);
+      expect(html).toMatch(/target="_blank"/);
+      expect(html.indexOf("Retry")).toBeLessThan(html.indexOf(label));
+    }
+  });
+
+  it("offers the link before the saved notice arrives", () => {
+    const failure = turnFailureForCard({ events: [], turnId: "u1", provider: "codex", status: "failed",
+      fallback: { kind: "rate-limited", stage: "prompt", message: "Codex is temporarily unavailable: busy", providerCode: PROVIDER_OUTAGE_CODE } })!;
+    expect(card(failure).links).toEqual([["https://status.openai.com", "Check OpenAI’s status"]]);
+  });
+
+  it("shows one link when Claude's own words already have it", () => {
+    const failure = turnFailureForCard({ events: [outage({
+      message: "Claude is temporarily unavailable: API Error: Repeated 529 Overloaded errors. If it persists, check https://status.claude.com",
+      turnFailure: { turnId: "u1", kind: "transport-closed" } })], turnId: "u1", provider: "claude", status: "failed" })!;
+    expect(card(failure).links).toEqual([["https://status.claude.com", "https://status.claude.com"]]);
+  });
+
+  it.each([
+    ["a usage limit", { kind: "rate-limited" }, undefined],
+    ["a sign-in", { kind: "auth-required" }, undefined],
+    ["a lost connection", { kind: "transport-closed" }, undefined],
+    ["a cloud usage limit", { kind: "rate-limited" }, "rate-limited"],
+    ["a cloud sign-in", { kind: "auth-required" }, "auth-required"],
+  ] as const)("shows no status link for %s", (_, turnFailure, reason) => {
+    const failure = turnFailureForCard({ events: [outage({ code: undefined, turnFailure: { turnId: "u1", ...turnFailure },
+      ...(reason ? { cloud: { source: "provider", provider: "claude", reason } } : {}) })], turnId: "u1", provider: "claude", status: "failed" })!;
+    expect(card(failure).links).toEqual([]);
+  });
+
+  it("shows no link in a transcript the viewer can't act in, or for an agent without a known page", () => {
+    const failure = turnFailureForCard({ events: [outage()], turnId: "u1", provider: "codex", status: "failed" })!;
+    expect(card(failure, { readOnly: true }).links).toEqual([]);
+    expect(card(turnFailureForCard({ events: [outage()], turnId: "u1", provider: "opencode", status: "failed" })!).links).toEqual([]);
+  });
+});
+
 describe("Cursor rate-limit card", () => {
   const limited = (retryAt?: number): AgentMessage => ({
     ...notice, message: "Cursor rate limit: Cursor is rate-limiting requests. 0 of 50 requests left in this window. Retry is available when it resets.",
@@ -381,4 +479,56 @@ it("labels Retry as Continue turn on the grey notice when the provider continues
   expect(html).toContain("Continue turn");
   expect(html).toContain("bg-bg2");
   expect(renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn() }))).not.toContain("Continue turn");
+});
+
+describe("a usage limit whose reset is known", () => {
+  const at = Date.now() + 90 * 60_000;
+  const limited = (patch: Record<string, unknown> = {}): AgentMessage => ({
+    ...notice, message: "Claude rate limit: You've hit your session limit", turnFailure: { turnId: "u1", kind: "rate-limited" }, limitResetsAt: at, ...patch,
+  }) as AgentMessage;
+  const render = (failure: TurnFailure, props: Partial<Parameters<typeof TurnFailureCard>[0]> = {}) => {
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn(), onRetryNewChat: vi.fn(), ...props }));
+    return { html, buttons: [...html.matchAll(/<button[^>]*>([^<]*)/g)].map(match => match[1]!.trim()) };
+  };
+  const actions = (waiting: boolean) => ({ waiting, start: vi.fn(), cancel: vi.fn() });
+
+  it.each(["claude", "codex"])("offers Resume in Retry's place until the reset, then only Cancel (%s)", (provider) => {
+    const failure = turnFailureForCard({ events: [limited()], turnId: "u1", provider })!;
+    expect(failure).toMatchObject({ limitResetsAt: at, remedy: "usage" });
+    expect(render(failure, { resume: actions(false) }).buttons).toEqual([`Resume at ${resetTimeLabel(at)}`, "Retry in new chat"]);
+    const waiting = render(failure, { resume: actions(true) });
+    expect(waiting.buttons).toEqual(["Cancel"]);
+    expect(waiting.html).toContain(`Resumes at ${resetTimeLabel(at)}. Keep Zeros open.`);
+    // No later message to resume from here: another device's, or an older turn of the chat.
+    expect(render(failure).buttons).toEqual(["Retry", "Retry in new chat"]);
+    const readOnly = render(failure, { readOnly: true, resume: actions(false) });
+    expect(readOnly.buttons).toEqual([]);
+    expect(readOnly.html).toContain(`Resets at ${resetTimeLabel(at)}.`);
+  });
+
+  it("falls back to Retry after the reset, and to the old card without a time", () => {
+    const past = turnFailureForCard({ events: [limited({ limitResetsAt: Date.now() - 1_000 })], turnId: "u1", provider: "claude" })!;
+    expect(render(past, { resume: actions(false) }).buttons).toEqual(["Retry", "Retry in new chat"]);
+    // Due, but this Mac was offline: still waiting.
+    expect(render(past, { resume: actions(true) }).buttons).toEqual(["Cancel"]);
+    const unknown = turnFailureForCard({ events: [limited({ limitResetsAt: undefined })], turnId: "u1", provider: "claude" })!;
+    expect(unknown).not.toHaveProperty("limitResetsAt");
+    expect(render(unknown).buttons).toEqual(["Retry", "Retry in new chat"]);
+  });
+
+  it("names the agent in a cloud workspace, and reads the time from the failed send when no notice was saved", () => {
+    const cloud = { source: "provider", provider: "codex", reason: "rate-limited" } as const;
+    expect(turnFailureForCard({ events: [limited({ cloud, message: "The provider's usage or rate limit was reached. Try again later." })], turnId: "u1" }))
+      .toMatchObject({ message: "Codex's usage limit was reached.", limitResetsAt: at });
+    expect(turnFailureForCard({ events: [limited({ cloud, limitResetsAt: undefined })], turnId: "u1" })!.message)
+      .toBe("The provider's usage or rate limit was reached. Try again later.");
+    expect(turnFailureForCard({ events: [], turnId: "u1", provider: "claude", fallback: { kind: "rate-limited", message: "limit", limitResetsAt: at } as never }))
+      .toMatchObject({ limitResetsAt: at });
+  });
+
+  it("is never read from another agent's or another kind of failure", () => {
+    expect(turnFailureForCard({ events: [limited()], turnId: "u1", provider: "cursor" })).not.toHaveProperty("limitResetsAt");
+    expect(turnFailureForCard({ events: [limited({ code: PROVIDER_OUTAGE_CODE })], turnId: "u1", provider: "codex" })).not.toHaveProperty("limitResetsAt");
+    expect(turnFailureForCard({ events: [limited({ turnFailure: { turnId: "u1", kind: "auth-required" } })], turnId: "u1", provider: "claude" })).not.toHaveProperty("limitResetsAt");
+  });
 });

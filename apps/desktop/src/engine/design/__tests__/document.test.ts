@@ -1,3 +1,4 @@
+import { createDesignWebDocumentState, mutateDesignNodeStyles } from "@zeros/design-web";
 import { useLegacyDesignStorage } from "./storage-fixtures";
 import { parseCanvasFixture, writeDesignFixtureFile as writeFile } from "./storage-fixtures";
 import { encodeCanvasFile } from "../canvas-file";
@@ -17,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   captureDesignFrameRestorePoint,
   createDesignFrame,
+  createDesignPage,
   transferDesignNode,
   restoreDesignFrameChanges,
   deleteDesignFrame,
@@ -69,6 +71,42 @@ describe("design document", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it.each(["frame", "canvas", "clipboard"])("carries just the copied subtree's styles to %s", async kind => {
+    const from = await createDesignFrame(root, { title: "From" });
+    const to = await createDesignFrame(root, { title: "To" });
+    const source = '<!doctype html><html><head><style>[data-oid=page]{color:teal;font-family:serif;background:red}' +
+      '[data-oid=page] > [data-oid=card]{padding:11px}[data-oid=card] b{margin:0}' +
+      '@media screen{[data-oid=label]{font-size:18px}}[data-oid=other]{opacity:.5}</style></head>' +
+      '<body><main data-oid="page"><div data-oid="card"><b data-oid="label">Text</b></div><aside data-oid="other">Stay</aside></main></body></html>';
+    const sourcePath = path.join(root, DESIGN_DIRECTORY_NAME, from.file);
+    await writeFile(sourcePath, source);
+    const { sourceVersion } = await readDesignFrameRenderIdentity(root, from.file);
+    if (kind === "clipboard") await writeFile(sourcePath, source.replace("teal", "navy"));
+    const before = await captureDesignFrameRestorePoint(root, to.file);
+    const copy = await transferDesignNode(root, {
+      frame: from.file, sourceVersion,
+      nodeId: "card", duplicateNodeId: "copy",
+      ...(kind === "clipboard" ? { cutSource: source } : {}),
+      ...(kind === "canvas" ? {} : { destinationFrame: to.file,
+        destinationSourceVersion: (await readDesignFrameRenderIdentity(root, to.file)).sourceVersion,
+        parentId: "::zeros-document-body" }),
+      geometry: { x: 800, y: 50, w: 100, h: 80, z: 1 },
+    });
+    const saved = (await captureDesignFrameRestorePoint(root, copy.frame)).source;
+    expect(saved).toContain('[data-oid="copy"]{padding:11px}');
+    const state = createDesignWebDocumentState({ documentId: "copy", entryFile: "index.html", files: { "index.html": saved } });
+    const edited = mutateDesignNodeStyles(state, { nodeId: "copy", styles: { padding: null } });
+    expect(edited.files["index.html"]).not.toContain("padding:11px");
+    expect(saved).toContain('[data-oid="copy"] b{margin:0}');
+    expect(saved).toContain('@media screen{[data-oid="copy-label"]{font-size:18px}}');
+    expect(saved).toMatch(/color:\s*teal/);
+    expect(saved).toMatch(/font-family:\s*serif/);
+    expect(saved).not.toMatch(/opacity:\.5|background:red|data-oid=page/);
+    await restoreDesignFrameChanges(root, copy.changes, "undo");
+    expect(await captureDesignFrameRestorePoint(root, to.file)).toEqual(before);
+    expect(await readFile(sourcePath, "utf8")).toBe(kind === "clipboard" ? source.replace("teal", "navy") : source);
+  });
+
   it.each(["canvas", "frame"])("copies a nested layer to %s without changing its original, with exact undo", async destination => {
     const from = await createDesignFrame(root, { title: "Source" });
     const to = await createDesignFrame(root, { title: "Destination" });
@@ -91,6 +129,36 @@ describe("design document", () => {
     expect(await captureDesignFrameRestorePoint(root, to.file)).toEqual(beforeTo);
     await restoreDesignFrameChanges(root, copy.changes, "redo");
     expect((await captureDesignFrameRestorePoint(root, copy.frame)).source).toContain('data-oid="copy"');
+  });
+
+  it("numbers copies on their page while keeping file names independent of display titles", async () => {
+    const original = await createDesignFrame(root, { title: "Task" });
+    const first = await duplicateDesignFrame(root, original.file);
+    const second = await duplicateDesignFrame(root, first.file);
+    const third = await duplicateDesignFrame(root, second.file);
+    const fourth = await duplicateDesignFrame(root, original.file);
+    expect([first.title, second.title, third.title, fourth.title]).toEqual([
+      "Task copy", "Task copy 2", "Task copy 3", "Task copy 4",
+    ]);
+    expect(first.file).toBe("page-1/task-copy.html");
+    expect(second.file).toBe("page-1/task-copy-copy.html");
+    expect(fourth.file).toBe("page-1/task-copy-2.html");
+    expect((await captureDesignFrameRestorePoint(root, third.file)).source).toContain("<title>Task copy 3</title>");
+    const other = await createDesignPage(root, { title: "Review" });
+    expect((await duplicateDesignFrame(root, original.file, { pageId: other.id })).title).toBe("Task copy");
+    await renameDesignFrame(root, first.file, "Today");
+    expect(await listDesignFrames(root)).toContainEqual(expect.objectContaining({ file: first.file, title: "Today" }));
+  });
+
+  it("leaves space for the number when a frame already has a full-length title", async () => {
+    const original = await createDesignFrame(root, { title: "T".repeat(120) });
+    const first = await duplicateDesignFrame(root, original.file);
+    const second = await duplicateDesignFrame(root, first.file);
+    const third = await duplicateDesignFrame(root, second.file);
+    expect(first.title).toMatch(/ copy$/);
+    expect(second.title).toMatch(/ copy 2$/);
+    expect(third.title).toMatch(/ copy 3$/);
+    for (const copy of [first, second, third]) expect(copy.title.length).toBeLessThanOrEqual(120);
   });
 
   it("places a duplicate beside its original, past any frame in the way", async () => {

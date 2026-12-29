@@ -337,3 +337,34 @@ describe("the owner's commands for an archived workspace", () => {
     expect(getWorkspaceById(w.own)).toBeNull();
   }, 60_000);
 });
+
+it("asks old and new clients about an ignored checkout before anything stops", async () => {
+  const w = await world();
+  git(w.folder, "init", "-q", "backend");
+  writeFileSync(join(w.folder, "backend/own"), "mine");
+  writeFileSync(join(w.folder, ".gitignore"), "backend/\n");
+  const old = asked(await w.archive("arun"));
+  expect(old).toMatchObject({ kind: "submodules", names: ["backend"] });
+  expect(old).not.toHaveProperty("loss");
+  const detailed = asked(await w.archive("arun", { details: true }));
+  expect(detailed).toMatchObject({ kind: "submodules", names: ["backend"], loss: { files: 1, commits: 0 } });
+  expect(existsSync(w.folder)).toBe(true);
+  expect(await w.archive("arun", { details: true, confirmed: [detailed.confirm] })).toMatchObject({ ok: true, result: { archivedAt: expect.any(Number) } });
+});
+
+it("runs the archive script only once when it creates work requiring an answer", async () => {
+  const w = await world(), log = join(w.parent, "count");
+  await w.permit();
+  w.settings(`[scripts]\narchive="echo run >> ${inScript(log)}; git init -q backend; echo work > backend/new"\n`);
+  const first = asked(await w.archive("arun", { details: true }));
+  expect(first.kind).toBe("submodules");
+  await w.must(w.archive("arun", { details: true, confirmed: [first.confirm] }));
+  expect(readFileSync(log, "utf8")).toBe("run\n");
+}, 60_000);
+
+it("checks a remote workspace while it stays open", async () => {
+  const w = await world();
+  expect(await w.archive("arun", { details: true, checkOnly: true })).toMatchObject({ ok: true, result: { checked: true } });
+  expect(existsSync(w.folder)).toBe(true);
+  expect(getWorkspaceLifecycle(w.own)).toBeNull();
+});

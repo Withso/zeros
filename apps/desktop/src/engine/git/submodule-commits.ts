@@ -18,13 +18,13 @@ async function dataFolders(folder: string): Promise<string[]> {
 
 /** Submodules with commits or stashes that exist nowhere else. They lie in the checkout's own Git folder and go with it.
  * `start` finds the commit the workspace began at: what it names for submodules was fetched, and isn't the person's own. */
-export async function submodulesWithOwnCommits(checkout: string, start: () => Promise<string>): Promise<string[]> {
+export async function submodulesWithOwnCommits(checkout: string, start: () => Promise<string>, signal?: AbortSignal): Promise<string[]> {
   const found = checkoutOf(checkout), folders = found ? await dataFolders(found.modules) : [];
   if (!found || !folders.length) return [];
   const root = await realpath(found.root);
   // The data is named directly. --work-tree: without it Git stops when the submodule's own folder has gone.
   const git = (data: string, ...args: string[]) => runFile("git", ["--git-dir=" + data, "--work-tree=" + data, ...args],
-    { cwd: data, env: { ...process.env, GIT_NO_LAZY_FETCH: "1" }, timeoutMs: 30_000, maxBufferBytes: 256 * 1024 * 1024 }).then(result => result.stdout);
+    { cwd: data, env: { ...process.env, GIT_NO_LAZY_FETCH: "1" }, signal, timeoutMs: 30_000, maxBufferBytes: 256 * 1024 * 1024 }).then(result => result.stdout);
   const named = (listing: string) => listing.split("\0").flatMap(row => /^160000 commit ([0-9a-f]+)\t/.exec(row)?.[1] ?? []);
   const own: string[] = [];
   const look = async (data: string, fetched: string[]): Promise<void> => {
@@ -42,7 +42,7 @@ export async function submodulesWithOwnCommits(checkout: string, start: () => Pr
     }
     for (const folder of nested) await look(folder, inner);
   };
-  const listed = await runGitRead(checkout, ["ls-tree", "-r", "-z", await start()], { timeoutMs: 30_000, maxBufferBytes: 256 * 1024 * 1024 });
+  const listed = await runGitRead(checkout, ["ls-tree", "-r", "-z", await start()], { signal, timeoutMs: 30_000, maxBufferBytes: 256 * 1024 * 1024 });
   for (const data of folders) await look(data, named(listed.stdout));
   return own.sort();
 }

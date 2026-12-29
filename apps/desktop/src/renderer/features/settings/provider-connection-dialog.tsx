@@ -1,4 +1,4 @@
-import { CustomProvidersSection, type ClaudeBedrock } from "./custom-providers-section";
+import { CustomProvidersSection, type ClaudeRouteOption } from "./custom-providers-section";
 import type { ManageProvider } from "./custom-provider-form";
 import React from "react";
 import { Check } from "lucide-react";
@@ -26,7 +26,7 @@ export function ProviderConnectionDialog({
   busy,
   children,
   methodOptions,
-  bedrock, codexProviders, scopeKey = "local",
+  claudeRoutes, codexProviders, scopeKey = "local",
 }: {
   provider: string;
   name: string;
@@ -37,13 +37,13 @@ export function ProviderConnectionDialog({
   connected: boolean;
   connectedIdentity?: string;
   busy: boolean;
-  bedrock?: ClaudeBedrock;
+  claudeRoutes?: ClaudeRouteOption[];
   codexProviders?: ManageProvider;
   scopeKey?: string;
   children: React.ReactNode;
   methodOptions?: Array<{ id: ConnectionMethod; label: string; description: string }>;
 }) {
-  const selected = bedrock?.selected ? "bedrock" : method;
+  const selected = claudeRoutes?.find((route) => route.selected)?.id ?? method;
   const methods = methodOptions ?? [
     {
       id: "account" as const,
@@ -127,7 +127,7 @@ export function ProviderConnectionDialog({
               </section>
             ))}
           </div>
-          {open && (bedrock || codexProviders) && <CustomProvidersSection key={scopeKey} scopeKey={scopeKey} manage={codexProviders} bedrock={bedrock} />}
+          {open && (claudeRoutes || codexProviders) && <CustomProvidersSection key={scopeKey} scopeKey={scopeKey} manage={codexProviders} claudeRoutes={claudeRoutes} />}
         </DialogBody>
       </DialogContent>
     </Dialog>

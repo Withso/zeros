@@ -42,6 +42,17 @@ describe("design layer labels", () => {
     ).toBe("Vector Path");
   });
 
+  it("takes an inline tag without words for the shape it draws", () => {
+    expect(designRuntimeLayerLabel({ tag: "span", text: null, children: [] })).toBe("Frame");
+    expect(designRuntimeLayerLabel({ tag: "i", text: "", textEditable: true })).toBe("Frame");
+    expect(designRuntimeLayerLabel({ tag: "span", text: "3", children: [] })).toBe("Text");
+    // Its words may be in the layers inside, or not known here.
+    expect(designRuntimeLayerLabel({ tag: "span", text: null, children: [{}] })).toBe("Text");
+    expect(designRuntimeLayerLabel({ tag: "span", text: null, textEditable: false })).toBe("Text");
+    expect(designRuntimeLayerLabel({ tag: "span" })).toBe("Text");
+    expect(designRuntimeLayerLabel({ tag: "p", text: "", textEditable: true })).toBe("Text");
+  });
+
   it("recognizes direct leaf text without exposing its content as the name", () => {
     expect(
       designRuntimeLayerLabel({

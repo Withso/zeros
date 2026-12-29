@@ -20,6 +20,8 @@ import {
 import { spawnStdioAgent } from "../shared/stdio-process";
 import type { AcpLaunchContext, AcpProviderDescriptor } from "./descriptor";
 import { resolveAcpRuntime } from "./runtime";
+import { JsonRpcRequestError } from "../shared/jsonrpc";
+import { acpRequestFailure } from "./failure";
 import { AcpSession } from "./session";
 
 export {
@@ -120,6 +122,7 @@ export function createAcpAdapter(
       slots.get(slot.executionId) !== slot ||
       !slot.native ||
       slot.native.busy ||
+      slot.native.backgroundCommands?.hasWork ||
       slot.native.workingChildren.size
     )
       return;
@@ -214,6 +217,8 @@ export function createAcpAdapter(
     } catch (error) {
       await session.close();
       if (slot.native === session) slot.native = undefined;
+      if (error instanceof JsonRpcRequestError)
+        throw acpRequestFailure(error, agentId, slot.resumeId ? "loadSession" : "newSession");
       throw error;
     }
   }
@@ -221,7 +226,7 @@ export function createAcpAdapter(
   function live(id: string): Promise<AcpSession> {
     const slot = requireSlot(id);
     if (slot.opening) return slot.opening;
-    if (slot.native && (!slot.restart || slot.native.busy))
+    if (slot.native && (!slot.restart || slot.native.busy || slot.native.backgroundCommands?.hasWork))
       return Promise.resolve(slot.native);
     slot.opening = open(slot).finally(() => {
       slot.opening = undefined;
@@ -316,6 +321,23 @@ export function createAcpAdapter(
     acceptsGatewayPrefixLength: true,
     capabilityPorts: {
       account: provider.account,
+      backgroundWork: provider.backgroundCommands && !ctx.onHost ? {
+        stopTask: async ({ sessionId, taskId }) => {
+          const commands = slots.get(sessionId)?.native?.backgroundCommands;
+          if (!commands) throw new Error("This command is no longer running.");
+          await commands.stop(taskId);
+        },
+        readTaskOutput: async ({ sessionId, taskId }) => {
+          const commands = slots.get(sessionId)?.native?.backgroundCommands;
+          if (!commands) throw new Error("This task's output is no longer available.");
+          return commands.output(taskId);
+        },
+        promptAdmission: ({ sessionId }) => {
+          const slot = slots.get(sessionId);
+          if (slot?.native?.backgroundCommands?.hasWork) return slot.restart ? "restart" : "reuse";
+          return undefined;
+        },
+      } : undefined,
       conversation: {
         forkProviderBinding: async (opts) => {
           if (opts.providerBinding.providerId !== agentId)
@@ -460,8 +482,11 @@ export function createAcpAdapter(
         if (slot.admission === admission) slot.admission = undefined;
       }
     },
-    cancel: async ({ sessionId }: { sessionId: string }) => {
+    cancel: async ({ sessionId, foregroundPrompt }: Parameters<AgentAdapter["cancel"]>[0]) => {
       const slot = slots.get(sessionId);
+      if (slot?.native?.backgroundCommands?.hasWork && !foregroundPrompt && !slot.admission && !slot.native.busy) {
+        return slot.native.backgroundCommands.stopAll();
+      }
       slot?.admission?.abort();
       slot?.native?.cancel();
     },

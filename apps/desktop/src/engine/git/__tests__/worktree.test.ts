@@ -38,7 +38,7 @@ import {
   backupWorkspaceSettings,
   workspaceSettingsBackupPath,
 } from "../../settings/workspace-settings-backup";
-import { readSettingsLayer } from "../../settings/store";
+import { readSettingsLayer, writeSettingsLayer } from "../../settings/store";
 import { worktreeSeedPath } from "../../db/paths";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -76,8 +76,8 @@ import {
   migrateWorktreesToNewRoot,
 } from "..";
 import { workspacePushEnvironment } from "../workspace-push-default";
-import { adoptExistingWorktree } from "../cross-tool";
-import { upsertRepoByRoot } from "../../db/projects";
+import { adoptExistingWorktree, createWorkspaceFromBranch } from "../cross-tool";
+import { projectForRoot, upsertRepoByRoot } from "../../db/projects";
 import { openZerosDb } from "../../db/database";
 import { upsertChatMessage, windowChatMessages } from "../../db/messages";
 import {
@@ -91,6 +91,7 @@ import {
   deleteWorkspaceRow,
   finishWorkspaceLifecycle,
   getWorkspaceLifecycle,
+  getWorkspaceByBranch,
   getWorkspaceMeta,
   insertWorkspace,
   setWorkspaceMeta,
@@ -102,6 +103,9 @@ import { DESIGN_MODE_TRANSITION_META_KEY } from "../design-mode";
 import { withWorkspaceGitMutation } from "../mutation-lock";
 import {
   pruneOrphanArchiveSnapshots,
+  reconnectRepository,
+  restoreWorkspaceContext,
+  repositoryRemovalWorkspaces,
   recoverMissingWorkspace,
   getWorkspaceRecoveryInfo,
   locateWorkspaceFolder,
@@ -187,6 +191,392 @@ describe("worktree lifecycle (integration)", () => {
     } catch {
       /* best effort */
     }
+  });
+
+  it("distinguishes a missing volume from a missing checkout, without touching cloud rows", async () => {
+    const a = await createWorkspace({ repoRoot });
+    const offline = "/Volumes/Backup/repo";
+    const db = openZerosDb();
+    db.prepare("UPDATE workspaces SET repo_root = ? WHERE id = ?").run(offline, a.workspaceId);
+    expect(await getWorkspaceRecoveryInfo(a.workspaceId)).toMatchObject({ action: "repository", disk: "Backup" });
+    db.prepare("UPDATE workspaces SET placement = 'cloud', organization_id = 'org' WHERE id = ?").run(a.workspaceId);
+    expect(await getWorkspaceRecoveryInfo(a.workspaceId)).toMatchObject({ action: "none", deletable: false });
+  });
+
+  it("keeps a repository on a disconnected disk at startup, even without a native registration", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    const offline = path.join(workdir, "Backup", "api");
+    upsertRepoByRoot({ repoRoot, repoSlug: "api" });
+    openZerosDb().exec("UPDATE repos SET added_at = 1");
+    const projects = [{ repoRoot: offline, repoSlug: "api" }, { repoRoot, repoSlug: "api" }];
+    expect(await service.handle("project.bulkUpsert", { projects })).toMatchObject({ skippedRoots: [] });
+    closeState();
+    expect(projectForRoot(offline)?.repoSlug).toBe("api");
+    expect(projectForRoot(repoRoot)?.repoSlug).toBe("api");
+  });
+
+  it("repairs only pointers to the moved repository, including outside worktrees, by atomic replacement", async () => {
+    const a = await createWorkspace({ repoRoot });
+    const external = path.join(workdir, "external"), foreign = path.join(workdir, "foreign");
+    await execFileAsync("git", ["-C", repoRoot, "worktree", "add", external, "-b", "external"]);
+    await execFileAsync("git", ["clone", "-q", repoRoot, foreign]);
+    const elsewhere = path.join(workdir, "elsewhere");
+    await execFileAsync("git", ["-C", foreign, "worktree", "add", elsewhere, "-b", "elsewhere"]);
+    const stale = path.join(repoRoot, ".git", "worktrees", "elsewhere");
+    await mkdir(stale);
+    const untouched = path.join(elsewhere, ".git");
+    const original = await readFile(untouched, "utf8");
+    await writeFile(path.join(stale, "gitdir"), untouched);
+    await writeFile(path.join(stale, "commondir"), "../..");
+    await writeFile(path.join(stale, "HEAD"), "ref: refs/heads/main\n");
+    const moved = path.join(workdir, "new");
+    await rename(repoRoot, moved);
+    const file = path.join(a.path, ".git");
+    const before = await stat(file);
+    expect(await reconnectRepository(a.workspaceId, moved, () => false)).toMatchObject({ status: "repaired" });
+    expect.soft(await readFile(untouched, "utf8")).toBe(original);
+    expect(await readFile(path.join(external, ".git"), "utf8")).toContain(moved);
+    expect((await stat(file)).ino).not.toBe(before.ino);
+  });
+
+  it("finishes a moved repository with empty and partial pointers only when the back links agree", async () => {
+    const a = await createWorkspace({ repoRoot }), b = await createWorkspace({ repoRoot });
+    const moved = path.join(workdir, "new");
+    await rename(repoRoot, moved);
+    const file = path.join(b.path, ".git");
+    await writeFile(path.join(a.path, ".git"), "");
+    await writeFile(file, "gitdir: /unrelated/.git/worktrees/foreign");
+    const choose = () => reconnectRepository(a.workspaceId, moved, () => false);
+    expect(await choose()).toMatchObject({ status: "different" });
+    expect(await readFile(path.join(a.path, ".git"), "utf8")).toBe("");
+    await writeFile(file, "gitdir: " + moved + "/.git/worktr");
+    expect(await choose()).toMatchObject({ status: "repaired", count: 2 });
+    for (const ws of [a, b]) expect(getWorkspace(ws.workspaceId).present).toBe(true);
+  });
+
+  it("does not mistake a valid Git directory for a partial pointer to the moved repository", async () => {
+    const a = await createWorkspace({ repoRoot });
+    const other = path.join(workdir, "other"), moved = other + "-folder";
+    await execFileAsync("git", ["init", "-q", "--bare", other]);
+    await rename(repoRoot, moved);
+    const file = path.join(a.path, ".git");
+    await writeFile(file, `gitdir: ${other}`);
+    expect(await reconnectRepository(a.workspaceId, moved, () => false)).toMatchObject({ status: "different" });
+    expect(await readFile(file, "utf8")).toBe(`gitdir: ${other}`);
+  });
+
+  it("repairs a workspace whose disk returns after its repository was moved", async () => {
+    const a = await createWorkspace({ repoRoot }), b = await createWorkspace({ repoRoot });
+    const moved = path.join(workdir, "new"), away = path.join(workdir, "offline");
+    await rename(b.path, away);
+    await rename(repoRoot, moved);
+    expect(await reconnectRepository(a.workspaceId, moved, () => false)).toMatchObject({ status: "repaired", count: 1 });
+    await rename(away, b.path);
+    expect(await getWorkspaceRecoveryInfo(b.workspaceId)).toMatchObject({ action: "repository" });
+    expect(await reconnectRepository(b.workspaceId, moved, () => false)).toMatchObject({ status: "repaired", count: 1 });
+    expect(getWorkspace(b.workspaceId)).toMatchObject({ repoRoot: moved, present: true });
+    expect(projectForRoot(moved)).not.toBeNull();
+  });
+
+  it("moves settings into an empty re-added repository and leaves a single project on restart", async () => {
+    const a = await createWorkspace({ repoRoot });
+    upsertRepoByRoot({ repoRoot });
+    await execFileAsync("git", ["-C", repoRoot, "remote", "remove", "origin"]);
+    opSettingsWrite("repo-local", { workspaces: { path: workdir } }, repoRoot);
+    const moved = path.join(workdir, "new");
+    await rename(repoRoot, moved);
+    upsertRepoByRoot({ repoRoot: moved, name: "Added", repoSlug: "new" });
+    expect(await reconnectRepository(a.workspaceId, moved, () => false)).toMatchObject({ status: "repaired" });
+    closeState();
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(moved);
+    await service.handle("project.bulkUpsert", { projects: [{ repoRoot }, { repoRoot: moved, name: "Added" }] });
+    expect(await service.handle("project.list", {})).toMatchObject({ projects: [{ repoRoot: moved, name: "Added" }] });
+    expect(readSettingsLayer({ layer: "repo-local", repoRoot: moved }).doc.workspaces).toMatchObject({ path: workdir });
+  });
+
+  it("shares a repeated repair before resolving the path and ignores agents in another clone", async () => {
+    const a = await createWorkspace({ repoRoot });
+    const clone = path.join(workdir, "clone"), moved = path.join(workdir, "new");
+    await execFileAsync("git", ["clone", "-q", repoRoot, clone]);
+    const other = await createWorkspace({ repoRoot: clone });
+    await rename(repoRoot, moved);
+    const busy = vi.fn((id: string) => id === other.workspaceId);
+    expect.soft(await reconnectRepository(a.workspaceId, clone, busy)).toMatchObject({ status: "different" });
+    expect.soft(busy).not.toHaveBeenCalledWith(other.workspaceId);
+    const choose = () => reconnectRepository(a.workspaceId, moved, busy);
+    const first = choose(), second = choose();
+    expect.soft(second).toBe(first);
+    expect(await first).toMatchObject({ status: "repaired" });
+    expect(await second).toEqual(await first);
+  });
+
+  it("repairs a moved repository before its first commit", async () => {
+    const empty = path.join(workdir, "empty"), moved = path.join(workdir, "new");
+    const remote = path.join(workdir, "empty.git");
+    await execFileAsync("git", ["init", "--bare", "--initial-branch=main", remote]);
+    await execFileAsync("git", ["clone", "--", remote, empty]);
+    const a = await createWorkspace({ repoRoot: empty });
+    await rename(empty, moved);
+    expect(await reconnectRepository(a.workspaceId, moved, () => false)).toMatchObject({ status: "repaired" });
+    expect(getWorkspace(a.workspaceId)).toMatchObject({ repoRoot: moved, present: true });
+  });
+
+  it("can choose the folder after re-adding a moved repository in either direction", async () => {
+    const moved = path.join(workdir, "moved");
+    upsertRepoByRoot({ repoRoot, repoSlug: "api" });
+    const live = await createWorkspace({ repoRoot });
+    for (const [from, to, slug] of [[repoRoot, moved, "api-2"], [moved, repoRoot, "api"]]) {
+      await rename(from, to);
+      upsertRepoByRoot({ repoRoot: to, repoSlug: "api" });
+      expect(projectForRoot(to)?.repoSlug).toBe(slug);
+      expect(await reconnectRepository(live.workspaceId, to, () => false)).toMatchObject({ status: "repaired" });
+      expect(getWorkspace(live.workspaceId)).toMatchObject({ repoRoot: to, repoSlug: slug, present: true });
+    }
+  });
+
+  it.each(["restore", "move"])("handles a stale index reservation during %s", async action => {
+    const a = await createWorkspace({ repoRoot, repoSlug: "first" });
+    const other = await createWorkspace({ repoRoot });
+    if (action === "restore") await archiveWorkspace({ workspaceId: a.workspaceId, stashUncommitted: true });
+    const to = action === "restore" ? repoRoot : path.join(workdir, "moved");
+    if (action === "move") await rename(repoRoot, to);
+    upsertRepoByRoot({ repoRoot: to, repoSlug: "second" });
+    openZerosDb().prepare("UPDATE workspaces SET repo_root = ?, repo_slug = 'second', branch = ? WHERE id = ?")
+      .run(path.join(workdir, "other"), a.branch, other.workspaceId);
+    await expect(action === "restore" ? restoreWorkspace(a.workspaceId) : reconnectRepository(a.workspaceId, to, () => false))
+      .rejects.toMatchObject({ code: "WORKSPACE_ALREADY_EXISTS" });
+    expect(getWorkspace(a.workspaceId).repoSlug).toBe("first");
+  });
+
+  it("refuses two live claims before repairing any Git pointer", async () => {
+    upsertRepoByRoot({ repoRoot, repoSlug: "api" });
+    const original = await createWorkspace({ repoRoot });
+    const sibling = await createWorkspace({ repoRoot });
+    const pointers = () => Promise.all([original, sibling].map(ws => readFile(path.join(ws.path, ".git"), "utf8")));
+    const before = await pointers();
+    await execFileAsync("git", ["-C", original.path, "switch", "-c", "switched"]);
+    const moved = path.join(workdir, "moved");
+    await rename(repoRoot, moved);
+    upsertRepoByRoot({ repoRoot: moved, repoSlug: "api" });
+    await createWorkspaceFromBranch({ repoRoot: moved, branchName: original.branch });
+    await expect(reconnectRepository(original.workspaceId, moved, () => false))
+      .rejects.toMatchObject({ code: "WORKSPACE_ALREADY_EXISTS" });
+    expect(await pointers()).toEqual(before);
+    expect(getWorkspace(original.workspaceId).repoRoot).toBe(repoRoot);
+  });
+
+  it("restores the first of two archives of the same branch after a move", async () => {
+    const live = await createWorkspace({ repoRoot, repoSlug: "before" });
+    const a = await createWorkspace({ repoRoot });
+    await archiveWorkspace({ workspaceId: a.workspaceId, stashUncommitted: true });
+    const moved = path.join(workdir, "moved");
+    await rename(repoRoot, moved);
+    upsertRepoByRoot({ repoRoot: moved, repoSlug: "after" });
+    const b = await createWorkspace({ repoRoot: moved });
+    await archiveWorkspace({ workspaceId: b.workspaceId, stashUncommitted: true });
+    updateWorkspace(b.workspaceId, { branch: a.branch });
+    expect(await reconnectRepository(live.workspaceId, moved, () => false)).toMatchObject({ status: "repaired" });
+    await restoreWorkspace(a.workspaceId);
+    expect(getWorkspace(a.workspaceId).branch).toBe(a.branch + "-restored");
+    expect(getWorkspace(b.workspaceId).archivedAt).not.toBeNull();
+    await restoreWorkspace(b.workspaceId);
+    expect(getWorkspace(b.workspaceId).branch).toBe(a.branch);
+  });
+
+  it("restores a moved archive on a free branch when the destination has a live copy", async () => {
+    const original = await createWorkspace({ repoRoot, repoSlug: "before" });
+    const saved = await createWorkspace({ repoRoot, repoSlug: "before" });
+    await archiveWorkspace({ workspaceId: saved.workspaceId, stashUncommitted: true });
+    const moved = path.join(workdir, "moved");
+    await rename(repoRoot, moved);
+    upsertRepoByRoot({ repoRoot: moved, repoSlug: "after" });
+    const live = await createWorkspace({ repoRoot: moved, repoSlug: "after" });
+    updateWorkspace(saved.workspaceId, { branch: live.branch });
+    expect(await reconnectRepository(original.workspaceId, moved, () => false)).toMatchObject({ status: "repaired" });
+    closeState();
+    expect(listWorkspaces({ repoSlug: "after", archived: true })).toMatchObject([{ id: saved.workspaceId }]);
+    await restoreWorkspace(saved.workspaceId);
+    expect(getWorkspace(saved.workspaceId)).toMatchObject({ branch: live.branch + "-restored", repoSlug: "after" });
+    expect(getWorkspaceByBranch(moved, live.branch)?.id).toBe(live.workspaceId);
+  });
+
+  it.each(["restore", "delete"])("can %s a destination archive after moving a live branch onto it", async action => {
+    const live = await createWorkspace({ repoRoot, repoSlug: "before" });
+    const moved = path.join(workdir, "moved");
+    await rename(repoRoot, moved);
+    upsertRepoByRoot({ repoRoot: moved, repoSlug: "after" });
+    const saved = await createWorkspace({ repoRoot: moved, repoSlug: "after" });
+    await archiveWorkspace({ workspaceId: saved.workspaceId, stashUncommitted: true });
+    updateWorkspace(saved.workspaceId, { branch: live.branch });
+    expect(await reconnectRepository(live.workspaceId, moved, () => false)).toMatchObject({ status: "repaired" });
+    closeState();
+    expect(getWorkspaceByBranch(moved, live.branch)?.id).toBe(live.workspaceId);
+    expect(getWorkspace(saved.workspaceId).archivedAt).not.toBeNull();
+    expect(listWorkspaces({ repoSlug: "after", archived: true })).toMatchObject([{ id: saved.workspaceId }]);
+    if (action === "restore") {
+      await restoreWorkspace(saved.workspaceId);
+      expect(getWorkspace(saved.workspaceId)).toMatchObject({ branch: live.branch + "-restored", repoSlug: "after" });
+    } else await deleteWorkspace({ workspaceId: saved.workspaceId, includeBranch: true });
+    expect(getWorkspace(live.workspaceId)).toMatchObject({ repoSlug: "after", branch: live.branch, present: true });
+  });
+
+  it("brings archived notes back after the repository moves and the engine restarts", async () => {
+    const live = await createWorkspace({ repoRoot });
+    const saved = await createWorkspace({ repoRoot });
+    await mkdir(path.join(saved.path, ".context"));
+    await writeFile(path.join(saved.path, ".context", "notes.md"), "keep me");
+    await archiveWorkspace({ workspaceId: saved.workspaceId, stashUncommitted: true });
+    const visible = path.join(stateRoot, "archived-contexts",
+      contextArchive.archivedContextSegment(getWorkspace(saved.workspaceId).repoSlug), path.basename(saved.path));
+    // A note only in the archive proves the lookup worked independently of Git's snapshot.
+    await writeFile(path.join(visible, "later.md"), "also keep me");
+    const moved = path.join(workdir, "moved");
+    await rename(repoRoot, moved);
+    expect(await reconnectRepository(live.workspaceId, moved, () => false)).toMatchObject({ status: "repaired" });
+    closeState();
+    const restored = await restoreWorkspace(saved.workspaceId);
+    await restoreWorkspaceContext(saved.workspaceId);
+    expect(await readFile(path.join(restored.path, ".context", "notes.md"), "utf8")).toBe("keep me");
+    expect(await readFile(path.join(restored.path, ".context", "later.md"), "utf8")).toBe("also keep me");
+    expect(existsSync(visible)).toBe(false);
+  });
+
+  it("reconnects a moved repository after Git succeeds and SQLite fails, even after startup", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    upsertRepoByRoot({ repoRoot, name: "Personal" });
+    const canonicalId = projectForRoot(repoRoot)!.canonicalId;
+    const a = await createWorkspace({ repoRoot });
+    const b = await createWorkspace({ repoRoot });
+    const archived = await createWorkspace({ repoRoot });
+    await archiveWorkspace({ workspaceId: archived.workspaceId, stashUncommitted: true });
+    const nested = path.join(repoRoot, "nested");
+    upsertRepoByRoot({ repoRoot: nested });
+    const dirty = path.join(b.path, "draft.txt");
+    await writeFile(dirty, "keep");
+    for (const [id, folder] of [["moved", path.join(repoRoot, "src")], ["nested", nested], ["linked", a.path]]) upsertChat({
+      id, folder, agentId: "codex", agentName: "Codex",
+      model: null, effort: "", permissionMode: "default", lastModeId: null, prePlanModeId: null,
+      fast: false, additionalDirectories: [], title: "Keep", createdAt: 1, updatedAt: 1,
+      sessionId: null, pinned: false, archived: false, sourceChatId: null, kind: "chat",
+    });
+    opSettingsWrite("repo-local", { workspaces: { path: workdir } }, repoRoot);
+    const moved = path.join(workdir, "renamed");
+    const alias = path.join(workdir, "alias");
+    await rename(repoRoot, moved);
+    await symlink(moved, alias);
+    const retry = () => service.handle("workspace.reconnectRepository", { workspaceId: a.workspaceId, path: alias });
+    expect(await getWorkspaceRecoveryInfo(a.workspaceId)).toMatchObject({ action: "repository" });
+    openZerosDb().exec(`CREATE TEMP TRIGGER interrupt BEFORE UPDATE OF repo_root ON workspaces
+      BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+    await expect(retry()).rejects.toThrow("interrupted");
+    openZerosDb().exec("DROP TRIGGER interrupt");
+    expect(await readFile(path.join(a.path, ".git"), "utf8")).toContain(moved);
+    expect(getChat("moved")?.folder).toBe(path.join(repoRoot, "src"));
+    closeState();
+    const { importLocalSettingsAtBoot } = await import("../../settings/local-layers");
+    const { seedFromDisk } = await import("../state");
+    importLocalSettingsAtBoot();
+    await reconcileInterruptedWorkspaceLifecycles();
+    await migrateWorktreesToNewRoot();
+    expect(seedFromDisk().inserted).toBe(0);
+    expect(getWorkspace(a.workspaceId)).toMatchObject({ present: false, repoRoot });
+    expect(await getWorkspaceRecoveryInfo(a.workspaceId)).toMatchObject({ action: "repository" });
+    expect(await retry()).toMatchObject({ status: "repaired", count: 2, project: { repoRoot: moved, name: "Personal", canonicalId } });
+    for (const ws of [a, b]) expect(getWorkspace(ws.workspaceId)).toMatchObject({ present: true, repoRoot: moved });
+    expect(getWorkspace(archived.workspaceId)).toMatchObject({ repoRoot: moved, present: false });
+    expect(getChat("moved")?.folder).toBe(path.join(moved, "src"));
+    expect(getChat("nested")?.folder).toBe(nested);
+    expect(getChat("linked")?.folder).toBe(a.path);
+    expect(readSettingsLayer({ layer: "repo-local", repoRoot: moved }).doc.workspaces).toMatchObject({ path: workdir });
+    expect(await readFile(dirty, "utf8")).toBe("keep");
+    expect(await service.handle("project.bulkUpsert", { projects: [{ repoRoot, canonicalId }] })).toMatchObject({ skippedRoots: [repoRoot] });
+    expect(listWorkspaces().some(ws => ws.repoRoot === repoRoot)).toBe(false);
+  });
+
+  it("refuses a moved repository during a create before it has a workspace row", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    const a = await createWorkspace({ repoRoot });
+    const moved = path.join(workdir, "new");
+    await rename(repoRoot, moved);
+    const repo = await import("../repo");
+    let release!: (valid: boolean) => void;
+    const waiting = new Promise<boolean>(resolve => { release = resolve; });
+    const probe = vi.spyOn(repo, "isRepo").mockReturnValueOnce(waiting);
+    const creating = createWorkspace({ repoRoot: moved }).catch(() => null);
+    try {
+      await expect(service.handle("workspace.reconnectRepository", {
+        workspaceId: a.workspaceId, path: moved,
+      })).rejects.toThrow("lifecycle");
+      expect(await readFile(path.join(a.path, ".git"), "utf8")).toContain(repoRoot);
+    } finally {
+      release(false);
+      await creating;
+      probe.mockRestore();
+    }
+  });
+
+  it("reconnects a moved repository only after every registration matches and every agent stops", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    const a = await createWorkspace({ repoRoot });
+    const b = await createWorkspace({ repoRoot });
+    const clone = path.join(workdir, "clone");
+    writeSettingsLayer({ layer: "workspace-local", checkout: repoRoot }, { git: { base_branch: "personal" } });
+    opSettingsWrite("repo-local", { workspaces: { path: stateRoot } }, repoRoot);
+    await execFileAsync("git", ["clone", "-q", repoRoot, clone]);
+    const moved = path.join(workdir, "renamed");
+    await rename(repoRoot, moved);
+    upsertRepoByRoot({ repoRoot: moved, repoSlug: "added", name: "Already added" });
+    opSettingsWrite("repo-local", { workspaces: { path: workdir } }, moved);
+    const choose = (folder = moved) => service.handle("workspace.reconnectRepository", { workspaceId: a.workspaceId, path: folder });
+    expect(await choose(clone)).toMatchObject({ status: "different" });
+    beginWorkspaceLifecycle({
+      workspaceId: b.workspaceId, operation: "archive", phase: "prepared", sourcePath: b.path,
+      targetPath: null, sourceBranch: b.branch, targetBranch: null, createFrom: null,
+      archiveSnapshot: null, archivedHead: null, adaptations: [], payload: {}, includeBranch: false, startedAt: Date.now(),
+    });
+    await expect(choose()).rejects.toThrow("lifecycle");
+    finishWorkspaceLifecycle(b.workspaceId, {});
+    const gitFile = path.join(b.path, ".git");
+    const pointer = await readFile(gitFile, "utf8");
+    const admin = pointer.trim().slice("gitdir: ".length).replace(repoRoot, moved);
+    await writeFile(gitFile, pointer.replace(repoRoot, clone));
+    expect(await choose()).toMatchObject({ status: "different" });
+    await writeFile(gitFile, pointer);
+    const back = path.join(admin, "gitdir");
+    const original = await readFile(back, "utf8");
+    await writeFile(back, path.join(a.path, ".git"));
+    expect(await choose()).toMatchObject({ status: "different" });
+    await writeFile(back, original);
+    const head = path.join(admin, "HEAD");
+    const branch = await readFile(head, "utf8");
+    await rm(head);
+    expect(await choose()).toMatchObject({ status: "different" });
+    await writeFile(head, "f".repeat(40) + "\n");
+    expect(await choose()).toMatchObject({ status: "different" });
+    await writeFile(head, branch);
+    service.setAgentsAtWork(id => id === b.workspaceId);
+    expect(await choose()).toMatchObject({ status: "working", workspace: { id: b.workspaceId, branch: b.branch } });
+    expect(await readFile(path.join(a.path, ".git"), "utf8")).toContain(repoRoot);
+    expect(await readFile(gitFile, "utf8")).toBe(pointer);
+    service.setAgentsAtWork(() => false);
+    await writeFile(gitFile, pointer.replace(repoRoot, moved));
+    const paused: string[][] = [];
+    service.setDesignTerritoryTransitioner(async (targets, run) => {
+      paused.push(targets.map(target => target.workspaceId).sort());
+      return run();
+    });
+    const [first, second] = await Promise.all([choose(), choose()]);
+    expect(paused).toEqual([[a.workspaceId, b.workspaceId].sort()]);
+    expect(first).toMatchObject({ status: "repaired", count: 2, project: { name: "Already added" } });
+    expect(second).toEqual(first);
+    expect(getWorkspace(b.workspaceId)).toMatchObject({ repoRoot: moved, repoSlug: "added" });
+    expect(readSettingsLayer({ layer: "workspace-local", checkout: moved }).doc.git).toMatchObject({ base_branch: "personal" });
+    expect(readSettingsLayer({ layer: "repo-local", repoRoot: moved }).doc.workspaces).toMatchObject({ path: workdir });
   });
 
   it("uses the personal workspaces path only for new worktrees and restores them there", async () => {
@@ -2660,6 +3050,7 @@ printf ran > '${sentinel}'
     ).stdout.trim();
     expect(localHead).not.toBe(remoteTip); // repoRoot is behind the remote
 
+    await execFileAsync("git", ["-C", other, "push", "-q", "origin", "HEAD:refs/heads/unrelated", "HEAD:refs/tags/unrelated"]);
     const ws = await createWorkspace({ repoRoot });
     const wtHead = (
       await execFileAsync("git", ["-C", ws.path, "rev-parse", "HEAD"])
@@ -2667,8 +3058,101 @@ printf ran > '${sentinel}'
     expect(wtHead).toBe(remoteTip); // fetched the new tip and forked from it
     expect(wtHead).not.toBe(localHead); // NOT the stale local checkout
     expect(existsSync(path.join(ws.path, "remote-only.txt"))).toBe(true);
+    expect((await execFileAsync("git", ["-C", repoRoot, "for-each-ref", "refs/remotes/origin/unrelated", "refs/tags/unrelated"])).stdout).toBe("");
     // Persisted baseBranch is the plain branch name, never "origin/main".
     expect(getWorkspace(ws.workspaceId).baseBranch).toBe("main");
+  });
+
+  it.each(["clean", "untracked", "committed", "staged", "replaced", "renamed", "redirected", "lock", "unchanged"] as const)("retries an old offline start with %s work", async kind => {
+    const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
+    const origin = path.join(workdir, "remote"), saved = path.join(workdir, "offline");
+    const start = await git(repoRoot, "rev-parse", "HEAD");
+    const ref = "refs/remotes/origin/main";
+    await git(repoRoot, "update-ref", "-d", ref);
+    await execFileAsync("git", ["update-ref", ref, start], { cwd: repoRoot,
+      env: { ...process.env, GIT_COMMITTER_DATE: new Date(Date.now() - 3 * 86_400_000).toISOString() } });
+    const writer = path.join(workdir, "writer");
+    await git(repoRoot, "clone", "-q", origin, writer);
+    await git(writer, "-c", "user.name=test", "-c", "user.email=test@test", "commit", "--allow-empty", "-qm", "new main");
+    const tip = await git(writer, "rev-parse", "HEAD");
+    await git(writer, "push", "-q", "origin", "main");
+    expect(await git(repoRoot, "rev-parse", ref)).toBe(start);
+    await rename(origin, saved);
+    const ws = await createWorkspace({ repoRoot });
+    expect(await git(ws.path, "rev-parse", "HEAD")).toBe(start);
+    expect(ws.baseRefresh).toBeTruthy();
+    const { workspaceBaseRefresh } = await import("../workspace-base-refresh");
+    const read = (retry = false) => workspaceBaseRefresh(ws.workspaceId, ws.baseRefresh!, retry);
+    updateWorkspace(ws.workspaceId, { title: "New name" });
+    expect(await read()).toMatchObject({ state: "failed", name: "New name", branch: "main", days: 3 });
+    if (kind === "clean") {
+      await git(ws.path, "config", "branch." + ws.branch + ".mergeOptions", "--squash");
+      const other = await createWorkspace({ repoRoot });
+      expect(await workspaceBaseRefresh(other.workspaceId, other.baseRefresh!, false)).toMatchObject({ state: "failed" });
+      await workspaceBaseRefresh(ws.workspaceId, ws.baseRefresh!, false, true);
+      expect(await workspaceBaseRefresh(other.workspaceId, other.baseRefresh!, false)).toEqual({ state: "quiet" });
+      expect(await read()).toMatchObject({ state: "failed" });
+      expect(await read(true)).toMatchObject({ state: "failed" });
+    }
+    if (kind === "redirected") {
+      await git(repoRoot, "remote", "set-url", "origin", saved);
+      await read(true);
+      expect(await git(repoRoot, "rev-parse", ref)).toBe(start);
+      expect(await git(ws.path, "rev-parse", "HEAD")).toBe(start);
+      return;
+    }
+    if (kind === "renamed") await git(saved, "branch", "-m", "main", "trunk");
+    const clean = kind === "clean" || kind === "renamed";
+    if (kind === "replaced") {
+      await rename(ws.path, ws.path + "-moved");
+      await git(repoRoot, "clone", "-q", saved, ws.path);
+      await git(ws.path, "switch", "-qc", ws.branch, start);
+    } else if (kind === "lock" || kind === "unchanged") {
+      await rename(saved, origin);
+      const original = gitCommands.runGit, beforeSpawn = vi.fn();
+      const spy = vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, options) => {
+        if (args[0] !== "merge") return original(cwd, args, options);
+        if (kind === "unchanged") return { stdout: "", stderr: "" };
+        const lock = await git(cwd, "rev-parse", "--git-path", "index.lock");
+        await writeFile(path.resolve(cwd, lock), "");
+        return original(cwd, args, { ...options, beforeSpawn });
+      });
+      try {
+        expect(await read(true)).toMatchObject({ state: "failed" });
+        if (kind === "lock") expect(beforeSpawn).toHaveBeenCalledOnce();
+      } finally { spy.mockRestore(); }
+      return;
+    } else if (!clean) {
+      await writeFile(path.join(ws.path, "work"), "mine");
+      if (kind !== "untracked") await git(ws.path, "add", "work");
+      if (kind === "committed") await git(ws.path, "commit", "-qm", "mine");
+    }
+    const before = await git(ws.path, "rev-parse", "HEAD");
+    await rename(saved, origin);
+    const expected = { state: clean ? "updated" : "has-work" };
+    expect(await Promise.all([read(true), read(true)])).toEqual([expected, expected]);
+    expect(await git(ws.path, "rev-parse", "HEAD")).toBe(clean ? tip : before);
+    if (kind === "renamed") expect(getWorkspace(ws.workspaceId).baseBranch).toBe("trunk");
+    if (kind === "replaced") return;
+    if (!clean) expect(await readFile(path.join(ws.path, "work"), "utf8")).toBe("mine");
+    expect((await status(ws.workspaceId, { includeSummary: true })).summary?.base?.behind).toBe(clean ? 0 : 1);
+  });
+
+  it("stays quiet for a recent offline base, an explicit branch, and an unrelated fallback", async () => {
+    await rename(path.join(workdir, "remote"), path.join(workdir, "offline"));
+    const recent = await createWorkspace({ repoRoot });
+    const { workspaceBaseRefresh } = await import("../workspace-base-refresh");
+    expect(await workspaceBaseRefresh(recent.workspaceId, recent.baseRefresh!, false)).toEqual({ state: "quiet" });
+    expect((await createWorkspace({ repoRoot, baseBranch: "refs/heads/main" })).baseRefresh).toBeUndefined();
+    await execFileAsync("git", ["-C", repoRoot, "branch", "-m", "unrelated"]);
+    await execFileAsync("git", ["-C", repoRoot, "update-ref", "-d", "refs/remotes/origin/main"]);
+    expect((await createWorkspace({ repoRoot })).baseRefresh).toBeUndefined();
+  });
+
+  it("discovers a renamed default even with a stale local remote HEAD", async () => {
+    const origin = path.join(workdir, "remote");
+    await execFileAsync("git", ["-C", origin, "branch", "-m", "main", "trunk"]);
+    expect(getWorkspace((await createWorkspace({ repoRoot })).workspaceId).baseBranch).toBe("trunk");
   });
 
   it("falls back to the local branch when the repo has no remote", async () => {
@@ -2922,9 +3406,9 @@ printf ran > '${sentinel}'
     expect(getWorkspace(created.workspaceId).archivedAt).not.toBeNull();
   });
 
-  it("never archives or deletes across a separately registered nested repository", async () => {
+  it.each(["nested-project", "..project"])("never archives or deletes across a separately registered nested repository %s", async name => {
     const created = await createWorkspace({ repoRoot });
-    const nestedRoot = path.join(created.path, "nested-project");
+    const nestedRoot = path.join(created.path, name);
     await mkdir(nestedRoot, { recursive: true });
     await execFileAsync("git", ["init", "-q", "-b", "main"], {
       cwd: nestedRoot,
@@ -2953,7 +3437,7 @@ printf ran > '${sentinel}'
     await writeFile(path.join(created.path, "WIP.txt"), "must survive\n");
     const snapshot = await snapshotWorkingTree(
       created.path,
-      archiveSnapshotRef(created.workspaceId),
+      archiveSnapshotRef(created.workspaceId), { largeFiles: "keep" },
     );
     expect(snapshot).toBeTruthy();
     const archivedHead = (
@@ -3293,6 +3777,217 @@ printf ran > '${sentinel}'
     expect(await getWorkspaceRecoveryInfo(created.workspaceId)).toMatchObject({
       action: "none",
     });
+  });
+
+  it("rejects removal through a redirected registration even without a second project row", async () => {
+    const other = path.join(workdir, "second");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    upsertRepoByRoot({ repoRoot });
+    const ws = await createWorkspace({ repoRoot: other });
+    await rename(repoRoot, repoRoot + "-old");
+    await symlink(other, repoRoot);
+    expect.soft(await repositoryRemovalWorkspaces(repoRoot)).toBeNull();
+    const stop = vi.fn();
+    await expect(deleteWorkspace({ workspaceId: ws.workspaceId, expectedRepoRoot: repoRoot, includeBranch: false }, stop))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(stop).not.toHaveBeenCalled();
+    expect(existsSync(ws.path)).toBe(true);
+  });
+
+  it("removes a repository registered through a stable link, including the registration", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const { listKnownRepoRoots } = await import("../../db/projects");
+    const service = new WorkspaceService(repoRoot);
+    const alias = path.join(workdir, "link");
+    await symlink(repoRoot, alias);
+    await service.handle("project.upsert", { repoRoot: alias });
+    const ws = await createWorkspace({ repoRoot });
+    expect.soft(await service.handle("project.removalWorkspaces", { repoRoot: alias }))
+      .toMatchObject({ workspaces: [{ id: ws.workspaceId }] });
+    await service.handle("workspace.deleteFromRepository", {
+      workspaceId: ws.workspaceId, expectedRepoRoot: alias, expectedUncommitted: 0,
+    });
+    expect(existsSync(ws.path)).toBe(false);
+    await service.handle("project.remove", { repoRoot: alias });
+    expect(listKnownRepoRoots()).not.toContain(repoRoot);
+  });
+
+  it("refuses a retargeted link using the original registration returned on add", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    const alias = path.join(workdir, "link"), other = path.join(workdir, "second");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    await symlink(repoRoot, alias);
+    const { project } = await service.handle("project.upsert", { repoRoot: alias }) as { project: { repoRoot: string } };
+    const ws = await createWorkspace({ repoRoot: other });
+    await rm(alias);
+    await symlink(other, alias);
+    expect(await service.handle("project.removalWorkspaces", { repoRoot: alias, registeredRoot: project.repoRoot }))
+      .toMatchObject({ entryOnly: true, workspaces: [] });
+    expect(existsSync(ws.path)).toBe(true);
+  });
+
+  it("checks the shown count again before each repository deletion", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    const a = await createWorkspace({ repoRoot });
+    const b = await createWorkspace({ repoRoot });
+    const file = path.join(b.path, "late.txt");
+    const stop = vi.fn(async (id: string) => { if (id === a.workspaceId) await writeFile(file, "keep"); });
+    service.setWorkspaceProcessReaper(stop);
+    const remove = (workspaceId: string, expectedUncommitted: number) =>
+      service.handle("workspace.deleteFromRepository", { workspaceId, expectedRepoRoot: repoRoot, expectedUncommitted });
+    await remove(a.workspaceId, 0);
+    await expect(remove(b.workspaceId, 0)).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(await readFile(file, "utf8")).toBe("keep");
+    await remove(b.workspaceId, 1);
+    expect(existsSync(b.path)).toBe(false);
+  });
+
+  it("preserves a file flushed while the workspace processes stop", async () => {
+    const ws = await createWorkspace({ repoRoot });
+    const file = path.join(ws.path, "flushed.txt");
+    await expect(deleteWorkspace({
+      workspaceId: ws.workspaceId, includeBranch: false, expectedRepoRoot: repoRoot, expectedUncommitted: 0,
+    }, () => writeFile(file, "keep"))).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(await readFile(file, "utf8")).toBe("keep");
+    expect(getWorkspaceLifecycle(ws.workspaceId)).toBeNull();
+  });
+
+  it("retains an archived sibling's path inside the removed repository", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    const other = path.join(workdir, "second");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    const ws = await createWorkspace({ repoRoot: other });
+    await archiveWorkspace({ workspaceId: ws.workspaceId, stashUncommitted: true });
+    const saved = path.join(repoRoot, "archived");
+    openZerosDb().prepare("UPDATE workspaces SET path = ? WHERE id = ?").run(saved, ws.workspaceId);
+    openZerosDb().prepare("INSERT INTO chats (id, workspace_id, folder, title, archived, created_at, updated_at) VALUES ('kept', ?, ?, 'Keep', 1, 1, 1)")
+      .run(ws.workspaceId, path.join(repoRoot, "earlier-path"));
+    expect(await service.handle("project.removalWorkspaces", { repoRoot }))
+      .toMatchObject({ workspaces: [], retainedRoots: [saved], retainedChatIds: ["kept"] });
+  });
+
+  it("rejects removal after an old root becomes a link to another registered clone", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const { listKnownRepoRoots } = await import("../../db/projects");
+    const service = new WorkspaceService(repoRoot);
+    const other = path.join(workdir, "other");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    for (const root of [repoRoot, other]) upsertRepoByRoot({ repoRoot: root });
+    const ws = await createWorkspace({ repoRoot: other });
+    await rename(repoRoot, repoRoot + "-moved");
+    await symlink(other, repoRoot);
+    const stop = vi.fn();
+    expect.soft(await repositoryRemovalWorkspaces(repoRoot)).toBeNull();
+    expect.soft(await repositoryRemovalWorkspaces(other)).toBeNull();
+    await expect(deleteWorkspace({ workspaceId: ws.workspaceId, expectedRepoRoot: repoRoot, includeBranch: false }, stop))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(stop).not.toHaveBeenCalled();
+    expect(existsSync(ws.path)).toBe(true);
+    await service.handle("project.remove", { repoRoot });
+    expect(listKnownRepoRoots()).toEqual([other]);
+  });
+
+  it("rejects removal when a workspace pointer was replaced by another clone's pointer", async () => {
+    const other = path.join(workdir, "other");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    const a = await createWorkspace({ repoRoot });
+    const b = await createWorkspace({ repoRoot: other });
+    await writeFile(path.join(a.path, ".git"), await readFile(path.join(b.path, ".git")));
+    expect.soft(await repositoryRemovalWorkspaces(repoRoot)).toBeNull();
+    const stop = vi.fn();
+    await expect(deleteWorkspace({ workspaceId: a.workspaceId, expectedRepoRoot: repoRoot, includeBranch: false }, stop))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(stop).not.toHaveBeenCalled();
+    expect(existsSync(a.path)).toBe(true);
+  });
+
+  it("leaves a checkout alone if the linked Git directory now uses another common directory", async () => {
+    const ws = await createWorkspace({ repoRoot });
+    const pointer = await readFile(path.join(ws.path, ".git"), "utf8");
+    const admin = pointer.trim().slice("gitdir: ".length);
+    const other = path.join(workdir, "second");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    await writeFile(path.join(admin, "commondir"), path.join(other, ".git"));
+    expect(await repositoryRemovalWorkspaces(repoRoot)).toBeNull();
+    await rename(path.join(admin, "commondir"), path.join(admin, "missing"));
+    expect(await repositoryRemovalWorkspaces(repoRoot)).toBeNull();
+  });
+
+  it("reports an unreadable checkout as unchecked during repository removal", async () => {
+    const { removalChangeCount } = await import("../diff");
+    const ws = await createWorkspace({ repoRoot });
+    await rename(ws.path, ws.path + "-missing");
+    await expect(removalChangeCount(getWorkspace(ws.workspaceId))).rejects.toThrow();
+  });
+
+  it("scopes repository removal to the real checkout before stopping or deleting a workspace", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    const other = path.join(workdir, "second");
+    const alias = path.join(workdir, "alias");
+    await execFileAsync("git", ["clone", "-q", path.join(workdir, "remote"), other]);
+    await symlink(repoRoot, alias);
+    const a = await createWorkspace({ repoRoot });
+    const b = await createWorkspace({ repoRoot: other });
+    // Recreate a database from before distinct slugs, without opening the project list.
+    openZerosDb().prepare("UPDATE workspaces SET repo_slug = ? WHERE id = ?").run(getWorkspace(a.workspaceId).repoSlug, b.workspaceId);
+    expect(getWorkspace(a.workspaceId).repoSlug).toBe(getWorkspace(b.workspaceId).repoSlug);
+    const dirty = path.join(b.path, "keep.txt");
+    await writeFile(dirty, "private work");
+    const stop = vi.fn();
+    await expect(deleteWorkspace({
+      workspaceId: b.workspaceId, includeBranch: false, expectedRepoRoot: alias,
+    }, stop)).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(stop).not.toHaveBeenCalled();
+    expect(await service.handle("project.removalWorkspaces", { repoRoot: alias }))
+      .toMatchObject({ workspaces: [{ id: a.workspaceId }] });
+    await service.handle("workspace.deleteFromRepository", {
+      workspaceId: a.workspaceId, expectedRepoRoot: alias, includeBranch: false,
+    });
+    expect(existsSync(a.path)).toBe(false);
+    expect(await readFile(dirty, "utf8")).toBe("private work");
+    expect(getWorkspace(b.workspaceId).repoRoot).toBe(other);
+  });
+
+  it("keeps changes in an unrelated origin-less folder with the same name", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const roots = [path.join(workdir, "work/api"), path.join(workdir, "private/api")];
+    const workspaces = [];
+    for (const root of roots) {
+      await initRepo(root, path.join(path.dirname(root), "remote"));
+      await execFileAsync("git", ["-C", root, "remote", "remove", "origin"]);
+      await execFileAsync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", path.basename(path.dirname(root))]);
+      workspaces.push(await createWorkspace({ repoRoot: root, repoSlug: "api" }));
+    }
+    const [target, sibling] = workspaces;
+    const service = new WorkspaceService(roots[0]);
+    const dirty = path.join(sibling.path, "new.txt");
+    await writeFile(dirty, "still here");
+    expect(await service.handle("project.removalWorkspaces", { repoRoot: roots[0] }))
+      .toMatchObject({ workspaces: [{ id: target.workspaceId }] });
+    await service.handle("workspace.deleteFromRepository", {
+      workspaceId: target.workspaceId, expectedRepoRoot: roots[0], includeBranch: false,
+    });
+    expect(await service.handle("project.removalChanges", { repoRoot: roots[1], workspaceId: sibling.workspaceId }))
+      .toEqual({ uncommitted: 1 });
+    expect(await readFile(dirty, "utf8")).toBe("still here");
+  });
+
+  it("counts archived work at risk against its saved head without restoring it", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    for (const dirty of [true, false]) {
+      const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
+      if (dirty) await writeFile(path.join(folder, "new.txt"), "work");
+      await archiveWorkspace({ workspaceId, stashUncommitted: true });
+      expect(await service.handle("project.removalChanges", { repoRoot, workspaceId }))
+        .toEqual({ uncommitted: dirty ? 1 : 0 });
+      expect(existsSync(folder)).toBe(false);
+    }
   });
 
   it("re-adding a removed repository lists only available or verifiably recoverable old workspaces", async () => {
@@ -5446,8 +6141,8 @@ printf ran > '${sentinel}'
     expect(a.path.startsWith(repoRoot)).toBe(false);
 
     // Remove every worktree, exactly as the renderer's removal loop does.
-    for (const ws of listWorkspaces({ repoSlug: slug })) {
-      await deleteWorkspace({ workspaceId: ws.id, includeBranch: false });
+    for (const ws of (await repositoryRemovalWorkspaces(repoRoot))!) {
+      await deleteWorkspace({ workspaceId: ws.id, includeBranch: false, expectedRepoRoot: repoRoot });
     }
 
     // Worktree folders + DB rows are gone.

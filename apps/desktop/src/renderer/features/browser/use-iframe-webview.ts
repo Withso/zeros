@@ -14,6 +14,8 @@ import {
   nativeListen,
   useNativeRuntime,
 } from "../../platform/runtime";
+import { shortcutPress } from "../../../../shared/shortcut-keys";
+import { useShortcutStates } from "../../state/shortcuts";
 import type { ForkSnapshotPayload } from "./variant-types";
 import { sanitizeForkBehavior } from "./fork-behavior-policy";
 import {
@@ -48,6 +50,7 @@ import {
   type PickerViewport,
 } from "./picker-message-guard";
 import {
+  onlyHistoryStep,
   reconcileObservedIframeHistory,
   snapshotIframeHistory,
   type IframeHistorySnapshot,
@@ -62,6 +65,7 @@ import {
   publishBrowserTabFavicon,
   useBrowserTabFavicon,
 } from "./browser-tab-favicon-store";
+import { parseFrameLeaveAsk, type BrowserFrameLeaveAsk } from "./browser-frame-leave";
 
 export interface IframeWebviewState {
   currentUrl: string;
@@ -163,6 +167,9 @@ interface UseIframeWebviewOptions {
   trustedPreviewOrigin?: string;
   /** Committed navigation from Electron's exact named-frame event channel. */
   onNavigation?: (url: string) => void;
+  /** The page held back an action; the frame's own address and history are
+   * already what they were before it. */
+  onLeaveAsk?: (ask: BrowserFrameLeaveAsk) => void;
   /** Annotate keeps its note in step with every pick the page makes, so page
    *  pick changes are mirrored even before a selection message opens a
    *  review. Canvas's chip leaves this off. */
@@ -255,6 +262,12 @@ export interface UseIframeWebviewResult {
   reload: () => void;
   /** End the current load; a pending navigation keeps the committed page. */
   stop: () => void;
+  /** The page may have unsaved changes and held back this action. */
+  leaveAsk: BrowserFrameLeaveAsk | null;
+  /** Repeats the held action past the page's question ("close" is the tab's
+   * own to repeat). */
+  leave: () => void;
+  stay: () => void;
   reloadAndWait: () => Promise<void>;
   /** Clear the shared iframe HTTP cache, then reload the current page. */
   hardReload: () => void;
@@ -373,6 +386,8 @@ export function useIframeWebview(
   const nativeReady = useNativeRuntime().ready;
   const onNavigationRef = useRef(opts.onNavigation);
   onNavigationRef.current = opts.onNavigation;
+  const onLeaveAskRef = useRef(opts.onLeaveAsk);
+  onLeaveAskRef.current = opts.onLeaveAsk;
   const livePicksRef = useRef(opts.livePicks === true);
   livePicksRef.current = opts.livePicks === true;
   const onPinEventRef = useRef(opts.onPinEvent);
@@ -471,6 +486,40 @@ export function useIframeWebview(
     updateState({ faviconDataUrl });
   }, [faviconDataUrl, updateState]);
 
+  const [leaveAsk, setLeaveAsk] = useState<BrowserFrameLeaveAsk | null>(null);
+  // Leave repeats its action, so a second click must find it gone already.
+  const leaveAskRef = useRef<BrowserFrameLeaveAsk | null>(null);
+  const showLeaveAsk = useCallback((ask: BrowserFrameLeaveAsk | null) => {
+    leaveAskRef.current = ask;
+    setLeaveAsk(ask);
+  }, []);
+
+  /** The page the frame never left, after a navigation that didn't happen. */
+  const restoreCommittedPage = useCallback(
+    (previous: IframeHistorySnapshot | undefined, observedUrl: string, title?: string) => {
+      if (previous) {
+        historyRef.current = previous.entries;
+        indexRef.current = previous.index;
+      }
+      pendingFrameNavigationRef.current = null;
+      const url = previous ? (historyRef.current[indexRef.current] ?? observedUrl) : observedUrl;
+      if (frameName) beginBrowserTabFaviconNavigation(frameName, url);
+      let host = "";
+      if (url) {
+        try {
+          host = new URL(url).hostname || "Browser";
+        } catch {
+          host = "Browser";
+        }
+      }
+      updateState({ currentUrl: url, title: title ?? host, isLoading: false });
+      updateLoadFailure({ type: "navigated", url, loading: false, cancelled: true });
+      recomputeNav();
+      return url;
+    },
+    [frameName, recomputeNav, updateLoadFailure, updateState],
+  );
+
   // Electron can observe top-level child-frame navigation without violating
   // cross-origin DOM rules. The iframe `name` makes those trusted events
   // unambiguous across multiple mounted Browser tabs.
@@ -507,36 +556,7 @@ export function useIframeWebview(
           // explicit address/back/forward navigation.
           if (payload.cancelledUrl !== requestedUrl) return;
         }
-        if (pending) {
-          historyRef.current = pending.previousHistory.entries;
-          indexRef.current = pending.previousHistory.index;
-        }
-        pendingFrameNavigationRef.current = null;
-
-        const restoredUrl = pending
-          ? (historyRef.current[indexRef.current] ?? payload.url.trim())
-          : payload.url.trim();
-        beginBrowserTabFaviconNavigation(frameName, restoredUrl);
-        let restoredTitle = "";
-        if (restoredUrl) {
-          try {
-            restoredTitle = new URL(restoredUrl).hostname || "Browser";
-          } catch {
-            restoredTitle = "Browser";
-          }
-        }
-        updateState({
-          currentUrl: restoredUrl,
-          title: restoredTitle,
-          isLoading: false,
-        });
-        updateLoadFailure({
-          type: "navigated",
-          url: restoredUrl,
-          loading: false,
-          cancelled: true,
-        });
-        recomputeNav();
+        const restoredUrl = restoreCommittedPage(pending?.previousHistory, payload.url.trim());
 
         // Browser-only fallback address/back/forward navigation remounts the
         // iframe. If that new frame cancelled before commit, reload the restored
@@ -642,12 +662,38 @@ export function useIframeWebview(
       }
       updateLoadFailure({ type: "failed", url, errorCode: payload.errorCode });
     };
+    const onLeaveAsk = (payload: unknown) => {
+      const said = disposed ? null : parseFrameLeaveAsk(payload, frameName);
+      if (!said) return;
+      let ask: BrowserFrameLeaveAsk;
+      if (said.action === "history") {
+        // Without a card the page just stays; the toolbar's arrows know their way.
+        const way = onlyHistoryStep(historyRef.current, indexRef.current, said);
+        if (!way) return;
+        ask = { action: way, fromPage: true };
+      } else ask = said;
+      const pending = pendingFrameNavigationRef.current;
+      if (!ask.fromPage && ask.action !== "close") {
+        // Main says the page's real title next; until then the tab keeps its own.
+        if (ask.action !== "reload" && pending)
+          restoreCommittedPage(pending.previousHistory, currentUrlRef.current, "");
+        else updateState({ isLoading: false });
+      }
+      showLeaveAsk(ask);
+      onLeaveAskRef.current?.(ask);
+    };
+    const onLeaveOver = (payload: { frameName?: unknown }) => {
+      if (!disposed && payload?.frameName === frameName) showLeaveAsk(null);
+    };
     // Install every subscription before asking main for a catch-up snapshot;
     // otherwise a cached iframe can publish its favicon between two effects.
     void Promise.all([
       nativeListen("browser-frame-navigated", onNavigation),
       nativeListen("browser-frame-favicon", onFavicon),
       nativeListen("browser-frame-load-failed", onLoadFailed),
+      nativeListen("browser-frame-leave", onLeaveAsk),
+      nativeListen("browser-frame-leave-settled", onLeaveOver),
+      nativeListen("browser-frame-crashed", onLeaveOver),
     ]).then((off) => {
       if (disposed) {
         for (const unsubscribe of off) unsubscribe();
@@ -662,7 +708,15 @@ export function useIframeWebview(
       disposed = true;
       for (const unsubscribe of unsubscribers) unsubscribe();
     };
-  }, [frameName, nativeReady, updateState, updateLoadFailure, recomputeNav]);
+  }, [
+    frameName,
+    nativeReady,
+    updateState,
+    updateLoadFailure,
+    recomputeNav,
+    restoreCommittedPage,
+    showLeaveAsk,
+  ]);
 
   // Load and error listeners attach through the `setIframeNode` callback ref, not
   // an effect: a fresh tab's iframe mounts later, an effect keyed on stable deps
@@ -689,9 +743,10 @@ export function useIframeWebview(
 
   const controlNativeFrame = useCallback(
     (
-      action: "navigate" | "back" | "forward" | "reload" | "stop",
+      action: "navigate" | "back" | "forward" | "reload" | "stop" | "form",
       url?: string,
       fallback?: () => void,
+      leave = false,
     ): boolean => {
       if (!frameName || !isElectron()) return false;
       const generation = documentGenerationRef.current;
@@ -708,6 +763,7 @@ export function useIframeWebview(
         frameName,
         action,
         ...(url ? { url } : {}),
+        ...(leave ? { leave } : {}),
       })
         .then((result) => {
           if (!result.ok) handleFailure();
@@ -718,8 +774,8 @@ export function useIframeWebview(
     [frameName, updateState],
   );
 
-  const navigate = useCallback(
-    (url: string) => {
+  const loadUrl = useCallback(
+    (url: string, leave: boolean) => {
       if (!url) return;
       const previousHistory = snapshotIframeHistory(
         historyRef.current,
@@ -746,6 +802,7 @@ export function useIframeWebview(
             pendingFrameNavigationRef.current?.previousHistory ??
               previousHistory,
           ),
+          leave,
         )
       ) {
         requestFrameNavigation(url, previousHistory);
@@ -762,6 +819,7 @@ export function useIframeWebview(
       recomputeNav,
     ],
   );
+  const navigate = useCallback((url: string) => loadUrl(url, false), [loadUrl]);
 
   const replace = useCallback(
     (url: string, options?: { preserveFrame?: boolean }) => {
@@ -792,14 +850,15 @@ export function useIframeWebview(
     [frameName, requestFrameNavigation, updateState, updateLoadFailure, recomputeNav],
   );
 
-  const back = useCallback(() => {
-    if (indexRef.current <= 0) return;
+  const step = useCallback((direction: "back" | "forward", leave: boolean) => {
+    const index = indexRef.current + (direction === "back" ? -1 : 1);
+    const url = historyRef.current[index];
+    if (url === undefined) return false;
     const previousHistory = snapshotIframeHistory(
       historyRef.current,
       indexRef.current,
     );
-    indexRef.current -= 1;
-    const url = historyRef.current[indexRef.current];
+    indexRef.current = index;
     documentGenerationRef.current += 1;
     if (frameName) beginBrowserTabFaviconNavigation(frameName, url);
     updateLoadFailure({ type: "navigate" });
@@ -809,17 +868,22 @@ export function useIframeWebview(
       replaceFrameOnCancel: false,
     };
     if (
-      !controlNativeFrame("back", undefined, () =>
-        requestFrameNavigation(
-          url,
-          pendingFrameNavigationRef.current?.previousHistory ?? previousHistory,
-        ),
+      !controlNativeFrame(
+        direction,
+        undefined,
+        () =>
+          requestFrameNavigation(
+            url,
+            pendingFrameNavigationRef.current?.previousHistory ?? previousHistory,
+          ),
+        leave,
       )
     ) {
       requestFrameNavigation(url, previousHistory);
     }
     updateState({ currentUrl: url, isLoading: true, title: "" });
     recomputeNav();
+    return true;
   }, [
     controlNativeFrame,
     frameName,
@@ -828,45 +892,10 @@ export function useIframeWebview(
     updateLoadFailure,
     recomputeNav,
   ]);
+  const back = useCallback(() => void step("back", false), [step]);
+  const forward = useCallback(() => void step("forward", false), [step]);
 
-  const forward = useCallback(() => {
-    if (indexRef.current >= historyRef.current.length - 1) return;
-    const previousHistory = snapshotIframeHistory(
-      historyRef.current,
-      indexRef.current,
-    );
-    indexRef.current += 1;
-    const url = historyRef.current[indexRef.current];
-    documentGenerationRef.current += 1;
-    if (frameName) beginBrowserTabFaviconNavigation(frameName, url);
-    updateLoadFailure({ type: "navigate" });
-    pendingFrameNavigationRef.current = {
-      requestedUrl: url,
-      previousHistory,
-      replaceFrameOnCancel: false,
-    };
-    if (
-      !controlNativeFrame("forward", undefined, () =>
-        requestFrameNavigation(
-          url,
-          pendingFrameNavigationRef.current?.previousHistory ?? previousHistory,
-        ),
-      )
-    ) {
-      requestFrameNavigation(url, previousHistory);
-    }
-    updateState({ currentUrl: url, isLoading: true, title: "" });
-    recomputeNav();
-  }, [
-    controlNativeFrame,
-    frameName,
-    requestFrameNavigation,
-    updateState,
-    updateLoadFailure,
-    recomputeNav,
-  ]);
-
-  const reload = useCallback(() => {
+  const reloadFrame = useCallback((leave: boolean) => {
     const iframe = ref.current;
     if (!iframe) return;
     documentGenerationRef.current += 1;
@@ -881,6 +910,7 @@ export function useIframeWebview(
         "reload",
         undefined,
         current ? () => requestFrameNavigation(current, previousHistory) : undefined,
+        leave,
       )
     ) {
       return;
@@ -903,6 +933,27 @@ export function useIframeWebview(
       }
     }
   }, [controlNativeFrame, requestFrameNavigation, updateState, updateLoadFailure]);
+  const reload = useCallback(() => reloadFrame(false), [reloadFrame]);
+
+  const stay = useCallback(() => showLeaveAsk(null), [showLeaveAsk]);
+  const leave = useCallback(() => {
+    const ask = leaveAskRef.current;
+    showLeaveAsk(null);
+    if (!ask || ask.action === "close") return;
+    if (ask.action === "navigate") return loadUrl(ask.url, true);
+    if (ask.action === "reload") return reloadFrame(true);
+    if (ask.action !== "form" && step(ask.action, true)) return;
+    // A form, or history only the page has: the tab hears where it leads.
+    const url = ask.action === "form" ? ask.url : historyRef.current[indexRef.current];
+    const previousHistory = snapshotIframeHistory(historyRef.current, indexRef.current);
+    updateState({ isLoading: true });
+    controlNativeFrame(
+      ask.action,
+      undefined,
+      url ? () => requestFrameNavigation(url, previousHistory) : undefined,
+      ask.action !== "form",
+    );
+  }, [controlNativeFrame, loadUrl, reloadFrame, requestFrameNavigation, showLeaveAsk, step, updateState]);
 
   const stop = useCallback(() => {
     // A pending navigation's cancel event restores the committed URL; the
@@ -1080,6 +1131,14 @@ export function useIframeWebview(
     if (regions.live > 0 || regions.colors.length > 0)
       postToPicker("set-regions", { live: regions.live, colors: regions.colors });
   }, [postToPicker]);
+
+  /** The page takes the keys of Design Mode itself while it has the keyboard. */
+  const toggleShortcut = useShortcutStates().get("browser-design-mode")!;
+  const sendToggleKeys = useCallback(() => {
+    const { now } = toggleShortcut;
+    postToPicker("toggle-keys", { keys: now?.code ? shortcutPress(now) : now ? undefined : null });
+  }, [postToPicker, toggleShortcut]);
+  useEffect(sendToggleKeys, [sendToggleKeys]);
 
   // The handler refs are reassigned every render, so the stable listeners below
   // always see current state without re-attaching.
@@ -1313,6 +1372,7 @@ export function useIframeWebview(
       if (op === "ready") {
         // Picker booted (initial inject or post-navigation re-inject).
         // If design mode is supposed to be on, tell it to activate.
+        sendToggleKeys();
         if (designModeActive) activatePicker();
         return;
       }
@@ -1561,6 +1621,7 @@ export function useIframeWebview(
     setDesignMode,
     postToPicker,
     activatePicker,
+    sendToggleKeys,
     captureElementScreenshot,
     pickerViewport,
     cancelPendingFork,
@@ -1731,6 +1792,9 @@ export function useIframeWebview(
     frameNavigationKey: frameRequest.key,
     state,
     navigate,
+    leaveAsk,
+    leave,
+    stay,
     replace,
     back,
     forward,

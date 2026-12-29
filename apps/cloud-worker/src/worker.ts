@@ -24,6 +24,7 @@ import { safeParseClientBridgeMessage } from "@zeros/protocol/schemas";
 import { CodeReviewError, CODE_REVIEW_DELETE_CAPABILITY, CODE_REVIEW_FILE_EDIT_CAPABILITY } from "@zeros/protocol/code-review";
 import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 import { prepareBotHome } from "./bot-parent";
+import { releasedForm } from "./sessions/interaction-history";
 import { Agents, type AppClient, type DriverFactories } from "./agents";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import type { TimingObserver } from "./agent-timings";
@@ -47,6 +48,7 @@ import type { SyncRepositoryClaim } from "./worker-auth";
 import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY, SYNC_TRANSFER_OPS } from "@zeros/protocol/workspace-sync";
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
 import { FileService } from "./workspace/files";
+import { AttachmentBudget } from "./workspace/attachments";
 import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, workspaceStateNames, type WorkspaceServiceOptions } from "./workspace/service";
 import { isGitMutation } from "./workspace/git";
 import { GithubBroker, GithubTokens, githubEnvironment, type GithubPullRequestCreated, type GithubToken } from "./credentials/github";
@@ -143,7 +145,23 @@ interface WorkerOptions {
   onSync?: (line: string) => void;
 }
 /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
-interface Client extends AppClient { rejected: boolean; passive?: boolean; device?: string; served?: number;
+function releasedInteractionFrame(frame: BridgeMessage): BridgeMessage {
+  if (frame.type === "AGENT_SESSION_LOADED" || frame.type === "AGENT_PERMISSION_REQUEST" || frame.type === "AGENT_QUESTION_REQUEST") {
+    const { actingUserId: _actor, ...released } = frame;
+    return released;
+  }
+  if (frame.type === "AGENT_PERMISSION_SETTLED") {
+    const { permission: _permission, result: _result, ...released } = frame;
+    return released;
+  }
+  if (frame.type === "AGENT_QUESTION_SETTLED") {
+    const { result: _result, ...released } = frame;
+    return released;
+  }
+  return frame;
+}
+
+interface Client extends AppClient { cutRevision?: boolean; setupRerun?: boolean; interactionResults?: boolean; fileSizes?: boolean; attachmentResume?: boolean; rejected: boolean; passive?: boolean; device?: string; served?: number;
   /** sync-repositories-v1: the one repository a syncing client's grant names (inbound bridge). */
   repository?: SyncRepositoryClaim;
   /** direct-terminals-v1: a Mac's direct terminal socket; `PTY_*` frames only. */
@@ -166,7 +184,7 @@ const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.
 function configurationSections(config: WorkerConfig): Map<string, string> {
   // Transport flags applied directly (messageAuthority is one-way; historyBatch only picks the history route): a
   // configuration differing only in them, as the relay's and HTTP's may, is not a change that reconfigures agents.
-  const { agents: { codex, ...agents }, workspace, messageAuthority: _authority, historyBatch: _batch, turnEvents: _events, liveWaiting: _waiting, historyCadence: _cadence, historyGzip: _gzip, ...rest } = config;
+  const { agents: { codex, ...agents }, workspace, messageAuthority: _authority, historyBatch: _batch, turnEvents: _events, liveWaiting: _waiting, planUsage: _usage, historyCadence: _cadence, historyGzip: _gzip, ...rest } = config;
   const digest = (value: unknown) => createHash("sha256").update(stableJson(value)).digest("hex");
   const sections = new Map<string, string>();
   for (const [key, value] of Object.entries(rest)) sections.set(key, digest(value));
@@ -238,6 +256,7 @@ export class CloudWorker {
   private history?: HistoryMirror;
   private promptInbox?: PromptInbox;
   private workspace?: WorkspaceService;
+  private readonly attachmentBudget: AttachmentBudget;
   /** workspace-repositories-v1: the repositories after the first, each with its own checkout, services and setup. */
   private repositories = new Map<string, RepositoryRuntime>();
   /** Created-PR reports per repository (lowercase name): the newest one's context, and whether one is being delivered. */
@@ -262,6 +281,7 @@ export class CloudWorker {
   /** The control plane must opt in before digest fields enter history frames. */
   private historyDigestEnabled = false;
   private historyBatchEnabled = false;
+  private interactionResults = false;
   private historyCadence: HistoryCadence = DEFAULT_HISTORY_CADENCE;
   /** Read when a native execution's tools are admitted. */
   private promptDeliveryEnabled = false;
@@ -321,6 +341,7 @@ export class CloudWorker {
   private unsubscribers: Array<() => void> = [];
 
   constructor(private readonly options: WorkerOptions) {
+    this.attachmentBudget = new AttachmentBudget(undefined, options.directory);
     this.instanceId = options.runtimeResume?.instanceId ?? randomUUID();
     this.tokens = new GithubTokens((frame, timeoutMs) => this.send(frame, timeoutMs));
     this.githubCredentials = new GithubCredentialRecovery(this.tokens, { fetch: options.githubFetch, supportsRecovery: () => this.githubUserTokensEnabled });
@@ -766,14 +787,16 @@ export class CloudWorker {
           this.clients.delete(message.clientId);
         });
       }
-      const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
+      const client: Client = { id: message.clientId, cutRevision: message.cutRevision === true, setupRerun: message.setupRerun === true, interactionResults: message.interactionResults === true, fileSizes: message.fileSizes === true, attachmentResume: message.attachmentResume === true, mcpFormFields: message.mcpFormFields === true, contextCompact: message.contextCompact === true, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.passive && message.repository ? { repository: message.repository } : {}),
         ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), folders: new Set(message.link.folders), each: message.link.v === 2, reads: 0, writes: 0,
           ...(message.link.repository ? { repository: message.link.repository } : {}) } } : {}),
         ...(message.userId && message.contextId ? { userId: message.userId, contextId: message.contextId } : {}),
         ...(message.authorityClientId ? { authorityId: message.authorityClientId } : {}), send: async (frame) => {
-        if (this.clients.get(client.id) === client && !client.rejected) await this.send({ t: "frame", clientId: client.id, frame });
+        if (!client.mcpFormFields && frame.type === "AGENT_QUESTION_REQUEST") frame = { ...frame, request: releasedForm(frame.request) };
+        if (this.clients.get(client.id) === client && !client.rejected) await this.send({ t: "frame", clientId: client.id,
+          frame: client.interactionResults ? frame : releasedInteractionFrame(frame) });
       } };
       this.clients.set(client.id, client);
       await this.configuring;
@@ -847,16 +870,35 @@ export class CloudWorker {
       }
     }
     if (frame.type === "WORKSPACE_REQUEST") {
-      const mutation = frame.op === "file.write" || frame.op === "settings.write" || frame.op === "workspace.prepareGithub" ||
-        ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "codeReview.editComment", "turns.reset", "turns.undoReset", "messages.truncateFrom"].includes(frame.op) || isGitMutation(frame.op, frame.params ?? {});
+      const checkoutChange = frame.op === "file.write" || frame.op === "settings.write" || frame.op === "workspace.prepareGithub" || isGitMutation(frame.op, frame.params ?? {});
+      const mutation = checkoutChange || frame.op === "workspace.rerunSetup" ||
+        ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "codeReview.editComment", "turns.reset", "turns.undoReset", "messages.truncateFrom"].includes(frame.op);
       let activeMutation = false;
       try {
+        if (checkoutChange && this.scope?.several && typeof frame.params?.repository !== "string") {
+          // Older editors retry WORKSPACE_ERROR silently. A file result keeps the draft and shows the refusal.
+          if (frame.op === "file.write" && frame.params?.project !== true) {
+            await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op,
+              result: { kind: "error", path: frame.params?.path, bytes: 0, error: "Couldn’t tell which repository this file belongs to. Try again." } }));
+            return;
+          }
+          throw new WorkspaceError("VALIDATION_FAILED", "Couldn’t tell which repository this change belongs to. Try again.");
+        }
+        if (frame.op === "workspace.rerunSetup") {
+          if (!client.setupRerun || this.parentBinding) return unsupported();
+          if (typeof frame.params?.repository !== "string") throw new WorkspaceError("VALIDATION_FAILED", "Choose a repository for setup.");
+        }
+        if (frame.op === "attachment.write" && frame.params?.resume !== undefined && !client.attachmentResume)
+          throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Reconnect to resume this upload.");
         if (mutation || frame.op === "attachment.write") await this.touchCheckout();
         if (mutation) {
           this.activeMutations++;
           activeMutation = true;
         }
-        const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(frame.params ?? {});
+        const params = frame.op === "file.tree"
+          ? { ...frame.params, includeSizes: client.fileSizes === true && frame.params?.includeSizes === true }
+          : frame.params ?? {};
+        const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(params);
         const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, async () => {
           if (frame.op === REPOSITORY_SESSION_INVENTORY_OP || frame.op === LABELED_SESSION_INVENTORY_OP || frame.op === COUNTED_SESSION_INVENTORY_OP || frame.op === SCOPED_SESSION_INVENTORY_OP || frame.op === "tools.session.inventory") {
             // U6: the servers this workspace's Used in leaves out, by name, as "Off for this repository".
@@ -881,7 +923,7 @@ export class CloudWorker {
             }) : undefined;
             return { log: output?.lines.join("\n") ?? "", truncated: output?.truncated ?? false };
           }
-          return service.handle(frame.op, frame.params ?? {});
+          return service.handle(frame.op, params, client);
         });
         await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
       } catch (error) {
@@ -1025,6 +1067,7 @@ export class CloudWorker {
     this.historyReplacementEnabled = config.historyReplacement === 1;
     this.historyDigestEnabled = config.historyDigest === 1;
     this.historyBatchEnabled = config.historyBatch === 1;
+    this.interactionResults = config.interactionResults === 1;
     this.options.transport.setTurnEvents?.(config.historyBatch === 1 && config.turnEvents === 1);
     this.promptDeliveryEnabled = config.promptOutbox === 1;
     this.localCommandsEnabled = config.localCommands === 1;
@@ -1248,6 +1291,7 @@ export class CloudWorker {
         onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(setup)),
         historyDiff: params => agents!.turns.historyDiff(params),
         ...this.options.workspaceServices,
+        attachmentBudget: this.attachmentBudget,
         createdBranch: checkout?.createdBranch,
         codeReview: reviews,
         onStartupTiming: timing,
@@ -1321,6 +1365,7 @@ export class CloudWorker {
         config.botParent ? { directory: parentDirectory, mcp: this.workspaceMcp,
           ...(projectless ? { source: this.options.transport.botSource!.bind(this.options.transport) } : { scope }),
           send: (body, signal) => this.options.transport.botReply!(body, signal) } : undefined);
+      agents.reportPlanUsage = reading => this.options.transport.reportPlanUsage?.(reading);
       agents.instructions = () => workspaceAgentInstructions(scope, entry => (entry.checkoutPath === scope.workspace.checkoutPath ? workspace
         : repositories.get(entry.repository.toLowerCase())?.service)?.agentInstructionContext());
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),
@@ -1349,11 +1394,12 @@ export class CloudWorker {
         switchIdleAgent: agents.switchIdleChatAgent.bind(agents),
         files: action => workspace!.git.mutate(action),
       });
+      agents.acceptEdit = item => chats.acceptEdit(item);
       history = new HistoryMirror(store, this.options.transport, () => this.historyReplacementEnabled, value => application.value(value),
         { enabled: () => this.historyDigestEnabled, restored: () => restored,
           delivered: () => { restoredHistoryDelivered = true; void settleRestoreMarker(); } },
         () => this.historyBatchEnabled && !this.options.transport.historyBatchRefused,
-        new HistoryMirrorMetrics(line => this.options.log?.(line)), () => this.historyCadence);
+        new HistoryMirrorMetrics(line => this.options.log?.(line)), () => this.historyCadence, () => this.interactionResults);
       const chatEpoch = store.chatFeed().epoch;
       const messageNotices = new MessageChangeNotices(chatId => void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine",
         kinds: ["messages"], chatIds: [chatId] })));
@@ -1416,6 +1462,7 @@ export class CloudWorker {
       const refreshing = refresh?.start();
       // Before start: a file a hard stop left running reads as interrupted, never as this run.
       void setup?.reportCurrent();
+      for (const entry of repositories.values()) void entry.setup?.reportCurrent();
       if (!config.botParent && !this.options.runtimeResume) {
         asStarter(() => setup!.start(this.initialSetupNeeded || restored));
       }
@@ -1423,11 +1470,11 @@ export class CloudWorker {
       for (const entry of repositories.values()) entry.refresh?.start().catch(() => {});
       const startupSetup = config.botParent || this.options.runtimeResume ? undefined : asStarter(async () => {
         await this.resumeRepositorySetup(setup);
-        await setup!.done();
+        await setup!.startupDone();
         for (const entry of repositories.values()) {
           entry.setup?.start(entry.createdBranch || restored);
           await this.resumeRepositorySetup(entry.setup);
-          await entry.setup?.done();
+          await entry.setup?.startupDone();
         }
       });
       if (holdTurns && config.botParent) await releaseRecoveryTurnHold(this.options.directory);
@@ -1595,6 +1642,22 @@ export class CloudWorker {
   }
 
   private async handleRepositoryGit(service: WorkspaceService, setup: WorkspaceSetup | undefined, op: string, params: Record<string, unknown>) {
+    if (op === "workspace.rerunSetup") {
+      service.scope.assertId(params.workspaceId);
+      if (!setup) return unsupported();
+      const context = operationEnvironment.getStore()?.zeros.ZEROS_EXECUTION_CONTEXT;
+      return setup.rerun(params.expectedStartedAt, {
+        check: () => {
+          if (this.acting && (!context || !this.contexts?.live(context)))
+            throw new WorkspaceError("SETUP_UNAVAILABLE", "Reconnect before running setup.");
+          if (this.disposed || this.stopping || this.turnsHeld)
+            throw new WorkspaceError("SETUP_BUSY", "Wait for the workspace to finish starting or stopping.");
+          if (this.terminals?.runBusy(this.runFolder(service)))
+            throw new WorkspaceError("SETUP_BUSY", "Stop this repository's Run action before running setup again.");
+        },
+        onRevoke: cancel => context && this.contexts ? this.contexts.onEnd(context, cancel) : () => {},
+      });
+    }
     if (op === "workspace.setupInfo") {
       service.scope.assertId(params.workspaceId);
       return setup ? setup.info({ statusOnly: params.statusOnly === true, omitLog: params.omitLog === true })
@@ -1616,7 +1679,7 @@ export class CloudWorker {
     const operation = operationEnvironment.getStore();
     const contextId = operation?.zeros.ZEROS_EXECUTION_CONTEXT;
     if (this.parentBinding || !setup || (this.acting && (!contextId || !this.contexts?.live(contextId)))) return;
-    const finished = setup.startDeferred().then(() => setup.done()).catch(() => this.options.onError?.("storage"));
+    const finished = setup.startDeferred().then(() => setup.startupDone()).catch(() => this.options.onError?.("storage"));
     operation?.holdLeaseUntil?.(finished);
     return finished;
   }
@@ -1684,6 +1747,7 @@ export class CloudWorker {
           () => this.syncHint(sync), { bundleDirectory: join(directory, "sync-bundles"), baseBranch: entry.baseBranch, onActive: () => runtime.service?.refreshWatch(),
             ...(this.options.onSync ? { log: this.options.onSync } : {}), ...(budget ? { budget: { budget, position } } : {}) });
         runtime.service = await WorkspaceService.open(repositoryScope, directory, {
+          attachmentBudget: this.attachmentBudget,
           onContentChange: () => sync.changed(), onWatchLossy: () => sync.lossy(), watchContext: () => sync.active,
           createdBranch: checkout?.createdBranch, onStartupTiming: timing, nextCheckoutSequence: () => ++this.checkoutSequence,
           onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(runtime.setup)),
@@ -1890,7 +1954,23 @@ export class CloudWorker {
     }
   }
 
-  private broadcast(frame: BridgeMessage): Promise<void> { return this.send({ t: "frame", clientId: "*", frame }).then(() => {}); }
+  private async broadcast(frame: BridgeMessage): Promise<void> {
+    if (frame.type === "AGENT_QUESTION_REQUEST" && frame.request.mcpForm) {
+      const clients = [...this.clients.values()];
+      if (clients.some(client => client.mcpFormFields)) {
+        await Promise.all(clients.filter(client => !client.passive && !client.link && !client.reader && !client.terminal).map(client => client.send(frame)));
+        return;
+      }
+      frame = { ...frame, request: releasedForm(frame.request) };
+    }
+    const released = releasedInteractionFrame(frame);
+    if (released !== frame && [...this.clients.values()].some(client => client.interactionResults)) {
+      // Only relay clients receive broadcasts. Direct readers and links are not chat subscribers.
+      await Promise.all([...this.clients.values()].filter(client => !client.passive && !client.link && !client.reader && !client.terminal).map(client => client.send(frame)));
+      return;
+    }
+    await this.send({ t: "frame", clientId: "*", frame: released });
+  }
   private readyFrame(): BridgeMessage {
     const ready = this.baseReadyFrame();
     return { ...ready, capabilities: [...(ready.capabilities ?? []), CLOUD_ANSWER_RECEIPTS_FEATURE,
@@ -1951,8 +2031,13 @@ export class CloudWorker {
     try { return await this.options.transport.send(frame, timeoutMs === undefined ? undefined : { timeoutMs }); }
     catch { this.options.onError?.("transport"); return false; }
   }
+  private get setupBusy(): boolean | null {
+    if (this.scope?.repositories.length === 0) return false;
+    for (const entry of this.repositories.values()) if (entry.setup?.busy) return true;
+    return this.setup?.busy ?? null;
+  }
   private get busy(): boolean {
-    return Boolean(this.agents?.busy || this.setup?.busy || this.workspaceCommands?.busy || [...this.repositories.values()].some(entry => entry.setup?.busy));
+    return Boolean(this.agents?.busy || this.setupBusy || this.workspaceCommands?.busy);
   }
   get runtimeCensus(): RuntimeCensus {
     return {
@@ -1960,7 +2045,7 @@ export class CloudWorker {
       requests: this.activeMutations > 0,
       agents: this.agents?.runtimeBusy ?? null,
       terminals: this.terminals?.runtimeBusy ?? null,
-      setup: this.scope?.repositories.length === 0 ? false : this.setup?.busy ?? null,
+      setup: this.setupBusy,
       checkout: this.checkoutRefresh ? this.checkoutRefresh.runtimeBusy ?? null : false,
       configuration: !this.scope || !this.online || this.configurations > 0 || this.disposed || !!this.stopping ||
         this.acceptedConfigurationRevision !== this.configurationRevision,

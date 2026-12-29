@@ -10,7 +10,7 @@
 import { DESIGN_DIRECTORIES_CAPABILITY } from "@zeros/design-runtime/directories";
 import { createDesignDirectoriesHarness } from "./harness-design-directories";
 import { harnessDesignSystemListing, harnessDesignSystemRead, harnessDesignSystemReadGate, harnessDesignSystemServed, harnessDesignSystemWrite } from "./harness-design-system-fixture";
-import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
+import { DESIGN_MAX_FRAMES_PER_PAGE, designFrameCopyTitle } from "@zeros/protocol/design-pages";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY } from "@zeros/protocol/design-catalog";
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
@@ -46,7 +46,7 @@ import {
   readDesignKeyframes,
   type DesignKeyframeInput,
 } from "@zeros/design-web/css";
-import { designRelocationSchema, designRelocationStyles } from "@zeros/protocol/design-relocation";
+import { DESIGN_CUT_PASTE_CAPABILITY, designRelocationSchema, designRelocationStyles } from "@zeros/protocol/design-relocation";
 import type {
   DesignFoundationOpenWire,
   DesignWorkspaceSnapshotWire,
@@ -65,7 +65,7 @@ const profilerCommits: Array<{ id: string; phase: string; actualDuration: number
 const requestedEngineDelay = Number(new URLSearchParams(window.location.search).get("engineDelayMs") ?? 400);
 const engineDelayMs = measureContinuityHarness
   ? Math.max(0, Math.min(500, Number.isFinite(requestedEngineDelay) ? requestedEngineDelay : 400)) : 0;
-const delayedOperations = new Set(["design.frames.prepare", "design.navigation.read", "design.frame.create", "design.transaction.apply", "design.node.styles"]);
+const delayedOperations = new Set(["design.frames.prepare", "design.navigation.read", "design.frame.create", "design.transaction.apply", "design.node.html", "design.node.styles"]);
 if (measureManipulationHarness)
   for (const operation of ["design.canvas.update", "design.frames.move", "design.frame.duplicate", "design.node.transfer", "design.history.undo", "design.history.redo"])
     delayedOperations.add(operation);
@@ -1539,12 +1539,24 @@ async function main() {
     } } };
   };
   const directoriesFixture = new URLSearchParams(location.search).has("folders") ? createDesignDirectoriesHarness("North One - Design") : null;
+  const writesText = ({ op, params }: { op?: string | undefined; params?: Record<string, unknown> | undefined }) =>
+    op === "design.frame.create" ? params?.kind === "text"
+      : (params?.transaction as { operations?: { type: string }[] } | undefined)?.operations?.some(({ type }) => type === "node.set-text" || type === "node.set-html");
+  const connection = { status: "connected", listeners: new Set<(status: string) => void>() };
+  Object.assign(window, { __zerosHarnessConnection: (status: string) => {
+    connection.status = status;
+    for (const listener of connection.listeners) listener(status);
+  } });
   setActiveBridge({
     executionIdentity: { kind: "local", sidecar: "active" },
-    status: "connected",
+    get status() { return connection.status; },
     on: () => () => {},
-    onStatusChange: () => () => {},
+    onStatusChange: (listener: (status: string) => void) => {
+      connection.listeners.add(listener);
+      return () => { connection.listeners.delete(listener); };
+    },
     supportsEngineCapability: (capability: string) => capability === "design.copy-placement.v1" ||
+      capability === DESIGN_CUT_PASTE_CAPABILITY ||
       capability === "design.linked-component-copy.v1" ||
       capability === DESIGN_COMPONENT_IDENTITY_CAPABILITY ||
       !noBindingsHarness && capability === DESIGN_COMPONENT_BINDINGS_CAPABILITY ||
@@ -1568,7 +1580,9 @@ async function main() {
       params?: Record<string, unknown>;
     }) => {
       if (message.op) workbenchOperations.push(message.op);
-      if (measureContinuityHarness && message.op && delayedOperations.has(message.op)) {
+      // A held save can also exercise the normal layout fixture without
+      // switching the whole workspace to lazy preparation and delayed reads.
+      if (message.op && (measurementHolds.has(message.op) || (measureContinuityHarness && delayedOperations.has(message.op)))) {
         const request = { op: message.op, workspaceId: String(message.params?.workspaceId), started: performance.now(), released: null as number | null };
         delayedRequests.push(request);
         if (delayedRequests.length > 256) delayedRequests.shift();
@@ -1576,6 +1590,8 @@ async function main() {
         await measurementHolds.get(message.op)?.promise;
         request.released = performance.now();
       }
+      if ((window as Window & { __zerosHarnessRefuseTextEdits?: boolean }).__zerosHarnessRefuseTextEdits && writesText(message))
+        throw new Error("The save was refused.");
       if (measureManipulationHarness && ["design.canvas.update", "design.frames.move", "design.node.transfer"].includes(message.op ?? "")) {
         layoutUndo.push({ source: currentHomeSource, snapshot: currentWorkspaceSnapshot,
           kind: message.op === "design.node.transfer" ? "transfer" : "geometry",
@@ -1742,21 +1758,25 @@ async function main() {
       }
       if (layoutGestureHarness && message.op === "design.frame.duplicate") {
         const params = message.params!;
-        const original = currentWorkspaceSnapshot.frames.find(frame => frame.file === params.frame)!;
-        if (params.sourceVersion && params.sourceVersion !== original.sourceVersion) throw new Error("The copied source changed.");
+        const kept = typeof params.cutSource === "string" ? params.cutSource : undefined;
+        const original = currentWorkspaceSnapshot.frames.find(frame => frame.file === params.frame)
+          ?? (kept !== undefined ? frameDeletionUndo.find(frame => frame.file === params.frame && frame.sourceVersion === params.sourceVersion) : undefined);
+        if (!original) throw new Error("The original frame is missing.");
+        if (kept === undefined && params.sourceVersion && params.sourceVersion !== original.sourceVersion) throw new Error("The copied source changed.");
         if ((window as Window & { __zerosHarnessRejectFrameDuplicate?: boolean }).__zerosHarnessRejectFrameDuplicate)
           throw new Error("The copy was refused.");
         const file = `copy-${++nestedFrameCounter}.html`;
         layoutUndo.push({ source: currentHomeSource, snapshot: currentWorkspaceSnapshot, kind: "frame", frame: file });
         layoutRedo.length = 0;
         const sourceVersion = nextStyleSourceVersion();
-        const source = original.file === "home.html" ? currentHomeSource : currentPricingSource;
+        const source = kept ?? (original.file === "home.html" ? currentHomeSource : currentPricingSource);
         const geometry = params.geometry as { x: number; y: number; w: number; h: number; z: number } | undefined;
-        const frame = { ...original, file, frameId: `copy_${nestedFrameCounter}`, title: `${original.title} copy`, sourceVersion,
+        const pageFrames = currentWorkspaceSnapshot.frames.filter(candidate => (candidate.pageId ?? null) === (original.pageId ?? null));
+        const title = typeof params.cutTitle === "string" ? params.cutTitle : designFrameCopyTitle(original.title, pageFrames.map(item => item.title));
+        const frame = { ...original, file, frameId: `copy_${nestedFrameCounter}`, title, sourceVersion,
           ...(() => {
             // Model the engine's automatic slot (nextFrameGeometry) on the original's page.
-            const placed = geometry ?? designFrameCopyGeometry(currentWorkspaceSnapshot.frames
-              .filter(candidate => (candidate.pageId ?? null) === (original.pageId ?? null)), original);
+            const placed = geometry ?? designFrameCopyGeometry(pageFrames, original);
             return { x: placed.x, y: placed.y, width: placed.w, height: placed.h, z: placed.z };
           })() };
         performanceSources.set(file, source);
@@ -1824,7 +1844,9 @@ async function main() {
             if (file === "home.html") currentHomeSource = html;
             else currentPricingSource = html;
           };
-          const moved = new DOMParser().parseFromString(read(sourceFile), "text/html");
+          if (params.cutSource === undefined && params.sourceVersion !== currentWorkspaceSnapshot.frames.find(({ file }) => file === sourceFile)?.sourceVersion)
+            throw new Error("The source frame changed before the layer move.");
+          const moved = new DOMParser().parseFromString(String(params.cutSource ?? read(sourceFile)), "text/html");
           const destinationDocument = new DOMParser().parseFromString(read(destinationFile), "text/html");
           const wholeFrame = params.nodeId === DESIGN_RUNTIME_DOCUMENT_BODY_ID;
           let nodeId = String(params.nodeId);
@@ -2344,8 +2366,6 @@ async function main() {
             },
           };
         }
-        if ((window as Window & { __zerosHarnessRefuseTextEdits?: boolean }).__zerosHarnessRefuseTextEdits && transaction?.operations?.some((operation) => operation.type === "node.set-text"))
-          throw new Error("The save was refused.");
         // Mirror the adapter: storage cannot hold out-of-range frame geometry.
         for (const operation of transaction?.operations ?? []) {
           const invalid =
@@ -2394,10 +2414,12 @@ async function main() {
             ),
           });
           let transactionSource = frameFile === "home.html" ? currentHomeSource : frameFile === "pricing.html" ? currentPricingSource : performanceSources.get(frameFile)!;
+          // Ungroup moves the layers out before it deletes their group.
+          const movesFirst = transaction?.operations?.some(({ type }) => type === "node.move");
           for (const operation of transaction?.operations ?? []) {
             if (operation.type === "node.duplicate" && operation.nodeId && operation.duplicateNodeId)
               transactionSource = mutateDesignNodeDuplicateSource(transactionSource, operation.nodeId, operation.duplicateNodeId);
-            if (operation.type === "node.delete" && operation.nodeId)
+            if (operation.type === "node.delete" && operation.nodeId && !movesFirst)
               transactionSource = mutateDesignNodeDeleteSource(transactionSource, operation.nodeId);
             if (
               operation.type === "keyframes.set" &&
@@ -2444,6 +2466,8 @@ async function main() {
               if (operation.value === null) target.removeAttribute(operation.attribute);
               else target.setAttribute(operation.attribute, operation.value ?? "");
             }
+            if (operation.type === "node.delete" && operation.nodeId && movesFirst)
+              parsed.querySelector(`[data-oid="${CSS.escape(operation.nodeId)}"]`)?.remove();
             if (
               operation.type === "node.move" &&
               operation.nodeId &&
@@ -2782,8 +2806,11 @@ async function main() {
         const nodeId = String(message.params.textNodeId ?? "canvas-text");
         const text = String(message.params.text ?? "");
         const title = String(message.params.title ?? "Text");
+        const pageId = String(message.params.pageId ?? currentWorkspaceSnapshot.pages?.[0]?.id ?? "");
         const frame = {
           file,
+          frameId: `loose_${looseTextFrameCounter}`,
+          ...(pageId ? { pageId } : {}),
           title,
           kind: "text" as const,
           width: Number(message.params.w ?? 1),
@@ -2796,9 +2823,14 @@ async function main() {
           sourceVersion,
         };
         const source = `<!doctype html><html><head><meta name="zeros-frame" content="width=${frame.width},height=${frame.height},kind=text,title=${encode(title)}"><style>*{box-sizing:border-box}html,body{width:100%;height:100%;min-height:0;margin:0;background:transparent;overflow:visible}body{font:16px/1.5 ui-sans-serif,system-ui,sans-serif;color:black}body>[data-oid]{${message.params.textFixedSize === true ? "width:100%;min-height:100%;" : "width:max-content;max-width:none;"}margin:0;white-space:pre-wrap;overflow-wrap:anywhere}</style><title>${encode(title)}</title></head><body><div data-oid="${encode(nodeId)}">${encode(text)}</div></body></html>`;
+        performanceSources.set(file, source);
+        // A newly drawn text frame can show its picture like the other frames.
+        const surfaceCost = { nodes: 1, sourceBytes: new TextEncoder().encode(source).length, imageBytes: 0 };
         currentWorkspaceSnapshot = {
           ...currentWorkspaceSnapshot,
-          frames: [...currentWorkspaceSnapshot.frames, frame],
+          frames: [...currentWorkspaceSnapshot.frames, { ...frame, surfaceCost }],
+          pages: currentWorkspaceSnapshot.pages?.map((page) => page.id === frame.pageId
+            ? { ...page, frameFiles: [...page.frameFiles, file], frameIds: [...page.frameIds ?? [], frame.frameId] } : page),
         };
         designFrameDocumentCache.setData(
           designFrameDocumentKey(workspaceId, file, sourceVersion),
@@ -3249,7 +3281,7 @@ async function main() {
         documentKey: designFrameDocumentKey,
         resources: designRendererResources,
         previews: designFramePreviews,
-        measurement: measureContinuityHarness ? {
+        measurement: measureContinuityHarness || layoutGestureHarness ? {
           engineDelayMs, retained: retainedContinuityHarness, requests: delayedRequests, runtime: useDesignRuntimeStore, commits: profilerCommits,
           snapshot: () => currentWorkspaceSnapshot,
           refresh: (id: string) => designWorkspaceSnapshotCache.invalidate(id),

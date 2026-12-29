@@ -1,3 +1,4 @@
+import { pickApplication } from "./app-picker";
 import type { OpenDialogOptions, OpenDialogReturnValue } from "electron";
 import { isComputerBundleId } from "@zeros/protocol/computer-use-tools";
 
@@ -60,15 +61,8 @@ export interface ChosenComputerApp {
 export async function chooseComputerApp(
   showOpenDialog: (options: OpenDialogOptions) => Promise<OpenDialogReturnValue>,
 ): Promise<ChosenComputerApp | null> {
-  const result = await showOpenDialog({
-    title: "Block an app",
-    buttonLabel: "Block",
-    defaultPath: "/Applications",
-    properties: ["openFile"],
-    filters: [{ name: "Applications", extensions: ["app"] }],
-  });
-  const appPath = result.filePaths[0];
-  if (result.canceled || result.filePaths.length !== 1 || !appPath) return null;
+  const appPath = await pickApplication(showOpenDialog, "Block");
+  if (!appPath) return null;
   const identity = await appBundleIdentity(appPath);
   if (!identity || !isComputerBundleId(identity.bundleId)) {
     throw new Error("That app has no bundle identifier.");

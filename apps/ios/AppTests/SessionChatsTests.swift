@@ -1,0 +1,375 @@
+import Foundation
+import Testing
+import ZerosCore
+@testable import Zeros
+
+/// The chats of one workspace: which one is on screen, renaming, closing and opening them again.
+@MainActor struct SessionChatsTests {
+    /// The sample's workspace, with a server that can refuse and that counts what it was told.
+    private actor Server: ShellTransport {
+        let base: SessionSampleTransport
+        private(set) var told: [String] = []
+        private var refusals: [CloudRefusal] = []
+        private var offline = false
+
+        init(_ sample: SessionSample) { base = SessionSampleTransport(sample, base: FixtureTransport()) }
+
+        func refuse(_ refusals: [CloudRefusal]) { self.refusals = refusals }
+        func goOffline() { offline = true }
+
+        func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) async throws -> CloudChatEditReply.Chat {
+            if offline { throw URLError(.notConnectedToInternet) }
+            let words = switch edit {
+            case .rename(let name), .suggestTitle(let name): "rename \(key.chatID) \(name)"
+            case .closed(let closed): "\(closed ? "close" : "open") \(key.chatID)"
+            }
+            if !refusals.isEmpty {
+                told.append("refused " + words)
+                throw refusals.removeFirst()
+            }
+            told.append(words)
+            return try await base.editChat(key, edit)
+        }
+
+        func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
+            told.append("stop \(key.chatID)")
+            return try await base.stop(key, stop)
+        }
+
+        func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
+            if offline { throw URLError(.notConnectedToInternet) }
+            return try await base.sessions(workspace)
+        }
+
+        func archiveWorkspace(_ key: ChatCacheKey.Workspace, idempotencyKey: String) async throws -> CloudWorkspaceDocument {
+            if !refusals.isEmpty { throw refusals.removeFirst() }
+            told.append("archive")
+            return try await base.archiveWorkspace(key, idempotencyKey: idempotencyKey)
+        }
+
+        func members(_ owner: OrganizationKey) async throws -> [CloudMember] { try await base.members(owner) }
+        func sentMessages(_ key: ChatCacheKey) async throws -> [CloudSentMessage] { try await base.sentMessages(key) }
+        func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
+            try await base.range(key, request: request)
+        }
+        func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+            try await base.since(key, revision: revision)
+        }
+        func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await base.detail(key) }
+        func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing { try await base.repositories(owner) }
+        func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse { try await base.identity(for: account) }
+        func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) async throws -> CloudWorkspaceListResponse {
+            try await base.workspaces(owner, query: query)
+        }
+        func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
+            try await base.prompts(key, query: query)
+        }
+        func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome { await base.send(key, body: body) }
+        func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? { try await base.agentOptions(key) }
+    }
+
+    /// An open session in the sample `name`.
+    @MainActor private final class Place {
+        let server: Server
+        let scope: OrganizationStores
+        let model: SessionModel
+        private let going: Going
+
+        /// Where the screen was sent, kept apart so that the model's closure needs no place.
+        @MainActor private final class Going { var to: [String] = [] }
+        var gone: [String] { going.to }
+
+        init(_ name: String, chat: String = SessionSample.chatID, _ change: (inout SessionSample) -> Void = { _ in }) async throws {
+            var sample = try #require(SessionSample.chats(name))
+            change(&sample)
+            server = Server(sample)
+            let app = AppDependencies(transport: server, credentials: { FixtureTransport.account }, cache: GRDBChatCache.inMemory(),
+                                      now: { .now }, uuid: UUID.init)
+            await app.session.open()
+            scope = try #require(app.session.scope)
+            await scope.workspaces.load()
+            let workspace = scope.key.workspace(SessionSampleTransport.workspaceID)
+            await scope.workspaces.openWorkspace(workspace)
+            for live in sample.stream { scope.apply(.live([workspace.workspaceID: live]), visibleChat: nil) }
+            let going = Going()
+            self.going = going
+            let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: chat)))
+            model = SessionModel(store: store, scope: scope, select: { going.to.append($0.chatID) })
+            await store.sender.load()
+        }
+
+        func chat(_ id: String) throws -> WorkspaceChat {
+            try #require(model.workspaces.session(ChatCacheKey(workspace: model.workspace, chatID: id))?.chat)
+        }
+        var open: [String] { model.openChats.map(\.id) }
+        var told: [String] { get async { await server.told } }
+    }
+
+    // MARK: The list
+
+    @Test func theChatsStandWithTheirStatesTheLastOneFirst() async throws {
+        let place = try await Place("chats"), model = place.model
+        #expect(place.open == [SessionSample.chatID, "bottom-bar", "search-field", "release-notes", "first-look-at-the-code"])
+        #expect(place.open.map(model.status(of:)) == [.working, .needsYou, .done, .idle, .idle])
+        #expect(model.closedChats.map(\.id).prefix(2) == ["try-the-glass-bar", "pull-to-refresh-timing"] && model.closedChats.count == 6)
+        #expect(SessionClosedChats.found("GLASS", in: model.closedChats).map(\.id) == ["try-the-glass-bar"])
+        #expect(SessionClosedChats.found("", in: model.closedChats).count == 6)
+    }
+
+    /// The chat you look at is never "Done", also when its agent finished before you came.
+    @Test func openingAChatThatFinishedMeansYouHaveSeenIt() async throws {
+        let place = try await Place("chats", chat: "search-field"), model = place.model
+        #expect(model.status(of: "search-field") == .idle)
+        model.workspaces.showing(chat: model.key)
+        #expect(model.workspaces.status(of: "search-field", in: model.workspace) == .idle)
+    }
+
+    @Test func theMenuHoldsEightChatsAndAlwaysTheOneOnScreen() async throws {
+        let many = (0..<12).map { index -> [String: CloudJSONValue] in
+            ["id": .string("c\(index)"), "title": .string("Chat \(index)"), "updatedAt": .integer(Int64(SessionSample.time(ago: Double(index))))]
+        }
+        let place = try await Place("chats-idle", chat: "c10") { $0.otherChats = many }
+        let listed = SessionTitleMenu.listed(place.model).map(\.id)
+        #expect(listed == ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c10"])
+        let first = try await Place("chats-idle", chat: "c2") { $0.otherChats = many }
+        #expect(SessionTitleMenu.listed(first.model).map(\.id) == (0..<8).map { "c\($0)" })
+    }
+
+    @Test func aMissedRefreshSendsTheSpeedShownInTheSavedMenu() async throws {
+        let model = try await Place("chats-idle", chat: "brand-new").model
+        await model.workspaces.loadAgentOptions(model.workspace)
+        let list = try #require(model.workspaces.agentOptions(model.workspace))
+        let options = try FixtureTransport.fieldOptions(model.workspace.workspaceID, scenario: "fast")
+        list.retain(.options(options))
+        model.store.picked = AgentChoice(agent: "claude", model: "claude-opus-5-5", permissionMode: "bypass")
+        await list.reload { throw URLError(.timedOut) }
+        #expect(list.missed && model.agentMenu?.fast == false)
+        #expect(model.sendOptions?.speed == .off)
+        model.choose(.fast(true))
+        #expect(model.agentMenu?.fast == true && model.sendOptions?.speed == .fast)
+    }
+
+    @Test func aNewChatStandsOnTopUntilTheServerListsIt() async throws {
+        let place = try await Place("chats-idle", chat: "brand-new"), model = place.model
+        #expect(!model.isListed && model.listedChat.name == "New chat" && place.open.first == "brand-new" && place.open.count == 3)
+        let words = SessionTitleMenu.words(model)
+        #expect(words.title == "New chat" && words.place == SessionTitleMenu.title(model) && words.detail == model.row?.repository.repositoryName)
+        #expect(model.isBlank)
+        model.newChat()
+        #expect(place.gone.isEmpty, "An empty new chat is there already")
+        model.store.composer.text = ComposerText("Words")
+        #expect(!model.isBlank)
+        model.newChat()
+        #expect(place.gone.count == 1 && place.gone.first != "brand-new")
+    }
+
+    // MARK: Names
+
+    @Test func aNewNameShowsAtOnceAndOnlyAChangedOneIsSent() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        await model.rename(try place.chat("bottom-bar"), to: "  Bar at the\nbottom ")?.value
+        #expect(try place.chat("bottom-bar").title == "Bar at the bottom")
+        #expect(model.rename(try place.chat("bottom-bar"), to: "Bar at the bottom ") == nil)
+        #expect(model.rename(try place.chat("bottom-bar"), to: "  ") == nil)
+        #expect(await place.told == ["rename bottom-bar Bar at the bottom"])
+        #expect(model.work.problem == nil)
+    }
+
+    @Test func aRefusedNameGoesBackAndSaysSo() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        await place.server.refuse([CloudRefusal(status: 403, code: "workspace_read_only")])
+        await model.rename(try place.chat("bottom-bar"), to: "Other")?.value
+        #expect(try place.chat("bottom-bar").title == "Bottom bar")
+        #expect(model.work.problem == "The chat couldn’t be renamed. Try again.")
+    }
+
+    /// Neither the change nor the list after it got through: the list still shows what the server has.
+    @Test func offlineAChangeIsTakenBackToo() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        await place.server.goOffline()
+        await model.rename(try place.chat("bottom-bar"), to: "Other")?.value
+        #expect(try place.chat("bottom-bar").title == "Bottom bar")
+        #expect(model.work.problem == "You’re offline. Try again when you’re connected.")
+        await model.closeNow(try place.chat("bottom-bar"))
+        #expect(place.open == [SessionSample.chatID, "bottom-bar"] && model.work.closed == nil)
+    }
+
+    // MARK: Closing
+
+    @Test func aRestingChatClosesAtOnceAndCanComeBack() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        let chat = try place.chat("bottom-bar")
+        await model.close(chat).value
+        #expect(place.open == [SessionSample.chatID] && model.closedChats.map(\.id) == ["bottom-bar"])
+        #expect(model.work.closed?.name == "Bottom bar" && model.work.question == nil && place.gone.isEmpty)
+
+        await model.reopen(chat).value
+        #expect(place.open == ["bottom-bar", SessionSample.chatID] && model.closedChats.isEmpty)
+        #expect(model.work.closed == nil && place.gone == ["bottom-bar"])
+        #expect(await place.told == ["close bottom-bar", "open bottom-bar"])
+    }
+
+    @Test func closingTheChatOnScreenGoesToTheLastOneUsed() async throws {
+        let place = try await Place("chats") { $0.live = .idle }, model = place.model
+        await model.close(model.listedChat).value
+        #expect(place.gone == ["bottom-bar"] && model.isClosed)
+    }
+
+    @Test func closingTheOnlyChatStartsANewOne() async throws {
+        let place = try await Place("chats-idle") { $0.otherChats = [] }, model = place.model
+        await model.close(model.listedChat).value
+        #expect(place.gone.count == 1 && model.isClosed)
+        let next = try #require(place.gone.first)
+        #expect(model.workspaces.isStarted(ChatCacheKey(workspace: model.workspace, chatID: next)))
+    }
+
+    @Test func aChatNeverSentIsJustLeft() async throws {
+        let place = try await Place("chats-idle", chat: "brand-new"), model = place.model
+        #expect(model.canClose(model.listedChat))
+        await model.close(model.listedChat).value
+        #expect(place.gone == [SessionSample.chatID] && model.work.closed == nil)
+        #expect(await place.told.isEmpty)
+
+        let alone = try await Place("chats-idle", chat: "brand-new") { $0.chat["archived"] = true; $0.otherChats = [] }
+        #expect(!alone.model.canClose(alone.model.listedChat), "There is nothing to go to")
+    }
+
+    @Test func aWorkingChatAsksFirstAndThenStops() async throws {
+        let place = try await Place("chats"), model = place.model
+        let chat = model.listedChat
+        await model.close(chat).value
+        #expect(model.work.question == .close(chat) && place.open.count == 5)
+        #expect(await place.told.isEmpty)
+
+        await model.closeNow(chat)
+        #expect(await place.told == ["stop \(SessionSample.chatID)", "close \(SessionSample.chatID)"])
+        #expect(place.gone == ["bottom-bar"] && model.isClosed && model.work.closed?.id == chat.id)
+    }
+
+    /// The server hears a moment after the stop that nothing runs any more.
+    @Test func closingWaitsForTheAgentToStop() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        let busy = CloudRefusal(status: 409, code: "session_busy"), key = try model.chatKey(place.chat("bottom-bar"))
+        await place.server.refuse([busy, busy])
+        try await model.workspaces.edit(key, .closed(true), patience: .seconds(20), pause: .milliseconds(1))
+        #expect(await place.told == ["refused close bottom-bar", "refused close bottom-bar", "close bottom-bar"])
+        #expect(model.closedChats.map(\.id) == ["bottom-bar"])
+    }
+
+    /// The next chat reads the list as it opens, while the closing still waits for the agent.
+    @Test func aListReadMeanwhileDoesNotBringAClosingChatBack() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        let busy = CloudRefusal(status: 409, code: "session_busy"), key = try model.chatKey(place.chat("bottom-bar"))
+        await place.server.refuse(Array(repeating: busy, count: 3))
+        let closing = Task { try await model.workspaces.edit(key, .closed(true), patience: .seconds(20), pause: .milliseconds(100)) }
+        while await place.told.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+        await model.workspaces.loadSessions(in: model.workspace, fresh: true)
+        #expect(await place.told.last == "refused close bottom-bar" && model.closedChats.map(\.id) == ["bottom-bar"])
+        try await closing.value
+        #expect(model.closedChats.map(\.id) == ["bottom-bar"])
+    }
+
+    @Test func anAgentThatGoesOnKeepsItsChatOpen() async throws {
+        let place = try await Place("chats-idle"), model = place.model
+        await place.server.refuse([CloudRefusal(status: 409, code: "session_busy")])
+        await model.closeNow(try place.chat("bottom-bar"))
+        #expect(place.open == [SessionSample.chatID, "bottom-bar"] && model.work.closed == nil)
+        #expect(model.work.problem == "The agent still works in the chat, so it stays open. Stop the agent and try again.")
+    }
+
+    @Test func whereYouOnlyReadNothingIsChanged() async throws {
+        let place = try await Place("chats-idle") { $0.workspace["readOnly"] = true }, model = place.model
+        #expect(!model.canStartChat && !model.canEditChats && !model.canClose(model.listedChat))
+        let older = try await Place("chats-idle") { $0.workspace["chatEdits"] = .null }
+        #expect(older.model.canStartChat && !older.model.canEditChats && !older.model.canClose(older.model.listedChat))
+    }
+
+    // MARK: Archiving
+
+    @Test func archivingLeavesTheScreenAndARefusalStays() async throws {
+        let place = try await Place("chats"), model = place.model
+        #expect(model.hasAgentAtWork)
+        await place.server.refuse([CloudRefusal(status: 409, code: "busy")])
+        await model.archive()
+        #expect(!model.work.archived && model.work.problem == "The workspace couldn’t be archived. Try again." && !model.isArchived)
+        await model.archive()
+        #expect(model.work.archived && model.isArchived)
+        #expect(!model.canStartChat && !model.canEditChats)
+    }
+
+    // MARK: What is looked up
+
+    @Test func theWorkspacesFactsReadAsWords() async throws {
+        let place = try await Place("workspace-details"), model = place.model
+        let row = try #require(model.row)
+        let source = try #require(SessionSource.all(row, pulls: model.work.pulls).first)
+        #expect(source.repository == "example/zeros" && source.branch == "working-rows" && source.base == "main")
+        #expect(source.page?.absoluteString == "https://github.com/example/zeros")
+        #expect(source.request == "#1598, open" && source.pull?.url?.absoluteString == "https://github.com/example/zeros/pull/1598")
+        #expect(SessionWorkspaceWords.state(row) == "Awake")
+        let asleep = try await Place("chats-idle") { $0.workspace["state"] = "stopped" }
+        #expect(SessionWorkspaceWords.state(try #require(asleep.model.row)) == "Asleep")
+        #expect(SessionSource.all(try #require(asleep.model.row), pulls: asleep.model.work.pulls).first?.request == nil)
+    }
+
+    @Test func aTeammateGoesByTheirName() async throws {
+        let place = try await Place("chats-idle") {
+            $0.answers["members"] = ["members": [["id": "u2", "email": "grace@example.invalid", "display_name": "Grace"]]]
+        }
+        #expect(await place.model.workspaces.memberName("u2") == "Grace")
+        #expect(await place.model.workspaces.memberName("u3") == nil)
+    }
+
+    @Test func theSavedMessageListLeavesOutHiddenHistory() async throws {
+        let place = try await Place("chats-idle") {
+            $0.messages = [.user("Keep this", id: "real"), .user("Boundary", ["resumeBoundary": true]),
+                           .user("Private note", ["localNote": ["id": "note"]]), .user("Quiet", ["display": "quiet"]),
+                           .user("Withdrawn", ["retracted": true])]
+        }
+        await place.model.store.open()
+        #expect(SessionOwnMessage.held(in: place.model.page).map(\.id) == ["real"])
+    }
+
+    @Test func yourMessagesComeFromTheServerElseFromWhatIsHeld() async throws {
+        let place = try await Place("own-messages"), model = place.model
+        let sent = try await model.workspaces.sentMessages(model.key).map(SessionOwnMessage.init)
+        #expect(sent.count == 6 && sent.first?.text == "how does the run stream loader work on iOS?")
+        await model.store.open()
+        let held = SessionOwnMessage.held(in: model.page)
+        #expect(held.map(\.id) == sent.map(\.id) && held.map(\.text) == sent.map(\.text))
+        #expect(SessionOwnMessage(id: "a", text: "one\n\n  two ", date: nil).text == "one two")
+        #expect(SessionOwnMessage(id: "a", text: " \n", date: nil).text == "Photo or file")
+    }
+
+    // MARK: Words
+
+    @Test func daysReadAsPeopleSayThem() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/Berlin"))
+        calendar.locale = Locale(identifier: "en_GB")
+        func day(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 12, _ minute: Int = 0) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute)))
+        }
+        let now = try day(2026, 12, 26, 0, 30)
+        #expect(SessionDay.words(try day(2026, 12, 26, 0, 5), now: now, calendar: calendar) == "Today")
+        #expect(SessionDay.words(try day(2026, 12, 25, 23, 59), now: now, calendar: calendar) == "Yesterday")
+        #expect(SessionDay.words(try day(2026, 12, 25, 1), now: now, calendar: calendar, inside: true) == "yesterday")
+        #expect(SessionDay.words(try day(2026, 12, 24), now: now, calendar: calendar) == "24 December")
+        #expect(SessionDay.words(try day(2025, 12, 24), now: now, calendar: calendar) == "24 December 2025")
+        let moment = SessionDay.moment(try day(2026, 12, 24, 9, 12), now: now, calendar: calendar)
+        #expect(moment.hasPrefix("24 December, ") && moment.hasSuffix("9:12"))
+    }
+
+    @Test func aFileHasTheChatsNameWithoutWhatSplitsPaths() throws {
+        #expect(SessionTranscriptFile.name("Working rows") == "Working rows.md")
+        #expect(SessionTranscriptFile.name("a/b: c?\nd") == "a-b- c--d.md")
+        #expect(SessionTranscriptFile.name("  ..") == "Chat.md" && SessionTranscriptFile.name("") == "Chat.md")
+        #expect(SessionTranscriptFile.name(String(repeating: "a", count: 200)).count == 63)
+        let folder = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = try SessionTranscriptFile.write("# Chat", title: "First", in: folder)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "# Chat")
+        let next = try SessionTranscriptFile.write("# Next", title: "Second", in: folder)
+        #expect(!FileManager.default.fileExists(atPath: file.path) && FileManager.default.fileExists(atPath: next.path))
+    }
+}

@@ -11,6 +11,7 @@ import { designMarkedTextHtml, designMarkedTextLetters } from "./design-marked-t
 import type { DesignMarkedTextEdit } from "./design-marked-text-edit";
 import { DesignMarkedTextField } from "./design-marked-text-field";
 import { DESIGN_WORD_PROPERTIES, type DesignStyledText } from "./design-word-styles";
+import { DesignUnsavedWords } from "./design-unsaved-words";
 import { listenDesignWordsKeys, useDesignWordsStore, type DesignWordsEdit } from "./state/design-words";
 
 export interface InlineTextEditBase {
@@ -18,6 +19,8 @@ export interface InlineTextEditBase {
   nodeId: string;
   initialText: string;
   status: "editing" | "committing" | "settling";
+  /** Its last save was refused, and these words aren't saved since. */
+  unsaved?: boolean;
 }
 
 export interface ExistingInlineTextEdit extends InlineTextEditBase {
@@ -81,6 +84,12 @@ export interface InlineTextWords {
 
 const hasStyles = ({ runs, layer }: DesignStyledText) => runs.some((run) => run.marks.length) || Object.keys(layer).length > 0;
 
+/** The letters of a draft, without the styles of its words. */
+export function inlineTextLetters(edit: InlineTextEdit, draft: string): string {
+  if (edit.kind !== "existing" || !edit.marked || edit.marked.plain) return draft;
+  return new DOMParser().parseFromString(draft.replace(/<br\b[^>]*>/gi, "\n"), "text/html").body.textContent ?? "";
+}
+
 export const DESIGN_TEXT_WHITE_SPACE_PRESERVES_LINES = new Set([
   "pre",
   "pre-wrap",
@@ -110,6 +119,11 @@ export function positiveCssPixels(value: string | undefined): number | null {
   const pixels = Number(match[1]);
   return Number.isFinite(pixels) && pixels > 0 ? pixels : null;
 }
+
+export const measureDesignInlineText = (editor: HTMLElement) => ({
+  width: Math.max(1, Math.ceil(editor.scrollWidth)),
+  height: Math.max(1, Math.ceil(editor.scrollHeight)),
+});
 
 export const DesignInlineTextEditor = React.memo(
   function DesignInlineTextEditor({
@@ -251,12 +265,8 @@ export const DesignInlineTextEditor = React.memo(
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [edit.id]);
 
-    const measure = (editor: HTMLDivElement) => ({
-      width: Math.max(1, Math.ceil(editor.scrollWidth)),
-      height: Math.max(1, Math.ceil(editor.scrollHeight)),
-    });
     const commit = useLatestCallback((editor: HTMLDivElement) => {
-      if (edit.status === "editing") onCommit(edit, measure(editor));
+      if (edit.status === "editing") onCommit(edit, measureDesignInlineText(editor));
     });
 
     if (!rect) return null;
@@ -379,7 +389,7 @@ export const DesignInlineTextEditor = React.memo(
       publishDraft(editor, "insertFromPaste");
     };
 
-    return (
+    return (<>
       <div
         ref={editorRef}
         key={edit.id}
@@ -438,7 +448,7 @@ export const DesignInlineTextEditor = React.memo(
           // A shadow, not an outline: Chromium rounds an outline under 1 CSS px
           // up to a whole pixel before the camera zooms it.
           outline: "none",
-          boxShadow: `0 0 0 ${designCanvasScreenPixels(1)} var(--design-selection-stroke)`,
+          boxShadow: `0 0 0 ${designCanvasScreenPixels(1)} ${edit.unsaved ? "var(--red-text)" : "var(--design-selection-stroke)"}`,
           background: "transparent",
           color: paintColor,
           WebkitTextFillColor: paintColor,
@@ -525,7 +535,7 @@ export const DesignInlineTextEditor = React.memo(
             card.enter();
           } else if (event.key === "Escape") {
             event.preventDefault();
-            if (edit.status === "editing") onEscape(edit, measure(event.currentTarget));
+            if (edit.status === "editing") onEscape(edit, measureDesignInlineText(event.currentTarget));
           } else if (
             event.key === "Enter" &&
             (event.metaKey || event.ctrlKey) &&
@@ -536,6 +546,10 @@ export const DesignInlineTextEditor = React.memo(
           }
         }}
       />
-    );
+      {edit.unsaved ? (
+        <DesignUnsavedWords field={editorRef} left={painted.x} top={painted.y} turn={turned}
+          saving={edit.status === "committing"} onSave={() => { if (editorRef.current) commit(editorRef.current); }} />
+      ) : null}
+    </>);
   },
 );

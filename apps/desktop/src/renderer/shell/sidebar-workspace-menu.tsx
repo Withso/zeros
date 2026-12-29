@@ -1,14 +1,9 @@
-import type { ReactNode } from "react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import {
-  ArrowDown,
-  ArrowUp,
   ArrowUpDown,
   BookMarked,
   CalendarClock,
-  CalendarPlus,
-  CaseSensitive,
   CircleDot,
   Clock,
   Cloud,
@@ -17,12 +12,14 @@ import {
   FolderGit2,
   GitPullRequest,
   Layers,
+  LayoutList,
   ListFilter,
   ListTree,
   Mail,
   MessageCircleQuestion,
   Minus,
   Pencil,
+  Plus,
   Rows2,
   Rows3,
   User,
@@ -31,18 +28,14 @@ import {
 import { ArchiveIcon } from "../shared/ui/archive-icon";
 import type { Project } from "../state/projects-store";
 import {
-  SIDEBAR_AGENT_STATUS_FILTERS,
-  SIDEBAR_PR_FILTERS,
   SIDEBAR_VIEW_DEFAULTS,
   resetSidebarView,
   setSidebarGroupHidden,
   setSidebarGroupOrder,
   setSidebarView,
-  type SidebarAgentStatusFilter,
   type SidebarExtraGrouping,
   type SidebarGroupingId,
   type SidebarOwnerFilter,
-  type SidebarPrFilter,
   type SidebarThenBy,
   type SidebarViewPreferences,
   type SidebarWorkspaceSort,
@@ -53,31 +46,37 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "../shared/ui/primitives/dropdown-menu";
-import { Switch } from "../shared/ui/primitives/switch";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { SIDEBAR_ROW_ACTION_CLS } from "./sidebar-repository-header";
 import type { SidebarWorkspaceListFilter } from "./sidebar-workspace-model";
-import { AGENT_STATUS_LABELS, PR_FILTER_LABELS } from "./sidebar-view-model";
+import type { SidebarFilterCounts } from "./sidebar-view-model";
 import { parseRemote } from "./pr/github-url";
+import {
+  APPLIED_CLS,
+  CheckRow,
+  DirectionItems,
+  ICON_CLS,
+  MenuHeader,
+  PrStateFilterSub,
+  SORTS,
+  StatusFilterSub,
+  stayOpen,
+  SubTrigger,
+  SwitchRow,
+  toggled,
+} from "./sidebar-view-menu-rows";
 import { SidebarGroupOrderList, type SidebarGroupOrderItem } from "./sidebar-group-order-list";
 
 type Icon = LucideIcon;
 type GroupValue = SidebarWorkspaceListFilter | SidebarExtraGrouping;
 
-const SORTS: readonly { value: SidebarWorkspaceSort; label: string; icon: Icon }[] = [
-  { value: "updated", label: "Last updated", icon: Clock },
-  { value: "created", label: "Created", icon: CalendarPlus },
-  { value: "name", label: "Name", icon: CaseSensitive },
-];
 const GROUPS: readonly { value: GroupValue; label: string; icon: Icon }[] = [
   { value: "grouped", label: "Repository", icon: BookMarked },
   { value: "status", label: "Status", icon: CircleDot },
@@ -96,99 +95,8 @@ const FILTER_KEYS = ["statuses", "prStates", "owners", "unreadOnly", "draftOnly"
 const GROUP_KEYS = ["grouping", "thenBy", "hideEmptyGroups", "groupOrder", "hiddenGroups"] as const;
 const VIEW_KEYS = [...SORT_KEYS, ...FILTER_KEYS, ...GROUP_KEYS, "showProjectName", "compact", "expandChildren", "showArchived"] as const;
 
-const APPLIED_CLS = "text-accent-text [&>svg]:text-accent-text";
-const VALUE_CLS = "text-fg3 ml-3 shrink-0 text-3xxs tabular-nums";
-const ICON_CLS = "text-fg2 size-3.5 shrink-0";
-
 function differs<K extends keyof SidebarViewPreferences>(view: SidebarViewPreferences, key: K): boolean {
   return JSON.stringify(view[key]) !== JSON.stringify(SIDEBAR_VIEW_DEFAULTS[key]);
-}
-
-function toggled<T>(values: readonly T[], value: T, on: boolean): T[] {
-  return on ? [...values.filter((entry) => entry !== value), value] : values.filter((entry) => entry !== value);
-}
-
-/** Choosing keeps the menu open: people try several views before settling. */
-const stayOpen = (event: Event) => event.preventDefault();
-
-/** A submenu's title with Reset once something in it differs from the default. */
-function MenuHeader({ label, onReset }: { label: string; onReset?: (() => void) | null }) {
-  return (
-    <div className="flex h-7 items-center justify-between gap-2 pr-1 pl-2">
-      <DropdownMenuLabel className="text-fg3 p-0 text-3xxs font-medium">{label}</DropdownMenuLabel>
-      {onReset && (
-        <DropdownMenuItem
-          className="text-accent-text focus:text-accent-text h-6 w-auto px-1.5 text-3xxs"
-          onSelect={(event) => {
-            event.preventDefault();
-            onReset();
-          }}
-        >
-          Reset
-        </DropdownMenuItem>
-      )}
-    </div>
-  );
-}
-
-function SubTrigger({ icon: IconCmp, label, value, applied }: { icon: Icon; label: string; value?: ReactNode; applied: boolean }) {
-  return (
-    <DropdownMenuSubTrigger className={cn(applied && APPLIED_CLS)} data-applied={applied || undefined}>
-      <IconCmp strokeWidth={1.5} className={cn(ICON_CLS, applied && "text-accent-text")} />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {value != null && <span className={cn(VALUE_CLS, applied && "text-accent-text")}>{value}</span>}
-    </DropdownMenuSubTrigger>
-  );
-}
-
-/** A menu row that toggles one boolean, drawn with the shared Switch. */
-function SwitchRow({
-  icon: IconCmp,
-  label,
-  checked,
-  disabled,
-  applied,
-  onChange,
-}: {
-  icon: Icon;
-  label: string;
-  checked: boolean;
-  disabled?: boolean;
-  applied?: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    <DropdownMenuItem
-      role="menuitemcheckbox"
-      aria-checked={checked}
-      disabled={disabled}
-      className={cn(applied && APPLIED_CLS)}
-      data-applied={applied || undefined}
-      onSelect={(event) => {
-        event.preventDefault();
-        onChange(!checked);
-      }}
-    >
-      <IconCmp strokeWidth={1.5} className={cn(ICON_CLS, applied && "text-accent-text")} />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      <Switch checked={checked} disabled={disabled} tabIndex={-1} aria-hidden="true" className="pointer-events-none ml-3 scale-90" />
-    </DropdownMenuItem>
-  );
-}
-
-function CheckRow({ label, checked, count, onChange, icon: IconCmp }: { label: string; checked: boolean; count?: number; onChange: (checked: boolean) => void; icon?: Icon }) {
-  return (
-    <DropdownMenuCheckboxItem
-      checked={checked}
-      className={cn(checked && APPLIED_CLS)}
-      onSelect={(event) => event.preventDefault()}
-      onCheckedChange={onChange}
-    >
-      {IconCmp && <IconCmp strokeWidth={1.5} className={cn(ICON_CLS, checked && "text-accent-text")} />}
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {count != null && <span className={cn(VALUE_CLS, checked && "text-accent-text")}>{count}</span>}
-    </DropdownMenuCheckboxItem>
-  );
 }
 
 function FixedRow({ icon: IconCmp, label, disabled }: { icon: Icon; label: string; disabled?: boolean }) {
@@ -200,11 +108,6 @@ function FixedRow({ icon: IconCmp, label, disabled }: { icon: Icon; label: strin
   );
 }
 
-export interface SidebarWorkspaceMenuCounts {
-  statuses: Readonly<Record<SidebarAgentStatusFilter, number>>;
-  prStates: Readonly<Record<SidebarPrFilter, number>>;
-}
-
 /** The current grouping's groups for the Group menu, in their painted order. */
 export interface SidebarWorkspaceMenuGroups {
   grouping: SidebarGroupingId;
@@ -212,7 +115,25 @@ export interface SidebarWorkspaceMenuGroups {
   hidden: readonly string[];
 }
 
-/** The sidebar's view menu: Sort, Filter, Group and Show, plus the row
+/** View > Sections: every section in painted order, My workspaces last. */
+export interface SidebarWorkspaceMenuSections {
+  items: readonly SidebarGroupOrderItem[];
+  hidden: readonly string[];
+  /** How many of them the person made. */
+  own: number;
+  off: boolean;
+  /** The order, an eye or Show sections differs from the start. */
+  applied: boolean;
+  /** Why no other section can be made, once the limit is reached. */
+  full: string | null;
+  onReorder: (keys: string[], moved: string) => void;
+  onToggleHidden: (key: string, hidden: boolean) => void;
+  onOffChange: (off: boolean) => void;
+  onCreate: () => void;
+  onReset: () => void;
+}
+
+/** The sidebar's view menu: Sort, Filter, Group, Sections and Show, plus the row
  * switches. Defaults read neutral; only what the user changed turns blue. The
  * trigger carries no indicator. It opens beside the sidebar, so the list stays
  * in view while it changes, and choosing never closes it: a click outside,
@@ -227,6 +148,7 @@ export function SidebarWorkspaceMenu({
   sharing,
   counts,
   groups: groupList,
+  sections,
   onGroupingChange,
   onSortChange,
   onRepositoryIdsChange,
@@ -241,9 +163,10 @@ export function SidebarWorkspaceMenu({
   repositoryIds: readonly string[];
   /** Team sharing: the Owner filter and grouping only mean something there. */
   sharing: boolean;
-  counts?: SidebarWorkspaceMenuCounts;
+  counts?: SidebarFilterCounts;
   /** The current grouping's groups to reorder and hide; null for None. */
   groups?: SidebarWorkspaceMenuGroups | null;
+  sections: SidebarWorkspaceMenuSections;
   onGroupingChange: (value: SidebarWorkspaceListFilter) => void;
   onSortChange: (value: SidebarWorkspaceSort) => void;
   onRepositoryIdsChange: (value: readonly string[]) => void;
@@ -252,6 +175,8 @@ export function SidebarWorkspaceMenu({
   onHiddenPlacementsChange?: (value: readonly ("local" | "cloud")[]) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // New section waits for the menu to close and give up focus to the name field.
+  const creating = useRef(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   // Beside the sidebar, not over it: 8px past its right edge, top-aligned
   // with the trigger. Measured on open; Radix flips it if the window is narrow.
@@ -285,7 +210,7 @@ export function SidebarWorkspaceMenu({
   const groupOrderApplied = !!groupList && ((view.groupOrder[groupList.grouping]?.length ?? 0) > 0 || groupList.hidden.length > 0);
   const groupApplied = groupValue !== "grouped" || differs(view, "thenBy") || differs(view, "hideEmptyGroups") || groupOrderApplied;
   const showApplied = view.showProjectName && !view.compact;
-  const anyApplied = sortApplied || filterCount > 0 || groupApplied || showApplied ||
+  const anyApplied = sortApplied || filterCount > 0 || groupApplied || sections.applied || showApplied ||
     view.compact || view.expandChildren || view.showArchived;
 
   const resetSort = () => {
@@ -306,6 +231,7 @@ export function SidebarWorkspaceMenu({
     onGroupingChange("grouped");
     onRepositoryIdsChange([]);
     onHiddenPlacementsChange?.([]);
+    if (sections.applied) sections.onReset();
     resetSidebarView(VIEW_KEYS);
   };
   const setGroup = (value: GroupValue) => {
@@ -318,8 +244,6 @@ export function SidebarWorkspaceMenu({
   };
   const sortLabel = SORTS.find((entry) => entry.value === sort)?.label ?? "Last updated";
   const groupLabel = GROUPS.find((entry) => entry.value === groupValue)?.label ?? "Repository";
-  const newest = sort === "name" ? "A to Z" : "Newest first";
-  const oldest = sort === "name" ? "Z to A" : "Oldest first";
 
   return (
     <DropdownMenu open={active && open} onOpenChange={setOpen}>
@@ -338,7 +262,14 @@ export function SidebarWorkspaceMenu({
           </IconButton>
         </DropdownMenuTrigger>
       </Tooltip>
-      <DropdownMenuContent side="right" align="start" sideOffset={sideOffset} className="w-60" aria-label="Workspace display options">
+      <DropdownMenuContent side="right" align="start" sideOffset={sideOffset} className="w-60" aria-label="Workspace display options"
+        onCloseAutoFocus={(event) => {
+          if (!creating.current) return;
+          creating.current = false;
+          event.preventDefault();
+          sections.onCreate();
+        }}
+      >
         <MenuHeader label="View" onReset={anyApplied ? resetAll : null} />
         <DropdownMenuSub>
           <SubTrigger icon={ArrowUpDown} label="Sort" value={sortLabel} applied={sortApplied} />
@@ -353,16 +284,7 @@ export function SidebarWorkspaceMenu({
               ))}
             </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuRadioGroup value={view.direction} onValueChange={(value) => setSidebarView({ direction: value === "asc" ? "asc" : "desc" })} aria-label="Direction">
-              <DropdownMenuRadioItem value="desc" onSelect={stayOpen}>
-                <ArrowDown strokeWidth={1.5} className={ICON_CLS} />
-                {newest}
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="asc" onSelect={stayOpen} className={cn(view.direction === "asc" && APPLIED_CLS)}>
-                <ArrowUp strokeWidth={1.5} className={cn(ICON_CLS, view.direction === "asc" && "text-accent-text")} />
-                {oldest}
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
+            <DirectionItems sort={sort} direction={view.direction} onChange={(direction) => setSidebarView({ direction })} />
             <DropdownMenuSeparator />
             <SwitchRow icon={MessageCircleQuestion} label="Needs you on top" checked={view.needsYouFirst} applied={view.needsYouFirst}
               onChange={(needsYouFirst) => setSidebarView({ needsYouFirst })} />
@@ -373,16 +295,7 @@ export function SidebarWorkspaceMenu({
           <SubTrigger icon={ListFilter} label="Filter" value={filterCount > 0 ? filterCount : undefined} applied={filterCount > 0} />
           <DropdownMenuSubContent className="w-56" aria-label="Workspace filters">
             <MenuHeader label="Filter" onReset={filterCount > 0 ? resetFilters : null} />
-            <DropdownMenuSub>
-              <SubTrigger icon={CircleDot} label="Status" value={view.statuses.length || undefined} applied={view.statuses.length > 0} />
-              <DropdownMenuSubContent className="w-52" aria-label="Filter by status">
-                <MenuHeader label="Status" onReset={view.statuses.length > 0 ? () => resetSidebarView(["statuses"]) : null} />
-                {SIDEBAR_AGENT_STATUS_FILTERS.map((status) => (
-                  <CheckRow key={status} label={AGENT_STATUS_LABELS[status]} checked={view.statuses.includes(status)} count={counts?.statuses[status]}
-                    onChange={(checked) => setSidebarView({ statuses: toggled(view.statuses, status, checked) })} />
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
+            <StatusFilterSub statuses={view.statuses} counts={counts?.statuses} onChange={(statuses) => setSidebarView({ statuses })} />
             {hiddenPlacements && onHiddenPlacementsChange && (
               <DropdownMenuSub>
                 <SubTrigger icon={Cloud} label="Placement" value={placementFiltered ? 1 : undefined} applied={placementFiltered} />
@@ -435,16 +348,7 @@ export function SidebarWorkspaceMenu({
                 )}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
-            <DropdownMenuSub>
-              <SubTrigger icon={GitPullRequest} label="PR state" value={view.prStates.length || undefined} applied={view.prStates.length > 0} />
-              <DropdownMenuSubContent className="w-52" aria-label="Filter by pull request state">
-                <MenuHeader label="PR state" onReset={view.prStates.length > 0 ? () => resetSidebarView(["prStates"]) : null} />
-                {SIDEBAR_PR_FILTERS.map((state) => (
-                  <CheckRow key={state} label={PR_FILTER_LABELS[state]} checked={view.prStates.includes(state)} count={counts?.prStates[state]}
-                    onChange={(checked) => setSidebarView({ prStates: toggled(view.prStates, state, checked) })} />
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
+            <PrStateFilterSub prStates={view.prStates} counts={counts?.prStates} onChange={(prStates) => setSidebarView({ prStates })} />
             {sharing && (
               <DropdownMenuSub>
                 <SubTrigger icon={User} label="Owner" value={view.owners.length || undefined} applied={view.owners.length > 0} />
@@ -523,6 +427,29 @@ export function SidebarWorkspaceMenu({
             )}
             <SwitchRow icon={EyeOff} label="Hide empty groups" checked={view.hideEmptyGroups} applied={view.hideEmptyGroups}
               onChange={(hideEmptyGroups) => setSidebarView({ hideEmptyGroups })} />
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+
+        <DropdownMenuSub>
+          <SubTrigger icon={LayoutList} label="Sections" value={sections.off ? "Off" : sections.own || undefined} applied={sections.applied} />
+          <DropdownMenuSubContent className="w-60 overflow-y-auto" aria-label="Sections">
+            <MenuHeader label="Sections" onReset={sections.applied ? sections.onReset : null} />
+            <SidebarGroupOrderList
+              label="Sections"
+              items={sections.items}
+              hidden={sections.hidden}
+              onReorder={sections.onReorder}
+              onToggleHidden={sections.onToggleHidden}
+            />
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabledReason={sections.full} onSelect={() => { creating.current = true; }}>
+              <Plus strokeWidth={1.5} className={ICON_CLS} />
+              <span className="min-w-0 flex-1 truncate">New section…</span>
+            </DropdownMenuItem>
+            {sections.own > 0 && (
+              <SwitchRow icon={LayoutList} label="Show sections" checked={!sections.off} applied={sections.off}
+                onChange={(on) => sections.onOffChange(!on)} />
+            )}
           </DropdownMenuSubContent>
         </DropdownMenuSub>
 

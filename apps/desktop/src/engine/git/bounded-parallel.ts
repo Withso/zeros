@@ -1,6 +1,7 @@
 /** Map asynchronous work while preserving input order and limiting how many
  * operations may be in flight at once. This keeps a dashboard with many
- * linked worktrees from saturating the disk with simultaneous Git probes. */
+ * linked worktrees from saturating the disk with simultaneous Git probes.
+ * The first failure fails the whole map, so nothing more is started. */
 export async function mapBounded<T, R>(
   items: readonly T[],
   concurrency: number,
@@ -18,7 +19,12 @@ export async function mapBounded<T, R>(
     while (nextIndex < items.length) {
       const index = nextIndex;
       nextIndex += 1;
-      results[index] = await mapper(items[index]!, index);
+      try {
+        results[index] = await mapper(items[index]!, index);
+      } catch (error) {
+        nextIndex = items.length;
+        throw error;
+      }
     }
   };
 

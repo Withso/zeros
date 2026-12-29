@@ -18,7 +18,9 @@ const vimChrome = Prec.highest(
     },
     ".cm-vim-panel": {
       padding: "2px 12px",
-      fontFamily: "var(--font-mono)",
+      fontFamily: "var(--code-stack)",
+      fontVariantLigatures: "none",
+      fontSynthesis: "var(--code-synthesis, initial)",
     },
     ".cm-vim-panel input": { color: "inherit", font: "inherit" },
   }),
@@ -32,7 +34,7 @@ export function loadVimKeybindings(): Promise<Extension> {
     ({ CodeMirror, vim }) => {
       CodeMirror.commands.save = (cm: { cm6: EditorView }) =>
         cm.cm6.state.facet(editorSaveCommand)[0]?.(cm.cm6);
-      return [vimChrome, vim()];
+      return [vimChrome, vim(), EditorView.editorAttributes.of({ "data-vim-keys": "" })];
     },
     (error: unknown) => {
       // A failed load is retried the next time Vim is chosen.

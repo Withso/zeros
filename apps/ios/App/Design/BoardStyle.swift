@@ -341,40 +341,6 @@ struct NoticeCapsule<Message: View>: View {
     }
 }
 
-/// A quiet line above the composer, as the Send board writes what happened to a stop or a send: a 13pt icon with tone
-/// only on it, 14pt words, and at most one action in accent text right after them.
-struct QuietLine: View {
-    let text: Text
-    let image: String
-    var tone: Color = ZerosColor.quiet
-    var actionTitle: LocalizedStringKey?
-    var actionID = ""
-    var action: (() -> Void)?
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 9) {
-            Image(image).font(.footnote).foregroundStyle(tone).accessibilityHidden(true)
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                text.boardFont(14).foregroundStyle(ZerosColor.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let actionTitle, let action {
-                    Button(action: action) {
-                        Text(actionTitle).boardFont(14, weight: .medium).foregroundStyle(Color("accent-text"))
-                            .padding(.horizontal, 5).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier(actionID)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 7)
-        .frame(minHeight: 32)
-        // The action stays its own button for VoiceOver; a line without one reads as one sentence.
-        .accessibilityElement(children: action == nil ? .combine : .contain)
-    }
-}
-
 /// A place with nothing to show, as on the Home board: one quiet line at the same height on every screen, and at most one
 /// small button.
 struct QuietScreen<Control: View>: View {
@@ -382,6 +348,7 @@ struct QuietScreen<Control: View>: View {
     /// The button, or a menu that looks like one.
     @ViewBuilder let control: () -> Control
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.quietLinePlace) private var place
 
     var body: some View {
         GeometryReader { space in
@@ -392,12 +359,37 @@ struct QuietScreen<Control: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .boardLine(.body)
                 control().buttonStyle(.glass)
+                    // The board's grey on iOS 26. A tint gives it to a button on a screen, but not to one in a sheet.
+                    .overlay {
+                        if #unavailable(iOS 27) { Capsule().fill(.white.opacity(0.06)).allowsHitTesting(false).accessibilityHidden(true) }
+                    }
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity)
-            // The board's 386 of 844 points, measured from the top of the screen; higher where large text needs the room.
-            .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : 386 / 844) - space.safeAreaInsets.top))
+            // Measured from the top of the screen or sheet; higher where large text needs the room.
+            .padding(.top, max(0, whole * (typeSize.isAccessibilitySize ? 0.22 : place) - space.safeAreaInsets.top))
         }
+    }
+}
+
+extension Glass {
+    /// Glass in the board's grey. iOS 26 lays a tint over the glass, and its plain glass is darker than the board draws
+    /// it. iOS 27 multiplies a tint into the glass, which makes it nearly black, and its plain
+    /// glass has the grey already.
+    static var board: Glass {
+        if #available(iOS 27, *) { .regular } else { .regular.tint(Color(red: 48 / 255, green: 48 / 255, blue: 50 / 255).opacity(0.62)) }
+    }
+}
+
+private struct QuietLinePlaceKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 386 / 844
+}
+
+extension EnvironmentValues {
+    /// Where a quiet screen's line stands, as a part of the height: 386 of the board's 844 points on a screen.
+    var quietLinePlace: CGFloat {
+        get { self[QuietLinePlaceKey.self] }
+        set { self[QuietLinePlaceKey.self] = newValue }
     }
 }
 
@@ -437,36 +429,6 @@ struct QuietButtonWords: View {
         Text(title).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
             .multilineTextAlignment(.center)
             .frame(minWidth: 112, minHeight: 28)
-    }
-}
-
-/// Home's one notice, as on the board: a small glass pill in the middle under the bar, which scrolls with the list.
-struct HomeNoticePill: View {
-    /// Its row in the list.
-    static let row = "home-notice"
-    static let height: CGFloat = 52
-    let notice: HomeNotice
-    let retry: () -> Void
-
-    var body: some View {
-        Group {
-            if notice == .notUpToDate {
-                Button(action: retry) { pill(.regular.interactive()) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Not up to date. Try again")
-            } else {
-                pill(.regular)
-            }
-        }
-        .padding(EdgeInsets(top: 6, leading: 16, bottom: 2, trailing: 16))
-        .frame(maxWidth: .infinity)
-    }
-
-    private func pill(_ glass: Glass) -> some View {
-        NoticePill(words: notice.words, glass: glass)
-            // Lower than a touch target by itself.
-            .padding(.vertical, 4)
-            .contentShape(.rect)
     }
 }
 

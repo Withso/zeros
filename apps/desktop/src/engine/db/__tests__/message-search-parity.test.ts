@@ -43,6 +43,17 @@ it.each(["relay", "relay-core", "core relay", "cafe", "ciphertext", '"ciphertext
   },
 );
 
+it("finds a compaction by its title, not by the summary its row carries", () => {
+  const root = mkdtempSync(join(tmpdir(), "zeros-search-compaction-")); roots.push(root);
+  setZerosDbPathForTesting(join(root, "db.sqlite"));
+  const payload = JSON.stringify({ kind: "tool", toolKind: "compaction", title: "Context compacted",
+    content: [{ type: "content", content: { type: "text", text: "Goal: ship the panel" } }] });
+  upsertChatMessagesBulk("chat", [{ msgId: "m", kind: "tool", payload, createdAt: 1 }]);
+  expect(searchMessages("compacted").map(hit => hit.msgId)).toEqual(["m"]);
+  expect(searchMessages("panel")).toEqual([]);
+  for (const { searchableMessageText } of [shared, mirror]) expect(searchableMessageText(payload)).toBe("Context compacted");
+});
+
 it("limits Local search to an explicit chat set, and an empty set to nothing", () => {
   const root = mkdtempSync(join(tmpdir(), "zeros-search-scope-")); roots.push(root);
   setZerosDbPathForTesting(join(root, "db.sqlite"));

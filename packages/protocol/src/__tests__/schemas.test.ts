@@ -10,6 +10,12 @@ import {
 const base = { id: "1", timestamp: 0 } as const;
 
 describe("parseBridgeMessage — trust-boundary validation", () => {
+  it("admits Local queue state before a provider execution exists", () => {
+    const frame = { ...base, source: "browser", type: "LOCAL_CHAT_QUEUE_STATE", chatId: "chat", pending: true };
+    expect(parseBridgeMessage(frame)).toEqual(frame);
+    expect(safeParseClientBridgeMessage(frame)).toEqual(frame);
+    expect(safeParseClientBridgeMessage({ ...frame, pending: 1 })).toBeNull();
+  });
   it("validates the optional conversation route for agent catalog reads", () => {
     const request = { ...base, source: "browser", type: "AGENT_INIT_AGENT", agentId: "codex" };
     expect(parseBridgeMessage(request)).toEqual(request);
@@ -89,6 +95,9 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
       expect(safeParseClientBridgeMessage(frame)).toEqual(frame);
     }
     expect(safeParseClientBridgeMessage({ ...legacy, inputSource: "unknown" })).toBeNull();
+    const clear = { ...legacy, data: "", clear: true };
+    expect(safeParseClientBridgeMessage(clear)).toEqual(clear);
+    expect(safeParseClientBridgeMessage({ ...clear, clear: "yes" })).toBeNull();
   });
 
   it("rejects type-confused payloads on remote write-reaching types", () => {

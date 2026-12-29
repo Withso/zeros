@@ -89,3 +89,14 @@ it("draws only the selected and the hovered frame when a modifier is held", asyn
   expect(await hold({ metaKey: true })).toEqual([files[0], files[6]]);
   expect(await hold({})).toEqual([files[0], files[6]]);
 });
+
+it("selects nothing with ⇧⌘A, which archives the workspace, and keeps ⌘A for itself", async () => {
+  await openCanvas("local");
+  container.querySelector<HTMLElement>("[data-design-canvas-viewport]")!.focus();
+  const press = (shiftKey: boolean) => {
+    const event = new KeyboardEvent("keydown", { key: "a", code: "KeyA", metaKey: true, shiftKey, bubbles: true, cancelable: true });
+    act(() => { document.activeElement!.dispatchEvent(event); });
+    return event.defaultPrevented;
+  };
+  expect([press(false), press(true)]).toEqual([true, false]);
+});

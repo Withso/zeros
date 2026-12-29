@@ -964,7 +964,7 @@ describe("design workspace interaction wiring", () => {
     const editing = readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-canvas-editing.ts"), "utf8");
     expect(editing).toContain("designInferredAutoLayoutFlow(children)");
     // Only Shift+A turns drawn offsets into gap and padding.
-    expect(editing).toContain("{ drawnSpacing: action.infer === true })");
+    expect(editing).toContain("{ drawnSpacing: action.infer || action.drawn })");
     expect(source).not.toContain('aria-keyshortcuts="Shift+M"');
     expect(source).not.toContain('aria-keyshortcuts="Shift+A"');
   });
@@ -986,10 +986,10 @@ describe("design workspace interaction wiring", () => {
     // Escape ends the edit through the same commit as blur and Cmd/Ctrl+Enter.
     expect(editor).toContain(`if (event.key === "Escape") {
             event.preventDefault();
-            if (edit.status === "editing") onEscape(edit, measure(event.currentTarget));`);
+            if (edit.status === "editing") onEscape(edit, measureDesignInlineText(event.currentTarget));`);
     expect(editor).not.toContain("onCancel");
     // The canvas commits, then takes focus back for the next shortcut.
-    expect(source).toContain("void commitInlineText(edit, measured);");
+    expect(source).toContain("commitInlineText(edit, measured);");
     expect(source).not.toContain("cancelInlineTextEditing");
   });
 

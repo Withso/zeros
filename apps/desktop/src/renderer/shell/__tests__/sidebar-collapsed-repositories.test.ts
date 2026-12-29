@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   forgetRepositoryCollapsed,
+  repositoryCollapseKey,
   repositoryCollapsed,
   resetCollapsedRepositoriesForTests,
   setRepositoryCollapsed,
@@ -48,6 +49,18 @@ describe("sidebar repository collapse", () => {
     expect(repositoryCollapsed("project-b")).toBe(true);
   });
 
+  it("collapses a repository in Pinned apart from the rest of the list, and forgets both with it", () => {
+    const pinned = repositoryCollapseKey("pinned", "project-a");
+    for (const section of [null, "mine", "following"]) expect(repositoryCollapseKey(section, "project-a")).toBe("project-a");
+
+    setRepositoryCollapsed("project-a", true);
+    expect(repositoryCollapsed(pinned)).toBe(false);
+
+    setRepositoryCollapsed(pinned, true);
+    forgetRepositoryCollapsed("project-a");
+    expect(stored()).toEqual([]);
+  });
+
   it("expands and forgets a removed repository", () => {
     setRepositoryCollapsed("project-a", true);
     setRepositoryCollapsed("project-b", true);
@@ -82,6 +95,18 @@ describe("sidebar repository collapse", () => {
     expect((stored() as string[]).length).toBe(256);
     expect(repositoryCollapsed("project-299")).toBe(true);
     expect(repositoryCollapsed("project-0")).toBe(false);
+  });
+
+  it("folds a repository apart in Pinned and in each own section, and forgets all of them with it", () => {
+    for (const section of [null, "mine", "following"]) expect(repositoryCollapseKey(section, "project-a")).toBe("project-a");
+    for (const section of ["pinned", "own-1", "own-2"]) {
+      expect(repositoryCollapseKey(section, "project-a")).toBe(`${section}:project-a`);
+      setRepositoryCollapsed(repositoryCollapseKey(section, "project-a"), true);
+    }
+    setRepositoryCollapsed("project-a", true);
+    setRepositoryCollapsed("own-1:other:project-a", true);
+    forgetRepositoryCollapsed("project-a");
+    expect(stored()).toEqual(["own-1:other:project-a"]);
   });
 
   it("does not write when the state is unchanged", () => {

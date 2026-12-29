@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { cloudCreatePending, useCloudCreatePending } from "../../state/cloud-create-requests";
 import { createComposerDraftKey, createComposerDrafts } from "../../state/create-composer-drafts";
 
 /** A project of one repository keeps that repository's draft; one of several has its own. */
@@ -35,7 +36,8 @@ export function useCloudDraftProject({ owner, opens, offered, unread, listRead, 
   const from = owner && before && before !== opens && before !== left.current && !unread && offered && !offered.has(before)
     ? createComposerDraftKey({ owner, placement: "cloud", project: before }) : null;
   const holds = from && createComposerDrafts.get(from) ? before : null;
-  const to = holds && listRead && opens && !busy ? createComposerDraftKey({ owner: owner!, placement: "cloud", project: opens }) : null;
+  const sent = useCloudCreatePending(from);
+  const to = holds && listRead && opens && !busy && !sent ? createComposerDraftKey({ owner: owner!, placement: "cloud", project: opens }) : null;
   useLayoutEffect(() => {
     if (!from || !to) return;
     const writing = !!document.activeElement?.closest("[data-dispatcher-composer] .ProseMirror");
@@ -65,7 +67,9 @@ export function useCloudDraftProject({ owner, opens, offered, unread, listRead, 
      * it. Without a list a project of several repositories stays in the box, so its words do too. */
     choose: (project: string) => {
       if (!owner || busy || !before || before === project || before === left.current || !offered || offered.has(before) || (unread && before.startsWith("project:"))) return;
-      if (createComposerDrafts.moveInto(createComposerDraftKey({ owner, placement: "cloud", project: before }), createComposerDraftKey({ owner, placement: "cloud", project })))
+      const written = createComposerDraftKey({ owner, placement: "cloud", project: before });
+      if (cloudCreatePending(written)) return;
+      if (createComposerDrafts.moveInto(written, createComposerDraftKey({ owner, placement: "cloud", project })))
         createComposerDrafts.flush();
       else left.current = before;
     },

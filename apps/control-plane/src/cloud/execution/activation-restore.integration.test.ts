@@ -25,6 +25,8 @@ database("active checkpoint restore authority and fresh-VM fence", () => {
     await pool.query(`UPDATE cloud_v2_workspaces SET checkpoint_object=$2,checkpoint_key=$3,checkpoint_sha256=$4,
       checkpoint_bytes=42,checkpoint_saved_at=clock_timestamp(),checkpoint_stop_generation=stop_generation,
       lease_renewed_at=clock_timestamp() WHERE id=$1`,[f.workspace.id,object,key,"d".repeat(64)]);
+    f.cp.lifecycle!["deps"].sleep = async () => {};
+    vi.spyOn(f.cp.compute, "inspect").mockResolvedValue({ name: null, state: "deleted", stoppedAt: null });
     let created=0;
     vi.spyOn(f.cp.compute,"create").mockImplementation(async () => ({sandboxId:`bx_restore${++created}`}));
     vi.spyOn(f.cp.compute,"resume").mockRejectedValueOnce(new CloudProviderError("provider_not_found","Fixture missing VM",false)).mockResolvedValue(undefined);
@@ -37,6 +39,15 @@ database("active checkpoint restore authority and fresh-VM fence", () => {
   });
   afterEach(async () => { await f?.close();vi.restoreAllMocks();vi.unstubAllGlobals(); });
   afterAll(() => pool.end());
+
+  it("defers delegated restores when the second inspection finds the original", async () => {
+    vi.mocked(f.cp.compute.inspect).mockResolvedValueOnce({ name: null, state: "deleted", stoppedAt: null })
+      .mockResolvedValueOnce({ name: null, state: "archived", stoppedAt: null, snapshotAvailable: true });
+    await f.cp.lifecycle!.tick();
+    expect(f.cp.compute.create).not.toHaveBeenCalled();
+    expect(f.cp.compute.delete).not.toHaveBeenCalled();
+    expect(await row()).toMatchObject({ state: "starting", restore_pending: false, boat_sandbox_id: "bx_fixture1234" });
+  });
 
   it("uses the persisted initiator and the hardened restore only on a newly created organization snapshot", async () => {
     await f.cp.lifecycle!.tick();
@@ -65,7 +76,10 @@ database("active checkpoint restore authority and fresh-VM fence", () => {
     await pool.query("UPDATE cloud_v2_workspaces SET next_attempt_at=NULL WHERE id=$1",[f.workspace.id]);
     await f.cp.lifecycle!.tick();
     expect(restores().map(([sandbox])=>sandbox)).toEqual(["bx_restore1","bx_restore2"]);
-    expect(f.cp.compute.delete).toHaveBeenCalledWith("bx_restore1");
+    expect(f.cp.compute.delete).not.toHaveBeenCalled();
+    expect(f.cp.compute.stop).toHaveBeenCalledWith("bx_restore1");
+    expect((await pool.query("SELECT sandbox_id FROM cloud_v2_kept_machines WHERE workspace_id=$1 ORDER BY kept_at", [f.workspace.id])).rows)
+      .toEqual([{ sandbox_id: "bx_fixture1234" }, { sandbox_id: "bx_restore1" }]);
     expect(await row()).toMatchObject({restore_pending:false,checkpoint_object:object});
   });
 
@@ -88,19 +102,19 @@ database("active checkpoint restore authority and fresh-VM fence", () => {
     expect(f.fetcher.mock.calls.some(([, init]) => new Headers(init?.headers).get("authorization") === `Bearer synthetic-${f.creator.id}`)).toBe(false);
   });
 
-  it("does not create or fetch again when deletion of the consumed restore VM is uncertain", async () => {
+  it("keeps the consumed restore machine even when its stop is uncertain", async () => {
     vi.mocked(f.cp.compute.exec).mockImplementation(async (_id, command) => {
       if (command.includes("zeros-checkpoint-restored")) throw new CloudProviderError("provider_request_failed", "Fixture lost reply", true);
       return ready;
     });
     await f.cp.lifecycle!.tick();
     expect(restores()).toHaveLength(1);
-    vi.mocked(f.cp.compute.delete).mockRejectedValue(new CloudProviderError("provider_request_failed", "Fixture deletion unknown", true));
+    vi.mocked(f.cp.compute.stop).mockRejectedValue(new CloudProviderError("provider_request_failed", "Fixture stop unknown", true));
     await pool.query("UPDATE cloud_v2_workspaces SET next_attempt_at=NULL WHERE id=$1", [f.workspace.id]);
     await f.cp.lifecycle!.tick();
-    expect(f.cp.compute.create).toHaveBeenCalledOnce();
-    expect(restores()).toHaveLength(1);
-    expect(await row()).toMatchObject({ state: "starting", boat_sandbox_id: "bx_restore1", restore_pending: true, checkpoint_object: object });
+    expect(f.cp.compute.delete).not.toHaveBeenCalled();
+    expect(restores().map(([sandbox])=>sandbox)).toEqual(["bx_restore1","bx_restore2"]);
+    expect(await row()).toMatchObject({ state: "starting", boat_sandbox_id: "bx_restore2", restore_pending: true, checkpoint_object: object });
   });
 
   it("grants only one restore claim across concurrent CP instances and refuses a stale intent, run or snapshot", async () => {

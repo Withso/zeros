@@ -1,5 +1,5 @@
-const dailyMessages = 1_000_000,
-  dailyBytes = 2 ** 32;
+import { RELAY_ALLOWANCE } from "@zeros/protocol/relay/allowance";
+const { dailyMessages, dailyBytes } = RELAY_ALLOWANCE;
 const day = (now: number) => Math.floor(now / 86400000);
 /** Milliseconds until the ledger's own next day, by the room's clock: a peer's clock may be skewed. */
 export const untilReset = (now: number) => (day(now) + 1) * 86400000 - now;
@@ -89,12 +89,20 @@ export function settle(row: Ledger | undefined, p: Progress, save: Save) {
   if (++next.normal >= 2) next.shift = 0;
   save(next);
 }
+/** Count only used records in an open reservation. */
+export function reachedDaily(row: Ledger, p: Progress, now: number) {
+  if (row.day !== day(now)) return false;
+  const actual = reconcile(row, p);
+  return actual.messages >= dailyMessages || actual.bytes >= dailyBytes;
+}
+
 export function charge(
   row: Ledger | undefined,
   p: Progress,
   now: number,
   length: number,
   save: Save,
+  continueCounting = false,
 ) {
   if (!Number.isInteger(length) || length < 1 || length > 65559)
     throw Error("invalid charge");
@@ -102,7 +110,7 @@ export function charge(
   const spent = reconcile(l, p);
   if (day(now) < l.day) throw Error("clock reversed");
   const base = day(now) > l.day ? fresh(now, l.seq) : spent;
-  if (base.messages >= dailyMessages || base.bytes + length > dailyBytes)
+  if (!continueCounting && (base.messages >= dailyMessages || base.bytes + length > dailyBytes))
     return false;
   if (
     base !== spent ||
@@ -110,13 +118,13 @@ export function charge(
     p.bytes + length > l.reservedBytes
   ) {
     const reservedMessages = Math.min(
-      dailyMessages - base.messages,
+      continueCounting ? Infinity : dailyMessages - base.messages,
       64 + base.messageMargin,
       Math.max(64, 1000 >> base.shift),
     );
     // The largest valid wire record is 23 bytes bigger than 64 KiB.
     const reservedBytes = Math.min(
-      dailyBytes - base.bytes,
+      continueCounting ? Infinity : dailyBytes - base.bytes,
       Math.max(
         length,
         Math.min(65536 + base.byteMargin, (1 << 20) >> base.shift),
@@ -144,6 +152,21 @@ export const rateLimits = {
   bulk: { messages: 50, burst: 200, bytes: 2 ** 21, capacity: 2 ** 23 },
   control: { messages: 20, burst: 40, bytes: 65536, capacity: 65536 },
 };
+/** What a computer may send to this many devices: five messages a second for each, and never less than the usual. */
+export function hostBulk(devices: number) {
+  const messages = Math.max(rateLimits.bulk.messages, 5 * devices);
+  return { ...rateLimits.bulk, messages, burst: 4 * messages };
+}
+const half = 30_000;
+/** The most devices in this half minute, and in the one before it. */
+export type Devices = { since: number; most: number; before: number };
+export const elapsed = (d: Devices, now: number) => now - d.since >= half;
+/**
+ * A device that left counts for half a minute more. The computer hears of it a moment later, and what it sent
+ * until then must not end the others' streams.
+ */
+export const counted = (d: Devices, count: number, now: number): Devices =>
+  elapsed(d, now) ? { since: now, most: count, before: d.most } : { ...d, most: Math.max(d.most, count) };
 export type Bucket = { at: number; messages: number; bytes: number };
 export type Lane = keyof typeof rateLimits;
 export function buckets(now: number, cold = false) {
@@ -157,9 +180,8 @@ export function buckets(now: number, cold = false) {
   }
   return { control: make("control"), bulk: make("bulk") };
 }
-export function spend(bucket: Bucket, lane: Lane, now: number, size: number) {
+export function spend(bucket: Bucket, lane: Lane, now: number, size: number, limit = rateLimits[lane]) {
   const dt = Math.max(0, now - bucket.at) / 1000;
-  const limit = rateLimits[lane];
   bucket.at = Math.max(now, bucket.at);
   bucket.bytes = Math.min(limit.capacity, bucket.bytes + dt * limit.bytes);
   bucket.messages = Math.min(

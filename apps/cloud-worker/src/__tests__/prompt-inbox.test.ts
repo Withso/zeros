@@ -1,3 +1,8 @@
+import { fileURLToPath } from "node:url";
+import type { Driver } from "../drivers/driver";
+import { CodexDriver } from "../drivers/codex/driver";
+import { ClaudeDriver } from "../drivers/claude/driver";
+import { harness, result, tick } from "../drivers/claude/__tests__/fake-query";
 import * as parent from "../bot-parent";
 import { GithubBroker } from "../credentials/github";
 import * as identity from "../credentials/git-identity";
@@ -24,7 +29,7 @@ const defer = <T = void>() => {
   const promise = new Promise<T>(yes => { resolve = yes; });
   return { promise, resolve };
 };
-const delivery = (id = randomUUID(), chatId = "chat", epoch = "0", sequence = "1", agentId: "codex" | "claude" = "codex") => ({
+const delivery = (id = randomUUID(), chatId = "chat", epoch = "0", sequence = "1", agentId: "codex" | "claude" | "cursor" = "codex") => ({
   receipt: { workspaceId: WORKSPACE_ID, chatId, userMessageId: id, epoch, sequence,
     acceptedAt: new Date(0).toISOString(), workspaceState: "running" as const },
   deliveryId: randomUUID(),
@@ -66,14 +71,16 @@ class PullRelay extends FakeRelay {
   }
 }
 
-async function setup(options: { relay?: PullRelay; driver?: FakeDriver; createDriver?: () => FakeDriver; directory?: string; enabled?: boolean; interactions?: boolean; agent?: "codex" | "claude"; refresh?: CheckoutRefresh } = {}) {
+async function setup(options: { relay?: PullRelay; driver?: FakeDriver; createDriver?: () => Driver; checkoutPath?: string; directory?: string; enabled?: boolean; interactions?: boolean; agent?: "codex" | "claude" | "cursor"; refresh?: CheckoutRefresh } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "zeros-outbox-"));
   if (!options.directory) directories.push(directory);
   const relay = options.relay ?? new PullRelay(), driver = options.driver ?? new FakeDriver();
   const worker = new CloudWorker({ directory, transport: relay, workspaceId: WORKSPACE_ID,
     prepareCheckout: async () => ({ createdBranch: true, refresh: options.refresh }), drivers: { [options.agent ?? "codex"]: options.createDriver ?? (() => driver) } });
   workers.push(worker); worker.start();
-  await relay.receive({ ...config, ...(options.interactions ? { agentInteractions: 1 } : {}),
+  await relay.receive({ ...config, ...(options.checkoutPath ? { workspace: { ...config.workspace, checkoutPath: options.checkoutPath } } : {}),
+    ...(options.agent === "cursor" ? { agents: { cursor: { apiKey: "fixture-cursor" } } } : {}),
+    ...(options.interactions ? { agentInteractions: 1 } : {}),
     ...(options.agent === "claude" ? { agents: { claude: { apiKey: "fixture-claude-token" } } } : {}),
     ...(options.enabled === false ? {} : { promptOutbox: 1 }) });
   return { worker, relay, driver, directory };
@@ -88,6 +95,70 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
   vi.restoreAllMocks();
 });
+
+it.each(["rpc", "event", "claude"])("reports an explicit model overload only on the failed outcome (%s)", async mode => {
+  const sdk = harness();
+  const agent = mode === "claude" ? "claude" : "codex";
+  const checkoutPath = await mkdtemp(join(tmpdir(), "overload-"));
+  directories.push(checkoutPath);
+  const f = await setup({ agent, checkoutPath, createDriver: () => agent === "claude"
+    ? new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} })
+    : new CodexDriver({ command: process.execPath, environment: {},
+        args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))] }) });
+  const item = delivery(randomUUID(), "chat", "0", "1", agent);
+  const error = { message: "fixture", codexErrorInfo: "serverOverloaded", data: { codexErrorInfo: "serverOverloaded" } };
+  if (agent === "codex") item.payload.prompt[0]!.text = mode === "rpc" ? `refusal:${JSON.stringify(error)}`
+    : `fixture:${JSON.stringify([{ method: "error", params: { error, willRetry: false } }])}`;
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  if (agent === "claude") {
+    await expect.poll(() => sdk.queries.length).toBe(1);
+    const query = sdk.queries[0]!, { uuid } = await query.read();
+    query.push({ type: "assistant", uuid: "busy", error: "overloaded", message: {
+      id: "busy", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "fixture" }] } });
+    query.push(result(uuid, { is_error: true, result: "fixture" }));
+  }
+  await expect.poll(() => f.relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+  expect(f.relay.calls.filter(call => call.body.modelOverloaded)).toEqual([{ op: "outcome", body: {
+    userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: expect.any(String), state: "failed", modelOverloaded: true,
+  } }]);
+  const saved = (await persisted(f.directory))[0];
+  expect(saved.inbox[0].failure.cloud).toEqual({ source: "provider", provider: agent, reason: "provider-unavailable" });
+  expect(saved.inbox[0].modelOverloaded).toBe(true);
+  expect(JSON.stringify(saved.rows)).not.toContain("modelOverloaded");
+});
+
+it.each([
+  ["rpc", { data: { status: 429 }, message: 'diagnostic {"code":"serverOverloaded"}' }],
+  ["rpc", { data: { status: 503 }, message: 'diagnostic {"code":"overloaded_error"}' }],
+  ["rpc", { data: { status: 429, codexErrorInfo: "serverOverloaded" } }],
+  ["rpc", { status: 429, data: { codexErrorInfo: "serverOverloaded" } }],
+  ["event", { message: 'diagnostic {"code":"serverOverloaded"}' }],
+  ["event", { message: "fixture", additionalDetails: '{"error":{"code":"serverOverloaded"}}' }],
+  ["event", { message: "fixture", codexErrorInfo: "serverOverloaded", status: 429 }],
+  ["event", { message: "fixture", codexErrorInfo: "serverOverloaded", data: { status: 503 }, statusCode: 429 }],
+])("does not flag diagnostic or rate-limited Codex failures (%s %j)", async (mode, error) => {
+  const checkoutPath = await mkdtemp(join(tmpdir(), "overload-"));
+  directories.push(checkoutPath);
+  const f = await setup({ agent: "codex", checkoutPath, createDriver: () => new CodexDriver({ command: process.execPath,
+    environment: {}, args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))] }) });
+  const item = delivery(randomUUID(), "chat", "0", "1", "codex");
+  item.payload.prompt[0]!.text = mode === "rpc" ? `refusal:${JSON.stringify(error)}`
+    : `fixture:${JSON.stringify([{ method: "error", params: { error, willRetry: false } }])}`;
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  await expect.poll(() => f.relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+  expect(f.relay.calls.some(call => "modelOverloaded" in call.body)).toBe(false);
+  expect((await persisted(f.directory))[0].inbox[0]).not.toHaveProperty("modelOverloaded");
+});
+
+it.each([{ status: 503 }, { code: "ECONNRESET" }, { status: 429 }, { code: "model_not_found" }, {}])(
+  "does not infer an overload from a failure message or unrelated native evidence %j", async detail => {
+    const f = await setup();
+    f.relay.enqueue({ prompts: [delivery()], stops: [] });
+    await until(() => f.driver.prompts.length).toBe(1);
+    f.driver.fail(Object.assign(new Error("Server overloaded"), detail));
+    await until(() => f.relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+    expect(f.relay.calls.some(call => "modelOverloaded" in call.body)).toBe(false);
+  });
 
 it("fences outbox delivery before driver startup without treating empty polls as activity", async () => {
   const gate = defer(), touch = vi.fn(() => gate.promise);
@@ -182,7 +253,7 @@ it.each(["npm run dev -- --port 3000", "pnpm test src/server/router.test.ts", "p
     call.body.userMessageId === followUp.payload.userMessageId && call.body.state === "completed")).toBe(true);
 });
 
-it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev server when %s would prevent safe reuse", async reason => {
+it.each(["settings", "speed", "plan", "workflow"] as const)("keeps the FIFO behind a dev server when %s would prevent safe reuse", async reason => {
   const drivers: FakeDriver[] = [];
   const f = await setup({ agent: "claude", interactions: true, createDriver: () => {
     const driver = new FakeDriver(); drivers.push(driver); return driver;
@@ -191,6 +262,7 @@ it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev 
   const followUp = delivery(randomUUID(), "chat", "0", "2", "claude");
   const later = delivery(randomUUID(), "chat", "0", "3", "claude");
   const payload = { ...followUp.payload,
+    ...(reason === "speed" ? { speed: "fast" as const } : {}),
     ...(reason === "settings" ? { model: "claude-opus-4-7", effort: "max" } : {}),
     ...(reason === "plan" ? { permissionMode: "plan" as const } : {}),
   };
@@ -219,6 +291,7 @@ it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev 
   await until(() => drivers.reduce((sum, current) => sum + current.prompts.length, 0)).toBe(2);
   expect(f.relay.calls.filter(call => call.op === "begin").at(-1)?.body.userMessageId).toBe(followUp.payload.userMessageId);
   const nextDriver = drivers.at(-1)!;
+  if (reason === "speed") expect(nextDriver.opened).toMatchObject({ speed: "fast", fast: true });
   if (reason === "settings") expect(nextDriver.opened).toMatchObject({ model: payload.model, effort: payload.effort });
   if (reason === "plan") expect(nextDriver.modes).toContain("plan");
   nextDriver.complete();
@@ -232,6 +305,23 @@ it("does not call the provider when Stop wins the dispatch fence", async () => {
   await until(() => relay.calls.some(call => call.op === "begin")).toBe(true);
   await until(async () => (await persisted(f.directory))[0].inbox[0].state).toBe("cancelled");
   expect(f.driver.prompts).toHaveLength(0);
+});
+
+it("lets a new epoch pass an unacknowledged older message on disk and survive its late Stop", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-outbox-epoch-")); directories.push(directory);
+  const store = await SessionStore.open(directory, WORKSPACE_KEY), old = delivery();
+  await store.selectAgent({ id: "chat", folder: directory, agentId: "codex", agentName: "Codex", executionId: "run" }, () => {});
+  await store.receiveOutbox(old);
+  const reopened = await SessionStore.open(directory, WORKSPACE_KEY);
+  const next = await reopened.receiveOutbox(delivery(randomUUID(), "chat", "1", "2"));
+  await reopened.acknowledgeOutbox("chat", next.requestId, "inboxed");
+  expect((await reopened.claim("chat"))?.requestId).toBe(next.requestId);
+  expect((await reopened.prepareOutboxDispatch("chat", next.requestId))?.state).toBe("running");
+  await reopened.stopOutbox("chat", "1");
+  const entries = reopened.outboxEntries("chat").map(item => item.entry);
+  expect(entries[0]).toMatchObject({ state: "cancelled", cancelRequested: true });
+  expect(entries[1]!.state).toBe("running");
+  expect(entries[1]!.cancelRequested).not.toBe(true);
 });
 
 it("applies Stop to older epochs only and does not cancel the next explicit send", async () => {
@@ -330,6 +420,125 @@ it("requires a fresh delivery ACK after restart before any acknowledged queued i
     const recovered = await setup({ directory: copy, relay });
     await until(() => recovered.driver.prompts.length).toBe(1); recovered.driver.complete();
   } finally { ready.resolve(); }
+});
+
+it.each(["fast", "off"] as const)("leaves no blocking %s head when a fallback boot cannot accept the saved delivery", async speed => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-speed-pre-ack-")); directories.push(directory);
+  const store = await SessionStore.open(directory, WORKSPACE_KEY), first = delivery();
+  await store.selectAgent({ id: "chat", folder: directory, agentId: "codex", agentName: "Codex", executionId: "run" }, () => {});
+  await store.receiveOutbox({ ...first, payload: { ...first.payload, speed } });
+  // Crash before ACK. A released worker has no speed support and never receives this delivery again.
+  const disk = JSON.parse(await readFile(join(directory, (await readdir(directory)).find(name => name.endsWith(".json"))!), "utf8"));
+  expect(disk.inbox).toEqual([]);
+  expect(disk.awaitingRedelivery).toMatchObject([{ speed }]);
+  const reopened = await SessionStore.open(directory, WORKSPACE_KEY);
+  const next = await reopened.receiveOutbox(delivery(randomUUID(), "chat", "0", "2"));
+  await reopened.acknowledgeOutbox("chat", next.requestId, "inboxed");
+  expect((await reopened.claim("chat"))?.requestId).toBe(next.requestId);
+});
+
+it("keeps Fast while begin is pending and uses the new picker setting for the next message", async () => {
+  const relay = new PullRelay(), first = delivery(), gate = defer<unknown>();
+  Object.assign(first.payload, { speed: "fast" });
+  const drivers = [new FakeDriver(), new FakeDriver()]; let opens = 0;
+  const f = await setup({ relay, createDriver: () => drivers[opens++]! });
+  relay.onBegin = () => gate.promise;
+  try {
+    relay.enqueue({ prompts: [first], stops: [] });
+    await until(() => relay.calls.some(call => call.op === "begin")).toBe(true);
+    const frame = browserFrame("AGENT_UPDATE_CONFIG", { agentId: "codex", chatId: "chat", sessionId: drivers[0]!.opened!.sessionId,
+      env: { ZEROS_FAST_MODE: "0", ZEROS_THINKING_EFFORT: "low" } });
+    const agents = (f.worker as unknown as { agents: Agents }).agents;
+    await agents.handle({ id: CLIENT_A, send: async () => {} }, frame as Parameters<Agents["handle"]>[1]);
+    gate.resolve({ dispatch: true, state: "dispatching" });
+    await until(() => drivers[0]!.prompts.length + relay.calls.filter(call => call.body.state === "failed").length).toBe(1);
+    expect(drivers[0]!.prompts).toHaveLength(1);
+    expect(drivers[0]!.configs).toEqual([]);
+    drivers[0]!.complete();
+    relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "2")], stops: [] });
+    await until(() => drivers[1]!.prompts.length).toBe(1);
+    expect(drivers[1]!.opened).toMatchObject({ fast: false });
+    drivers[1]!.complete();
+  } finally { gate.resolve({ dispatch: true, state: "dispatching" }); }
+});
+
+it("persists speed across restart without changing the old worker's strict outbox record and fences replay", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-outbox-speed-")); directories.push(directory);
+  const store = await SessionStore.open(directory, WORKSPACE_KEY), item = delivery();
+  await store.selectAgent({ id: "chat", folder: directory, agentId: "codex", agentName: "Codex", executionId: "run" }, () => {});
+  const first = { ...item, payload: { ...item.payload, speed: "fast" as const } };
+  const queued = await store.receiveOutbox(first, () => {});
+  await store.acknowledgeOutbox("chat", queued.requestId, "inboxed");
+  const reopened = await SessionStore.open(directory, WORKSPACE_KEY);
+  const saved = reopened.outboxEntries("chat")[0]!.entry;
+  expect(saved).toMatchObject({ speed: "fast", outbox: { acknowledged: false } });
+  expect(saved.outbox).not.toHaveProperty("speed");
+  await expect(reopened.receiveOutbox({ ...item, payload: { ...item.payload, speed: "off" } }, () => {})).rejects.toThrow("different content");
+  await expect(reopened.receiveOutbox(item, () => {})).rejects.toThrow("different content");
+  await reopened.receiveOutbox({ ...first, deliveryId: randomUUID() }, () => {});
+  expect(reopened.outboxEntries("chat")).toHaveLength(1);
+});
+
+it("saves an explicit Off even if the earlier message omitted speed", async () => {
+  const f = await setup(), next = delivery(randomUUID(), "chat", "0", "2");
+  Object.assign(next.payload, { speed: "off" });
+  f.relay.enqueue({ prompts: [delivery()], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  f.driver.complete();
+  f.relay.enqueue({ prompts: [next], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(2);
+  expect((await persisted(f.directory))[0].chat).toMatchObject({ fast: false, speed: "off" });
+  f.driver.complete();
+});
+
+it("rechecks speed when steering approval arrives after a live settings change", async () => {
+  const relay = new PullRelay(), first = delivery(), next = delivery(randomUUID(), "chat", "0", "2"), gate = defer<unknown>();
+  Object.assign(first.payload, { speed: "fast" });
+  Object.assign(next.payload, { speed: "fast", mode: "steer" });
+  const drivers = [new FakeDriver(), new FakeDriver()]; let opens = 0;
+  const f = await setup({ relay, createDriver: () => drivers[opens++]! });
+  relay.enqueue({ prompts: [first], stops: [] });
+  await until(() => drivers[0]!.prompts.length).toBe(1);
+  relay.onBegin = () => gate.promise;
+  try {
+    relay.enqueue({ prompts: [next], stops: [] });
+    await until(() => relay.calls.filter(call => call.op === "begin").length).toBe(2);
+    const frame = browserFrame("AGENT_UPDATE_CONFIG", { agentId: "codex", chatId: "chat", sessionId: drivers[0]!.opened!.sessionId,
+      env: { ZEROS_FAST_MODE: "0", ZEROS_THINKING_EFFORT: "low" } });
+    const agents = (f.worker as unknown as { agents: Agents }).agents;
+    await agents.handle({ id: CLIENT_A, send: async () => {} }, frame as Parameters<Agents["handle"]>[1]);
+    await until(async () => (await persisted(f.directory))[0].chat.speed).toBe("off");
+    gate.resolve({ dispatch: true, state: "dispatching" });
+    await until(async () => (await persisted(f.directory))[0].inbox[1].outbox.steerDeclined).toBe(true);
+    expect(drivers[0]!.steers).toHaveLength(0);
+    drivers[0]!.complete();
+    await until(() => drivers[1]!.prompts.length).toBe(1);
+    expect(drivers[1]!.opened).toMatchObject({ speed: "fast", fast: true });
+    drivers[1]!.complete();
+  } finally { gate.resolve({ dispatch: true, state: "dispatching" }); }
+});
+
+it("steers only at the running speed and runs the queued Off choice on the next turn", async () => {
+  const drivers = [new FakeDriver(), new FakeDriver()]; let opens = 0;
+  const f = await setup({ createDriver: () => drivers[opens++]! });
+  const first = delivery(), same = delivery(randomUUID(), "chat", "0", "2"), changed = delivery(randomUUID(), "chat", "0", "3");
+  Object.assign(first.payload, { speed: "fast" });
+  Object.assign(same.payload, { mode: "steer", speed: "fast" });
+  Object.assign(changed.payload, { mode: "steer", speed: "off" });
+  f.relay.enqueue({ prompts: [first], stops: [] });
+  await until(() => drivers[0]!.prompts.length).toBe(1);
+  expect(drivers[0]!.opened).toMatchObject({ fast: true, speed: "fast" });
+  f.relay.enqueue({ prompts: [same], stops: [] });
+  await until(() => drivers[0]!.steers.length).toBe(1);
+  f.relay.enqueue({ prompts: [changed], stops: [] });
+  await until(async () => (await persisted(f.directory))[0].awaitingRedelivery?.[0]?.outbox?.acknowledged).toBe(true);
+  expect((await persisted(f.directory))[0].chat).toMatchObject({ fast: true, speed: "fast" });
+  drivers[0]!.complete();
+  await until(() => drivers[1]!.prompts.length).toBe(1);
+  expect(drivers[0]!.steers).toHaveLength(1);
+  expect(drivers[1]!.opened).toMatchObject({ fast: false, speed: "off" });
+  expect((await persisted(f.directory))[0].chat).toMatchObject({ fast: false, speed: "off" });
+  drivers[1]!.complete();
 });
 
 it("honors the saved model and effort of each message in FIFO order", async () => {
@@ -659,6 +868,23 @@ it("re-adopts the persisted execution after wake and confirms Stop on the origin
   expect((await persisted(copy))[0].inbox.every((entry: { state: string }) => entry.state !== "queued" && entry.state !== "running")).toBe(true);
 });
 
+it("saves the stopped command when only a chat and epoch reach Claude", async () => {
+  const sdk = harness(), item = delivery(randomUUID(), "chat", "0", "1", "claude");
+  const f = await setup({ agent: "claude", createDriver: () => new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} }) });
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  await until(() => sdk.queries.length).toBe(1);
+  const query = sdk.queries[0]!, sent = await query.read();
+  query.push({ type: "assistant", session_id: sent.session_id, message: { role: "assistant", content: [
+    { type: "tool_use", name: "Bash", id: "test", input: { command: "pnpm test" } },
+  ] } });
+  const command = async () => (await persisted(f.directory))[0].rows.map((row: { payload: string }) => JSON.parse(row.payload))
+    .find((row: { kind: string }) => row.kind === "tool");
+  await until(command).toMatchObject({ status: "in_progress" });
+  f.relay.enqueue({ prompts: [], stops: [{ chatId: "chat", epoch: "1" }] });
+  await until(() => f.relay.calls.some(call => call.op === "stop-ack")).toBe(true);
+  expect(await command()).toMatchObject({ status: "completed", rawInput: { command: "pnpm test" }, rawOutput: { _zerosToolCompletion: "stopped" } });
+});
+
 it("acknowledges Stop with no native work and leaves working activity idle", async () => {
   const f = await setup();
   f.relay.enqueue({ prompts: [], stops: [{ chatId: "never-opened", epoch: "1" }] });
@@ -747,6 +973,22 @@ it("an explicit user close fences the durable queue, while shutdown never sends 
   expect(f.relay.calls.filter(call => call.op === "stop")).toHaveLength(1);
   const other = await setup(); await other.worker.dispose();
   expect(other.relay.calls.some(call => call.op === "stop")).toBe(false);
+});
+
+it.each(["codex", "claude", "cursor"] as const)("preserves the right result when a %s read races an HTTP Stop", async agent => {
+  const f = await setup({ agent }), result = defer<"delivered">();
+  f.driver.steerResult = result.promise;
+  f.relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "1", agent)], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  const second = delivery(randomUUID(), "chat", "0", "2", agent);
+  f.relay.enqueue({ prompts: [{ ...second, payload: { ...second.payload, mode: "steer" } } as Delivery], stops: [] });
+  await until(() => f.driver.steers.length).toBe(1);
+  f.relay.enqueue({ prompts: [], stops: [{ chatId: "chat", epoch: "1" }] });
+  await until(async () => (await persisted(f.directory))[0].inbox[1].cancelRequested).toBe(true);
+  result.resolve("delivered");
+  await until(async () => (await persisted(f.directory))[0].inbox[1].state).toBe(agent === "codex" ? "completed" : "cancelled");
+  expect(f.driver.steers).toHaveLength(1);
+  expect(f.driver.prompts).toHaveLength(1);
 });
 
 it.each(["delivered", "queued"] as const)("durably steers an active turn, retaining a %s provider response without a second attempt", async outcome => {
@@ -1263,6 +1505,7 @@ it.each(["claude", "cursor"] as const)("admits only the configured %s Bot turn a
   expect(drivers[0]!.prompts[0]).toEqual(first.payload.prompt);
   const opened = drivers[0]!.opened!;
   expect(opened).toMatchObject({ botParent: true, modeId: "plan", fast: false });
+  if (agentId === "cursor") expect(opened.botReplyReminder).toBeUndefined();
   expect(opened.cwd).not.toBe(f.root);
   for (const key of ["zerosEnvironment", "application", "gitEnvironment", "onPermission"]) expect(opened).not.toHaveProperty(key);
   expect(setupRunner).not.toHaveBeenCalled();
@@ -1382,4 +1625,128 @@ it("refuses a projectless binding without a source transport", async () => {
   const worker = new CloudWorker({ directory, transport: relay });
   workers.push(worker); worker.start();
   await expect(relay.receive(botHome)).rejects.toThrow(/source/i);
+});
+
+const ownerReply = { text: "Juniper", file: { name: "leaf.md", markdown: "Fernleaf" } };
+
+async function claudeBotTurn() {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-bot-stop-"));
+  directories.push(directory);
+  const prepare = parent.prepareBotHome;
+  vi.spyOn(parent, "prepareBotHome").mockImplementation(() => prepare(join(directory, "bot")));
+  const relay = Object.assign(new PullRelay(), { botReply: vi.fn(async () => {}), botSource: vi.fn(async () => ({})) });
+  const sdk = harness(), logs: string[] = [];
+  const worker = new CloudWorker({ directory, transport: relay, homeDirectory: directory, log: line => logs.push(line),
+    drivers: { claude: () => new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} }) } });
+  workers.push(worker); worker.start();
+  await relay.receive(botHome);
+  const chatId = botHome.botParent.chatId, item = delivery(randomUUID(), chatId, "0", "1", "claude");
+  item.payload.prompt[0].text = JSON.stringify({ instructions: null,
+    message: "Remember Juniper. Invent one eight-letter word. Put it only in a Markdown file named leaf.md. Reply with only Juniper." });
+  Object.assign(item.payload, { permissionMode: "plan", model: "claude-haiku-4-5", effort: undefined });
+  relay.enqueue({ prompts: [item], stops: [] });
+  await until(() => sdk.queries.length).toBe(1);
+  const query = sdk.queries[0]!, sent = await query.read(), options = query.args.options;
+  const hook = options.hooks?.Stop?.[0]?.hooks[0];
+  if (!hook) throw new Error("Missing Bot Stop hook");
+  const stop = (active = false, signal = new AbortController().signal) => hook({ hook_event_name: "Stop",
+    session_id: sent.session_id!, cwd: directory, transcript_path: "", stop_hook_active: active }, undefined, { signal });
+  const server = options.mcpServers!.zeros_workspace;
+  if (server.type !== "http") throw new Error("Missing Bot tools");
+  const client = new Client({ name: "bot-test", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }));
+  const outcome = (state: string) => until(() => relay.calls.some(x => x.op === "outcome" && x.body.state === state)).toBe(true);
+  const finish = async () => {
+    query.push(result(sent.uuid, { session_id: sent.session_id }));
+    await outcome("completed");
+  };
+  return { relay, query, chatId, item, stop, finish, outcome, worker, client, sent,
+    lines: () => logs.filter(line => line.startsWith("[bot] reply=")),
+    reply: (args: Record<string, unknown> = ownerReply) => client.callTool({ name: "ReplyToOwner", arguments: args }) };
+}
+
+it("reminds a Bot after private text and delivers one answer and attachment in the same turn", async () => {
+  const turn = await claudeBotTurn();
+  try {
+    turn.query.push({ type: "assistant", message: { content: [{ type: "text", text: "Private draft" }] }, session_id: turn.sent.session_id });
+    await tick();
+    expect(await turn.stop(true)).toEqual({});
+    expect(await turn.stop(false, AbortSignal.abort())).toEqual({});
+    expect(await turn.stop()).toEqual({ decision: "block", reason: "The owner hasn't received an answer. Send it now with ReplyToOwner." });
+    expect(turn.relay.botReply).not.toHaveBeenCalled();
+    expect((await turn.reply()).isError).toBe(false);
+    expect(await turn.stop()).toEqual({});
+    await turn.finish();
+    expect(turn.relay.botReply).toHaveBeenCalledExactlyOnceWith({ ...ownerReply, chatId: turn.chatId,
+      deliveryId: turn.item.deliveryId, userMessageId: turn.item.payload.userMessageId }, expect.any(AbortSignal));
+    expect(turn.relay.calls.filter(c => c.op === "begin")).toHaveLength(1);
+    expect(turn.lines()).toEqual([]);
+  } finally { await turn.client.close(); }
+});
+
+it.each(["no_reply_call", "invalid_arguments", "delivery_unconfirmed"])("records one closed reason after an ignored reminder (%s)", async reason => {
+  const turn = await claudeBotTurn();
+  try {
+    if (reason === "invalid_arguments") expect((await turn.reply({ text: "private", file: { content: "private" } })).isError).toBe(true);
+    if (reason === "delivery_unconfirmed") {
+      turn.relay.botReply.mockRejectedValueOnce(new Error("private"));
+      expect((await turn.reply()).isError).toBe(true);
+    }
+    expect(await turn.stop()).toMatchObject({ decision: "block" });
+    expect(await turn.stop(true)).toEqual({});
+    expect(await turn.stop()).toEqual({});
+    await turn.finish();
+    expect(turn.relay.botReply).toHaveBeenCalledTimes(reason === "delivery_unconfirmed" ? 1 : 0);
+    expect(turn.lines()).toEqual([`[bot] reply=${reason} reminder=used`]);
+  } finally { await turn.client.close(); }
+});
+
+it("allows correcting a Bot attachment before delivery and never reminds after success", async () => {
+  const turn = await claudeBotTurn();
+  try {
+    const bad = await turn.reply({ text: "Juniper", file: { name: "leaf.md", content: "private" } });
+    expect(bad.content).toMatchObject([{ text: expect.stringMatching(/content.*file\.markdown/) }]);
+    expect((await turn.reply()).isError).toBe(false);
+    expect(await turn.stop()).toEqual({});
+    await turn.finish();
+    expect(turn.relay.botReply).toHaveBeenCalledTimes(1);
+    expect(turn.lines()).toEqual([]);
+  } finally { await turn.client.close(); }
+});
+
+it("retires the Bot grant when the owner stops during a reminder", async () => {
+  const turn = await claudeBotTurn();
+  try {
+    expect(await turn.stop()).toMatchObject({ decision: "block" });
+    turn.relay.enqueue({ prompts: [], stops: [{ chatId: turn.chatId, epoch: "1" }] });
+    await turn.outcome("cancelled");
+    expect(await turn.stop()).toEqual({});
+    await expect(turn.reply()).rejects.toThrow();
+    expect(turn.relay.botReply).not.toHaveBeenCalled();
+  } finally { await turn.client.close(); }
+});
+
+it.each(["authentication_failed", "rate_limit", "api_error"])("never reminds on a Bot provider failure (%s)", async error => {
+  const turn = await claudeBotTurn();
+  try {
+    turn.query.push({ type: "assistant", error, message: { content: [] }, session_id: turn.sent.session_id });
+    await tick();
+    expect(await turn.stop()).toEqual({});
+    turn.query.fail(new Error("private"));
+    await turn.outcome("failed");
+    expect(turn.lines()).toEqual(["[bot] reply=no_reply_call reminder=unused"]);
+    expect(turn.relay.botReply).not.toHaveBeenCalled();
+  } finally { await turn.client.close(); }
+});
+
+it.each(["limit", "shutdown"])("does not remind after a blocked Bot turn (%s)", async reason => {
+  const turn = await claudeBotTurn();
+  try {
+    if (reason === "limit") {
+      turn.query.push({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } });
+      await tick();
+    } else await turn.worker.dispose();
+    expect(await turn.stop()).toEqual({});
+    expect(turn.relay.botReply).not.toHaveBeenCalled();
+  } finally { await turn.client.close(); }
 });

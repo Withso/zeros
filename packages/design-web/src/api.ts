@@ -177,6 +177,8 @@ export interface DesignLocalHistoryCheckpoint {
   >;
   readonly lastValidState: DesignWebDocumentState | null;
   readonly bytes: number;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
 }
 
 function estimatedJsonMemory(value: unknown): number {
@@ -532,8 +534,7 @@ export class DesignApi {
     });
   }
 
-  /** Keep history across a trusted multi-document source transaction. Ordinary
-   * external edits still reconcile and invalidate history in load(). */
+  /** Keep history across a trusted multi-document source transaction. */
   async captureLocalHistory(
     documentId: string,
   ): Promise<DesignLocalHistoryCheckpoint> {
@@ -543,11 +544,14 @@ export class DesignApi {
     const exactDocumentId = validatedDocumentId(documentId);
     return this.withDocumentTurn(exactDocumentId, async () => {
       const entry = await this.load(exactDocumentId);
+      const { canUndo, canRedo } = entry.session.status();
       return {
         documentId: exactDocumentId,
         session: entry.session.checkpoint(),
         lastValidState: entry.lastValidState,
         bytes: estimatedSessionMemory(entry),
+        canUndo,
+        canRedo,
       };
     });
   }
@@ -1055,22 +1059,33 @@ export class DesignApi {
     }
   }
 
+  /** `maxSessions` counts the sessions a read of the source brings back. Undo
+   * and redo steps exist nowhere else, so a session that holds some leaves only
+   * for memory, and after all the others. */
   private pruneSessions(): void {
-    let retainedBytes = [...this.sessions.values()].reduce(
-      (total, entry) => total + estimatedSessionMemory(entry),
-      0,
-    );
-    while (
-      this.sessions.size > this.maxSessions ||
-      retainedBytes > this.maxSessionBytes
-    ) {
-      const oldest = [...this.sessions.keys()].find(
-        (documentId) => !this.activeDocuments.has(documentId),
-      );
-      if (!oldest) break;
-      retainedBytes -= estimatedSessionMemory(this.sessions.get(oldest)!);
-      this.sessions.delete(oldest);
+    let retainedBytes = 0;
+    const reopenable: string[] = [];
+    const withSteps: string[] = [];
+    for (const [documentId, entry] of this.sessions) {
+      retainedBytes += estimatedSessionMemory(entry);
+      const { undoDepth, redoDepth } = entry.session.status();
+      (undoDepth || redoDepth ? withSteps : reopenable).push(documentId);
     }
+    const overBytes = () => retainedBytes > this.maxSessionBytes;
+    const drop = (documentIds: readonly string[], needed: () => boolean) => {
+      for (const documentId of documentIds) {
+        if (!needed()) return;
+        if (this.activeDocuments.has(documentId)) continue;
+        retainedBytes -= estimatedSessionMemory(this.sessions.get(documentId)!);
+        this.sessions.delete(documentId);
+      }
+    };
+    drop(
+      reopenable,
+      () =>
+        overBytes() || this.sessions.size - withSteps.length > this.maxSessions,
+    );
+    drop(withSteps, overBytes);
   }
 
   private async commitOrReconcile(

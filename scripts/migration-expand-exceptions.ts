@@ -2,6 +2,159 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0388_organization_usage.sql": {
+    "privilege-tightening": [
+      `REVOKE ALL ON organization_usage FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON FUNCTION record_usage(uuid,text,uuid,numeric,timestamptz) FROM PUBLIC;`,
+    ],
+  },
+  "0387_ops_organization_plans.sql": {
+    "privilege-tightening": [
+      `REVOKE ALL ON FUNCTION organization_plan_revision(uuid), organization_internal_issue(uuid), set_organization_plan(uuid,organization_plan_id,timestamptz,bigint,text) FROM PUBLIC;`,
+    ],
+  },
+  "0386_organization_plan_access.sql": {},
+  "0385_cloud_awake_periods.sql": {
+    "awake-erasure": [
+      `CREATE FUNCTION erase_cloud_awake_organization() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  DELETE FROM public.cloud_awake_periods WHERE org_id=OLD.id;
+  DELETE FROM public.cloud_first_uses WHERE org_id=OLD.id;
+  RETURN NULL;
+END;
+$$;`,
+    ],
+    "privilege-tightening": [
+      `REVOKE ALL ON cloud_awake_periods, cloud_first_uses FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON FUNCTION record_cloud_awake_edge(), record_cloud_first_message(), record_cloud_first_person_activity(), erase_cloud_awake_person(), erase_cloud_awake_organization() FROM PUBLIC, zeros_app;`,
+    ],
+  },
+  "0384_organization_plan_notices.sql": {
+    "plan-membership": [`CREATE OR REPLACE TRIGGER zz_cloud_v2_worker_session AFTER INSERT OR DELETE OR UPDATE ON organization_members
+  FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_worker_session('o', 'org_id', 'org_id', 'user_id', 'role', 'created_at');`],
+  },
+  "0382_organization_plans.sql": {
+    "privilege-tightening": [
+      `REVOKE ALL ON organization_plans, organization_plan_changes FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON SEQUENCE organization_plan_changes_id_seq FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON FUNCTION organization_plan_at(uuid,timestamptz), record_organization_plan_change(), guard_organization_plan_history(), purge_organization_plan_actor(uuid) FROM PUBLIC;`,
+    ],
+    "truncate-guard": [
+      `CREATE TRIGGER organization_plan_history_no_truncate BEFORE TRUNCATE ON organization_plan_changes
+  FOR EACH STATEMENT EXECUTE FUNCTION guard_organization_plan_history();`,
+    ],
+  },
+  "0376_cloud_v2_prompt_begun_interrupted.sql": {
+    "prompt-fence-begun": [`CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE failed_start boolean;
+BEGIN
+  IF NEW.state = 'deleted' THEN
+    DELETE FROM public.cloud_v2_prompt_chats WHERE workspace_id = NEW.id;
+  ELSIF NEW.access_epoch <> OLD.access_epoch OR NEW.state = 'deleting' THEN
+    failed_start := NEW.state = 'failed' OR OLD.state = 'failed' OR (NEW.state = 'stopping'
+      AND coalesce(NEW.error_code IN ('execution_first_boot_failed','activation_boot_failed','activation_timeout'), false));
+    -- Nobody asked to cancel what a rights change cuts off, so it must not read as a Stop. A failed start stays
+    -- cancelled: start_failed is only read there. It says that the message never ran, so a turn that had begun when its
+    -- workspace failed is interrupted instead.
+    UPDATE public.cloud_v2_prompt_outbox
+      SET state = CASE WHEN cancel_requested OR (failed_start AND begun_at IS NULL) OR NEW.state = 'deleting' THEN 'cancelled' ELSE 'interrupted' END,
+          cancel_requested = cancel_requested OR (failed_start AND begun_at IS NULL) OR NEW.state = 'deleting', payload = NULL, payload_bytes = 0,
+          terminal_at = clock_timestamp(), updated_at = clock_timestamp(), start_failed = failed_start AND begun_at IS NULL
+      WHERE workspace_id = NEW.id AND state IN ('queued','inboxed','dispatching','accepted');
+  ELSIF NEW.state = 'stopping' AND OLD.state <> 'failed' THEN
+    -- Existing explicit workspace Stop also fences sends accepted before it. Only recovery and the auto-heal move a
+    -- failed workspace to stopping, never a person's Stop: what was sent before, during a Stop that failed included,
+    -- keeps its wake.
+    -- A later send may request one wake after this stop finishes.
+    UPDATE public.cloud_v2_prompt_chats c SET epoch = epoch + 1
+      WHERE workspace_id = NEW.id AND EXISTS (SELECT 1 FROM public.cloud_v2_prompt_outbox p
+        WHERE p.workspace_id = c.workspace_id AND p.chat_id = c.chat_id AND p.state IN ('queued','inboxed','dispatching','accepted'));
+    UPDATE public.cloud_v2_prompt_outbox
+      SET cancel_requested = true, wake_after_stop = false,
+          state = CASE WHEN state IN ('queued','inboxed') THEN 'cancelled' ELSE state END,
+          terminal_at = CASE WHEN state IN ('queued','inboxed') THEN clock_timestamp() ELSE terminal_at END,
+          cancel_cause = CASE WHEN cancel_requested THEN cancel_cause
+            ELSE nullif(current_setting('app.prompt_cancel_cause', true), '') END,
+          updated_at = clock_timestamp()
+      WHERE workspace_id = NEW.id AND state IN ('queued','inboxed','dispatching','accepted');
+  END IF;
+  PERFORM pg_notify('zeros_cloud_v2_prompts', NEW.id::text);
+  RETURN NEW;
+END;
+$$;`],
+  },
+  "0375_cloud_v2_bot_model_selection.sql": {
+    "bot-model-selection": [`CREATE OR REPLACE FUNCTION cloud_v2_bot_identity_immutable() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  editable constant text[] := ARRAY['agent','model','effort','fast','revision','updated_at'];
+  machine uuid;
+  retry_id text;
+BEGIN
+  IF NOT app_is_system() OR OLD.owner_user_id IS DISTINCT FROM app_current_user()
+     OR OLD.org_id::text IS DISTINCT FROM current_setting('app.bot_org_id',true)
+     OR current_setting('app.bot_model_change',true) IS DISTINCT FROM (OLD.id::text || ':' || OLD.revision::text)
+     OR NEW.revision <> OLD.revision + 1 OR OLD.lifecycle <> 'active'
+     OR (to_jsonb(NEW) - editable) IS DISTINCT FROM (to_jsonb(OLD) - editable)
+     OR NEW.agent NOT IN ('claude','cursor')
+  THEN
+    RAISE EXCEPTION 'Bot identity is immutable' USING ERRCODE = '42501';
+  END IF;
+
+  -- Profiles predating the explicit binding still use their first turn.
+  machine := coalesce(OLD.parent_workspace_id,
+    (SELECT workspace_id FROM cloud_v2_bot_turns WHERE bot_id=OLD.id AND ordinal=1));
+  IF nullif(current_setting('app.bot_retry_turn',true),'') IS NOT NULL THEN
+    SELECT t.id::text INTO retry_id FROM cloud_v2_bot_turns t JOIN cloud_v2_workspaces w ON w.id=t.workspace_id
+      JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id AND p.chat_id=t.chat_id::text AND p.user_message_id=t.id::text
+      WHERE t.bot_id=OLD.id AND t.id::text=current_setting('app.bot_retry_turn',true)
+        AND t.ordinal=(SELECT max(ordinal) FROM cloud_v2_bot_turns WHERE bot_id=OLD.id)
+        AND w.id=machine AND w.bot_parent->>'chatId'=t.chat_id::text AND w.state='failed'
+        AND t.reply IS NULL AND p.begun_at IS NULL AND p.cancel_cause IS NULL
+        AND (p.start_failed OR (p.state IN ('queued','inboxed') AND NOT p.cancel_requested));
+    IF retry_id IS NULL THEN RAISE EXCEPTION 'Bot retry changed' USING ERRCODE = '42501'; END IF;
+  END IF;
+  IF retry_id IS NULL AND EXISTS (SELECT 1 FROM cloud_v2_bot_queue WHERE bot_id=OLD.id AND message IS NOT NULL)
+     AND (
+       EXISTS (SELECT 1 FROM cloud_v2_bot_queue WHERE bot_id=OLD.id AND message IS NOT NULL AND editing)
+       OR NOT EXISTS (
+         SELECT 1 FROM (SELECT id,choice FROM cloud_v2_bot_queue WHERE bot_id=OLD.id
+           AND message IS NOT NULL ORDER BY position LIMIT 1) q
+         WHERE q.id::text=current_setting('app.bot_queue_head',true)
+           AND q.choice=jsonb_build_object('agent',NEW.agent,'model',NEW.model,'effort',NEW.effort,'fast',NEW.fast)
+       )
+     ) THEN
+    RAISE EXCEPTION 'Bot queue changed' USING ERRCODE = '42501';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM cloud_v2_workspaces w
+    WHERE w.id=machine AND (
+      w.org_id=OLD.org_id AND w.creator_user_id=OLD.owner_user_id AND w.private_owner_user_id=OLD.owner_user_id
+      AND w.bot_parent->>'id'=OLD.id::text
+      AND w.bot_parent->>'chatId'=coalesce(OLD.parent_chat_id,
+        (SELECT chat_id FROM cloud_v2_bot_turns WHERE bot_id=OLD.id AND ordinal=1))::text
+      AND w.execution_mode<>'active' AND w.project_id IS NOT DISTINCT FROM OLD.project_id
+      AND w.archived_at IS NULL AND (
+        w.state IN ('running','starting','stopping','stopped','failed','deleted')
+        OR (w.state='creating' AND NEW.agent=OLD.agent AND NEW.fast=OLD.fast)
+      )
+    ) IS NOT TRUE
+  ) OR EXISTS (
+    SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=machine
+      AND p.state IN ('queued','inboxed','dispatching','accepted')
+      AND (NOT p.cancel_requested OR p.cancel_cause IS DISTINCT FROM 'user')
+      AND p.user_message_id IS DISTINCT FROM retry_id
+  ) THEN
+    RAISE EXCEPTION 'Bot is not idle' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END;
+$$;`],
+  },
   "0370_agent_handover_results.sql": {
     "widen-check": [`ALTER TABLE cloud_v2_prompt_outbox
   DROP CONSTRAINT cloud_v2_prompt_outbox_sender_credential_kind_check,
@@ -1329,6 +1482,20 @@ const cloudExecutionDigests: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 
+const organizationAccessDigests: Readonly<Record<string, readonly string[]>> = {
+  "organization-cloud": [
+    "898c01c4570e51a93794be0c035fa1f7e6f8def43a2ddfac6403023a1243f014",
+  ],
+  "organization-seats": [
+    "79a8a00bc1610194956c3e5f2cf24c63ec67165c2e7f4553d6297acbc186ec07",
+    "e2c3e24633e7c87f15aa6e2e6773871e0d5d9f526f3b052593549f56663d5063",
+  ],
+  "plan-recheck": [
+    "027931e8766834eeafe0b28f4c7a7fb327b12588bffd3e193a9bbd1bf6a6ddee",
+    "0eec2e6d8dacd1d1e86fd47a32d6594364c76b86055f3e27bda18acb844454bd",
+  ],
+};
+
 // 0262 redefines cloud_github_actor_fingerprint with the same signature and value; only its row filter admits an enabled Personal organization.
 const personalCloudDigests: Readonly<Record<string, readonly string[]>> = {
   "personal-cloud-fingerprint": ["f3cf0a0115ff2ba1d5284ef2fb814d7117579832d9a3564bddfd4143f9f423f0"],
@@ -1348,6 +1515,9 @@ export function applyReviewedExpandExceptions(file: string, sql: string): string
     const rule = annotations[0]![1]!;
     const statement = text.replace(/\r\n/g, "\n").trim();
     const allowed = exact[rule]?.includes(statement) ||
+      (file === "0387_ops_organization_plans.sql" && rule === "plan-removal" &&
+        createHash("sha256").update(statement).digest("hex") === "9379491d6897ac7e2249351eda39dc65addad60167fc6f83b992582fc1b9213f") ||
+      (file === "0386_organization_plan_access.sql" && organizationAccessDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
       (file === "0252_cloud_chat_cache.sql" && rule === "cache-count-transition" &&
         createHash("sha256").update(statement).digest("hex") === cloudHistoryCountTransitionDigest) ||
       (file === "0250_cloud_workspace_recovery.sql" && cloudWorkspaceRecoveryDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||

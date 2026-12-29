@@ -65,6 +65,7 @@ export class RelayIngress implements ControllerListener {
     this.keys = new RelayKeys(signer, room, time => reserveRelayGeneration(db, room, time));
     const broker = this.sockets = await HostRelaySockets.start({
       enabled: true, environment, token, roomId, roomKey, runtimeDir, link: this.options.link, accept: peer => this.accept(peer, host),
+      slow: slow => host.relaySlow?.(slow),
       rates: split => this.pump.setShare(split ? RELAY_SPLIT_RATE_SHARE : RELAY_SHARED_RATE_SHARE),
       connected: room => this.recover(room),
     });

@@ -44,6 +44,8 @@ it("polls Dev with backoff, verifies the Zeros account and revokes only that log
   expect(await run("login")).toBe(0);
   expect(times).toEqual([5000, 5000, 10000]);
   expect(lines.join(" ")).toContain(grant.user_code);
+  expect(lines.join(" ")).toContain("Enter it only if you started this sign-in yourself.");
+  expect(lines.join(" ")).not.toContain("Keep the code private.");
   expect(deps.client.verifyIssuedSession).toHaveBeenCalledOnce();
   expect(await run("whoami")).toBe(0);
   expect(readFileSync(join(home, ".zeros-cli-dev", "last-preview"), "utf8")).toBe("zd-1234abcd/12345678abcd\n");
