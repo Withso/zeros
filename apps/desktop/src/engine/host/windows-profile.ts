@@ -107,10 +107,10 @@ function run(action: Action, root: string, paths: string[]) {
 }
 
 // Recheck on every launch without blocking the host on PowerShell.
-export async function inspectWindowsStorage(root: string, children: string[]): Promise<void> {
+export async function inspectWindowsStorage(root: string, children: string[], signal?: AbortSignal): Promise<void> {
   const { file, args, options, input } = command(inspect, root, children);
   const output = await new Promise<string | null>(resolve => {
-    const child = execFile(file, args, options, (error, stdout) => resolve(error ? null : stdout));
+    const child = execFile(file, args, { ...options, signal }, (error, stdout) => resolve(error ? null : stdout));
     child.stdin?.on("error", () => undefined);
     child.stdin?.end(input);
   });
@@ -134,6 +134,17 @@ function storageIdentity(file: string): string | null {
     if (!stat.ino) return null;
     return [stat.dev, stat.ino, stat.birthtimeNs, stat.ctimeNs].join(":");
   } catch { return null; }
+}
+
+/** Keep an interruptible inspection valid only for that folder and file, unchanged through the private read. */
+export async function inspectWindowsFile(root: string, file: string, signal: AbortSignal, inspect = inspectWindowsStorage) {
+  const folder = storageIdentity(root), child = storageIdentity(file);
+  if (!folder || !child) throw refused();
+  await inspect(root, [file], signal);
+  return (dir: string, children: string[]) => {
+    if (signal.aborted || dir !== root || children.length !== 1 || children[0] !== file ||
+        storageIdentity(root) !== folder || storageIdentity(file) !== child) throw refused();
+  };
 }
 
 /** Bounds what one process remembers; past it, everything is checked again. */

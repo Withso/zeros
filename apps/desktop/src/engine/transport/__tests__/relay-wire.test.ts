@@ -148,3 +148,23 @@ it("ends a stream after a day, and says that", () => {
   const { ended } = setup(); vi.advanceTimersByTime(86_400_000 - 1); expect(ended).toEqual([]);
   vi.advanceTimersByTime(1); expect(ended).toEqual(["lasted-a-day", "lasted-a-day"]);
 });
+
+it("paces at four bulk records per admitted device and keeps byte and control rates fixed", () => {
+  let now = 0;
+  const pace = new RelayPace(0.8, () => now);
+  pace.setShare(0.8, 32);
+  expect(pace.wait("bulk", 1)).toBe(8);
+  now = 1000;
+  for (let i = 0; i < 128; i++) {
+    expect(pace.wait("bulk", 1)).toBe(0);
+    pace.spend("bulk", 1);
+  }
+  expect(pace.wait("bulk", 1)).toBe(8);
+  pace.setShare(0.8, 4);
+  expect(pace.wait("bulk", 1)).toBe(25);
+  const ordinary = new RelayPace(0.8, () => now);
+  const many = new RelayPace(0.8, () => now);
+  many.setShare(0.8, 32);
+  for (const lane of ["control", "bulk"] as const)
+    expect(many.wait(lane, 65536)).toBe(ordinary.wait(lane, 65536));
+});

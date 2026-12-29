@@ -24,6 +24,10 @@ export async function eraseComputersOf(tx: pg.PoolClient, userId: string): Promi
   for (const table of ["agent_handovers", "agent_handover_lookups", "remote_machine_wishes", "remote_machine_people", "remote_github_off", "local_command_devices", "cloud_v2_device_machines"])
     await tx.query(`DELETE FROM ${table} WHERE user_id=$1`, [userId]);
   await tx.query("DELETE FROM remote_machines WHERE owner_user_id=$1", [userId]);
+  await tx.query("DELETE FROM remote_usage_months WHERE user_id=$1", [userId]);
+  // Keep the organization's room and totals. A new ticket and matching signed report must restore the reader.
+  await tx.query("UPDATE remote_usage_rooms SET registered_by=NULL, claim=NULL WHERE registered_by=$1", [userId]);
+  await tx.query("UPDATE remote_usage_rooms SET pending_by=NULL, pending_room_id=NULL, pending_slot=NULL WHERE pending_by=$1", [userId]);
   // That commands ran stays in a workspace that others keep, without the names of this person's computers.
   await tx.query("UPDATE local_command_requests SET target_name=NULL,default_mac_name=NULL,result_summary=result_summary-'mac'-'connectedMacs' WHERE sender_user_id=$1", [userId]);
 }
@@ -32,7 +36,9 @@ export async function eraseComputersOf(tx: pg.PoolClient, userId: string): Promi
 async function eraseLeftBehind(pool: pg.Pool): Promise<void> {
   const { rows } = await withSystemTx(pool, tx => tx.query<{ id: string }>(`SELECT id FROM users u WHERE auth_status='deleted'
     AND (EXISTS (SELECT 1 FROM local_command_devices WHERE user_id=u.id) OR EXISTS (SELECT 1 FROM cloud_v2_device_machines WHERE user_id=u.id)
-      OR EXISTS (SELECT 1 FROM remote_machines WHERE owner_user_id=u.id))`));
+      OR EXISTS (SELECT 1 FROM remote_machines WHERE owner_user_id=u.id)
+      OR EXISTS (SELECT 1 FROM remote_usage_months WHERE user_id=u.id)
+      OR EXISTS (SELECT 1 FROM remote_usage_rooms WHERE registered_by=u.id OR pending_by=u.id))`));
   for (const { id } of rows) await withSystemTx(pool, tx => eraseComputersOf(tx, id));
 }
 

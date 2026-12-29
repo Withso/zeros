@@ -38,6 +38,7 @@ interface LocalIdentity { device: number; inode: number; birthtimeMs: number }
 interface FileState {
   sha256: string; size: number; mode: number; symlink?: string; localMtimeMs: number; localSize: number;
   localIdentity?: LocalIdentity;
+  settledMtime?: true;
 }
 interface SyncState { version: 1; workspaceId: string; epoch?: string; seq?: number; files: Record<string, FileState>; directories?: Record<string, LocalIdentity>; git?: GitState }
 /** `repositoryId` (sync-repositories-v1): the one repository of a workspace of several that this folder mirrors. A folder
@@ -58,6 +59,7 @@ export interface SyncResult {
 }
 
 const META = ".zeros-sync", OVERWRITTEN_DAYS = 7, OVERWRITTEN_BYTES = 500 * 1024 * 1024;
+const FILE_CLOCK_TICK_MS = 2_000;
 /** Waits after consecutive failed Git updates. A failure that repeats (an object fsck rejects, a full disk, a read-only
  * .git) would otherwise download the whole bundle again on every pull. */
 const GIT_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
@@ -460,17 +462,19 @@ export class SyncEngine {
       const written = await lstat(temp);
       // The parent was checked before the download; check it again just before the rename.
       if (await safeParent(this.root, entry.path, false) !== parent) return "unsafe_parent";
+      const checkedAt = this.deps.now();
       const now = await lstat(absolute).catch(unlessDenied);
       if (now?.isDirectory()) return "type_conflict";
       this.requireCurrent();
       if (now && !previous) return "local_file";
       // Keep the current edit in place until all bytes have arrived and
       // passed the hash check. It may have changed during the download.
-      if (previous && now && !untouched(previous, now) && await this.edited(absolute, previous, now))
+      if (previous && now && needsComparison(previous, now, checkedAt) && await this.edited(absolute, previous, now))
         await this.keepOverwritten(entry.path, absolute);
       this.requireCurrent();
+      const publishingAt = this.deps.now();
       await rename(temp, absolute);
-      this.record(entry, written);
+      this.record(entry, written, publishingAt);
     } finally { await rm(temp, { force: true }).catch(() => {}); }
     this.counts.files++; this.counts.bytes += entry.size;
     return undefined;
@@ -526,10 +530,11 @@ export class SyncEngine {
     if (!previous) return;
     // A path it may not read or delete stays owned (the error stops this pull), so it goes once permitted again.
     const parent = await safeParent(this.root, path);
+    const checkedAt = this.deps.now();
     const local = parent ? await lstat(absolute).catch(unlessDenied) : null;
     this.requireCurrent();
     if (!parent || !local || local.isDirectory()) { delete this.state.files[path]; return; }
-    if (!untouched(previous, local) && await this.edited(absolute, previous, local)) await this.keepOverwritten(path, absolute);
+    if (needsComparison(previous, local, checkedAt) && await this.edited(absolute, previous, local)) await this.keepOverwritten(path, absolute);
     else { this.requireCurrent(); await unlink(absolute).catch(unlessDenied); }
     delete this.state.files[path];
     this.counts.deletes++;
@@ -571,9 +576,11 @@ export class SyncEngine {
     for (const item of kept) { if (total <= this.deps.overwrittenBytes) break; this.requireCurrent(); await rm(join(base, item.name), { recursive: true, force: true }); total -= item.bytes; }
   }
 
-  private record(entry: SyncEntry, local: Stats): void {
+  private record(entry: SyncEntry, local: Stats, publishingAt: number): void {
     this.state.files[entry.path] = { sha256: entry.sha256, size: entry.size, mode: entry.mode, ...(entry.symlink !== undefined ? { symlink: entry.symlink } : {}),
       localMtimeMs: Math.round(local.mtimeMs), localSize: local.size,
+      // A same-tick edit stays invisible to stat even days later. Older inventories lack this proof.
+      ...(publishingAt - local.mtimeMs >= FILE_CLOCK_TICK_MS ? { settledMtime: true } : {}),
       localIdentity: localIdentity(local) };
   }
 
@@ -620,6 +627,8 @@ export interface SyncEngineDeps {
 
 const untouched = (previous: FileState, local: Stats) => local.size === previous.localSize && Math.round(local.mtimeMs) === previous.localMtimeMs
   && (previous.symlink !== undefined ? local.isSymbolicLink() : local.isFile());
+const needsComparison = (previous: FileState, local: Stats, checkedAt: number) =>
+  !previous.settledMtime || checkedAt - local.ctimeMs < FILE_CLOCK_TICK_MS || !untouched(previous, local);
 const localIdentity = (info: Stats): LocalIdentity => ({ device: info.dev, inode: info.ino, birthtimeMs: info.birthtimeMs });
 const matchesIdentity = (info: Stats, identity: LocalIdentity) =>
   info.dev === identity.device && info.ino === identity.inode && info.birthtimeMs === identity.birthtimeMs;
