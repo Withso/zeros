@@ -6,6 +6,14 @@ import { deliverWorkerTokenCommand } from "./lifecycle.js";
 afterEach(closeMachines);
 
 describe("a wake's services with CLOUD_V2_FAST_WAKE_ENABLED", () => {
+  it("reports a failed restart without leaking command output", async () => {
+    const f = machine();
+    f.fail("restart zeros-worker.service");
+    const result = await f.signIn("a");
+    expect(result.stdout.trim()).toBe("zeros-restart-failed-1");
+    expect(f.starts()).toBe(0);
+  });
+
   it("starts the worker before anything is switched on, and answers while systemd still holds that up", async () => {
     const f = machine();
     f.hold(ENABLE); f.hold(TIMER);

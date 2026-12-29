@@ -23,8 +23,9 @@ const Notice = z.object({ id: z.string().uuid(), asked: z.number().int().nullabl
   refusal: z.string().nullish(), event: z.enum(["new", "wake", "restart", "ready", "failed", "given_up", "deleted", "refusal"]) });
 type Kind = "new" | "ready_copy" | "wake" | "warm_wake" | "restore" | "maintenance" | "restart";
 type Result = "ready" | "failed" | "given_up" | "replaced";
+export type WorkerRestart = { restart?: "worked" | "failed" | "unknown"; restartFailure?: `systemctl_exit_${number}` };
 type Details = { runtimeChanged?: boolean; runtimeKept?: boolean };
-type Steps = Partial<Record<Step, { attempts: number; ms: number; waited?: number; failure?: string }>>;
+type Steps = Partial<Record<Step, WorkerRestart & { attempts: number; ms: number; waited?: number; failure?: string }>>;
 type Start = Details & { id: string; asked: number; kind: Kind; steps: Steps; unknown: boolean; runtime?: string;
   failed?: Step; tokenAt?: number; delivering?: boolean; deferred?: { result: Result; at: number }; current?: Step; maintenance?: string };
 type Workspace = Pick<CloudV2LifecycleWorkspace, "id" | "state" | "startRequestedAt" | "priorStopAt">;
@@ -94,14 +95,20 @@ export class CloudStartRecords {
       s.tokenAt = Date.now();
     }
   }
-  step(w: Workspace, phase: string, ms: number, failure?: string, detail?: Details, waited?: number) {
+  step(w: Workspace, phase: string, ms: number, failure?: string, detail?: Details & WorkerRestart, waited?: number) {
     const s = this.find(w);
     if (!s || !startSteps.includes(phase as Step)) return;
     add(s, phase as Step, ms, failure, waited);
     // A wake's one command that did not start the worker began as a sign-in and was only a look for the runtime.
     const looked = phase === "runtime_install" && s.delivering === true;
     if (looked) { s.current = "runtime_install"; delete s.tokenAt; }
-    if ((phase === "runtime_install" || phase === "token_delivery") && detail) {
+    if (detail?.restart) {
+      const step = s.steps[phase as Step]!;
+      step.restart = detail.restart;
+      // Keep evidence of an earlier failure even if the next delivery worked.
+      if (detail.restartFailure) step.restartFailure = detail.restartFailure;
+    }
+    if (detail && (phase === "runtime_install" || phase === "token_delivery" && detail.runtimeKept !== undefined)) {
       s.runtimeChanged = !!detail.runtimeChanged;
       s.runtimeKept = !!detail.runtimeKept;
     }
@@ -110,7 +117,7 @@ export class CloudStartRecords {
       if (!looked && !failure) { s.tokenAt = Date.now(); s.current = "worker_hello"; }
       if (s.deferred) return this.save(s, s.deferred.result, s.deferred.at);
     }
-    if (failure) this.save(s);
+    if (failure || detail?.restart === "failed") this.save(s);
   }
   maintenance(id: string, asked: number, attempt: string, outcome?: "stopped" | "adopted" | "gone" | "failed", ms = 0, elapsed = ms) {
     const s = this.get(id, asked, "maintenance", false, attempt);

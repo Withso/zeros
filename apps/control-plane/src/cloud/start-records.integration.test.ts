@@ -43,6 +43,19 @@ database("start records", () => {
     return (await store.claimPending(1, 0))[0]!;
   }
 
+  it("keeps the first restart failure when a second delivery works", async () => {
+    const w = await begin();
+    records.phase(w, "token_delivery");
+    records.step(w, "token_delivery", 100, undefined, { restart: "failed", restartFailure: "systemctl_exit_1" });
+    records.phase(w, "token_delivery");
+    records.step(w, "token_delivery", 70, undefined, { restart: "worked" });
+    await store.transition(id, ["creating"], "running");
+    await deliver();
+    expect((await read())[0].steps.token_delivery).toMatchObject({
+      attempts: 2, restart: "worked", restartFailure: "systemctl_exit_1",
+    });
+  });
+
   it.each(["new", "ready_copy", "wake", "warm_wake", "restore", "maintenance"] as const)("keeps one row for %s with two observers", async kind => {
     const other = new CloudStartRecords(pool, warn);
     await create(); await deliver(records, other);

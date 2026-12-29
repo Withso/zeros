@@ -2,13 +2,14 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { PIN, closeMachines, machine } from "./__fixtures__/wake-machine.js";
 import type { CloudV2Compute } from "./boat.js";
 import { WORKER_OFF_COMMAND } from "./checkpoint.js";
 import { CloudV2Lifecycle } from "./lifecycle.js";
+import { CloudStartRecords } from "./start-records.js";
 import { CloudV2Store } from "./store.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -20,16 +21,18 @@ const TODAY = ["resume", "install", "host", "sign-in"], ONE = ["resume", "one co
  * new boot for each start. */
 database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
   let pool: pg.Pool, store: CloudV2Store, vm: ReturnType<typeof machine>, lifecycle: CloudV2Lifecycle;
+  let records: CloudStartRecords, timings: unknown[];
   let calls: string[], delivered: string[], held: string[], lose: "before" | "after" | null, boots: Map<number, string>;
   const id = randomUUID(), org = randomUUID(), user = randomUUID();
   const publicKeys = [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()];
   const compute = {
     resume: async () => { calls.push("resume"); },
     exec: async (_id: string, command: string) => {
-      const kind = command.includes("zeros-wake-") ? "one command" : command.includes("restart zeros-worker.service") ? "sign-in" : "install";
+      const kind = command === "systemctl is-active zeros-worker.service" ? "probe" : command.includes("zeros-wake-") ? "one command" : command.includes("restart zeros-worker.service") ? "sign-in" : "install";
       calls.push(kind);
       if (kind !== "install" && lose === "before") { held.push(command); throw new Error("the answer got lost"); }
       const result = await vm.exec(command);
+      if (kind === "probe") return { ...result, timedOut: false };
       if (kind !== "install") delivered.push(command);
       if (kind !== "install" && lose === "after") { lose = null; throw new Error("the answer got lost"); }
       return { exitCode: result.exitCode ?? -1, stdout: result.stdout, timedOut: false };
@@ -39,7 +42,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
   } as unknown as CloudV2Compute;
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 6 }); });
   afterAll(async () => { await pool.end(); });
-  afterEach(closeMachines);
+  afterEach(async () => { await records.drain(); await closeMachines(); });
   beforeEach(async () => {
     await resetMigratedTestDatabase(pool);
     await pool.query("INSERT INTO users(id,email,display_name) VALUES ($1,$2,'Fixture')", [user, `${user}@example.test`]);
@@ -49,7 +52,10 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     calls = []; delivered = []; held = []; lose = null; boots = new Map();
     store = new CloudV2Store(pool);
     vm = machine({ publicKeys });
-    lifecycle = new CloudV2Lifecycle({ store, compute, publicKeys, sleep: async () => {}, logger: { warn: () => {} }, fastWake: true, portKeyVersion: KEY,
+    records = new CloudStartRecords(pool, () => {});
+    timings = [];
+    lifecycle = new CloudV2Lifecycle({ store, compute, publicKeys, fixtureImage: () => ({ from: "fixture", prune: [] }),
+      starts: records, timing: record => timings.push(record), sleep: async () => {}, logger: { warn: () => {} }, fastWake: true, portKeyVersion: KEY,
       runtime: { sha256: PIN, url: async () => "https://example.test/runtime.tar.gz" },
       sealPortToken: () => sealed(KEY), stopWorker: async () => true, bootEnv: () => ({ ZEROS_WORKSPACE_ID: id }), sandboxName: () => "fixture" });
     await store.createWorkspace({ id, organizationId: org, creatorUserId: user, name: "Fixture", repository: "fixture/app", branch: "topic", baseBranch: "main", computerBuildId: null });
@@ -145,6 +151,96 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     expect(vm.starts()).toBe(1);
     expect(await hello()).toBe(true);
     expect(await state()).toBe("running");
+  });
+
+  it.each(["creating", "starting"] as const)("checks a missing hello at ten seconds and starts a dead worker just once (%s)", async state => {
+    if (state === "creating") await pool.query("UPDATE cloud_v2_workspaces SET state='creating',next_attempt_at=NULL WHERE id=$1", [id]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await lifecycle.tick();
+      expect(vm.starts()).toBe(1);
+      await vm.exec("systemctl stop zeros-worker.service");
+      calls.length = 0;
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(calls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(async () => {
+        expect(calls).toEqual(["probe"]);
+        expect(await store.nextLifecycleDue()).toBe(0);
+      });
+      await lifecycle.tick();
+      expect(vm.starts()).toBe(2);
+      expect(timings).toContainEqual(expect.objectContaining({ phase: "token_delivery", restart: "worked" }));
+      const next = vi.spyOn(store, "missingWorkerHello");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(next).not.toHaveBeenCalled();
+      expect(await hello()).toBe(true);
+      expect((await store.get(id, user)).state).toBe("running");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["active", "activating", "unknown"])("leaves a slow worker alone at ten seconds (%s) and accepts its hello at fifteen", async activity => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await look();
+      vm.write("active", activity + "\n");
+      calls.length = 0;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.waitFor(() => expect(calls).toEqual(["probe"]));
+      await vi.advanceTimersByTimeAsync(5_000);
+      await lifecycle.tick();
+      expect(vm.starts()).toBe(1);
+      expect(await hello()).toBe(true);
+      expect(calls).toEqual(["probe"]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("records the restart exit code, then recovers at the early check", async () => {
+    vm.fail("restart zeros-worker.service");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await look();
+      expect(vm.starts()).toBe(0);
+      const failed = { restart: "failed", restartFailure: "systemctl_exit_1" };
+      expect(timings).toContainEqual(expect.objectContaining({ ...failed, phase: "token_delivery" }));
+      await records.drain();
+      const { rows } = await pool.query("SELECT steps FROM cloud_v2_start_records WHERE workspace_id=$1", [id]);
+      expect(rows[0].steps.token_delivery).toMatchObject(failed);
+      vm.mend("restart zeros-worker.service");
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.waitFor(async () => expect(await store.nextLifecycleDue()).toBe(0));
+      await lifecycle.tick();
+      expect(vm.starts()).toBe(1);
+      expect(await hello()).toBe(true);
+      expect(await state()).toBe("running");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cannot advance a poll if hello binds the boot during the read", async () => {
+    const check = store.missingWorkerHello.bind(store);
+    const pending = vi.spyOn(store, "missingWorkerHello").mockImplementation(async (...args) => {
+      if (args[3]) await hello(false);
+      return check(...args);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await look();
+      await vm.exec("systemctl stop zeros-worker.service");
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(2));
+      expect(await pending.mock.results[1]!.value).toBe(false);
+      expect(await hello()).toBe(true);
+      expect(vm.starts()).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("still ends a wake when every restart fails through the boot deadline", async () => {
+    vm.fail("restart zeros-worker.service");
+    await look();
+    expect(await state()).toBe("starting");
+    await pool.query("UPDATE cloud_v2_workspaces SET updated_at=clock_timestamp()-interval '11 minutes' WHERE id=$1", [id]);
+    await look();
+    expect(await store.get(id, user)).toMatchObject({ state: "failed", errorCode: "worker_boot_timeout" });
   });
 
   it("takes the two commands when the worker did not say hello after the first", async () => {
