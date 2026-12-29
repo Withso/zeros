@@ -196,6 +196,19 @@ export function switchOnLater(pending: string, watchdog: boolean): string {
   return `{ setsid nohup bash -c ${quote(script)} >/dev/null 2>&1 </dev/null & }`;
 }
 
+/** Boat prioritizes a file on open. Ask for just one page each, without executing anything from
+ * the runtime. Start before taking the install lock so a slow reader cannot inherit it. */
+export function readWorkerEarly(): string {
+  const read = 'bs=4096 count=1 iflag=nonblock';
+  const script = [
+    `dd if=${CURRENT}/worker.mjs ${read} &`,
+    `find ${COMPILE_CACHE} -maxdepth 2 -type f -exec dd 'if={}' ${read} ';' -quit &`,
+    `node=$(PATH=${CURRENT}/bin:/usr/local/bin:/usr/bin:/bin command -v node) && dd if="$node" ${read}`,
+    "wait",
+  ].join("\n");
+  return `{ setsid nohup timeout -k 1s 8s bash -c ${quote(script)} >/dev/null 2>&1 </dev/null & }`;
+}
+
 /** What an installed runtime is compared by, as shell variables: the unit, the login shells' profile and the keys. */
 function expectedInstall(publicKeys?: readonly string[]): string[] {
   if (publicKeys && (!publicKeys.length || publicKeys.length > 4 || publicKeys.some(key => key.length > 4096 || createPublicKey(key).asymmetricKeyType !== "ed25519")))

@@ -56,6 +56,17 @@ export function machine(options: { watchdog?: boolean; publicKeys?: readonly str
   const calls = () => readFileSync(at("log"), "utf8").trim().split("\n").filter(Boolean);
   const has = (name: string) => existsSync(at(name));
   const f = {
+    watchReads: (problem?: "missing" | "unreadable") => {
+      const cache = at("home/.cache/zeros/node-compile-cache/v24");
+      mkdirSync(cache, { recursive: true });
+      mkdirSync(at("opt/zeros/worker/bin"));
+      writeFileSync(at("opt/zeros/worker/bin/node"), "", { mode: 0o755 });
+      if (problem !== "missing") for (const file of [at("opt/zeros/worker/worker.mjs"), join(cache, "cache")])
+        writeFileSync(file, "file", { mode: problem === "unreadable" ? 0 : 0o600 });
+      writeFileSync(at("bin/dd"), ["#!/bin/bash", `cd ${root}`, 'file=${1#if=}',
+        '[ "$2 $3" = "bs=4096 count=1" ] || exit 1', 'echo "${file##*/}" >> reads',
+        'while [ -e "hold read" ]; do sleep 0.02; done', 'echo never-visible', 'exec /usr/bin/dd "$@"'].join("\n"), { mode: 0o755 });
+    },
     exec, calls, has, unit: (name: string) => existsSync(unit(name)), write: (name: string, value = "") => writeFileSync(at(name), value),
     hold: (call: string) => writeFileSync(at(`hold ${call}`), ""), letGo: (call: string) => rmSync(at(`hold ${call}`)),
     /** Another runtime unpacked beside the active one, and a machine without any. */
@@ -69,7 +80,7 @@ export function machine(options: { watchdog?: boolean; publicKeys?: readonly str
     began: (call: string) => vi.waitFor(() => expect(calls()).toContain(call), { timeout: 5_000 }),
     /** Every process of this machine has ended, detached ones too. */
     settled: () => vi.waitFor(() => expect(spawnSync("pgrep", ["-f", root], { encoding: "utf8" }).stdout).toBe(""), { timeout: 10_000 }),
-    close: async () => { for (const call of [ENABLE, TIMER, "is-active zeros-worker.service"]) rmSync(at(`hold ${call}`), { force: true }); await f.settled(); rmSync(root, { recursive: true, force: true }); },
+    close: async () => { for (const call of [ENABLE, TIMER, "is-active zeros-worker.service", "lock", "read"]) rmSync(at(`hold ${call}`), { force: true }); await f.settled(); rmSync(root, { recursive: true, force: true }); },
   };
   machines.push(f);
   return f;
