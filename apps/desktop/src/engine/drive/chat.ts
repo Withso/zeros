@@ -119,9 +119,10 @@ export async function undoChange(
       store.read(head.id),
       before ? store.read(before.id) : Buffer.alloc(0),
     ]);
+    const tail = current.subarray(base.length);
     const merged =
       after.kind === "added" && current.subarray(0, base.length).equals(base)
-        ? Buffer.concat([old, current.subarray(base.length)])
+        ? Buffer.concat(old.length && old.at(-1) !== 10 && tail.length ? [old, Buffer.from("\n"), tail] : [old, tail])
         : mergeLines(base, current, old);
     if (!merged) return conflict;
     result = await store.save(drive, head.path, merged, head.id, person, randomUUID(), undefined, "before-delete");
