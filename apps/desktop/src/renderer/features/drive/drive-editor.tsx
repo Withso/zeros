@@ -61,6 +61,7 @@ export function useDriveEditor(
         ) : null}
         <div className="min-h-0 flex-1">
           <CodeEditor
+            liveUpdates
             ariaLabel={"Source of " + file.path}
             filePath={file.path}
             value={text}
