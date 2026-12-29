@@ -245,6 +245,39 @@ database("start records", () => {
     expect(await read()).toMatchObject([{ result: "ready", steps: { token_delivery: { ms: 126, attempts: 1 } } }]);
   });
 
+  it("counts a wake's one command that found no runtime as a look, and writes an end that came meanwhile", async () => {
+    const w = await begin();
+    records.begin(w);
+    records.phase(w, "token_delivery");
+    await store.transition(id, ["creating"], "deleting");
+    await deliver();
+    records.step(w, "runtime_install", 90, undefined, {});
+    await records.drain();
+    expect(await read()).toMatchObject([{ result: "given_up", stuck_in: "runtime_install", steps: { runtime_install: { ms: 90, attempts: 1 } } }]);
+  });
+
+  it("measures the worker's answer from the sign-in that was delivered, not from the look before it", async () => {
+    const w = await begin();
+    records.begin(w);
+    records.phase(w, "token_delivery");
+    records.step(w, "runtime_install", 90, undefined, {});
+    await store.transition(id, ["creating"], "running");
+    await deliver();
+    const [row] = await read();
+    expect(row).toMatchObject({ result: "ready", steps: { runtime_install: { ms: 90, attempts: 1 } } });
+    expect(row.steps).not.toHaveProperty("worker_hello");
+  });
+
+  it("keeps which runtime a wake's one command started", async () => {
+    const w = await begin();
+    records.begin(w);
+    records.phase(w, "token_delivery");
+    records.step(w, "token_delivery", 80, undefined, { runtimeKept: true });
+    await store.transition(id, ["creating"], "running");
+    await deliver();
+    expect(await read()).toMatchObject([{ result: "ready", runtime_kept: true, runtime_changed: false, steps: { token_delivery: { ms: 80 }, worker_hello: { attempts: 1 } } }]);
+  });
+
   it("replays a workspace deletion missed by the listener even after a successful start", async () => {
     await begin();
     await store.transition(id, ["creating"], "running");

@@ -26,6 +26,13 @@ it("keeps a different route, sealed, for the workspace on that machine", async (
     "https://other-41783.on.boat.dev", { sealed: "synthetic-other-token" });
 });
 
+it("keeps it only for the start the route was read in, when the route names one", async () => {
+  const f = fixture({ url: "https://other-41783.on.boat.dev", token: "synthetic-other-token" });
+  await f.reroute({ ...route(), stopGeneration: "7" });
+  expect(f.deps.store.replaceWorkerRoute).toHaveBeenCalledExactlyOnceWith(route().workspace.id, "bx_fixture1234",
+    "https://other-41783.on.boat.dev", { sealed: "synthetic-other-token" }, "7");
+});
+
 it("never asks for the route of a workspace that is not running", async () => {
   const f = fixture({ url: "https://fixture-41783.on.boat.dev", token: "synthetic-port-token" });
   await expect(f.reroute(route("stopping"))).resolves.toBe(false);

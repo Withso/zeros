@@ -10,7 +10,7 @@ export type WorkerRerouteDeps = {
 };
 
 /** The relay's second request for a running workspace's route, as the create asks for it: the same address and token
- * coming back need nothing stored; a different one is kept while the workspace still runs on that machine. Resolves
+ * coming back need nothing stored; a different one is kept while the workspace still runs on that machine, in the same start. Resolves
  * whether the route is now current. */
 export function workerReroute(deps: WorkerRerouteDeps): (route: WorkerRoute) => Promise<boolean> {
   return async route => {
@@ -18,6 +18,7 @@ export function workerReroute(deps: WorkerRerouteDeps): (route: WorkerRoute) => 
     if (!sandboxId || route.workspace.state !== "running" || !route.url || !route.token) return false;
     const hosted = await deps.compute.hostPort(sandboxId, { port: CLOUD_V2_WORKER_PORT, localhost: true, title: "Zeros worker" });
     if (hosted.url === route.url && hosted.token === route.token) return true;
-    return deps.store.replaceWorkerRoute(route.workspace.id, sandboxId, hosted.url, deps.sealPortToken(hosted.token, route.workspace.id));
+    return deps.store.replaceWorkerRoute(route.workspace.id, sandboxId, hosted.url, deps.sealPortToken(hosted.token, route.workspace.id),
+      ...(route.stopGeneration === undefined ? [] : [route.stopGeneration]));
   };
 }
