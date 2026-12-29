@@ -860,7 +860,7 @@ export class HostAdapter {
   /** Finishes what the last run left half archived, before anybody is let in. */
   async recoverArchives(): Promise<void> { await this.deps.archives?.recover(); }
 
-  recoverPrompts(): void {
+  recoverPrompts(afterRestart = true): void {
     const mac = this.deps.port.macOwner;
     if (mac && this.prompts && !this.detachOwner) this.detachOwner = mac.observe((chatId, event) => {
       if (this.queueClosed) return;
@@ -876,7 +876,7 @@ export class HostAdapter {
         this.prompts?.recheck();
       }, 2000).unref());
     });
-    this.prompts?.recover();
+    this.prompts?.recover(afterRestart);
     this.workOver?.start();
   }
 
@@ -4140,6 +4140,10 @@ export class HostAdapter {
     try {
       const result = await this.deps.port.cancelTurn({ nativeWorkspaceId: native, chatId, turnId, ...(this.deps.port.macOwner && { owner: true as const }) });
       accepted = starting || result.cancelled === true;
+      if (accepted && active?.turnId === turnId) {
+        try { this.deps.promptStore?.markStopped?.(turnId); }
+        catch { /* Stop was accepted. Recovery can still use the saved chat pause. */ }
+      }
       return { cancelled: accepted };
     } finally {
       if (accepted) this.workOver?.stopped(chatId);

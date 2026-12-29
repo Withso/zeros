@@ -4561,15 +4561,29 @@ describe("shared host turns", () => {
     expect(overflow).toMatchObject({ ok: false, error: { code: "queue-full" } });
   });
 
-  it("honors a saved Stop when the host crashes before cancellation finishes", async () => {
+  it.each([false, true])("honors a saved Stop when the host crashes before cancellation finishes, another device sent=%s", async sent => {
     const host = await sharedChat();
     vi.spyOn(host.port, "cancelTurn").mockResolvedValue({ cancelled: true });
     expect(await host.stop(me, host.turnId)).toMatchObject({ result: { cancelled: true } });
+    if (sent) {
+      expect(await host.run(host.send(second, "next"))).toMatchObject({ result: { state: "queued" } });
+      expect((await queueOf(host)).paused).toBeNull();
+    }
     host.db.close();
     const restarted = setup(host.grants, { dir: host.dir, port: host.port, sink: host.sink }, undefined, host.directory, undefined, true);
-    const end = restarted.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries.at(-1);
+    const end = restarted.transcript.window({ workspaceId: host.workspaceId, chatId: host.chatId, bindingGeneration: 1 }).entries
+      .find(entry => entry.turnId === host.turnId && entry.kind === "done");
     expect(end).toMatchObject({ kind: "done", stopReason: "cancelled" });
     expect(end).not.toHaveProperty("interruption");
+    expect(restarted.db.prepare("SELECT reason FROM host_turn_interruptions WHERE turn_id = ?").get(host.turnId)).toBeUndefined();
+  });
+
+  it("still acknowledges Stop if only the turn marker cannot be saved", async () => {
+    const host = await sharedChat();
+    vi.spyOn(host.port, "cancelTurn").mockResolvedValue({ cancelled: true });
+    host.db.exec("CREATE TRIGGER reject_cause BEFORE INSERT ON host_turn_interruptions BEGIN SELECT RAISE(ABORT, 'metadata'); END");
+    expect(await host.stop(me, host.turnId)).toMatchObject({ result: { cancelled: true } });
+    expect((await queueOf(host)).paused).toMatchObject({ reason: "stopped" });
   });
 
   it("reports an unknown interruption live when only the reason cannot be written", async () => {

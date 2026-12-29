@@ -631,8 +631,9 @@ function ownChat() {
 }
 const texts = (messages: AgentMessage[] | null) => messages?.map(message => (message as { text?: string }).text) ?? null;
 
-it("carries a recovered Mac reply through the relay to the same chat on reconnect", { timeout: 90_000 }, async () => {
-  const { workspaceId } = ownChat();
+it.each(["restart", "access off and on"])("reports a Mac restart only after a new engine starts through the relay: %s", { timeout: 90_000 }, async how => {
+  const { workspaceId, say } = ownChat();
+  let complete!: () => void;
   const { m, device: { service, window }, hostId } = await paired();
   const target = { hostId, workspaceId }, destination = { kind: "workspace", ...target } as const;
   const listed = await service.read(caller, hostId, "chats.list", destination, {});
@@ -640,8 +641,9 @@ it("carries a recovered Mac reply through the relay to the same chat on reconnec
   const latest = async () => (await window.panelHost(remoteWorkspaceKey(target)).latest(chatId)).messages;
   Object.assign(m.state.ports, {
     agentConnection: () => ({ connected: true }),
-    startTurn: async ({ turnId: id }: { turnId: string }, claim: { dispatch(): boolean }) => {
+    startTurn: async ({ turnId: id }: { turnId: string }, claim: { dispatch(): boolean; settled(state: "completed"): void }) => {
       if (!claim.dispatch()) return { kind: "failed" };
+      complete = () => claim.settled("completed");
       upsertChatMessagesBulk("chat-notes", [{ msgId: id, kind: "text", createdAt: 1,
         payload: JSON.stringify({ id, kind: "text", role: "user", text: "Go", createdAt: 1 }) }]);
       return { kind: "accepted", turnId: id, executionId: "session" };
@@ -649,8 +651,17 @@ it("carries a recovered Mac reply through the relay to the same chat on reconnec
   });
   expect(await service.operate(caller, hostId, "AGENT_PROMPT", destination, { chatId, prompt: "Go" })).toMatchObject({ ok: true });
   await vi.waitFor(async () => expect(texts(await latest())).toEqual(["Go"]), { timeout: 10_000 });
-  await m.quit();
+  if (how === "restart") await m.quit();
+  else await m.off();
   await vi.waitFor(() => expect(window.host(hostId)?.connected).toBe(false), { timeout: 20_000 });
+  if (how === "access off and on") {
+    say("a1", "Finished");
+    try { complete(); } catch { /* Local tolerates a host that has already closed its ledger. */ }
+    expect(await m.on()).toBeNull();
+    await vi.waitFor(async () => expect(texts(await latest())).toEqual(["Go", "Finished"]), { timeout: 60_000, interval: 500 });
+    expect((await latest())[0]).not.toHaveProperty("turnSummary.remoteInterruption");
+    return;
+  }
   await m.start();
   await vi.waitFor(async () => expect(await latest()).toMatchObject([
     { text: "Go", turnSummary: { remoteInterruption: "restart" } },

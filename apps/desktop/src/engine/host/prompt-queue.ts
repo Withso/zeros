@@ -17,7 +17,7 @@ export type HostPrompt = PromptChat & {
   /** The waiting message whose place it took. */
   replaces?: string;
 };
-export type RunningPrompt = HostPrompt & { turnId: string };
+export type RunningPrompt = HostPrompt & { turnId: string; stopped?: boolean };
 /** `joined`: it began no turn of its own, one that ran already took it. */
 export type PromptStatus = { sender: HostSender; state: "queued" | "running" | "dropped"; turnId: string | null; joined?: boolean };
 export type QueueState = PromptChat & { active?: RunningPrompt; waiting: HostPrompt[]; pause?: { reason: "stopped"; by: HostSender } | { reason: "away" } };
@@ -29,6 +29,7 @@ export interface HostPromptStore {
   observe?(now: number): boolean;
   name?(accountId: string): string | null;
   load(): QueueState[];
+  markStopped?(turnId: string): void;
   status(operationId: string): PromptStatus | undefined;
   save(key: string, state: QueueState | null, changes: PromptStatus[], record?: () => void): void;
 }
@@ -130,12 +131,15 @@ export class HostPromptQueue {
     catch { /* The next chats.queue read returns the committed pause. */ }
   }
 
-  recover(): void {
+  recover(afterRestart = true): void {
     for (const chat of this.store.load()) {
       const key = promptQueueKey(chat);
       if (this.chats.has(key)) continue;
       this.chats.set(key, chat);
-      this.recovering.add(key);
+      // When access returns in the same Mac engine, Local still owns the
+      // reply. Retire its queue row without inferring how it ended.
+      if (afterRestart) this.recovering.add(key);
+      else if (chat.active) this.finishing.add(chat.active.turnId);
     }
     this.recheck();
   }
@@ -349,7 +353,7 @@ export class HostPromptQueue {
     for (const [key, chat] of [...this.chats]) {
       try {
         if (this.recovering.has(key)) {
-          if (chat.active) this.hooks.interrupted(chat.active, chat.pause?.reason === "stopped" ? "cancelled" : "recovered");
+          if (chat.active) this.hooks.interrupted(chat.active, chat.active.stopped || chat.pause?.reason === "stopped" ? "cancelled" : "recovered");
           this.recovering.delete(key);
           if (chat.active) this.finishing.add(chat.active.turnId);
         }

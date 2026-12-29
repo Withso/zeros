@@ -19,6 +19,7 @@ type Options = Omit<ConstructorParameters<typeof MacEnginePort>[0], "emit"> & {
   identity: HostIdentity;
   bootId: string;
   runtimeDir: string;
+  recoveredHosts?: Set<string>;
   signer: RemoteDeviceSigner;
   askDirectory: AskDirectory;
   relay(controllers: HostControllers): ControllerListener;
@@ -48,7 +49,7 @@ export function composeMacHost(options: Options) {
       // Local uses the originating operation as the opening message id.
       read: operation => {
         const reason = db.prepare(`SELECT i.reason FROM host_prompt_states s
-          JOIN host_turn_interruptions i ON i.turn_id = s.turn_id WHERE s.operation_id = ?`).pluck().get(operation);
+          JOIN host_turn_interruptions i ON i.turn_id = s.turn_id WHERE s.operation_id = ? AND i.reason <> 'stopped'`).pluck().get(operation);
         return reason === undefined || reason === "restart" || reason === "recovered" ? reason : "unknown";
       },
     },
@@ -124,7 +125,8 @@ export function composeMacHost(options: Options) {
       refresh();
       options.ports.ownerActivity = observe;
       observe();
-      adapter.recoverPrompts();
+      adapter.recoverPrompts(!options.recoveredHosts?.has(identity.hostId));
+      options.recoveredHosts?.add(identity.hostId);
       requests.start();
       await transport.start();
       sweep = setInterval(() => {

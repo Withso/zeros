@@ -24,6 +24,7 @@ import { HostRepositories } from "./repositories";
 type Options = {
   data: string; profileKey: Buffer; ports: LocalEnginePorts;
   accountId: string; base: string; origin: string; signal: AbortSignal;
+  recoveredHosts?: Set<string>;
   projects(): ProjectSelection;
   /** The switch was pressed: only then is this Mac added to the account. */
   pressed: boolean;
@@ -185,6 +186,7 @@ export async function startMacServing(options: Options, connect = openMacConnect
         tripwire.add("connector token", token);
         host = composeMacHost({
           db, identity, signer, bootId, runtimeDir, accountId, ports, tripwire, askDirectory, doubted: () => { void named.tell(); },
+          recoveredHosts: options.recoveredHosts,
           currentAccount: () => current() ? accountId : null, projects: () => options.projects(),
           swept: () => {
             const now = JSON.stringify(devices());
