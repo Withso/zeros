@@ -13,7 +13,7 @@ import { relayFixture } from "./relay-fixture";
 
 async function computer() {
   await mf.dispose();
-  await start("1", "dev", { MANY_DEVICES: "1" });
+  await start();
   const { authority, open, h, connector, ingress } = await relayFixture();
   const devices: { signer: ReturnType<typeof generateDeviceKey>["signer"]; controllerId: string; session: Pass }[] = [];
   for (let number = 0; number < 32; number++) {
@@ -141,7 +141,7 @@ it("leaves room to renew while active devices continuously fill the control lane
 
 it("keeps a working pair at capacity and frees another device's places when it is removed", async () => {
   await mf.dispose();
-  await start("1", "dev", { MANY_DEVICES: "1", MANY_PASSES: "1" });
+  await start();
   const { authority, open, h } = await relayFixture();
   async function register(name: string) {
     const signer = generateDeviceKey().signer;

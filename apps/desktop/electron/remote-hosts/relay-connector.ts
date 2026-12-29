@@ -12,7 +12,7 @@ import { PassPublisher, type Pass } from "@zeros/protocol/relay/passes";
 import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
 import {
   engineCommand, keyOf, localFrames, MAX_PACKET, MAX_QUEUED, openPrivateLink, packetRoute, records,
-  HOST_RELAY_FEATURES, relayStreams, roomNotice, sendLocal, sendPacket, type StreamInfo,
+  HOST_RELAY_FEATURES, relayRequestLimit, relayStreams, roomNotice, sendLocal, sendPacket, type StreamInfo,
 } from "../../src/engine/transport/relay-link";
 
 export interface DevConnectorOptions extends TestRelayTarget {
@@ -400,8 +400,7 @@ export class RelayConnector {
       else sendLocal(this.control!, { kind: "refused", id: reply.id });
       return;
     }
-    // Keep the last place for the host's serial revocation drain.
-    const limit = this.manyPasses && !key.startsWith("revoked:") ? 31 : 32;
+    const limit = relayRequestLimit(this.manyPasses, key.startsWith("revoked:"));
     if (this.replies.size >= limit) return sendLocal(this.control!, { kind: "refused", id: reply.id });
     this.replies.set(key, { command: wire, waiting: [reply] });
     this.send(wire, link);

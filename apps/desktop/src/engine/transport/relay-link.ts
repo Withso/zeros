@@ -28,6 +28,9 @@ const features = z.array(z.enum(["recovery", "many", "many-passes"])).min(1).max
 /** Sessions, concurrent handshakes and one pairing. Keep spare channels for control and closing links. */
 export const relayStreams = (many: boolean) => many ? 32 + 16 + 1 : 4 + 4 + 1;
 export const relayChannels = (many: boolean) => relayStreams(many) + 7;
+/** Sixteen concurrent renewals each issue a session and a re-entry pass.
+ * With many-passes, reserve one additional request for the serial revocation drain. */
+export const relayRequestLimit = (manyPasses: boolean, revoking: boolean) => 32 + (manyPasses && revoking ? 1 : 0);
 /** Why a room did not take a restored pass; the host keeps no pass it refused. */
 export const restoreRefusal = z.enum(["expired", "invalid", "conflict", "revoked", "limit"]);
 export type RestoreRefusal = z.infer<typeof restoreRefusal>;

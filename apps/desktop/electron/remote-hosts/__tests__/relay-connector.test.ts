@@ -333,6 +333,8 @@ it("never retries refused registrations, a stopped start or a ticket expiring be
 });
 
 it("keeps the nine-stream buffer limit when the room did not grant more devices", async () => {
+  await mf.dispose();
+  await start("1", "dev", { TEST_PREVIOUS_FEATURES: "1" });
   const { options, server, roomTicket, connect } = await fixture();
   await registerDevRoom(options, roomTicket);
   const connector = await connect();
@@ -348,7 +350,7 @@ it("keeps the nine-stream buffer limit when the room did not grant more devices"
 
 it("routes 32 admissions and leaves all of them up when the room refuses the next", async () => {
   await mf.dispose();
-  await start("1", "dev", { MANY_DEVICES: "1" });
+  await start();
   const { options, server, roomTicket, connect, peers, packets, closed } = await fixture();
   await registerDevRoom(options, roomTicket);
   await connect();
@@ -382,7 +384,7 @@ it("routes 32 admissions and leaves all of them up when the room refuses the nex
 
 it("discards waiting records and commands when their peer goes away", async () => {
   await mf.dispose();
-  await start("1", "dev", { MANY_DEVICES: "1" });
+  await start();
   const { options, server, roomTicket, connect, peers, packets } = await fixture();
   await registerDevRoom(options, roomTicket);
   const connector = await connect();
@@ -407,7 +409,7 @@ it("discards waiting records and commands when their peer goes away", async () =
 
 it.each([false, true])("reports the live count at pairing only with the larger list (%s)", async expanded => {
   await mf.dispose();
-  await start("1", "dev", { MANY_PASSES: expanded ? "1" : "0" });
+  await start("1", "dev", expanded ? {} : { TEST_PREVIOUS_FEATURES: "1" });
   const { options, server, roomTicket, connect, peers, packets } = await fixture();
   await registerDevRoom(options, roomTicket);
   await connect();
@@ -424,9 +426,32 @@ it.each([false, true])("reports the live count at pairing only with the larger l
   expect(await peer.promote("pairing-verified")).toBe(expanded ? 3500 : undefined);
 });
 
+it.each([false, true])("allows sixteen concurrent renewals and reserves a separate revocation only with many-passes (%s)", async modern => {
+  await mf.dispose();
+  await start("1", "dev", modern ? {} : { TEST_PREVIOUS_FEATURES: "1" });
+  const { options, server, roomTicket, connect } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  const connector = await connect();
+  const prior = await server.issue("session");
+  connector["ws"].pause();
+  const pending = Promise.allSettled([
+    ...Array.from({ length: 16 }, () => [server.issue("session"), server.issue("reentry")]).flat(),
+    server.issue("session"),
+    server.revoke(prior.passId),
+  ]);
+  try {
+    await expect.poll(() => connector["replies"].size, { timeout: 2_000 }).toBe(modern ? 33 : 32);
+  } finally { connector["ws"].resume(); }
+  const answers = await pending;
+  expect(answers.slice(0, 32).every(answer => answer.status === "fulfilled")).toBe(true);
+  expect(answers[32]!.status).toBe("rejected");
+  expect(answers[33]!.status).toBe(modern ? "fulfilled" : "rejected");
+  expect(server.connected).toBe(true);
+});
+
 it("answers full publications and still revokes and publishes on the same connection", async () => {
   await mf.dispose();
-  await start("1", "dev", { MANY_PASSES: "1" });
+  await start();
   const { options, server, roomTicket, connect } = await fixture();
   await registerDevRoom(options, roomTicket);
   await connect();
@@ -441,7 +466,7 @@ it("answers full publications and still revokes and publishes on the same connec
 
 it("keeps the exact pair of an admitted device when the room cannot renew it", async () => {
   await mf.dispose();
-  await start("1", "dev", { MANY_PASSES: "1" });
+  await start();
   const { options, server, roomTicket, connect, peers, packets } = await fixture();
   await registerDevRoom(options, roomTicket);
   await connect();

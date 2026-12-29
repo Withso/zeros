@@ -111,7 +111,7 @@ it("refuses a pass it won't restore by name, and keeps the host and its admitted
 
 it("refuses a restore past the room's pass limit without closing the host", async () => {
   const { again, passes: [pass], room } = await earlier();
-  await room.fill(256, false);
+  await room.fill(4000, false);
   again.host.send({ kind: "restore", pass });
   expect(await again.host.json()).toEqual({ kind: "restore-refused", passId: pass.passId, reason: "limit" });
   // Still connected: once a pass is revoked there is room for it.
@@ -134,11 +134,11 @@ it("keeps revoked recovery passes apart, evicting the earliest to expire", async
   const { again, passes: [pass], room } = await earlier();
   again.host.send({ kind: "restore", pass });
   expect(await again.host.json()).toMatchObject({ kind: "restored" });
-  await room.fill(256, true);
+  await room.fill(4000, true);
   again.host.send({ kind: "revoke", passId: pass.passId });
   expect(await again.host.json()).toMatchObject({ kind: "revoked" });
   const stored = await room.passes();
-  expect(Object.values(stored).filter(Boolean)).toHaveLength(256);
+  expect(Object.values(stored).filter(Boolean)).toHaveLength(4000);
   expect(stored[pass.passId]).toBe(true);
   expect(stored[fill("R", 0)]).toBeUndefined();
   expect(stored[fill("R", 1)]).toBe(true);

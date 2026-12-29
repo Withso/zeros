@@ -616,7 +616,7 @@ it("says in the app's log that it ended the line for a message that nobody can r
 
 it("changes pace on the same live connection and keeps large reads behind the computer's shared budget", async () => {
   await mf.dispose();
-  await start("1", "dev", { SLOW_AFTER_DAILY: "1" });
+  await start();
   onTestFinished(async () => { await mf.dispose(); await start(); });
   const c = await setup({}, false, undefined, {}, [...FULL, "edit", "terminal"]);
   const terminalId = randomUUID();
@@ -662,7 +662,7 @@ it("changes pace on the same live connection and keeps large reads behind the co
 
 it("paces full terminal answers for older apps without delaying typing, Ctrl-C or short answers", async () => {
   await mf.dispose();
-  await start("1", "dev", { SLOW_AFTER_DAILY: "1" });
+  await start();
   onTestFinished(async () => { await mf.dispose(); await start(); });
   const c = await setup({}, false, undefined, {}, [...FULL, "edit", "terminal"]);
   const terminalId = randomUUID(), other = randomUUID(), sent = vi.fn();
