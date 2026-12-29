@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { HttpError } from "./authz.js";
+import { withSystemTx } from "./db.js";
 import { configureOrganizationPlans } from "./db-context.js";
 import { ORGANIZATION_PLANS } from "./plans.js";
 import { createRoutes } from "./routes.js";
@@ -59,6 +60,22 @@ database("organization usage page", () => {
       SELECT workspace_id,org_id,started_at FROM cloud_awake_periods WHERE org_id=$1`, [org]);
     return period.seconds / 60;
   }
+
+  it("uses the same last-seen margin as the limits count for an ended period", async () => {
+    await give();
+    const { rows: [period] } = await pool.query(`INSERT INTO cloud_awake_periods
+      (workspace_id,org_id,user_id,cpus,started_at,last_seen_at,ended_at,end_reason)
+      SELECT $1,$2,$3,2,start,start,least(start+interval '23 minutes',now()),'stopped'
+      FROM (SELECT date_trunc('month',now(),'UTC') AS start) month_start
+      RETURNING least(10,extract(epoch FROM ended_at-started_at)/60)::float8 AS minutes`, [workspace,org,owner]);
+    await pool.query(`INSERT INTO cloud_first_uses(workspace_id,org_id,first_message_at)
+      SELECT workspace_id,org_id,started_at FROM cloud_awake_periods WHERE workspace_id=$1`, [workspace]);
+    const count = await withSystemTx(pool, tx => tx.query(
+      `SELECT cloud_minutes::float8 AS minutes FROM organization_cloud_count($1,'{"2":1}')`, [org]));
+    const result = await page(owner);
+    expect(result.cloudMinutes).toBeCloseTo(period.minutes, 6);
+    expect(result.cloudMinutes).toBeCloseTo(count.rows[0].minutes, 6);
+  });
 
   it("shows the effective plan, the UTC month and the actual start of counting", async () => {
     const until = (await give()).rows[0].valid_until;
