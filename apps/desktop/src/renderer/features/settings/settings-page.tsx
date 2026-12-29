@@ -202,7 +202,7 @@ import { CursorProviderSettings } from "./cursor-provider-settings";
 import type { AgentMemorySettings } from "@zeros/protocol/agent-events";
 
 import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary";
-import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
+import { isFeatureEnabled } from "../../config/release-channel";
 import { PlaceLabel } from "./settings-ui";
 import { ProjectPage, projectsByName, settingsProjects, type SettingsProject } from "./project-page";
 import { connectSettingsHistory, replaceSettingsPage, showSettingsPage, startSettingsHistory } from "../../shell/settings-navigation-history";
@@ -1953,7 +1953,6 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const [resourceSummary, setResourceSummary] = useInternalFeature("resourceSummary");
   const [designGpuCanvas, setDesignGpuCanvas] = useInternalFeature("designGpuCanvas");
   const [newDesignTab, setNewDesignTab] = useInternalFeature("newDesignTab");
-  const [releaseCandidates, setReleaseCandidates] = useInternalFeature("releaseCandidates");
   const [drive, setDrive] = useInternalFeature("drive");
   const [bots, setBots] = useInternalFeature("bots");
   const [remoteChatFocus, setRemoteChatFocus] = useInternalFeature("remoteChatFocus");
@@ -2049,18 +2048,6 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
             aria-label="Show Bots"
           />
         </SettingsRow>
-        {CHANNEL === "stable" ? (
-          <SettingsRow
-            label="Release candidates"
-            hint="Update this app to each release before it reaches everyone. Turning this off keeps the current version until a newer release."
-          >
-            <Switch
-              checked={releaseCandidates}
-              onCheckedChange={setReleaseCandidates}
-              aria-label="Receive release candidates"
-            />
-          </SettingsRow>
-        ) : null}
       </SettingsGroup>
       {agentControlFeatures.length > 0 ? (
         <SettingsGroup title="Agent control">
