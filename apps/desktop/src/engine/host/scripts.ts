@@ -63,7 +63,7 @@ export class HostScripts {
   private readonly logs = new Map<string, ScriptLog>();
   private readonly timer = setInterval(() => this.recheck(), 1000);
   private readonly boundary = new HostExecutionBoundary({ supervisorScript: hostSupervisorScript(), supervisorRuntime: process.execPath,
-    linuxOomScoreAdj: WORKLOAD_OOM_SCORE, linuxGroup: workloadGroup });
+    linuxOomScoreAdj: WORKLOAD_OOM_SCORE, linuxGroup: () => workloadGroup("script") });
   private closed = false;
   /** `git` and `gh` on a person's own computer, for what runs outside a space. */
   github: Pick<HostGithubCommands, "script"> | null = null;

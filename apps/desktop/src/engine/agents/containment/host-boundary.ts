@@ -126,7 +126,7 @@ export interface HostExecutionBoundaryOptions {
   readonly supervisorScript?: string;
   readonly linuxOomScoreAdj?: number;
   /** A new memory group for a supervised program, or null where there are none. */
-  readonly linuxGroup?: (supervised: true) => string | null;
+  readonly linuxGroup?: (request: BoundarySpawnRequest) => string | null;
   readonly supervisorRuntime?: string;
   /** Test seam for simulating an engine that died while its child remains. */
   readonly ownerProcessId?: number;
@@ -1145,7 +1145,7 @@ export class HostExecutionBoundary implements ExecutionBoundary {
             ? { ELECTRON_RUN_AS_NODE: "1" }
             : {}),
         };
-        const group = this.linuxGroup?.(true);
+        const group = this.linuxGroup?.(spawnRequest);
         const args = [
           supervisor.script,
           "--pending",

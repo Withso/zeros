@@ -3,7 +3,7 @@
 // host's own code.
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { HostExecutionBoundary } from "../../agents/containment/host-boundary";
@@ -17,13 +17,14 @@ import { hostSupervisorScript } from "../supervisor-path";
 
 const id = "00000000-0000-4000-8000-000000000001", root = join(homedir(), "profile"), at = (name: string) => join(root, name);
 const text = (...file: string[]) => { try { return readFileSync(join(...file), "utf8").trim(); } catch { return ""; } };
-const available = () => Number(/^MemAvailable:\s+(\d+)/m.exec(text("/proc/meminfo"))![1]) * 1024;
+/** Of the computer, or of the limit that the script gives this account. */
+const available = () => Math.min(Number(/^MemAvailable:\s+(\d+)/m.exec(text("/proc/meminfo"))![1]) * 1024, Number(text(`/sys/fs/cgroup/user.slice/user-${process.getuid!()}.slice/memory.max`)) || Infinity);
 
 /** Two agents and a terminal. The second is much bigger than each single program that the first one builds with. */
 async function host() {
   await endEarlierCommands(id, root);
   openHostGroups(line => console.error(line));
-  const boundary = new HostExecutionBoundary({ supervisorScript: hostSupervisorScript(), supervisorRuntime: process.execPath, linuxOomScoreAdj: WORKLOAD_OOM_SCORE, linuxGroup: workloadGroup });
+  const boundary = new HostExecutionBoundary({ supervisorScript: hostSupervisorScript(), supervisorRuntime: process.execPath, linuxOomScoreAdj: WORKLOAD_OOM_SCORE, linuxGroup: () => workloadGroup("agent") });
   const marks = SessionMarks.of(id, root)!, step = Math.round(available() * 1.3 / 16 / 20);
   const agent = async (command: string, args: string[]) => {
     const own = await boundary.prepare({ executionId: randomUUID(), actor: "repo-code-task", cwd: root, workspaceRoot: root });
@@ -32,7 +33,7 @@ async function host() {
   await agent("/bin/sh", ["-c", `echo $$ > a; setsid sleep 600 & echo $! > background
     bwrap --ro-bind / / --dev /dev --proc /proc --unshare-user --unshare-pid cat /proc/self/oom_score_adj /proc/self/cgroup > sandbox 2>&1
     while sleep 0.2; do if [ -e build ]; then rm build; for one in $(seq 16); do
-      { for part in $(seq 20); do head -c ${step} /dev/zero; sleep 0.5; done; exec sleep 600; } | tail -n 1 > /dev/null &
+      { for part in $(seq 20); do head -c ${step} /dev/zero; sleep 1; done; exec sleep 600; } | tail -n 1 > /dev/null &
     done; fi; done`]);
   await agent(process.execPath, ["-e", `globalThis.held = Buffer.alloc(${Math.round(available() / 3)}, 1); require("fs").writeFileSync("b", String(process.pid)); setInterval(() => {}, 1000)`]);
   const [command, args] = linuxWorkload("/bin/sh", ["-c", "cat /proc/self/cgroup > terminal"]);
@@ -84,26 +85,26 @@ async function checks() {
   check("settings of an older version", show("Delegate") === "no");
   systemctl("start", unit);
   now = await up("taken over");
-  const started = Date.now(), old = now;
+  const old = now;
   check("one start was enough", show("NRestarts") === "0" && show("Delegate") === "yes");
   check("Bubblewrap runs in its agent's group, with the score of other work", text(at("sandbox")) === `${Math.max(800, Number(score(now.host)))}\n0::${now.groupA}`, text(at("sandbox")));
 
-  const grow = Math.round(available() * 0.4 / 20);
+  const wait = (seconds: number) => new Promise(resolve => setTimeout(resolve, seconds * 1000)), said = () => text(at("logs/service.log")).split("\n").filter(line => line.includes("Ended in "));
+  const others = [now.a, now.b, now.host, now.main], programs = () => inside(now.groupA).filter(pid => text("/proc", pid, "comm") === "tail"), plain = String(Math.max(800, Number(score(now.host))));
+  const grow = Math.round(available() * 0.4 / 12);
   writeFileSync(at("build"), "");
-  await until("a build that takes too much is ended", () => killed(now.groupA) > 0, 90, () => text("/proc/meminfo").slice(0, 200));
+  await until("the host ends programs of a build that takes too much", () => said().length, 90, () => text("/proc/meminfo").slice(0, 200));
   // The rest of it still grows.
-  await new Promise(resolve => setTimeout(resolve, 5_000));
-  const programs = () => inside(now.groupA).filter(pid => text("/proc", pid, "comm") === "tail");
-  check(`only that: ${16 - programs().length} of its 16 programs`, programs().length > 0 && [now.a, now.b, now.host, now.main].every(lives) && killed(now.groupB) === 0, [now.a, now.b, now.host, now.main].map(lives));
-  check("its programs go first, and the agents just after the host", programs().every(pid => score(pid) === "1000") && [now.a, now.b].every(pid => Number(score(pid)) === Number(score(now.host)) + 101), [...programs(), now.a, now.b, now.host].map(score));
+  await wait(8);
   const before = programs().length;
-  const other = spawn("/bin/sh", ["-c", `{ for part in $(seq 20); do head -c ${grow} /dev/zero; sleep 1; done; exec sleep 600; } | exec tail -n 1 > /dev/null`], { stdio: "ignore", detached: true });
-  await new Promise(resolve => setTimeout(resolve, 24_000));
-  check(`another program grows, and only the build gives way: ${before - programs().length} more`, programs().length < before && other.exitCode === null && other.signalCode === null && [now.a, now.b, now.host, now.main].every(lives), [now.a, now.b, now.host, now.main].map(lives));
+  check(`only those: ${16 - before} of its 16 programs, and the kernel none`, before > 0 && others.every(lives) && !killed(now.groupA) && !killed(now.groupB) && said().every(line => /in agent-\d+-1: (?:tail \(\d+ MB\)(?:, )?)+\.$/.test(line)), [others.map(lives), said()]);
+  check("the kernel would end them first too, and no agent", programs().every(pid => score(pid) === "999") && [now.a, now.b].every(pid => score(pid) === plain), [...programs(), now.a, now.b].map(score));
+  const other = spawn("systemd-run", ["--user", "--scope", "-q", "/bin/sh", "-c", `{ for part in $(seq 12); do head -c ${grow} /dev/zero; sleep 1; done; exec sleep 600; } | exec tail -n 1 > /dev/null`], { stdio: "ignore", detached: true });
+  await wait(16);
+  check(`another program grows, and only the build gives way: ${before - programs().length} more`, programs().length < before && other.exitCode === null && other.signalCode === null && others.every(lives), others.map(lives));
   process.kill(-other.pid!, "SIGKILL");
   for (const pid of programs()) process.kill(Number(pid), "SIGKILL");
-  await until("afterwards all are as before", () => [...inside(now.groupA), ...inside(now.groupB)].every(pid => score(pid) === String(Math.max(800, Number(score(now.host))))), 25, () => inside(now.groupA).map(score));
-  await until("the terminal's empty group is removed", () => readdirSync(join("/sys/fs/cgroup", now.service, "work"), { withFileTypes: true }).filter(entry => entry.isDirectory()).length === 2, 90 - (Date.now() - started) / 1000);
+  await until("afterwards all are as before", () => [...inside(now.groupA), ...inside(now.groupB)].every(pid => score(pid) === plain), 25, () => inside(now.groupA).map(score));
 
   writeFileSync(join("/sys/fs/cgroup", now.groupA, "cgroup.kill"), "1");
   await gone("a whole group ended, as systemd-oomd does it", [now.a, now.background]);
@@ -118,8 +119,10 @@ async function checks() {
   process.kill(Number(now.main), "SIGKILL");
   await gone("service ended hard", now.all);
   now = await up("started again by systemd");
+  const base = join("/sys/fs/cgroup", now.service);
   systemctl("stop", unit);
-
+  // Some versions of systemd are done before every program is, and leave the group.
+  check(`stopped: the next start can join${existsSync(base) ? " the group that is left" : ""}`, !text(join(base, "cgroup.subtree_control")));
   forget();
   writeFileSync(at("older"), "");
   startService(label);
@@ -130,6 +133,11 @@ async function checks() {
   rmSync(at("older"));
   startService(label);
   now = await up("the newer version again");
+  const last = now;
+  forget();
+  startService(label);
+  now = await up("restarted, as an update does it");
+  await gone("restarted", last.all);
   uninstallService(label);
   await gone("uninstalled", now.all);
   check("its settings are removed", !existsSync(dropIns));

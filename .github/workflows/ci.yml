@@ -501,13 +501,15 @@ jobs:
           apps/desktop/src/engine/host/__tests__/host-codex-sandbox.test.ts
 
       - name: Memory groups with a real systemd (remote hosts)
-        # Fills the runner's memory once and shows that only that program ends.
-        # Fails (never skips) without a user manager or Bubblewrap.
+        # Gives an account of its own 2 GB, fills them and shows that only
+        # programs of the build end. Fails (never skips) without a user
+        # manager or Bubblewrap. As long as swap is free, the host waits.
         if: matrix.part == 3
         timeout-minutes: 4
         run: |
           host=apps/desktop/src/engine/host containment=apps/desktop/src/engine/agents/containment
           if ! git diff --quiet origin/main HEAD -- "$host"/linux-*.ts "$host"/service-*.ts "$host"/session-marks.ts "$host"/__tests__/linux-groups-real.ts "$containment"/host-boundary.ts "$containment"/host-process-supervisor.mjs scripts/ci/host-memory-groups.sh; then
+            sudo swapoff -a
             bash scripts/ci/with-userns.sh bash scripts/ci/host-memory-groups.sh
           fi
 
