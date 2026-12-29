@@ -8,11 +8,11 @@ import { openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.m
 // frame shows its Size and then its Controls (no tabs, no Style), with a dot
 // where a value differs from what it inherits, writes its attributes, resets
 // in one undo step and previews on its own host with no engine request; one
-// header row names the instance, part or slot, with Edit main its one button;
+// header row names the instance, part or slot, with Go to main component in Selection tools;
 // a double-click enters the instance and selects a part, which shows its
 // instance's Controls and takes no write of its own; a slot the main marks
 // takes layers drawn or dropped into it, and Reset to default removes them;
-// a main kept in components/ moves to the canvas, and is then Edit main; an
+// a main kept in components/ moves to the canvas, and is then Go to main component; an
 // instance's older overrides (`?olderOverrides`) reset in one write, and its
 // host offers no spacing handles.
 export async function runDesignComponentInstancesSmoke({ page, check }) {
@@ -338,8 +338,11 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   // ── An instance in another frame ──
   await selectInstance();
   const instanceHeader = await header.innerText();
-  check("an instance's one header row names its component/variant with Edit main, and nothing under it",
-    /Chat composer\s*\/Default/.test(instanceHeader) && instanceHeader.includes("Edit main") &&
+  const toMain = page.locator("[data-design-selection-tools] [data-design-open-main]");
+  const canEditMain = () => toMain.getAttribute("aria-label").then(name => name === "Go to main component");
+  await expect(toMain).toBeVisible();
+  check("an instance's header names its component/variant and the selection leads to the main",
+    /Chat composer\s*\/Default/.test(instanceHeader) && await canEditMain() &&
       (await line.getAttribute("data-design-component-of")) === "instance" && (await page.locator("[data-design-component-of]").count()) === 1 &&
       (await page.locator("[data-design-component-scope]").count()) === 0,
     instanceHeader);
@@ -347,25 +350,20 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   const frameLabel = (file) => page.locator(`[data-design-frame="${file}"] [data-design-frame-label]`);
   const sizeChip = page.locator("[data-design-selection-size]");
   const opsBeforeMarks = await page.evaluate(() => (window.__zerosHarnessWorkbenchOperations ?? []).slice());
-  await expect(sizeChip.locator("[data-design-component-mark]")).toHaveCount(1);
-  check("a selected instance shows the mark and its component/variant name, then its size in its own chip",
-    (await sizeChip.locator("[data-design-selection-identity]").innerText()).trim() === "Chat composer/Default" &&
-      /^800(?: Hug| Fill)? × \d+/.test((await sizeChip.locator("[data-design-selection-dimensions]").innerText()).trim()) &&
-      (await sizeChip.getAttribute("data-design-selection-component")) === "",
-    await sizeChip.innerText());
-  const badgeColors = await sizeChip.locator("[data-design-selection-identity]").evaluate((chip) => {
+  await expect(toMain.getByRole("img", { name: "Instance", exact: true })).toHaveCount(1);
+  const identity = header.locator("[data-design-inspector-title]");
+  check("a selected instance shows its sign, name and variant with its dimensions measured separately",
+    (await identity.textContent()).trim() === "Chat composer/Default" &&
+      /^800(?: Hug| Fill)? × \d+/.test((await sizeChip.textContent()).trim()),
+    await sizeChip.textContent());
+  check("the instance's name and variant use the component colour", await identity.evaluate((title) => {
     const probe = document.createElement("span");
-    probe.style.cssText = "background-color: var(--violet-solid); color: var(--violet-solid-fg)";
-    document.body.append(probe);
-    const want = getComputedStyle(probe);
-    const got = getComputedStyle(chip.closest(".zd-design-selection-label") ?? chip);
-    const result = { want: [want.backgroundColor, want.color], got: [got.backgroundColor, got.color] };
+    probe.style.color = "var(--violet-text)";
+    title.parentElement.append(probe);
+    const matches = getComputedStyle(probe).color === getComputedStyle(title).color;
     probe.remove();
-    return result;
-  });
-  check("a selected instance's badge is the solid violet fill with its label colour",
-    badgeColors.got[0] === badgeColors.want[0] && badgeColors.got[1] === badgeColors.want[1],
-    JSON.stringify(badgeColors));
+    return matches;
+  }));
   check("a component frame shows the mark beside its name",
     (await frameLabel("pricing.html").locator("[data-design-component-mark]").count()) === 1 &&
       (await frameLabel("pricing.html").locator("[data-design-frame-name]").innerText()) === "Chat composer/Default");
@@ -378,10 +376,10 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     await expect(layer("home-send")).toHaveAttribute("aria-selected", "true", { timeout: 2_000 });
   }).toPass({ timeout: 15_000 });
   await expect(sizeChip).toHaveCount(1);
-  await expect(sizeChip.locator("[data-design-component-mark]")).toHaveCount(0);
+  await expect(toMain).toHaveCount(0);
   check("a selected ordinary layer's chip shows its size and no mark",
-    /^\d+(?: Hug| Fill)? × \d+/.test((await sizeChip.innerText()).trim()) && (await sizeChip.getAttribute("data-design-selection-component")) === null,
-    await sizeChip.innerText());
+    /^\d+(?: Hug| Fill)? × \d+/.test((await sizeChip.textContent()).trim()) && (await sizeChip.getAttribute("data-design-selection-component")) === null,
+    await sizeChip.textContent());
   const markOps = await page.evaluate((before) => (window.__zerosHarnessWorkbenchOperations ?? []).slice(before.length), opsBeforeMarks);
   check("showing or leaving the mark makes no engine request", markOps.every((op) => !/component|instance/i.test(op)), JSON.stringify(markOps));
   await selectInstance();
@@ -411,7 +409,8 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   check("an instance's Size shows the control that drives its width in place of W",
     (await inspectorPanel.locator('[data-design-size-section] [data-design-embedded-controls]').getByRole("slider", { name: "Width", exact: true }).count()) === 1 &&
       (await inspectorPanel.locator('[data-design-size-section] [data-design-size-axis="x"]').count()) === 0 &&
-      (await section.getByRole("slider", { name: "Width", exact: true }).count()) === 0);
+      (await inspectorPanel.getByRole("slider", { name: "Width", exact: true }).count()) === 1 &&
+      (await inspectorPanel.getByLabel("W", { exact: true }).count()) === 0);
   check("an instance shows Size then Controls, without editor tabs, Style or CSS",
     (await inspectorPanel.getByRole("tab").count()) === 0 && (await inspectorPanel.locator("[data-design-size-section]").count()) === 1 &&
       (await inspectorPanel.locator("[data-design-style-panel], [data-design-style-panel-css-mode]").count()) === 0 &&
@@ -419,7 +418,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   const instanceHeight = inspectorPanel.getByLabel("H", { exact: true });
   const rootHeight = await rootBox.evaluate((element) => element.offsetHeight);
   check("the instance's height reads its root's", Math.abs(Number(await instanceHeight.inputValue()) - rootHeight) <= 1, `${await instanceHeight.inputValue()} root ${rootHeight}`);
-  const chipHeight = Number((await sizeChip.locator("[data-design-selection-dimensions]").innerText()).match(/× (\d+)/)?.[1]);
+  const chipHeight = Number((await sizeChip.textContent()).match(/× (\d+)/)?.[1]);
   check("the instance's size chip reads its root's height", Math.abs(chipHeight - rootHeight) <= 1, `${chipHeight} root ${rootHeight}`);
   // Resizing writes the host's own size; it is checked on its own page below,
   // where an undo of it cannot reach the variants saved above.
@@ -469,12 +468,17 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   // Reset removes every option attribute and zd-variant in one step; one undo restores them.
   const beforeReset = await home();
   const writesBeforeReset = await writes();
-  await section.getByRole("button", { name: "Reset controls" }).click();
+  const moreActions = section.getByRole("button", { name: "More component actions" });
+  const reset = page.getByRole("menuitem", { name: "Reset controls", exact: true });
+  await moreActions.click();
+  await reset.click();
   await expect.poll(writes).toBe(writesBeforeReset + 1);
   // Reset controls keeps the chosen variant; only the option attributes go.
   const keptVariant = beforeReset.match(/<zd-chat-composer data-oid="home-composer"[^>]*?( zd-variant="[^"]+")/)?.[1] ?? "";
   await expect.poll(home).toContain(`<zd-chat-composer data-oid="home-composer"${keptVariant}></zd-chat-composer>`);
-  await expect(section.getByRole("button", { name: "Reset controls" })).toBeDisabled();
+  await moreActions.click();
+  await expect(reset).toBeDisabled();
+  await page.keyboard.press("Escape");
   check("Reset removes every option in one write and keeps the variant", (await section.locator("[data-option-changed]").count()) === 0, keptVariant);
   // Undone at once, while the Reset's document may still be swapping in.
   await undo();
@@ -491,17 +495,17 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   check("one undo restores everything Reset removed", true);
   await selectInstance();
 
-  // Edit main selects and reveals the main component.
-  await page.locator("[data-design-edit-main]").click();
+  // Go to main component selects and reveals the main component.
+  await toMain.click();
   await openLayersDrawer(page);
   await expect(frameRow("pricing.html")).toHaveAttribute("aria-selected", "true");
   await leaveLayers();
   await expect(section).toHaveAttribute("data-design-component-options", "main");
-  check("Edit main selects the main component", (await header.innerText()).includes("Component"));
+  check("Go to main component selects the main component", (await header.innerText()).includes("Component"));
 
   // ── Inner parts: restyled as the instance's overrides ──
   await selectInstance();
-  // Edit main moved the camera to the main; bring the home frame back.
+  // Go to main component moved the camera to the main; bring the home frame back.
   await page.getByLabel("Design canvas", { exact: true }).focus();
   await page.keyboard.press("Shift+Digit2");
   await quiet();
@@ -524,12 +528,11 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   // At the default inspector width the identity gives way, never the layer's name.
   const layerName = header.locator("[data-design-inspector-title-layer]");
   const layerNameShown = await layerName.evaluate((element) => element.scrollWidth <= element.clientWidth + 1 && element.getBoundingClientRect().width > 0);
-  check("a double-click enters the instance and selects the part under the pointer, named in one header row with Edit main",
+  check("a double-click enters the instance and selects the part under the pointer, named in one header row with Go to main component",
     /Chat composer\/[^·]+·\s*\S/.test(partHeader) && layerNameShown && (await page.locator("[data-design-component-of]").count()) === 1 &&
       (await page.locator("[data-design-select-instance]").count()) === 0 &&
-      (await header.locator("[data-design-edit-main]").count()) === 1 &&
-      // Edit main only: findings sit in their own row, and a part offers no Create component.
-      (await header.getByRole("button").count()) === 1, partHeader);
+      await canEditMain() &&
+      (await header.getByRole("button", { name: "Create component" }).count()) === 0, partHeader);
   await expect(section).toHaveAttribute("data-design-component-options", "instance");
   check("a part shows only the controls bound to it, and no Style, CSS or Size",
     (await inspectorPanel.getByRole("tab").count()) === 0 && (await inspectorPanel.locator("[data-design-size-section], [data-design-style-panel]").count()) === 0 &&
@@ -637,10 +640,10 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   check("⌘/Ctrl-click on an instance selects its deepest bound part, and the instance over a layer no control drives", true);
   await at(sendPart, "dblclick");
   await expect(line).toHaveAttribute("data-design-component-of", "part");
-  await page.locator("[data-design-edit-main]").click();
+  await toMain.click();
   await openLayersDrawer(page);
   await expect(layer("cc-send")).toHaveAttribute("aria-selected", "true");
-  check("a part's Edit main opens the main with the layer of the same id selected", true);
+  check("a part's Go to main component opens the main with the layer of the same id selected", true);
 
   // ── A slot: the main marks a frame, and an instance puts its own layers there ──
   await selectMain();
@@ -744,8 +747,8 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
   await selectInstance();
   const legacyHeader = await header.innerText();
   check("an instance whose main is a components/ file offers Move main to canvas, not Open in Files",
-    legacyHeader.includes("Move main to canvas") && !legacyHeader.includes("Open in Files") && !legacyHeader.includes("Edit main"), legacyHeader);
-  await page.locator("[data-design-edit-main]").click();
+    (await toMain.getAttribute("aria-label")) === "Move main to canvas" && !legacyHeader.includes("Open in Files") && !legacyHeader.includes("Go to main component"), legacyHeader);
+  await toMain.click();
   await openLayersDrawer(page);
   await expect(frameRow("pricing.html")).toHaveAttribute("aria-selected", "true");
   const mainMoves = await page.evaluate(() => window.__zerosHarnessComponentMoves);
@@ -753,7 +756,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     mainMoves.length === 1 && mainMoves[0].component === "chat-composer" && (await section.getAttribute("data-design-component-options")) === "main",
     JSON.stringify(mainMoves));
   await selectInstance();
-  check("the instance then offers Edit main", (await header.innerText()).includes("Edit main"));
+  check("the instance then offers Go to main component", await canEditMain());
 
   // ── Older overrides: what an earlier app wrote stays, and resets in one step ──
   await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?styleOrigins&componentOptions&olderOverrides`, { waitUntil: "networkidle" });
