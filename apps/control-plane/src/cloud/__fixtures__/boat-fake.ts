@@ -77,6 +77,7 @@ const DAY = 24 * 60 * 60_000;
 const lost = () => new CloudProviderError("provider_request_failed", "Boat API request did not succeed", true);
 
 export class FakeBoat implements CloudV2Compute {
+  freeStarts?: { allow(): Promise<boolean> };
   readonly machines = new Map<string, Machine>();
   readonly snapshots = new Map<string, Map<string, string>>();
   /** Numbers each recorded ignored-file baseline, so a test tells a new one from an inherited one. */

@@ -26,13 +26,23 @@ export interface DesignTextMark {
   again: string;
   close: string;
   tag: string;
-  /** Its attributes, written out: the ids, and all others but `style`. */
+  /** Its attributes, written out: the ids, and all others but those of a link.
+   * `style` is among them only where `css` is null. */
   ids: string;
   attributes: string;
+  /** Set for every `a`. */
+  link?: DesignTextLink;
   /** Its `style` attribute, or null when it says more than single values. */
   css: Readonly<Record<string, string>> | null;
   /** The file has it around a space alone. */
   blank?: boolean;
+}
+
+export interface DesignTextLink {
+  /** Empty for one that leads nowhere. */
+  address: string;
+  /** What else only a link has, written out, such as where it opens. */
+  attributes: string;
 }
 
 export interface DesignTextRun {
@@ -79,6 +89,22 @@ export function designMarkedTextAround(nodes: readonly DesignRuntimeTreeNode[], 
     return undefined;
   };
   return find(nodes, null) ?? null;
+}
+
+const LINKS_OR_BUTTONS: ReadonlySet<string> = new Set(["a", "button"]);
+
+/** A link can't stand inside another one, or on a button. */
+export function designTextTakesLinks(nodes: readonly DesignRuntimeTreeNode[], nodeId: string): boolean {
+  const find = (level: readonly DesignRuntimeTreeNode[], free: boolean): boolean | undefined => {
+    for (const node of level) {
+      const stays = free && !LINKS_OR_BUTTONS.has(node.tag);
+      if (node.oid === nodeId) return stays;
+      const found = find(node.children, stays);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  return find(nodes, true) ?? false;
 }
 
 const sameMarks = (left: readonly string[], right: readonly string[]) =>

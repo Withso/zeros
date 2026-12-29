@@ -557,6 +557,25 @@ it("honors the saved model and effort of each message in FIFO order", async () =
   drivers[1]!.complete();
 });
 
+it.each(["words", "failed", "late", "old server"])("reports first visible words without an app (%s)", async mode => {
+  const relay = new PullRelay(), item = delivery();
+  const reportFirstWords = vi.fn(() => { throw new Error("timing unavailable"); });
+  Object.assign(relay, { reportFirstWords, firstWordsUntil: mode === "old server" ? undefined : 60_000 });
+  if (mode === "late") item.receipt.acceptedAt = new Date(60_001).toISOString();
+  relay.enqueue({ prompts: [item], stops: [] });
+  const { driver } = await setup({ relay });
+  await until(() => driver.prompts.length).toBe(1);
+  driver.emit({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thought" } });
+  driver.emit({ ...chunk, parentToolId: "nested" });
+  driver.emit({ ...chunk, content: { type: "text", text: "  " } });
+  expect(reportFirstWords).not.toHaveBeenCalled();
+  if (mode === "failed") driver.fail();
+  else { driver.emit(chunk); driver.emit(chunk); driver.complete(); }
+  await until(() => relay.calls.some(c => c.op === "outcome" && c.body.state === (mode === "failed" ? "failed" : "completed"))).toBe(true);
+  if (mode === "words") expect(reportFirstWords).toHaveBeenCalledExactlyOnceWith(item.deliveryId);
+  else expect(reportFirstWords).not.toHaveBeenCalled();
+});
+
 it("keeps provider acceptance separate from the inbox ACK and publishes it once", async () => {
   const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
   const f = await setup({ relay });

@@ -179,3 +179,94 @@ it("reads this computer's own processes", async () => {
   const mine = (await readProcesses()).get(process.pid);
   expect(mine).toMatchObject({ parent: process.ppid, group: expect.any(Number), start: expect.stringMatching(/\d\d:\d\d:\d\d \d{4}$/) });
 });
+
+function retryFixture() {
+  shells.close();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const cursor = vi.fn<() => number | undefined>(() => CURSOR);
+  const list = vi.fn(async () => processes);
+  shells = new CursorBackgroundShells({ home, cwd, cursor, changed, processes: list });
+  const look = vi.spyOn(shells, "look");
+  const retry = async (seconds: number) => {
+    const calls = look.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+    expect(look).toHaveBeenCalledTimes(calls);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(look).toHaveBeenCalledTimes(calls + 1);
+    await look.mock.results.at(-1)!.value;
+  };
+  return { cursor, list, retry };
+}
+
+it.each(["record", "process list"])("finds the first command on its own after an incomplete %s", async failure => {
+  const { list, retry } = retryFixture();
+  try {
+    processes.set(301, row(CURSOR));
+    if (failure === "record") await writeFile(path.join(folder, "1.txt"), "---\npid: 301\n");
+    else {
+      await record(1, 301, "build");
+      list.mockRejectedValueOnce(new Error("temporarily unavailable"));
+    }
+    await shells.look();
+    expect(shells.confirmedIdle).toBe(false);
+    expect(commands()).toEqual([]);
+    await record(1, 301, "build");
+    await retry(5);
+    expect(commands()).toEqual(["build"]);
+    expect(changed).toHaveBeenCalledOnce();
+    processes.delete(301);
+    await retry(5);
+    expect(shells.confirmedIdle).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { shells.close(); vi.useRealTimers(); }
+});
+
+it("backs off incomplete looks, resets after success and stops at close or Cursor exit", async () => {
+  const { cursor, retry } = retryFixture();
+  try {
+    const file = path.join(folder, "1.txt");
+    await writeFile(file, "partial");
+    await shells.look();
+    for (const seconds of [5, 10, 20, 40, 60, 60]) {
+      await retry(seconds);
+      expect(shells.confirmedIdle).toBe(false);
+    }
+    await rm(file);
+    await retry(60);
+    expect(shells.confirmedIdle).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    await writeFile(file, "partial");
+    await shells.look();
+    await retry(5);
+    cursor.mockReturnValue(undefined);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(shells.confirmedIdle).toBe(false);
+    cursor.mockReturnValue(CURSOR);
+    await shells.look();
+    expect(vi.getTimerCount()).toBe(1);
+    shells.close();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { shells.close(); vi.useRealTimers(); }
+});
+
+it.each(["partial record", "Cursor exit"])("checks a known command every five seconds despite a %s", async cause => {
+  const { cursor, retry } = retryFixture();
+  try {
+    processes.set(301, row(CURSOR));
+    await record(1, 301, "build");
+    await shells.look();
+    if (cause === "partial record") await writeFile(path.join(folder, "2.txt"), "partial");
+    else cursor.mockReturnValue(undefined);
+    await retry(5);
+    await retry(5);
+    expect(commands()).toEqual(["build"]);
+    processes.delete(301);
+    await retry(5);
+    expect(commands()).toEqual([]);
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(shells.confirmedIdle).toBe(false);
+    if (cause === "Cursor exit") expect(vi.getTimerCount()).toBe(0);
+    else await retry(5);
+  } finally { shells.close(); vi.useRealTimers(); }
+});

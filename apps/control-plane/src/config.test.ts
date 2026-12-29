@@ -70,6 +70,15 @@ describe("database authority configuration", () => {
     expect(() => loadConfig({ ...baseEnv(), ORGANIZATION_PLANS_ENABLED: "maybe" })).toThrow(/ORGANIZATION_PLANS_ENABLED/);
   });
 
+  it("leaves the limits off, and can note but not refuse", () => {
+    expect(loadConfig(baseEnv()).organizationLimits).toBe("off");
+    expect(loadConfig({ ...baseEnv(), ORGANIZATION_LIMITS: "" }).organizationLimits).toBe("off");
+    expect(loadConfig({ ...baseEnv(), ORGANIZATION_LIMITS: " Note " }).organizationLimits).toBe("note");
+    for (const value of ["refuse", "on", "true"]) {
+      expect(() => loadConfig({ ...baseEnv(), ORGANIZATION_LIMITS: value })).toThrow(/ORGANIZATION_LIMITS/);
+    }
+  });
+
   it("supports a dedicated direct event listener using runtime privileges", () => {
     const config = loadConfig({...baseEnv(), DATABASE_URL: "postgres://app@primary.test:5432/zeros",
       DATABASE_LISTEN_URL: "postgres://app@primary.test:5432/zeros"});
@@ -953,6 +962,12 @@ describe("enrolled hosts", () => {
     const alpha = { ...dev, RAILWAY_ENVIRONMENT_NAME: channel }, next = "ef".repeat(32);
     const relay = (REMOTE_RELAY_SECRET: string) => loadConfig({ ...alpha, REMOTE_RELAY_SECRET }).remoteMachines?.relaySecrets?.map(row => [row.sequence, row.secret.toString("hex")]);
     expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines?.secrets).toHaveLength(2);
+    expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines).not.toHaveProperty("countUsage");
+    const counting = { ...alpha, REMOTE_RELAY_SECRET: secret, REMOTE_USAGE_ENABLED: "on" };
+    expect(loadConfig(counting).remoteMachines).not.toHaveProperty("slowUsage");
+    expect(loadConfig({ ...counting, REMOTE_USAGE_SLOW: "on" }).remoteMachines).toHaveProperty("slowUsage", true);
+    expect(loadConfig({ ...counting, REMOTE_USAGE_ENABLED: "off", REMOTE_USAGE_SLOW: "on" }).remoteMachines).not.toHaveProperty("slowUsage");
+    expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret, REMOTE_USAGE_ENABLED: "on" }).remoteMachines).toHaveProperty("countUsage", true);
     expect(relay(secret)).toEqual([[1, secret]]);
     expect(relay(`1:${secret}`)).toEqual([[1, secret]]);
     // A secret taken out of use may go, the first one never: it names every account to the Relay.

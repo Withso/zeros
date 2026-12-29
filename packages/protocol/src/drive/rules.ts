@@ -36,6 +36,7 @@ export interface Names {
 // head and fileAt see only the requested Drive. A version may come from
 // a global index, so resolve its owner through head before using it.
 export interface DriveView extends Names {
+  renamed?(file: string, key: string, since: number): boolean;
   fileAt(key: string): Entry | undefined;
   head(fileId: string): Entry | undefined;
   version(id: string): Version | undefined;
@@ -188,7 +189,15 @@ export function prepare(view: DriveView, op: Operation, now: number, limits: Lim
   }
   const candidate = base ? view.version(base) : undefined;
   const owner = candidate && view.head(candidate.file_id);
-  const start = owner && pathKey(owner.path) === key ? candidate : undefined;
+  // The original request stays byte-for-byte replayable. Only a known
+  // former path of this file can redirect an edit with an older base.
+  const moved =
+    owner &&
+    candidate &&
+    owner.deleted_at === null &&
+    pathKey(owner.path) !== key &&
+    view.renamed?.(owner.file_id, key, candidate.change);
+  const start = owner && (pathKey(owner.path) === key || moved) ? candidate : undefined;
   const head = start ? owner : view.fileAt(key);
   if (!head) {
     checkRoom(view, limits);
@@ -207,7 +216,7 @@ export function prepare(view: DriveView, op: Operation, now: number, limits: Lim
     Math.max(start.bytes, head.bytes, content.bytes) <= limits.textBytes
       ? { start, current: head }
       : undefined;
-  return { ...common, head, path, base, start, prior, merge };
+  return { ...common, head, path: moved ? owner.path : path, base, start, prior, merge };
 }
 
 export function combine(prepared: Prepared, incoming: Uint8Array, current?: Uint8Array, original?: Uint8Array) {
@@ -304,4 +313,56 @@ export function complete(view: DriveView, prepared: Prepared, inputs: Inputs) {
   const replaced = explicit && result === "saved" && head?.deleted_at === null ? head : undefined;
   const besideId = explicit && result === "both" ? rows[0].file_id : undefined;
   return { rows, paths, saved, result, receipt, addition, extend, replaced, besideId };
+}
+
+export function planRename(
+  view: Names,
+  path: string,
+  name: string,
+  folder: boolean,
+  members: readonly { id: string; path: string }[],
+  counter: number,
+) {
+  const from = pathKey(checkPath(path));
+  if (name.includes("/") || (!folder && ["memory.md", "agents.md"].includes(from)))
+    throw new Refusal("name", "This name cannot be changed.");
+  const to = checkPath(path.slice(0, path.lastIndexOf("/") + 1) + name);
+  const key = pathKey(to);
+  if (!folder && !members.length) throw new Refusal("gone", "The file has moved.");
+  if (key !== from && view.taken(key, true)) throw new Refusal("taken", "Another file or folder uses this name.");
+  const depth = path.split("/").length;
+  const moves = members.map((row) => {
+    const oldKey = pathKey(row.path);
+    if (folder ? !oldKey.startsWith(from + "/") : oldKey !== from) throw new Refusal("gone", "The file has moved.");
+    const next = folder ? checkPath(to + "/" + row.path.split("/").slice(depth).join("/")) : to;
+    return { file: row.id, oldKey, path: next, key: pathKey(next), change: ++counter };
+  });
+  return { path: to, moves, counter };
+}
+
+// Consume newest-first batches. A page boundary must never split a stretch
+// of typing. The cursor is the oldest raw version included in the last row.
+export function historyPage(limit: number) {
+  const rows: Version[] = [];
+  let previous: Version | undefined;
+  const typing = (v: Version) => v.kind === "saved" && v.who === "person" && !v.chat_id;
+  function accept(version: Version) {
+    const newest = rows.at(-1);
+    const continuing =
+      previous &&
+      newest &&
+      typing(previous) &&
+      typing(version) &&
+      previous.author === version.author &&
+      previous.number === version.number + 1 &&
+      previous.created_at - version.created_at < 600_000 &&
+      newest.created_at - version.created_at < 3_600_000;
+    if (!continuing) {
+      if (rows.length === limit) return false;
+      rows.push(version);
+    }
+    previous = version;
+    return true;
+  }
+  return { rows, accept };
 }

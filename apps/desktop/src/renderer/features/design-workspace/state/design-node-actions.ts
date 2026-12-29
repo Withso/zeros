@@ -5,16 +5,17 @@ import type { DesignCanvasFrameWire } from "../../../platform/git";
 import { designLayerTopLevelSelectionIds } from "../design-layer-tree";
 import { designLayoutConstraint } from "../design-layout-values";
 import type { DesignGroupedEdit } from "./design-edit-groups";
-import { designFrameViews, isPreparedDesignFrame } from "./design-frame-view";
+import { designFrameViews, designPresentedFrame, isPreparedDesignFrame, type DesignFrameView } from "./design-frame-view";
 import { DesignComponentPartWriteError, isDesignComponentPartNodeId } from "./design-component-parts";
 import { useDesignRuntimeStore } from "./design-runtime-store";
 import { designLayersAfter, designPressIsLooking, selectDesignFrame, selectDesignNodes, type DesignCommandLayers } from "./design-selection";
-import { applyDesignEditCached, designHistoryRunning, designSelectsWhatItMade, designWorkspaceSnapshotCache, holdDesignHistory, runDesignMeasuredCommand, waitAsDesignCommand } from "./design-workspace-cache";
+import { applyDesignEditCached, designHistoryRunning, designSelectsWhatItMade, designWorkspaceSnapshotCache, holdDesignHistory, runDesignMeasuredCommand, settledDesignFrame, waitAsDesignCommand } from "./design-workspace-cache";
 import { captureDesignPageOwner, designSelectionUnchangedSince, designWorkspaceView, isCurrentDesignPageOwner, useDesignWorkspaceUiStore } from "./design-workspace-ui";
 
 interface NodeCommandLane {
   pending: number;
   latest: number;
+  deleting?: Set<string>;
   copy?: { intent: number; frame: string; selectionEvent: number | undefined; nodeIds: string[]; owner: ReturnType<typeof captureDesignPageOwner> };
 }
 const commands = new Map<string, NodeCommandLane>();
@@ -103,6 +104,9 @@ interface DesignNodeActionInput {
   folder: string;
   action: "duplicate" | "delete";
   copy?: boolean;
+  signal?: AbortSignal;
+  /** Cut had to write the clipboard before it could submit this deletion. */
+  cut?: DesignCommandLayers["view"];
   /** A confirmed deletion: it deletes exactly these layers, or nothing once
    * anything it was asked about changed. */
   expect?: DesignPendingDeletion;
@@ -137,7 +141,7 @@ function layersAfterEarlier(workspaceId: string, copies: boolean): Promise<Desig
 }
 
 export async function applyDesignNodeAction(input: DesignNodeActionInput): Promise<DesignNodeActionDone | null> {
-  const { workspaceId } = input, waiting = input.layers ? undefined : layersAfterEarlier(workspaceId, false);
+  const { workspaceId } = input, waiting = input.layers || input.cut ? undefined : layersAfterEarlier(workspaceId, false);
   const done = waiting ? waiting.then((layers) => !layers ? null
     : runDesignNodeAction(layers.left && layers.view.selectedFrame ? { ...input, layers: { frame: layers.view.selectedFrame, nodeIds: layers.view.selectedNodeIds } } : input))
     : runDesignNodeAction(input);
@@ -175,29 +179,58 @@ export function runDesignLayersCommand(workspaceId: string, isCurrent: () => boo
   return { done, selects: done.then(() => !!made?.length && designWorkspaceView(workspaceId).selectedNodeIds.join() === made.join()), follows: () => isCurrent() && since !== null && !designPressIsLooking(workspaceId) && designSelectionUnchangedSince(workspaceId, since) };
 }
 
+/** A notice of our own save can leave the last confirmed frame on screen.
+ * Check all the affected files before changing any. The usual, already
+ * prepared case keeps its synchronous place in the edit queue. */
+export function waitForDesignNodeFrames(workspaceId: string, frames: readonly DesignFrameView[], signal?: AbortSignal): Promise<boolean> | undefined {
+  if (frames.every(isPreparedDesignFrame)) return;
+  const owner = captureDesignPageOwner(workspaceId);
+  const ready = Promise.all(frames.map(frame => settledDesignFrame(workspaceId, frame))).then(current => {
+    if (signal?.aborted || !isCurrentDesignPageOwner(owner)) return false;
+    if (current.some((frame, i) => !frame || frame.sourceVersion !== designPresentedFrame(frames[i])?.sourceVersion))
+      throw new Error("The frame changed. Try again.");
+    return true;
+  });
+  holdDesignHistory(workspaceId, ready);
+  return ready;
+}
+
 /** Keyboard actions resolve semantic identity at the input boundary. React's
  * last painted frame may still be the source of a just-completed transfer. */
 async function runDesignNodeAction(input: DesignNodeActionInput): Promise<DesignNodeActionDone | null> {
   const { workspaceId, folder, action } = input;
   if (input.expect && !designPendingDeletionFor(input.expect, workspaceId)) return null;
-  const view = designWorkspaceView(workspaceId), { layers } = input;
+  const view = input.cut ?? designWorkspaceView(workspaceId), { layers } = input;
   const selection = layers ? { ...view, selectedFrame: layers.frame, selectedNodeIds: layers.nodeIds } : view;
   // Before any preview: an instance's part is read only.
   if (selection.selectedNodeIds.some(isDesignComponentPartNodeId)) throw new DesignComponentPartWriteError();
-  const frame = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data)
+  const shown = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data)
     .find(candidate => candidate.file === selection.selectedFrame);
-  if (!frame || !isPreparedDesignFrame(frame) || !selection.selectedNodeIds.length) return null;
+  const frame = designPresentedFrame(shown);
+  if (!shown || !frame || !selection.selectedNodeIds.length || input.signal?.aborted) return null;
+  const copyingAtPress = commands.get(workspaceId)?.copy;
+  const owner = captureDesignPageOwner(workspaceId);
+  // Keep the targets from the press. A later selection is never a substitute.
+  const checking = waitForDesignNodeFrames(workspaceId, [shown], input.signal);
+  if (checking && (!await checking || (input.expect && !designPendingDeletionCurrent(input.expect)))) return null;
+  const followsSelection = !layers && designSelectionUnchangedSince(workspaceId, view);
   const lane: NodeCommandLane = commands.get(workspaceId) ?? { pending: 0, latest: 0 };
+  // Duplicate may itself have been waiting on this read.
+  const copy = lane.copy ?? copyingAtPress;
   const tree = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file]?.snapshot?.tree ?? [];
-  const pendingCopy = action === "delete" && !layers && lane.copy?.frame === frame.file && lane.copy.selectionEvent === selection.selectionEvent &&
-    isCurrentDesignPageOwner(lane.copy.owner) ? lane.copy : undefined;
+  const pendingCopy = action === "delete" && !layers && !input.cut && copy?.frame === frame.file && copy.selectionEvent === selection.selectionEvent &&
+    isCurrentDesignPageOwner(copy.owner) ? copy : undefined;
   const nodeIds = pendingCopy?.nodeIds ?? designLayerTopLevelSelectionIds(tree, selection.selectedNodeIds);
   if (!nodeIds.length) return null;
-  const owner = captureDesignPageOwner(workspaceId);
+  // While the check runs the layer still looks selected. Two presses for
+  // that same selection are one deletion, even after Duplicate.
+  const deletion = action === "delete" ? JSON.stringify([frame.file, frame.sourceVersion, selection.selectedNodeIds]) : null;
+  if (deletion && lane.deleting?.has(deletion)) return null;
   if (lane.pending >= 256 || (!commands.has(workspaceId) && commands.size >= 32))
     throw new Error("The pending edits are full. Let the current saves finish before adding more.");
   const intent = ++sequence;
   lane.latest = intent;
+  if (deletion) (lane.deleting ??= new Set()).add(deletion);
   lane.pending++;
   commands.set(workspaceId, lane);
   const duplicateNodeIds = action === "duplicate" ? nodeIds.map(id => `${id.slice(0, 210)}-copy-${crypto.randomUUID()}`) : [];
@@ -226,10 +259,10 @@ async function runDesignNodeAction(input: DesignNodeActionInput): Promise<Design
   if (duplicateHistory) duplicates.set(workspaceId, duplicateHistory);
   // Retire deleted targets immediately. Another Delete cannot submit the same
   // vanished identity while persistence or runtime adoption is still pending.
-  if (action === "delete" && !layers) useDesignWorkspaceUiStore.getState().setSelection(workspaceId, frame.file, null, undefined, { owner, removed: true, ...designSelectsWhatItMade(workspaceId) });
+  if (action === "delete" && followsSelection) useDesignWorkspaceUiStore.getState().setSelection(workspaceId, frame.file, null, undefined, { owner, removed: true, ...designSelectsWhatItMade(workspaceId) });
   const event = designWorkspaceView(workspaceId).selectionEvent;
   // A press that still looks for its layer is newer as well.
-  const follows = () => !layers && lane.latest === intent && isCurrentDesignPageOwner(owner) && !designPressIsLooking(workspaceId) &&
+  const follows = () => followsSelection && lane.latest === intent && isCurrentDesignPageOwner(owner) && !designPressIsLooking(workspaceId) &&
     designWorkspaceView(workspaceId).selectionEvent === event && designWorkspaceView(workspaceId).selectedFrame === frame.file;
   const transactionId = `desktop:${crypto.randomUUID()}`;
   const runtime = designFrameRuntime(workspaceId, frame.file);
@@ -281,6 +314,7 @@ async function runDesignNodeAction(input: DesignNodeActionInput): Promise<Design
     // port owns cleanup even if this frame is now mounted somewhere else.
     if (placed) void placed.then(() => Promise.all([...placements.keys()].map(nodeId => runtime!.clearPreviewStyles(nodeId)))).catch(() => {});
     if (preview) void preview.then(() => runtime?.clearPreviewStructure?.(transactionId)).catch(() => {});
+    if (deletion) lane.deleting?.delete(deletion);
     lane.pending--;
     if (!lane.pending && commands.get(workspaceId) === lane) commands.delete(workspaceId);
   }

@@ -9,7 +9,8 @@ export type * from "../../shared/drive";
 function operation<K extends keyof DriveOperations>(name: K) {
   return async (params: DriveOperations[K][0]): Promise<DriveReply<DriveOperations[K][1]>> => {
     if ("repoRoot" in params && params.repoRoot.startsWith("cloud://")) return { available: false, reason: "cloud" };
-    if ("repoRoot" in params && isRemoteDestinationValue(params.repoRoot)) return { available: false, reason: "remote" };
+    if ("repoRoot" in params && isRemoteDestinationValue(params.repoRoot))
+      return { available: false, reason: "remote" };
     const bridge = getActiveBridge();
     if (!bridge) return { available: false, reason: "io" };
     try {
@@ -17,7 +18,14 @@ function operation<K extends keyof DriveOperations>(name: K) {
         bridge,
         "drive." + name,
         params,
-        name === "upload" || name === "list" || name === "delete" || name === "undoDelete" ? 600000 : 30000,
+        name === "downloadFolder" ||
+          name === "deleteFolder" ||
+          name === "upload" ||
+          name === "list" ||
+          name === "delete" ||
+          name === "undoDelete"
+          ? 600000
+          : 30000,
       )) as DriveReply<DriveOperations[K][1]>;
     } catch {
       return { available: false, reason: "io" };
@@ -25,6 +33,15 @@ function operation<K extends keyof DriveOperations>(name: K) {
   };
 }
 export const drive = {
+  drives: operation("drives"),
+  folder: operation("folder"),
+  find: operation("find"),
+  rename: operation("rename"),
+  create: operation("create"),
+  save: operation("save"),
+  deleteFolder: operation("deleteFolder"),
+  downloadFolder: operation("downloadFolder"),
+
   chatChanges: operation("chatChanges"),
   undoChange: operation("undoChange"),
   get: operation("get"),

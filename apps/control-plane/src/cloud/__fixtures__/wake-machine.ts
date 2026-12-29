@@ -34,7 +34,9 @@ export function machine(options: { watchdog?: boolean; publicKeys?: readonly str
     'while [ -e "hold $*" ]; do sleep 0.02; done', '[ ! -e "fail $*" ] || exit 1', 'case "$*" in',
     '  "is-active zeros-worker.service") cat active 2>/dev/null || { echo inactive; exit 3; } ;;',
     '  "is-enabled --quiet zeros-worker.service") [ -e enabled ] ;;',
-    '  "restart zeros-worker.service") cp home/.config/zeros/worker-token started-with; echo active > active; echo >> starts ;;',
+    '  "restart zeros-worker.service")',
+    '    if [ -s restart-errors ]; then read -r code rest < restart-errors; printf %s "$rest" > restart-errors; exit "$code"; fi',
+    '    cp home/.config/zeros/worker-token started-with; echo active > active; echo >> starts ;;',
     '  "stop zeros-worker.service") rm -f active ;;',
     `  "${ENABLE}") touch enabled ;;`, '  "disable zeros-worker.service") rm -f enabled ;;',
     '  "is-enabled --quiet zeros-worker-watchdog.timer"|"is-active --quiet zeros-worker-watchdog.timer") [ -e timer-on ] ;;',
@@ -61,6 +63,7 @@ export function machine(options: { watchdog?: boolean; publicKeys?: readonly str
     /** Another runtime unpacked beside the active one, and a machine without any. */
     stage: (sha: string) => { mkdirSync(at(`opt/zeros/runtime/${sha}`), { recursive: true }); writeFileSync(at(`opt/zeros/runtime/${sha}/.complete`), ""); },
     empty: () => rmSync(at("opt/zeros"), { recursive: true }),
+    failRestarts: (...codes: number[]) => writeFileSync(at("restart-errors"), codes.join(" ")),
     fail: (call: string) => writeFileSync(at(`fail ${call}`), ""), mend: (call: string) => rmSync(at(`fail ${call}`)),
     install: (watchdog: boolean | "later") => exec(installRuntimeCommand({ sha256, url: `https://r2.example.test/bucket/${sha256}.tar.gz?X-Amz-Signature=abc` }, { restart: false, watchdog })),
     signIn: (letter: string, watchdog = true, number = "1") => exec(deliverWorkerTokenCommand(token(letter), { ZEROS_WORKSPACE_ID: "fixture" }, { watchdog, number })),

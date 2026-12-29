@@ -3,6 +3,8 @@ import { z } from "zod";
 /** A final page of ordinary output, readable by older apps too. */
 export const IDLE_TERMINAL_LINE = "\r\n\x1b[2mZeros closed this idle terminal.\x1b[0m\r\n";
 
+export const TERMINAL_PAGE = 32_768;
+export const TERMINAL_BUFFER = 256 * 1024;
 const terminalId = z.uuid().refine(value => value === value.toLowerCase());
 const selected = z.strictObject({ terminalId });
 const size = z.strictObject({ cols: z.int().min(2).max(500), rows: z.int().min(2).max(200) });
@@ -30,7 +32,7 @@ export const terminalQuery = z.union([
 export const WORKSPACE_TERMINALS = 4;
 export const terminalView = z.union([
   z.strictObject({ terminals: z.array(selected).max(WORKSPACE_TERMINALS) }),
-  selected.extend({ output: z.string().max(32_768), next: z.int().nonnegative(), gap: z.boolean() }),
+  selected.extend({ output: z.string().max(TERMINAL_PAGE), next: z.int().nonnegative(), gap: z.boolean() }),
 ]);
 export type TerminalQuery = z.infer<typeof terminalQuery>;
 export type TerminalChange = {

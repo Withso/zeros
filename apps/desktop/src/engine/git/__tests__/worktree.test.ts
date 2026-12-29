@@ -77,7 +77,7 @@ import {
 } from "..";
 import { workspacePushEnvironment } from "../workspace-push-default";
 import { adoptExistingWorktree, createWorkspaceFromBranch } from "../cross-tool";
-import { projectForRoot, upsertRepoByRoot } from "../../db/projects";
+import { listProjects, projectForRoot, removeRepoByRoot, upsertRepoByRoot } from "../../db/projects";
 import { openZerosDb } from "../../db/database";
 import { upsertChatMessage, windowChatMessages } from "../../db/messages";
 import {
@@ -214,6 +214,37 @@ describe("worktree lifecycle (integration)", () => {
     closeState();
     expect(projectForRoot(offline)?.repoSlug).toBe("api");
     expect(projectForRoot(repoRoot)?.repoSlug).toBe("api");
+  });
+
+  it.each(["remove", "choose"])("can %s the offline clone without touching the original", async action => {
+    const disk = path.join(workdir, "disk"), moved = path.join(workdir, "moved");
+    await execFileAsync("git", ["clone", "-q", repoRoot, disk]);
+    upsertRepoByRoot({ repoRoot, repoSlug: "api" });
+    openZerosDb().exec("UPDATE repos SET added_at = 1");
+    upsertRepoByRoot({ repoRoot: disk, repoSlug: "api" });
+    const first = await createWorkspace({ repoRoot });
+    const second = await createWorkspace({ repoRoot: disk });
+    await writeFile(path.join(first.path, "local"), "keep");
+    await writeFile(path.join(second.path, "other"), "also keep");
+    openZerosDb().exec("UPDATE repos SET repo_slug = 'api'; UPDATE workspaces SET repo_slug = 'api'");
+    await rename(disk, moved);
+    closeState();
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+    const before = getWorkspace(first.workspaceId);
+    if (action === "remove") {
+      expect(await repositoryRemovalWorkspaces(disk)).toBeNull();
+      removeRepoByRoot(disk);
+      closeState();
+      expect(listProjects(listWorkspaces()).map(p => p.repoRoot)).toEqual([repoRoot]);
+    } else {
+      const choose = (folder: string) => reconnectRepository(second.workspaceId, folder, () => false);
+      expect(await choose(repoRoot)).toMatchObject({ status: "different" });
+      expect(await choose(moved)).toMatchObject({ status: "repaired" });
+      expect(getWorkspace(second.workspaceId)).toMatchObject({ repoRoot: moved, repoSlug: "api-2", present: true });
+    }
+    expect(getWorkspace(first.workspaceId)).toEqual(before);
+    expect(await readFile(path.join(first.path, "local"), "utf8")).toBe("keep");
+    expect(await readFile(path.join(second.path, "other"), "utf8")).toBe("also keep");
   });
 
   it("repairs only pointers to the moved repository, including outside worktrees, by atomic replacement", async () => {

@@ -176,6 +176,15 @@ it("offers to resume a sealed comparison on restart without asking for the invit
   expect(pair).toHaveBeenCalledExactlyOnceWith({ carrier: "relay", resume: alias });
 });
 
+it("explains the device limit when an invitation is pasted", async () => {
+  const said = vi.spyOn(toast, "error");
+  mount();
+  await click("Add machine");
+  await paste(JSON.stringify(named));
+  await act(async () => send({ step: "failed", reason: "device-limit" }));
+  expect(said).toHaveBeenCalledExactlyOnceWith("This computer can’t add another device. Remove a device you no longer use, then try again.");
+});
+
 it.each(["refused", "cancelled", "wrong-code"])("says in the dialog that the computer refused this Mac, until something new is typed: %s", async reason => {
   const said = vi.spyOn(toast, "error");
   const { pair } = mount();
@@ -291,6 +300,7 @@ it.each([
   ["not-a-member", "Your account no longer has access to this computer. Ask its administrator."],
   ["directory-expired", "This computer has been offline too long to check who may use it. Connect it to the internet, then try again."],
   ["access-revoked", "This Mac’s access to that computer has ended. Add it again."],
+  ["relay-full", "This computer has as many devices connected as it can take. Try again when one has left."],
   ["not-connected", "Couldn’t connect to this machine."],
 ])("says why a computer refused Connect: %s", async (reason, words) => {
   const error = vi.spyOn(toast, "error");
@@ -584,6 +594,7 @@ it("keeps nothing after a No, and starts anew only when asked", async () => {
 it.each([
   ["adding-another", "Another device is being added to studio. Try again in a few minutes."],
   ["too-many-tries", "Too many tries. Wait ten minutes, or paste its line under Add machine."],
+  ["device-limit", "This computer can’t add another device. Remove a device you no longer use, then try again."],
   ["too-many-codes", "Too many tries. Wait ten minutes, or paste its line under Add machine."],
   ["wrong-code", "studio refused this Mac. Run the command there and try again."],
   ["expired", "studio wasn’t added within ten minutes. Try again."],

@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
 import {
-  charge,
+  charge, lifetime,
   reachedDaily, initialLedger,
   settle,
   openMeter,
@@ -99,4 +99,19 @@ it("counts past the byte boundary only for an opted-in host and resets at midnig
   settle(row, progress, save);
   expect(row.bytes).toBe(2 ** 32 + 11);
   expect(reachedDaily(row, progress, 86_400_000)).toBe(false);
+});
+
+it("keeps the messages and bytes actually sent across midnight and a clean close", () => {
+  const s = store(), p = s.start();
+  s.add(p, 0, 20);
+  s.add(p, 10, 30);
+  expect(lifetime(s.row, p)).toEqual({ messages: 2, bytes: 50 });
+  s.add(p, 86400001, 7);
+  expect(lifetime(s.row, p)).toEqual({ messages: 3, bytes: 57 });
+  s.close(p);
+  expect(lifetime(s.row)).toEqual({ messages: 3, bytes: 57 });
+  const again = s.start(172800000);
+  s.add(again, 172800000, 8);
+  expect(lifetime(s.row, again)).toEqual({ messages: 4, bytes: 65 });
+  expect(s.writes).toBe(4);
 });

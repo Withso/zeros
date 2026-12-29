@@ -36,6 +36,7 @@ const choices = { ask: "Ask", keep: "Keep in background", stop: "Quit completely
 const REFUSED: Record<string, string> = {
   "ssh-key-changed": "This computer’s SSH key changed. Check that it’s the same computer, then add it again.",
   "device-key-changed": "This computer no longer has the identity you added. Check that it’s the same computer, then add it again.",
+  "relay-full": "This computer has as many devices connected as it can take. Try again when one has left.",
   "relay-allowance-used": "This computer used its connection allowance for today. Zeros connects again after midnight UTC.",
 };
 

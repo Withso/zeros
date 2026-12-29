@@ -293,7 +293,6 @@ private fun WordsPlace(
     onLines: (Int) -> Unit,
 ) {
     val density = LocalDensity.current
-    val sleep = LocalWorkspaceSleep.current
     // A field that goes with its focus tells nobody.
     DisposableEffect(state) { onDispose { state.isFocused = false } }
     var held by remember { mutableStateOf(Rect.Zero) }
@@ -304,7 +303,7 @@ private fun WordsPlace(
                 state.over = Over.OnPill(it.index)
             },
             onTap = { state.write() },
-            onEdit = { sleep?.use() },
+            onInsert = actions::inserted,
             onKey = { realKey(it, look, actions) },
             onReceive = actions::take,
         )

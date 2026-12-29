@@ -393,3 +393,23 @@ describe("a terminal on a paired computer", () => {
     expect(() => bridgePtyWrite(runtime, { sessionId: tab, data: "x" })).toThrow();
   });
 });
+
+it("reads full terminal pages from an older computer without the idle wait", async () => {
+  await open();
+  const text = "x".repeat(3 * 32_768) + "end";
+  computer.shells.set(shellId(1), text);
+  const stop = watchRemoteTerminalView(tab, true);
+  await vi.advanceTimersByTimeAsync(10);
+  stop();
+  expect(shown.length).toBe(text.length);
+  expect(shown === text).toBe(true);
+});
+
+it("attaches after one buffer even if the program keeps printing during replay", async () => {
+  const text = "x".repeat(10 * 32_768) + "end";
+  computer.shells.set(shellId(9), text);
+  const [listed] = await bridgePtyTerminals(runtime, key);
+  const attached = await open(listed!.sessionId);
+  expect(attached?.replay?.length).toBe(256 * 1024);
+  expect(computer.read.mock.calls.at(-1)?.[3]).toMatchObject({ after: 7 * 32_768 });
+});

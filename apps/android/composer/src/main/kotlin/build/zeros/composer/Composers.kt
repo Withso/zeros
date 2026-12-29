@@ -12,6 +12,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import build.zeros.composer.above.LocalWorkspaceSleep
 import build.zeros.composer.intake.BackgroundUpload
 import build.zeros.composer.intake.Intake
 import build.zeros.composer.intake.IntakeRules
@@ -387,6 +388,11 @@ public fun rememberComposer(
     session: ComposerSession,
 ): Composer {
     val composer = remember(composers, chat, link.link) { composers.open(chat, link, place, session) }
+    val sleep = LocalWorkspaceSleep.current
+    DisposableEffect(composer, sleep) {
+        composer.sleep = sleep
+        onDispose { composer.sleep = null }
+    }
     LaunchedEffect(composer, place) { composers.learn(chat, place) }
     val activity = LocalActivity.current
     key(composer) {

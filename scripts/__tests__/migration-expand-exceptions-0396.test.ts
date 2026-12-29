@@ -3,9 +3,9 @@ import { expect, it } from "vitest";
 import { lintMigrationPhase } from "../check-migration-phases";
 
 it("restricts the Drive exception to revoking public access to its new trigger", () => {
-  const file = "0393_drive_tickets.sql";
+  const file = "0396_drive_tickets.sql";
   const sql = readFileSync(`apps/control-plane/migrations/${file}`, "utf8");
   expect(lintMigrationPhase(file, sql)).toEqual([]);
   expect(lintMigrationPhase(file, sql.replace("ON FUNCTION end_drive_access", "ON FUNCTION other"))).not.toEqual([]);
-  expect(lintMigrationPhase("0393_other.sql", sql)).not.toEqual([]);
+  expect(lintMigrationPhase("0396_other.sql", sql)).not.toEqual([]);
 });

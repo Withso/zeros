@@ -3,7 +3,19 @@ import { dirname, join } from "node:path";
 import { checkPath, pathKey, DriveError } from "@zeros/protocol/drive/names";
 import { digest, readSource } from "./blobs";
 import { openBoundedDirectorySync } from "./directory";
-import { absent, checkFolders, ignored, inspect, localStat, mark, publish, readMark, reason, same } from "./folder-io";
+import {
+  absent,
+  checkFolders,
+  ignored,
+  inspect,
+  localStat,
+  mark,
+  publish,
+  readMark,
+  reason,
+  removeVacant,
+  same,
+} from "./folder-io";
 import { inline, payload, type Head, type Journal } from "./journal";
 
 export const automatic = 1_000_000;
@@ -348,7 +360,14 @@ export class Folder {
       }
       if (!head || (!explicit && head.bytes > automatic && !(stat && copy && copy.size > automatic))) {
         if (stat) await publish(this.root, path, null, stat, allowed);
-        if (allowed()) db.forget(place, key);
+        if (!allowed()) return;
+        db.forget(place, key);
+        // Only a removed working copy names parents we can retire. An
+        // evicted file still exists in the Drive and may be fetched again.
+        if (!head && stat && copy) {
+          for (let dir = dirname(path); dir !== "." && allowed(); dir = dirname(dir))
+            await removeVacant(this.root, dir);
+        }
         return;
       }
       const data = downloaded?.id === head.id ? downloaded.data : (payload(head) ?? db.cached(key, head.id));

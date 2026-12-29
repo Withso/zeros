@@ -329,6 +329,67 @@ describe("sync engine", () => {
     expect(engine.position).toMatchObject({ epoch: EPOCH, seq: 1 });
   });
 
+  it.each(["overwrite", "overwrite of a settled file", "delete", "delete with older state"])("keeps a same-size edit hidden in the timestamp before a cloud %s", async action => {
+    const { root } = await sandbox(), c = cloud({ "a.txt": "base" });
+    const path = join(root, "a.txt"), tick = 1_800_000_000_000;
+    const settled = action === "overwrite of a settled file", deleting = action.startsWith("delete");
+    let now = tick + (settled ? 60_000 : 1_999), edited = false;
+    const fs = await import("node:fs/promises"), original = fs.lstat;
+    const stamp = vi.spyOn(fs, "lstat").mockImplementation(async (name, options) => {
+      const info = await original(name, options);
+      if (info.isFile()) Object.assign(info, settled && edited && name === path
+        ? { mtimeMs: tick + 0.4, ctimeMs: now } : { mtimeMs: tick, ctimeMs: tick });
+      return info;
+    });
+    try {
+      await (await open(root, { now: () => now })).pull(c.source);
+      if (action === "delete with older state") {
+        const statePath = join(root, ".zeros-sync", "state.json");
+        const state = JSON.parse(await readFile(statePath, "utf8"));
+        const { sha256, size, mode, localMtimeMs, localSize, localIdentity } = state.files["a.txt"];
+        state.files["a.txt"] = { sha256, size, mode, localMtimeMs, localSize, localIdentity };
+        await writeFile(statePath, JSON.stringify(state));
+      }
+      const edit = async () => { await writeFile(path, "mine"); edited = true; };
+      if (deleting) {
+        await edit();
+        c.set({});
+        // The next pull can be long after two writes in the same two-second clock tick.
+        now += 60_000;
+      } else {
+        c.set({ "a.txt": "next" });
+        const read = c.source.read;
+        c.source.read = async request => { await edit(); return read(request); };
+      }
+      const engine = await open(root, { now: () => now });
+      expect((await engine.pull(c.source)).state).toBe("in_sync");
+      const kept = join(root, ".zeros-sync", "overwritten"), entries = await readdir(kept);
+      expect(entries).toHaveLength(1);
+      expect(await readFile(join(kept, entries[0]!, "a.txt"), "utf8")).toBe("mine");
+      if (deleting) await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+      else expect(await readFile(path, "utf8")).toBe("next");
+    } finally { stamp.mockRestore(); }
+  });
+
+  it.each([false, true])("does not read the contents of a thousand unchanged old files (already settled at install %s)", async settled => {
+    const { root } = await sandbox(), c = cloud(Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`old-${i}`, "base"])));
+    let offset = settled ? 60_000 : 0;
+    const engine = await open(root, { now: () => Date.now() + offset, commitEvery: 1_000 });
+    await engine.pull(c.source);
+    offset += 60_000;
+    c.reads.length = 0;
+    const fs = await import("node:fs/promises"), opened = vi.spyOn(fs, "open"), read = vi.spyOn(fs, "readFile");
+    try {
+      expect((await engine.pull(c.source)).state).toBe("in_sync");
+      expect(c.reads).toHaveLength(0);
+      if (settled) {
+        c.set({});
+        expect((await engine.pull(c.source)).stats?.deletes).toBe(1_000);
+      }
+      expect([...opened.mock.calls, ...read.mock.calls].some(([path]) => String(path).startsWith(join(root, "old-")))).toBe(false);
+    } finally { opened.mockRestore(); read.mockRestore(); }
+  }, 60_000);
+
   it("resumes after a crash from state.json without fetching files it already wrote", async () => {
     const s = await sandbox(), c = cloud({ "1.txt": "1", "2.txt": "2", "3.txt": "3", "4.txt": "4" });
     c.failAfter(2);

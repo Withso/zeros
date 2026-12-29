@@ -57,11 +57,12 @@ describe("app shell navigation", () => {
   it("replaces the top bar with one always-mounted sidebar, absent on Home and Customize", () => {
     // Bots fills the column with its own list in its own slot, as Settings does with its nav.
     expect(SHELL).toContain(
-      "<SidebarWithMachines activeFolder={activeWorkspaceFolder} hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />",
+      "<SidebarWithMachines activeFolder={activeWorkspaceFolder} hidden={settingsActive || botsActive || driveTab.open || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />",
     );
     expect(SHELL).toContain("<BotsSidebarSlot active={botsActive} />");
+    expect(SHELL).toContain("{driveTab.sidebar}");
     expect(SHELL).toContain("sidebarNavActive={settingsActive}");
-    expect(SHELL).toContain('const sidebarAvailable = activeHomePageId !== "dashboard" && activeHomePageId !== "customize";');
+    expect(SHELL).toContain('const sidebarAvailable = activeHomePageId === "drive" ? driveTab.open : activeHomePageId !== "dashboard" && activeHomePageId !== "customize";');
     expect(SHELL).toContain("sidebarAvailable={sidebarAvailable}");
     expect(SHELL).not.toContain("<TopBar");
     expect(SHELL).not.toContain("<HomeSidebar");

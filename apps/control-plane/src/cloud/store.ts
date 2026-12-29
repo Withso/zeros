@@ -27,6 +27,7 @@ import { HttpError } from "../authz.js";
 import { type CloudPlanObservation, CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
 import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
+import type { OrganizationLimits } from "../organization-limits.js";
 import { memberOnHoldSql, organizationMemberOnHold } from "../organization-seats.js";
 import { CloudV2PromptOutbox, type CloudApiPrompt } from "./prompt-outbox.js";
 import { computerSourceReviewRequired, readComputerSourceTargets } from "./computer-provenance.js";
@@ -97,6 +98,8 @@ type HistoryInput = {
   messages?: { chatId: string; rows: readonly CloudV2MessageRow[]; replace?: true | undefined; historyState?: CloudV2HistoryState | undefined; digest?: string | undefined } | undefined;
 };
 export type CloudV2WorkerSession = CloudV2Workspace & {
+  /** Only returned to the hello handler for a server-clock measurement window. */
+  startRequestedAt?: number;
   /** Only for a running worker's hello. A delayed refusal may not replace another boot. */
   observedBootId?: string;
   /** Internal fence for the configuration read begun at hello. */
@@ -266,6 +269,8 @@ function unrestoredSubmodules(value: unknown): CloudV2UnrestoredSubmodule[] {
 export type CloudV2TokenDelivery = { state: CloudV2WorkspaceState; sandboxId: string; stopGeneration: string; creationRuntimeSha256?: string; first?: { portKeyVersion: number } };
 export type CloudV2LifecycleWorkspace = CloudV2Workspace & {
   startRequestedAt?: number; priorStopAt?: number;
+  /** This claim follows an earlier sign-in attempt on the same start. */
+  workerTokenIssued?: true;
   /** C4B: the recorded unrestored submodules, with their places: a later start puts their held parts back. */
   submodulesUnrestored?: CloudV2UnrestoredSubmodule[];
   /** C4: the submodules it fetched (its 'fetch' rows); absent when none, so its checkouts need no query for them. */
@@ -954,9 +959,9 @@ export class CloudV2Store {
   readonly api: CloudApiReads;
   readonly chatEdits: CloudV2ChatEdits;
   constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
-    private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">) {
+    private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">, private readonly organizationLimits?: OrganizationLimits) {
     this.planUsage = new CloudPlanUsage(environmentKeys);
-    this.prompts = new CloudV2PromptOutbox(pool);
+    this.prompts = new CloudV2PromptOutbox(pool, undefined, organizationLimits);
     this.api = new CloudApiReads(pool);
     this.chatEdits = new CloudV2ChatEdits(pool);
   }
@@ -1036,6 +1041,7 @@ export class CloudV2Store {
       throw new Error("A pending create needs a Computer build and no verified source");
     let sourceRepositoryId = input.sourceRepositoryId, scope: readonly CloudSourceTarget[] | undefined;
     const { personal } = await this.admitCreator(tx, input.organizationId, input.creatorUserId, input.workspaceTokenCreate);
+    await this.organizationLimits?.ask(tx, input.organizationId, "create");
     if (input.devFixture) {
       await tx.query("/* lock_purpose='cloud-v2-fixture-create' */ SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
         [`cloud-v2-fixture:${input.repository}:${input.branch}`]);
@@ -1441,6 +1447,7 @@ export class CloudV2Store {
           WHERE id=$1 RETURNING ${COLUMNS}`, [id]);
         return { workspace: workspace(rows[0]!), moved };
       }
+      if (moved && state === "starting" || restart !== null && restart !== priorRestart) await this.organizationLimits?.ask(tx, current.org_id, "start");
       // A person's Stop, Restart or Archive (or an admin's, through manage): the sends the stopping fence cancels name it,
       // as a conversation Stop does. A system archive (archiveForSystem) names none. Recovery finishing an interrupted
       // stop cancels nothing (the fence skips a failed row).
@@ -1542,6 +1549,8 @@ export class CloudV2Store {
         patch.expectedSandboxId !== undefined, patch.expectedSandboxId ?? null, patch.revoke ?? false, patch.stoppedAt ?? null, passingRefusal],
     );
     if (!rows[0]) return null;
+    // A restart that ends here was asked about when the person began it.
+    if (to === "starting" && from.includes("stopped")) await this.organizationLimits?.ask(tx, rows[0].org_id, "open");
     if (patch.archiveFailed && to === "stopped")
       await tx.query("UPDATE cloud_v2_workspaces SET stop_archive_failed_generation = stop_generation WHERE id = $1", [id]);
     if (to === "deleting") await cancelExecutionActivation(tx, id);
@@ -1895,7 +1904,7 @@ export class CloudV2Store {
 
   async acceptWorkerHello(token: string, bootId: string, proof?: { accessEpoch: string; loginRevision: string }, transaction?: Tx): Promise<CloudV2WorkerSession | null> {
     const accept = async (tx: Tx) => {
-      const result = await tx.query<Row & { execution_mode: "legacy" | "prepared" | "active"; access_epoch: string; login_revision: string; prior_state: "creating" | "starting" | "running"; hello_ms: number }>(
+      const result = await tx.query<Row & { execution_mode: "legacy" | "prepared" | "active"; access_epoch: string; login_revision: string; prior_state: "creating" | "starting" | "running"; start_requested_at: Date | null; hello_ms: number }>(
       `WITH prior AS MATERIALIZED (
          SELECT id AS prior_id, state AS prior_state, updated_at AS prior_updated_at,
            (CASE WHEN execution_mode='active' THEN EXISTS(SELECT 1 FROM cloud_v2_execution_boots b WHERE b.workspace_id=w.id AND b.boot_id=$2
@@ -1919,7 +1928,7 @@ export class CloudV2Store {
          running_at=CASE WHEN state='running' OR NOT prior.environment_ready THEN running_at ELSE clock_timestamp() END,
          updated_at=CASE WHEN state='running' OR (state='starting' AND NOT prior.environment_ready) THEN updated_at ELSE clock_timestamp() END
        FROM prior WHERE w.id=prior.prior_id
-       RETURNING ${COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, execution_mode, access_epoch::text, login_revision::text, prior.prior_state,
+       RETURNING ${COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, execution_mode, access_epoch::text, login_revision::text, prior.prior_state, w.start_requested_at,
          greatest(0, extract(epoch FROM (clock_timestamp()-prior.prior_updated_at))*1000)::float8 AS hello_ms`,
       [hashCloudV2Token(token), bootId, proof?.accessEpoch ?? null, proof?.loginRevision ?? null]);
       const ready = result.rows[0];
@@ -1929,6 +1938,7 @@ export class CloudV2Store {
     const { rows } = await (transaction ? accept(transaction) : withSystemTx(this.pool, accept));
     const row = rows[0];
     return row ? { ...workspace(row), accessEpoch: row.access_epoch, loginRevision: row.login_revision, executionMode: row.execution_mode,
+      ...(row.start_requested_at && { startRequestedAt: row.start_requested_at.getTime() }),
       ...(row.prior_state === "running" || row.state !== "running" ? {} : { helloTiming: { state: row.prior_state, durationMs: Math.round(row.hello_ms) } }) } : null;
   }
 
@@ -2282,17 +2292,17 @@ export class CloudV2Store {
    * record, holds the workspace's key until it commits, and never makes a claim pass the workspace by. */
   async claimPending(limit: number, leaseMs: number, excludeIds: readonly string[] = [],
     states: readonly CloudV2WorkspaceState[] = ["creating", "starting", "stopping", "deleting"]): Promise<(CloudV2LifecycleWorkspace & { attempts: number })[]> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<LifecycleRow & { attempts: number }>(
+    const { rows } = await withSystemTx(this.pool, tx => tx.query<LifecycleRow & { attempts: number; issued: boolean }>(
       `WITH claimed AS MATERIALIZED (
          SELECT id ${cloudV2ClaimableWorkspaces(sql`$4::text[]`, sql`$3::uuid[]`).text}
          ORDER BY coalesce(next_attempt_at, updated_at) LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED)
        UPDATE cloud_v2_workspaces w SET attempts = w.attempts + 1,
          next_attempt_at = clock_timestamp() + make_interval(secs => $2::double precision / 1000)
        FROM claimed WHERE w.id = claimed.id
-       RETURNING ${LIFECYCLE_COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, w.attempts, ${lifecycleSubmodules("w")}`,
+       RETURNING ${LIFECYCLE_COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, w.attempts, w.worker_token_hash IS NOT NULL AS issued, ${lifecycleSubmodules("w")}`,
       [limit, leaseMs, excludeIds, states],
     ));
-    return rows.map(row => ({ ...lifecycleWorkspace(row), attempts: row.attempts }));
+    return rows.map(row => ({ ...lifecycleWorkspace(row), attempts: row.attempts, ...(row.issued && { workerTokenIssued: true as const }) }));
   }
 
   async leasesDue(before: Date, limit = 4): Promise<CloudV2Workspace[]> {
@@ -2600,19 +2610,23 @@ export class CloudV2Store {
    * after its machine last stopped (a person's stop or a wake's, whichever is later; greatest() skips
    * a null); an archived one on the same schedule, once per archive.
    * A wake whose mark went stale (its step died) is taken over. Serialized so the budget is exact. */
-  async claimMaintenanceWake(input: { attempt: string; perHour: number; perDay: number; staleMs: number; excludeIds?: readonly string[] }):
-    Promise<(CloudV2LifecycleWorkspace & { maintenanceWake: { attempt: string; archived: boolean; scrub?: ArchiveScrubMode } }) | null> {
-    return withSystemTx(this.pool, async tx => {
+  async claimMaintenanceWake(input: { attempt: string; perHour: number; perDay: number; staleMs: number; excludeIds?: readonly string[];
+    freeStarts?: { allow(): Promise<boolean> } }):
+    Promise<(CloudV2LifecycleWorkspace & { maintenanceWake: { attempt: string; archived: boolean; urgent?: boolean; scrub?: ArchiveScrubMode } }) | null> {
+    // Release both locks before asking Boat. A free quote still needs a fresh claim under both locks.
+    const claim = (checkPrice: boolean) => withSystemTx(this.pool, async tx => {
       await tx.query("/* lock_purpose='cloud-v2-maintenance-claim' */ SELECT pg_advisory_xact_lock(hashtextextended('cloud-v2-maintenance-claim',0))");
       const budget = (await tx.query<{ hour: number; day: number }>(`SELECT
         count(*) FILTER (WHERE started_at > clock_timestamp() - interval '1 hour')::int AS hour, count(*)::int AS day
         FROM cloud_v2_maintenance_wakes WHERE started_at > clock_timestamp() - interval '1 day'`)).rows[0]!;
       if (budget.hour >= input.perHour || budget.day >= input.perDay) return null;
-      const due = (await tx.query<{ id: string; maintenance_attempt: string | null }>(
-        `SELECT w.id, w.maintenance_attempt ${cloudV2MaintenanceWakeDue(SqlFragment.integer(input.staleMs, 0, Number.MAX_SAFE_INTEGER)).text}
+      const due = (await tx.query<{ id: string; maintenance_attempt: string | null; urgent: boolean }>(
+        `SELECT w.id, w.maintenance_attempt, greatest(w.machine_stopped_at, w.stopped_at) + interval '12 days' <= clock_timestamp() AS urgent
+         ${cloudV2MaintenanceWakeDue(SqlFragment.integer(input.staleMs, 0, Number.MAX_SAFE_INTEGER)).text}
            AND NOT (w.id = ANY($1::uuid[]))
          ORDER BY greatest(w.machine_stopped_at, w.stopped_at) LIMIT 1 FOR UPDATE SKIP LOCKED`, [input.excludeIds ?? []])).rows[0];
       if (!due) return null;
+      if (checkPrice && !due.urgent) return "check" as const;
       if (due.maintenance_attempt) await tx.query(`UPDATE cloud_v2_maintenance_wakes SET outcome='failed', finished_at=clock_timestamp()
         WHERE attempt=$1 AND finished_at IS NULL`, [due.maintenance_attempt]);
       const { rows } = await tx.query<LifecycleRow & { scrub_mode: ArchiveScrubMode | null }>(`UPDATE cloud_v2_workspaces w SET maintenance_attempt=$2, maintenance_phase='waking',
@@ -2627,8 +2641,13 @@ export class CloudV2Store {
         SELECT id, $2, 'wake', greatest(machine_stopped_at, stopped_at) + interval '14 days' FROM cloud_v2_workspaces WHERE id=$1`, [due.id, input.attempt]);
       const row = rows[0]!;
       return { ...lifecycleWorkspace(row), maintenanceWake: { attempt: input.attempt, archived: row.archived_at !== null,
-        ...(row.scrub_mode ? { scrub: row.scrub_mode } : {}) } };
+        ...(input.freeStarts && due.urgent ? { urgent: true } : {}), ...(row.scrub_mode ? { scrub: row.scrub_mode } : {}) } };
     });
+    const due = await claim(!!input.freeStarts);
+    if (due !== "check") return due;
+    if (!await input.freeStarts!.allow()) return null;
+    const granted = await claim(false);
+    return granted === "check" ? null : granted;
   }
 
   /** The fence a user wake honors: 'stopping' is set only while the workspace is still stopped and
@@ -3119,6 +3138,17 @@ export class CloudV2Store {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ revision: string }>(
       "SELECT login_revision::text AS revision FROM cloud_v2_workspaces WHERE id=$1 AND state<>'deleted'", [id]));
     return rows[0]?.revision ?? null;
+  }
+
+  /** Check the same unbound sign-in before and after the read at Boat. Only an
+   * idle poll may move forward, never a claim, refusal or a newer delivery. */
+  async missingWorkerHello(id: string, sandboxId: string, tokenHash: Buffer, advance: boolean): Promise<boolean> {
+    const waiting = `WHERE id=$1 AND boat_sandbox_id=$2 AND worker_token_hash=$3 AND worker_boot_id IS NULL
+      AND state IN ('creating','starting') AND attempts=0 AND next_attempt_at>clock_timestamp()`;
+    const result = await withSystemTx(this.pool, tx => tx.query(advance
+      ? `UPDATE cloud_v2_workspaces SET next_attempt_at=clock_timestamp() ${waiting}`
+      : `SELECT 1 FROM cloud_v2_workspaces ${waiting}`, [id, sandboxId, tokenHash]));
+    return result.rowCount === 1;
   }
 
   /** The image a new or replacement VM for this workspace boots, by its
