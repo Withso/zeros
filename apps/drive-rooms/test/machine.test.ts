@@ -73,6 +73,28 @@ async function seed(d: string, ...paths: string[]) {
   return { c, versions };
 }
 
+it("answers a throttled rename immediately and sends the next agent save within two seconds", async () => {
+  const d = "rename-throttle";
+  const { c } = await seed(d, "old/note");
+  const m = await open(d, "desktop-mac");
+  const room = h.inspect(d);
+  await room.exhaustMoves();
+  const move = { folder: true as const, path: "old", name: "new", saveId: crypto.randomUUID() };
+  const start = performance.now();
+  expect(await m.rename(d, move)).toMatchObject({ result: "refused", code: "slow" });
+  expect(performance.now() - start).toBeLessThan(1000);
+  expect(m.pending).toBe(0);
+  const sent = performance.now();
+  writeFileSync(join(root(d, "desktop-mac"), "agent"), "after the refusal");
+  await m.scan();
+  await expect.poll(async () => (await room.stats()).counter, { interval: 25, timeout: 2000 }).toBe(2);
+  expect(performance.now() - sent).toBeLessThan(2000);
+  await room.setTime(Date.now() + 3600001);
+  expect(await m.rename(d, move)).toMatchObject({ result: "same" });
+  await expect.poll(() => read(join(root(d, "desktop-mac"), "new/note"))).toBe("initial");
+  c.close();
+}, 10000);
+
 it.each([false, true])("cleans only folders vacated by a remote delete (concurrent writer %s)", async (writer) => {
   const io = await import("@zeros/drive-machine/folder-io");
   const d = writer ? "writing" : "vacated",

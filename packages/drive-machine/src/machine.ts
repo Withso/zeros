@@ -27,6 +27,11 @@ interface Options {
 
 export type Placement = Options["folders"][number];
 
+export type Rename = { path: string; name: string; saveId: string } & (
+  | { folder: true }
+  | { folder?: false; fileId: string }
+);
+
 class Replica {
   readonly db: Journal;
   private folders: Folder[] = [];
@@ -529,6 +534,17 @@ class Replica {
       }
     });
   }
+  // A rename is an online action with its own hourly allowance. Never
+  // journal it with folder edits or apply its retry time to the send loop.
+  async rename(move: Rename): Promise<Answer> {
+    const socket = this.socket;
+    if (!socket || this.paused || this.stopped || this.expired) throw Error("Drive unavailable");
+    const reply = await socket.request("save", { entries: [{ ...move, operation: "rename" }] });
+    if (this.stopped || this.socket !== socket) throw Error("Drive disconnected");
+    if (reply.type === "slow") return { result: "refused", code: "slow" };
+    if (reply.type !== "answers" || !reply.answers[0]) throw Error("Rename failed");
+    return reply.answers[0];
+  }
   async command(args: DriveArgs, caller: Caller) {
     if (this.stopped) throw Error("Drive unavailable");
     const folder = this.placement(caller.place);
@@ -676,6 +692,9 @@ export class DriveMachine {
   }
   drain(signal?: AbortSignal) {
     return this.all((r) => r.drain(signal));
+  }
+  rename(drive: string, move: Rename) {
+    return this.replicas.get(drive)!.rename(move);
   }
   async command(drive: string, args: DriveArgs, caller: Caller) {
     return this.replicas.get(drive)!.command(args, caller);
