@@ -51,6 +51,19 @@ describe("chat title credentials", () => {
 });
 
 describe("database authority configuration", () => {
+  it.each(["development", "alpha", "production"])("controls plan operations independently of plan enforcement in %s", channel => {
+    const env = { ...baseEnv(), RAILWAY_ENVIRONMENT_NAME: channel };
+    expect(loadConfig(env).organizationPlanOps).toBe(channel !== "production");
+    expect(loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: "true" })).toMatchObject({
+      organizationPlanOps: true, organizationPlans: false,
+    });
+    expect(loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: "false", ORGANIZATION_PLANS_ENABLED: "true" }))
+      .toMatchObject({ organizationPlanOps: false, organizationPlans: true });
+    for (const word of ["", "yes", "1", "TRUE", " true "]) {
+      expect(() => loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: word })).toThrow(/ORGANIZATION_PLAN_OPS_ENABLED/);
+    }
+  });
+
   it("requires explicit opt-in for organization plans", () => {
     expect(loadConfig(baseEnv()).organizationPlans).toBe(false);
     expect(loadConfig({ ...baseEnv(), ORGANIZATION_PLANS_ENABLED: "true" }).organizationPlans).toBe(true);
