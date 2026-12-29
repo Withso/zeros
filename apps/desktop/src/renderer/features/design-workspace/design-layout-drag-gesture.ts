@@ -426,7 +426,7 @@ export function startDesignLayoutDrag(input: {
           geometries[0]
         ) {
           presentation?.hide();
-          if (!taken) input.paint(geometries[0], parent);
+          input.paint(taken ? movedDetails() : geometries[0], parent);
         }
         // The hand may have moved on; layout's place holds for this order.
         if (!stopped && taken && geometries[0] && taken.settled(geometries[0], hand)) schedule(true);
@@ -628,7 +628,16 @@ export function startDesignLayoutDrag(input: {
     // Dispatch here rather than adding another frame before the live preview.
     schedule(true);
   };
+  // The new document has no drag preview. Replay the last pointer sample
+  // through the same placement checks even if the pointer hasn't moved.
+  const stopFollowing = useDesignRuntimeStore.subscribe(({ byWorkspace }) => {
+    if (!moved || stopped || refreshing || !ownsPointer()) return;
+    const next = byWorkspace[workspaceId]?.frames[frame.file]?.snapshot;
+    if (next && next.sourceVersion !== sourceVersion &&
+      next.sourceVersion === designFrameRuntime(workspaceId, frame.file)?.sourceVersion) schedule();
+  });
   const cleanup = () => {
+    stopFollowing();
     if (animation !== null) cancelAnimationFrame(animation);
     animation = null;
     line.remove();
