@@ -15,7 +15,7 @@ vi.mock("pg", () => ({
 }));
 
 import { DATABASE_TICK_IDLE_TIMEOUT_MS, createPool, createMigrationPool, withSystemStatement, withSystemTx, withUserTx } from "./db.js";
-import { parameterizedUserContext, userContextWithLiteral } from "./db-context.js";
+import { configureOrganizationPlans, operatorDatabaseContext, parameterizedUserContext, userContextWithLiteral } from "./db-context.js";
 import type pg from "pg";
 import type { RequestDatabaseTiming } from "./database-timing.js";
 import { observeBackgroundDatabaseTiming } from "./request-timing.js";
@@ -189,7 +189,7 @@ describe("database connection resilience", () => {
     };
     const id = "0b7e4f3a-9c2d-4e1f-8a6b-5d4c3b2a1f0e";
     expect(await run(id)).toEqual([
-      [`BEGIN; SET LOCAL ROLE zeros_app; SELECT set_config('app.user_id', '${id}', true), set_config('app.cloud_execution_protocol', '1', true), set_config('app.cloud_team_ownership', '0', true), set_config('app.cloud_personal', '0', true)`],
+      [`BEGIN; SET LOCAL ROLE zeros_app; SELECT set_config('app.user_id', '${id}', true), set_config('app.cloud_execution_protocol', '1', true), set_config('app.cloud_team_ownership', '0', true), set_config('app.cloud_personal', '0', true), set_config('app.organization_plans', '', true) IS NOT NULL`],
       ["COMMIT"],
     ]);
     for (const other of ["user-1", id.toUpperCase(), `${id}'; DROP TABLE users; --`])
@@ -245,4 +245,18 @@ describe("transaction outcome attribution", () => {
     expect(await outcomes(() => withSystemStatement(pool(/COMMIT$/), sql`SELECT 1`))).toEqual([true]);
     expect(await outcomes(() => withSystemTx(pool(undefined, true), tx => tx.query("SELECT 1")))).toEqual([true]);
   });
+});
+
+it("validates the plan switch on independently opened operator pools and respects explicit server settings", () => {
+  try {
+    vi.stubEnv("ORGANIZATION_PLANS_ENABLED", "maybe");
+    expect(() => operatorDatabaseContext({})).toThrow(/ORGANIZATION_PLANS_ENABLED/);
+    vi.stubEnv("ORGANIZATION_PLANS_ENABLED", " true ");
+    expect(operatorDatabaseContext({})).toContain('"pro":{"members":null,"cloud":true}');
+    const server = {};
+    configureOrganizationPlans(server, false);
+    expect(operatorDatabaseContext(server)).toContain("set_config('app.organization_plans', '', true)");
+    vi.stubEnv("ORGANIZATION_PLANS_ENABLED", undefined);
+    expect(operatorDatabaseContext({})).toContain("set_config('app.organization_plans', '', true)");
+  } finally { vi.unstubAllEnvs(); }
 });

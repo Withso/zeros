@@ -236,4 +236,6 @@ it("says the wake's own words when the server runs the sleep rules", async () =>
   expect(mocks.manage.mock.lastCall?.[1]).toBe("wake");
   await now("waking", rules);
   expect([said(), button("Wake workspace")]).toEqual(["Waiting for workspace", undefined]);
+  await now("failed", { ...rules, capabilities: { canManage: true, canStart: true, startUnavailableReason: null } as CloudWorkspaceDocument["capabilities"] });
+  expect([button("Start workspace"), !!button("Wake workspace")]).toEqual([undefined, true]);
 });

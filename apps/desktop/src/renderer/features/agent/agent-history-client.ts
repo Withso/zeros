@@ -614,6 +614,8 @@ export interface ChatRowWire {
   /** Read-only `zeros local` lineage; omitted for a chat no agent started. */
   parentChatId?: string | null;
   rootChatId?: string | null;
+  /** The agent's status, read-only (readStatusNote checks it); absent from an engine or worker that has none. */
+  statusNote?: unknown;
 }
 
 export async function dbListChats(): Promise<ChatRowWire[]> {

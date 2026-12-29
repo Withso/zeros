@@ -52,6 +52,7 @@ import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
 import org.junit.runner.RunWith
+import build.zeros.session.R as SessionR
 
 private const val LEAD = "ActivityLead.swift"
 private const val BRANCH = "5 files · +149 −105"
@@ -511,7 +512,7 @@ class ChangesAppTest {
         app.cloud.fail(asleep)
         open(asleep)
         openChanges(row = "Changes")
-        waitFor("Couldn’t start the workspace")
+        waitFor(compose.activity.getString(SessionR.string.workspace_details_failed_execution_first_boot_failed))
         save("failed")
         tap("Try again")
         waitFor("Starting workspace…")

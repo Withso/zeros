@@ -65,4 +65,31 @@ describe("silent worker probe: only a clear 'nobody is home' permits the stop", 
     vi.mocked(unsigned.deps.mint).mockImplementation(() => { throw new Error("no key"); });
     expect(await unsigned.absent(workspaceId)).toBe(false);
   });
+
+  describe("with the address asked for first (CLOUD_V2_FAST_WAKE_ENABLED)", () => {
+    const asked = (answer: "same" | "changed" | "unknown", dials: Array<() => Promise<WebSocket>>) => {
+      const f = fixture(dials), confirm = vi.fn(async (_route: WorkerRoute) => answer);
+      return { ...f, confirm, absent: silentWorkerProbe({ ...f.deps, confirm }) };
+    };
+    it.each(["unknown", "changed"] as const)("takes no refusal as proof when the answer is %s, and dials nothing", async answer => {
+      const f = asked(answer, [async () => { throw gateway(); }, async () => { throw gateway(); }]);
+      expect(await f.absent(workspaceId)).toBe(false);
+      expect(f.confirm).toHaveBeenCalledExactlyOnceWith(live);
+      expect(f.deps.dial).not.toHaveBeenCalled();
+    });
+    it("finds nobody home when the same address comes back and refuses twice", async () => {
+      const f = asked("same", [async () => { throw gateway(); }, async () => { throw gateway(); }]);
+      expect(await f.absent(workspaceId)).toBe(true);
+      expect(f.confirm).toHaveBeenCalledExactlyOnceWith(live);
+      expect(f.confirm.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(f.deps.dial!).mock.invocationCallOrder[0]!);
+    });
+    it("skips a worker that answers at the same address", async () => {
+      expect(await asked("same", [async () => ({ close: vi.fn() }) as unknown as WebSocket]).absent(workspaceId)).toBe(false);
+    });
+    it("asks nothing for a workspace without a live route", async () => {
+      const confirm = vi.fn(async () => "same" as const), f = fixture([], [{ ...live, url: null }]);
+      expect(await silentWorkerProbe({ ...f.deps, confirm })(workspaceId)).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+    });
+  });
 });

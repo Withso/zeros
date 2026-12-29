@@ -1,6 +1,10 @@
 package build.zeros.session.workspace
 
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.res.stringResource
+import build.zeros.composer.above.LocalWorkspaceSleep
 import build.zeros.core.rooms.DetailsChange
 import build.zeros.core.rooms.DetailsFailure
 import build.zeros.core.rooms.DetailsProblem
@@ -37,6 +41,21 @@ internal val DetailsFailure.sentence: Int
         }
         return RECOVER_SENTENCES[code] ?: R.string.workspace_details_failed_again_other
     }
+
+/** With the sleep rules the button wakes the workspace, and so does the sentence above it. */
+internal fun String.withWake(hasRules: Boolean): String =
+    if (hasRules) replace("Start it", "Wake it").replace("start it", "wake it") else this
+
+/** Beside a button that stands for it. */
+internal fun String.withoutAgain(): String = replace(Regex(" (Start|Wake) it to try again\\.$"), "")
+
+/** Why the workspace didn't start, for a place with a button that tries again. Null where nobody knows. */
+@Composable
+internal fun startFailure(): String? {
+    val sleep = LocalWorkspaceSleep.current ?: return null
+    val failure = sleep.failure.collectAsState().value ?: return null
+    return stringResource(failure.sentence).withWake(sleep.hasRules).withoutAgain()
+}
 
 private val RECOVER_SENTENCES =
     mapOf(

@@ -105,6 +105,8 @@ import { filterRowsForOrganization, filterProjectsForOrganization, localWorkShow
 import { buildSidebarSections, rowsShownForPlacements, sidebarNeighborAfterRemoval, sidebarWorkspaceListFilter, withoutHiddenSections } from "../shell/sidebar-workspace-model";
 import { sidebarGroupingId, sidebarProjectionArgs } from "../shell/sidebar-projection";
 import { filterSidebarWorkspaces, type SidebarWorkspaceSignal } from "../shell/sidebar-view-model";
+import { firstStatusNote } from "./status-note";
+import { listedStatusNoteOf } from "../features/agent/chat-status-note";
 import { agentSignalOfChats, readSidebarWorkspaceSignals, sidebarChatIdsByWorkspace } from "../shell/use-sidebar-workspace-signals";
 import { cloudWorkspaceAsleep, cloudWorkspaceIsError } from "../shell/sidebar-cloud-mark";
 import { cloudLiveTurnOf } from "../shell/sidebar-cloud-live";
@@ -220,11 +222,15 @@ function pickRepointTarget(leaving: Workspace): {
   const chatIds = sidebarChatIdsByWorkspace(state.chats, cached);
   const activityIds = sidebarChatIdsByWorkspace(state.chats, cached, { includeClosedSideChats: true });
   const lookup = readSidebarWorkspaceSignals(activityIds, chatIds, draftChatIdsByWorkspace(state.chats, cached));
-  const signalOf = (workspace: Workspace): SidebarWorkspaceSignal => ({
-    ...lookup(workspace.id),
-    setupFailed: setupFailureShown(workspace, setupFailureAcknowledged(workspace.id)),
-    cloudError: cloudWorkspaceIsError(workspace.path),
-  });
+  const signalOf = (workspace: Workspace): SidebarWorkspaceSignal => {
+    const signal = lookup(workspace.id), note = firstStatusNote([signal.note, listedStatusNoteOf(workspace.path)].filter(one => !!one));
+    return {
+      ...signal,
+      setupFailed: setupFailureShown(workspace, setupFailureAcknowledged(workspace.id)),
+      cloudError: cloudWorkspaceIsError(workspace.path),
+      ...(note ? { note } : {}),
+    };
+  };
   const islandOf = (workspace: Workspace) => getPrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const activeAtByWorkspaceId = sidebarWorkspaceActivity(cached, state.chats, state.workspaceActivityByFolder);
   const { owner: sectionOwner } = shownSections();

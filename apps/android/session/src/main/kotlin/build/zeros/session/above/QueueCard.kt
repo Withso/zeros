@@ -86,6 +86,8 @@ public interface QueueActions {
 public data class QueueNames(
     /** Who made the workspace. Null as long as that isn't known. */
     val creator: String? = null,
+    /** Why the workspace didn't start. */
+    val startFailure: String? = null,
 )
 
 /** The words of the notice after [QueueActions.delete]. */
@@ -503,7 +505,7 @@ private fun WaitReason.Problem.words(
         }
 
         SendProblem.WorkspaceDidNotStart -> {
-            stringResource(R.string.above_trouble_not_started)
+            names.startFailure ?: stringResource(R.string.above_trouble_not_started)
         }
 
         SendProblem.AgentNotSetUp -> {

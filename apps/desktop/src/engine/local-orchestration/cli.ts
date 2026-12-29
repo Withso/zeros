@@ -22,7 +22,7 @@ import {
   type LocalCallCommand,
   type LocalEnvelope,
 } from "@zeros/protocol/local-orchestration";
-import { localCliHelp, parseLocalCliArgs } from "./cli-parse";
+import { localCliHelp, localDriveEnabled, parseLocalCliArgs } from "./cli-parse";
 import { localCliSkillFile } from "./skill";
 
 declare const __VERSION__: string | undefined;
@@ -163,6 +163,9 @@ function keyValues(value: unknown): string {
 
 const listColumns: Partial<Record<LocalCallCommand, { key: string; columns: string[] }>> = {
   models: { key: "models", columns: ["agent", "model", "availability", "effortLevels", "defaultEffort", "supportsFast"] },
+  "drive.list": { key: "files", columns: ["path", "bytes", "who", "when", "local", "firstLine"] },
+  "drive.search": { key: "hits", columns: ["path", "line", "text"] },
+  "drive.history": { key: "versions", columns: ["version", "when", "who", "bytes", "kind"] },
   "repo.list": { key: "repos", columns: ["repoId", "name", "repoRoot"] },
   "workspace.list": { key: "workspaces", columns: ["workspaceId", "name", "state", "branch", "link"] },
   "chat.list": { key: "chats", columns: ["chatId", "title", "state", "agent", "link"] },
@@ -279,7 +282,7 @@ export async function runLocalCli(argv: readonly string[], injected: Partial<Loc
       return localOutput({ guide }, guide);
     }
 
-    const parsed = parseLocalCliArgs(argv);
+    const parsed = parseLocalCliArgs(argv, io.env[LOCAL_ORCHESTRATION_ENV.drive] === "1" || localDriveEnabled(io.env));
     json = parsed.json;
     command = parsed.command;
     if (parsed.help) return localOutput({ help: parsed.help }, parsed.help);

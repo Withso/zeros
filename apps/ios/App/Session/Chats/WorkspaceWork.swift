@@ -27,6 +27,10 @@ final class WorkspaceWork {
     var archived = false
     /// The computer is being started from here.
     var starting = false
+    /// The workspace as it was, by `updatedAt`, when a start from here failed. Whatever is newer than this is right.
+    var failedStart: String?
+    /// The `wakesOnUseUntil` whose time is over.
+    var useEnded: CloudWakesOnUse?
 
     init(workspace: ChatCacheKey.Workspace, transport: any ShellTransport, now: @escaping () -> Date, saved: SavedCopy?, saves: SerialSaves,
          document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {

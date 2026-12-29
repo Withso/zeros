@@ -31,6 +31,7 @@ import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
 import build.zeros.core.Placement
 import build.zeros.core.ServerValue
+import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.WorkspaceState
 import build.zeros.core.changes.ChangedFile
@@ -55,8 +56,10 @@ import build.zeros.session.workspace.ChangesPlace
 import build.zeros.session.workspace.FileTextSize
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
+import java.time.Clock
 import build.zeros.design.R as DesignR
 
 /** In two parts, because this build reads none of its files. */
@@ -178,15 +181,19 @@ internal object ChangesSamples {
 
     /** A workspace that is asleep, seen by [viewer]. */
     @Composable
-    fun rememberSleep(viewer: String = DetailsSamples.ME): WorkspaceSleep {
+    fun rememberSleep(
+        viewer: String = DetailsSamples.ME,
+        workspace: StateFlow<Workspace> = MutableStateFlow(DetailsSamples.workspace(WorkspaceState.Stopped)),
+    ): WorkspaceSleep {
         val scope = rememberCoroutineScope()
         return remember {
             WorkspaceSleep(
-                workspace = MutableStateFlow(DetailsSamples.workspace(WorkspaceState.Stopped)),
+                workspace = workspace,
                 viewerId = viewer,
                 link = MutableStateFlow(LinkState.Asleep),
                 client = CloudClient("https://api.example.com") { throw IOException() },
                 scope = scope,
+                clock = Clock.systemUTC(),
             )
         }
     }

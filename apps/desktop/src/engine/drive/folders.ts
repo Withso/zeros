@@ -1,10 +1,16 @@
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { openZerosDb } from "../db/database";
 import { projectForRoot } from "../db/projects";
 import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, worktreesRoot } from "../git/state";
 import type { Workspace } from "../git/types";
 import { openDriveStore, type DriveStore, type Writer } from "./store";
-import { relativeDrive, type Place, absent } from "./folder-io";
+import { relativeDrive, type Place, absent, prepare, readMark } from "./folder-io";
+import { runDriveCommand, type DriveCommand } from "./commands";
+import { LocalOrchestrationError, LOCAL_MUTATING_COMMANDS } from "@zeros/protocol/local-orchestration";
+import { DriveError, explanation, Refusal } from "./names";
+import { driveGuide } from "./instructions";
+import { lstat } from "node:fs/promises";
 import { watchFinder } from "./watch";
 import { Reconciler, type Options } from "./reconcile";
 
@@ -51,6 +57,10 @@ export class DriveFolders {
   private running = false;
   private watchers = new Map<string, () => Promise<void>>();
   private active = new Set<Promise<unknown>>();
+  private finderThrough = new Map<string, number>();
+  // A key means one delivery is running. Its value is the one waiting round's
+  // source to skip, or "" when several sources need each other's changes.
+  private deliveries = new Map<string, string | undefined>();
 
   constructor(private store: DriveStore) {
     this.syncer = new Reconciler(this.db, store, (place, delay) => this.revisit(place, delay));
@@ -87,6 +97,22 @@ export class DriveFolders {
     this.places.set(ws.id, place);
     return place;
   }
+  async opening(id: string | undefined, cwd: string) {
+    return this.safely(async () => {
+      const ws = local(id, cwd);
+      if (!ws || getWorkspaceLifecycle(ws.id)) return;
+      const place = await this.bind(ws);
+      if (!place || !(await prepare(place))) return;
+      const mark = await readMark(place.root);
+      if (mark && mark.id !== place.drive) return;
+      const exists = async (name: string) => {
+        const stat = await lstat(join(place.root, name)).catch(() => undefined);
+        if (stat) return stat.isFile() && stat.nlink === 1;
+        return !!this.store.byPath(place.drive, name);
+      };
+      return driveGuide(await exists("MEMORY.md"), await exists("AGENTS.md"));
+    });
+  }
   private writer(place: Place): Writer {
     if (!place.workspace) return { who: "person" };
     const authors = this.pending.get(place.key);
@@ -98,12 +124,15 @@ export class DriveFolders {
     return { who: "app", workspaceId: place.key };
   }
   // Lock one physical place only. Never hold that lock while visiting peers.
-  private async scan(place: Place, options: Scan = {}) {
-    const previous = this.tails.get(place.key) ?? Promise.resolve();
-    const work = previous.then(() => {
+  private scan(place: Place, options: Scan = {}) {
+    return this.exclusive(place, async () => {
       if (place.workspace && !this.places.has(place.key)) return { changed: false, stored: new Map() };
       return this.inspect(place, options);
     });
+  }
+  private async exclusive<T>(place: Place, task: () => Promise<T>) {
+    const previous = this.tails.get(place.key) ?? Promise.resolve();
+    const work = previous.then(task);
     const done = work.then(
       () => {},
       () => {},
@@ -144,9 +173,36 @@ export class DriveFolders {
       await this.watchers.get(old.key)?.();
       this.watchers.delete(old.key);
       this.places.delete(old.key);
+      this.finderThrough.delete(old_id);
       for (const place of this.places.values()) if (place.drive === old_id) place.drive = drive;
     }
     return !!rows.length;
+  }
+  private deliver(drive: string, source: string) {
+    if (this.deliveries.has(drive)) {
+      const waiting = this.deliveries.get(drive);
+      this.deliveries.set(drive, waiting === undefined || waiting === source ? source : "");
+      return;
+    }
+    this.background(this.drainDeliveries(drive, source));
+  }
+  private async drainDeliveries(drive: string, source: string) {
+    try {
+      for (;;) {
+        this.deliveries.set(drive, undefined);
+        await this.safely(async () => {
+          const finder = await this.finderScan(this.finder(drive));
+          await this.distribute(drive, finder.changed ? "" : source);
+        });
+        if (this.deliveries.get(drive) === undefined) return;
+        // A busy log can otherwise keep a full scan running continuously.
+        // Keep accepting changes into the same round during this short pause.
+        if (this.running) await wait(250);
+        source = this.deliveries.get(drive)!;
+      }
+    } finally {
+      this.deliveries.delete(drive);
+    }
   }
   private async distribute(drive: string, source: string) {
     // No writes or watches in idle worktrees. They catch up on their next open.
@@ -154,11 +210,15 @@ export class DriveFolders {
       .map((key) => this.places.get(key))
       .filter((p): p is Place => !!p && p.drive === drive && p.key !== source && !getWorkspaceLifecycle(p.key));
     const results = await Promise.all(peers.map((place) => this.safely(() => this.scan(place))));
-    if (results.some((result) => result?.changed)) await this.scan(this.finder(drive));
+    if (results.some((result) => result?.changed)) await this.finderScan(this.finder(drive));
   }
   private async finderScan(place: Place) {
     this.places.set(place.key, place);
+    // Count only changes present before the scan. A concurrent writer may
+    // have arrived after the list of files to publish was already read.
+    const before = this.store.details(place.drive)?.counter;
     const result = await this.scan(place);
+    if (before !== undefined) this.finderThrough.set(place.drive, before);
     if (this.running && !this.watchers.has(place.key)) {
       const stop = watchFinder(place.root, () => {
         if (this.running) this.background(this.refresh(place));
@@ -173,9 +233,12 @@ export class DriveFolders {
     const result = place.workspace ? await this.scan(place, options) : await this.finderScan(place);
     const finder = this.finder(drive);
     const notify = result.changed || merged;
+    // Direct store writes need no local intake, so a workspace can be current
+    // while Finder still needs the first publication of those files.
+    const behind = !this.deliveries.has(drive) && this.finderThrough.get(drive) !== this.store.details(drive)?.counter;
     if (
       place.workspace &&
-      (notify || !this.places.has(finder.key) || (this.running && !this.watchers.has(finder.key)))
+      (notify || behind || !this.places.has(finder.key) || (this.running && !this.watchers.has(finder.key)))
     ) {
       const other = await this.safely(() => this.finderScan(finder));
       if (other?.changed && !options.removing) await this.scan(place);
@@ -205,6 +268,76 @@ export class DriveFolders {
       }
     });
   }
+  async command(
+    root: string,
+    id: string | undefined,
+    chatId: string,
+    author: string,
+    command: DriveCommand,
+    args: Record<string, unknown>,
+    active: () => void,
+    signal?: AbortSignal,
+    requestId?: string,
+  ) {
+    const ws = local(id, root);
+    const place = ws && this.places.get(ws.id);
+    if (!ws || !place || ws.path !== root || ws.organizationId || (id && id !== ws.id))
+      throw new LocalOrchestrationError("NOT_LOCAL", "This chat has no project Drive.");
+    const verify = () => {
+      active();
+      if (
+        this.places.get(ws.id) !== place ||
+        ![...(this.turns.get(ws.id) ?? [])].some((turn) => turn.chatId === chatId) ||
+        getWorkspaceLifecycle(ws.id)
+      )
+        throw new LocalOrchestrationError("NO_CAPABILITY", "The active chat no longer owns this folder.");
+    };
+    try {
+      const execute = async () => {
+        verify();
+        if (!place.exclusion?.() || (await readMark(place.root))?.id !== place.drive)
+          throw new DriveError("The Drive folder is unavailable.");
+        return runDriveCommand(
+          {
+            place,
+            workspace: root,
+            store: this.store,
+            refused: this.refused(place.key),
+            writer: { who: "agent", author, chatId, workspaceId: place.key },
+            active: verify,
+            requestId,
+            signal,
+          },
+          command,
+          args,
+        );
+      };
+      // A search may read thousands of immutable versions. Only edits need
+      // the same lock as folder intake and publication.
+      if (!LOCAL_MUTATING_COMMANDS.has(command)) {
+        const result = await execute();
+        verify();
+        return result;
+      }
+      const before = this.store.details(place.drive)?.counter;
+      const result = await this.exclusive(place, execute);
+      if (this.store.details(place.drive)?.counter !== before) {
+        const local = command === "drive.add" || command === "drive.get" || command === "drive.delete";
+        this.deliver(place.drive, local ? place.key : "");
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof LocalOrchestrationError) throw error;
+      throw new LocalOrchestrationError(
+        "UNAVAILABLE",
+        error instanceof Refusal
+          ? explanation(error.code)
+          : error instanceof DriveError
+            ? error.message
+            : "Could not complete the Drive command.",
+      );
+    }
+  }
   async release(id: string) {
     this.places.delete(id);
     await this.tails.get(id);
@@ -225,13 +358,7 @@ export class DriveFolders {
         const place = await this.bind(ws);
         if (!place) return;
         const result = await this.scan(place);
-        if (result.changed || !this.places.has("finder:" + place.drive))
-          this.background(
-            this.safely(async () => {
-              await this.finderScan(this.finder(place.drive));
-              await this.distribute(place.drive, place.key);
-            }),
-          );
+        if (result.changed || !this.places.has("finder:" + place.drive)) this.deliver(place.drive, place.key);
       }),
       new Promise<void>((done) => {
         timeout = setTimeout(done, 1500);

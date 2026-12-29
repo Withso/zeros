@@ -3,7 +3,9 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import type pg from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { operatorDatabaseContext } from "../../db-context.js";
 import { Gate0Failure } from "../gate0.js";
 import { signInAccount, signInAll, transportCode, type SignInDeps } from "./accounts.js";
 import { FakeAlpha } from "../__fixtures__/rehearsal-alpha-fake.js";
@@ -393,6 +395,17 @@ describe("rehearsal stages against a fake Alpha", () => {
     expect(() => localStack({ ...launcher, workspace: () => null })).toThrow(expect.objectContaining({ code: "not_set_up" }));
     expect(() => localStack({ ...launcher, workspace: () => ({ state: { owner: "o", status: "active" } }) })).toThrow(expect.objectContaining({ code: "not_running" }));
     expect(() => localStack({ ...launcher, storage: () => ({}) })).toThrow(expect.objectContaining({ code: "profile_storage" }));
+  });
+
+  it.each([["true", "false"], [undefined, "true"]])("--local changes Pro and staff with the plan switch the stack runs with (%s), not this shell's (%s)", async (stack, shell) => {
+    vi.stubEnv("ORGANIZATION_PLANS_ENABLED", shell);
+    try {
+      const pool = { query: async () => ({ rows: [{ owner: true }] }), end: async () => undefined, on: () => undefined } as unknown as pg.Pool;
+      const { database } = targetPorts({ readUrl: "postgresql://r@127.0.0.1:1/d", ownerUrl: "postgresql://o@127.0.0.1:1/d",
+        started: stack === undefined ? {} : { ORGANIZATION_PLANS_ENABLED: stack } } as never, () => { throw new Error("unused"); }, { pool: () => pool });
+      const context = await database("run").asTableOwner("public.users", async held => operatorDatabaseContext(held));
+      expect(context.includes("set_config('app.organization_plans', '', true)")).toBe(stack === undefined);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   describe("transient network failures", () => {
