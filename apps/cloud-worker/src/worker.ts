@@ -1375,6 +1375,8 @@ export class CloudWorker {
           ...(projectless ? { source: this.options.transport.botSource!.bind(this.options.transport) } : { scope }),
           send: (body, signal) => this.options.transport.botReply!(body, signal) } : undefined);
       // A waiting send can be answered long after the first minute, with no relay connected.
+      if (this.options.transport.reportAgentProgress)
+        agents.reportAgentProgress = delivery => this.options.transport.reportAgentProgress?.(delivery);
       if (this.options.transport.firstWordsUntil !== undefined) agents.firstWords = deliveryId => {
         if (!this.firstWordDeliveries.has(deliveryId)) return;
         this.firstWordDeliveries.clear();
