@@ -13,7 +13,8 @@ import { CloudV2PromptSchema, type CloudV2PromptPullReply } from "./prompt-contr
 import { CloudRecoveryReplySchema } from "./recovery-quiesce-contract.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
 
-function fixture(prompts = false, smallBackup?: CloudV2WorkerRouteDeps["smallBackup"]) {
+function fixture(prompts = false, tickets?: Parameters<typeof createCloudV2WorkerRoutes>[1],
+  smallBackup?: CloudV2WorkerRouteDeps["smallBackup"]) {
   const bootId = randomUUID(), token = newCloudV2Token("worker").token;
   const w = { id: randomUUID(), organizationId: randomUUID(), creatorUserId: randomUUID(), repository: "o/r", branch: "w", baseBranch: "main", state: "running", accessEpoch: "0", loginRevision: "0" } as CloudV2Workspace & { accessEpoch: string; loginRevision: string };
   let allowed = true, revision = "0";
@@ -45,7 +46,7 @@ function fixture(prompts = false, smallBackup?: CloudV2WorkerRouteDeps["smallBac
   };
   const app = new Hono();
   app.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: { code: "internal" } }, 500));
-  app.route("/", createCloudV2WorkerRoutes(deps));
+  app.route("/", createCloudV2WorkerRoutes(deps, tickets));
   const request = (path: string, body?: unknown, headers: Record<string, string> = {}) => app.request(`/v2/cloud/worker/${path}`, {
     method: body === undefined ? "GET" : "POST", headers: { authorization: `Bearer ${token}`, "x-zeros-worker-boot": bootId, "content-type": "application/json", ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -1269,11 +1270,23 @@ describe("a pull request the worker's agent created", () => {
   });
 });
 
+it("only a configured issuer and the current authenticated boot can ask for a Drive ticket", async () => {
+  const input = { projects: [{ project: randomUUID(), kind: "project" }] };
+  expect((await fixture().request("drive/ticket", input)).status).toBe(404);
+  const cloud = vi.fn(async () => ({ ticket: "example", expires: 100, drives: [], origin: "https://example.invalid" }));
+  const f = fixture(false, { cloud });
+  expect((await f.request("drive/ticket", input)).status).toBe(200);
+  expect((await f.request("drive/ticket", input, { "x-zeros-worker-boot": randomUUID() })).status).toBe(401);
+  f.revoke();
+  expect((await f.request("drive/ticket", input)).status).toBe(401);
+  expect(cloud).toHaveBeenCalledTimes(1);
+});
+
 it("offers the separate stop helper only when enabled and never echoes its grants on an error", async () => {
   const payload = new TextEncoder().encode(JSON.stringify({ op: "ticket" }));
   expect((await fixture().post("small-backup", payload)).status).toBe(404);
   const handle = vi.fn(async () => ({ ok: true as const }));
-  const f = fixture(false, handle);
+  const f = fixture(false, undefined, handle);
   const response = await f.post("small-backup", payload);
   expect(response.status).toBe(200);
   expect(response.headers.get("Cache-Control")).toBe("no-store");

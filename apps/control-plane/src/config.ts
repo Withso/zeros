@@ -1,3 +1,4 @@
+import { driveSettings, type DriveSettings } from "./drive/settings.js";
 import type { CodexFingerprintKeys } from "./agent-credentials/codex-fingerprint-keys.js";
 import { CloudAgentCredentialEnvSchema, loadCloudAgentCredentialConfig, type CloudAgentCredentialConfig } from "./agent-credentials/agent-credential-config.js";
 // Authentication is WorkOS. Deployments supply the exact issuer/JWKS contract
@@ -276,6 +277,7 @@ export type WorkOSBackendConfig = {
 };
 
 export type Config = {
+  drive?: DriveSettings;
   databaseUrl: string;
   databaseListenUrl?: string;
   /** Optional for embedders; loadConfig always supplies resolved defaults. */
@@ -453,6 +455,8 @@ export type CloudV2Config = {
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. Enable
    * only once forking a stopped VM is qualified on the deployment's Boat account. */
   checkpointRetry?: boolean;
+  /** CLOUD_V2_FREE_STARTS_ONLY_ENABLED limits unattended Boat starts. */
+  freeStartsOnly?: boolean;
   /** CLOUD_V2_CLEAN_MACHINES_ENABLED accepts true, false (default), or comma-separated organization UUIDs.
    * The shared base has no organization. Existing machines keep their environment on resume. */
   cleanMachines?: CleanMachinePolicy;
@@ -686,6 +690,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
   if (messageAuthority && !["true", "false"].includes(messageAuthority)) throw new Error("Invalid environment: CLOUD_V2_MESSAGE_AUTHORITY_ENABLED must be true or false");
   const cleanMachines = cleanMachinePolicy(env.CLOUD_V2_CLEAN_MACHINES_ENABLED);
+  const freeStartsOnly = env.CLOUD_V2_FREE_STARTS_ONLY_ENABLED?.trim().toLowerCase();
+  if (freeStartsOnly && !["true", "false"].includes(freeStartsOnly)) throw new Error("Invalid environment: CLOUD_V2_FREE_STARTS_ONLY_ENABLED must be true or false");
   const checkpointRetry = env.CLOUD_V2_CHECKPOINT_RETRY_ENABLED?.trim().toLowerCase();
   if (checkpointRetry && !["true", "false"].includes(checkpointRetry)) throw new Error("Invalid environment: CLOUD_V2_CHECKPOINT_RETRY_ENABLED must be true or false");
   const failedHeal = env.CLOUD_V2_FAILED_HEAL_ENABLED?.trim().toLowerCase();
@@ -851,6 +857,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     checkoutUpstream: checkoutUpstream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
+    freeStartsOnly: freeStartsOnly === "true",
     cleanMachines,
     largeMachines: largeMachinePolicy(env.CLOUD_V2_LARGE_MACHINES_ENABLED),
     failedHeal: failedHeal !== "false",
@@ -1570,6 +1577,7 @@ export function loadConfig(
     throw new Error(`Invalid environment: the "${channel}" Railway environment is retired`);
   const deploymentChannel = channel === "alpha" || channel === "production" ? channel : "development";
   const cloudChannel = cloudWorkspaceChannelEnabled(deploymentChannel);
+  const drive = driveSettings(env);
   const remoteMachines = loadRemoteMachines(env, deploymentChannel, routerProof);
   const previewGithub = loadPreviewGithub(env, deploymentChannel, development, remoteMachines);
   validateDatabaseConnections(e);
@@ -1676,6 +1684,7 @@ export function loadConfig(
     ...(routerProof ? { previewRouterProof: routerProof } : {}),
     signInNotices: e.SIGN_IN_NOTICES === "on",
     ...(remoteMachines ? { remoteMachines } : {}),
+    ...(drive ? { drive } : {}),
     ...(previewGithub ? { previewGithub } : {}),
     isProduction: e.NODE_ENV === "production",
     desktopReleaseLedgerUrl: validateReleaseLedgerUrl(e.DESKTOP_RELEASE_LEDGER_URL),

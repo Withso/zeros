@@ -40,7 +40,7 @@ export interface DriveView extends Names {
   fileAt(key: string): Entry | undefined;
   head(fileId: string): Entry | undefined;
   version(id: string): Version | undefined;
-  save(id: string): Receipt | undefined;
+  save(id: string, request: string, drive: string): Receipt | undefined;
   prior(fileId: string, base: string | null, hash: string): Version | undefined;
   group(head: Entry): AppendGroup;
 }
@@ -111,7 +111,7 @@ function requestFor(op: Operation) {
 export function replay(view: DriveView, op: Operation, request: string): Answer | undefined {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(op.saveId))
     throw new TypeError("Use a random UUID for each save.");
-  const done = view.save(op.saveId);
+  const done = view.save(op.saveId, request, op.drive);
   if (!done) return;
   if (done.drive_id !== op.drive || done.request !== request)
     throw new Refusal("reused", "This save identifier was already used.");

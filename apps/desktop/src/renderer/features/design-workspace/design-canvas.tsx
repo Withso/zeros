@@ -65,7 +65,7 @@ import {
 } from "@zeros/protocol/design-runtime";
 
 import { designFrameRuntime, waitForDesignFrameRuntime, type DesignFrameRuntimeConnection } from "../../platform/bridge/design-frame-runtime";
-import { applyDesignNodeAction, captureDesignPendingDeletion, runDesignLayersCommand, type DesignPendingDeletion } from "./state/design-node-actions";
+import { applyDesignNodeAction, captureDesignPendingDeletion, runDesignLayersCommand, waitForDesignNodeFrames, type DesignPendingDeletion } from "./state/design-node-actions";
 import {
   designFrame,
   type DesignCanvasFrameWire,
@@ -3030,24 +3030,35 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     });
   }, [workspaceId]);
 
-  const pressWaitingKeys = useCallback((keys: KeyboardEvent[]) => {
-    // An arrow pressed after them is about what they make.
-    const later = queuedNudgeRef.current;
-    queuedNudgeRef.current = null;
-    for (const key of keys.splice(0)) viewportRef.current?.dispatchEvent(key);
-    if (later && !queuedNudgeRef.current) queuedNudgeRef.current = { ...later, follows: followedCopyRef.current ?? undefined };
+  const pressWaitingKeys = useCallback((keys: KeyboardEvent[], after: Promise<void> | null, selection?: DesignWorkspaceViewState) => {
+    const lifetime = canvasLifetimeRef.current;
+    keysAfterArrowRef.current = keys;
+    void Promise.resolve(after).then(() => {
+      if (!keys.length || keysAfterArrowRef.current !== keys) return;
+      if (lifetime !== canvasLifetimeRef.current || (selection && (!workspaceId || !designSelectionUnchangedSince(workspaceId, selection)))) {
+        keys.length = 0;
+        return;
+      }
+      for (const key of keys.splice(0)) viewportRef.current?.dispatchEvent(key);
+    });
+  }, [workspaceId]);
+
+  const nodeCommands = useRef(new AbortController());
+  const cancelWaitingCommands = useCallback(() => {
+    nodeCommands.current.abort();
+    nodeCommands.current = new AbortController();
   }, []);
 
   const duplicateSelectedNode = useCallback(
     async (duplicateMode: "copy" | "duplicate" = "duplicate"): Promise<boolean> => {
       if (!workspaceId || !folder) return false;
       try {
-        const save = applyDesignNodeAction({ workspaceId, folder, action: "duplicate", copy: duplicateMode === "copy" });
+        const save = applyDesignNodeAction({ workspaceId, folder, signal: nodeCommands.current.signal, action: "duplicate", copy: duplicateMode === "copy" });
         savedEditingSession?.retain(save);
         const copies = (await save)?.copies, { selectedNodeIds } = designWorkspaceView(workspaceId);
         return !!copies && selectedNodeIds.length === copies.length && copies.every((id) => selectedNodeIds.includes(id));
       } catch (error) {
-        toast.error(duplicateMode === "copy" ? "Couldn’t copy the element" : "Couldn’t duplicate the element", { description: errorMessage(error) });
+        toast.error(duplicateMode === "copy" ? "Couldn’t copy the element" : "Couldn’t duplicate the element", { id: `design-duplicate:${workspaceId}`, description: errorMessage(error) });
         return false;
       }
     },
@@ -3224,12 +3235,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   const boundDelete = useDesignBoundDelete(workspaceId, active);
   const { ask: askBoundDelete, confirmable: boundDeleteConfirmable } = boundDelete;
-  const deleteSelectedNode = useCallback(async (confirmed?: DesignPendingDeletion) => {
+  const deleteSelectedNode = useCallback(async (confirmed?: DesignPendingDeletion, cut?: DesignWorkspaceViewState) => {
     if (!workspaceId || !folder) return;
     // Before any branch that deletes: a confirmation must be this
     // workspace's, for the selection it asked about, on the active surface.
     if (confirmed && !boundDeleteConfirmable(confirmed)) return;
-    const selected = designWorkspaceView(workspaceId);
+    const selected = cut ?? designWorkspaceView(workspaceId);
     const frame = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(candidate => candidate.file === selected.selectedFrame);
     if (frame?.kind === "text") {
       await deleteSelectedFrame(frame);
@@ -3241,6 +3252,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const tree = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file]?.snapshot?.tree ?? [];
       const nodeIds = selected.selectedNodeIds.length ? selected.selectedNodeIds : selected.selectedNodeId ? [selected.selectedNodeId] : [];
       const controls = designDeleteBoundControls(workspaceId, frame as never, tree, nodeIds);
+      // Confirmation belongs only to the selection it describes.
+      if (controls.length && cut && !designSelectionUnchangedSince(workspaceId, cut)) return;
       const pending = controls.length ? captureDesignPendingDeletion(workspaceId) : null;
       if (pending) {
         askBoundDelete(controls, pending);
@@ -3248,11 +3261,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
     }
     try {
-      const save = applyDesignNodeAction({ workspaceId, folder, action: "delete", ...(confirmed ? { expect: confirmed } : {}) });
+      const save = applyDesignNodeAction({ workspaceId, folder, signal: nodeCommands.current.signal, action: "delete", cut, ...(confirmed ? { expect: confirmed } : {}) });
       savedEditingSession?.retain(save);
       await save;
     } catch (error) {
-      toast.error("Couldn’t delete the element", { description: errorMessage(error) });
+      toast.error("Couldn’t delete the element", { id: `design-delete:${workspaceId}`, description: errorMessage(error) });
     }
   }, [workspaceId, folder, boundDeleteConfirmable, askBoundDelete, deleteSelectedFrame, savedEditingSession]);
 
@@ -3732,10 +3745,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (resize && nudgeSelectedNode(queued.dw, queued.dh, "resize") && queued.released) finishNodeNudge();
     // An arrow still held goes on, so the other key has to be pressed again.
     if (stack.length && !nudgeGestureRef.current && nudgeSelectedNode(0, 0, stack)) finishNodeNudge();
-    if (queued.then?.length) {
-      const keys = keysAfterArrowRef.current = queued.then;
-      void Promise.resolve(nudgeCommitRef.current).then(() => pressWaitingKeys(keys));
-    }
+    if (queued.then?.length) pressWaitingKeys(queued.then, nudgeCommitRef.current, selection);
   }, [active, workspaceId, nudgeCommitVersion, selectedDescription, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge, pressWaitingKeys]);
 
   // A drag of several layers, let go while a save before it still ran.
@@ -3749,9 +3759,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // same goes for a drag that waits.
   useEffect(() => {
     if (!active || !workspaceId) return;
+    const undoKey = (keys: KeyboardEvent[]) => {
+      if (keys.pop()?.type === "keyup") keys.pop();
+    };
     return answerWaitingDesignHistory(workspaceId, (direction) => {
       if (keysAfterArrowRef.current.length) {
-        if (direction === "undo") keysAfterArrowRef.current.pop();
+        if (direction === "undo") undoKey(keysAfterArrowRef.current);
         return true;
       }
       if (dropWaitingMoveRef.current) {
@@ -3765,7 +3778,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (!queued || !isCurrentDesignPageOwner(queued.owner) || queued.lifetime !== nudgeLifetimeRef.current ||
         queued.selectionEvent !== designWorkspaceView(workspaceId).selectionEvent) return false;
       if (direction === "undo") {
-        if (queued.then?.length) queued.then.pop();
+        if (queued.then?.length) undoKey(queued.then);
         else queuedNudgeRef.current = null;
       }
       return true;
@@ -7339,7 +7352,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       return true;
     };
     keyboardCutRef.current = async () => {
-      const view = designWorkspaceView(workspaceId);
+      const view = designWorkspaceView(workspaceId), { signal } = nodeCommands.current;
       const clip = captureCopy(false);
       if (!clip) return false;
       const bridge = getActiveBridge();
@@ -7355,7 +7368,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         toast.error("Couldn’t cut the selection", { description: "It changed while it was being cut. Try again." });
         return false;
       }
-      if (!designSelectionUnchangedSince(workspaceId, view)) return false;
+      const currentCut = () => !signal.aborted && isCurrentDesignPageOwner(clip.owner) &&
+        (!!clip.nodeId || designSelectionUnchangedSince(workspaceId, view));
+      if (!currentCut()) return false;
       // Paste matches this token on the system clipboard: without it the cut
       // could not come back, so nothing is deleted.
       const written = await navigator.clipboard.writeText(`Zeros Design selection: ${clip.token}`).then(() => true, () => false);
@@ -7365,7 +7380,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       clipboardRef.current = { ...clip, cut: { source: document.source, sourceVersion: document.sourceVersion } };
       // A save that landed meanwhile would be deleted without being captured.
       const current = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(item => item.file === clip.frame.file);
-      if (current?.sourceVersion !== document.sourceVersion || !designSelectionUnchangedSince(workspaceId, view)) {
+      if (!currentCut()) return false;
+      if (current?.sourceVersion !== document.sourceVersion) {
         toast.error("Couldn’t cut the selection", { description: "It changed while it was being cut. Try again." });
         return false;
       }
@@ -7510,6 +7526,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   useEffect(() => {
     if (!active) return;
     const keyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") cancelWaitingCommands();
       // A held pointer gesture is modal and owns the keyboard while it runs, wherever
       // focus sits (a drag often starts from a Layers selection). Escape aborts it;
       // nothing else may retarget, delete, duplicate or resize the held element. An
@@ -7590,13 +7607,23 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }));
         return;
       }
+      const selectionShortcut = resolveDesignSelectionShortcut(
+        event,
+        editableTarget,
+        designSurfaceFocused && (selectedNodeIsTarget || selectedFrameIsTarget),
+      );
+      // An arrow owns its preview before it submits a save. Copy already
+      // waits for that save while keeping the clipboard gesture synchronous.
+      if (selectionShortcut && nudgeGestureRef.current) finishNodeNudge();
+      const move = waitedMoveRef.current ?? (selectionShortcut ? nudgeCommitRef.current : null);
       const arrow = queuedNudgeRef.current?.selectionEvent === shortcutView.selectionEvent ? queuedNudgeRef.current : null;
-      if ((arrow || keysAfterArrowRef.current.length || waitedMoveRef.current) && !editableTarget && designSurfaceFocused && designLayersShortcut(event) && !(arrow && !arrow.then?.length && designStackShortcut(event))) {
+      if ((arrow || keysAfterArrowRef.current.length || move) && !editableTarget && designSurfaceFocused &&
+        (designLayersShortcut(event) || selectionShortcut === "cut") && !(arrow && !arrow.then?.length && designStackShortcut(event))) {
         event.preventDefault();
         const again = new KeyboardEvent("keydown", event);
         if (!arrow) {
-          const keys = keysAfterArrowRef.current;
-          if (keys.push(again) === 1) void waitedMoveRef.current?.then(() => pressWaitingKeys(keys));
+          if (keysAfterArrowRef.current.length) keysAfterArrowRef.current.push(again);
+          else pressWaitingKeys([again], move, waitedMoveRef.current ? undefined : shortcutView);
         } else {
           arrow.released = true;
           (arrow.then ??= []).push(again);
@@ -7722,11 +7749,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         void wrapping.done.catch(error => { if (current()) toast.error("Couldn’t wrap selection in flow", { description: errorMessage(error) }); });
         return;
       }
-      const selectionShortcut = resolveDesignSelectionShortcut(
-        event,
-        editableTarget,
-        designSurfaceFocused && (selectedNodeIsTarget || selectedFrameIsTarget),
-      );
       if (selectionShortcut) {
         if (selectionShortcut === "copy") {
           if (window.getSelection()?.toString()) return;
@@ -7736,15 +7758,23 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           return;
         }
         event.preventDefault();
-        if (waitedMoveRef.current) {
-          const again = new KeyboardEvent("keydown", event);
-          void waitedMoveRef.current.then(() => viewportRef.current?.dispatchEvent(again));
-          return;
+        if (newDesignTab && workspaceId && selectionShortcut !== "cut" && shortcutView.selectedTargets.length > 1) {
+          const across = designAcrossSelection(workspaceId);
+          const checking = across && waitForDesignNodeFrames(workspaceId, across.partly.map(({ frame }) => frame), nodeCommands.current.signal);
+          if (checking) {
+            void checking.then(ready => {
+              if (!ready || !designSelectionUnchangedSince(workspaceId, shortcutView)) return;
+              if (selectionShortcut === "delete") deleteAcrossFrames();
+              else duplicateAcrossFrames();
+            }).catch(error => toast.error(selectionShortcut === "delete" ? "Couldn’t delete everything" : "Couldn’t duplicate everything", { description: errorMessage(error) }));
+            return;
+          }
         }
         if (selectionShortcut === "cut") {
+          const { signal } = nodeCommands.current;
           void keyboardCutRef.current().then(cut => {
-            if (!cut) return;
-            if (selectedNodeIsTarget) void deleteSelectedNode();
+            if (!cut || signal.aborted) return;
+            if (selectedNodeIsTarget) void deleteSelectedNode(undefined, shortcutView);
             else if (shortcutFrame) void onDeleteFrame(shortcutFrame);
           });
         } else if (selectionShortcut === "delete") {
@@ -7760,11 +7790,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return;
       }
       if (editableTarget) return;
-      const arrowShortcut =
-        ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key) &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey;
+      const arrowKey = !event.altKey && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key);
+      const arrowShortcut = arrowKey && !event.metaKey && !event.ctrlKey;
       const escapeShortcut = event.key === "Escape";
       const toolShortcut =
         !event.metaKey &&
@@ -7799,6 +7826,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         !panelControlKeepsArrows &&
         !(arrowShortcut && (keyboardTreeFocus || (keyboardSegmentFocus && !event.shiftKey)));
       if (!viewport.contains(document.activeElement) && !panelShortcutFocus) return;
+      // A second arrow may already be waiting before Duplicate. Keep any
+      // following presses on the other side of the command.
+      const waiting = arrow?.then ?? keysAfterArrowRef.current;
+      if (arrowKey && waiting.length) {
+        event.preventDefault();
+        waiting.push(new KeyboardEvent("keydown", event));
+        return;
+      }
       if (event.key === "Escape" && (nudgeGestureRef.current || queuedNudgeRef.current)) {
         event.preventDefault();
         finishNodeNudge(true);
@@ -8079,13 +8114,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     // Releases are not filtered by target: a key held on the canvas may be let
     // go inside Ask agent's composer.
     const keyUp = (event: KeyboardEvent) => {
-      if (
-        ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(
-          event.key,
-        ) &&
-        (nudgeGestureRef.current || queuedNudgeRef.current)
-      ) {
-        finishNodeNudge();
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+        const waiting = queuedNudgeRef.current?.then ?? keysAfterArrowRef.current;
+        const last = waiting.at(-1);
+        if (last?.type === "keydown" && last.key === event.key) waiting.push(new KeyboardEvent("keyup", event));
+        else if (nudgeGestureRef.current || queuedNudgeRef.current) finishNodeNudge();
       }
       if (event.code === "Space") {
         spacePressedRef.current = false;
@@ -8135,6 +8168,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     askRequested,
     deleteSelectedFrame,
     deleteAcrossFrames,
+    cancelWaitingCommands,
     deleteSelectedNode,
     duplicateAcrossFrames,
     duplicateSelectedFrame,
@@ -8209,6 +8243,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         setViewport(workspaceId, settled, canvasPageOwner);
       hitStackGenerationRef.current += 1;
       canvasLifetimeRef.current += 1;
+      cancelWaitingCommands();
       for (const retire of provisionalCopiesRef.current) retire();
       provisionalCopiesRef.current.clear();
       nudgeLifetimeRef.current += 1;
@@ -8217,7 +8252,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       setSelectionOverlaySuppressed(false);
       activateTool("select");
     },
-    [active, canvasDocumentOwner, canvasPageOwner, folder, view.directoryId, workspaceId, activateTool, finishNodeNudge, cancelPendingWheelGesture, setViewport],
+    [active, canvasDocumentOwner, canvasPageOwner, folder, view.directoryId, workspaceId, activateTool, finishNodeNudge, cancelWaitingCommands, cancelPendingWheelGesture, setViewport],
   );
 
   // Hiding keeps the host-owned draft (including IME) mounted. Only a real

@@ -1,0 +1,248 @@
+# Drive rooms in local workerd
+
+This package has no deployment configuration. The tests bind Miniflare to loopback,
+make a fresh signing key, and remove the SQLite directory after each run. The
+desktop and cloud runtimes do not connect to it.
+
+From the repository root, run `pnpm test:git apps/drive-rooms` for the shared rules,
+room tests and 30-second simulation. Run `pnpm exec tsx apps/drive-rooms/load/manual.ts`
+for two five-minute workloads followed by fault injection and cold starts. Pass
+the duration in seconds and a speed of 1 or 10 to run just one workload. Allow
+extra time to drain outstanding work, compare folders and expire old versions.
+
+## Connection
+
+The front Worker and the room both check the signed grant on a WebSocket
+upgrade for `/<drive>`. A desktop session requests one hour of access from
+`POST /v1/drive/ticket`. A Cloud boot uses `POST /v2/cloud/worker/drive/ticket`
+for its own project. The body names up to 100 projects with a kind of
+`project`, `private` or `both`. Only the server can choose the person.
+Each grant covers the machine, revision, expiry and the organization,
+storage limit and shared rules for each Drive. No machine receives person
+authority. The issuer and removal worker stay off without `DRIVE_SIGNING_KEY`.
+When configured, the issuer also needs `DRIVE_ROOM_ORIGIN` and the room
+needs the corresponding Ed25519 public key in `TICKET_KEY`.
+
+`POST /revoke` accepts only a separately signed removal. A machine ticket
+cannot authorize it. Each room closes sockets through the removed revision
+and checks that bound at admission and renewal. A trusted binding calls
+`resetAfterRestore` before resuming admission after a database rollback.
+An ordinary runtime replacement preserves the sign.
+
+Frames carry `v: 1` and a `type`. One frame holds at most 256 entries and
+1,000,000 UTF-8 bytes. Bare ping and pong are the hibernation exception.
+
+| Request | Result |
+| --- | --- |
+| hello with counter and sign | welcome with counter, sign, limits and compare |
+| save with entries | answers in order, current counter and gatherMs |
+| start with the original entries and their requested base text or null | answers |
+| got with the applied page counter | the next available changes page |
+| list with optional bin and after | files with inline texts, counter and next |
+| history with fileId and optional before | versions and next |
+| read with path or versionId | version and text |
+| renew with a fresh grant for the same machine | renewed or close |
+
+A machine that must compare lists from scratch records the initial welcome
+counter, walks the pages, then sends hello again with that counter and the new
+sign. Changes during the walk then arrive through the normal stream. A cursor
+is a high-water mark over newest files. Earlier versions superseded in the
+same interval remain in history. Only acknowledge a page after applying it.
+
+Each save, addition, deletion or restore gets a fresh UUID. Keep the UUID and
+the original operation on retry. A need result asks for the missing starting
+version. A null start preserves competing files when that text is unavailable.
+Only refusal codes cross the wire. Use the welcome limits for display.
+
+## Storage limits
+
+The private `ORGANIZATIONS` binding selects an organization from the verified
+ticket. Its room accounts for the full space granted to each Drive, including
+unused space. A Drive can grow within its reservation without another call.
+An edit to an existing text may use the additional five percent, including
+a conflict copy with a verified base. The text exception ends at 1 MB and
+the current inline transport still ends at 64 KiB. On `full` or `unavailable`,
+**keep the file on the originating computer** and keep its pending save.
+Retry `unavailable` with backoff and `full` when space is available. Reuse
+the save ID. Neither refusal consumes a receipt.
+
+Each Drive counts live heads. A batch that shrinks a Drive returns space
+immediately. Otherwise the Drive settles after a minute and recounts the
+next day. A project entering or leaving the bin queues a separate signed
+`POST /space` through the removal worker, even with no active grant.
+The room closes prior connections before releasing its reservation.
+Restore waits for space to charge its live heads before accepting writers.
+
+During cleanup each Drive reports the surviving history bytes counted in
+the bounded sweep. History shares a quarter of the plan. Small histories
+keep their bytes and the larger histories split what remains. A Drive
+over its share trims the oldest eligible versions first. Existing bulk
+deletion protections still apply.
+
+The organization reports changed Drives at most once every five minutes
+and refreshes the full snapshot daily. The server records known Drives
+in one statement and names unknown IDs for removal. HTTP 410 pauses reports
+until a newer ticket proves the organization is active again. The next
+report includes all Drives. Other failures, including missing settings,
+back off from five minutes to one hour. The room needs
+`USAGE_URL` for the server's `POST /drive/usage` route and `USAGE_KEY`, the
+base64url HMAC-SHA256 of `drive-usage-key-v1` under the server signing seed.
+Only the server holds the seed. Tests use disposable local keys and a local
+receiver. There is no deployment configuration.
+
+## What the load numbers cover
+
+The seeded agents use real local sockets. A shared initial snapshot models
+machines already synchronized at the same counter. Each machine keeps its
+own map and pending queue. Successive edits to one file on a machine use
+the preceding receipt as their base. Different machines race. The comparison
+checks every final path, version and byte, and the entire SQL counter sequence.
+It counts each original input or appended fragment by its UUID and mark.
+A merged output or a copy of the previous head created by conflict resolution
+is derived data and reported separately from incoming saves.
+
+Timing includes client gathering, delivery and catch-up. The script records
+the workerd process RSS on Linux, a periodic room round trip, the slowest
+save response and the generator event loop delay. Process RSS includes the
+runtime and its SQLite cache. It cannot measure the heap of an isolated room.
+Service counts model cached ticket issuance and one organization size report
+per five minutes. One business statement serves an ordinary ticket renewal and one serves a size report. Authentication and the removal worker are separate.
+
+Clock jumps, rollback and disconnect cases use a separate room, outside
+the latency sample. The test harness alone can seed tables, inspect original
+fragments, advance the save clock and restore a saved database. The cold list
+uses 100,000 small notes. No public network latency, external storage or
+desktop file I/O is included.
+
+## Populated room measurements
+
+Run `pnpm exec tsx apps/drive-rooms/load/measure.ts` on a local machine. The
+test fixture writes two million receipts and one million versions directly
+into an isolated database. Each of 10,000 files starts with 100 small
+versions. Each receipt page uses the real binary encoding with 900 uniformly
+spaced keys. The space figure includes SQLite overhead. The separate receipt
+test exercises splits and a common UUID prefix through the normal write path.
+
+The timer for startup starts after replacement of the local runtime and
+includes the first call into the room. A real save dated 29 days earlier
+is repeated after that replacement. Row counts come from SQL cursors.
+The cleanup measurement includes one page of versions and four pages of
+receipts. The trim measurement starts at the deletion pass with a cutoff
+that forces real deletions. The room tests exercise both passes end to end.
+
+Run the two five-minute tests separately on Linux.
+
+```sh
+pnpm exec tsx apps/drive-rooms/load/parallel.ts 300 1
+pnpm exec tsx apps/drive-rooms/load/parallel.ts 300 10
+```
+
+Both commands use loopback WebSockets to Miniflare. Add `fresh` for a
+comparison without the extra history. Four Node processes each run 16
+machines. Each machine has its own clock for gathering outstanding saves.
+At normal speed the controller replaces the runtime halfway through the
+test. The rush keeps the room running and checks catch-up after the last
+batch. A missing peer observation remains in the percentile denominator.
+The final comparison checks each folder against its peers and a digest of
+the room's complete list. The save audit starts at the initial counter.
+
+The output separates client and controller CPU time from workerd CPU time
+measured with Linux process counters. Inbound messages include hello, save
+packages, explicit reads and acknowledgements. Hourly figures scale the
+timed traffic and allow one hello per machine. The initial list, audit,
+comparison and later expiry are outside those counts. Lifetime write costs
+including cleanup are checked separately in the room tests. The 1,200 saves
+per minute per machine allow a full first upload of 10,000 files in just
+over eight minutes at a steady rate. Revisit this limit for DC-6.
+
+### Reading the counters
+
+The measurement command also uploads 10,000 small files in 64 packages to
+an empty room using the normal save path. This is separate from the direct
+seed and the timed run. It counts SQL work, without a fleet-wide download
+or an idle period waiting for retention.
+
+By default the clients keep the aligned schedule, including when the room
+asks for ten-second batches. Add `spread` to try a separate time slot for
+each group of machines. The final tick flushes pending work in both cases. The run
+checks two times against one minute. `catchupMs` starts when the last client
+sends its final batch, including time waiting for that answer. `drainMs`
+starts at the scheduled end, so a generator falling behind cannot mask
+a backlog. Both end after all machines reach the final counter. The
+comparison and history audit run afterwards. A null percentile means too
+few peers saw individual writes before subsequent edits replaced them in a
+page. Only the normal run has a latency target.
+
+### Local sample on 29 December 2026
+
+The populated fixture occupied 51.2 bytes per ordinary receipt. Two runs
+measured 35.6–49.7 ms to open, 11.0–12.2 ms to save, 3.7–22.1 ms to retry,
+2.9–4.0 ms to retry a 29-day-old save, 9.9–12.8 ms to clean one page and
+7.6–8.3 ms to trim one page. Each save or retry read five SQL rows.
+Neither retry wrote a row. The two maintenance calls read 164 and 240 rows.
+
+| Five minutes, 64 machines | Normal | Rush, aligned | Rush, staggered |
+| --- | ---: | ---: | ---: |
+| Saves audited once | 5,000 | 50,000 | 50,000 |
+| Checked reads | 250 | 2,500 | 2,500 |
+| Seconds past scheduled end | 0.27 | 10.02 | 39.47 |
+| workerd CPU seconds | 17.48 | 169.47 | 183.78 |
+| Four clients, total CPU seconds | 30.03 | 135.60 | 164.94 |
+| Controller CPU seconds | 2.04 | 0.99 | 1.19 |
+| Longest room probe in seconds | 0.15 | 5.03 | 7.65 |
+| Peak workerd RSS in MiB | 358 | 409 | 406 |
+
+All folders matched. At normal speed p95 was 1.226 s and p99 was 1.271 s.
+The runtime replacement and reconnect took 0.81 s. A second normal run
+measured 1.250 s at p95, 1.310 s at p99, a 1.41 s reconnect and 285,052
+inbound messages per hour. The rush had no restart.
+The aligned rush saw up to 95 ms of client event loop delay while a save
+answer took up to 4.52 s. Room delivery merits further profiling. Staggering
+raised acknowledgement traffic from 19,136 to 26,816 messages and did not
+improve the measured drain time. These runs shared a Linux VM with other
+work, so the difference cannot be attributed to scheduling alone.
+
+At normal speed the clients sent 4,235 save packages, 19,200 acknowledgements
+and 250 reads in five minutes. With 64 initial hellos and no restart, this
+projects to 284,284 inbound messages per hour. The timed run wrote 20,000
+rows and read 89,649 rows, equivalent to 240,000 writes and about 1.08
+million reads per hour at the same rate of restarts. The separate initial
+upload took 40,343 writes and 50,784 reads. Budget for that upload once,
+plus retention, reconnects and any full comparisons. These are counts from
+local execution and estimates for longer runs. No hosted service was used.
+
+
+A separate 100-second CPU profile of 16,666 aligned rush saves sampled
+SQLite execution in 56% of active stacks. Receipt page lookup accounted
+for 28%, receipt flush for 22%, and delivery for 15%, including 10% in
+page construction. These overlap. Reusing each receipt page within the
+transaction cut one read per save but changed total workerd CPU only
+from 45.82 to 45.38 seconds. Neither this extra buffer nor a second file
+cache was retained. The longer run includes more time under the brake
+and a longer shared log, so these proportions are approximate.
+
+## One active Drive with storage accounting
+
+Run `pnpm exec tsx apps/drive-rooms/load/parallel.ts 60 1 --sizes` locally.
+Two aligned one-minute runs used 50 machines, 1,000 agents and a 10 GB
+limit. Each started with one million versions and two million receipts,
+restarted workerd halfway through, and delivered all 1,000 saves to the
+other 49 machines. No save was lost or counted twice.
+
+| Per active Drive in one minute | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| Incoming WebSocket messages, including 100 hellos | 4,150 | 4,050 |
+| Calls to the organization for reservations and returns | 19 | 22 |
+| Drive SQL rows read / written | 45,904 / 4,000 | 45,922 / 4,000 |
+| Drive key reads / writes | 1,059 / 22 | 1,062 / 22 |
+| Organization SQL rows and keys read / written | 166 / 55 | 190 / 61 |
+| Total reads / writes | 47,129 / 4,077 | 47,174 / 4,083 |
+| Delivery p95 / p99 in milliseconds | 1,248 / 1,393 | 1,965 / 4,074 |
+| Restart in milliseconds | 891 | 3,609 |
+
+The measurements include the restart and recount. For longer projections,
+count that cost per restart. The initial upload, final audit, alarm operations
+and test probes are outside the row counts. The harness issued 50 local
+tickets once and reused them on restart. No five-minute report came due.
+Budget one server request and one statement per changed organization per
+five minutes plus the daily refresh, which uses the same reporting window.

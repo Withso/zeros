@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0396_drive_tickets.sql": {
+    "privilege-tightening": [`REVOKE ALL ON FUNCTION end_drive_access() FROM PUBLIC;`],
+  },
   "0395_organization_limits.sql": {
     "privilege-tightening": [
       `REVOKE ALL ON organization_cloud_usage, organization_limit_notes FROM PUBLIC, zeros_app;`,
@@ -14,7 +17,7 @@ const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[
       `REVOKE ALL ON FUNCTION record_usage(uuid,text,uuid,numeric,timestamptz) FROM PUBLIC;`,
     ],
   },
-  "0397_cloud_v2_small_backups.sql": {
+  "0399_cloud_v2_small_backups.sql": {
     "privilege-tightening": [`REVOKE ALL ON FUNCTION retire_cloud_v2_small_backups() FROM PUBLIC;`],
   },
   "0390_cloud_awake_observations.sql": {

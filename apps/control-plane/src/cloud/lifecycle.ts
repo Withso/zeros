@@ -1322,7 +1322,10 @@ export class CloudV2Lifecycle {
         let sandboxId = workspace.boatSandboxId;
         if (workspace.restorePending && !sandboxId) sandboxId = await this.replacement(workspace, undefined, { find: true });
         // A retry's fork first: finding one whose reply was lost needs its source.
-        if (workspace.checkpointRetryFork) await this.removeFork(workspace, workspace.checkpointRetryFork);
+        if (workspace.checkpointRetryFork && !await this.removeFork(workspace, workspace.checkpointRetryFork)) {
+          await store.defer(workspace.id, "deleting", MAINTENANCE_SCAN_MS);
+          return;
+        }
         const kept = await store.keptMachinesForDeletion(workspace.id);
         for (const machine of kept) {
           await deleteBoatMachine(compute, machine, workspaceMachine(workspace, "workspace"));
@@ -1422,9 +1425,12 @@ export class CloudV2Lifecycle {
    * Resolves whether a wake was claimed. */
   private async maintenanceWake(): Promise<boolean> {
     const { store, compute } = this.deps, attempt = randomUUID();
-    const row = await store.claimMaintenanceWake({ attempt, perHour: this.deps.maintenancePerHour ?? CLOUD_V2_MAINTENANCE_PER_HOUR,
+    const row = await store.claimMaintenanceWake({ attempt, ...(compute.freeStarts ? { freeStarts: compute.freeStarts } : {}),
+      perHour: this.deps.maintenancePerHour ?? CLOUD_V2_MAINTENANCE_PER_HOUR,
       perDay: this.deps.maintenancePerDay ?? CLOUD_V2_MAINTENANCE_PER_DAY, staleMs: CLOUD_V2_MAINTENANCE_STALE_MS, excludeIds: [...this.inFlight.keys()] });
     if (!row) return false;
+    if (row.maintenanceWake.urgent) this.deps.logger?.warn(
+      `[cloud-v2] day 12 maintenance wake proceeds regardless of start price workspace=${row.id.slice(0, 8)}`);
     const vm = row.boatSandboxId!, start = this.deps.now?.() ?? Date.now();
     const asked = row.maintenance ? Date.parse(row.maintenance.startedAt) : start;
     let resumeMs: number | undefined;
@@ -1905,7 +1911,7 @@ export class CloudV2Lifecycle {
     if (!row) return false;
     const { retry } = row;
     // A fork an earlier attempt may have left goes first, whatever comes next.
-    if (row.checkpointRetryFork) await this.removeFork(row, row.checkpointRetryFork);
+    if (row.checkpointRetryFork && !await this.removeFork(row, row.checkpointRetryFork)) return false;
     const source = row.boatSandboxId;
     if (row.state !== "stopped" || !source || row.restorePending || row.checkpoint?.stopGeneration === row.stopGeneration) {
       await store.checkpointRetryNext(row.id, retry.generation, { done: true });
@@ -1944,6 +1950,12 @@ export class CloudV2Lifecycle {
       if (next >= until) await this.retriesExhausted(row, retry, "checkpoint_failed");
       else await store.checkpointRetryNext(row.id, retry.generation, { at: new Date(next) });
       return true;
+    }
+    // Only beginCheckpointFork spends an attempt and maintenance budget.
+    const price = this.deps.compute.freeStarts;
+    if (price && !await price.allow()) {
+      await store.checkpointRetryNext(row.id, retry.generation, { at: new Date(now + MAINTENANCE_SCAN_MS) });
+      return false;
     }
     const attempt = randomUUID();
     // Boat names every fork after its source. Recording that name, and asking
@@ -2008,12 +2020,13 @@ export class CloudV2Lifecycle {
 
   /** Deletes a retry's fork, finding it by its request first when the reply
    * never arrived. Throws, keeping the record, while Boat cannot confirm. */
-  private async removeFork(workspace: CloudV2LifecycleWorkspace, fork: CloudV2CheckpointFork): Promise<void> {
+  private async removeFork(workspace: CloudV2LifecycleWorkspace, fork: CloudV2CheckpointFork): Promise<boolean> {
     const { compute, store } = this.deps;
     let sandboxId = fork.sandboxId;
     if (!sandboxId) {
       if ((this.deps.now?.() ?? Date.now()) - Date.parse(fork.requestedAt) < CREATE_KEY_MS) {
-        // The same key returns the fork it made, if it made one.
+        // A replay can itself make a machine if the first request never arrived.
+        if (compute.freeStarts && !await compute.freeStarts.allow()) return false;
         try { ({ sandboxId } = await compute.fork(fork.source, { ...workspaceMachine(workspace, "backup-copy"), key: forkKey(workspace.id, fork.attempt), ...(fork.name ? { name: fork.name } : {}), ttlSeconds: FORK_TTL_SECONDS })); }
         catch (error) { if (!neverCreated(error)) throw error; }
       // With ready copies many VMs share one fork name, so a name could find
@@ -2028,6 +2041,7 @@ export class CloudV2Lifecycle {
     }
     if (sandboxId) await deleteBoatMachine(compute, sandboxId, workspaceMachine(workspace, "backup-copy"));
     await store.checkpointForkGone(workspace.id, fork.attempt);
+    return true;
   }
 
   /** Boat accepts a stop and archives the VM afterwards, and can still fail
