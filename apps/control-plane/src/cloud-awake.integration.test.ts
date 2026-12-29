@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { BoatApiClient } from "./cloud/boat-client.js";
+import { BoatCloudV2Compute } from "./cloud/boat.js";
+import { CloudMachineSizes } from "./cloud/machine-sizes.js";
 import { withSystemTx, withUserTx } from "./db.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 
@@ -25,6 +28,147 @@ database("Cloud awake periods", () => {
     await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
       VALUES($1,$2,$3,'Shared','demo/project','topic','main','creating')`, [id, org, owner]);
     await pool.query("INSERT INTO cloud_v2_prompt_chats(workspace_id,chat_id) VALUES($1,'chat')", [id]);
+  });
+
+  it("restricts observations to the system and to one live boot, with a shared five-minute gate", async () => {
+    await run();
+    const [period] = await periods();
+    const boot = period.worker_boot_id;
+    for (const sql of ["cloud_awake_seen($1,$2)", "cloud_awake_stopped($1,'sandbox-one',now())", "cloud_awake_cpus($1,'sandbox-one',8)"]) {
+      await expect(withUserTx(pool, owner, tx => tx.query("SELECT " + sql, sql.includes("$2") ? [id, boot] : [id])))
+        .rejects.toMatchObject({ code: "42501" });
+    }
+    const clocks = async () => (await pool.query("SELECT updated_at,active_at,machine_person_activity_at FROM cloud_v2_workspaces WHERE id=$1", [id])).rows;
+    const before = await clocks();
+    const seen = async (proof: string) => (await withSystemTx(pool, tx => tx.query("SELECT cloud_awake_seen($1,$2) AS ok", [id, proof]))).rows[0].ok;
+    expect(await seen(randomUUID())).toBe(false);
+    expect((await Promise.all([seen(boot), seen(boot)])).sort()).toEqual([false, true]);
+    expect((await periods())[0].last_seen_at).toBeInstanceOf(Date);
+    await pool.query("UPDATE cloud_awake_periods SET last_seen_at=now()-interval '5 minutes' WHERE workspace_id=$1", [id]);
+    expect(await seen(boot)).toBe(true);
+    expect(await clocks()).toEqual(before);
+    await change("state='stopping'");
+    expect(await seen(boot)).toBe(false);
+    await run();
+    expect(await seen(boot)).toBe(false);
+    expect((await periods())[1].last_seen_at).toBeNull();
+  });
+
+  it("confirms only the observed open period and dates just the last stopped disk once", async () => {
+    const stopped = async (at: Date | null) => (await withSystemTx(pool, tx =>
+      tx.query("SELECT cloud_awake_stopped($1,'sandbox-one',$2) AS ok", [id, at]))).rows[0].ok;
+    const confirm = async (period: string, size: number, machine = "sandbox-one") => (await withSystemTx(pool, tx =>
+      tx.query("SELECT cloud_awake_cpus($1,$2,$3) AS ok", [period, machine, size]))).rows[0].ok;
+    await run();
+    const [first] = await periods();
+    expect(await confirm(first.id, 8, "other")).toBe(false);
+    expect(await confirm(first.id, 3)).toBe(false);
+    expect(await confirm(first.id, 4)).toBe(true);
+    expect(await confirm(first.id, 8)).toBe(false);
+    expect(await stopped(new Date())).toBe(false);
+    await change("state='stopped'");
+    const old = (await pool.query("SELECT clock_timestamp() AS at")).rows[0].at;
+    await run();
+    expect(await stopped(old)).toBe(false);
+    const second = (await periods())[1];
+    expect(await confirm(second.id, 8)).toBe(true);
+    await change("state='stopped'");
+    expect(await stopped(null)).toBe(false);
+    expect(await stopped(old)).toBe(false);
+    const at = new Date(Date.now() + 1000);
+    expect(await stopped(at)).toBe(true);
+    expect(await stopped(new Date(at.getTime() + 1000))).toBe(false);
+    await run();
+    const third = (await periods())[2];
+    await change("state='stopped'");
+    expect(await confirm(third.id, 8)).toBe(false);
+    expect(await periods()).toMatchObject([
+      { cpus: 4, cpus_confirmed: true, boat_stopped_at: null },
+      { cpus: 8, cpus_confirmed: true, boat_stopped_at: at },
+      { cpus: 4, cpus_confirmed: false, boat_stopped_at: null },
+    ]);
+  });
+
+  it("accounts for the actual size again on restart and reassignment, then shrinks on removal", async () => {
+    const inspect = vi.fn(async () => ({ name: null, state: "running", cpus: 8 }));
+    const listed = new CloudMachineSizes(pool, { inspect }, new Set([org]));
+    const removed = new CloudMachineSizes(pool, { inspect }, new Set());
+    const size = (policy: CloudMachineSizes) => policy.resumeType(id, org, "sandbox-one");
+    expect(await size(listed)).toBe("large");
+    expect(await size(removed)).toBeUndefined();
+    await run();
+    await removed.confirm(id);
+    expect(inspect).not.toHaveBeenCalled();
+    await change("state='stopped'");
+    await run();
+    await listed.confirm(id);
+    await change("worker_boot_id=gen_random_uuid()");
+    await listed.confirm();
+    await pool.query("UPDATE cloud_v2_workspaces SET creator_user_id=$2 WHERE id=$1", [id, other]);
+    await removed.confirm();
+    expect(inspect).toHaveBeenCalledTimes(3);
+    await change("state='stopped'");
+    expect(await size(removed)).toBe("default");
+    expect(await removed.resumeType(id, org, "new-machine")).toBeUndefined();
+    inspect.mockResolvedValue({ name: null, state: "running", cpus: 4 });
+    await run();
+    await removed.confirm(id);
+    await change("state='stopped'");
+    expect(await size(removed)).toBeUndefined();
+    expect((await periods()).map(p => [p.cpus, p.cpus_confirmed])).toEqual([[4,false],[8,true],[8,true],[8,true],[4,true]]);
+  });
+
+  it("confirms four on a refused large wake, then eight when the old disk cannot shrink", async () => {
+    const fetcher = vi.fn<typeof fetch>(), warn = vi.fn();
+    const client = new BoatApiClient({ apiKey: "synthetic-unused-key", timeoutMs: 1000, fetch: fetcher });
+    const compute = new BoatCloudV2Compute(client, undefined, undefined, { channel: "alpha", largeMachines: new Set([org]), warn });
+    const large = new CloudMachineSizes(pool, compute, new Set([org]));
+    const smaller = new CloudMachineSizes(pool, compute, new Set());
+    const machine = "bx_source12";
+    await change("state='stopped',boat_sandbox_id='bx_source12'");
+    const wake = async (sizes: CloudMachineSizes, cpus: number) => {
+      fetcher.mockResolvedValueOnce(Response.json({ ok: true }))
+        .mockResolvedValueOnce(Response.json({ ok: true, sandbox: { id: machine, state: "running", vcpu: cpus } }));
+      await compute.resume(machine, 600, await sizes.resumeType(id, org, machine));
+      await change("state='running', worker_boot_id=gen_random_uuid()");
+      await sizes.confirm(id);
+      await change("state='stopped'");
+    };
+    fetcher.mockResolvedValueOnce(Response.json({ ok: false, code: "machine_class_plan_required" }, { status: 403 }));
+    await wake(large, 4);
+    await wake(large, 8);
+    fetcher.mockResolvedValueOnce(Response.json({ ok: false, code: "type_too_small" }, { status: 409 }));
+    await wake(smaller, 8);
+    expect(fetcher.mock.calls.flatMap(([, init]) => init?.body ? [JSON.parse(String(init.body)).type] : []))
+      .toEqual(["large", "default", "large", "default", undefined]);
+    expect((await periods()).map(p => [p.cpus, p.cpus_confirmed])).toEqual([[4,true],[8,true],[8,true]]);
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("leaves missing, late and locked observations provisional", async () => {
+    const warn = vi.fn();
+    const inspect = vi.fn(async (): Promise<{ name: null; state: string; cpus?: number }> => ({ name: null, state: "running" }));
+    const sizes = new CloudMachineSizes(pool, { inspect }, new Set([org]), warn);
+    await run();
+    await sizes.confirm(id);
+    expect((await periods())[0].cpus_confirmed).toBe(false);
+    inspect.mockImplementationOnce(async () => {
+      await change("worker_boot_id=gen_random_uuid()");
+      return { name: null, state: "running", cpus: 8 };
+    });
+    await sizes.confirm(id);
+    expect((await periods()).every(row => !row.cpus_confirmed)).toBe(true);
+    inspect.mockResolvedValue({ name: null, state: "running", cpus: 4 });
+    const locker = await pool.connect();
+    try {
+      await locker.query("BEGIN");
+      await locker.query("SELECT id FROM cloud_awake_periods WHERE workspace_id=$1 AND ended_at IS NULL FOR UPDATE", [id]);
+      await sizes.confirm(id);
+      expect(warn).toHaveBeenCalledOnce();
+      expect((await periods())[1].cpus_confirmed).toBe(false);
+    } finally { await locker.query("ROLLBACK"); locker.release(); }
+    await sizes.confirm(id);
+    expect((await periods())[1]).toMatchObject({ cpus: 4, cpus_confirmed: true });
   });
 
   it("opens before first use, keeps both first facts independently and closes on stopping", async () => {

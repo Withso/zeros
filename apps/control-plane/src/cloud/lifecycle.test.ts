@@ -61,7 +61,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
   retention?: boolean; checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
   runtimeForWorkspace?: CloudV2LifecycleDeps["runtimeForWorkspace"]; bootEnv?: CloudV2LifecycleDeps["bootEnv"]; builds?: CloudV2LifecycleDeps["builds"]; recovery?: CloudV2LifecycleDeps["recovery"];
   authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; commandWaits?: CloudV2LifecycleDeps["commandWaits"]; logs?: true;
-  readyCopies?: CloudV2LifecycleDeps["readyCopies"]; repositories?: CloudV2LifecycleDeps["repositories"];
+  machineSizes?: CloudV2LifecycleDeps["machineSizes"]; readyCopies?: CloudV2LifecycleDeps["readyCopies"]; repositories?: CloudV2LifecycleDeps["repositories"];
   checkouts?: CloudV2LifecycleDeps["checkouts"]; submoduleToken?: CloudV2LifecycleDeps["submoduleToken"];
   claimExecutionRestore?: CloudV2LifecycleDeps["claimExecutionRestore"]; wakeBreaker?: true; sandboxName?: CloudV2LifecycleDeps["sandboxName"]; workerWatchdog?: true } = {}) {
   const retries = [...options.retries ?? []];
@@ -149,6 +149,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
   const lifecycle = new CloudV2Lifecycle({
     ...(options.recovery ? { recovery: options.recovery } : {}),
     store, compute, now: options.now ?? (() => NOW), sleep: options.sleep ?? (async () => {}), fastWake: options.fastWake === true,
+    ...(options.machineSizes ? { machineSizes: options.machineSizes } : {}),
     ...(options.starts ? { starts: options.starts } : {}),
     ...(options.portKeyVersion ? { portKeyVersion: options.portKeyVersion } : {}), ...(options.assertExecution ? { assertExecution: options.assertExecution } : {}),
     ...(options.retention ? { retention: true } : {}),
@@ -1940,6 +1941,23 @@ describe("cloud v2 lifecycle", () => {
     expect(f.compute.resume).toHaveBeenCalledExactlyOnceWith("bx_new1");
     expect(f.compute.create).toHaveBeenCalledOnce();
     expect(f.compute.fork).not.toHaveBeenCalled();
+  });
+
+  it("asks to resize the original disk only during a workspace wake, without waiting on accounting", async () => {
+    const machineSizes = { resumeType: vi.fn(async () => "large" as const), confirm: vi.fn(() => new Promise<void>(() => {})) };
+    const f = setup([workspace("starting", { boatSandboxId: "bx_abc1" })], { machineSizes });
+    await f.lifecycle.tick();
+    expect(machineSizes.resumeType).toHaveBeenCalledWith(WS, "org", "bx_abc1");
+    expect(f.compute.resume).toHaveBeenCalledExactlyOnceWith("bx_abc1", undefined, "large");
+    expect(f.compute.delete).not.toHaveBeenCalled();
+    expect(f.compute.create).not.toHaveBeenCalled();
+    expect(f.compute.fork).not.toHaveBeenCalled();
+    expect(f.compute.exec).toHaveBeenCalledTimes(2);
+    expect(machineSizes.confirm).toHaveBeenCalledOnce();
+    const stopping = setup([workspace("stopping", { boatSandboxId: "bx_abc1" })], { machineSizes });
+    await stopping.lifecycle.tick();
+    expect(stopping.compute.stop).toHaveBeenCalledOnce();
+    expect(machineSizes.resumeType).toHaveBeenCalledOnce();
   });
 
   it("resumes a stopped VM and delivers a fresh credential on every retry", async () => {
