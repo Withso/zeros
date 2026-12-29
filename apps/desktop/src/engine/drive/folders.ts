@@ -401,17 +401,15 @@ export class DriveFolders {
         const recorded = this.db
           .prepare(
             `INSERT OR IGNORE INTO drive_turns
-          SELECT ?,?,?,?,? WHERE EXISTS (
-            SELECT 1 FROM drive_files f JOIN drive_versions v ON v.file_id=f.id
-            WHERE f.drive_id=? AND f.change>? AND v.change>? AND v.change<=? AND v.chat_id=?
-          )`,
+             SELECT ?,?,v.file_id,v.number,? FROM drive_files f INDEXED BY drive_changes
+             CROSS JOIN drive_versions v ON v.file_id=f.id
+             WHERE f.drive_id=? AND f.change>? AND v.change>? AND v.change<=? AND v.chat_id=?
+               AND v.kind NOT IN ('merged','beside')`,
           )
           .run(
             turn.chatId,
             turn.turnId,
-            boundary.drive,
             boundary.counter + 1,
-            last,
             boundary.drive,
             boundary.counter,
             boundary.counter,

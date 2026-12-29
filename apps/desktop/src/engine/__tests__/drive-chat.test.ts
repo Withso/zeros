@@ -23,8 +23,10 @@ const edit = async (text: string, chatId = "one") =>
   ).newest!;
 const record = (chat: string, from: number, to: number) =>
   openZerosDb()
-    .prepare("INSERT OR REPLACE INTO drive_turns VALUES (?, 'turn', ?, ?, ?)")
-    .run(chat, drive, from + 1, to);
+    .prepare(
+      "INSERT OR REPLACE INTO drive_turns SELECT ?, 'turn',file_id,number,? FROM drive_versions WHERE chat_id=? AND change BETWEEN ? AND ?",
+    )
+    .run(chat, from + 1, chat, from + 1, to);
 const changes = async (chatId = "one") => {
   if (chatId !== "right") record(chatId, 0, store().details(drive)!.counter);
   const answer = await handleDrive("drive.chatChanges", { chatId, turnId: "turn" }, true);
@@ -103,4 +105,14 @@ it("uses the second writer's own save as the endpoint of a merge", async () => {
   expect(list).toMatchObject([{ before: original.id, after: result.saved!.id }]);
   await undo(list[0]);
   expect(await read()).toBe("heading\nbody\nleft\n");
+});
+
+it("looks up the chat's versions without scanning other writers", async () => {
+  const { turnChangesQuery } = await import("../drive/chat");
+  const plan = openZerosDb()
+    .prepare("EXPLAIN QUERY PLAN " + turnChangesQuery)
+    .all("none", null, null) as { detail: string }[];
+  const steps = plan.map((row) => row.detail);
+  expect(steps).toContainEqual(expect.stringMatching(/SEARCH t USING PRIMARY KEY .*chat_id=/));
+  expect(steps).toContainEqual(expect.stringMatching(/SEARCH v USING INDEX .*file_id=.*number=/));
 });

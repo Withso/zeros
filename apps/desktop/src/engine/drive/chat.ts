@@ -15,6 +15,13 @@ function describe(path: string, before: Version | undefined, after: Version): Dr
   };
 }
 type Edit = Version & { turn_id: string; path: string; first_change: number };
+export const turnChangesQuery = `SELECT v.*,t.turn_id,t.first_change,f.path FROM drive_turns t
+    CROSS JOIN drive_versions v ON v.file_id=t.file_id AND v.number=t.number AND v.chat_id=t.chat_id
+    JOIN drive_files f ON f.id=t.file_id
+    JOIN drives d ON d.id=f.drive_id AND d.organization_id IS NULL
+    WHERE t.chat_id=? AND (? IS NULL OR t.turn_id=?) AND v.kind NOT IN ('merged','beside')
+    AND EXISTS (SELECT 1 FROM drive_projects p JOIN repos r ON r.canonical_id=p.canonical_id WHERE p.drive_id=d.id AND r.hidden=0)
+    ORDER BY t.first_change,t.turn_id,v.file_id,v.change`;
 export async function chatChanges(
   store: DriveStore,
   chat: string,
@@ -23,20 +30,7 @@ export async function chatChanges(
   const db = openZerosDb();
   // Resolve the immutable save, not the merged head. A merge has two
   // writers, while its second parent is exactly this writer's input.
-  const rows = db
-    .prepare(
-      `SELECT v.*,t.turn_id,t.first_change,f.path FROM drive_versions v
-    CROSS JOIN drive_files f ON f.id=v.file_id
-    CROSS JOIN drives d ON d.id=f.drive_id AND d.organization_id IS NULL
-    CROSS JOIN drive_turns t ON t.chat_id=v.chat_id AND t.drive_id=d.id
-      AND t.first_change=(SELECT max(first_change) FROM drive_turns
-        WHERE chat_id=v.chat_id AND drive_id=d.id AND first_change<=v.change)
-      AND t.last_change>=v.change
-    WHERE v.chat_id=? AND (? IS NULL OR t.turn_id=?) AND v.kind NOT IN ('merged','beside')
-    AND EXISTS (SELECT 1 FROM drive_projects p JOIN repos r ON r.canonical_id=p.canonical_id WHERE p.drive_id=d.id AND r.hidden=0)
-    ORDER BY t.first_change,t.turn_id,v.file_id,v.change`,
-    )
-    .all(chat, turn ?? null, turn ?? null) as Edit[];
+  const rows = db.prepare(turnChangesQuery).all(chat, turn ?? null, turn ?? null) as Edit[];
   const changes: (DriveChatChange & { turnId: string })[] = [];
   const mixed = db.prepare(`SELECT 1 FROM drive_additions WHERE file_id=? AND number=? AND
     (json_extract(snapshot,'$.chat_id') IS NOT ? OR json_extract(snapshot,'$.change')<?) LIMIT 1`);
