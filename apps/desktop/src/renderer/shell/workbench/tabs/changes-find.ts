@@ -109,6 +109,8 @@ export class ChangesFind {
   private refresh?: ReturnType<typeof setTimeout>;
   private lastScan = 0;
   private matches = empty();
+  private fileOrder: string[] = [];
+  private revealed = false;
   private index = 0;
   private searching = false;
   private recount = false;
@@ -128,6 +130,7 @@ export class ChangesFind {
   find(text: string) {
     this.query = parseFindQuery(text);
     this.matches = empty();
+    this.revealed = false;
     this.index = 0;
     this.wrapBack = false;
     this.start(true);
@@ -168,6 +171,7 @@ export class ChangesFind {
     if (this.wrapBack || !total) return;
     this.index = (this.index + direction + total) % total;
     this.emit();
+    this.revealed = true;
     this.reveal(this.current!);
   }
 
@@ -180,19 +184,27 @@ export class ChangesFind {
     const matches = empty();
     const { files, layout } = source;
     let deadline = performance.now() + SCAN_SLICE_MS;
-    let revealed = false;
     const publish = (done: boolean) => {
       if (!navigate && !done) return;
-      const first = navigate && !revealed && !this.recount && !this.wrapBack && matches.total > 0;
+      const first = navigate && !this.revealed && !this.recount && !this.wrapBack && matches.total > 0;
       const last = done && this.wrapBack && matches.total > 0;
+      const previous = !navigate && this.revealed ? this.current : undefined;
+      const removed = previous && matches.total > 0 && !files.some(file => file.path === previous.id);
       if (last) this.index = matches.total - 1;
-      else if (!navigate) this.index = Math.max(0, relocate(matches, this.current));
-      if (done) this.wrapBack = false;
+      else if (removed) {
+        // Earlier files may have gained hits, so the old match number isn't a position in the list.
+        const after = new Set(this.fileOrder.slice(this.fileOrder.indexOf(previous.id) + 1));
+        this.index = matches.lines.find(line => after.has(line.id))?.first ?? matches.total - 1;
+      } else if (!navigate) this.index = Math.max(0, relocate(matches, this.current));
+      if (done) {
+        this.wrapBack = false;
+        this.fileOrder = files.map(file => file.path);
+      }
       this.matches = matches;
       this.searching = !done;
       this.emit();
-      if (first || last) {
-        revealed = true;
+      if (first || last || removed) {
+        this.revealed = true;
         this.reveal(this.current!);
       }
     };
@@ -228,7 +240,7 @@ export class ChangesFind {
             deadline = performance.now() + SCAN_SLICE_MS;
           }
         }
-        if (navigate && !revealed && matches.total) publish(false);
+        if (navigate && !this.revealed && matches.total) publish(false);
       }
       if (offset + BATCH_SIZE < files.length && performance.now() >= deadline) {
         publish(false);

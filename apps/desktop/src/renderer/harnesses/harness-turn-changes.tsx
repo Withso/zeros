@@ -71,7 +71,7 @@ ${" "}
    const user = await requireOwner(request);
 -  await removeUser(user.id);
 +  await deleteUser(user.id);
-   return json({ ok: true });
+   return json({ ok: true${path === "src/users/users.ts" ? ", done: true" : ""} });
  }
 `;
 };
@@ -107,9 +107,9 @@ for (const record of [turn, nextTurn]) turnRowCache.setData(turnRowKey(chatId, r
 const initial = defaultScopeFor(root);
 useWorkspaceStore.setState({ activeChatId: null, activePage: "workspace", newAgentFolder: root,
   workbenchByScope: { [root]: { ...initial, activeId: initial.tabs.find(tab => tab.type === (find ? "changes" : "files"))!.id } } });
-let removeFirst: () => void;
+let removeFile: (path: string) => void;
 Object.assign(window, { __turnChanges: {
-  removeFirst: () => removeFirst(),
+  removeFile: (path: string) => removeFile(path),
   state: () => useWorkspaceStore.getState().workbenchByScope[root],
   filter: () => getChangesFilter(root), requests: () => requests,
 } });
@@ -146,8 +146,8 @@ function Fixture() {
   const changes = state.tabs.find(tab => tab.type === "changes")!;
   const reviewing = state.activeId === changes.id;
   const [generation, setGeneration] = useState(0);
-  removeFirst = () => {
-    turn.files = turn.files.slice(1);
+  removeFile = path => {
+    turn.files = turn.files.filter(file => file.path !== path);
     setGeneration(value => value + 1);
   };
   if (find) return <TooltipProvider><DiffWorkerPoolProvider>

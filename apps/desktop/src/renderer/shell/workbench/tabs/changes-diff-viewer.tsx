@@ -808,8 +808,8 @@ export function ChangesDiffViewer({
     },
     [active, collapsed, cwd, scroller, scrollKey, setTrailingScrollRange],
   );
-  const commentAtHit = useRef<CodeViewLineSelection | null>(null);
-  const lastNavigation = useRef<{ selected: string; request: number } | null>(
+  const commentAtHit = useRef<{ selection: CodeViewLineSelection; revision: string } | null>(null);
+  const lastNavigation = useRef<{ selected: string; request: number; fromFind?: boolean } | null>(
     null,
   );
   useScrollMemory(scroller, scrollKey);
@@ -1185,6 +1185,11 @@ export function ChangesDiffViewer({
       cwd,
     ],
   );
+  useLayoutEffect(() => {
+    const found = commentAtHit.current;
+    if (found && snapshotFor(found.selection.id)?.revision !== found.revision)
+      commentAtHit.current = null;
+  }, [items, snapshotFor]);
   const reconcileTrailingScrollRange = useCallback(() => {
     if (!active || !scroller || isCloudWorkspace(cwd)) return;
     const protection = trailingProtectionRef.current;
@@ -1608,6 +1613,9 @@ export function ChangesDiffViewer({
       return;
     commentAtHit.current = null;
     lastNavigation.current = { selected, request: selectionRequest };
+    // Consume the sidebar fallback while Find recounts. Only a replacement hit should scroll.
+    if (previous?.fromFind && previous.request === selectionRequest && redrawFind.current && !byPath.has(previous.selected))
+      return;
     if (
       !previous &&
       shouldSkipInitialLocalConflictNavigation({
@@ -1918,7 +1926,7 @@ export function ChangesDiffViewer({
             event,
             selected ?? shown[0]?.path,
             (selection) => view.current?.setSelectedLines(selection),
-            commentAtHit.current,
+            commentAtHit.current?.selection,
           )
         }
       >
@@ -1935,8 +1943,9 @@ export function ChangesDiffViewer({
           queryForFile={queryForFile}
           refreshKey={refreshKey}
           onCloseAt={hit => {
-            commentAtHit.current = hit && byPath.has(hit.id)
-              ? { id: hit.id, range: { start: hit.line, end: hit.line, side: hit.side } }
+            const snapshot = hit && snapshotFor(hit.id);
+            commentAtHit.current = hit && snapshot
+              ? { revision: snapshot.revision, selection: { id: hit.id, range: { start: hit.line, end: hit.line, side: hit.side } } }
               : null;
           }}
           openFile={(path) => {
@@ -1944,7 +1953,7 @@ export function ChangesDiffViewer({
             if (!file) return;
             // Find positions the line itself. Consume its sidebar selection
             // before reconciling the list can scroll to the file header.
-            lastNavigation.current = { selected: path, request: selectionRequest };
+            lastNavigation.current = { selected: path, request: selectionRequest, fromFind: true };
             onFindFile?.(path);
             if (collapsed(path)) {
               toggle(path);

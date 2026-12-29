@@ -647,19 +647,62 @@ describe("Find in Changes", () => {
     ])).toEqual(["src/jobs/inactive.ts", "Comment on New line 3"]);
   });
 
+  it("forgets the found line after the agent changes its diff", async () => {
+    const page = await open("files=measures&lines=12");
+    await page.locator("[data-line]").first().click();
+    await page.keyboard.press("Meta+f");
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("price3 =");
+    await expect.poll(() => page.locator("[data-find-count]").innerText()).toBe("1 of 1");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => window.diffSelection.edit("src/prices.ts", "above"));
+    await expect.poll(() => page.locator('[data-line="6"]').first().textContent()).toContain("price3 =");
+    await page.keyboard.press("Meta+Shift+m");
+    const composer = page.locator("[data-review-composer]");
+    await composer.waitFor({ timeout: 4000 });
+    expect(await composer.getAttribute("aria-label")).toBe("Comment on New line 1");
+  });
+
+  const removeFile = (page: Page, path: string) => page.evaluate(path =>
+    (window as unknown as { __turnChanges: { removeFile(path: string): void } }).__turnChanges.removeFile(path), path);
+  const visible = (page: Page) => page.evaluate(() => {
+    const mark = CSS.highlights.get("zeros-find-current")?.values().next().value;
+    const rect = mark?.startContainer.parentElement?.getBoundingClientRect();
+    return !!rect && rect.top > 100 && rect.bottom < innerHeight;
+  });
+
+  it("reveals the new last hit when the current file disappears", async () => {
+    const page = await openFind();
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => visible(page)).toBe(true);
+    await removeFile(page, "src/users/users.ts");
+    await expect.poll(() => page.locator("[data-find-count]").innerText(), { timeout: 4000 }).toBe("10 of 10");
+    await settle(page);
+    expect(await page.locator("[data-change-file][aria-current=true]").getAttribute("data-change-file")).toBe("src/todos/archive.ts");
+    expect(await visible(page)).toBe(true);
+  });
+
+  it("stays by the end when the only matching file disappears", async () => {
+    const page = await openFind();
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("done: true");
+    await expect.poll(() => page.locator("[data-find-count]").innerText()).toBe("1 of 1");
+    await expect.poll(() => visible(page)).toBe(true);
+    await removeFile(page, "src/users/users.ts");
+    await expect.poll(() => page.locator("[data-find-count]").innerText(), { timeout: 4000 }).toBe("No matches");
+    await settle(page);
+    const end = await spot(page, { path: "src/todos/archive.ts", line: 9 });
+    expect(end?.y).toBeGreaterThan(100);
+    expect(end?.y).toBeLessThan(800);
+  });
+
   it("keeps the last hit on screen when the old sidebar selection disappears", async () => {
     const page = await openFind();
     await page.keyboard.press("Shift+Enter");
-    const visible = () => page.evaluate(() => {
-      const mark = CSS.highlights.get("zeros-find-current")?.values().next().value;
-      const rect = mark?.startContainer.parentElement?.getBoundingClientRect();
-      return !!rect && rect.top > 100 && rect.bottom < innerHeight;
-    });
-    await expect.poll(visible).toBe(true);
-    await page.evaluate(() => (window as unknown as { __turnChanges: { removeFirst(): void } }).__turnChanges.removeFirst());
+    await expect.poll(() => visible(page)).toBe(true);
+    await removeFile(page, "src/api/users.ts");
     await expect.poll(() => page.locator("[data-find-count]").innerText(), { timeout: 4000 }).toBe("10 of 10");
     await settle(page);
-    expect(await visible()).toBe(true);
+    expect(await visible(page)).toBe(true);
     expect(await page.locator("[data-change-file][aria-current=true]").getAttribute("data-change-file")).toBe("src/users/users.ts");
   });
 

@@ -153,6 +153,22 @@ it("coalesces refreshes, keeping the same occurrence without navigating", async 
   expect(reveal).toHaveBeenCalledTimes(2);
 });
 
+it("reveals the first hit after a removed file even if earlier match counts changed", async () => {
+  vi.useFakeTimers();
+  const { scan, result, reveal } = start(source(parseUnifiedDiffFiles(
+    patch("a") + patch("b", "needle needle") + patch("c", "needle needle"),
+  )));
+  scan.find("needle");
+  await vi.advanceTimersByTimeAsync(10);
+  scan.step(1);
+  scan.step(1);
+  expect(scan.current).toMatchObject({ id: "b", occurrence: 1 });
+  scan.update(source(parseUnifiedDiffFiles(patch("a", "needle needle needle") + patch("c", "needle needle"))));
+  await vi.advanceTimersByTimeAsync(1010);
+  expect(result()).toMatchObject({ position: 4, total: 5 });
+  expect(reveal.mock.lastCall?.[0]).toMatchObject({ id: "c", occurrence: 0 });
+});
+
 it("does not start queued search reads after the bar closes", async () => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
