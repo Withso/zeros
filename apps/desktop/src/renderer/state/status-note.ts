@@ -1,3 +1,5 @@
+import { canScopeCloudId } from "../platform/bridge/cloud-workspace-key";
+
 /** The agent's own few words about its chat. The cloud worker and the Local engine write them on the chat's row;
  * the app only reads them. `turnId` is null for a status that Zeros gives a stuck agent. */
 export interface StatusNote {
@@ -9,6 +11,7 @@ export interface StatusNote {
 }
 
 const MAX_CHARS = 40;
+const MAX_CHAT_ID = 200;
 const LINK = /[a-z][a-z0-9+.-]*:\/\/|mailto:|\bwww\.|[a-z0-9-]\.[a-z]{2,}\//i;
 
 /** An agent wrote the text, so a client checks it again: one short line without control or direction characters, and
@@ -33,9 +36,10 @@ export function readStatusNote(value: unknown): StatusNote | null {
 /** The status that the list of cloud workspaces names for a workspace: only one that waits, with its chat. */
 export type ListedStatusNote = StatusNote & { chatId: string };
 
+/** The machine names the chat, so an id that can't be one drops the status. */
 export function readListedStatusNote(value: unknown): ListedStatusNote | null {
   const note = readStatusNote(value), chatId = note && (value as Record<string, unknown>).chatId;
-  return note?.waiting && typeof chatId === "string" && chatId ? { ...note, chatId } : null;
+  return note?.waiting && typeof chatId === "string" && chatId.length <= MAX_CHAT_ID && canScopeCloudId(chatId) ? { ...note, chatId } : null;
 }
 
 export function sameStatusNote(left: StatusNote | undefined, right: StatusNote | undefined): boolean {

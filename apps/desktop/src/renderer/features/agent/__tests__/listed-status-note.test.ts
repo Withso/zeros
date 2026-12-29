@@ -97,4 +97,13 @@ describe("a workspace's row", () => {
     expect(host.textContent).toBe(note.text);
     act(() => root.unmount());
   });
+  it.each(["remote:host:chat", "chat-\ud800"])("is drawn without it when its chat can't be one: %j", chatId => {
+    const host = document.createElement("div"), root = createRoot(host);
+    const Row = () => createElement("i", null, useStatusNoteOf([ID], PATH)?.text ?? "Asleep");
+    chats({ statusNote: { ...note, text: "Shall I merge it?" } });
+    list(note, { statusNote: { ...note, at: 90, chatId } });
+    act(() => root.render(createElement(Row)));
+    expect(host.textContent).toBe("Shall I merge it?");
+    act(() => root.unmount());
+  });
 });

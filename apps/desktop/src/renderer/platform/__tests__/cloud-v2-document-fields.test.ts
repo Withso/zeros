@@ -57,7 +57,8 @@ describe("a v2 reply becomes the popup's document", () => {
     const parse = (value: unknown) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, statusNote: value })));
     expect(parse(statusNote).statusNote).toEqual(statusNote);
     expect(parse({ ...statusNote, text: " Which\nplan? ", more: "x" }).statusNote).toEqual({ ...statusNote, text: "Which plan?" });
-    for (const without of [undefined, null, { ...statusNote, waiting: false }, { ...statusNote, chatId: undefined }, { ...statusNote, chatId: "" }, { ...statusNote, text: "https://example.com" }, "plan"])
+    for (const without of [undefined, null, { ...statusNote, waiting: false }, { ...statusNote, chatId: undefined }, { ...statusNote, chatId: "" }, { ...statusNote, text: "https://example.com" }, "plan",
+      { ...statusNote, chatId: "c".repeat(201) }, { ...statusNote, chatId: "remote:host:chat" }, { ...statusNote, chatId: "chat-\ud800" }])
       expect(parse(without).statusNote).toBeUndefined();
     expect(CloudWorkspaceDocumentSchema.omit({ statusNote: true }).parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, statusNote })))).not.toHaveProperty("statusNote");
   });
