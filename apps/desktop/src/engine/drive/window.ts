@@ -1,0 +1,496 @@
+import { chatChanges, undoChange } from "./chat";
+import { randomUUID } from "node:crypto";
+import { lstat, readdir } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import { setImmediate } from "node:timers/promises";
+import { z } from "zod";
+import { FILE_DOWNLOAD_MIME_TYPE, FILE_MEDIA_CHUNK_BYTES, fileMediaType } from "@zeros/protocol/file-media";
+import { readText } from "@zeros/protocol/text-encoding";
+import type {
+  DriveOperations,
+  DriveReply,
+  DriveFile,
+  DriveSource,
+  DriveUpload,
+  DriveUnavailable,
+} from "../../shared/drive";
+import { openZerosDb } from "../db/database";
+import { projectForRoot } from "../db/projects";
+import { getWorkspaceByPath } from "../git/state";
+import { MAX_TEXT_BYTES } from "../files/read-file";
+import { readSource } from "./blobs";
+import { isUtf8 } from "node:buffer";
+import { ignored } from "./folder-io";
+import { maxTextBytes } from "./merge";
+import { searchTerms } from "./commands";
+import { driveFolders } from "./folders";
+import { checkPath, Refusal, maxFiles, pathKey } from "./names";
+import { openDriveStore, type DriveStore, type Entry, type Version } from "./store";
+
+const person = { who: "person" } as const;
+const id = z.string().min(1).max(128);
+const index = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const source = z.object({
+  source: z.string().min(1),
+  replace: id.optional(),
+  keepBoth: z.boolean().optional(),
+});
+const headColumns =
+  "SELECT v.*,f.path,f.path_key,f.change AS path_change,f.deleted_at,(SELECT count(*) FROM drive_versions a WHERE a.file_id=f.id) AS versions";
+const joinVersion = "JOIN drive_versions v ON v.id=f.newest_id";
+const selectHead = `${headColumns} FROM drive_files f ${joinVersion} WHERE f.drive_id=?`;
+type Row = Entry & { versions: number; path_key: string; path_change: number };
+type Result = DriveReply<DriveOperations[keyof DriveOperations][1]>;
+function unavailable(reason: DriveUnavailable["reason"]): DriveUnavailable {
+  return { available: false, reason };
+}
+function change(v: Version) {
+  return {
+    versionId: v.id,
+    bytes: v.bytes,
+    when: v.created_at,
+    who: v.author ?? v.who,
+    chatId: v.chat_id,
+  };
+}
+function file(row: Row): DriveFile {
+  return {
+    ...change(row),
+    fileId: row.file_id,
+    path: row.path,
+    versions: row.versions,
+    ...(row.deleted_at !== null && {
+      groupId: row.save_id,
+      until: row.deleted_at + 30 * 86400000,
+    }),
+  };
+}
+function pageOf(drive: string, rows: Row[], limit = 200) {
+  const files = rows.slice(0, limit).map(file);
+  if (files.some((f) => f.groupId)) {
+    const counts = openZerosDb()
+      .prepare(
+        `SELECT v.save_id AS id,count(*) AS n FROM drive_files f ${joinVersion}
+    WHERE f.drive_id=? AND f.deleted_at IS NOT NULL GROUP BY v.save_id`,
+      )
+      .all(drive) as { id: string; n: number }[];
+    const groups = new Map(counts.map((c) => [c.id, c.n]));
+    for (const f of files) if (f.groupId) f.groupCount = groups.get(f.groupId);
+  }
+  return { files, more: rows.length > limit };
+}
+function names(drive: string, search: string, skip: number) {
+  const terms = pathKey(search).split(/\s+/);
+  if (terms.length > 64) return unavailable("invalid");
+  const filters = terms.map(() => "instr(f.path_key,?)>0").join(" AND ");
+  const rows = openZerosDb()
+    .prepare(selectHead + " AND f.deleted_at IS NULL AND " + filters + " ORDER BY f.path_key LIMIT 201 OFFSET ?")
+    .all(drive, ...terms, skip) as Row[];
+  return { available: true as const, ...pageOf(drive, rows) };
+}
+
+// One request owns one slice of work. No search state survives cancellation.
+async function searchPage(store: DriveStore, drive: string, query: string, cursor: string) {
+  const endTime = performance.now() + 240;
+  const { match, terms } = searchTerms(query);
+  const files: DriveFile[] = [];
+  const next = openZerosDb().prepare(
+    selectHead + " AND f.deleted_at IS NULL AND f.path_key>? AND v.bytes<=? ORDER BY f.path_key LIMIT 8",
+  );
+  const snippet = async (row: Row) => {
+    const bytes = await store.search(row).catch(() => null);
+    if (!bytes || bytes.includes(0) || !isUtf8(bytes)) return;
+    const body = bytes.toString("utf8");
+    if (!match(body)) return;
+    for (let start = 0, line = 1; start < body.length; line++) {
+      const end = body.indexOf("\n", start);
+      const value = body.slice(start, end < 0 ? undefined : end);
+      if (match(value)) {
+        const at = Math.max(0, value.toLowerCase().indexOf(terms[0]) - 70);
+        return { ...file(row), line, text: value.slice(at, at + 240) };
+      }
+      if (end < 0) break;
+      start = end + 1;
+    }
+  };
+  do {
+    await setImmediate();
+    if (openDriveStore() !== store) return unavailable("off");
+    const rows = next.all(drive, cursor, maxTextBytes) as Row[];
+    const hits = await Promise.all(rows.map(snippet));
+    for (const [i, row] of rows.entries()) {
+      cursor = row.path_key;
+      const hit = hits[i];
+      if (hit) files.push(hit);
+      if (files.length === 200) return { available: true as const, files, after: cursor };
+    }
+    if (rows.length < 8) return { available: true as const, files, after: null };
+  } while (performance.now() < endTime);
+  return { available: true as const, files, after: cursor };
+}
+
+async function upload(store: DriveStore, drive: string, folder: string, sources: DriveSource[]) {
+  const results: DriveUpload[] = [];
+  const pending: { root: string; relative: string; path: string; source: string; options: DriveSource }[] = [];
+  const db = openZerosDb();
+  const room =
+    maxFiles -
+    (db
+      .prepare("SELECT count(*) FROM drive_files WHERE drive_id=? AND deleted_at IS NULL")
+      .pluck()
+      .get(drive) as number);
+  const exists = db.prepare("SELECT 1 FROM drive_files WHERE drive_id=? AND path_key=? AND deleted_at IS NULL");
+  const fresh = new Set<string>();
+  let copies = 0;
+  async function visit(root: string, relative: string, options: DriveSource) {
+    if (ignored(basename(relative))) return;
+    const source = join(root, relative);
+    const path = folder ? folder + "/" + relative : relative;
+    try {
+      if (openDriveStore() !== store) throw Error();
+      checkPath(path);
+      const info = await lstat(source);
+      if (info.isDirectory()) {
+        for (const child of await readdir(source)) await visit(root, relative + "/" + child, { source });
+        return;
+      }
+      if (!info.isFile()) throw new Refusal("name", "Choose a regular file.");
+      if (options.keepBoth) copies++;
+      else if (!exists.get(drive, pathKey(path))) fresh.add(pathKey(path));
+      if (fresh.size + copies > room) throw new Refusal("full", "The Drive is full.");
+      pending.push({ root, relative, path, source, options });
+    } catch (error) {
+      if (error instanceof Refusal && error.code === "full") throw error;
+      results.push({
+        path,
+        source,
+        code: error instanceof Refusal ? error.code : "io",
+      });
+    }
+  }
+  for (const item of sources) {
+    if (!isAbsolute(item.source) || !basename(item.source) || (item.keepBoth && item.replace)) {
+      results.push({
+        source: item.source,
+        path: basename(item.source),
+        code: "invalid",
+      });
+      continue;
+    }
+    await visit(dirname(item.source), basename(item.source), item);
+  }
+  for (const { root, relative, path, source, options } of pending) {
+    try {
+      const bytes = await readSource(root, relative);
+      if (openDriveStore() !== store) throw Error();
+      const answer = await store.upload(drive, path, bytes, options.replace, options.keepBoth);
+      const head = answer.newest;
+      results.push({
+        path: head?.path ?? path,
+        source,
+        ...(answer.result === "refused" && { code: answer.code }),
+        ...(head && { versionId: head.id }),
+      });
+    } catch (error) {
+      results.push({ path, source, code: error instanceof Refusal ? error.code : "io" });
+    }
+  }
+  return { results };
+}
+
+// Keep alternating native previews warm without retaining the entire history.
+interface Stream {
+  bytes: Promise<Buffer>;
+  size: number;
+  timer: NodeJS.Timeout;
+}
+const cache = new WeakMap<DriveStore, Map<string, Stream>>();
+export function clearDriveStream(store: DriveStore) {
+  for (const stream of cache.get(store)?.values() ?? []) clearTimeout(stream.timer);
+  cache.delete(store);
+}
+async function range(store: DriveStore, v: Version, params: Record<string, unknown>) {
+  const offset = index.parse(params.offset),
+    length = z.number().int().min(1).max(FILE_MEDIA_CHUNK_BYTES).parse(params.length);
+  if (offset + length > v.bytes) return unavailable("invalid");
+  const streams = cache.get(store) ?? new Map<string, Stream>();
+  cache.set(store, streams);
+  let stream = streams.get(v.id);
+  if (stream) {
+    streams.delete(v.id);
+    stream.timer.refresh();
+  } else {
+    let size = v.bytes;
+    for (const item of streams.values()) size += item.size;
+    for (const [id, item] of streams) {
+      if (streams.size < 6 && size <= 200_000_000) break;
+      clearTimeout(item.timer);
+      streams.delete(id);
+      size -= item.size;
+    }
+    const expire = () => streams.delete(v.id);
+    stream = { bytes: store.read(v.id), size: v.bytes, timer: setTimeout(expire, 30000).unref() };
+    void stream.bytes.catch(() => {
+      if (streams.get(v.id) === stream) expire();
+    });
+  }
+  streams.set(v.id, stream);
+  const data = await stream.bytes;
+  return {
+    available: true as const,
+    bytes: length,
+    base64: data.subarray(offset, offset + length).toString("base64"),
+  };
+}
+
+export async function handleDrive(op: string, p: Record<string, unknown>, local: boolean): Promise<Result> {
+  if (!local) return unavailable("remote");
+  const store = openDriveStore();
+  if (!store) return unavailable("off");
+  const db = openZerosDb();
+  try {
+    if (op === "drive.chatChanges")
+      return await chatChanges(store, id.parse(p.chatId), id.optional().parse(p.turnId));
+    let drive: string;
+    let selected: Version | undefined;
+    let targets: { fileId: string; versionId: string }[] = [];
+    if (["drive.search", "drive.get", "drive.list", "drive.bin", "drive.changes", "drive.upload"].includes(op)) {
+      const root = z.string().parse(p.repoRoot);
+      if (root.startsWith("cloud://")) return unavailable("cloud");
+      if (!isAbsolute(root)) return unavailable("remote");
+      const ws = getWorkspaceByPath(root);
+      if (ws?.placement === "cloud") return unavailable("cloud");
+      if (ws?.organizationId) return unavailable("organization");
+      const project = projectForRoot(root);
+      if (!project) return unavailable("gone");
+      if (
+        db
+          .prepare(
+            "SELECT 1 FROM drives d JOIN drive_projects p ON p.drive_id=d.id WHERE p.canonical_id=? AND d.organization_id IS NOT NULL",
+          )
+          .get(project.canonicalId)
+      )
+        return unavailable("organization");
+      drive = await store.project(project.canonicalId);
+    } else {
+      if (op === "drive.delete")
+        targets = z
+          .array(z.object({ fileId: id, versionId: id }))
+          .min(1)
+          .max(maxFiles)
+          .parse(p.files);
+      if (
+        ["drive.read", "drive.readRange", "drive.restore"].includes(op) ||
+        (op === "drive.export" && p.versionId !== undefined)
+      ) {
+        selected = store.lookup(id.parse(p.versionId));
+        if (!selected) return unavailable("gone");
+      }
+      if (op === "drive.delete") {
+        drive = db
+          .prepare("SELECT f.drive_id FROM json_each(?) t JOIN drive_files f ON f.id=t.value LIMIT 1")
+          .pluck()
+          .get(JSON.stringify(targets.map((t) => t.fileId))) as string;
+        if (!drive)
+          return {
+            available: true,
+            count: 0,
+            groupId: null,
+            skipped: targets.map((t) => ({ fileId: t.fileId, path: "" })),
+          };
+      } else if (op === "drive.undoDelete") {
+        drive = db
+          .prepare("SELECT drive_id FROM drive_saves WHERE save_id=?")
+          .pluck()
+          .get(id.parse(p.groupId)) as string;
+      } else {
+        const fileId = selected?.file_id ?? id.parse(p.fileId);
+        if (!fileId) return unavailable("gone");
+        drive = db.prepare("SELECT drive_id FROM drive_files WHERE id=?").pluck().get(fileId) as string;
+      }
+      if (
+        !drive ||
+        !db
+          .prepare(
+            "SELECT 1 FROM drive_projects p JOIN repos r ON r.canonical_id=p.canonical_id WHERE p.drive_id=? AND r.hidden=0",
+          )
+          .get(drive)
+      )
+        return unavailable("gone");
+    }
+    const info = store.details(drive);
+    if (!info) return unavailable("gone");
+    if (info.organization_id !== null) return unavailable("organization");
+    const folders = driveFolders();
+    if (!folders) return unavailable("off");
+    switch (op) {
+      case "drive.get": {
+        const files = db
+          .prepare("SELECT count(*) FROM drive_files WHERE drive_id=? AND deleted_at IS NULL")
+          .pluck()
+          .get(drive) as number;
+        return {
+          available: true,
+          id: drive,
+          name: info.name,
+          finder: folders.windowFolder(drive),
+          files,
+          counter: info.counter,
+          ...store.sizes({ drive }),
+        };
+      }
+      case "drive.search":
+        return await searchPage(
+          store,
+          drive,
+          z.string().trim().min(1).max(1024).parse(p.search),
+          z
+            .string()
+            .max(4096)
+            .parse(p.after ?? ""),
+        );
+      case "drive.list":
+      case "drive.bin": {
+        const skip = index.max(10000000).parse(p.page ?? 0) * 200;
+        const search = z
+          .string()
+          .max(1024)
+          .parse(p.search ?? "")
+          .trim();
+        if (search && op === "drive.list") return names(drive, search, skip);
+        const live = op === "drive.list";
+        const pins = "('memory.md','agents.md')";
+        const filter = live ? `f.deleted_at IS NULL AND f.path_key NOT IN ${pins}` : "f.deleted_at IS NOT NULL";
+        // Skip along the change index before joining any versions.
+        const rows = db
+          .prepare(
+            `WITH page AS MATERIALIZED (
+          SELECT f.* FROM drive_files f INDEXED BY drive_changes WHERE f.drive_id=? AND ${filter}
+          ORDER BY f.change DESC LIMIT 201 OFFSET ?
+        ) ${headColumns} FROM page f ${joinVersion} ORDER BY f.change DESC`,
+          )
+          .all(drive, skip) as Row[];
+        const pinned =
+          live && skip === 0
+            ? (
+                db
+                  .prepare(selectHead + ` AND f.deleted_at IS NULL AND f.path_key IN ${pins} ORDER BY f.path_key DESC`)
+                  .all(drive) as Row[]
+              ).map(file)
+            : undefined;
+        return { available: true, ...pageOf(drive, rows), ...(pinned && { pinned }) };
+      }
+      case "drive.changes": {
+        const since = index.parse(p.since);
+        const reset = since < info.forgotten || since > info.counter;
+        const rows = reset
+          ? []
+          : (db.prepare(selectHead + " AND f.change>? ORDER BY f.change LIMIT 201").all(drive, since) as Row[]);
+        return {
+          available: true,
+          ...pageOf(drive, rows),
+          reset,
+          next: rows.length > 200 ? rows[199].path_change : info.counter,
+        };
+      }
+      case "drive.history": {
+        const rows = db
+          .prepare("SELECT * FROM drive_versions WHERE file_id=? AND number<? ORDER BY number DESC LIMIT 51")
+          .all(id.parse(p.fileId), index.parse(p.before ?? Number.MAX_SAFE_INTEGER)) as Version[];
+        const versions = rows.slice(0, 50).map((v) => ({
+          ...change(v),
+          kind: v.kind,
+          number: v.number,
+          ...(v.kind === "added" && {
+            contributors: store.contributors(v).map((c) => ({
+              who: c.who,
+              chatId: c.chat,
+              bytes: c.additions.reduce((n, a) => n + a.bytes, 0),
+            })),
+          }),
+        }));
+        return {
+          available: true,
+          versions,
+          before: rows.length > 50 ? rows[49].number : null,
+        };
+      }
+      case "drive.readRange":
+      case "drive.read":
+      case "drive.export": {
+        const head = store.head(selected?.file_id ?? id.parse(p.fileId), drive);
+        const v = selected ?? head;
+        if (op === "drive.readRange") return await range(store, v, p);
+        const type = fileMediaType(head.path);
+        const stream = {
+          available: true as const,
+          path: head.path,
+          bytes: v.bytes,
+          versionId: v.id,
+          media: {
+            mimeType: type?.mimeType ?? FILE_DOWNLOAD_MIME_TYPE,
+            version: String(v.change),
+          },
+        };
+        if (op === "drive.export") return stream;
+        if (type)
+          return {
+            ...stream,
+            kind: type.kind === "document" ? "binary" : type.kind,
+          };
+        if (v.bytes > MAX_TEXT_BYTES) return { ...stream, kind: "too-large" };
+        const decoded = readText(await store.read(v.id));
+        return decoded ? { ...stream, kind: "text", ...decoded } : { ...stream, kind: "binary" };
+      }
+    }
+    try {
+      switch (op) {
+        case "drive.upload":
+          return {
+            available: true,
+            ...(await upload(
+              store,
+              drive,
+              z.string().parse(p.folder ?? ""),
+              z.array(source).max(maxFiles).parse(p.sources),
+            )),
+          };
+        case "drive.delete":
+          return {
+            available: true,
+            ...(await store.deleteSelection(
+              drive,
+              targets.map((t) => ({ file: t.fileId, base: t.versionId })),
+              person,
+            )),
+          };
+        case "drive.undoDelete":
+          return {
+            available: true,
+            ...(await store.undoDetails(drive, 1, Number.MAX_SAFE_INTEGER, person, id.parse(p.groupId))),
+          };
+        case "drive.undoChange":
+          return await undoChange(
+            store,
+            drive,
+            store.head(id.parse(p.fileId), drive),
+            id.nullable().parse(p.before),
+            id.parse(p.after),
+          );
+        case "drive.restore": {
+          if (!selected) return unavailable("gone");
+          const answer = await store.restore(drive, selected.id, person, randomUUID());
+          if (answer.result === "refused") return unavailable(answer.code);
+          const row = db.prepare(selectHead + " AND f.id=?").get(drive, selected.file_id) as Row;
+          return { available: true, file: file(row) };
+        }
+        default:
+          return unavailable("invalid");
+      }
+    } finally {
+      if (store.details(drive)?.counter !== info.counter) folders.publishWindowChanges(drive);
+    }
+  } catch (error) {
+    return unavailable(error instanceof Refusal ? error.code : error instanceof z.ZodError ? "invalid" : "io");
+  }
+}

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { HttpError } from "../authz.js";
 import { grantTestPro } from "../test-pro.js";
+import { CloudMachineSizes } from "./machine-sizes.js";
 import { CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2Store } from "./store.js";
 import { CloudStartRecords, START_CHANNEL, startSteps } from "./start-records.js";
@@ -42,6 +43,103 @@ database("start records", () => {
     await create(); await deliver();
     return (await store.claimPending(1, 0))[0]!;
   }
+
+  async function running() {
+    const w = await begin(), boot = randomUUID();
+    records.step(w, "boat_create", 12, "sandbox_starting");
+    records.step(w, "boat_create", 23);
+    await pool.query("UPDATE cloud_v2_workspaces SET boat_sandbox_id='sandbox-one' WHERE id=$1", [id]);
+    const token = await store.rotateWorkerToken(id);
+    expect((await store.acceptWorkerHello(token, boot))?.startRequestedAt).toBe(w.startRequestedAt);
+    await deliver();
+    return { boot, asked: w.startRequestedAt! };
+  }
+
+  async function dispatch(boot: string, sent: number) {
+    const delivery = randomUUID();
+    await pool.query("INSERT INTO cloud_v2_prompt_chats(workspace_id,chat_id) VALUES($1,'chat')", [id]);
+    await pool.query(`INSERT INTO cloud_v2_prompt_outbox
+      (workspace_id,chat_id,user_message_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload_bytes,receipt,
+       state,worker_boot_id,delivery_id,dispatch_id,created_at)
+      VALUES($1,'chat',$2,$3,1,0,0,repeat('a',64),0,'{}','dispatching',$4,$5,gen_random_uuid(),$6)`,
+      [id, randomUUID(), user, boot, delivery, new Date(sent)]);
+    return delivery;
+  }
+
+  it.each([-500, 60_000, 60_001])("uses the first request across retries and checks server send time (%i)", async offset => {
+    const { asked, boot } = await running(), delivery = await dispatch(boot, asked + offset);
+    records.firstWords(id, boot, delivery, asked + 72_000);
+    records.firstWords(id, boot, delivery, asked + 74_000);
+    records.firstFile(id, boot, asked + 9000);
+    records.firstFile(id, boot, asked + 8000); // An earlier reply from another replica.
+    await records.drain();
+    expect(warn).not.toHaveBeenCalled();
+    const [row] = await read();
+    expect(row.steps).toMatchObject({ boat_create: { attempts: 2 }, first_file: { ms: 8000 } });
+    expect(row.steps.first_words).toEqual(offset <= 60_000 ? { ms: 72_000 } : undefined);
+    expect(JSON.stringify(row)).not.toContain(delivery);
+  });
+
+  it.each([300_000, 300_001, 10_800_000])("counts a first file only through five minutes after asking (%i ms)", async ms => {
+    const { asked, boot } = await running();
+    records.firstFile(id, boot, asked + ms);
+    await records.drain();
+    expect(warn).not.toHaveBeenCalled();
+    expect((await read())[0].steps.first_file).toEqual(ms <= 300_000 ? { ms } : undefined);
+  });
+
+  it("leaves no first words without a message or with an older, silent worker", async () => {
+    const { asked, boot } = await running();
+    records.firstWords(id, boot, randomUUID(), asked + 5000);
+    await records.drain();
+    expect((await read())[0].steps.first_words).toBeUndefined();
+    await dispatch(boot, asked);
+    records.firstFile(id, boot, asked + 6000);
+    await records.drain();
+    expect((await read())[0]).toMatchObject({ result: "ready", steps: { first_file: { ms: 6000 } } });
+    expect((await read())[0].steps.first_words).toBeUndefined();
+  });
+
+  it("ignores replies after another sleep and on the wrong boot", async () => {
+    const { asked, boot } = await running(), delivery = await dispatch(boot, asked);
+    records.firstFile(id, randomUUID(), asked + 500);
+    records.firstWords(id, randomUUID(), delivery, asked + 1000);
+    await records.drain();
+    await store.transition(id, ["running"], "stopping");
+    await store.transition(id, ["stopping"], "stopped");
+    records.firstWords(id, boot, delivery, asked + 2500);
+    records.firstFile(id, boot, asked + 3000);
+    await records.drain();
+    expect(warn).not.toHaveBeenCalled();
+    const [row] = await read();
+    expect(row.steps.first_words).toBeUndefined();
+    expect(row.steps.first_file).toBeUndefined();
+  });
+
+  it("fills in confirmed CPUs for this start only, without guessing from a request", async () => {
+    await running();
+    const inspect = vi.fn(async (): Promise<{ name: null; state: string; cpus?: number }> => ({ name: null, state: "running" }));
+    const sizes = new CloudMachineSizes(pool, { inspect }, new Set([org]), warn);
+    await sizes.confirm(id);
+    expect((await read())[0].machine_size).toBe("provider_default");
+    inspect.mockResolvedValue({ name: null, state: "running", cpus: 8 });
+    await sizes.confirm(id);
+    expect((await read())[0].machine_size).toBe("8");
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first restart failure when a second delivery works", async () => {
+    const w = await begin();
+    records.phase(w, "token_delivery");
+    records.step(w, "token_delivery", 100, undefined, { restart: "failed", restartFailure: "systemctl_exit_1" });
+    records.phase(w, "token_delivery");
+    records.step(w, "token_delivery", 70, undefined, { restart: "worked" });
+    await store.transition(id, ["creating"], "running");
+    await deliver();
+    expect((await read())[0].steps.token_delivery).toMatchObject({
+      attempts: 2, restart: "worked", restartFailure: "systemctl_exit_1",
+    });
+  });
 
   it.each(["new", "ready_copy", "wake", "warm_wake", "restore", "maintenance"] as const)("keeps one row for %s with two observers", async kind => {
     const other = new CloudStartRecords(pool, warn);
@@ -155,6 +253,60 @@ database("start records", () => {
     await second.reconnect();
     await second.drain();
     expect(await read()).toMatchObject([{ result: "replaced", unknown_steps: true }]);
+  });
+
+  async function startWake() {
+    await create(); await deliver();
+    await store.transition(id, ["creating"], "running");
+    await store.transition(id, ["running"], "stopping");
+    await store.transition(id, ["stopping"], "stopped", { stoppedAt: new Date() });
+    await store.transition(id, ["stopped"], "starting");
+    await deliver();
+    const w = (await store.claimPending(1, 0))[0]!;
+    records.begin(w);
+    return w;
+  }
+
+  it.each([300_000, 300_001, 10_800_000])("accepts a loaded sample only through five minutes after asking (%i ms)", async ms => {
+    const w = await startWake();
+    const boot = randomUUID(), token = await store.rotateWorkerToken(id);
+    await store.acceptWorkerHello(token, boot);
+    await deliver();
+    records.workerLoaded(id, boot, { loadedMs: 320 }, w.startRequestedAt! + ms);
+    await records.drain();
+    const row = (await read()).at(-1);
+    expect(warn).not.toHaveBeenCalled();
+    expect(row.result).toBe("ready");
+    expect(row.steps.worker_hello?.loaded).toEqual(ms <= 300_000 ? { loadedMs: 320 } : undefined);
+  });
+
+  it.each(["token_delivery", "runtime_install"])("keeps samples on the first %s and the right boot across an early reply", async phase => {
+    const boot = randomUUID();
+    const w = await startWake();
+    records.phase(w, "token_delivery");
+    records.commandPressure(w, "zeros-psi-before-io-full-2\nzeros-psi-after-io-full-44\nnot saved");
+    if (phase === "runtime_install") {
+      records.step(w, phase, 150);
+      records.step(w, phase, 50);
+      records.phase(w, "token_delivery");
+    }
+    const token = await store.rotateWorkerToken(id);
+    await store.acceptWorkerHello(token, boot);
+    await deliver(records, new CloudStartRecords(pool, warn));
+    records.workerLoaded(id, randomUUID(), { loadedMs: 99 });
+    records.workerLoaded(id, boot, { loadedMs: 300, majorPageFaults: 9, ioFullUs: 48 });
+    await records.drain();
+    records.step(w, "token_delivery", 70);
+    await records.drain();
+    records.workerLoaded(id, boot, { loadedMs: 42 });
+    await records.drain();
+    const row = (await read()).at(-1);
+    expect(warn).not.toHaveBeenCalled();
+    expect(row.result).toBe("ready");
+    expect(row.steps[phase]).toMatchObject({ before: { ioFullUs: 2 }, after: { ioFullUs: 44 } });
+    expect(row.steps.worker_hello.loaded).toEqual({ loadedMs: 300, majorPageFaults: 9, ioFullUs: 48 });
+    expect(row.steps.worker_hello.attempts).toBe(1);
+    expect(JSON.stringify(row.steps)).not.toContain("not saved");
   });
 
   it("observes actual configuration replies, including a confirmed refusal across replicas", async () => {
@@ -328,6 +480,21 @@ database("start records", () => {
     await deliver();
     const [{ steps }] = await read();
     expect(steps).toEqual({ runtime_install: { attempts: 1, ms: 4_000 }, token_delivery: { attempts: 2, ms: 150, failure: "start_failed" }, worker_hello: expect.anything() });
+  });
+
+  it("keeps zero and missing waits distinct even after a later retry", async () => {
+    const w = await begin();
+    records.phase(w, "token_delivery");
+    records.step(w, "runtime_install", 80, undefined, { wakeFallback: "install" }, 0);
+    records.step(w, "runtime_install", 900, "worker_runtime_install_failed");
+    await records.drain();
+    records.step(w, "runtime_install", 500, undefined, {}, 200);
+    records.step(w, "token_delivery", 80);
+    await store.transition(id, ["creating"], "running");
+    await deliver();
+    const [{ steps }] = await read();
+    expect(steps.wake_command).toEqual({ reason: "install", firstWaited: 0, secondWaited: null });
+    expect(steps.runtime_install).not.toHaveProperty("waited");
   });
 
   it.each([[3_000, undefined], [undefined, 3_000], [3_000, undefined, 200]].flatMap(waits => [[waits, "together"], [waits, "one by one"]] as const))(

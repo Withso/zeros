@@ -55,7 +55,7 @@ class WakeRulesTest {
         }
 
     @Test
-    fun `with null only the button wakes it, and says so until it runs`() =
+    fun `with null tapping the field does nothing and the button wakes it`() =
         runTest {
             val phone = asleep("")
             phone.routes["start"] = { phone.startingReply() }
@@ -226,6 +226,60 @@ class WakeRulesTest {
             runCurrent()
 
             assertEquals(listOf("start"), phone.posted.map { it.first })
+        }
+
+    @Test
+    fun `after eleven minutes only the first insertion wakes the draft until an hour or a send`() =
+        runTest {
+            val phone = asleep(TEN)
+            phone.skip(11.minutes)
+            phone.routes["start"] = { phone.startingReply() }
+            val sleep = phone.sleep()
+            sleep.use()
+            runCurrent()
+            assertEquals(emptyList(), phone.posted)
+            val stamp = sleep.draftInserted(null)
+            assertEquals(phone.clock.millis(), stamp)
+            repeat(9) { assertEquals(null, sleep.draftInserted(stamp)) }
+            runCurrent()
+            assertEquals(1, phone.posted.size)
+
+            phone.skip(59.minutes)
+            val reopened = phone.sleep()
+            assertEquals(null, reopened.draftInserted(stamp))
+            phone.skip(2.minutes)
+            assertEquals(phone.clock.millis(), reopened.draftInserted(stamp))
+            runCurrent()
+            assertEquals(2, phone.posted.size)
+            assertEquals(phone.clock.millis(), phone.sleep().draftInserted(null))
+            runCurrent()
+            assertEquals(3, phone.posted.size)
+        }
+
+    @Test
+    fun `no typing wake without rules, for a reader, or after a refused start`() =
+        runTest {
+            assertEquals(null, asleep(null).sleep().draftInserted(null))
+            val phone = asleep("")
+            phone.change { copy(readOnly = true) }
+            assertEquals(null, phone.sleep().draftInserted(null))
+            phone.change { copy(readOnly = false, errorCode = "worker_boot_timeout") }
+            assertEquals(null, phone.sleep().draftInserted(null))
+            phone.change { copy(errorCode = null, state = ServerValue.Known(WorkspaceState.Failed)) }
+            assertEquals(null, phone.sleep().draftInserted(null))
+            runCurrent()
+            assertEquals(emptyList(), phone.posted)
+        }
+
+    @Test
+    fun `typing still uses the connection when only the link knows it is asleep`() =
+        runTest {
+            val phone = asleep(TEN)
+            phone.change { copy(state = ServerValue.Known(WorkspaceState.Running)) }
+            phone.routes["start"] = { phone.startingReply() }
+            assertEquals(null, phone.sleep().draftInserted(null))
+            runCurrent()
+            assertEquals(1, phone.posted.size)
         }
 
     private fun TestScope.asleep(until: String?) =

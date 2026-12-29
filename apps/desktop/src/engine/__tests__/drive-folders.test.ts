@@ -527,3 +527,76 @@ it("leaves a folder alone when its mark is a link or a pipe", async () => {
   for (const workspace of [a, b]) expect(text(note(folder(workspace)))).toBe("mine");
   expect(existsSync(note(finder))).toBe(false);
 });
+
+it("attributes the end scan after a retry, even with another prompt queued, and remembers both turns", async () => {
+  const { handleDrive } = await import("../drive/window");
+  const { Reconciler } = await import("../drive/reconcile");
+  const turns = driveFolders()!;
+  await open(a);
+  const finish = await turns.begin(null, a, { chatId: "chat", turnId: "first" });
+  write(join(folder(a), "MEMORY.md"), "one\n");
+  const original = Reconciler.prototype.sync;
+  let failed = false;
+  const sync = vi.spyOn(Reconciler.prototype, "sync").mockImplementation(function (
+    this: InstanceType<typeof Reconciler>,
+    place,
+    options,
+  ) {
+    if (options.end && !failed) {
+      failed = true;
+      return Promise.reject(Error("retry"));
+    }
+    return original.call(this, place, options);
+  });
+  const closing = finish!();
+  const next = await turns.begin(null, a, { chatId: "chat", turnId: "second" });
+  await closing;
+  expect(failed).toBe(true);
+  sync.mockRestore();
+  write(join(folder(a), "MEMORY.md"), "one\ntwo\n");
+  await next!();
+  const ask = (turnId?: string) => handleDrive("drive.chatChanges", { chatId: "chat", turnId }, true);
+  expect(await ask("first")).toMatchObject({ changes: [{ turnId: "first", kind: "added", path: "MEMORY.md" }] });
+  expect(await ask("second")).toMatchObject({ changes: [{ turnId: "second", kind: "changed" }] });
+  expect(await ask()).toMatchObject({ changes: [{ turnId: "first" }, { turnId: "second" }] });
+});
+
+it.each(["same", "different", "interleaved", "unterminated", "terminated"])("keeps additions separate by answer (%s)", async (scenario) => {
+  const { handleDrive } = await import("../drive/window");
+  const { randomUUID } = await import("node:crypto");
+  const folders = driveFolders()!;
+  await open(a);
+  await open(b);
+  const store = openDriveStore()!,
+    drive = await store.project(projectForRoot(a)!.canonicalId);
+  const add = async (chatId: string, line: string) =>
+    (await store.add(drive, "log.md", Buffer.from(line), { who: "agent", chatId }, randomUUID())).saved!;
+  const start = scenario === "unterminated" ? "start" : scenario === "terminated" ? "start\n" : "";
+  const before = start
+    ? (await store.save(drive, "log.md", Buffer.from(start), null, { who: "person" }, randomUUID())).saved!.id
+    : null;
+  const q = scenario === "same" ? "p" : "q";
+  const endP = await folders.begin(null, a, { chatId: "p", turnId: "one" });
+  const first = await add("p", "first");
+  if (q === "p") await endP!();
+  const endQ = await folders.begin(null, q === "p" ? a : b, { chatId: q, turnId: "two" });
+  const second = await add(q, "second");
+  if (scenario === "interleaved") await add("p", "third");
+  await endQ!();
+  if (q !== "p") await endP!();
+  const ask = async (chatId: string, turnId: string) => {
+    const r = await handleDrive("drive.chatChanges", { chatId, turnId }, true);
+    if (!("changes" in r)) throw Error("missing changes");
+    return r.changes;
+  };
+  const one = await ask("p", "one"),
+    two = await ask(q, "two");
+  expect(two).toMatchObject([{ before: first.id, after: second.id }]);
+  if (scenario === "interleaved") {
+    expect(one).toEqual([]);
+    return;
+  }
+  expect(one).toMatchObject([{ before, after: first.id }]);
+  expect(await handleDrive("drive.undoChange", { ...one[0] }, true)).toMatchObject({ available: true });
+  expect(String(await store.read(store.byPath(drive, "log.md")!.id))).toBe(start ? "start\nsecond\n" : "second\n");
+});

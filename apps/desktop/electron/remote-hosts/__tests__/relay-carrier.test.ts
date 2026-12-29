@@ -165,3 +165,42 @@ it("says in the app's log that it ended a line on which too much waited", async 
   await line.link.ended;
   expect(warn.mock.calls.flat()).toEqual([`[remote-hosts] connection ended here computer=${pin.hostId.slice(0, 8)} reason=relay-carrier detail=too-much-waiting`]);
 });
+
+it("keeps 32 authenticated devices working and tells the next app the computer is full", async () => {
+  const { mf, start } = await import("../../../../../apps/relay/test/harness");
+  await mf.dispose();
+  await start("1", "dev", { MANY_DEVICES: "1" });
+  const shares = vi.spyOn(RelayPump.prototype, "setShare");
+  onTestFinished(() => { shares.mockRestore(); });
+  const { authority, open, h } = await fixture();
+  const active: Awaited<ReturnType<typeof open>>[] = [];
+  const devices = [];
+  for (let number = 1; number <= 33; number++) {
+    const signer = generateDeviceKey().signer;
+    const grant = h.controllers.register({ deviceKey: signer.publicKey, displayName: "Device " + number, repositories: { web: FULL } });
+    const { session } = await authority.issueFor(grant, () => true);
+    devices.push({ session, signer, controllerId: grant.controllerId });
+  }
+  // All the devices have their passes before the outage. The room allows sixteen handshakes at a time.
+  for (let start = 0; start < devices.length; start += 16) {
+    await Promise.all(devices.slice(start, start + 16).map(async ({ session, signer, controllerId }) => {
+      const connection = await open(session, signer);
+      const proof = await connection.authenticate({ mode: "admit", controllerId });
+      if (start === 32) {
+        expect(await connection.link.ended).toEqual({ kind: "relay-notice", code: "full" });
+        return;
+      }
+      const response = await Promise.race([connection.take("control", 10_000), connection.link.ended]);
+      expect(proof.verify(response)).toMatchObject({ type: "welcome" });
+      connection.link.admit();
+      active.push(connection);
+    }));
+  }
+  expect(shares).toHaveBeenCalledWith(RELAY_SPLIT_RATE_SHARE, 32);
+  expect(shares).not.toHaveBeenCalledWith(RELAY_SPLIT_RATE_SHARE, 33);
+  for (const device of active) device.send({ id: "sync", type: "snapshot" });
+  await Promise.all(active.map(async device => {
+    expect(await device.take("bulk")).toMatchObject({ id: "sync" });
+    expect(device.link.closed).toBe(false);
+  }));
+}, 45_000);

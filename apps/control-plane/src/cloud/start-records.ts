@@ -4,6 +4,7 @@ import { withSystemTx } from "../db.js";
 import { CLOUD_V2_CHECKPOINT_ERRORS } from "./checkpoint.js";
 import { CLOUD_V2_RECOVERABLE_FAILURES } from "./failure-retry.js";
 import { CLOUD_V2_WAKE_ON_USE_MS, type CloudV2LifecycleWorkspace } from "./store.js";
+import { commandPressure, type WorkerLoaded } from "./command-time.js";
 import { workerRefusalCodes } from "./worker-refusal.js";
 
 export const START_CHANNEL = "zeros_cloud_v2_start";
@@ -23,10 +24,15 @@ const Notice = z.object({ id: z.string().uuid(), asked: z.number().int().nullabl
   refusal: z.string().nullish(), event: z.enum(["new", "wake", "restart", "ready", "failed", "given_up", "deleted", "refusal"]) });
 type Kind = "new" | "ready_copy" | "wake" | "warm_wake" | "restore" | "maintenance" | "restart";
 type Result = "ready" | "failed" | "given_up" | "replaced";
+export type WorkerRestart = { restartAttempts?: number; restartFirstExit?: number; restart?: "worked" | "failed" | "unknown"; restartFailure?: `systemctl_exit_${number}` };
+export type WakeFallback = "install" | "late" | "restart_failed" | "exit" | "timeout" | "unknown";
+type WakeCommand = Pick<WorkerRestart, "restartFailure" | "restartAttempts" | "restartFirstExit"> & { reason: WakeFallback; firstWaited: number | null; secondWaited?: number | null };
 type Details = { runtimeChanged?: boolean; runtimeKept?: boolean };
-type Steps = Partial<Record<Step, { attempts: number; ms: number; waited?: number; failure?: string }>>;
+type Steps = Partial<Record<Step, WorkerRestart & { attempts: number; ms: number; waited?: number; failure?: string }>>;
 type Start = Details & { id: string; asked: number; kind: Kind; steps: Steps; unknown: boolean; runtime?: string;
-  failed?: Step; tokenAt?: number; delivering?: boolean; deferred?: { result: Result; at: number }; current?: Step; maintenance?: string };
+  pressure?: ReturnType<typeof commandPressure>;
+  failed?: Step; tokenAt?: number; delivering?: boolean; deferred?: { result: Result; at: number }; current?: Step; maintenance?: string;
+  wakeCommand?: WakeCommand };
 type Workspace = Pick<CloudV2LifecycleWorkspace, "id" | "state" | "startRequestedAt" | "priorStopAt">;
 const key = (id: string, at: number, maintenance?: string) => `${id}/${at}/${maintenance ?? ""}`;
 const wake = (asked: number, stop: number | null): Kind =>
@@ -81,6 +87,21 @@ export class CloudStartRecords {
     const s = this.find(w);
     if (s) s.kind = kind;
   }
+  commandPressure(w: Workspace, stdout: string) {
+    const s = this.find(w);
+    if (s?.delivering) s.pressure = commandPressure(stdout);
+  }
+  /** The boot can report before the command returns, or after a different server closed the record. */
+  workerLoaded(id: string, boot: string, sample: z.infer<typeof WorkerLoaded>, at = Date.now()) {
+    this.queue(id, () => withSystemTx(this.pool, tx => tx.query(
+      `UPDATE cloud_v2_start_records r SET steps=jsonb_set(r.steps,'{worker_hello}',
+         coalesce(r.steps->'worker_hello','{}') || jsonb_build_object('loaded',$3::jsonb))
+       FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.worker_boot_id=$2 AND w.state='running'
+         AND w.id=r.workspace_id AND w.start_requested_at=r.asked_at AND r.kind IN ('wake','warm_wake')
+         AND $4::timestamptz BETWEEN r.asked_at AND r.asked_at + interval '5 minutes'
+         AND r.maintenance_attempt IS NULL AND r.steps#>'{worker_hello,loaded}' IS NULL`,
+      [id, boot, JSON.stringify(sample), new Date(at)])));
+  }
   runtime(w: Workspace, sha: string | undefined) {
     const s = this.find(w);
     if (s && sha && /^[0-9a-f]{64}$/.test(sha)) s.runtime = sha;
@@ -94,14 +115,37 @@ export class CloudStartRecords {
       s.tokenAt = Date.now();
     }
   }
-  step(w: Workspace, phase: string, ms: number, failure?: string, detail?: Details, waited?: number) {
+  step(w: Workspace, phase: string, ms: number, failure?: string, detail?: Details & WorkerRestart & { wakeFallback?: WakeFallback }, waited?: number) {
     const s = this.find(w);
     if (!s || !startSteps.includes(phase as Step)) return;
     add(s, phase as Step, ms, failure, waited);
+    // Both calls can count toward runtime_install. Keep their split across a failed restart's early save.
+    if (detail?.wakeFallback) {
+      s.wakeCommand = { reason: detail.wakeFallback, firstWaited: waited ?? null };
+      if (detail.wakeFallback === "restart_failed") {
+        if (detail.restartFailure) s.wakeCommand.restartFailure = detail.restartFailure;
+        if (detail.restartAttempts) s.wakeCommand.restartAttempts = detail.restartAttempts;
+        if (detail.restartFirstExit) s.wakeCommand.restartFirstExit = detail.restartFirstExit;
+      }
+    } else if (phase === "runtime_install" && s.wakeCommand && s.wakeCommand.secondWaited === undefined) {
+      s.wakeCommand.secondWaited = waited ?? null;
+    }
     // A wake's one command that did not start the worker began as a sign-in and was only a look for the runtime.
     const looked = phase === "runtime_install" && s.delivering === true;
+    if (s.pressure && (looked || phase === "token_delivery")) {
+      Object.assign(s.steps[phase as Step]!, s.pressure);
+      delete s.pressure;
+    }
     if (looked) { s.current = "runtime_install"; delete s.tokenAt; }
-    if ((phase === "runtime_install" || phase === "token_delivery") && detail) {
+    if (detail?.restart) {
+      const step = s.steps[phase as Step]!;
+      step.restart = detail.restart;
+      if (detail.restartAttempts) step.restartAttempts = (step.restartAttempts ?? 0) + detail.restartAttempts;
+      if (detail.restartFirstExit) step.restartFirstExit ??= detail.restartFirstExit;
+      // Keep evidence of an earlier failure even if the next delivery worked.
+      if (detail.restartFailure) step.restartFailure = detail.restartFailure;
+    }
+    if (detail && (phase === "runtime_install" || phase === "token_delivery" && detail.runtimeKept !== undefined)) {
       s.runtimeChanged = !!detail.runtimeChanged;
       s.runtimeKept = !!detail.runtimeKept;
     }
@@ -110,7 +154,7 @@ export class CloudStartRecords {
       if (!looked && !failure) { s.tokenAt = Date.now(); s.current = "worker_hello"; }
       if (s.deferred) return this.save(s, s.deferred.result, s.deferred.at);
     }
-    if (failure) this.save(s);
+    if (failure || detail?.restart === "failed") this.save(s);
   }
   maintenance(id: string, asked: number, attempt: string, outcome?: "stopped" | "adopted" | "gone" | "failed", ms = 0, elapsed = ms) {
     const s = this.get(id, asked, "maintenance", false, attempt);
@@ -119,6 +163,30 @@ export class CloudStartRecords {
     add(s, "boat_resume", ms, result === "failed" ? (outcome === "gone" ? "provider_not_found" : "maintenance_failed") : undefined);
     this.save(s, result, asked + (result === "ready" ? ms : elapsed));
   }
+  firstFile(id: string, boot: string, at: number) {
+    this.observed(id, boot, at, "first_file", null);
+  }
+  firstWords(id: string, boot: string, delivery: string, at: number) {
+    this.observed(id, boot, at, "first_words", delivery);
+  }
+
+  // The relay and worker API may be on different replicas. Compare arrival times,
+  // never transaction order. A finished start can gain a time but cannot change outcome.
+  private observed(id: string, boot: string, at: number, step: "first_file" | "first_words", delivery: string | null) {
+    this.queue(id, () => withSystemTx(this.pool, tx => tx.query(`
+      UPDATE cloud_v2_start_records r SET steps=r.steps || jsonb_build_object($4::text,
+        jsonb_build_object('ms',$3::bigint-(extract(epoch FROM r.asked_at)*1000)::bigint))
+      FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.worker_boot_id=$2 AND w.state='running' AND w.archived_at IS NULL
+        AND r.workspace_id=w.id AND r.asked_at=w.start_requested_at AND r.maintenance_attempt IS NULL
+        AND $3::bigint >= extract(epoch FROM r.asked_at)*1000
+        AND ($4 <> 'first_file' OR $3::bigint <= extract(epoch FROM r.asked_at + interval '5 minutes')*1000)
+        AND (NOT r.steps ? $4 OR (r.steps->$4->>'ms')::bigint > $3::bigint-(extract(epoch FROM r.asked_at)*1000)::bigint)
+        AND ($5::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id AND p.worker_boot_id=w.worker_boot_id
+            AND p.delivery_id=$5 AND p.dispatch_id IS NOT NULL AND p.access_epoch=w.access_epoch
+            AND p.created_at <= r.asked_at + interval '1 minute'))`, [id, boot, at, step, delivery])));
+  }
+
   /** The relay can be on another replica. Only an open already waiting for this start
    * can move its ready time. The ordinary worker acknowledgement is the fallback. */
   waiting(id: string, opened: number) {
@@ -239,7 +307,7 @@ export class CloudStartRecords {
     const step = failed ?? current ?? null;
     const unknown = s.unknown || (!!result && !s.tokenAt && !s.current && !s.failed && kind !== "maintenance");
     const failure = failed && steps[failed]?.failure;
-    const delta = JSON.stringify(steps);
+    const delta = JSON.stringify({ ...steps, wake_command: s.wakeCommand });
     s.steps = {};
     if (result) this.starts.delete(key(id, asked, s.maintenance));
     this.queue(id, () => withSystemTx(this.pool, async tx => {
@@ -256,13 +324,19 @@ export class CloudStartRecords {
           stuck_in=excluded.stuck_in, reason=excluded.reason, unknown_steps=excluded.unknown_steps,
           runtime_sha256=coalesce(excluded.runtime_sha256,r.runtime_sha256),
           runtime_changed=coalesce(excluded.runtime_changed,r.runtime_changed), runtime_kept=coalesce(excluded.runtime_kept,r.runtime_kept),
-          steps=CASE WHEN r.result IS NOT NULL THEN r.steps || excluded.steps ELSE r.steps || coalesce((SELECT jsonb_object_agg(k,
+          steps=CASE WHEN r.result IS NOT NULL AND excluded.steps ? 'worker_hello' AND r.steps#>'{worker_hello,loaded}' IS NOT NULL
+            THEN jsonb_set(r.steps || excluded.steps,'{worker_hello,loaded}',r.steps#>'{worker_hello,loaded}')
+            WHEN r.result IS NOT NULL THEN r.steps || excluded.steps ELSE r.steps || coalesce((SELECT jsonb_object_agg(k,
+            CASE WHEN k='wake_command' THEN v ELSE
             (coalesce(r.steps->k,'{}'::jsonb) || v || jsonb_build_object(
               'attempts',coalesce((r.steps->k->>'attempts')::int,0)+(v->>'attempts')::int,
               'ms',coalesce((r.steps->k->>'ms')::bigint,0)+(v->>'ms')::bigint)) - 'waited' ||
+            CASE WHEN v ? 'restartAttempts' THEN jsonb_build_object('restartAttempts',
+              coalesce((r.steps->k->>'restartAttempts')::int,0)+(v->>'restartAttempts')::int) ELSE '{}' END ||
+            CASE WHEN r.steps->k ? 'restartFirstExit' THEN jsonb_build_object('restartFirstExit',r.steps->k->'restartFirstExit') ELSE '{}' END ||
             CASE WHEN k='runtime_install' AND NOT (v ? 'waited' AND (r.steps->k IS NULL OR r.steps->k ? 'waited')) THEN '{}'
               WHEN v ? 'waited' OR r.steps->k ? 'waited' THEN jsonb_build_object('waited',
-                coalesce((r.steps->k->>'waited')::bigint,0)+coalesce((v->>'waited')::bigint,0)) ELSE '{}' END)
+                coalesce((r.steps->k->>'waited')::bigint,0)+coalesce((v->>'waited')::bigint,0)) ELSE '{}' END END)
             FROM jsonb_each(excluded.steps) AS d(k,v)), '{}'::jsonb) END
         WHERE r.result IS NULL AND (excluded.result IS NOT NULL OR excluded.steps<>'{}')
           OR r.unknown_steps AND r.result=excluded.result AND

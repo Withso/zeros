@@ -23,7 +23,7 @@ export interface RelayIssuer {
   publicKeys: { request: string; ticket: string };
   owner(accountId: string): string;
   request(action: "reserve", owner: string, roomId: string, roomKey: string): SignedRelayRequest;
-  request(action: "remove", owner: string, roomId: string, slot: string): SignedRelayRequest;
+  request(action: "remove" | "usage", owner: string, roomId: string, slot: string): SignedRelayRequest;
   ticket(owner: string, reservation: RelayReservation): string;
 }
 
@@ -54,7 +54,7 @@ export function relayIssuer(secrets: Buffer | readonly Buffer[], environment: Re
     publicKeys: { request: requests.publicKey, ticket: tickets.publicKey },
     owner: accountId => createHmac("sha256", ownerKey)
       .update(JSON.stringify(["zeros.relay.owner.v1", environment, accountId])).digest("base64url"),
-    request(action: "reserve" | "remove", owner: string, room: string, value: string) {
+    request(action: "reserve" | "remove" | "usage", owner: string, room: string, value: string) {
       const body = JSON.stringify({
         v: 1, action, environment, at: now(), nonce: randomBytes(16).toString("base64url"), owner, roomId: room,
         [action === "reserve" ? "roomKey" : "slot"]: value,

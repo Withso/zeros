@@ -1498,7 +1498,7 @@ describe("host session activity and the credential tripwire", () => {
     const h = harness({ tripwire: wire().tripwire });
     const { turnId } = h.start();
     const sessionId = await h.session();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const statuses = ["pending", "in_progress", "completed"] as const;
     const last = new Map<string, { status: string; text: string }>();
     // Five tools change status, output and to-do list every 2 ms for a second.
@@ -1539,7 +1539,7 @@ describe("host session activity and the credential tripwire", () => {
     const firstSession = await h.session(0);
     const second = h.start({ chatId: "chat-2" });
     const secondSession = await h.session(1);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     // Both flood distinct tools; the first starts a moment earlier and has twice as many.
     const flood = (sessionId: string, count: number, size: number) => {
       for (let index = 0; index < count; index++)
@@ -1590,7 +1590,7 @@ describe("host session activity and the credential tripwire", () => {
       const { turnId } = h.start(index ? { chatId: `chat-${index + 1}` } : undefined);
       turns.push({ turnId, sessionId: await h.session(index) });
     }
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     // Four agents that write a few words every 40 ms, as real ones do. That's more updates than the host may send, and each
     // chat has nothing waiting for a moment after it was served.
     const written = turns.map(() => 0), longest = turns.map(() => 0), last = turns.map(() => ({ at: Date.now(), updates: 0 }));
@@ -1618,7 +1618,7 @@ describe("host session activity and the credential tripwire", () => {
     const h = harness();
     const { turnId } = h.start();
     const sessionId = await h.session();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const check = () => {
       const accounting = h.sessions.outboxAccountingForTests("chat-1")!;
       expect(accounting.running).toEqual(accounting.recounted);
@@ -1660,7 +1660,7 @@ describe("host session activity and the credential tripwire", () => {
     const h = harness();
     const { turnId } = h.start();
     const sessionId = await h.session();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     // 48,000 quotes are 96 KB of JSON, near the largest update: two bulk records each.
     const content = [0, 1, 2].map(() => ({ type: "content", content: { type: "text", text: '"'.repeat(16_000) } }));
     for (let index = 0; index < 20; index++)
@@ -3378,4 +3378,52 @@ it.each(["hidden", "visible"] as const)("counts a slow closing notice according 
   await h.done(turnId);
   expect(h.events.at(-2)).toEqual(closingNotice(turnId, HOST_FAILED_TURN_TEXT));
   expect(h.sessions["pace"].messages).toBe(view === "visible" ? 0 : 1);
+});
+
+it("keeps a complete transcript between monthly slots, even after the last answer expires", async () => {
+  const h = harness(), { turnId } = h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true, { position: 100, count: 200, server: 0 });
+  for (let second = 0; second < 71; second++) {
+    h.gateway.text(id, "a");
+    vi.advanceTimersByTime(1000);
+  }
+  expect(h.texts(turnId).map(text => text.length)).toEqual([10, 20, 20, 20]);
+  h.gateway.question(id);
+  expect(h.events.at(-1)?.kind).toBe("question");
+  expect(h.texts(turnId).join("")).toBe("a".repeat(71));
+});
+
+it("keeps the one-second chat limit when the server changes the share", async () => {
+  const h = harness(), { turnId } = h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  for (let i = 0; i < 40; i++) {
+    h.sessions.relaySlow(true, { position: 0, count: i % 2 + 1, server: i * 50 });
+    h.gateway.text(id, "a");
+    vi.advanceTimersByTime(50);
+  }
+  expect(h.texts(turnId).map(text => text.length)).toEqual([20, 20]);
+});
+
+it("charges each receiving connection at delivery across ten chats", async () => {
+  const h = harness();
+  let readers = 1;
+  const turns = Array.from({ length: 10 }, (_, i) => h.start({ chatId: "chat-" + i, streamView: count => {
+    count?.(readers);
+    return "visible";
+  } }));
+  await Promise.all(turns.map(t => t.started));
+  const ids = await Promise.all(turns.map((_, i) => h.session(i)));
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true, { count: 1, position: 0, server: 0 });
+  for (const id of ids) h.gateway.text(id, "hello");
+  vi.advanceTimersByTime(999);
+  readers = 5;
+  for (let i = 1; i <= 5; i++) {
+    vi.advanceTimersByTime(1000);
+    expect(h.events.filter(e => e.kind === "update")).toHaveLength(2 * i);
+  }
+  for (const { turnId } of turns) expect(h.texts(turnId)).toEqual(["hello"]);
 });

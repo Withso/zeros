@@ -32,6 +32,7 @@ interface Options {
   runtimeHandoff?: { id: string; bootId: string };
   publicKeys?: readonly string[]; publicKeysFile?: string; port?: number; fetch?: typeof fetch;
   retryBaseMs?: number; retryMaxMs?: number; onStatus?: (status: HybridStatus) => void;
+  wakeSample?: () => Promise<{ loadedMs: number }>;
   /** The reconnect jitter's [0, 1) source; Math.random by default. */
   random?: () => number;
   /** The safety heartbeat's phase (epoch ms); random per boot by default. Tests pin it so no heartbeat lands mid-test. */
@@ -332,6 +333,13 @@ export class HybridTransport implements Transport {
   async botReply(body: BotReply, signal: AbortSignal): Promise<void> {
     const response = await this.request("bot-reply", body, signal);
     if (response.ok !== true) throw new Error("Bot delivery not confirmed.");
+  }
+
+  firstWordsUntil?: number;
+  reportFirstWords(deliveryId: string): void {
+    if (this.firstWordsUntil === undefined) return;
+    this.firstWordsUntil = undefined;
+    void this.request("first-words", { deliveryId }, undefined, 3000).catch(() => {});
   }
 
   async promptRequest(operation: PromptOperation, body: unknown, signal?: AbortSignal, reuseContextId?: string): Promise<unknown> {
@@ -668,6 +676,7 @@ export class HybridTransport implements Transport {
       if (!this.registered) {
         this.helloSequence++; this.mark("worker_hello_sent");
         const reply = await this.request("hello", helloBody(this.options.runtimeSha256, this.bootId), undefined, 30_000);
+        if (typeof reply.firstWordsUntil === "number" && Number.isSafeInteger(reply.firstWordsUntil)) this.firstWordsUntil = reply.firstWordsUntil;
         this.mark("worker_hello_acked");
         this.registered = true;
         await this.handlers!.open();
@@ -684,6 +693,8 @@ export class HybridTransport implements Transport {
         // Initial configuration and its control barrier are done: a diagnostic hint, never authority.
         this.mark("worker_applied_ready"); this.appliedReady = true;
         if (this.bootTimings) this.sendTimings(); else this.pendingTimings.length = 0;
+        const report = this.options.wakeSample;
+        if (report) void Promise.resolve().then(report).then(sample => this.request("wake-sample", sample, undefined, 2000)).catch(() => {});
       }
       this.attempt = 0; this.options.onStatus?.("connected"); this.scheduleHeartbeat();
       // A busy worker's reports were lost while it was away, and the control plane stops a workspace whose worker goes

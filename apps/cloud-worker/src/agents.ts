@@ -166,6 +166,8 @@ export class Agents {
   turnsHeld?: () => boolean;
   /** Set by the worker: the workspace's first-turn instructions for a driver that opens. */
   instructions?: () => Promise<string | undefined>;
+  firstWords?: (deliveryId: string) => void;
+  setupNotice?: (previous: readonly string[]) => Promise<import("./workspace/setup-notices").SetupNotice | undefined>;
   reportPlanUsage?: (reading: import("@zeros/protocol/cloud-v2-relay").CloudPlanObservation) => void;
   private outboxDispatch?: OutboxDispatch;
   private contexts?: ExecutionContexts;
@@ -1136,6 +1138,12 @@ export class Agents {
           active.outbox.accepted = true;
           void this.store.acceptOutbox(route.chatId, active.requestId).catch(() => this.stop(route));
         }
+        const update = notification.update;
+        if (this.firstWords && route.nativeRunning && active?.outbox && !active.cancelRequested &&
+            update.sessionUpdate === "agent_message_chunk" && !update.parentToolId &&
+            update.content.type === "text" && update.content.text.trim()) {
+          try { this.firstWords(active.outbox.deliveryId); } catch { /* An observation never interrupts the turn. */ }
+        }
         let noticeCode: string | undefined;
         if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(notification.update.sessionUpdate)) route.answered = true;
         if (notification.update.sessionUpdate === "error_notice" && notification.update.severity === "error" && !notification.update.recoverable) {
@@ -1743,6 +1751,13 @@ export class Agents {
                 route.observeBackgroundChanges = undefined;
                 route.backgroundRefresh = undefined;
               });
+              const notice = await this.setupNotice?.(this.store.setupNotices(route.chatId));
+              // Only the driver's input gets the note. History, replay and handovers use the original entry.
+              const forDriver = <T extends { type: string }>(content: T[]) => {
+                if (!notice) return content;
+                void this.store.update(route.chatId, draft => { draft.setupNotices = notice.keys; }).catch(() => {});
+                return notice.text ? [{ type: "text" as const, text: notice.text }, ...content] : content;
+              };
               // Stop can arrive while the pre-turn snapshot is being captured.
               if (route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };
               else {
@@ -1787,7 +1802,7 @@ export class Agents {
                       try {
                         await driver.setMode!(effective);
                         settled = await this.store.settleParkedPlan(route.chatId, route.id, requestId, mode, current, reviewer, () => {
-                          completion = driver.prompt(this.withEnvNotice(route, prompt));
+                          completion = driver.prompt(forDriver(this.withEnvNotice(route, prompt)));
                           void completion.catch(() => {});
                           route.permissionMode = mode;
                           route.nativeRunning = true; route.activePermissionMode = mode; route.activeSpeed = chatSpeed(route.speed, route.fast);
@@ -1814,7 +1829,7 @@ export class Agents {
                   const input = history && first?.type === "text" && isConversationReplayPreamble(first.text) && content.length > 1
                     ? content.slice(1) : content;
                   const prompt = replay ? [{ type: "text" as const, text: replay }, ...input] : input;
-                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, prompt)), admittedEntry.speed);
+                  const completion = route.driver!.prompt(this.config.botParent ? content : forDriver(this.withEnvNotice(route, this.withSender(admittedEntry, prompt))), admittedEntry.speed);
                   void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
                   return { completion, replay: !!history };
