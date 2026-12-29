@@ -1,13 +1,140 @@
+import { NeedObject, Objects } from "../src/objects";
+import { Quota } from "../src/quota";
+import { Uploads } from "../src/uploads";
 import { encodeReceipt } from "../src/receipts";
 import { Room as Real } from "../src/index";
 import { Storage, content, type Sweep } from "../src/storage";
 import { example } from "./examples";
 import type { Version } from "@zeros/protocol/drive/decide";
-export { default } from "../src/index";
+import worker from "../src/index";
+
+// Local-only timing and fault injection at the Worker boundary.
+export default {
+  async fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {
+    if (!new URL(request.url).pathname.endsWith("/texts")) return worker.fetch(request, env);
+    let gets = 0;
+    const mode = request.headers.get("X-Test-Get");
+    const bucket = env.FILES!;
+    const files = new Proxy(bucket, {
+      get(target, key) {
+        if (key !== "get") return Reflect.get(target, key);
+        return async (...args: Parameters<R2Bucket["get"]>) => {
+          gets++;
+          if (mode === "fail") throw Error("offline");
+          if (mode === "delay") await new Promise((resolve) => setTimeout(resolve, 20));
+          return Reflect.apply(target.get, target, args);
+        };
+      },
+    });
+    const response = await worker.fetch(request, { ...env, FILES: files });
+    response.headers.set("X-Test-Gets", String(gets));
+    return response;
+  },
+};
+import { Organization as RealOrganization } from "../src/organization";
+
+// Fixture-only counters include the quota keys, which don't pass through Storage.run.
+function countKeys(kv: DurableObjectStorage["kv"]) {
+  const counts = { reads: 0, rows: 0 };
+  for (const method of ["get", "put", "delete"] as const) {
+    const run = kv[method];
+    Object.assign(kv, {
+      [method]: (...args: unknown[]) => {
+        if (method === "get") counts.reads++;
+        else counts.rows++;
+        return Reflect.apply(run, kv, args);
+      },
+    });
+  }
+  return counts;
+}
+
+export class Organization extends RealOrganization {
+  private deliveries: string[] = [];
+  private reject: boolean | "gone" | string[] = false;
+  private n = 0;
+  private counts = countKeys(this.ctx.storage.kv);
+  private cursors: { rowsRead: number; rowsWritten: number }[] = [];
+  constructor(ctx: DurableObjectState, env: ConstructorParameters<typeof RealOrganization>[1]) {
+    super(ctx, env);
+    const sql = ctx.storage.sql,
+      exec = sql.exec.bind(sql);
+    Object.assign(sql, {
+      exec: (...args: Parameters<typeof exec>) => {
+        const cursor = exec(...args);
+        this.cursors.push(cursor);
+        return cursor;
+      },
+    });
+  }
+  calls() {
+    for (const cursor of this.cursors) {
+      this.counts.rows += cursor.rowsWritten;
+      this.counts.reads += cursor.rowsRead;
+    }
+    this.cursors = [];
+    return { n: this.n, ...this.counts, reports: this.deliveries.length };
+  }
+  async reserve(...args: Parameters<RealOrganization["reserve"]>) {
+    this.n++;
+    return super.reserve(...args);
+  }
+  protected async publish(body: string) {
+    this.deliveries.push(body);
+    return this.reject === true ? false : this.reject === false ? true : this.reject;
+  }
+  nextReport() {
+    return this.ctx.storage.getAlarm();
+  }
+  async trigger(now: number, reject: boolean | "gone" | string[] = false) {
+    this.reject = reject;
+    await this.report(now);
+    return this.deliveries.map((body) => JSON.parse(body));
+  }
+}
 
 // Only the Miniflare harness bundles this subclass. No network admin route.
 export class Room extends Real {
+  private keys = countKeys(this.ctx.storage.kv);
   private writes = 0;
+  miscount(used: number) {
+    // Simulate a drifting incremental counter, leaving the real heads intact.
+    Object.assign(this.quota, { used });
+  }
+  private started = false;
+  async claim(...args: Parameters<Real["claim"]>) {
+    const result = await super.claim(...args);
+    this.started = !!result;
+    return result;
+  }
+  reloadUploads() {
+    this.quota.held = 0;
+    this.uploads = new Uploads(this.ctx.storage.sql, this.quota);
+  }
+  claimed() {
+    return this.started;
+  }
+  private paused = false;
+  private resume?: () => void;
+  pauseOutput() {
+    this.paused = true;
+  }
+  outputWaiting() {
+    return !!this.resume;
+  }
+  resumeOutput() {
+    this.resume?.();
+    this.resume = undefined;
+  }
+  protected async fetchObject(...args: Parameters<Real["fetchObject"]>) {
+    await super.fetchObject(...args);
+    if (this.paused && args[2].output) {
+      this.paused = false;
+      await new Promise<void>((resolve) => {
+        this.resume = resolve;
+      });
+    }
+  }
   private simulated?: number;
   setTime(time: number) {
     this.simulated = time;
@@ -21,19 +148,101 @@ export class Room extends Real {
   async stats() {
     return {
       counter: this.store.counter,
-      reads: this.store.reads,
-      writes: this.writes + this.store.writes,
+      keys: this.keys,
+      reads: this.store.reads + this.uploads.reads,
+      writes: this.writes + this.store.writes + this.uploads.writes,
       size: this.ctx.storage.sql.databaseSize,
       alarm: await this.ctx.storage.getAlarm(),
       timed: !!this.wake,
     };
   }
   private cursor?: Sweep;
-  trim(bytes: number) {
+  async trim(bytes?: number) {
     const start = this.store.reads;
     const phase = this.cursor?.border === undefined ? "count" : "trim";
-    this.cursor = this.store.collect(Date.now(), this.cursor, undefined, bytes).cursor;
+    this.cursor = (
+      bytes === undefined
+        ? await this.quota.collect(this.store, Date.now(), this.cursor)
+        : this.store.collect(Date.now(), this.cursor, undefined, bytes)
+    ).cursor;
     return { phase, more: !!this.cursor, reads: this.store.reads - start };
+  }
+  private fail = "";
+  private high = false;
+  private barrier?: () => void;
+  private gets = 0;
+  crash() {
+    this.ctx.abort("Simulated room restart");
+  }
+  inject(kind: string) {
+    this.fail = kind;
+  }
+  waiting() {
+    return !!this.barrier;
+  }
+  unblock() {
+    this.fail = "";
+    this.barrier?.();
+    this.barrier = undefined;
+  }
+  getCount() {
+    return this.gets;
+  }
+  protected get bucket() {
+    const bucket = super.bucket!;
+    return new Proxy(bucket, {
+      get:
+        (target, method) =>
+        async (...args: unknown[]) => {
+          if (method === "get") this.gets++;
+          if (method === this.fail) throw Error("storage unavailable");
+          if ("pause-" + String(method) === this.fail)
+            await new Promise<void>((resolve) => {
+              this.barrier = resolve;
+            });
+          const result = await Reflect.apply(Reflect.get(target, method), target, args);
+          if (this.fail === "corrupt" && method === "get" && result) {
+            const data = new Uint8Array(await (result as R2ObjectBody).arrayBuffer());
+            data[0] ^= 1;
+            return { size: data.length, body: true, arrayBuffer: async () => data.buffer };
+          }
+          return result;
+        },
+    });
+  }
+  setPressure(value: boolean) {
+    this.high = value;
+  }
+  protected get pressure() {
+    return this.high || super.pressure;
+  }
+  async checkAll() {
+    const all = this.ctx.storage.sql.exec<{ meta: string }>("SELECT meta FROM versions").toArray();
+    for (const row of all) {
+      const v = JSON.parse(row.meta) as Version;
+      const objects = new Objects();
+      let data;
+      try {
+        data = v.bytes > 65536 ? objects.read(v) : this.store.read(v.id);
+      } catch (request) {
+        if (!(request instanceof NeedObject)) throw request;
+        await objects.fetch(this.bucket, this.quota.drive!, request);
+        data = objects.read(v);
+      }
+      if (data.length !== v.bytes || content(data).sha256 !== v.sha256) throw Error("wrong bytes");
+    }
+    return all.length;
+  }
+  nextPage(now: number) {
+    return this.cleaning.step(this.store, this.uploads, this.bucket, this.quota.drive!, now, this.pressure);
+  }
+  packed() {
+    return Number(this.ctx.storage.sql.exec("SELECT count(*) n FROM versions WHERE typeof(data)='text'").one().n);
+  }
+  async night(now: number) {
+    while ((await this.nextPage(now)) === null) {
+      // The next alarm would resume at the saved cursor.
+    }
   }
   trigger(now: number) {
     return this.runAlarm(now);
@@ -59,13 +268,16 @@ export class Room extends Real {
     this.resetAfterRestore();
   }
   // Generate an existing Drive without charging setup to the measured workload.
-  seed(count: number) {
+  seed(count: number, distinct = false) {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
-    const bytes = new TextEncoder().encode("initial\n");
-    const digest = content(bytes);
+    const encode = new TextEncoder();
+    const initial = encode.encode("initial\n");
+    const first = content(initial);
     this.ctx.storage.transactionSync(() => {
       for (let n = 1; n <= count; n++) {
+        const bytes = distinct ? encode.encode("initial " + n + "\n") : initial;
+        const digest = distinct ? content(bytes) : first;
         const file = crypto.randomUUID();
         const path = n === 1 ? "MEMORY.md" : n === 2 ? "AGENTS.md" : "note" + n;
         const v: Version = {
@@ -156,7 +368,7 @@ export class Room extends Real {
       if (!trim) this.store.collectReceipts(now);
     });
   }
-  audit(after = 0) {
+  async audit(after = 0, drive?: string) {
     const rows = this.ctx.storage.sql.exec("SELECT seq,data,meta FROM versions WHERE seq>? ORDER BY seq", after);
     const ids: string[] = [];
     let n = after;
@@ -169,6 +381,12 @@ export class Room extends Real {
         (v.kind === "beside" && v.parent_id?.split(":")[0] !== v.file_id)
       )
         continue;
+      if (row.data === null) {
+        const object = await this.env.FILES!.get(drive + "/" + v.sha256);
+        if (!object) throw Error("Missing body");
+        row.data = await object.arrayBuffer();
+        if (content(new Uint8Array(row.data as ArrayBuffer)).sha256 !== v.sha256) throw Error("Bad body");
+      }
       const mark = new TextDecoder()
         .decode(row.data as ArrayBuffer)
         .trim()
@@ -177,17 +395,27 @@ export class Room extends Real {
     }
     return ids;
   }
+  private snapshotAccount?: unknown;
   snapshot(restore: boolean) {
     const sql = this.ctx.storage.sql;
     this.ctx.storage.transactionSync(() => {
-      for (const table of ["versions", "files", "receipts", "state"]) {
-        if (!restore) sql.exec("CREATE TABLE previous_" + table + " AS SELECT * FROM " + table);
-        else {
+      if (!restore) this.snapshotAccount = this.ctx.storage.kv.get("account");
+      else this.ctx.storage.kv.put("account", this.snapshotAccount);
+      for (const table of ["versions", "files", "receipts", "state", "uploads", "unused"]) {
+        if (!restore) {
+          sql.exec("CREATE TABLE IF NOT EXISTS previous_" + table + " AS SELECT * FROM " + table + " LIMIT 0");
+          sql.exec("DELETE FROM previous_" + table);
+          sql.exec("INSERT INTO previous_" + table + " SELECT * FROM " + table);
+        } else {
           sql.exec("DELETE FROM " + table);
           sql.exec("INSERT INTO " + table + " SELECT * FROM previous_" + table);
         }
       }
     });
-    if (restore) this.rotate();
+    if (restore) {
+      this.quota = new Quota(this.ctx.storage, this.env.ORGANIZATIONS);
+      this.reloadUploads();
+      this.rotate();
+    }
   }
 }

@@ -1,14 +1,14 @@
-// Zeros's shared standard base: one Boat named snapshot per worker runtime with the runtime and Git LFS on Boat's stock
+// Zeros's shared standard base: a named snapshot with the runtime and Git LFS on Boat's stock
 // image, and nothing private (no source, no credentials, no token). Organizations without an install script start
-// from it, so they need no machine of their own. The builder makes it for the channel's pinned runtime whatever
-// CLOUD_V2_READY_COPIES_ENABLED says; CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off.
+// from it, so they need no machine of their own. With weekly refresh, a newer runtime can reuse it for up to seven days.
+// CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off, independently of ready copies.
 // Every name is recorded in cloud_v2_shared_bases (0268) before its save, and deleted only when nothing refers to it.
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { withSystemTx, type Tx } from "../db.js";
 import type { CloudV2SharedBaseOverride } from "../config.js";
 import { deleteBoatMachine, type CloudV2Compute } from "./boat.js";
-import { installBase } from "./computer.js";
+import { installBase, reusableBaseRuntime } from "./computer.js";
 import { cloudV2BoatSnapshotName, cloudV2ResourcePrefix, cloudV2SandboxName, cloudV2SharedBaseName, cloudV2SharedSnapshotReference, cloudV2SnapshotName, type CloudV2ResourceOwner } from "./resource-names.js";
 import { buildClaimAllowed } from "./runtime-build-drain.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
@@ -24,7 +24,7 @@ export { installBase, type InstallBaseHooks } from "./computer.js";
 /** Every outcome a shared base build reports; operators see these and names, nothing else. */
 export const SHARED_BASE_CODES = [
   "shared_base_ready", "shared_base_exists", "shared_base_building", "shared_base_backoff", "shared_base_drain_held",
-  "shared_base_off", "shared_base_planned", "shared_base_builder_refused", "worker_runtime_install_failed",
+  "shared_base_off", "shared_base_waiting_for_free_start", "shared_base_planned", "shared_base_builder_refused", "worker_runtime_install_failed",
   "computer_snapshot_failed", "computer_snapshot_timeout", "computer_snapshot_credit_required", "computer_snapshot_plan_required",
   "shared_base_readback_failed", "shared_base_interrupted",
   "shared_base_rebuilds_exhausted", "shared_base_build_failed", "shared_base_missing",
@@ -57,6 +57,13 @@ const leftoverWhere = (prefix: SqlFragment, channel: SqlFragment) => sql`starts_
 /** The current base as state() reads it: the newest ready base of this runtime, else of any runtime. */
 const currentReady = (prefix: SqlFragment, channel: SqlFragment, runtime: SqlFragment) => sql`(SELECT name FROM cloud_v2_shared_bases
   WHERE starts_with(name, ${prefix}) AND channel = ${channel} AND state = 'ready' ORDER BY runtime_sha256 = ${runtime} DESC, ready_at DESC, name DESC LIMIT 1)`;
+/** A fallback can keep serving after the newest image was lost. In that
+ * case rebuild immediately, even if the fallback itself is still fresh. */
+const reusableSharedBase = (prefix: SqlFragment, channel: SqlFragment, runtime: SqlFragment, now: SqlFragment) => sql`
+  SELECT s.name FROM cloud_v2_shared_bases s WHERE s.name = ${currentReady(prefix, channel, runtime)}
+    AND ${reusableBaseRuntime(sql`s.runtime_sha256`, sql`s.ready_at`, now)}
+    AND NOT EXISTS (SELECT 1 FROM cloud_v2_shared_bases lost WHERE starts_with(lost.name, ${prefix}) AND lost.channel=${channel}
+      AND lost.missing_at > s.ready_at AND (lost.runtime_sha256 = ${runtime} OR lost.ready_at > s.ready_at))`;
 /** Organizations whose live build is a shared base other than `current` (repointOrganizations), with nothing queued. */
 const repointFrom = (current: SqlFragment) => sql`FROM cloud_v2_computers c
      JOIN cloud_v2_computer_builds b ON b.id = c.active_build_id AND b.org_id = c.org_id AND b.state = 'succeeded' AND b.base_shared
@@ -68,7 +75,7 @@ const HEARTBEAT_MS = 60_000;
 /** How long the resolver keeps an answer. */
 export const SHARED_BASE_CACHE_MS = 60_000;
 
-export type SharedBaseScope = { channel: string; owner?: CloudV2ResourceOwner | undefined };
+export type SharedBaseScope = { channel: string; owner?: CloudV2ResourceOwner | undefined; weeklyRefresh?: boolean };
 export function sharedBasePrefix(scope: SharedBaseScope): string {
   return `${cloudV2ResourcePrefix(scope.channel, scope.owner)}base-`;
 }
@@ -91,6 +98,17 @@ export type SharedBaseClaim =
 /** The rows of cloud_v2_shared_bases. Every statement runs as the system and touches only this deployment's names. */
 export class CloudV2SharedBases {
   constructor(private readonly pool: pg.Pool) {}
+
+  /** Only the first usable shared base can be on a create's path. Its
+   * organization has a queued base without an install script held for it. */
+  async waitedOn(scope: SharedBaseScope, sha256: string): Promise<boolean> {
+    return withSystemTx(this.pool, async tx => (await tx.query<{ waiting: boolean }>(
+      `SELECT ${currentReady(sql`$1`, sql`$2`, sql`$3`).text} IS NULL AND EXISTS (
+         SELECT 1 FROM cloud_v2_workspaces w JOIN cloud_v2_computer_builds b ON b.org_id=w.org_id AND b.id=w.computer_build_id
+         WHERE w.state='creating' AND w.waiting_for_base_at IS NOT NULL AND b.state='queued' AND b.automatic AND b.base_only
+           AND b.install_script IS NULL AND b.created_at > clock_timestamp() - interval '30 minutes') AS waiting`,
+      [sharedBasePrefix(scope), scope.channel, sha256])).rows[0]?.waiting === true);
+  }
 
   /** What the next build for this runtime would be named, and whether one is due, changing nothing. */
   async plan(scope: SharedBaseScope, runtimeSha256: string, now = new Date()): Promise<SharedBaseClaim> {
@@ -128,6 +146,11 @@ export class CloudV2SharedBases {
     if (ready) return { kind: "exists", name: ready.name };
     const building = rows.find(row => row.state === "building");
     if (building) return { kind: "building", name: building.name };
+    if (scope.weeklyRefresh) {
+      const reuse = reusableSharedBase(sql`$1`, sql`$2`, sql`$3`, sql`$4::timestamptz`);
+      const serving = (await tx.query<{ name: string }>(reuse.text, [prefix, scope.channel, runtimeSha256, now])).rows[0];
+      if (serving) return { kind: "exists", name: serving.name };
+    }
     const last = rows[0];
     if (last?.state === "failed" && last.next_attempt_at && last.next_attempt_at > now)
       return { kind: "backoff", name: last.name, nextAttemptAt: last.next_attempt_at };
@@ -367,7 +390,7 @@ export const SHARED_BASE_STEPS = [
  * script, saves and reads back the snapshot, and always deletes the builder. A failure keeps every earlier base.
  */
 export async function buildSharedBase(deps: SharedBaseBuildDeps, input: SharedBaseScope & {
-  runtime: SharedBaseRuntime; mode: "plan" | "execute"; now?: Date;
+  runtime: SharedBaseRuntime; mode: "plan" | "execute"; now?: Date; automatic?: "pinned" | "shared";
 }): Promise<SharedBaseBuildResult> {
   const { bases, compute } = deps;
   const sha256 = input.runtime.sha256, runtime12 = sha256.slice(0, 12);
@@ -379,7 +402,12 @@ export async function buildSharedBase(deps: SharedBaseBuildDeps, input: SharedBa
     if (decided.kind !== "claimed") return { code: "shared_base_rebuilds_exhausted", name: null, runtime12 };
     return { code: "shared_base_planned", name: decided.row.name, runtime12, exists: await exists(compute, decided.row.name), steps: SHARED_BASE_STEPS };
   }
-  const claim = await bases.claim(input, sha256, input.now);
+  // Look before claiming so a price wait creates no row, heartbeat or failure.
+  const price = input.automatic && compute.freeStarts;
+  const planned = price ? await bases.plan(input, sha256, input.now) : null;
+  if (price && planned?.kind === "claimed" && (input.automatic === "pinned" || !await bases.waitedOn(input, sha256)) && !await price.allow())
+    return { code: "shared_base_waiting_for_free_start", name: null, runtime12 };
+  const claim = planned && planned.kind !== "claimed" ? planned : await bases.claim(input, sha256, input.now);
   if (claim.kind === "exists") return { code: "shared_base_exists", name: claim.name, runtime12 };
   if (claim.kind === "building") return { code: "shared_base_building", name: claim.name, runtime12 };
   if (claim.kind === "backoff") return { code: "shared_base_backoff", name: claim.name, runtime12, nextAttemptAt: claim.nextAttemptAt.toISOString() };
@@ -473,6 +501,7 @@ export async function cleanupSharedBaseBuilders(deps: Pick<SharedBaseBuildDeps, 
     try {
       let sandboxId = row.builder_sandbox_id;
       if (!sandboxId && row.builder_create_pending) {
+        if (compute.freeStarts && !await compute.freeStarts.allow()) continue;
         try { ({ sandboxId } = await compute.create(sharedBaseBuilderInput(scope, row.build_id, row.created_at))); }
         catch (error) { if (!notFound(error)) throw error; }
       }
@@ -499,7 +528,7 @@ export type SharedBaseSweepDeps = SharedBaseBuildDeps & {
 
 /**
  * The builder's claim, each tick, whenever cloud is enabled on the channel, whatever CLOUD_V2_READY_COPIES_ENABLED
- * says: this runtime's base is built once (one builder machine per runtime release), retried after its backoff.
+ * says. A new runtime can reuse a recent base with weekly refresh on. Failures keep their backoff.
  * Off (CLOUD_V2_SHARED_BASE_SNAPSHOT=off) builds nothing; a pinned name still builds, ready for when the pin goes.
  * A claimed build runs to its end here (minutes): the builder runs this beside admission, never before it.
  */
@@ -508,7 +537,8 @@ export async function claimSharedBaseBuild(deps: SharedBaseSweepDeps, now?: Date
   if (deps.override?.kind === "off") return { code: "shared_base_off", name: null, runtime12 };
   await deps.bases.interrupted(deps.scope);
   await cleanupSharedBaseBuilders(deps, deps.scope);
-  const result = await buildSharedBase(deps, { ...deps.scope, runtime: deps.runtime, mode: "execute", ...(now ? { now } : {}) });
+  const result = await buildSharedBase(deps, { ...deps.scope, runtime: deps.runtime, mode: "execute",
+    automatic: deps.override?.kind === "name" ? "pinned" : "shared", ...(now ? { now } : {}) });
   const current = await deps.bases.state(deps.scope, deps.runtime.sha256);
   if (current.state === "ready") await deps.bases.supersede(deps.scope, current.name);
   return result;
@@ -741,12 +771,13 @@ export class CloudV2SharedBaseSweeper {
     const repoint = repointFrom(deps.override?.kind === "name" ? SqlFragment.text(deps.override.name, NAME) : current);
     if (!sharedBaseBuilds(deps.scope, deps.override)) return anyRow([repoint]);
     const rows = sql`FROM cloud_v2_shared_bases WHERE starts_with(name, ${prefix}) AND channel = ${channel}`;
+    const reuse = deps.scope.weeklyRefresh ? sql`AND NOT EXISTS (${reusableSharedBase(prefix, channel, runtime, SqlFragment.timestamp(now))})` : sql``;
     const runtimeRows = sql`${rows} AND runtime_sha256 = ${runtime}`;
     return anyRow([sql`FROM cloud_v2_shared_bases WHERE ${interruptedWhere(prefix)}`, sql`FROM cloud_v2_shared_bases WHERE ${leftoverWhere(prefix, channel)}`,
       // A claim (CloudV2SharedBases.decide): no ready or building base of this runtime, not in a failed build's backoff,
       // and rebuilds left. The backoff is read on the claimant's clock, to the millisecond its Date holds.
       sql`FROM (SELECT 1) one WHERE NOT EXISTS (SELECT 1 ${runtimeRows} AND state IN ('ready', 'building'))
-        AND NOT EXISTS (SELECT 1 FROM (SELECT state, next_attempt_at, rebuild ${runtimeRows} ORDER BY rebuild DESC LIMIT 1) last
+        ${reuse} AND NOT EXISTS (SELECT 1 FROM (SELECT state, next_attempt_at, rebuild ${runtimeRows} ORDER BY rebuild DESC LIMIT 1) last
           WHERE (last.state = 'failed' AND date_trunc('milliseconds', last.next_attempt_at) > ${SqlFragment.timestamp(now)})
             OR last.rebuild >= 999)`,
       // A supersession (supersede): another ready base not superseded, or the current one still superseded.

@@ -1,3 +1,4 @@
+import { usageRoutes } from "./drive/usage.js";
 import { DriveRequest, DriveTickets } from "./drive/tickets.js";
 
 import { Hono, type Context } from "hono";
@@ -247,6 +248,7 @@ export function createApp(
       );
     });
   }
+  if (config.drive) app.route("/", usageRoutes(pool, config.drive));
   if (dependencies.cloudApi) {
     app.route("/api/v0", createCloudApiRoutes(dependencies.cloudApi));
     app.route("/api/mcp", createCloudApiMcpRoutes(dependencies.cloudApi));
