@@ -148,7 +148,7 @@ export class HostRelayAdmission {
 
   /** Adding the carrier to an already authenticated SSH session uses
    * this same issuer and device binding. No second grant is created. */
-  async issueFor(grant: RemoteGrant, live: () => boolean) {
+  async issueFor(grant: RemoteGrant, live: () => boolean, currentSession?: string) {
     const validate = () => {
       check(live() && this.options.controllers.deviceKey(grant.controllerId));
       this.assertGrant(grant);
@@ -156,7 +156,7 @@ export class HostRelayAdmission {
     validate();
     const current = this.options.controllers.grant(grant.controllerId);
     check(current);
-    const passes = await this.routes.issue(current.controllerId, current.expiresAt, validate);
+    const passes = await this.routes.issue(current.controllerId, current.expiresAt, validate, currentSession);
     validate();
     return passes;
   }
@@ -248,7 +248,7 @@ export class HostRelayAdmission {
           this.active.set(channel, passId);
           this.routes.acknowledged(grant.controllerId, passId, this.active.values());
         }
-        const passes = await this.issueFor(grant, () => route()?.controller_id === grant.controllerId);
+        const passes = await this.issueFor(grant, () => route()?.controller_id === grant.controllerId, scope === "session" ? passId : undefined);
         valid(grant);
         // A directory edit can change visible repositories without changing the epoch.
         const details = summary(controllers.grant(grant.controllerId)!);
@@ -269,8 +269,14 @@ export class HostRelayAdmission {
       }
       check(scope === "pairing" && route()?.invitation_id === request.invitationId);
       const row = this.routes.claim(passId, controllerKey, !!known);
-      await peer.promote("pairing-verified");
+      const livePasses = await peer.promote("pairing-verified");
       check(route()?.claimed_key === controllerKey);
+      // Up to five live passes per device. Keep 500 places for devices returning together.
+      if (!known && livePasses !== undefined && (livePasses >= 3500 || controllers.activeControllerIds("device").length >= 700)) {
+        this.cancel(request.invitationId);
+        return { kind: "final" as const, reply: sign({ type: "pair-ended", pairingId, reason: "device-limit" }),
+          current: () => check(live()) };
+      }
       if (known) {
         if (!row.controller_id) this.routes.commit(passId, controllerKey, known.controllerId);
         return { kind: "final" as const, ...await credentials(known) };

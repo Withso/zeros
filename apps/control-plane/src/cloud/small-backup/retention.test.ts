@@ -14,15 +14,18 @@ it("keeps a verified linked tree through a timeout even when every save skips a 
   writeFileSync(join(main, "large"), large);
   writeFileSync(join(second, "file"), "Monday");
   const monday = await captureSmallBackup([source]);
+  monday.madeAt = Date.UTC(2026, 11, 3);
   const tuesday: SmallBackup = {
-    ...monday,
+    ...monday, madeAt: Date.UTC(2026, 11, 4),
     repositories: monday.repositories.map(r => ({ ...r, trees: r.trees.filter(t => t.name !== "topic") })),
     omitted: [...monday.omitted, { repository: source.id, tree: "topic", path: "", reason: "timeout" }],
   };
   const pair = remember(remember(undefined, monday, 1), tuesday, 2);
   expect(pair.older === monday).toBe(true);
   const target = fresh();
-  await restoreEdits(await restoreBranches(tuesday, source.id, target, pair.older), "recovered/older-topic");
+  const restored = await restoreBranches(tuesday, source.id, target, pair.older);
+  expect(restored.olderMadeAt).toBe(Date.UTC(2026, 11, 3));
+  await restoreEdits(restored, "recovered/older-topic");
   expect(readFileSync(join(target, "file"), "utf8")).toBe("Monday");
   expect(remember(pair, await captureSmallBackup([source]), 3).older).toBeUndefined();
 });
@@ -86,7 +89,8 @@ it("can restore an unreadable repository and a project file from the same partia
   expect(pair.older === monday).toBe(true);
   const output = join(root, "older-project");
   mkdirSync(output);
-  await restoreProjectFiles(today, output, pair.older);
+  expect(monday.madeAt).toBeGreaterThan(0);
+  expect(await restoreProjectFiles(today, output, pair.older)).toBe(monday.madeAt);
   expect(readFileSync(join(output, ".env"), "utf8")).toBe("project");
   const target = fresh();
   await restoreEdits(await restoreBranches(today, sibling.id, target, pair.older), "recovered/older-main");
