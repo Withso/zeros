@@ -20,6 +20,7 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await rail.click();
   await entry.click();
   await row("notes").click();
+  await expect(page.locator('header [aria-label="Actions for notes"]')).toHaveCount(0);
   await row("notes/launch-plan.md").click();
   await expect(crumbs).toContainText("launch-plan.md");
   await filter.fill("launch");
@@ -176,7 +177,8 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await expect(tree("notes")).toBeFocused();
   await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBe(525);
   check("The folder, tree and scroll position survive a reload", true);
-  await button(page.locator("header"), "Actions for notes").click();
+  await tree("notes").hover();
+  await button(tree("notes"), "Actions for notes").click();
   await menu("Delete").click();
   await expect(tree("notes")).toHaveCount(0);
   await button(sidebar, "More").click();

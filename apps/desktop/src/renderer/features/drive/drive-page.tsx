@@ -10,7 +10,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { useInternalFeatureActive } from "../settings/internal-features";
 
-import { DriveList, ItemMenu, PathHeader, itemActions, type Item, type Actions } from "./drive-list";
+import { DriveList, PathHeader, type Actions } from "./drive-list";
 import { folderKey, refreshDrive, useDrives } from "./drive-data";
 import { answeredUploads, driveFileFolder, driveFileName, refusalText, uploadFailureText } from "./drive-model";
 import { readTree, remember, type Selection } from "./drive-navigation";
@@ -290,7 +290,6 @@ function LocalDrives({
   );
   if (file) parts.push({ label: driveFileName(file.path) });
   const onUpload = () => picker.current?.click();
-  const item: Item = { id, path: folder };
   return (
     <>
       {slot &&
@@ -334,9 +333,7 @@ function LocalDrives({
         />
       ) : (
         <>
-          <PathHeader parts={parts}>
-            {folder ? <ItemMenu name={driveFileName(folder)} items={itemActions(item, actions)} /> : null}
-          </PathHeader>
+          <PathHeader parts={parts} />
           <FolderContents entry={entry} folder={folder} actions={actions} onUpload={onUpload} />
         </>
       )}
