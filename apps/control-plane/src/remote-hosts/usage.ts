@@ -38,12 +38,16 @@ async function memberships(tx: Tx, owner: string) {
     WHERE o.deleted_at IS NULL AND m.user_id=$1`, [owner])).rows.map(row => row.id);
 }
 
-export async function selectUsage(tx: Tx, owner: string, machine: string, selected: string | null) {
-  if (!(await tx.query("SELECT id FROM remote_machines WHERE id=$1 AND owner_user_id=$2 AND released_at IS NULL FOR UPDATE", [machine, owner])).rowCount)
-    throw new HttpError(404, "not_found", "No such computer");
+export async function selectUsage(tx: Tx, owner: string, machines: string[], selected: string | null) {
+  // One selection covers every personal computer in view. Ignore a stale entry after a release.
+  const own = (await tx.query<{ id: string }>(`SELECT id FROM remote_machines
+    WHERE id=ANY($1::uuid[]) AND owner_user_id=$2 AND released_at IS NULL ORDER BY id FOR UPDATE`, [machines, owner])).rows;
+  if (!own.length) throw new HttpError(404, "not_found", "No such computer");
   if (selected && !(await memberships(tx, owner)).includes(selected)) throw new HttpError(403, "forbidden", "Not a member");
-  await tx.query(`INSERT INTO remote_usage_rooms(machine_id, registered_by, selected_org_id) VALUES ($1,$2,$3)
-    ON CONFLICT (machine_id) DO UPDATE SET selected_org_id=excluded.selected_org_id`, [machine, owner, selected]);
+  await tx.query(`INSERT INTO remote_usage_rooms(machine_id, registered_by, selected_org_id)
+    SELECT unnest($1::uuid[]), $2, $3
+    ON CONFLICT (machine_id) DO UPDATE SET selected_org_id=excluded.selected_org_id
+    WHERE remote_usage_rooms.selected_org_id IS DISTINCT FROM excluded.selected_org_id`, [own.map(row => row.id), owner, selected]);
 }
 
 async function attributedTo(tx: Tx, owner: string, selected: string | null) {

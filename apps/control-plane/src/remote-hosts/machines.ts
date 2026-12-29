@@ -149,9 +149,9 @@ export class RemoteMachines {
   constructor(readonly pool: pg.Pool, private readonly signer: DirectorySigner, private readonly signals: Pick<RemoteMachineSignals, "open">,
     private readonly options: { now?: () => number; holdMs?: number; manyDevices?: boolean; countUsage?: boolean } = {}) {}
 
-  async usage(owner: string, machine: string, selected: string | null) {
+  async usage(owner: string, machines: string[], selected: string | null) {
     if (!this.options.countUsage) throw new HttpError(404, "not_found", "Not found");
-    return withSystemTx(this.pool, tx => selectUsage(tx, owner, machine, selected));
+    return withSystemTx(this.pool, tx => selectUsage(tx, owner, machines, selected));
   }
 
   private now() { return (this.options.now ?? Date.now)(); }

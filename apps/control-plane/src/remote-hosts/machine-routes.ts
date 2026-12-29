@@ -12,7 +12,7 @@ import type { AgentHandoverDelivery } from "./handover-delivery.js";
 import {
   RemoteMachineDeviceRemovalSchema, RemoteMachineDeviceSchema, RemoteMachineEnrollSchema, RemoteMachinePersonSchema, RemoteMachineProjectSchema, RemoteMachineReleaseSchema, RemoteMachineSettingsSchema,
 } from "./machine-contract.js";
-import type { RemoteMachines } from "./machines.js";
+import { REMOTE_MACHINE_LIMITS, type RemoteMachines } from "./machines.js";
 import type { RelayIssuer } from "./relay-issuer.js";
 import { staffOnly } from "./staff.js";
 
@@ -111,9 +111,12 @@ export function createRemoteMachineRoutes(machines: Omit<RemoteMachines, "direct
   app.get(ROOT, read, async c => c.json({ machines: await machines.list(me(c), c.req.query("projects") === "1") }));
   app.post(ROOT, change, async c => c.json(await machines.enroll(me(c), await body(c, RemoteMachineEnrollSchema, 4096)), 201));
   app.get(`${ROOT}/:machine`, read, async c => c.json(await machines.detail(me(c), id(c, "machine"), { updates: c.req.query("updates") === "1", elsewhere: c.req.query("elsewhere") === "1" })));
-  app.post(`${ROOT}/:machine/usage`, change, async c => {
-    const value = await body(c, z.strictObject({ organizationId: z.uuid().nullable() }), 256);
-    await machines.usage(me(c), id(c, "machine"), value.organizationId);
+  app.post(`${ROOT}/usage`, rateLimit("remote-machine-usage", 60, 60_000), async c => {
+    const value = await body(c, z.strictObject({
+      machineIds: z.array(z.uuid()).min(1).max(REMOTE_MACHINE_LIMITS.organization),
+      organizationId: z.uuid().nullable(),
+    }), 8192);
+    await machines.usage(me(c), value.machineIds, value.organizationId);
     return c.body(null, 204);
   });
   app.patch(`${ROOT}/:machine`, change, async c => {

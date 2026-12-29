@@ -150,7 +150,7 @@ suite("computers people control from another device", () => {
   it("attributes only a personal owner's selected membership and checks it again when adding", async () => {
     const w = await setup({ countUsage: true }), id = await w.enrolled(w.priya, null), room = w.room();
     await w.says(room);
-    const select = async (user: string, organizationId: string | null) => (await w.as(user, "POST", "/" + id + "/usage", { organizationId })).status;
+    const select = async (user: string, organizationId: string | null) => (await w.as(user, "POST", "/usage", { machineIds: [id], organizationId })).status;
     expect(await select(w.admin, w.org)).toBe(404);
     expect(await select(w.priya, randomUUID())).toBe(403);
     const { collectUsage } = await import("./usage.js");
@@ -222,6 +222,19 @@ suite("computers people control from another device", () => {
     expect((await pool.query("SELECT org_id,user_id,messages FROM remote_usage_months ORDER BY org_id NULLS LAST")).rows).toEqual([
       { org_id: personal, user_id: null, messages: "6" }, { org_id: null, user_id: w.priya, messages: "4" },
     ]);
+  });
+
+  it("selects an organization for 200 computers together without changing another person's selection", async () => {
+    const w = await setup({ countUsage: true }), other = await w.enrolled(w.admin, null);
+    const own = (await pool.query<{ id: string }>(`INSERT INTO remote_machines(id,owner_user_id,host_id,profile_id,host_key,name,offline_history)
+      SELECT gen_random_uuid(),$1,gen_random_uuid(),gen_random_uuid(),$2,'computer','allowed' FROM generate_series(1,200)
+      RETURNING id`, [w.priya, w.host.key])).rows.map(row => row.id);
+    const select = async (machineIds: string[]) => (await w.as(w.priya, "POST", "/usage", { machineIds, organizationId: w.org })).status;
+    expect(await select([...own, other])).toBe(400);
+    expect(await select([other])).toBe(404);
+    expect(await select(own)).toBe(204);
+    const rows = await pool.query("SELECT machine_id FROM remote_usage_rooms WHERE selected_org_id=$1", [w.org]);
+    expect(rows.rows.map(row => row.machine_id).sort()).toEqual(own.sort());
   });
 
   it("splits 200 active rooms between servers, leaves quiet ones alone and retries an unavailable room", async () => {

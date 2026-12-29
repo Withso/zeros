@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { RemoteUsage } from "../remote-usage";
 
 const state = vi.hoisted(() => ({
-  report: vi.fn(async (_machine: string, _org: string | null) => {}),
+  report: vi.fn(async (_machineIds: string[], _org: string | null) => {}),
   organization: { id: "one", isPersonal: false },
   enabled: false,
   own: [{ hostId: "laptop", machineId: "mine" }, { hostId: "desktop", machineId: "other" }],
@@ -27,14 +27,43 @@ it("sends the selected organization only for computers in use and only when the 
     state.enabled = true;
     await render();
     await render();
-    expect(state.report.mock.calls).toEqual([["mine", "one"]]);
+    expect(state.report.mock.calls).toEqual([[["mine"], "one"]]);
     state.organization = { id: "two", isPersonal: false };
     await render();
     state.organization = { id: "personal", isPersonal: true };
     await render();
     await render("");
-    expect(state.report.mock.calls).toEqual([["mine", "one"], ["mine", "two"], ["mine", null]]);
+    expect(state.report.mock.calls).toEqual([[["mine"], "one"], [["mine"], "two"], [["mine"], null]]);
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it("uses one request for 200 computers and keeps the latest selection last across a hidden window", async () => {
+  const root = createRoot(document.createElement("div"));
+  const render = (hosts: string) => act(async () => root.render(createElement(RemoteUsage, { hosts })));
+  const previous = state.own;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  state.enabled = true;
+  state.organization = { id: "first", isPersonal: false };
+  state.own = Array.from({ length: 200 }, (_, i) => ({ machineId: "mine" + i, hostId: "host" + i }));
+  const all = state.own.map(row => row.hostId).join(" ");
+  const ids = state.own.map(row => row.machineId).sort();
+  state.report.mockClear().mockImplementationOnce(() => pending);
+  try {
+    await render(all);
+    expect(state.report).toHaveBeenCalledExactlyOnceWith(ids, "first");
+    await render("");
+    state.organization = { id: "last", isPersonal: false };
+    await render(all);
+    expect(state.report).toHaveBeenCalledTimes(1);
+    await act(async () => release());
+    expect(state.report.mock.calls).toEqual([[ids, "first"], [ids, "last"]]);
+  } finally {
+    release();
+    await act(async () => root.unmount());
+    state.own = previous;
+    state.report.mockClear();
   }
 });
