@@ -40,6 +40,11 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     execLong: async () => ({ exitCode: 0, stdout: "", timedOut: false }),
     hostPort: async () => { calls.push("host"); return { url: "https://asked-41783.on.boat.dev", token: "synthetic-port-token" }; },
   } as unknown as CloudV2Compute;
+  const makeLifecycle = (fastWake: boolean, now = () => Date.now()) =>
+    new CloudV2Lifecycle({ store, compute, publicKeys, fixtureImage: () => ({ from: "fixture", prune: [] }),
+      starts: records, timing: record => timings.push(record), sleep: async () => {}, logger: { warn: () => {} }, fastWake, now, portKeyVersion: KEY,
+      runtime: { sha256: PIN, url: async () => "https://example.test/runtime.tar.gz" },
+      sealPortToken: () => sealed(KEY), stopWorker: async () => true, bootEnv: () => ({ ZEROS_WORKSPACE_ID: id }), sandboxName: () => "fixture" });
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 6 }); });
   afterAll(async () => { await pool.end(); });
   afterEach(async () => { await records.drain(); await closeMachines(); });
@@ -54,10 +59,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     vm = machine({ publicKeys });
     records = new CloudStartRecords(pool, () => {});
     timings = [];
-    lifecycle = new CloudV2Lifecycle({ store, compute, publicKeys, fixtureImage: () => ({ from: "fixture", prune: [] }),
-      starts: records, timing: record => timings.push(record), sleep: async () => {}, logger: { warn: () => {} }, fastWake: true, portKeyVersion: KEY,
-      runtime: { sha256: PIN, url: async () => "https://example.test/runtime.tar.gz" },
-      sealPortToken: () => sealed(KEY), stopWorker: async () => true, bootEnv: () => ({ ZEROS_WORKSPACE_ID: id }), sandboxName: () => "fixture" });
+    lifecycle = makeLifecycle(true);
     await store.createWorkspace({ id, organizationId: org, creatorUserId: user, name: "Fixture", repository: "fixture/app", branch: "topic", baseBranch: "main", computerBuildId: null });
     await store.recordInitialSandbox(id, "0", sandbox, new Date());
     await store.setWorkerRoute(id, sandbox, "https://stored-41783.on.boat.dev", sealed(KEY));
@@ -85,6 +87,12 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     return !accept || Boolean(await store.acceptWorkerHello(vm.startedWith(), boot(), session));
   };
   const state = async () => (await store.get(id, user)).state;
+  const readySteps = async (at = Date.now()) => {
+    const asked = (await pool.query("SELECT start_requested_at FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].start_requested_at.getTime();
+    records.notice(JSON.stringify({ id, asked, stopped: null, event: "ready", at }));
+    await records.drain();
+    return (await pool.query("SELECT steps FROM cloud_v2_start_records WHERE workspace_id=$1 AND asked_at=$2", [id, new Date(asked)])).rows[0].steps;
+  };
   const route = async () => (await pool.query("SELECT worker_route_url AS url, worker_port_token AS token FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0];
   /** A first try Boat holds, whose answers are lost; then a second step that arrives. */
   const lostThenDelivered = async () => {
@@ -151,6 +159,14 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     expect(vm.starts()).toBe(1);
     expect(await hello()).toBe(true);
     expect(await state()).toBe("running");
+    expect(await readySteps()).not.toHaveProperty("wake_command");
+  });
+
+  it("keeps unknown when no answer came back and the next lifecycle attempt delivers the sign-in", async () => {
+    await lostThenDelivered();
+    expect(await hello()).toBe(true);
+    const steps = await readySteps();
+    expect(steps.wake_command).toEqual({ reason: "unknown", firstWaited: steps.token_delivery.waited, secondWaited: steps.runtime_install.waited ?? null });
   });
 
   it.each(["creating", "starting"] as const)("checks a missing hello at ten seconds and starts a dead worker just once (%s)", async state => {
@@ -193,6 +209,42 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
       expect(await hello()).toBe(true);
       expect(calls).toEqual(["probe"]);
     } finally { vi.useRealTimers(); }
+  });
+
+  it("omits the wake command entry with fast wake off", async () => {
+    lifecycle = makeLifecycle(false);
+    await look();
+    expect(calls).toEqual(TODAY);
+    expect(await hello()).toBe(true);
+    expect(await readySteps()).not.toHaveProperty("wake_command");
+  });
+
+  it.each([
+    ["install", "zeros-wake-install", 0],
+    ["late", "zeros-wake-late", 0],
+    ["restart_failed", "zeros-restart-failed-17", 17],
+    ["exit", "zeros-wake-install", 2],
+    ["timeout", "zeros-wake-started-pin", -1],
+    ["unknown", "zeros-restart-failed-999", 0],
+  ] as const)("keeps just the first wake reason %s and the two waits through a successful fallback", async (reason, marker, exitCode) => {
+    let now = Date.now();
+    lifecycle = makeLifecycle(true, () => now);
+    const exec = vi.spyOn(compute, "exec")
+      .mockImplementationOnce(async () => {
+        now += 4_000;
+        return { exitCode, timedOut: reason === "timeout", stdout: `private/file\n${marker}\nzeros-ran-1000\n` };
+      })
+      .mockImplementationOnce(async () => {
+        now += 900;
+        return { exitCode: 0, timedOut: false, stdout: "zeros-ran-700\n" };
+      });
+    try { await look(); } finally { exec.mockRestore(); }
+    expect(await hello()).toBe(true);
+    const steps = await readySteps(now + 1_000);
+    expect(steps.wake_command).toEqual({ reason, firstWaited: reason === "timeout" ? null : 3_000, secondWaited: 200,
+      ...(reason === "restart_failed" ? { restartFailure: "systemctl_exit_17" } : {}) });
+    expect(steps.runtime_install.waited).toBe(reason === "timeout" ? undefined : reason === "restart_failed" ? 200 : 3_200);
+    expect(JSON.stringify({ steps, timings })).not.toContain("private/file");
   });
 
   it("records the restart exit code, then recovers at the early check", async () => {

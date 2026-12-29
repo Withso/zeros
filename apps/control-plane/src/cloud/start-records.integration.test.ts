@@ -343,6 +343,21 @@ database("start records", () => {
     expect(steps).toEqual({ runtime_install: { attempts: 1, ms: 4_000 }, token_delivery: { attempts: 2, ms: 150, failure: "start_failed" }, worker_hello: expect.anything() });
   });
 
+  it("keeps zero and missing waits distinct even after a later retry", async () => {
+    const w = await begin();
+    records.phase(w, "token_delivery");
+    records.step(w, "runtime_install", 80, undefined, { wakeFallback: "install" }, 0);
+    records.step(w, "runtime_install", 900, "worker_runtime_install_failed");
+    await records.drain();
+    records.step(w, "runtime_install", 500, undefined, {}, 200);
+    records.step(w, "token_delivery", 80);
+    await store.transition(id, ["creating"], "running");
+    await deliver();
+    const [{ steps }] = await read();
+    expect(steps.wake_command).toEqual({ reason: "install", firstWaited: 0, secondWaited: null });
+    expect(steps.runtime_install).not.toHaveProperty("waited");
+  });
+
   it.each([[3_000, undefined], [undefined, 3_000], [3_000, undefined, 200]].flatMap(waits => [[waits, "together"], [waits, "one by one"]] as const))(
     "keeps no waiting when one of the tries could not tell (%j, written %s)", async (waits, written) => {
       const failure = written === "together" ? undefined : "worker_runtime_install_failed", w = await begin();

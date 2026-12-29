@@ -24,10 +24,13 @@ const Notice = z.object({ id: z.string().uuid(), asked: z.number().int().nullabl
 type Kind = "new" | "ready_copy" | "wake" | "warm_wake" | "restore" | "maintenance" | "restart";
 type Result = "ready" | "failed" | "given_up" | "replaced";
 export type WorkerRestart = { restart?: "worked" | "failed" | "unknown"; restartFailure?: `systemctl_exit_${number}` };
+export type WakeFallback = "install" | "late" | "restart_failed" | "exit" | "timeout" | "unknown";
+type WakeCommand = Pick<WorkerRestart, "restartFailure"> & { reason: WakeFallback; firstWaited: number | null; secondWaited?: number | null };
 type Details = { runtimeChanged?: boolean; runtimeKept?: boolean };
 type Steps = Partial<Record<Step, WorkerRestart & { attempts: number; ms: number; waited?: number; failure?: string }>>;
 type Start = Details & { id: string; asked: number; kind: Kind; steps: Steps; unknown: boolean; runtime?: string;
-  failed?: Step; tokenAt?: number; delivering?: boolean; deferred?: { result: Result; at: number }; current?: Step; maintenance?: string };
+  failed?: Step; tokenAt?: number; delivering?: boolean; deferred?: { result: Result; at: number }; current?: Step; maintenance?: string;
+  wakeCommand?: WakeCommand };
 type Workspace = Pick<CloudV2LifecycleWorkspace, "id" | "state" | "startRequestedAt" | "priorStopAt">;
 const key = (id: string, at: number, maintenance?: string) => `${id}/${at}/${maintenance ?? ""}`;
 const wake = (asked: number, stop: number | null): Kind =>
@@ -95,10 +98,17 @@ export class CloudStartRecords {
       s.tokenAt = Date.now();
     }
   }
-  step(w: Workspace, phase: string, ms: number, failure?: string, detail?: Details & WorkerRestart, waited?: number) {
+  step(w: Workspace, phase: string, ms: number, failure?: string, detail?: Details & WorkerRestart & { wakeFallback?: WakeFallback }, waited?: number) {
     const s = this.find(w);
     if (!s || !startSteps.includes(phase as Step)) return;
     add(s, phase as Step, ms, failure, waited);
+    // Both calls can count toward runtime_install. Keep their split across a failed restart's early save.
+    if (detail?.wakeFallback) {
+      s.wakeCommand = { reason: detail.wakeFallback, firstWaited: waited ?? null,
+        ...(detail.wakeFallback === "restart_failed" && detail.restartFailure ? { restartFailure: detail.restartFailure } : {}) };
+    } else if (phase === "runtime_install" && s.wakeCommand && s.wakeCommand.secondWaited === undefined) {
+      s.wakeCommand.secondWaited = waited ?? null;
+    }
     // A wake's one command that did not start the worker began as a sign-in and was only a look for the runtime.
     const looked = phase === "runtime_install" && s.delivering === true;
     if (looked) { s.current = "runtime_install"; delete s.tokenAt; }
@@ -246,7 +256,7 @@ export class CloudStartRecords {
     const step = failed ?? current ?? null;
     const unknown = s.unknown || (!!result && !s.tokenAt && !s.current && !s.failed && kind !== "maintenance");
     const failure = failed && steps[failed]?.failure;
-    const delta = JSON.stringify(steps);
+    const delta = JSON.stringify({ ...steps, wake_command: s.wakeCommand });
     s.steps = {};
     if (result) this.starts.delete(key(id, asked, s.maintenance));
     this.queue(id, () => withSystemTx(this.pool, async tx => {
@@ -264,12 +274,13 @@ export class CloudStartRecords {
           runtime_sha256=coalesce(excluded.runtime_sha256,r.runtime_sha256),
           runtime_changed=coalesce(excluded.runtime_changed,r.runtime_changed), runtime_kept=coalesce(excluded.runtime_kept,r.runtime_kept),
           steps=CASE WHEN r.result IS NOT NULL THEN r.steps || excluded.steps ELSE r.steps || coalesce((SELECT jsonb_object_agg(k,
+            CASE WHEN k='wake_command' THEN v ELSE
             (coalesce(r.steps->k,'{}'::jsonb) || v || jsonb_build_object(
               'attempts',coalesce((r.steps->k->>'attempts')::int,0)+(v->>'attempts')::int,
               'ms',coalesce((r.steps->k->>'ms')::bigint,0)+(v->>'ms')::bigint)) - 'waited' ||
             CASE WHEN k='runtime_install' AND NOT (v ? 'waited' AND (r.steps->k IS NULL OR r.steps->k ? 'waited')) THEN '{}'
               WHEN v ? 'waited' OR r.steps->k ? 'waited' THEN jsonb_build_object('waited',
-                coalesce((r.steps->k->>'waited')::bigint,0)+coalesce((v->>'waited')::bigint,0)) ELSE '{}' END)
+                coalesce((r.steps->k->>'waited')::bigint,0)+coalesce((v->>'waited')::bigint,0)) ELSE '{}' END END)
             FROM jsonb_each(excluded.steps) AS d(k,v)), '{}'::jsonb) END
         WHERE r.result IS NULL AND (excluded.result IS NOT NULL OR excluded.steps<>'{}')
           OR r.unknown_steps AND r.result=excluded.result AND

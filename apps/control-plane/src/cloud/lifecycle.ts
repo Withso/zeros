@@ -5,7 +5,7 @@
 // sandbox definition, so it can be rotated on any retry.
 import type { InstalledRuntime } from "./installed-runtime.js";
 import { hashCloudV2Token } from "./tokens.js";
-import type { CloudStartRecords, WorkerRestart } from "./start-records.js";
+import type { CloudStartRecords, WakeFallback, WorkerRestart } from "./start-records.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { deleteBoatMachine, CLOUD_V2_LEASE_SECONDS, workspaceMachine, type CloudV2Compute, type CloudV2CommandResult } from "./boat.js";
@@ -211,6 +211,7 @@ export type CloudV2TimingRecord = WorkerRestart & {
   counters: Record<string, number>;
 } | CloudV2WorkerBootTiming);
 type TimingDetail = WorkerRestart & Pick<CloudV2TimingRecord, "runtimeChanged" | "runtimeKept" | "checkpoint"> & {
+  wakeFallback?: WakeFallback;
   /** The phase the work turned out to be, when only its result tells. */
   phase?: LifecyclePhase;
   /** For the start's record only (`firstCommand`). */
@@ -427,6 +428,15 @@ function workerRestart(result: CloudV2CommandResult): WorkerRestart {
   if (code && Number(code) <= 255) return { restart: "failed", restartFailure: `systemctl_exit_${Number(code)}` };
   return { restart: !result.timedOut && result.exitCode === 0 && /^zeros-(?:worker-started|wake-(?:started|running)-(?:pin|kept))$/m.test(result.stdout)
     ? "worked" : "unknown" };
+}
+
+function wakeFallback(result: CloudV2CommandResult, restart: WorkerRestart): WakeFallback {
+  if (result.timedOut) return "timeout";
+  if (restart.restart === "failed") return "restart_failed";
+  if (result.exitCode !== 0) return "exit";
+  if (/^zeros-wake-install$/m.test(result.stdout)) return "install";
+  if (/^zeros-wake-late$/m.test(result.stdout)) return "late";
+  return "unknown";
 }
 
 /** Writes the worker credential and its boot settings owner-only, re-enables
@@ -2249,19 +2259,21 @@ export class CloudV2Lifecycle {
       const result = await this.firstCommand(sandboxId, wakeWorkerCommand({ token, number: signInNumber(workspace), sha256: boot.runtime.sha256, bootEnv: boot.env,
         ...(kept ? { kept } : {}), publicKeys: this.deps.publicKeys, watchdog: this.deps.workerWatchdog === true }), 120);
       await this.deps.assertExecution?.(workspace);
-      if (result.exitCode !== 0 || result.timedOut) return { version: null, waited: result.waited, ...workerRestart(result) };
-      this.reportUnfinishedServices(workspace, result.stdout);
-      return { version: /^zeros-wake-(?:started|running)-(pin|kept)$/m.exec(result.stdout)?.[1] ?? null, waited: result.waited, ...workerRestart(result) };
+      const ok = result.exitCode === 0 && !result.timedOut;
+      if (ok) this.reportUnfinishedServices(workspace, result.stdout);
+      const version = ok ? /^zeros-wake-(?:started|running)-(pin|kept)$/m.exec(result.stdout)?.[1] : undefined;
+      const restart = workerRestart(result);
+      return { version, waited: result.waited, restart, fallback: version ? undefined : wakeFallback(result, restart) };
     // A failed restart reached sign-in. A miss before it was only a look for the runtime.
-    }, ({ version, waited, ...restart }) => version
-      ? { waited, ...restart, runtimeKept: version === "kept" }
-      : restart.restart === "failed" ? { waited, ...restart } : { waited, phase: "runtime_install" });
+    }, ({ version, waited, restart, fallback }): TimingDetail => fallback
+      ? { waited, wakeFallback: fallback, ...(restart.restart === "failed" ? restart : { phase: "runtime_install" }) }
+      : { waited, ...restart, runtimeKept: version === "kept" });
     if (version) this.checkHelloSoon(workspace, sandboxId, hashCloudV2Token(token));
     if (version === "kept" && keep) {
       this.deps.starts?.runtime(workspace, keep);
       this.stageRuntime(sandboxId, boot.runtime);
     }
-    return version !== null;
+    return version !== undefined;
   }
 
   /** The boot settings for the verified release this machine keeps. */
@@ -2386,15 +2398,18 @@ export class CloudV2Lifecycle {
       const durationMs = (this.deps.now?.() ?? Date.now()) - start;
       const restart = this.deps.fastWake && phase === "token_delivery" ? { restart: "unknown" as const } : undefined;
       if (restart) emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase, durationMs, ...restart });
-      this.deps.starts?.step(workspace, phase, durationMs, errorCode(error), restart,
-        error && typeof error === "object" ? (error as Record<symbol, unknown>)[WAITED] as number | undefined : undefined);
+      const waited = error && typeof error === "object" ? (error as Record<symbol, unknown>)[WAITED] as number | undefined : undefined;
+      const code = errorCode(error);
+      // Only a combined wake uses firstCommand during token delivery.
+      this.deps.starts?.step(workspace, phase, durationMs, code, restart && waited !== undefined
+        ? { ...restart, wakeFallback: code === "provider_request_timeout" ? "timeout" : "unknown" } : restart, waited);
       // When it failed: a phase run alongside slower work (the route, beside repository preparation) is awaited late.
       if (error && typeof error === "object" && !(FAILED_AT in error)) Reflect.defineProperty(error, FAILED_AT, { value: this.deps.now?.() ?? Date.now() });
       throw error;
     }
-    const durationMs = Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), { phase: was = phase, waited, ...fields } = detail?.(value) ?? {};
+    const durationMs = Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), { phase: was = phase, waited, wakeFallback, ...fields } = detail?.(value) ?? {};
     if (!fork || (value && typeof value === "object" && "sandboxId" in value))
-      this.deps.starts?.step(workspace, was, durationMs, undefined, detail && fields, waited);
+      this.deps.starts?.step(workspace, was, durationMs, undefined, wakeFallback ? { ...fields, wakeFallback } : detail && fields, waited);
     if (!fork) emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase: was, durationMs, ...fields });
     return value;
   }
