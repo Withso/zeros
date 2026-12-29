@@ -36,20 +36,30 @@ type Observation = { owner: ProcessInfo | null; children: ProcessInfo[] };
 const inspectOwner = `
   $ErrorActionPreference = 'Stop'
   $workerId = WORKER_ID
-  $p = Get-Process -Id $workerId -ErrorAction SilentlyContinue
-  $owner = if ($p) { @{pid=$workerId; name=$p.ProcessName; start=$p.StartTime.ToUniversalTime().ToString('o')} }
+  $p = Get-Process -Id $workerId -ErrorAction Stop
+  $owner = @{pid=$workerId; name=$p.ProcessName; start=$p.StartTime.ToUniversalTime().ToString('o')}
 `;
+
+// PowerShell can serialize an empty pipeline as {}. Ask for an explicit array, even when no process remains.
+function observation(pid: number, found: ProcessInfo[]): Observation {
+  for (const entry of found) {
+    if (!Number.isSafeInteger(entry.pid) || !entry.name || !Number.isFinite(Date.parse(entry.start)))
+      throw new Error("Incomplete process information");
+  }
+  return { owner: found.find(entry => entry.pid === pid) ?? null, children: found.filter(entry => entry.pid !== pid) };
+}
 
 function observe(pid: number): Observation {
   if (!Number.isSafeInteger(pid) || pid < 1) throw new Error("Missing worker PID");
-  const script = inspectOwner.replace("WORKER_ID", String(pid)) + `
-    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $workerId" | ForEach-Object {
-      @{pid=$_.ProcessId; name=$_.Name; start=$_.CreationDate.ToUniversalTime().ToString('o')}
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $found = @(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid} OR ParentProcessId = ${pid}" | ForEach-Object {
+      @{pid=[int]$_.ProcessId; name=$_.Name; start=$_.CreationDate.ToUniversalTime().ToString('o')}
     })
-    @{owner=$owner; children=$children} | ConvertTo-Json -Compress -Depth 3`;
+    ConvertTo-Json -InputObject $found -Compress -Depth 3`;
   const read = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", timeout: 15000 });
   if (read.status !== 0) throw new Error("Could not read worker and child process times");
-  return JSON.parse(read.stdout);
+  return observation(pid, JSON.parse(read.stdout));
 }
 
 function checkInterruption(worker: ProcessInfo, { owner, children }: Observation, lockTime: number) {
@@ -104,6 +114,9 @@ it("distinguishes a reused number from a surviving worker or child before moving
   const lock = Date.parse("2026-01-01T02:00:01.000Z");
   const evidence = (owner: typeof worker | null, children: (typeof worker)[] = []) =>
     checkInterruption(worker, { owner, children }, lock);
+  expect(observation(worker.pid, [])).toEqual({ owner: null, children: [] });
+  const child = { ...worker, name: "child", pid: 72 };
+  expect(observation(worker.pid, [child, later])).toEqual({ owner: later, children: [child] });
   expect(evidence(null)).toBe("free");
   expect(evidence(later)).toBe("reused");
   expect(() => evidence(worker)).toThrow("still running");
