@@ -55,7 +55,7 @@ import {
   DESIGN_FRAME_MAX_SIZE,
   type DesignOperation,
 } from "@zeros/design-core";
-import { DESIGN_MAX_FRAMES_PER_PAGE, normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
+import { DESIGN_MAX_FRAMES_PER_PAGE, designFrameCopyTitle, normalizeDesignPagesSnapshot } from "@zeros/protocol/design-pages";
 import { DESIGN_COPY_PLACEMENT_CAPABILITY, DESIGN_FRAMES_MOVE_LIMIT } from "@zeros/protocol/design-relocation";
 import {
   DESIGN_RUNTIME_DOCUMENT_BODY_ID,
@@ -1176,8 +1176,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     frame: string;
     result: Promise<DesignCanvasFrameWire | null>;
   } | null>(null);
-  /** Unsaved keyboard copies take the next grid slots in submission order. */
-  const pendingFrameCopySlotsRef = useRef(new Map<number, { pageId: string | undefined; x: number; y: number; width: number; height: number }>());
+  /** Until each save settles, the copy reserves its position and title on its page. */
+  const pendingFrameCopySlotsRef = useRef(new Map<number, { pageId: string | undefined; title: string; x: number; y: number; width: number; height: number }>());
   const [selectionOverlaySuppressed, setSelectionOverlaySuppressed] =
     useState(false);
   const [changingOrder, setChangingOrder] = useState(false);
@@ -3096,10 +3096,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const canvasLifetime = canvasLifetimeRef.current;
       const catalog = normalizeDesignPagesSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data!);
       const pageId = owner.pageId ?? catalog.pages[0]?.id;
-      const page = designFrameViews(catalog).filter((candidate) => candidate.pageId === pageId);
-      const geometry = target?.among?.geometry ?? designFrameCopyGeometry([...page, ...[...pendingFrameCopySlotsRef.current.values()]
-        .filter((slot) => slot.pageId === pageId)], frame);
-      pendingFrameCopySlotsRef.current.set(intent, { pageId, x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h });
+      const page = [
+        ...designFrameViews(catalog).filter(candidate => candidate.pageId === pageId),
+        ...[...pendingFrameCopySlotsRef.current.values()].filter(slot => slot.pageId === pageId),
+      ];
+      const geometry = target?.among?.geometry ?? designFrameCopyGeometry(page, frame);
+      const title = designFrameCopyTitle(frame.title, page.map(item => item.title));
+      pendingFrameCopySlotsRef.current.set(intent, { pageId, title, x: geometry.x, y: geometry.y, width: geometry.w, height: geometry.h });
       const kept = target?.kept;
       const article = kept === undefined ? frameElementsRef.current.get(frame.file) : undefined;
       const provisional = article && isPreparedDesignFrame(frame) ? presentDesignFrameCopy({
@@ -3113,7 +3116,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
       const place = target?.among?.geometry;
       const save = duplicateDesignFrameCached(workspaceId, frame.file, owner.pageId, kept !== undefined
-        ? { sourceVersion, geometry: { ...geometry, w: frame.width, h: frame.height }, cutSource: kept, cutTitle: `${frame.title} copy`.slice(0, 120), cutKind: frame.kind }
+        ? { sourceVersion, geometry: { ...geometry, w: frame.width, h: frame.height }, cutSource: kept, cutTitle: title, cutKind: frame.kind }
         : componentCopy || place ? { sourceVersion, ...(componentCopy ? { componentCopy } : {}), ...(place ? { geometry: place } : {}) } : undefined);
       const pending = { owner, selectionEvent: selected.selectionEvent, frame: frame.file,
         result: save.then(result => result.snapshot.frames.find(candidate => candidate.file === result.frame.file) ?? null) };
