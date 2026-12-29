@@ -115,11 +115,11 @@ class FieldFlowTest {
     }
 
     @Test
-    fun onlyTheButtonWakesAWorkspaceThatSleepsForLong() {
+    fun theButtonWakesALongSleepingWorkspaceWithAnExistingDraft() {
         open()
+        write("Look at the total")
         sleepByTheRules(JsonNull)
         waitFor(hasText("Wake workspace"))
-        write("Look at the total")
         compose.waitForIdle()
         assertEquals(0, starts)
         app.closeKeyboard()
@@ -130,6 +130,25 @@ class FieldFlowTest {
         app.cloud.wake(workspace)
         waitFor(hasText("zeros · Working rows"))
         compose.onNodeWithText("Waiting for workspace").assertDoesNotExist()
+        field.assertTextContains("Look at the total")
+        assertEquals(1, starts)
+        assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
+    @Test
+    fun theFirstLetterWakesALongSleepingWorkspaceOnceAndKeepsTheRest() {
+        open()
+        sleepByTheRules(JsonNull)
+        waitFor(hasText("Wake workspace"))
+        field.performClick()
+        compose.waitForIdle()
+        assertEquals(0, starts)
+        field.performTextInput("L")
+        waitFor(hasText("Waiting for workspace"))
+        field.performTextInput("ook at the total")
+        app.waitUntil { starts == 1 }
+        app.cloud.wake(workspace)
+        waitFor(hasText("zeros · Working rows"))
         field.assertTextContains("Look at the total")
         assertEquals(1, starts)
         assertEquals(0, app.cloud.prompts.sent.size)

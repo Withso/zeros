@@ -1796,3 +1796,48 @@ it("shows update counts only while waiting, to a manager who asked for them", as
   expect(await shared.services.adapter.read(shared.people.priya, { principal: shared.people.priya, operation: "hostUpdate.show",
     destination: { kind: "host", hostId: HOST }, params: { includeBlockers: true } })).toMatchObject({ ok: false, reason: "capability-not-granted" });
 });
+
+it.each([false, true])("reports the room only when asked by the directory server (header %s)", async requested => {
+  const { EnrolledHost } = await import("../enrollment");
+  const { ensureHostIdentity } = await import("../host-db");
+  const dir = tempDir("room-"), db = openHostStateDb(path.join(dir, "host.db"), { bootId: randomUUID() });
+  const signal = new AbortController().signal;
+  const host = new EnrolledHost({ signal, say: vi.fn(), removed: vi.fn() });
+  const room = { roomId: randomBytes(16).toString("base64url"), slot: randomBytes(16).toString("base64url") };
+  const reports: unknown[] = [];
+  let now = 0, kept = false;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const network = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (String(url).endsWith("/room")) {
+      reports.push(JSON.parse(JSON.parse(String(init!.body)).payload).room);
+      return kept ? new Response(null, { status: 204 }) : Response.json({ error: { code: "not_personal" } }, { status: 409 });
+    }
+    return Response.json({ state: "unchanged" }, { headers: requested ? { "X-Zeros-Report-Room": "1" } : {} });
+  });
+  try {
+    ensureHostIdentity(db);
+    const trust = { key: generateDeviceKey().signer.publicKey, sequence: 1 };
+    new HostDirectoryStore(db).enroll({ machineId: MACHINE, origin: "https://zeros.example", trust, personalOwner: null }, Date.now());
+    host.open(db, { kind: "protected", load: () => null, create: made => made! }, room);
+    expect(await host.tell()).toBe("not-kept");
+    const check = async () => {
+      expect(await host.directory.ask({} as never, signal)).toEqual({ state: "unchanged" });
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    await check();
+    now = 599_999;
+    await check();
+    expect(reports).toEqual(requested ? [room, room] : [room]);
+    now++;
+    kept = true;
+    await check();
+    now += 600_000;
+    await check();
+    expect(reports).toEqual(requested ? [room, room, room] : [room]);
+  } finally {
+    clock.mockRestore();
+    network.mockRestore();
+    db.close();
+    fs.rmSync(dir, { force: true, recursive: true });
+  }
+});
