@@ -816,7 +816,7 @@ describe("an archive the user undoes before it finishes", () => {
 
   // Local: the engine refuses a restore while it archives, so the renderer
   // shows the row live at once and restores when the archive lands.
-  it("shows a Local row live at once and restores it once the engine has archived it", async () => {
+  it.each([false, true])("shows a Local row live at once and restores it once the engine has archived it (setup offer %s)", async offer => {
     const flight = deferred<ArchiveResult>();
     const restore = deferred<RestoreResult>();
     vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
@@ -841,12 +841,13 @@ describe("an archive the user undoes before it finishes", () => {
     // The live row never left while the restore ran.
     expect(peekWorkspacesFor(target.repoSlug)?.map((row) => row.id)).toEqual(["left", "target", "right"]);
 
-    restore.resolve({ ...restored(), setupRestoreId: "undo" });
+    restore.resolve(offer ? { ...restored(), setupRestoreId: "undo" } : restored());
     await settle();
     expect(pending().archivingIds).toEqual({});
     expect(pending().archiveReverts).toEqual({});
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("target"),
+    if (offer) expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("target"),
       expect.objectContaining({ action: expect.objectContaining({ label: "Run setup again" }) }));
+    else expect(toast.success).not.toHaveBeenCalled();
     expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target" && row.archivedAt == null)).toBe(true);
     expect(toast.error).not.toHaveBeenCalled();
   });
@@ -950,12 +951,12 @@ describe("an archive the user undoes before it finishes", () => {
 
   // A lost restore reply is followed through the engine's exact row, not
   // reported as a failed Unarchive.
-  it("follows a timed-out restore after an undone archive until the row is live", async () => {
+  it.each([false, true])("follows a timed-out restore after an undone archive until the row is live (setup offer %s)", async offer => {
     const flight = deferred<ArchiveResult>();
     vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
     vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
     vi.mocked(workspaceGet).mockResolvedValue({ ...target, lastActiveAt: 300 });
-    vi.mocked(workspaceSetupInfo).mockResolvedValueOnce({
+    if (offer) vi.mocked(workspaceSetupInfo).mockResolvedValueOnce({
       state: null, log: "", command: "install", hasCommand: true, truncated: false, setupRestoreId: "delayed",
     });
     const onRestored = vi.fn();
@@ -968,8 +969,9 @@ describe("an archive the user undoes before it finishes", () => {
     expect(workspaceGet).toHaveBeenCalledWith(target.id);
     expect(toast.error).not.toHaveBeenCalled();
     expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target" && row.archivedAt == null)).toBe(true);
-    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("target"),
+    if (offer) expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("target"),
       expect.objectContaining({ action: expect.objectContaining({ label: "Run setup again" }) }));
+    else expect(toast.success).not.toHaveBeenCalled();
     // The Unarchive opened it once; the late success does not open it again.
     expect(onRestored).toHaveBeenCalledOnce();
   });
@@ -1106,7 +1108,31 @@ describe("the Archived toast", () => {
     // The archived row restores; the live one would only be recovered.
     expect(workspaceRestore).toHaveBeenCalledWith({ workspaceId: target.id });
     expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: target.id, archivedAt: null }));
-    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { lostReply: false, offer: false }, { lostReply: false, offer: true },
+    { lostReply: true, offer: false }, { lostReply: true, offer: true },
+  ])("confirms Undo after a finished archive (lost reply $lostReply, setup offer $offer)", async ({ lostReply, offer }) => {
+    const setupRestoreId = offer ? "restore" : undefined;
+    vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
+    if (lostReply) {
+      vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+      vi.mocked(workspaceGet).mockResolvedValueOnce(target);
+      vi.mocked(workspaceSetupInfo).mockResolvedValueOnce({
+        state: null, log: "", command: "install", hasCommand: true, truncated: false, setupRestoreId,
+      });
+    } else vi.mocked(workspaceRestore).mockResolvedValueOnce({ ...restored(), setupRestoreId });
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    (archivedToast()![1] as { action: ToastAction }).action.onClick();
+    await settle();
+    expect(toast.success).toHaveBeenCalledOnce();
+    const [title, options] = vi.mocked(toast.success).mock.calls[0]!;
+    expect(title).toBe('Restored "target"');
+    if (offer) {
+      expect(options?.description).toBe("Files made by the setup script, such as installed packages, weren't kept.");
+      expect(options?.action?.label).toBe("Run setup again");
+    } else expect(options).toBeUndefined();
     expect(workspaceRerunSetup).not.toHaveBeenCalled();
   });
 

@@ -793,7 +793,6 @@ function showArchivedToast(workspace: Workspace, reopenTabs: ReopenTabs | null, 
       onClick: () => {
         void restoreWorkspaceWithFeedback(archivedRowsForUndo.get(workspace.id) ?? workspace, {
           label,
-          undo: workspace.placement !== "cloud" && workspace.kind !== "design",
           onRestored: (result) => putArchivedBack(result.workspace, reopenTabs, wasOpen),
         });
       },
@@ -1095,7 +1094,7 @@ async function restoreUndoneArchive(
     // navigate again; a restore that stops short leaves the archive standing,
     // published (child workspaces too) as if the Unarchive never happened.
     if (isWorkspaceOpStillRunning(err)) {
-      watchTimedOutWorkspaceRestore(archived, label, { undo: true }, (latest) => {
+      watchTimedOutWorkspaceRestore(archived, label, { undoInFlight: true }, (latest) => {
         // The watch hands over the row it settled on, so a renewed Archive
         // never depends on one more read succeeding.
         if (latest && latest.archivedAt != null) {
@@ -1178,7 +1177,7 @@ export function undoArchiveInFlight(
   if (!flight) return false;
   if (isRemoteDestinationValue(workspace.path)) {
     if (flight.desired === "live") opts?.onSettled?.();
-    else Object.assign(flight, { desired: "live", restoreOpts: opts, putBack: undefined });
+    else Object.assign(flight, { desired: "live", restoreOpts: { ...opts, undoInFlight: true }, putBack: undefined });
     return true;
   }
   if (flight.desired === "archived") {
@@ -1270,7 +1269,7 @@ type ConfirmedRestoreResult = Omit<RestoreResult, "workspace"> & {
 };
 
 interface RestoreFeedbackOptions {
-  undo?: boolean;
+  undoInFlight?: boolean;
   label?: string;
   onSettled?: () => void;
   onRestored?: (res: ConfirmedRestoreResult) => void;
@@ -1314,16 +1313,16 @@ export function commitConfirmedRestoreWithFeedback(
   const label = opts?.label ?? original.branch;
   trackGitOp({ op: "workspace_restore", outcome: "ok" });
   commitConfirmedRestore(original, result, opts);
-  showRestoreFeedback(label, result, opts?.undo);
+  showRestoreFeedback(label, result, opts?.undoInFlight);
 }
 
-function showRestoreFeedback(label: string, result: ConfirmedRestoreResult, undo = false): void {
+function showRestoreFeedback(label: string, result: ConfirmedRestoreResult, undoInFlight = false): void {
   const { conflicts, adaptations, setupRestoreId, workspace } = result;
   const changed = !!(conflicts.length || adaptations.length);
-  if (undo && !changed && !setupRestoreId) return;
+  if (undoInFlight && !changed && !setupRestoreId) return;
   if (setupRestoreId) forgetSetupFailureAcknowledgement(workspace.id);
   const description = [
-    conflicts.length && (undo ? `${conflicts.length} file(s) have conflict markers.`
+    conflicts.length && (undoInFlight ? `${conflicts.length} file(s) have conflict markers.`
       : `${conflicts.length} file(s) have conflict markers — resolve them in the worktree.`),
     ...adaptations,
     setupRestoreId && "Files made by the setup script, such as installed packages, weren't kept.",
@@ -1345,7 +1344,7 @@ function showRestoreFeedback(label: string, result: ConfirmedRestoreResult, undo
       },
     }),
   };
-  if (undo && changed) toast.warning(`Unarchived "${label}" with changes`, options);
+  if (undoInFlight && changed) toast.warning(`Unarchived "${label}" with changes`, options);
   else if (conflicts.length) toast.warning(`Restored "${label}" with conflicts`, options);
   else if (description) toast.success(`Restored "${label}"`, options);
   else toast.success(`Restored "${label}"`);
@@ -1441,9 +1440,9 @@ function watchTimedOutWorkspaceRestore(
       if (workspace.archivedAt != null && current.placement !== "cloud" && current.setupState == null) {
         void workspaceSetupInfo({ workspaceId: current.id, omitLog: true }).then(info => {
           if (!isWorkspaceArchiving(current.id))
-            showRestoreFeedback(label, { ...result, setupRestoreId: info.setupRestoreId }, opts?.undo);
-        }).catch(() => showRestoreFeedback(label, result, opts?.undo));
-      } else showRestoreFeedback(label, result, opts?.undo);
+            showRestoreFeedback(label, { ...result, setupRestoreId: info.setupRestoreId }, opts?.undoInFlight);
+        }).catch(() => showRestoreFeedback(label, result, opts?.undoInFlight));
+      } else showRestoreFeedback(label, result, opts?.undoInFlight);
     }
     finish(current);
     return true;
