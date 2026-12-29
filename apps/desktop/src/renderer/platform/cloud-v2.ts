@@ -19,7 +19,7 @@ import { nativeCloudChatCache } from "./cloud-chat-cache";
 import { readNativeCloudHistory } from "./cloud-chat-cache-history";
 import type { CloudCacheKnown } from "../../../shared/cloud-chat-cache";
 import { NativeCloudCacheError } from "./cloud-chat-cache-client";
-import { CloudLostWorkSchema, CloudUnrestoredSubmodulesSchema, CloudWorkspaceRetentionSchema, WorkspaceDisplayTitleSchema, type CloudWorkspaceDocument, type CloudWorkspaceRetention } from "./cloud-workspace-contract";
+import { ListedStatusNoteSchema, CloudLostWorkSchema, CloudUnrestoredSubmodulesSchema, CloudWorkspaceRetentionSchema, WorkspaceDisplayTitleSchema, type CloudWorkspaceDocument, type CloudWorkspaceRetention } from "./cloud-workspace-contract";
 import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
 
 const uuid = z.string().uuid();
@@ -206,6 +206,7 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     ...topLevel("agentCost", CloudV2AgentCostSchema, (workspace as Record<string, unknown>).agentCost),
     ...topLevel("lostWork", CloudLostWorkSchema, (workspace as Record<string, unknown>).lostWork),
     ...topLevel("unrestoredSubmodules", CloudUnrestoredSubmodulesSchema, (workspace as Record<string, unknown>).unrestoredSubmodules),
+    ...topLevel("statusNote", ListedStatusNoteSchema, (workspace as Record<string, unknown>).statusNote),
     ...topLevel("preparing", z.literal("computer"), (workspace as Record<string, unknown>).preparing),
     ...retentionOf(workspace as Record<string, unknown>),
     ...(workspace.personStoppedAt !== undefined ? { personStoppedAt: workspace.personStoppedAt } : {}),

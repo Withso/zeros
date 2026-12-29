@@ -523,7 +523,7 @@ function WorkspaceTabMark({ workspace, folder }: { workspace: Workspace | null; 
   const cloudAsleep = useCloudWorkspaceAsleep(cloud ? folder : null);
   const cloudSending = useAnyChatCloudSendInFlight(chatIds);
   const finished = useAnyChatFinished(chatIds);
-  const note = useStatusNoteOf(chatIds);
+  const note = useStatusNoteOf(chatIds, folder);
   const status = sidebarRowStatus({
     archiving: false,
     setupFailed: workspace ? setupFailureShown(workspace, setupAcknowledged) : false,

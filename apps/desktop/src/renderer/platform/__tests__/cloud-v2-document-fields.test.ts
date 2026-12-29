@@ -52,6 +52,15 @@ describe("a v2 reply becomes the popup's document", () => {
     const older = CloudWorkspaceDocumentSchema.omit({ wakesOnUseUntil: true });
     expect(older.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, wakesOnUseUntil: null })))).not.toHaveProperty("wakesOnUseUntil");
   });
+  it("carries the status that waits in one of its chats, checks its words again, and leaves out everything else", () => {
+    const statusNote = { text: "Which plan should I take?", waiting: true, turnId: "turn-1", at: 50, chatId: "chat" };
+    const parse = (value: unknown) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, statusNote: value })));
+    expect(parse(statusNote).statusNote).toEqual(statusNote);
+    expect(parse({ ...statusNote, text: " Which\nplan? ", more: "x" }).statusNote).toEqual({ ...statusNote, text: "Which plan?" });
+    for (const without of [undefined, null, { ...statusNote, waiting: false }, { ...statusNote, chatId: undefined }, { ...statusNote, chatId: "" }, { ...statusNote, text: "https://example.com" }, "plan"])
+      expect(parse(without).statusNote).toBeUndefined();
+    expect(CloudWorkspaceDocumentSchema.omit({ statusNote: true }).parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, statusNote })))).not.toHaveProperty("statusNote");
+  });
   it("carries the submodules a restore could not put back, drops a malformed list, and an older desktop ignores it", () => {
     const unrestored = [{ path: "/home/user/proj/app/lib", reason: "repository_unavailable", since: "2026-11-23T08:00:00.000Z" }];
     const parse = (value: unknown) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, unrestoredSubmodules: value })));

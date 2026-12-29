@@ -1,9 +1,9 @@
-import { readStatusNotes } from "../features/agent/chat-status-note";
+import { listedStatusNoteOf, readStatusNotes } from "../features/agent/chat-status-note";
 import { chatUnread, remoteUnreadChats } from "../features/agent/chat-unread";
 import { awaitingKindOfChat, useSessionsStore } from "../features/agent/sessions-store";
 import { getActiveOrganizationIdSnapshot } from "../features/team/team-store";
 import type { Workspace } from "../platform/git";
-import { parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceKey, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
 import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
 import { accountStreamLive } from "../state/cloud-account-stream";
 import { cloudFolderIsReader } from "../state/cloud-workspace-creators";
@@ -83,7 +83,7 @@ export function chatAwaitingYou(chatId: string): boolean {
   if (awaitingKindOfChat(useSessionsStore.getState(), chatId) !== null || readStatusNotes().get(chatId)?.waiting) return true;
   let cloud: ReturnType<typeof parseCloudScopedId> = null;
   try { cloud = parseCloudScopedId(chatId); } catch { return false; }
-  return cloud ? accountStreamLive()[cloud.workspaceId]?.[cloud.id]?.state === "waiting" : false;
+  return cloud ? accountStreamLive()[cloud.workspaceId]?.[cloud.id]?.state === "waiting" || listedStatusNoteOf(cloudWorkspaceKey(cloud))?.chatId === cloud.id : false;
 }
 
 type Source = {

@@ -30,6 +30,14 @@ export function readStatusNote(value: unknown): StatusNote | null {
   return { text: line, waiting, turnId, at };
 }
 
+/** The status that the list of cloud workspaces names for a workspace: only one that waits, with its chat. */
+export type ListedStatusNote = StatusNote & { chatId: string };
+
+export function readListedStatusNote(value: unknown): ListedStatusNote | null {
+  const note = readStatusNote(value), chatId = note && (value as Record<string, unknown>).chatId;
+  return note?.waiting && typeof chatId === "string" && chatId ? { ...note, chatId } : null;
+}
+
 export function sameStatusNote(left: StatusNote | undefined, right: StatusNote | undefined): boolean {
   return left === right || !!left && !!right &&
     left.text === right.text && left.waiting === right.waiting && left.turnId === right.turnId && left.at === right.at;
