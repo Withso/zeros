@@ -42,6 +42,11 @@ describe("browserWindowUnavailableReason", () => {
     ).toBeNull();
   });
 
+  it.each(["http://[::]:3000/", "http://[::ffff:127.0.0.1]:3000/"])("disables %s only where the workspace runs elsewhere", (url) => {
+    for (const scope of [cloudScope, remoteScope]) expect(browserWindowUnavailableReason({ url, scope })).toBe(BROWSER_WINDOW_PREVIEW_UNSUPPORTED);
+    expect(browserWindowUnavailableReason({ url, scope: "/Users/me/app" })).toBeNull();
+  });
+
   it("disables cloud loopback and volatile workspace previews", () => {
     expect(
       browserWindowUnavailableReason({ url: "http://localhost:3000/", scope: cloudScope }),

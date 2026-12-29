@@ -1,6 +1,6 @@
 import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { nativeInvoke } from "../../platform/runtime";
-import { isLoopbackUrl } from "../../shell/workbench/tabs/localhost-url";
+import { leadsToThisComputer } from "../../shell/workbench/tabs/localhost-url";
 
 /** Mirrors `BrowserPreviewWindowResult` in apps/desktop/electron/browser-preview-window.ts. */
 type NativeOpenWindowResult =
@@ -44,7 +44,7 @@ export function browserWindowUnavailableReason(
   if (input.agentPreview || input.previewRuntimeActive) {
     return BROWSER_WINDOW_PREVIEW_UNSUPPORTED;
   }
-  if (!workspacePreviewAvailable(input.scope ?? "") && isLoopbackUrl(input.url)) {
+  if (!workspacePreviewAvailable(input.scope ?? "") && leadsToThisComputer(input.url)) {
     return BROWSER_WINDOW_PREVIEW_UNSUPPORTED;
   }
   return null;

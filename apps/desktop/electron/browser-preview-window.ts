@@ -26,7 +26,7 @@ import { onWindowClosed } from "./window-closed";
 import { BrowserWindow, screen, shell, type WebContents } from "electron";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
-import { isLoopbackUrl } from "../shared/loopback-url";
+import { leadsToThisComputer } from "../shared/loopback-url";
 import { setCommand } from "./ipc/router";
 import { isOwnedMainRendererFrame } from "./preview-frame-ipc-authority";
 import { previewFrameAuthorizations } from "./preview-frame-authorizations";
@@ -90,7 +90,7 @@ function topLevelUrlRejection(
 ): "unsupported-url" | "cloud-preview-unsupported" | null {
   const url = normalizeExternalHttpUrl(raw);
   if (!url || isAppUrl(url)) return "unsupported-url";
-  if (previewFrameAuthorizations.allowsOrigin(url) || (elsewhere && isLoopbackUrl(url))) {
+  if (previewFrameAuthorizations.allowsOrigin(url) || (elsewhere && leadsToThisComputer(url))) {
     return "cloud-preview-unsupported";
   }
   return null;
@@ -107,7 +107,7 @@ function subframeUrlAllowed(raw: string, elsewhere: boolean): boolean {
   }
   if (!SUBFRAME_SCHEMES.has(url.protocol)) return false;
   if (url.protocol !== "http:" && url.protocol !== "https:") return true;
-  return !isAppUrl(raw) && !previewFrameAuthorizations.allowsOrigin(raw) && !(elsewhere && isLoopbackUrl(raw));
+  return !isAppUrl(raw) && !previewFrameAuthorizations.allowsOrigin(raw) && !(elsewhere && leadsToThisComputer(raw));
 }
 
 export function parseBrowserPreviewWindowRequest(
@@ -158,7 +158,7 @@ function hardenContents(contents: WebContents, elsewhere: () => boolean): void {
   // opens in the user's real browser.
   contents.setWindowOpenHandler(({ url }) => {
     const externalUrl = normalizeExternalHttpUrl(url);
-    if (externalUrl && !(elsewhere() && isLoopbackUrl(externalUrl))) void shell.openExternal(externalUrl);
+    if (externalUrl && !(elsewhere() && leadsToThisComputer(externalUrl))) void shell.openExternal(externalUrl);
     return { action: "deny" };
   });
   contents.on("will-frame-navigate", (details) => {

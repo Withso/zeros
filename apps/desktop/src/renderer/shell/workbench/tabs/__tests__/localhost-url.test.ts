@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   isLoopbackHost,
   isLoopbackUrl,
+  leadsToThisComputer,
   looksLikeBrowserUrl,
   normalizeBrowserUrl,
   resolveBrowserAddressInput,
@@ -29,6 +30,9 @@ describe("normalizeBrowserUrl", () => {
       "http://127.0.0.2:8080/",
     );
     expect(normalizeBrowserUrl("[::1]:5173/app")).toBe("http://[::1]:5173/app");
+    // Only the names that Local knows as its own.
+    expect(normalizeBrowserUrl("[::ffff:7f00:1]:8443")).toBe("https://[::ffff:7f00:1]:8443/");
+    expect(normalizeBrowserUrl("[::]:8443")).toBe("https://[::]:8443/");
   });
 
   it("rejects empty, malformed, credentialed, and non-web URLs", () => {
@@ -102,9 +106,6 @@ describe("isLoopbackHost", () => {
       "[::1]",
       "127.0.0.1",
       "127.1.2.3",
-      "[::]",
-      "[::ffff:7f00:1]",
-      "[::ffff:0:0]",
     ]) {
       expect(isLoopbackHost(host)).toBe(true);
     }
@@ -121,9 +122,10 @@ describe("isLoopbackHost", () => {
       "10.0.0.1",
       "example.localhost.com",
       "app.local",
-      "[::ffff:c0a8:105]",
-      "[::2]",
-      "[2001:db8::]",
+      // Local treats these as any other address. See leadsToThisComputer.
+      "[::]",
+      "[::ffff:7f00:1]",
+      "[::ffff:0:0]",
     ]) {
       expect(isLoopbackHost(host)).toBe(false);
     }
@@ -154,5 +156,20 @@ describe("isLoopbackUrl", () => {
     expect(isLoopbackUrl("about:blank")).toBe(false);
     expect(isLoopbackUrl("file:///etc/passwd")).toBe(false);
     expect(isLoopbackUrl("not a url")).toBe(false);
+  });
+});
+
+describe("leadsToThisComputer", () => {
+  it("knows every way to write an address that ends up here", () => {
+    for (const url of [
+      "http://localhost:3000/", "https://app.localhost./", "http://127.0.0.1:8080/x?y=1", "http://[::1]:5173/", "http://0.0.0.0:3000/",
+      "http://[::]:3000/", "https://[::ffff:127.0.0.1]:3000/", "http://[::ffff:7fff:1]/", "http://[::ffff:0.0.0.0]:3000/",
+    ]) expect(leadsToThisComputer(url), url).toBe(true);
+  });
+
+  it("leaves everything else alone", () => {
+    for (const url of [
+      "https://example.com/", "http://192.168.1.5/", "http://[::ffff:192.168.1.5]/", "http://[::2]/", "http://[2001:db8::]/", "file:///etc/passwd", "ftp://localhost/", "not a url",
+    ]) expect(leadsToThisComputer(url), url).toBe(false);
   });
 });
