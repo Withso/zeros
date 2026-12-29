@@ -1,5 +1,5 @@
 import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteWorkspaceKey, type RemoteDestination, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
-import { IDLE_TERMINAL_LINE, TerminalLimitError, terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
+import { IDLE_TERMINAL_LINE, TERMINAL_BUFFER, TERMINAL_PAGE, TerminalLimitError, terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import { notifyRemoteRouter, type RemoteTerminalPort, type RemoteWireRecord } from "./remote-router";
 import type { RemoteHostAgents, TerminalAgent } from "./remote-host-agents";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
@@ -127,7 +127,8 @@ export class RemoteTerminals implements RemoteTerminalPort {
     const terminalId = session.terminalId!;
     try {
       let replay = "", after = 0;
-      for (;;) {
+      // Attach after one buffer even if printing never stops. Live reads continue from here.
+      for (let i = 0; i < TERMINAL_BUFFER / TERMINAL_PAGE; i++) {
         const page = await this.page(session, terminalId, after);
         // Leave the last page for the normal reader to report the exit after attachment.
         if (page.output === IDLE_TERMINAL_LINE) break;
@@ -329,6 +330,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
     if (session.reading || !this.readable(session)) return;
     const terminalId = session.terminalId!;
     session.reading = true;
+    let full = false;
     try {
       const page = await this.page(session, terminalId, session.next);
       if (session.terminalId !== terminalId || session.closed || session.opening) return;
@@ -342,6 +344,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
         }
       }
       session.next = page.next;
+      full = page.output.length === TERMINAL_PAGE;
       if (page.output) {
         session.delay = FAST_MS;
         session.printedAt = Date.now();
@@ -364,7 +367,7 @@ export class RemoteTerminals implements RemoteTerminalPort {
       if (session.terminalId === terminalId && !session.closed && !session.opening) this.exited(session, idle);
     } finally {
       session.reading = false;
-      this.schedule(session, session.delay);
+      this.schedule(session, full ? 0 : session.delay);
       session.delay = Math.min(session.delay * 2, IDLE_MS);
     }
   }

@@ -98,6 +98,8 @@ export interface JobOptions {
   /** What it leaves running ends with it. */
   whole?: boolean;
   onData?: (data: Buffer) => void;
+  /** A terminal may hold back its next chunk until its reader catches up. */
+  readNext?: (resume: () => void) => void;
 }
 export interface Job {
   over: Promise<{ code: number | null; out: string }>;
@@ -142,7 +144,7 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
     stdio: ["ignore", "ignore", "pipe", "pipe", "pipe", "pipe", "pipe", "pipe"] });
   let said = "", next = 0, ready!: () => void;
   const [, , errors, filter, block, info, control, settings] = child.stdio as unknown as [null, null, Readable, Writable, Writable, Readable, Readable & Writable, Writable];
-  const waiting = new Map<string, { out: string; onData?: (data: Buffer) => void; done(end: { code: number | null; out: string }): void }>();
+  const waiting = new Map<string, { out: string; onData?: (data: Buffer) => void; more?(): void; done(end: { code: number | null; out: string }): void }>();
   for (const stream of [filter, block, info, control, settings]) stream.on("error", () => {});
   settings.end(args.join("\0") + "\0");
   errors.on("data", data => { said = (said + data).slice(-2_000); });
@@ -158,7 +160,13 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
     if (word.ready) return ready();
     const id = String(word.id), wait = waiting.get(id);
     if (!wait) return;
-    if (typeof word.out === "string") { const data = Buffer.from(word.out, "base64"); wait.out += data.toString(); if (wait.out.length > 400_000) wait.out = wait.out.slice(-200_000); wait.onData?.(data); }
+    if (typeof word.out === "string") {
+      const data = Buffer.from(word.out, "base64");
+      wait.out += data.toString();
+      if (wait.out.length > 400_000) wait.out = wait.out.slice(-200_000);
+      wait.onData?.(data);
+      wait.more?.();
+    }
     if (Number.isInteger(word.exit)) { waiting.delete(id); wait.done({ code: word.exit as number, out: wait.out }); }
   };
   let rest: Buffer = Buffer.alloc(0);
@@ -199,11 +207,19 @@ export async function openSpace({ bwrap, folder, checkout, tools = [], group, do
   const tell = (what: object) => { control.write(JSON.stringify(what) + "\n"); };
   const space = {
     folder, checkout, home, temp, group: group.path, pid, ended,
-    start(argv: readonly string[], { onData, ...options }: JobOptions = {}): Job {
+    start(argv: readonly string[], { onData, readNext, ...options }: JobOptions = {}): Job {
       const id = String(++next);
       let done!: (end: { code: number | null; out: string }) => void;
       const finished = new Promise<{ code: number | null; out: string }>(resolve => { done = resolve; });
-      if (over) done({ code: null, out: "" }); else waiting.set(id, { out: "", onData, done });
+      let draining = false;
+      const resume = () => {
+        if (draining || !waiting.has(id)) return;
+        if (control.writableLength < TYPED) return tell({ to: id, read: true });
+        draining = true;
+        control.once("drain", () => { draining = false; resume(); });
+      };
+      const more = options.size ? () => { if (readNext) readNext(resume); else resume(); } : undefined;
+      if (over) done({ code: null, out: "" }); else waiting.set(id, { out: "", onData, more, done });
       tell({ id, argv, ...options });
       return {
         over: finished, get out() { return waiting.get(id)?.out ?? ""; }, stop: () => tell({ stop: id }),

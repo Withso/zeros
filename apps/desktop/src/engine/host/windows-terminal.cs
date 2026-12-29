@@ -427,7 +427,11 @@ internal static class WorkspaceTerminal {
             if (child.process != P.Zero) WaitForSingleObject(child.process, 3000);
             Close(ref token); Close(ref child.process); Close(ref child.thread);
             Close(ref input); Close(ref output); Close(ref write);
-            if (console != P.Zero) ClosePseudoConsole(console);
+            if (console != P.Zero) {
+                // Closing ConPTY can wait for the last screen to drain. Wake a paused reader first.
+                try { Console.Error.WriteLine("terminal closing"); } catch (IOException) {}
+                ClosePseudoConsole(console);
+            }
             Close(ref read);
             if (drive != null) drive.Dispose();
             if (attrs) DeleteProcThreadAttributeList(startup.attributes);

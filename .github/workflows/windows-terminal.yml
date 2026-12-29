@@ -1,0 +1,41 @@
+name: Windows terminal
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-terminal.yml
+      - apps/desktop/shared/remote-terminal-contract.ts
+      - apps/desktop/src/engine/host/terminals.ts
+      - apps/desktop/src/engine/host/windows-terminal.cs
+      - apps/desktop/src/engine/host/windows-workspace-shell.ts
+      - apps/desktop/src/engine/host/__tests__/terminal.test.ts
+      - apps/desktop/src/engine/host/__tests__/terminal-program.ts
+      - apps/desktop/src/engine/host/__tests__/windows-terminal.test.ts
+      - scripts/internal-release/windows-program.mjs
+
+permissions:
+  contents: read
+concurrency:
+  group: windows-terminal-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  terminal:
+    name: Read terminal output on Windows
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Read and close paused terminals
+        run: >-
+          pnpm exec vitest run --reporter=verbose
+          apps/desktop/src/engine/host/__tests__/terminal.test.ts
+          apps/desktop/src/engine/host/__tests__/windows-terminal.test.ts

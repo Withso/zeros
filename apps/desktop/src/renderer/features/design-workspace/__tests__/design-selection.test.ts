@@ -562,6 +562,54 @@ describe("design selection workflows", () => {
     setDesignSelectionSnapshotReader(() => undefined);
   });
 
+  it.each(["opening", "hit testing"])("keeps the click after Delete when the frame refreshes during %s", async (stage) => {
+    const workspaceId = "workspace-a";
+    await selectDesignFrame(workspaceId, FRAME, { removed: true });
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    mocks.designFrameRuntime.mockReturnValue({
+      sourceVersion: FRAME.sourceVersion,
+      getElementAtLoc: async () => { await ready; return details("next-row"); },
+      captureScreenshot: async () => null,
+    });
+    const press = selectDesignFrameBodyAtLocation({
+      workspaceId, folder: "/design/a", frame: FRAME, x: 10, y: 10, intent: "deepest", reading: stage === "opening",
+      open: async (wanted, found) => {
+        await ready;
+        return wanted() ? found(FRAME) : null;
+      },
+    });
+    await selectDesignFrame(workspaceId, FRAME, { selected: false, explicit: false });
+    release();
+    await press;
+    expect(designWorkspaceView(workspaceId).selectedNodeId).toBe("next-row");
+  });
+
+  it("reopens a frame that goes back to its picture during a deep click after Delete", async () => {
+    const workspaceId = "workspace-a";
+    await selectDesignFrame(workspaceId, FRAME, { removed: true });
+    mocks.designFrameRuntime.mockReturnValue({
+      sourceVersion: FRAME.sourceVersion,
+      getElementAtLoc: async () => {
+        mocks.designFrameRuntime.mockReturnValue(null);
+        throw new Error("The document was closed.");
+      },
+    });
+    await selectDesignFrameBodyAtLocation({
+      workspaceId, folder: "/design/a", frame: FRAME, x: 10, y: 10, intent: "deepest",
+      open: async (wanted, found) => {
+        if (!wanted()) return null;
+        mocks.designFrameRuntime.mockReturnValue({
+          sourceVersion: FRAME.sourceVersion,
+          getElementAtLoc: async () => details("next-row"),
+          captureScreenshot: async () => null,
+        });
+        return found(FRAME);
+      },
+    });
+    expect(designWorkspaceView(workspaceId).selectedNodeId).toBe("next-row");
+  });
+
   it("opens a frame at rest for a deep press and never selects the frame meanwhile", async () => {
     const workspaceId = "workspace-a", press = { workspaceId, folder: "/design/a", frame: FRAME, y: 10, intent: "deepest" as const };
     const runtime = { sourceVersion: FRAME.sourceVersion, getElementAtLoc: vi.fn(async (x: number) => details(x === 10 ? "first" : "second")), captureScreenshot: vi.fn(async () => null) };

@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -7,6 +8,10 @@ import { RemoteCapabilitySchema, type RemoteGrant } from "@zeros/protocol/remote
 import { RemoteDeviceNameSchema, REMOTE_READ_SCOPE_NOTICE } from "@zeros/protocol/remote-pairing";
 import { RelayInvitationSchema } from "@zeros/protocol/relay/pairing";
 import { enrolledName } from "./enrolled-name";
+import { REMOVAL_NOTICE } from "./named-room";
+import { SERVICE_EXIT } from "./service-exit";
+import { readServiceMarker, SERVICE_MARKER_FILE } from "./service-marker";
+import { inspectWindowsFile } from "./windows-profile";
 import { askFullTerminal } from "./full-terminal";
 import { callHostAdmin } from "./admin-channel";
 import { normalizeCode } from "./cli";
@@ -114,6 +119,20 @@ async function inviteTarget({ root, profileId, app }: Target) {
     return state.status;
 }
 
+/** The supervisor writes the stop reason just after the host closes its admin socket. */
+async function removedWhileWaiting(root: string, profileId: string, since: number, signal: AbortSignal) {
+  const waiting = AbortSignal.any([signal, AbortSignal.timeout(3_000)]), file = join(root, SERVICE_MARKER_FILE);
+  while (!waiting.aborted) {
+    if (existsSync(file)) {
+      const windowsStorage = process.platform === "win32" ? await inspectWindowsFile(root, file, waiting) : undefined;
+      const marker = readServiceMarker(root, profileId, windowsStorage ? { windowsStorage } : {});
+      if (marker && Date.parse(marker.at) > since) return marker.code === SERVICE_EXIT.ended;
+    }
+    await sleep(100, undefined, { signal: waiting });
+  }
+  return false;
+}
+
 async function enrollment(root: string, signal: AbortSignal, waiting?: () => void) {
   for (const from = performance.now();;) {
     const result = await callHostAdmin(root, { op: "enrollment.show" });
@@ -206,6 +225,7 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt,
     const line = invitation.invitationId;
     open.add(line);
     stop.signal.throwIfAborted();
+    const waitingSince = Date.now();
     out(JSON.stringify({ name: RemoteDeviceNameSchema.parse(shown.slice(0, 64)), expiresAt, invitation }));
     // A device of this computer's owner can also ask through Zeros, beside the line, until one of them is in.
     let listens = !!everything && before?.kind === "personal";
@@ -216,7 +236,13 @@ export async function inviteMachine(args: readonly string[], { out, err, prompt,
         listens = !!heard?.ok && "adding" in heard;
         if (heard?.ok && "adding" in heard && heard.adding.state === "asked") open.add(heard.adding.invitationId);
       }
-      const review = await callHostAdmin(root, { op: "relay.review", invitationId: line });
+      let review;
+      try { review = await callHostAdmin(root, { op: "relay.review", invitationId: line }); }
+      catch (error) {
+        if (app || !await removedWhileWaiting(root, profileId, waitingSince, stop.signal)) throw error;
+        err(REMOVAL_NOTICE);
+        return everything ? SERVICE_EXIT.ended : 1;
+      }
       if (!review.ok || !("offer" in review)) break;
       const offer = review.offer;
       if (!offer || !open.has(offer.invitationId) || offer.state !== "connected" || !offer.confirmed) {
