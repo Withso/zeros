@@ -14,9 +14,9 @@ function retryHeld(operation: () => void, budget: number, pause: (ms: number) =>
   }
 }
 
-/** Opening without truncation checks whether any process still runs from this file. */
-export function beforeWindowsExchange(node: string, probe = (file: string) => closeSync(openSync(file, constants.O_WRONLY)), pause = wait) {
-  retryHeld(() => probe(node), 60_000, pause);
+/** Opening without truncation checks whether any process still runs from one of these files. */
+export function beforeWindowsExchange(files: string[], patience = 60_000, probe = (file: string) => closeSync(openSync(file, constants.O_WRONLY)), pause = wait) {
+  retryHeld(() => files.forEach(file => probe(file)), patience, pause);
 }
 
 /** A single rename over the destination, including after a scanner releases it. */

@@ -60,6 +60,9 @@ export function tryInstallation(root: string, files: ExchangeFile[], versions: n
   }
   if (result.status !== 0 || result.error || result.stdout.trim() !== JSON.stringify({ versions }))
     throw new Error("Installation trial failed.");
+  // Found out here, no service has to stop for it.
+  const node = paths.get(runtime)!;
+  if (process.platform === "win32" && node === join(root, waitingFile(runtime))) beforeWindowsExchange([node], 5_000);
 }
 
 function syncFolder(root: string) {
@@ -78,31 +81,39 @@ export function stageInstallationFile(root: string, name: string, bytes: Buffer)
   try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
 }
 
+/** Copies a signed file for a process that outlasts the renames. What was checked is what will run. */
+export function stageCopy(root: string, file: ExchangeFile, slot: string): string {
+  const path = join(root, waitingFile(slot));
+  let ready: boolean | null = false;
+  try { ready = matches(path, file); } catch { /* Replaced below. */ }
+  if (!ready) {
+    stageInstallationFile(root, slot, readFileSync(candidate(root, file)));
+    if (!matches(path, file)) {
+      removePrivateFile(root, waitingFile(slot));
+      throw new Error("Installation file changed while it was copied.");
+    }
+  }
+  return path;
+}
+
 const workers = [["node.exe", "worker-node"], [program, "worker-program"]] as const;
 
 /** Windows holds a running executable open. Neither the worker nor the parent
  * that watches it may run from the installed Node or the file replacing it. */
 export function prepareWindowsWorker(root: string, files: ExchangeFile[], available?: number): [string, string] {
-  const paths: string[] = [];
+  const pin = (name: string) => files.find(file => file.name === name)!;
+  const missing = workers.filter(([, slot]) => !lstatSync(join(root, waitingFile(slot)), { throwIfNoEntry: false }));
   const disk = statfsSync(root);
-  let space = available ?? disk.bavail * disk.bsize;
-  for (const [name, slot] of workers) {
-    const file = files.find(entry => entry.name === name)!;
-    const path = join(root, waitingFile(slot));
-    const check = () => candidate(root, { ...file, name: slot }) === path;
-    let ready = false;
-    if (lstatSync(path, { throwIfNoEntry: false })) {
-      try { ready = check(); } catch { /* Replace an interrupted copy. */ }
-    }
-    if (!ready) {
-      space -= file.bytes;
-      if (space < 0) throw Error("Not enough space for the installation worker.");
-      stageInstallationFile(root, slot, readFileSync(candidate(root, file)));
-      if (!check()) throw Error("Missing installation worker.");
-    }
-    paths.push(path);
-  }
-  return [paths[0]!, paths[1]!];
+  if ((available ?? disk.bavail * disk.bsize) < missing.reduce((sum, [name]) => sum + pin(name).bytes, 0))
+    throw Error("Not enough space for the installation worker.");
+  const [node, manager] = workers.map(([name, slot]) => stageCopy(root, pin(name), slot));
+  return [node!, manager!];
+}
+
+/** While the new Node still waits, whatever runs from it or from the installed one is in the way. */
+export function windowsNodeInUse(root: string, patience?: number) {
+  const next = join(root, waitingFile(runtime));
+  if (process.platform === "win32" && lstatSync(next, { throwIfNoEntry: false })) beforeWindowsExchange([join(root, runtime), next], patience);
 }
 
 /** Called with the update lock. As long as the last rename is outstanding
@@ -120,12 +131,14 @@ type Exchange = {
   before: { node: string; program: string };
   owned(): void;
   replace?(from: string, to: string): void;
+  /** How long to wait on Windows for the last process that runs from Node. */
+  patience?: number;
 };
 
 /** The caller holds both locks and supplies the authenticated release and
  * original pair. A consumed staging slot means its destination must now
  * match the new release. The signed start file is always the final rename. */
-export function exchangeInstallation({ root, files, versions, target = versions.at(-1), before, owned, replace = process.platform === "win32" ? replaceOnWindows : renameSync }: Exchange): void {
+export function exchangeInstallation({ root, files, versions, target = versions.at(-1), before, owned, patience, replace = process.platform === "win32" ? replaceOnWindows : renameSync }: Exchange): void {
   const start = process.platform === "win32" ? "zeros.cmd" : "zeros";
   const pin = (name: string) => files.find(file => file.name === name)!.digest;
   const after = { node: pin(runtime), program: pin(program) };
@@ -144,7 +157,8 @@ export function exchangeInstallation({ root, files, versions, target = versions.
   }
   if (process.platform === "win32") {
     prepareWindowsWorker(root, files);
-    beforeWindowsExchange(join(root, runtime));
+    // Also what a trial left behind. Nothing has changed until here.
+    windowsNodeInUse(root, patience);
   }
   if (present(start) !== digest(bridge)) {
     if (present(runtime) !== before.node || present("zeros.cjs") !== before.program) throw Error("Installation changed.");

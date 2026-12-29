@@ -85,11 +85,24 @@ describe.runIf(process.platform === "win32")("the start file on Windows", { time
     const after = { node: sha(worker), program: sha(manager) };
     writeFileSync(join(dir, "final"), windowsLauncher(after.node, after.program));
     writeFileSync(start, transitionFile("win32", before, after, 8));
+    // Nothing runs from a copy that isn't the checked one, and the command still does.
     writeFileSync(manager, contents + " ");
-    expect(ways[way]("build-version", "3").join(" ")).not.toContain("build-version");
+    expect(ways[way]("x y&z", "3", "100%")).toEqual(['["x y&z","3","100%"]none', "code 3 --no-warnings"]);
     expect(existsSync(join(dir, "final"))).toBe(true);
     writeFileSync(manager, contents);
-    expect(ways[way]("x y&z", "3", "100%")).toEqual(['["x y&z","3","100%"]none', "code 3 --no-warnings"]);
-    expect(existsSync(join(dir, "final"))).toBe(false);
+    expect(ways[way]("x y&z", "4", "100%")).toEqual(['["x y&z","4","100%"]none', "code 4 --no-warnings"]);
+    expect([existsSync(join(dir, "final")), sha(program)]).toEqual([false, after.program]);
+    expect(ways[way]("x", "5")).toEqual(['["x","5"]none', "code 5 --no-warnings"]);
+  });
+  it("leaves what is piped into a command to that command while it recovers", () => {
+    const { dir, program } = installed("a b & c"), start = join(dir, "zeros.cmd"), before = { node: sha(join(dir, "node.exe")), program: "" };
+    writeFileSync(program, 'process.stdout.write(require("node:fs").readFileSync(0, "utf8"));');
+    before.program = sha(program);
+    copyFileSync(process.execPath, join(dir, waitingFile("worker-node")));
+    const manager = join(dir, waitingFile("worker-program"));
+    writeFileSync(manager, 'require("node:fs").writeFileSync(__dirname + "\\\\finished", require("node:fs").readFileSync(0));');
+    writeFileSync(start, transitionFile("win32", before, { node: before.node, program: sha(manager) }, 8));
+    const run = spawnSync("cmd.exe", ["/d", "/s", "/c", `""${start}" x"`], { encoding: "utf8", input: "piped", windowsVerbatimArguments: true });
+    expect([run.stdout, run.status, readFileSync(join(dir, "finished"), "utf8")]).toEqual(["piped", 0, ""]);
   });
 });

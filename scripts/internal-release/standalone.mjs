@@ -83,25 +83,27 @@ export function windowsLauncher(nodeHash, managerHash, releaseHash, next) {
 export const startFile = (platform, nodeHash, managerHash, releaseHash) =>
   platform === "win32" ? windowsLauncher(nodeHash, managerHash, releaseHash) : unixLauncher(platform, nodeHash, managerHash, releaseHash);
 
-/** Recovery runs from private copies. The installed Node must not be running
- * while it is replaced. Keep every line at its usual offset, since cmd.exe
- * can read the beginning of one file and the end of another. */
-function recoverWindows(script, after, target) {
-  const lines = script.split("\r\n");
-  const put = (index, line) => {
-    if (line.length > lines[index].length) throw Error("The recovery command does not fit.");
-    lines[index] = line.padEnd(lines[index].length);
-  };
-  // PowerShell starts the .tmp binary directly, without a file association.
-  // Only an interrupted exchange takes this path. Keep user arguments in cmd.
-  put(6, "goto :clean");
-  put(7, ":resume");
-  put(8, "rem zeros-exchange " + target);
-  put(9, `call :verify "%zn%" ${after.node}&&call :verify %zp% ${after.program}&&` +
-    `"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command ` +
-    `"$p=Start-Process $env:zn ('--no-global-search-paths '+$env:zp+' --finish') -NoNewWindow -Wait -PassThru -ErrorAction Stop;exit $p.ExitCode"` +
-    `&&"%~dp0zeros.cmd" %* & call exit /b %%errorlevel%%`);
-  put(14, `set "zn=%~dp0${waitingFile("worker-node")}"&set zp="%~dp0${waitingFile("worker-program")}"&goto :resume`);
+/**
+ * Before the typed command runs, private copies of the new Node and program finish the exchange, since the installed Node can't be
+ * running then. If they can't, because a host still runs from it, the command runs from the pair verified above. Only the lines
+ * before `:clean` differ and all keep their length: cmd reads on at the same byte, by then maybe in the finished start file.
+ */
+function finishFirst(script, after, target) {
+  const lines = script.split("\r\n"), clean = lines.indexOf(":clean");
+  const copy = name => "%~dp0" + waitingFile(name);
+  const first = [
+    "rem zeros-exchange " + target,
+    'set "NODE_COMPILE_CACHE="',
+    'set "NODE_OPTIONS="&set "NODE_PATH="',
+    // PowerShell, since cmd starts no program whose name ends in .tmp. It must not read what is piped into the command.
+    `set "zn=${copy("worker-node")}"&set zp="${copy("worker-program")}"&call :verify "%%zn%%" ${after.node}&&call :verify %%zp%% ${after.program}&&` +
+      `"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoP -NonI -C "saps $env:zn ('--no-global-search-paths '+$env:zp+' --finish') -NoN -Wait" <nul >nul 2>&1`,
+  ];
+  for (const [i, line] of first.entries()) {
+    const at = clean - first.length + i, room = lines[at].length;
+    if (line.length > room) throw Error("The recovery command does not fit.");
+    lines[at] = line.padEnd(room);
+  }
   return lines.join("\r\n");
 }
 
@@ -112,7 +114,7 @@ export function transitionFile(platform, before, after, target = 0) {
   if (!Number.isSafeInteger(target) || target < 0) throw Error("Invalid installation version.");
   if (platform !== "win32") return unixLauncher(platform, before.node, before.program, undefined, after, target);
   const script = windowsLauncher(before.node, before.program, undefined, after);
-  return target ? recoverWindows(script, after, target) : script;
+  return target ? finishFirst(script, after, target) : script;
 }
 
 export function standaloneFiles(folder, releaseHash, managerHash, digest) {

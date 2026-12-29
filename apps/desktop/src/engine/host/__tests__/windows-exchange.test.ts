@@ -11,14 +11,22 @@ import { beforeWindowsExchange, replaceOnWindows } from "../windows-exchange";
 it("leaves both files in place if another window still uses Node after a minute", () => {
   const probe = vi.fn(() => { throw Object.assign(new Error("running"), { code: "EBUSY" }); });
   const pause = vi.fn();
-  expect(() => beforeWindowsExchange("node.exe", probe, pause)).toThrow();
+  expect(() => beforeWindowsExchange(["node.exe"], undefined, probe, pause)).toThrow();
   expect(pause.mock.calls.reduce((sum, [ms]) => sum + ms, 0)).toBe(60_000);
+});
+
+it("waits no longer in all if the trial left something running from the new Node as well", () => {
+  const waited: string[] = [], pause = vi.fn();
+  const probe = (file: string) => { waited.push(file); if (file === "new.tmp") throw Object.assign(new Error("running"), { code: "EBUSY" }); };
+  expect(() => beforeWindowsExchange(["node.exe", "new.tmp"], 5_000, probe, pause)).toThrow("running");
+  expect(waited.slice(0, 2)).toEqual(["node.exe", "new.tmp"]);
+  expect(pause.mock.calls.reduce((sum, [ms]) => sum + ms, 0)).toBe(5_000);
 });
 
 it("waits for a closing command and retries a held destination without removing it", () => {
   const held = () => { throw Object.assign(new Error("held"), { code: "EPERM" }); };
   const probe = vi.fn().mockImplementationOnce(held);
-  beforeWindowsExchange("node.exe", probe, vi.fn());
+  beforeWindowsExchange(["node.exe"], undefined, probe, vi.fn());
   expect(probe).toHaveBeenCalledTimes(2);
   const replace = vi.fn().mockImplementationOnce(held);
   replaceOnWindows("ready", "node.exe", replace, vi.fn());
