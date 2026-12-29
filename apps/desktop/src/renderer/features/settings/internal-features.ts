@@ -59,7 +59,6 @@ const KNOWN: ReadonlySet<string> = new Set<InternalFeature>([
   ...AGENT_CONTROL_FEATURES,
 ]);
 const ON_BY_DEFAULT: ReadonlySet<string> = new Set<InternalFeature>([
-  "remoteUpdateDetails",
   "copyLogs",
   "resourceSummary",
   "bots",
