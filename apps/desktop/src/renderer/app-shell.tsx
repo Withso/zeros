@@ -38,6 +38,7 @@ import { hydrateAiApiKey } from "./shared/lib/openai";
 import { startPersonalPreferencesSync } from "./features/settings/personal-preferences-sync";
 import { startAgentPreferencesSync } from "./features/settings/agent-preferences-sync";
 import { startSettingsNoticesSync } from "./features/settings/settings-notices";
+import { startPullRequestReadings } from "./shell/pr/pull-request-readings";
 import {
   BridgeProvider,
   useBridge,
@@ -605,6 +606,10 @@ function ReloadOnProjectChange() {
   );
   useEffect(
     () => (bridge ? startSettingsNoticesSync(bridge) : undefined),
+    [bridge],
+  );
+  useEffect(
+    () => (bridge ? startPullRequestReadings(bridge) : undefined),
     [bridge],
   );
 

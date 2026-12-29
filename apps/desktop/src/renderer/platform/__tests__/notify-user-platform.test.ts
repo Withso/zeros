@@ -34,7 +34,7 @@ import { cloudScopedId } from "../bridge/cloud-workspace-key";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { isNamedChatTitle } from "../../shared/lib/workspace-name";
 import { notifyUserBody } from "../../../../shared/notify-user";
-import { backgroundChatToast, noteAttention, openNotifiedChat, startNotifyUser } from "../notify-user";
+import { backgroundChatToast, noteAttention, openNotifiedChat, setWorkspaceInView, startNotifyUser } from "../notify-user";
 
 const update = { sessionUpdate: "attention", notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", kind: "review", title: "Ready for review", message: "Done." };
 const scoped = (chatId: string) => cloudScopedId({ organizationId: org, workspaceId: ws }, chatId);
@@ -237,6 +237,24 @@ describe("NotifyUser in the renderer", () => {
     expect(state.refreshed).toBe(1);
     expect(state.toasts).toEqual(["You don't have access to that chat."]);
     expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("tells main which Local workspace is on screen, next to its chats", () => {
+    const stop = startNotifyUser();
+    try {
+      const views = () => state.invokes.filter(call => call.cmd === "notify_user_view").map(call => (call.args as { chats: string[] }).chats);
+      setWorkspaceInView("ws_a");
+      setChatsInView(["chat-1"]);
+      setWorkspaceInView("ws_a");
+      setWorkspaceInView(null);
+      expect(views()).toEqual([[], ["workspace:ws_a"], ["workspace:ws_a", "local:chat-1"], ["local:chat-1"]]);
+    } finally { stop(); setWorkspaceInView(null); setChatsInView([]); }
+  });
+
+  it("opens the workspace of a clicked notice about failed checks", async () => {
+    const open = vi.fn();
+    await openNotifiedChat({ localWorkspaceId: "ws_a" }, open);
+    expect(open.mock.calls).toEqual([[{ scheme: "zeros", kind: "workspace", id: "ws_a", source: "notification" }]]);
   });
 
   it("sends one alert per turn even after duplicate requests, later questions and completion", async () => {

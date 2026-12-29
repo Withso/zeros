@@ -9,7 +9,7 @@
 // Prompt actions auto-send a brief to the active chat; direct actions run in
 // the engine and flip the state optimistically.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { announceMergedArchive } from "./merged-archive";
 import { mergeFailureToast } from "./merge-failure-toast";
 import { noticeBranchDeletion } from "./branch-deletion-notice";
@@ -80,6 +80,7 @@ import {
   type PrIslandActionKind,
   type PrIslandState,
   type PrIslandTone,
+  prLocalStatus,
 } from "./pr-status";
 import { buildActionPrompt, promptActionBubble } from "./pr-action-prompts";
 import { useRepositoryPrompts, withRepositoryInstructions } from "./repository-prompts";
@@ -93,6 +94,7 @@ import {
   rememberPrIslandLastState,
 } from "./pr-island-last-state";
 import { publishPrIslandKind } from "./pr-island-state-store";
+import { getPullRequestReading, usePullRequestReading, withNewerReading } from "./pull-request-readings";
 import { useResolvedSettings } from "../../features/settings/use-settings";
 import { useCloudGithubPrDocument, useCloudGithubPrScope } from "../../platform/use-cloud-github-pr";
 import { cloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
@@ -306,6 +308,8 @@ interface IslandData {
   pr: PR | null;
   checks: PrChecksResult | null;
   githubLoaded: boolean;
+  /** When the look at GitHub behind `pr` and `checks` began. */
+  githubAt: number;
   refreshing: boolean;
   /** Refresh generation + completion time of the round that produced this
    *  batch — lets a remount skip refetching data that is still fresh. */
@@ -400,10 +404,12 @@ export function PrStatusIsland({
   // clear it, so every false→true reveal is an activation even though their
   // semantic dataKey and component instance remain unchanged.
   const activationKeyRef = useRef<string | null>(null);
-  const data =
+  const ownData =
     live && live.key === dataKey
       ? live.data
       : (lastKnownData.get(dataKey) ?? null);
+  const reading = usePullRequestReading(workspace.id, local ? prNumber : null);
+  const data = useMemo(() => ownData && withNewerReading(ownData, reading), [ownData, reading]);
   // Stability is scoped to the exact GitHub head/base generation. A push from
   // another client must never inherit the preceding head's ready state.
   const stabilityKey = data?.pr
@@ -502,7 +508,7 @@ export function PrStatusIsland({
     ) {
       return;
     }
-    lastRequestAtRef.current = Date.now();
+    const githubAt = lastRequestAtRef.current = Date.now();
     let cancelled = false;
     const readGithub = () => Promise.allSettled([
       ghPrGet({ workspaceId: workspace.id, prNumber }),
@@ -512,7 +518,7 @@ export function PrStatusIsland({
       if (cancelled || cloudGithubPrScope(workspace.id) !== scope || cloudPrRefVersion(workspace.id) !== refsVersion) return;
       const prev = lastKnownData.get(dataKey);
       const next: IslandData = {
-        status: null, counts: null, pr: null, checks: null, githubLoaded: false, refreshing: false, at: 0,
+        status: null, counts: null, pr: null, checks: null, githubLoaded: false, githubAt: 0, refreshing: false, at: 0,
         ...prev, ...update,
         refreshKey, refsVersion,
       };
@@ -539,6 +545,7 @@ export function PrStatusIsland({
         // For another computer the row goes on with what its files say, so half of GitHub's answer must not read as "Ready to merge".
         ...(p.status === "fulfilled" && (complete || !elsewhere) ? { pr: p.value } : {}),
         ...(c.status === "fulfilled" ? { checks: c.value } : {}),
+        ...(complete ? { githubAt } : {}),
         githubLoaded: complete || elsewhere,
       });
       if (
@@ -629,11 +636,14 @@ export function PrStatusIsland({
       if (!local) cloudPrReads.forget(dataKey);
       const prev = lastKnownData.get(dataKey);
       if (!prev) return;
-      const next = mutate(prev);
+      const next = {
+        ...mutate(withNewerReading(prev, local ? getPullRequestReading(workspace.id, prNumber) : null)),
+        githubAt: Date.now(),
+      };
       rememberIslandData(dataKey, next);
       setLive({ key: dataKey, data: next });
     },
-    [dataKey, local, workspace.id, scope],
+    [dataKey, local, workspace.id, prNumber, scope],
   );
 
   const openGithubSettings = useOpenGithubSettings();
@@ -937,17 +947,7 @@ export function PrStatusIsland({
   const inputs: PrStatusInputs | null = data && ((status && counts) || !nativeReads)
     ? {
           prState: workspace.prState,
-          status: {
-            // This MUST be the HEAD-vs-worktree net comparison. Porcelain bucket
-            // addition double-counts paths and falsely reports a staged-add then
-            // disk-delete (`AD`) as pending work even though its net diff is empty.
-            uncommitted: counts?.uncommitted ?? 0,
-            conflicts: status
-              ? status.conflicted.length > 0 || status.conflictState != null
-              : false,
-            ahead: status?.ahead ?? null,
-            behind: status?.behind ?? null,
-          },
+          status: prLocalStatus(status, counts),
           pr: livePr(pr),
           checks,
       }
@@ -1020,11 +1020,13 @@ export function PrStatusIsland({
   // is retained after unmount; a null derivation clears it, so a stale kind can't
   // outrank the row's fresher persisted state.
   const islandKind = island?.kind ?? null;
+  // Only a Local pull request has a second reader to be ordered with.
+  const githubAt = local ? data?.githubAt ?? 0 : undefined;
   useEffect(() => {
     if (prNumber != null) {
-      publishPrIslandKind(workspace.id, prNumber, islandKind);
+      publishPrIslandKind(workspace.id, prNumber, islandKind, githubAt);
     }
-  }, [workspace.id, prNumber, islandKind]);
+  }, [workspace.id, prNumber, islandKind, githubAt]);
 
   // ⇧⌘K, ⌥⌘L and ⇧⌘M run the button this row shows, under its own gates.
   // Commit and push falls back to Push when there is nothing to commit.

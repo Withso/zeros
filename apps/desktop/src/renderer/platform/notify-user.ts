@@ -1,8 +1,8 @@
 import { isAttentionUpdate } from "@zeros/protocol/agent-events";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserViewKey,
-  type AgentNotificationKind, type NotifyUserChat } from "../../../shared/notify-user";
-import { chatInView, finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
+  type AgentNotificationKind, type NotifyUserChat, type NotifyUserTarget } from "../../../shared/notify-user";
+import { chatInView, chatsInView, finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
 import { chatAgentActivity } from "../features/agent/agent-activity";
 import { cloudTurnEnding } from "../features/agent/cloud-turn-presentation";
 import { useSessionsStore } from "../features/agent/sessions-store";
@@ -92,9 +92,13 @@ async function documentFor(workspaceId: string) {
   return cloudWorkspaceDocumentById(workspaceId);
 }
 
-/** A clicked notification opens its chat through the app's own link route,
+/** A clicked notification opens its chat or workspace through the app's own link route,
  * with that route's access checks and organization switch. */
-export async function openNotifiedChat(target: NotifyUserChat, open: (link: NavigationLink) => void = openLocalLink): Promise<void> {
+export async function openNotifiedChat(target: NotifyUserTarget, open: (link: NavigationLink) => void = openLocalLink): Promise<void> {
+  if ("localWorkspaceId" in target) {
+    open({ scheme: await resolveLocalLinkScheme(), kind: "workspace", id: target.localWorkspaceId, source: "notification" });
+    return;
+  }
   if (isRemoteDestinationValue(target.chatId)) { open({ kind: "remote", destination: target.chatId }); return; }
   const scheme = await resolveLocalLinkScheme();
   if (!target.workspaceId) {
@@ -226,6 +230,15 @@ function subscribeAgentNotifications(): () => void {
   });
 }
 
+let workspaceInView: string | null = null;
+const workspaceViewListeners = new Set<() => void>();
+/** The Local workspace on screen: news about all of it needs no notification there. */
+export function setWorkspaceInView(workspaceId: string | null): void {
+  if (workspaceId === workspaceInView) return;
+  workspaceInView = workspaceId;
+  for (const listener of workspaceViewListeners) listener();
+}
+
 export function startNotifyUser(): () => void {
   if (!isElectron()) return () => {};
   let stopped = false, lastView = "", clickRevision = 0;
@@ -239,19 +252,24 @@ export function startNotifyUser(): () => void {
     noteChatsFinished([id]);
   };
   const takeOpen = () => {
-    void nativeInvoke<NotifyUserChat | null>("notify_user_take_open").then(target => {
+    void nativeInvoke<NotifyUserTarget | null>("notify_user_take_open").then(target => {
       if (!target || stopped) return;
       const revision = ++clickRevision;
       void openNotifiedChat(target, link => { if (!stopped && revision === clickRevision) openLocalLink(link); });
     }, () => {});
   };
-  stops.push(subscribeChatsInView(chats => {
-    const keys = [...chats].slice(0, 64).map(id => notifyUserViewKey(notificationTarget(id)));
+  const publishView = (chats: ReadonlySet<string>) => {
+    const keys = [...(workspaceInView ? [notifyUserViewKey({ localWorkspaceId: workspaceInView })] : []),
+      ...[...chats].map(id => notifyUserViewKey(notificationTarget(id)))].slice(0, 64);
     const view = JSON.stringify(keys);
     if (view === lastView) return;
     lastView = view;
     void nativeInvoke("notify_user_view", { chats: keys }).catch(() => {});
-  }));
+  };
+  stops.push(subscribeChatsInView(publishView));
+  const onWorkspace = () => publishView(chatsInView());
+  workspaceViewListeners.add(onWorkspace);
+  stops.push(() => { workspaceViewListeners.delete(onWorkspace); });
   stops.push(subscribeAgentNotifications());
   void Promise.all([
     nativeListen<NotifyUserChat>(NOTIFY_USER_ATTENTION_EVENT, target => { void markUnread(target); }),

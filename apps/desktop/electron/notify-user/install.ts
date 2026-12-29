@@ -7,7 +7,8 @@ import { emitEvent, getMainWindow, openMainWindowForNavigation } from "../ipc/ev
 import { setCommand } from "../ipc/router";
 import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
-import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat } from "../../shared/notify-user";
+import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserBody, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat, type NotifyUserTarget } from "../../shared/notify-user";
+import { failedChecksText, parseFailedChecks } from "../../shared/failed-checks";
 import type { RemoteNoticeSink } from "../remote-hosts/notices";
 import { macNotificationPermission } from "./mac-permission";
 import { agentNotificationsEnabled, onAgentNotificationsDisabled, setAgentNotificationsEnabled } from "./preference";
@@ -27,7 +28,13 @@ const agentMessages = {
 /** macOS answers only when the person does, which may be never. */
 const askMac = () => macNotificationPermission(true).catch(() => {});
 
-export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): void; remote: RemoteNoticeSink; dispose(): void } {
+export function installNotifyUser(): {
+  receiveDevice(event: NotifyUserEvent): void;
+  /** The engine's own word that a pull request's checks failed. */
+  failedChecks(message: unknown): void;
+  remote: RemoteNoticeSink;
+  dispose(): void;
+} {
   // Keep each shown notification referenced, or its click handler can be collected.
   const shown = new Map<string, Notification>();
   const pending = new Map<string, symbol>();
@@ -42,8 +49,8 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   let badgeCount = 0;
   const applyBadge = () => { app.setBadgeCount(agentNotificationsEnabled() ? badgeCount : 0); };
   const stopNotificationWatch = onAgentNotificationsDisabled(closeShown);
-  let pendingOpen: NotifyUserChat | null = null;
-  const open = (target: NotifyUserChat) => {
+  let pendingOpen: NotifyUserTarget | null = null;
+  const open = (target: NotifyUserTarget) => {
     pendingOpen = target;
     const window = getMainWindow();
     // A window whose page is gone is brought back first; its new page takes the pending click.
@@ -52,7 +59,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     window.show(); window.focus();
     emitEvent(NOTIFY_USER_OPEN_EVENT, null);
   };
-  const show = async (target: NotifyUserChat, workspaceName: string, body: string, turnKey?: string): Promise<boolean> => {
+  const show = async (target: NotifyUserTarget, workspaceName: string, body: string, turnKey?: string): Promise<boolean> => {
     if (!agentNotificationsEnabled() || center.isInFocusedView(target)) return false;
     const key = notifyUserViewKey(target);
     const turn = turnKey ? JSON.stringify([key, turnKey]) : null;
@@ -190,7 +197,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     contents.on("render-process-gone", () => center.setChatsInView([]));
     contents.on("did-fail-load", (_event, code, _text, _url, isMainFrame) => { if (isMainFrame && code !== -3) center.setChatsInView([]); });
   };
-  /** Worker chat keys on screen in the window; replaced whole on every change. */
+  /** The chats, and the Local workspace, on screen in the window; replaced whole on every change. */
   setCommand("notify_user_view", (args, event) => {
     requireMainFrame(event);
     if (!Array.isArray(args.chats) || args.chats.length > 64) throw new Error("Invalid chats in view.");
@@ -218,6 +225,12 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
       const createdAt = Date.parse(event.createdAt);
       center.receive("device", { notificationId: event.notificationId, workspaceId: event.workspace.id, chatId: event.chat.id,
         workspaceName: cloudWorkspaceDocumentTitle(event.workspace), chatTitle: event.chat.title, kind: event.kind, turnKey: event.turnKey, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
+    },
+    failedChecks: message => {
+      const failed = parseFailedChecks(message);
+      if (!failed || failed.workspaces.some(({ id }) => center.isInFocusedView({ localWorkspaceId: id }))) return;
+      const { id, name } = failed.workspaces[0]!;
+      void show({ localWorkspaceId: id }, name.slice(0, 120), failedChecksText(failed), hash(failed.commit)).catch(() => {});
     },
     remote,
     dispose: () => { stopSessionWatch(); stopNotificationWatch(); closeShown(); badgeCount = 0; applyBadge(); },

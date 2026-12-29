@@ -28,6 +28,7 @@ import { forkPushError, pushRemoteMismatchError, workspacePushTarget } from "./p
 import type { Octokit as OctokitClass } from "@octokit/rest";
 import { githubSshAliasUrl } from "./github-ssh-alias";
 import { createGithubInlineReviewService } from "./github-inline-review";
+import { forgetGithubRateLimits, noteGithubRequest, noteGithubResponse } from "./github-rate-limit";
 import { createHash } from "node:crypto";
 import { ensureLocalSettingsIgnored } from "../settings/personal-repo";
 import { GitError, isGitError, type GitErrorCode } from "./errors";
@@ -45,10 +46,12 @@ import { resolveRepoGit } from "../settings/repo-git";
 import { githubRemoteIdentity, type GithubRemoteIdentity } from "../db/projects";
 import { push } from "./ops";
 import { mapBounded } from "./bounded-parallel";
-import type { PR, PrBranchDeletion, PrLabel, PrPerson, PrState } from "./types";
+import type { PR, PrBranchDeletion, PrLabel, PrPerson, PrState, Workspace } from "./types";
 import { setGitCredentialSource } from "./credential-broker";
 import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunReason } from "../../../shared/check-run-reason";
+import { prCheckCounts } from "./pr-check-counts";
 import { projectPrMergeState } from "./pr-merge-state";
+import { createPullRequestBatchReader, type HeadChecks, type ObservedPullRequest } from "./pull-request-batch";
 import { checkLogTail } from "../../../shared/check-run-log";
 import {
   DEPLOYMENT_CONTEXT,
@@ -149,10 +152,13 @@ async function createOctokit(token: string, baseUrl?: string): Promise<OctokitCl
       try {
         // Octokit's inner hooks close over this request's options object.
         options.request = { ...requestOptions, signal };
+        noteGithubRequest();
         const response = await request(options);
+        noteGithubResponse(response.headers);
         signal.throwIfAborted();
         return response;
       } catch (error) {
+        noteGithubResponse(githubHeaders(error));
         if (!read || attempt > 0 || !deadline.aborted || caller?.aborted) throw error;
       } finally {
         options.request = requestOptions;
@@ -215,11 +221,13 @@ function ghCliStoredAuthOptions(): RunFileOptions {
 }
 
 function cacheOctokit(oct: OctokitClass, token: string): void {
+  if (cachedOctokitToken !== token) forgetGithubRateLimits();
   cachedOctokit = oct;
   cachedOctokitToken = token;
 }
 
 function clearOctokitCache(): void {
+  forgetGithubRateLimits();
   cachedOctokit = null;
   cachedOctokitToken = null;
   pendingOctokit = null;
@@ -1589,8 +1597,11 @@ export async function createPr(
  *  Idempotent + best-effort: returns the PR when one is found (stamping the row
  *  only if something changed, to avoid needless DB_CHANGED churn), else null.
  *  A missing GitHub remote or matching PR returns null. Authentication and API
- *  failures reject: an unavailable observation cannot prove that no PR exists. */
-export async function syncWorkspacePr(workspaceId: string): Promise<PR | null> {
+ *  failures reject: an unavailable observation cannot prove that no PR exists.
+ *
+ *  `headSha`: find only the PR whose newest commit this is. Two branches can
+ *  share a name, never a commit. */
+export async function syncWorkspacePr(workspaceId: string, opts: { headSha?: string } = {}): Promise<PR | null> {
   const ws = getWorkspace(workspaceId);
   let remote: Awaited<ReturnType<typeof workspaceRemote>>;
   try {
@@ -1644,7 +1655,8 @@ export async function syncWorkspacePr(workspaceId: string): Promise<PR | null> {
     // identity even if GitHub ignores the head filter. Open-first discovery
     // prevents newer closed PRs from pushing a live PR beyond the first page.
     const matches = (rows: Awaited<ReturnType<typeof list>>) => rows.data.filter(
-      (p) => p.head?.ref === head && p.head.repo?.id === repositoryId,
+      (p) => p.head?.ref === head && p.head.repo?.id === repositoryId &&
+        (opts.headSha === undefined || p.head.sha === opts.headSha),
     );
     const open = matches(await list("open")).find((p) => p.state === "open");
     // A continued branch may carry an older, merged PR that never saw this
@@ -1688,27 +1700,36 @@ export async function syncWorkspacePr(workspaceId: string): Promise<PR | null> {
     return null;
   }
 
-  if (
-    ws.prNumber !== parsed.number ||
-    ws.prState !== parsed.state ||
-    ws.prUrl !== parsed.url ||
-    (ws.prTitle ?? null) !== parsed.title
-  ) {
-    updateWorkspace(workspaceId, {
-      prNumber: parsed.number,
-      prState: parsed.state,
-      prUrl: parsed.url,
-      prTitle: parsed.title,
+  recordWorkspacePr(ws, parsed);
+  return parsed;
+}
+
+/** Bring a workspace row in line with GitHub's PR. True when the row changed. */
+export function recordWorkspacePr(
+  ws: Pick<Workspace, "id" | "prNumber" | "prState" | "prUrl" | "prTitle">,
+  pr: Pick<PR, "number" | "state" | "url" | "title">,
+): boolean {
+  const changed =
+    ws.prNumber !== pr.number ||
+    ws.prState !== pr.state ||
+    ws.prUrl !== pr.url ||
+    (ws.prTitle ?? null) !== pr.title;
+  if (changed) {
+    updateWorkspace(ws.id, {
+      prNumber: pr.number,
+      prState: pr.state,
+      prUrl: pr.url,
+      prTitle: pr.title,
     });
   }
   // A merged PR → "done"; a live PR (draft/ready) → "in-review". A closed-unmerged
   // PR leaves status untouched (the user decides whether to cancel it).
-  if (parsed.state === "merged") {
-    advanceLifecycle(workspaceId, "done");
-  } else if (parsed.state !== "closed") {
-    advanceLifecycle(workspaceId, "in-review");
+  if (pr.state === "merged") {
+    advanceLifecycle(ws.id, "done");
+  } else if (pr.state !== "closed") {
+    advanceLifecycle(ws.id, "in-review");
   }
-  return parsed;
+  return changed;
 }
 
 // ── Publish a local repo to GitHub (create private repo + push) ──────────
@@ -2563,23 +2584,54 @@ export async function getPrChecks(opts: {
   prNumber: number;
 }): Promise<PrChecksResult> {
   const { owner, repo } = await workspaceRemote(opts.workspaceId);
+  const readAt = Date.now();
   const pr = await withAuthRetry((oct) =>
     oct.pulls.get({ owner, repo, pull_number: opts.prNumber }),
     ["pulls.get", owner, repo, opts.prNumber],
   );
   const sha = (pr.data as { head: { sha: string } }).head.sha;
   const base = (pr.data as { base?: { ref?: string } }).base?.ref;
-  const requiredNames = base ? requiredCheckNames(owner, repo, base).catch(() => null) : Promise.resolve(null);
   const nodeId = (pr.data as { node_id?: string }).node_id;
-  const githubDeployments = nodeId ? headCommitDeployments(nodeId, sha).catch(() => []) : Promise.resolve([]);
+  const head = await readHeadChecks(owner, repo, sha, {
+    required: base ? requiredCheckNames(owner, repo, base).catch(() => null) : Promise.resolve(null),
+    deployments: nodeId ? headCommitDeployments(nodeId, sha).catch(() => []) : Promise.resolve([]),
+  });
+  try {
+    pullRequestRead?.({ owner, repo, readAt, pr: octoPrToPr(pr.data), ...head });
+  } catch {
+    // The window's answer never depends on the engine's own reader.
+  }
+  return head.checks;
+}
+
+/** One finished read of a pull request, for the engine's reader. */
+export interface PullRequestRead extends HeadChecks {
+  owner: string;
+  repo: string;
+  /** When the read began: a read that began later is the newer truth. */
+  readAt: number;
+  pr: ObservedPullRequest;
+}
+let pullRequestRead: ((read: PullRequestRead) => void) | null = null;
+export function setPullRequestReadObserver(observer: ((read: PullRequestRead) => void) | null): void {
+  pullRequestRead = observer;
+}
+
+async function readHeadChecks(owner: string, repo: string, sha: string, opts: {
+  required: Promise<ReadonlySet<string> | null>;
+  deployments: Promise<GithubDeploymentNode[]>;
+  /** GitHub is known to refuse this token the list of checks. */
+  checksRefused?: boolean;
+}): Promise<HeadChecks> {
   const refused = { checks: false, actions: false, statuses: false };
   const allowRefusal = (read: keyof typeof refused) => (error: unknown): null => {
     if (!refusedToFineGrainedToken(error)) throw error;
     refused[read] = true;
     return null;
   };
+  if (opts.checksRefused) refused.checks = true;
   const [runs, statuses, required, deploymentNodes] = await Promise.all([
-    withAuthRetry((oct) =>
+    opts.checksRefused ? workflowJobChecks(owner, repo, sha).catch(allowRefusal("actions")) : withAuthRetry((oct) =>
       oct.checks.listForRef({ owner, repo, ref: sha, per_page: 100 }),
       ["checks.listForRef", owner, repo, sha, 100],
     ).then((reply) => reply.data.check_runs.map((c): PrCheck => {
@@ -2606,10 +2658,12 @@ export async function getPrChecks(opts: {
       }),
       ["repos.listCommitStatusesForRef", owner, repo, sha, 100],
     ).catch(allowRefusal("statuses")),
-    requiredNames,
-    githubDeployments,
+    opts.required,
+    opts.deployments,
   ]);
   const checks: PrCheck[] = runs ?? [];
+  const failedAt = new Map(checks.flatMap((check): Array<[string, number]> =>
+    check.conclusion && check.completedAt !== null ? [[check.name, check.completedAt]] : []));
   // Commit statuses: keep only the latest per context (the API returns
   // newest-first). Surface deploy-like contexts as deployment cards.
   const seen = new Set<string>();
@@ -2635,6 +2689,7 @@ export async function getPrChecks(opts: {
         startedAt: null,
         completedAt: null,
       });
+      if (s.state !== "pending" && s.created_at) failedAt.set(s.context, new Date(s.created_at).getTime());
     }
   }
   const deployments = mergeDeploymentCards(statusDeployments, deploymentNodes);
@@ -2647,26 +2702,15 @@ export async function getPrChecks(opts: {
   const partial: PrChecksPartial | undefined = refused.checks || refused.statuses
     ? { refused: (["actions", "statuses"] as const).filter((read) => refused[read]), unseen: missing ?? [] }
     : undefined;
-  const isPass = (c: PrCheck) =>
-    c.conclusion === "success" ||
-    c.conclusion === "neutral" ||
-    c.conclusion === "skipped";
-  const isFail = (c: PrCheck) =>
-    c.conclusion === "failure" ||
-    c.conclusion === "cancelled" ||
-    c.conclusion === "timed_out" ||
-    c.conclusion === "action_required" ||
-    c.conclusion === "startup_failure" ||
-    c.conclusion === "stale" ||
-    c.conclusion === "error";
   return {
-    checks,
-    deployments,
-    total: checks.length,
-    passed: checks.filter(isPass).length,
-    failed: checks.filter(isFail).length,
-    pending: checks.filter((c) => c.conclusion === null).length,
-    ...(partial ? { partial } : missing ? { expected: missing.map((name) => ({ name })) } : {}),
+    checks: {
+      checks,
+      deployments,
+      ...prCheckCounts(checks),
+      ...(partial ? { partial } : missing ? { expected: missing.map((name) => ({ name })) } : {}),
+    },
+    failedAt,
+    ...(required ? { requiredNames: [...required] } : {}),
   };
 }
 
@@ -2956,6 +3000,34 @@ export async function addPrComment(
   );
   return { id: r.data.id, url: r.data.html_url };
 }
+
+const REQUIRED_NAMES_TTL_MS = 10 * 60_000;
+const requiredNamesCache = new WeakMap<OctokitClass, Map<string, { names: ReadonlySet<string> | null; expires: number }>>();
+
+/** `requiredCheckNames`, remembered for ten minutes: the engine's reader asks again and again. */
+export async function readRequiredCheckNames(owner: string, repo: string, base: string): Promise<ReadonlySet<string> | null> {
+  return withAuthRetry(async (oct) => {
+    let cache = requiredNamesCache.get(oct);
+    if (!cache) requiredNamesCache.set(oct, cache = new Map());
+    const key = JSON.stringify([owner.toLowerCase(), repo.toLowerCase(), base]);
+    const known = cache.get(key);
+    if (known && known.expires > Date.now()) return known.names;
+    const names = await requiredCheckNames(owner, repo, base);
+    cache.delete(key);
+    cache.set(key, { names, expires: Date.now() + REQUIRED_NAMES_TTL_MS });
+    while (cache.size > 128) cache.delete(cache.keys().next().value!);
+    return names;
+  });
+}
+
+export const readPullRequestBatch = createPullRequestBatchReader({
+  withAuth: withAuthRetry,
+  checksWithoutRollup: (owner, repo, sha, base) => readHeadChecks(owner, repo, sha, {
+    required: base ? readRequiredCheckNames(owner, repo, base).catch(() => null) : Promise.resolve(null),
+    deployments: Promise.resolve([]),
+    checksRefused: true,
+  }),
+});
 
 const inlineReview = createGithubInlineReviewService({
   repository: workspaceRemote,

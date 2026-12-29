@@ -45,6 +45,24 @@ const link = (kind: LocalLink["kind"], id: string): LocalLink => ({
   id,
 });
 
+describe("a notice about a whole workspace", () => {
+  const notice = { ...link("workspace", workspace.id), source: "notification" } as const;
+  const older = { ...chat, id: "chat_older", updatedAt: 0 } as ChatRowWire;
+
+  it.each([["Personal", null], ["organization-owned Local", "11111111-1111-4111-8111-111111111111"]])("opens the %s workspace on the chat used last", (_owner, organizationId) => {
+    const owned = { ...workspace, organizationId } as Workspace;
+    expect(resolveLocalLinkDestination(notice, snapshot({ workspaces: [owned], chats: [older, chat] }), registered))
+      .toEqual({ ok: true, workspace: owned, folder: chat.folder, chat });
+    expect(resolveLocalLinkDestination(notice, snapshot({ workspaces: [owned], chats: [] }), registered))
+      .toEqual({ ok: true, workspace: owned, folder: workspace.path, chat: null });
+  });
+
+  it("finds nothing once the workspace is archived or gone", () => {
+    for (const workspaces of [[], [{ ...workspace, archivedAt: 5 } as Workspace]])
+      expect(resolveLocalLinkDestination(notice, snapshot({ workspaces }), registered)).toEqual({ ok: false, reason: "not-found" });
+  });
+});
+
 describe("numbered Local link destinations", () => {
   const numbered = { ...workspace, number: 310 } as Workspace;
   const address = { owner: "local", number: 310 };

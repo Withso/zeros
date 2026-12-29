@@ -1,4 +1,6 @@
 import { DATA_PROBLEM_MESSAGE, parseDataProblem, type DataProblem } from "../shared/data-problem";
+import { ENGINE_DEBUG_MESSAGE, FAILED_CHECKS_MESSAGE } from "../shared/failed-checks";
+import { appendLogRecord } from "./log-store";
 import { isMacMessage } from "../shared/mac-access";
 import { installedDevProfile } from "../shared/installed-dev-profile";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -135,6 +137,9 @@ let macControl: ((message: unknown) => void) | undefined;
 let macAttached: (() => void) | undefined;
 let handoverRequest: ((message: unknown) => void) | undefined;
 let handoverWrite: ((line: string) => boolean) | undefined;
+let failedChecks: ((message: unknown) => void) | undefined;
+/** The engine reads pull requests also with no window; main tells the person. */
+export function onFailedChecks(receive: (message: unknown) => void): void { failedChecks = receive; }
 let otherComputers = false, resultsCome = false;
 
 const tellOtherComputers = () => handoverWrite?.(`${JSON.stringify({ type: "host.handover.computers", any: otherComputers, results: resultsCome })}\n`);
@@ -1518,6 +1523,14 @@ async function doSpawnEngine(
       }
       if (controlValue && typeof controlValue === "object" && "type" in controlValue && (controlValue.type === "handover.request" || controlValue.type === "handover.cancel")) {
         if (currentMcpChild()) handoverRequest?.(controlValue);
+        return;
+      }
+      if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === FAILED_CHECKS_MESSAGE) {
+        failedChecks?.(controlValue);
+        return;
+      }
+      if (controlValue && typeof controlValue === "object" && "type" in controlValue && controlValue.type === ENGINE_DEBUG_MESSAGE) {
+        if ("text" in controlValue && typeof controlValue.text === "string") appendLogRecord({ origin: "engine", level: "debug", text: controlValue.text });
         return;
       }
       if (

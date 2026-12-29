@@ -25,6 +25,8 @@ let version = 0;
 
 const STORAGE_KEY = "zeros.pr-island.kinds.v1";
 const kinds = new Map<string, string>();
+/** When the look at GitHub behind a kind began, in this session. */
+const lookedAt = new Map<string, number>();
 const listeners = new Set<() => void>();
 const MAX_KINDS = 128;
 
@@ -78,6 +80,7 @@ registerPrWorkspaceCacheForget((workspaceId) => {
   for (const key of kinds.keys()) {
     if (!key.startsWith(prefix)) continue;
     kinds.delete(key);
+    lookedAt.delete(key);
     changed = true;
   }
   if (!changed) return;
@@ -90,14 +93,20 @@ function ownerKey(workspaceId: string, prNumber: number): string {
   return `${workspaceId}#${prNumber}`;
 }
 
-/** Record the island's currently derived state kind for a workspace (null
- *  clears it — e.g. the PR number changed and nothing is derived yet). */
+/** Record the currently derived state kind for a workspace (null clears it —
+ *  e.g. the PR number changed and nothing is derived yet). `at`: when the look
+ *  at GitHub behind it began; an earlier look never replaces a later one. */
 export function publishPrIslandKind(
   workspaceId: string,
   prNumber: number,
   kind: string | null,
+  at?: number,
 ): void {
   const key = ownerKey(workspaceId, prNumber);
+  if (at !== undefined) {
+    if (at < (lookedAt.get(key) ?? 0)) return;
+    lookedAt.set(key, at);
+  }
   const prev = kinds.get(key);
   if (kind == null) {
     if (prev === undefined) return;
@@ -111,6 +120,7 @@ export function publishPrIslandKind(
       const oldest = kinds.keys().next().value as string | undefined;
       if (oldest === undefined) break;
       kinds.delete(oldest);
+      lookedAt.delete(oldest);
     }
   }
   persist();
@@ -151,6 +161,7 @@ export function usePrIslandKind(
 
 export function resetPrIslandKindsForTesting(): void {
   kinds.clear();
+  lookedAt.clear();
   try {
     storage()?.removeItem(STORAGE_KEY);
   } catch {

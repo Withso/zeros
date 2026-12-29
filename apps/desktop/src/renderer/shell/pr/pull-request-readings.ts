@@ -1,0 +1,123 @@
+// What the engine last read about each Local pull request, with or without a window. The island shows it when it began
+// after the island's own look; a workspace nobody looks at gets its row's state from here.
+
+import { useSyncExternalStore } from "react";
+import { getWaitForAllChecks } from "../../features/settings/wait-for-all-checks";
+import { bridgeGhPrObserved } from "../../platform/bridge/workspace-bridge";
+import type { RuntimeClient } from "../../platform/bridge/runtime-client";
+import { gitChangeCounts, gitStatus, type ChangeCounts, type PR, type PrChecksResult, type PullRequestReading, type StatusResult } from "../../platform/git";
+import { publishPrIslandKind } from "./pr-island-state-store";
+import { derivePrIslandState, prLocalStatus } from "./pr-status";
+import { stabilizePrIslandState } from "./pr-status-stability";
+
+/** Local Git reads at a time while many rows change at once. */
+const PARALLEL_ROWS = 2;
+
+const readings = new Map<string, PullRequestReading>();
+const listeners = new Set<() => void>();
+const keyOf = (workspaceId: string, prNumber: number) => `${workspaceId}#${prNumber}`;
+
+/** Takes the engine's answer: for `workspaceIds`, or for every workspace. Returns what is new in it. */
+export function notePullRequestReadings(next: readonly PullRequestReading[], workspaceIds?: readonly string[]): PullRequestReading[] {
+  const asked = workspaceIds && new Set(workspaceIds);
+  const kept = new Set(next.map((reading) => keyOf(reading.workspaceId, reading.prNumber)));
+  for (const [key, reading] of readings) if (!kept.has(key) && (!asked || asked.has(reading.workspaceId))) readings.delete(key);
+  const news = next.filter((reading) => readings.get(keyOf(reading.workspaceId, reading.prNumber))?.readAt !== reading.readAt);
+  for (const reading of news) readings.set(keyOf(reading.workspaceId, reading.prNumber), reading);
+  for (const listener of listeners) listener();
+  return news;
+}
+
+export function getPullRequestReading(workspaceId: string, prNumber: number | null): PullRequestReading | null {
+  return prNumber === null ? null : readings.get(keyOf(workspaceId, prNumber)) ?? null;
+}
+
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+export function usePullRequestReading(workspaceId: string, prNumber: number | null): PullRequestReading | null {
+  return useSyncExternalStore(subscribe, () => getPullRequestReading(workspaceId, prNumber));
+}
+
+/** The window's own look, or the engine's when that one began later. Only the window reads a pull request's every detail. */
+export function withNewerReading<Look extends { pr: PR | null; checks: PrChecksResult | null; githubAt: number }>(
+  own: Look, reading: PullRequestReading | null,
+): Look {
+  if (!reading?.checks || reading.source === "window" || own.pr?.number !== reading.prNumber || reading.readAt <= own.githubAt) return own;
+  const sameCommit = own.pr.headSha === reading.pr.headSha;
+  return {
+    ...own, githubAt: reading.readAt, pr: { ...own.pr, ...reading.pr },
+    checks: { ...reading.checks, deployments: sameCommit ? own.checks?.deployments ?? [] : [] },
+  };
+}
+
+interface Reads {
+  list(workspaceIds?: readonly string[]): Promise<PullRequestReading[]>;
+  status(workspaceId: string): Promise<StatusResult>;
+  counts(workspaceId: string): Promise<ChangeCounts>;
+  waitForAllChecks(): boolean;
+}
+
+export function startPullRequestReadings(bridge: RuntimeClient, reads: Reads = {
+  list: (workspaceIds) => bridgeGhPrObserved(bridge, workspaceIds), status: gitStatus, counts: gitChangeCounts, waitForAllChecks: getWaitForAllChecks,
+}): () => void {
+  let stopped = false, running = false;
+  let wanted: "all" | Set<string> | null = null;
+  const local = () => !stopped && bridge.executionIdentity.kind === "local" && bridge.status === "connected";
+
+  const showRow = async (reading: PullRequestReading) => {
+    const { workspaceId, prNumber, pr, checks, readAt } = reading;
+    try {
+      const [status, counts] = await Promise.all([reads.status(workspaceId), reads.counts(workspaceId)]);
+      if (stopped || getPullRequestReading(workspaceId, prNumber) !== reading) return;
+      const waitForAllChecks = reads.waitForAllChecks();
+      const state = derivePrIslandState({ prState: pr.state, status: prLocalStatus(status, counts), pr, checks }, { waitForAllChecks });
+      const { kind } = stabilizePrIslandState(`${keyOf(workspaceId, prNumber)}@${pr.baseBranch}:${pr.headSha ?? "unknown"}`, state,
+        { verdictHoldsMerge: waitForAllChecks && !!checks?.partial });
+      publishPrIslandKind(workspaceId, prNumber, kind, readAt);
+    } catch {
+      // Without the checkout's own state the row keeps the last one it had.
+    }
+  };
+
+  const run = async () => {
+    if (running) return;
+    running = true;
+    try {
+      while (wanted && local()) {
+        const ids = wanted === "all" ? undefined : [...wanted];
+        wanted = null;
+        const news = notePullRequestReadings(await reads.list(ids), ids);
+        if (stopped) return;
+        const rows = news.values();
+        await Promise.all(Array.from({ length: PARALLEL_ROWS }, async () => { for (const reading of rows) await showRow(reading); }));
+      }
+    } catch {
+      // An engine from before this request, or a connection that just ended: the next one reads everything.
+    } finally {
+      running = false;
+    }
+  };
+  const want = (workspaceIds?: readonly string[]) => {
+    if (!workspaceIds) wanted = "all";
+    else if (wanted !== "all") wanted = new Set([...wanted ?? [], ...workspaceIds]);
+    void run();
+  };
+
+  const offStatus = bridge.onStatusChange((status) => { if (status === "connected") want(); });
+  const offChanged = bridge.on("DB_CHANGED", (message) => {
+    const { kinds, workspaceIds } = message as { kinds?: string[]; workspaceIds?: string[] };
+    if (kinds?.includes("pullRequests")) want(workspaceIds);
+  });
+  want();
+  return () => {
+    stopped = true;
+    offStatus();
+    offChanged();
+  };
+}
+
+export function resetPullRequestReadingsForTesting(): void {
+  readings.clear();
+}

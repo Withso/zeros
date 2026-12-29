@@ -39,6 +39,7 @@ import type {
   ShowCommitResult,
   PR,
   PrChecksResult,
+  PullRequestReading,
   PrCommitSummary,
   PrTimelineItem,
   AuthStatusResult,
@@ -1744,6 +1745,11 @@ export async function bridgeGhPrSync(
     { workspaceId },
     NETWORK_GIT_TIMEOUT_MS,
   )) as PR | null;
+}
+
+/** What this Mac's engine last read about its open pull requests; asks GitHub nothing. */
+export async function bridgeGhPrObserved(bridge: RuntimeClient, workspaceIds?: readonly string[]): Promise<PullRequestReading[]> {
+  return (await workspaceOp(bridge, "gh.prObserved", workspaceIds ? { workspaceIds } : {})) as PullRequestReading[];
 }
 
 export async function bridgeGhPrChecks(

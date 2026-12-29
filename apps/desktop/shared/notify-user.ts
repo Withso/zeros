@@ -8,10 +8,15 @@ export type NotifyUserChat = { chatId: string } & (
   | { workspaceId: string; organizationId?: string }
 );
 
+/** What a notification is about: a chat, or a whole Local workspace. */
+export type NotifyUserTarget = NotifyUserChat | { localWorkspaceId: string };
+
 export type AgentNotificationKind = "approval" | "answer" | "finished" | "failed";
 export type MacNotificationPermission = "not-determined" | "denied" | "authorized" | "unknown";
 
-export function notifyUserViewKey({ workspaceId, chatId }: NotifyUserChat): string {
+export function notifyUserViewKey(target: NotifyUserTarget): string {
+  if ("localWorkspaceId" in target) return `workspace:${target.localWorkspaceId}`;
+  const { workspaceId, chatId } = target;
   return workspaceId ? `${workspaceId}/${chatId}` : `local:${chatId}`;
 }
 
