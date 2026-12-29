@@ -11,7 +11,7 @@ import { restoreBranches, restoreEdits, restoreProjectFiles } from "./restore.js
 
 // Decode only this fixture's compressed bytes, so a missing manifest field
 // can't be masked by restoring from the original in-memory objects.
-function unpack({ packed, fingerprint }: SmallBackup): SmallBackup {
+function unpack({ packed, fingerprint, madeAt }: SmallBackup): SmallBackup {
   const bytes = gunzipSync(packed);
   expect(createHash("sha256").update(bytes).digest("hex")).toBe(fingerprint);
   let offset = bytes.indexOf(10) + 1;
@@ -22,7 +22,7 @@ function unpack({ packed, fingerprint }: SmallBackup): SmallBackup {
     offset += length;
   }
   expect(offset).toBe(bytes.length);
-  return { ...manifest, packed, data, fingerprint };
+  return { ...manifest, madeAt, packed, data, fingerprint };
 }
 
 it("recovers two independent indexes and working folders, other branches and the whole stash log", async () => {

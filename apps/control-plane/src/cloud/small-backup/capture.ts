@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { setImmediate } from "node:timers/promises";
+import { withinBudget, type Budget } from "./deadline.js";
 import { projectFiles, readFile } from "./files.js";
 import { blobId, drive, WORKSPACE_LIMIT, type Source, type SmallBackup, type Repository, type Tree, type Omission } from "./format.js";
 import { check, escapeBytes, git } from "./git.js";
@@ -252,32 +253,28 @@ async function pack({ project, repositories, omitted, contents }: Awaited<Return
   }, createGzip({ level: 1 }), async chunks => {
     for await (const chunk of chunks) packed.push(chunk);
   }, { signal });
-  return { ...manifest, data: contents.data, fingerprint: digest.digest("hex"), packed: Buffer.concat(packed) };
+  return { ...manifest, madeAt: Date.now(), data: contents.data, fingerprint: digest.digest("hex"), packed: Buffer.concat(packed) };
 }
 
 export async function captureSmallBackup(sources: Source[], { wake, projectRoot }: { wake?: AbortSignal; projectRoot?: string } = {}): Promise<SmallBackup> {
-  const deadline = performance.now() + 15_000;
-  const timeout = AbortSignal.timeout(15_000);
-  const signal = wake ? AbortSignal.any([wake, timeout]) : timeout;
-  try {
-    check(sources.length && new Set(sources.map(s => s.id)).size === sources.length);
-    if (projectRoot) check(realpathSync(projectRoot) === projectRoot && sources.every(s =>
-      s.root.startsWith(projectRoot + "/") && (s.workspaceRoot === projectRoot || projectRoot.startsWith(s.workspaceRoot + "/"))));
-    // Reserve the last 1.5 seconds for packing already verified work. A wake
-    // cancels both phases immediately, unlike the collection cutoff.
-    const budget = AbortSignal.any([signal, AbortSignal.timeout(13_500)]);
-    const capture = async (limit: number) => pack(await collect(sources, projectRoot, budget, limit), signal);
-    let result = await capture(WORKSPACE_LIMIT);
-    if (result.packed.length > WORKSPACE_LIMIT) {
-      result = await capture(WORKSPACE_LIMIT - (result.packed.length - WORKSPACE_LIMIT) - 4096);
-      check(result.packed.length <= WORKSPACE_LIMIT);
-    }
-    signal.throwIfAborted();
-    check(performance.now() < deadline);
-    return result;
-  } catch {
-    if (wake?.aborted) throw new Error("backup_wake");
-    if (timeout.aborted || performance.now() >= deadline) throw new Error("backup_timeout");
+  return withinBudget(wake, budget => captureBefore(sources, projectRoot, budget));
+}
+
+export async function captureBefore(sources: Source[], projectRoot: string | undefined, budget: Budget): Promise<SmallBackup> {
+  budget.check();
+  check(sources.length && new Set(sources.map(s => s.id)).size === sources.length);
+  if (projectRoot) check(realpathSync(projectRoot) === projectRoot && sources.every(s =>
+    s.root.startsWith(projectRoot + "/") && (s.workspaceRoot === projectRoot || projectRoot.startsWith(s.workspaceRoot + "/"))));
+  // Leave the final 1.5 seconds for packing, encryption and storage.
+  const remaining = Math.floor(budget.end - performance.now() - 1_500);
+  check(remaining > 0);
+  const collection = AbortSignal.any([budget.signal, AbortSignal.timeout(remaining)]);
+  const capture = async (limit: number) => pack(await collect(sources, projectRoot, collection, limit), budget.signal);
+  let result = await capture(WORKSPACE_LIMIT);
+  if (result.packed.length > WORKSPACE_LIMIT) {
+    result = await capture(WORKSPACE_LIMIT - (result.packed.length - WORKSPACE_LIMIT) - 4096);
+    check(result.packed.length <= WORKSPACE_LIMIT);
   }
-  throw new Error("backup_inconsistent");
+  budget.check();
+  return result;
 }

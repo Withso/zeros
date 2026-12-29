@@ -4,7 +4,7 @@ import { drive, privateFile, type Repository, type SmallBackup, type Tree } from
 import { olderParts, olderProjectFiles } from "./retention.js";
 import { check, git } from "./git.js";
 
-type Restored = { root: string; olderUnavailable: boolean; trees: Map<string, { tree: Tree; save: SmallBackup }> };
+type Restored = { root: string; olderUnavailable: boolean; olderMadeAt?: number; trees: Map<string, { tree: Tree; save: SmallBackup }> };
 
 async function clean(root: string) {
   const status = await git(root)(["status", "--porcelain", "-z", "--untracked-files=all", "--ignored"]);
@@ -22,6 +22,7 @@ export async function restoreBranches(save: SmallBackup, id: string, root: strin
   if (older && extra) {
     try {
       for (const [name, tree] of await install(older, extra, root, "older-")) trees.set(name, tree);
+      return { root, trees, olderUnavailable: false, olderMadeAt: older.madeAt };
     } catch { return { root, trees, olderUnavailable: true }; }
   }
   return { root, trees, olderUnavailable: false };
@@ -110,4 +111,5 @@ export async function restoreProjectFiles(save: SmallBackup, root: string, older
     check(payload?.type === "blob" && privateFile(path) && !drive(path));
     withParent(root, path, true, target => kind === "link" ? symlinkSync(payload.bytes, target) : writeFileSync(target, payload.bytes, { mode: 0o600, flag: "wx" }));
   }
+  if (files.length) return (older ?? save).madeAt;
 }
