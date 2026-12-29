@@ -4950,8 +4950,8 @@ export function AgentSessionsProvider({
           if (receipt.type !== "WORKSPACE_RESPONSE" || receipt.op !== reply.type ||
               (receipt.result as { accepted?: boolean } | null)?.accepted !== true)
             throw new Error("Cloud answer was not accepted");
-        } else {
-          bridge.send(reply);
+        } else if (bridge.send(reply) === false && reply.type === "AGENT_QUESTION_RESPONSE") {
+          throw new Error("Cloud answer was not sent");
         }
       } catch {
         const latest = current();
@@ -5030,7 +5030,6 @@ export function AgentSessionsProvider({
           drain: () => drainNextQueued(chatId),
         });
       };
-      if (!cloud) queueOptionalAnswer();
       // URL/OAuth elicitation is a trusted UI action. Perform it from the
       // renderer that received the user's explicit choice, never from the
       // contained provider or a headless/cloud engine. shellOpenUrl validates
@@ -5056,7 +5055,7 @@ export function AgentSessionsProvider({
         nativeRequestId: head.request.nativeRequestId,
       } as const;
       const accepted = (settleHere: boolean) => {
-        if (cloud) queueOptionalAnswer();
+        queueOptionalAnswer();
         trackAgentQuestionAnswered({
           chatId,
           agentId: current.agentId ?? "unknown",
@@ -5080,7 +5079,13 @@ export function AgentSessionsProvider({
           slot => slot.pendingQuestions.some(item => item.questionId === head.questionId), accepted);
         return;
       }
-      bridge.send(reply);
+      if (bridge.send(reply) === false) {
+        toast.error("Couldn't send your answer", {
+          description: "The workspace couldn't confirm your answer. Try again.",
+          id: `answer-${head.questionId}`,
+        });
+        return;
+      }
       accepted(true);
 
       // Recover a lost answer invisibly. The engine echoes AGENT_QUESTION_SETTLED
