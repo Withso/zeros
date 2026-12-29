@@ -8,6 +8,7 @@ import { authorizeWorkspaceMcpServer, keptForSignIn, keptWorkspaceMcpServers, re
 import type { CloudWorkspaceEnvironment } from "./environment-contract.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { readyCopyRestoreSource } from "./retention-restore-source.js";
+import { recordAgentProgress } from "./agent-progress.js";
 import { startReleasedRuntime } from "./released-runtimes.js";
 import { withExecutionLifetimeRetry } from "./execution/lifetime.js";
 // Assembles cloud workspace v2 from configuration: one store, Boat, the relay
@@ -224,7 +225,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
   const starts = new CloudStartRecords(pool);
   const organizationLimits = config.organizationLimits === "note" ? new OrganizationLimits(pool, console) : undefined;
-  const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits);
+  const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits, v2.agentProgress);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
   const installed = v2.installedRuntimes && !preview && (config.deploymentChannel === "alpha" || config.deploymentChannel === "production")
@@ -514,7 +515,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const mcp = createMcpServices(pool, config, github.connections.authorizeRepositoryConfiguration.bind(github.connections));
   const storedGitIdentity = (tx: Tx, scope: { organizationId: string; userId: string }) => github.connections.store.gitAuthor(scope, tx, verifiedPreview);
   const execution: CloudExecutionContexts = new CloudExecutionContexts(pool, {
-    authority: new CloudExecutionAuthority(pool, source, github.connections.store), logins: new CloudExecutionLogins(pool, keys), keys,
+    authority: new CloudExecutionAuthority(pool, source, github.connections.store, v2.agentProgress), logins: new CloudExecutionLogins(pool, keys), keys,
     apiUrl: `${v2.apiUrl}/api/v0`, proxyBase, agentConfig: cloudV2AgentConfig,
     ...(handovers ? { handsOver } : {}),
     githubToken: async (context, check, purpose, failed, repository) => {
@@ -898,7 +899,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const environmentSignals = new CloudV2PromptSignals();
   // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
   const authorityBarrier = new AuthorityBarrier(pool, undefined, console);
-  const authorityPull = new AuthorityPull(pool, authorityBarrier);
+  const authorityPull = new AuthorityPull(pool, authorityBarrier, v2.agentProgress);
   const workers: CloudV2WorkerRouteDeps = {
     ...(backups ? { smallBackup: smallBackupRequests(backups.store, backups.objects, keys) } : {}),
     compute, ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
@@ -910,6 +911,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       await withSystemTx(pool, tx => notifyCloudV2WorkerBoot(tx, id, boot, "applied"));
     },
     ...(v2.fastWake === true ? { wakeSamples: starts } : {}),
+    ...(v2.agentProgress ? { agentProgress: (workspace, boot, delivery) =>
+      recordAgentProgress(pool, workspace, boot, delivery) } : {}),
     recovery: recoveryStore,
     outboundProof: binding => { connections?.workerActive(binding.workspaceId); return liveSignals.worker(binding); },
     ...(providerStop ? { providerStop } : {}),
@@ -1265,7 +1268,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(readyCopyForks ? { readyCopies: readyCopyForks } : {}),
     ...(readyCopyBuilder ? { readyCopyBuilds: readyCopyBuilder } : {}),
     ...(config.workerEventScheduling ? { probeClaims: true } : {}),
-    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue, leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
+    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: now => cloudV2LifecycleDue(now, v2.agentProgress), leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
       providerStop: cloudV2ProviderStopDueTerm, checkpointRetry: () => cloudV2CheckpointRetryDueTerm(v2.retention === true),
       maintenanceWake: cloudV2MaintenanceWakeDueTerm,
       ...(builder ? { computers: () => builder.due(), bases: () => builder.basesDue(), sharedBase: now => builder.sharedBaseDue(now) } : {}),

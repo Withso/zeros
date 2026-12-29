@@ -317,6 +317,8 @@ it("removes vacated parents after agent changes, preserving intentional empty fo
     writeFileSync(join(dir, sub, "a"), sub);
   }
   await settle();
+  writeFileSync(join(finder, "plans/.DS_Store"), "");
+  writeFileSync(join(b, ".context/drive/old/.localized"), "");
   rmSync(join(dir, "plans"), { recursive: true });
   renameSync(join(dir, "old"), join(dir, "new"));
   await ask("delete", { files: [file!] });
@@ -324,6 +326,20 @@ it("removes vacated parents after agent changes, preserving intentional empty fo
   await settle();
   expect((await ask("folder", { id, folder: "" })).folders.map((f) => f.path)).toEqual(["empty", "kept", "new"]);
   expect(existsSync(join(b, ".context/drive/old"))).toBe(false);
+});
+it("leaves Finder metadata in a folder when an agent removes just one of its files", async () => {
+  await ask("create", { id: (await list())[0].id, path: "keep", kind: "folder" });
+  await settle();
+  const folder = join(a, ".context/drive/notes");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "a"), "one");
+  writeFileSync(join(folder, "b"), "two");
+  await settle();
+  writeFileSync(join(finder, "notes/.localized"), "keep");
+  unlinkSync(join(folder, "a"));
+  await settle();
+  await settle();
+  expect(readFileSync(join(finder, "notes/.localized"), "utf8")).toBe("keep");
 });
 it("creates the parent before Finder catches up", async () => {
   const [{ id }] = await list(),
@@ -400,3 +416,66 @@ it.each([22, 31])(
   },
   30000,
 );
+
+it("keeps both writers over 100 interleavings of typing, agent edits and delayed replies", async () => {
+  const { DriveDraft } = await import("../../renderer/features/drive/drive-draft");
+  const [{ id }] = await list();
+  const { file } = await ask("create", { id, path: "shared.md", kind: "file" });
+  const lines = ["person", "unchanged", "agent", ""];
+  let head = (await ask("save", { id, base: file!.versionId, text: lines.join("\n") })).file;
+  const store = openDriveStore()!;
+  const drive = await store.project(projectForRoot(a)!.canonicalId);
+  const read = (versionId: string) => ask("read", { versionId });
+  const draft = new DriveDraft(head.fileId, async (input) => {
+    const answer = await ask("save", { id, ...input });
+    expect(answer.beside).toBeUndefined();
+    head = answer.file;
+    return read(head.versionId);
+  });
+  draft.receive(await read(head.versionId));
+  let seed = 42;
+  for (let i = 0; i < 100; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const agent = [...lines];
+    agent[2] += "-" + i;
+    lines[0] += "a";
+    draft.type(lines.join("\n"));
+    const result = await store.save(
+      drive,
+      head.path,
+      Buffer.from(agent.join("\n")),
+      head.versionId,
+      { who: "agent" },
+      randomUUID(),
+    );
+    if (seed % 3 === 0) draft.receive(await read(result.newest!.id));
+    const saving = draft.flush();
+    lines[0] += "b";
+    const { text } = draft.snapshot();
+    const lineEnd = text.indexOf("\n");
+    draft.type(text.slice(0, lineEnd) + "b" + text.slice(lineEnd));
+    if (seed % 2 === 0) draft.receive(await read(result.newest!.id));
+    await saving;
+    lines[2] = agent[2];
+    expect(draft.snapshot().text).toBe(lines.join("\n"));
+    await draft.flush();
+    expect((await read(head.versionId)).content).toBe(lines.join("\n"));
+  }
+}, 30000);
+
+it.each(["free", "taken", "expired"])("keeps edits after a delete with the original name %s", async (state) => {
+  const [{ id }] = await list();
+  const path = "draft.txt";
+  const { file } = await ask("create", { id, path, kind: "file" });
+  await ask("delete", { files: [file!] });
+  if (state !== "free") await ask("create", { id, path, kind: "file" });
+  if (state === "expired") openZerosDb().prepare("DELETE FROM drive_files WHERE id=?").run(file!.fileId);
+  const edit = { id, path, base: file!.versionId, text: "mine" };
+  const { file: saved } = await ask("save", edit);
+  expect(saved.fileId === file!.fileId).toBe(state !== "expired");
+  expect(saved.path === path).toBe(state === "free");
+  expect((await ask("read", { versionId: saved.versionId })).content).toBe("mine");
+  expect((await ask("history", { fileId: saved.fileId })).versions).toHaveLength(state === "expired" ? 1 : 3);
+  if (state !== "free")
+    expect((await ask("folder", { id, folder: "" })).files.find((f) => f.path === path)?.bytes).toBe(0);
+});
