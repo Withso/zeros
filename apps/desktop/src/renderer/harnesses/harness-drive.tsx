@@ -236,6 +236,12 @@ type Answers = {
 
 const texts = new Map<string, string>();
 const folders = new Set<string>();
+if (scene === "deep") {
+  folders.add("notes/planning");
+  const latest = file("notes/planning/quarterly/report.md", 24, 7000, "person");
+  all.push(latest);
+  histories[latest.fileId] = [version(latest.versionId, 1, "saved", latest.bytes, 7000, "person")];
+}
 const main = projects[0]!.id;
 const parent = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 const name = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -506,7 +512,7 @@ function Window() {
       <ShellFrame
         sidebar={
           <>
-            <AppSidebar hidden={tab.open} />
+            <AppSidebar hidden />
             {tab.sidebar}
           </>
         }

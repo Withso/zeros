@@ -310,7 +310,7 @@ export function FilePanel({
   const text = preview.data?.kind === "text" && preview.data.encoding !== "unknown";
   return (
     <>
-      <PathHeader parts={parts}>
+      <PathHeader parts={parts} file>
         <span ref={setMedia} className="contents" />
         {index > 0 ? (
           <>

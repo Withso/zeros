@@ -148,18 +148,33 @@ export function RetryRow({ children, retry }: { children: string; retry: () => v
 
 export function PathHeader({
   parts,
+  file = false,
   children: actions,
 }: {
   parts: { label: string; onOpen?: () => void }[];
+  file?: boolean;
   children?: ReactNode;
 }) {
+  const lastFolder = parts.length - (file ? 2 : 1);
   return (
     <PanelHeader as="header" size="window">
       <nav aria-label="Path" className="flex min-w-0 flex-1 items-center">
         {parts.map(({ label, onOpen }, index) => {
           const last = index === parts.length - 1;
           return (
-            <span key={index} className={cn("flex min-w-0 items-center", index === 0 && "shrink-0")}>
+            <span
+              key={index}
+              className={cn(
+                "flex min-w-0 items-center",
+                index === 0 && "shrink-0",
+                index > 1 && index < lastFolder && "@max-lg/drive-file:hidden",
+              )}
+            >
+              {index === lastFolder && lastFolder > 2 ? (
+                <span className="text-fg3 flex shrink-0 items-center gap-2 pr-2 text-xs @lg/drive-file:hidden">
+                  <ChevronRight className="size-3" aria-hidden />…
+                </span>
+              ) : null}
               {index > 0 ? <ChevronRight className="text-fg3 size-3 shrink-0" aria-hidden /> : null}
               {last ? (
                 <span aria-current="page" className="text-fg1 min-w-0 truncate px-2 text-xs font-medium">

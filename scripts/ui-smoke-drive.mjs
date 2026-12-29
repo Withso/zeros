@@ -176,6 +176,20 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await retry.click();
   await expect(button(page, "Show code")).toBeVisible();
   check("One error and Retry at the owning surface, with the path intact", true);
+  await open("scene=deep");
+  await rail.click();
+  await entry.click();
+  for (const path of ["notes", "notes/planning", "notes/planning/quarterly", "notes/planning/quarterly/report.md"])
+    await row(path).click();
+  const original = page.viewportSize();
+  await page.setViewportSize({ width: 800, height: 640 });
+  await expect(crumbs.getByText("…", { exact: true })).toBeVisible();
+  await expect(button(crumbs, "planning")).toHaveCount(0);
+  await expect(button(crumbs, "quarterly")).toBeVisible();
+  await expect(crumbs.getByText("report.md")).toBeVisible();
+  await page.setViewportSize(original);
+  await expect(button(crumbs, "planning")).toBeVisible();
+  check("Narrow paths keep the last folder and file", true);
   await open("scene=remote");
   await rail.click();
   await expect(page.getByText("Drives on other computers come later.")).toBeVisible();
