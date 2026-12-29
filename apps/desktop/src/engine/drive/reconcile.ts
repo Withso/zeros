@@ -5,9 +5,10 @@ import type Database from "better-sqlite3";
 import { archiveDigest, type ArchivedDrive } from "./archive";
 import { digest, readSource } from "./blobs";
 import { inspect, mark, prepare, publish, readMark, reason, type Place, type Seen } from "./folder-io";
-import { beside, pathKey, DriveError, Refusal } from "./names";
-import { maxTextBytes } from "./merge";
-import type { DriveStore, Writer, Entry } from "./store";
+import { beside, pathKey, DriveError, Refusal } from "@zeros/protocol/drive/names";
+import { maxTextBytes } from "@zeros/protocol/drive/merge";
+import type { DriveStore } from "./store";
+import type { Writer, Entry } from "@zeros/protocol/drive/decide";
 
 interface Copy {
   file_id: string;

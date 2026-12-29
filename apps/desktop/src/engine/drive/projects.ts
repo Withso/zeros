@@ -2,7 +2,8 @@ import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { githubRemoteIdentity } from "../db/projects";
 import { parseGitHubRemote } from "../git/github";
-import { beside, DriveError, Refusal, finderName, maxFiles, pathKey } from "./names";
+import { availableName, localLimits, type Names } from "@zeros/protocol/drive/rules";
+import { DriveError, finderName, pathKey } from "@zeros/protocol/drive/names";
 
 type Db = Database.Database;
 interface Identity {
@@ -26,53 +27,46 @@ function githubName(origin: string | null) {
   }
 }
 
-function hasRoom(db: Db, drive: string, extra: number) {
-  const count = db
-    .prepare("SELECT count(*) FROM drive_files WHERE drive_id=? AND deleted_at IS NULL")
-    .pluck()
-    .get(drive) as number;
-  return count + extra <= maxFiles;
-}
-
-export function checkRoom(db: Db, drive: string) {
-  if (!hasRoom(db, drive, 1)) throw new Refusal("full", "A Drive holds up to 10,000 files.");
-}
-
-export function availableName(db: Db, drive: string, path: string, author: string, time: number) {
-  const exists = db.prepare("SELECT 1 FROM drive_files WHERE drive_id=? AND path_key=? AND deleted_at IS NULL");
-  const folder = db.prepare(
-    "SELECT 1 FROM drive_files WHERE drive_id=? AND path_key>=? AND path_key<? AND deleted_at IS NULL LIMIT 1",
-  );
-  const parts = path.split("/");
-  let result = "";
-  for (const [index, part] of parts.entries()) {
-    const taken = (candidate: string) => {
-      const key = pathKey(candidate);
-      return !!exists.get(drive, key) || (index === parts.length - 1 && !!folder.get(drive, key + "/", key + "0"));
-    };
-    const next = result ? result + "/" + part : part;
-    result = taken(next) ? beside(next, author, time, taken) : next;
-  }
-  return result;
+export function names(db: Db, drive: string): Names {
+  let exists: Database.Statement | undefined, folder: Database.Statement | undefined;
+  return {
+    count: () =>
+      db
+        .prepare("SELECT count(*) FROM drive_files WHERE drive_id=? AND deleted_at IS NULL")
+        .pluck()
+        .get(drive) as number,
+    taken(key, includeFolders) {
+      exists ??= db.prepare("SELECT 1 FROM drive_files WHERE drive_id=? AND path_key=? AND deleted_at IS NULL");
+      if (exists.get(drive, key)) return true;
+      if (!includeFolders) return false;
+      folder ??= db.prepare(
+        "SELECT 1 FROM drive_files WHERE drive_id=? AND path_key>=? AND path_key<? AND deleted_at IS NULL LIMIT 1",
+      );
+      return !!folder.get(drive, key + "/", key + "0");
+    },
+  };
 }
 
 function absorb(db: Db, keep: string, other: string) {
   const files = db
     .prepare("SELECT id,path FROM drive_files WHERE drive_id=? AND deleted_at IS NULL ORDER BY rowid")
     .all(other) as { id: string; path: string }[];
-  if (!hasRoom(db, keep, files.length)) return false;
+  const view = names(db, keep);
+  if (view.count() + files.length > localLimits.files) return false;
   const counter = db.prepare("SELECT counter FROM drives WHERE id=?").pluck().get(keep) as number;
   db.prepare(
     "UPDATE drive_versions SET change=change+? WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)",
   ).run(counter, other);
-  db.prepare(`UPDATE drive_additions SET snapshot=json_set(snapshot,'$.change',json_extract(snapshot,'$.change')+?)
-    WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)`).run(counter, other);
+  db.prepare(
+    `UPDATE drive_additions SET snapshot=json_set(snapshot,'$.change',json_extract(snapshot,'$.change')+?)
+    WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)`,
+  ).run(counter, other);
   db.prepare("UPDATE drive_files SET change=change+? WHERE drive_id=?").run(counter, other);
   db.prepare("UPDATE drives SET counter=counter+(SELECT counter FROM drives WHERE id=?) WHERE id=?").run(other, keep);
   db.prepare("UPDATE drive_saves SET drive_id=? WHERE drive_id=?").run(keep, other);
   const move = db.prepare("UPDATE drive_files SET drive_id=?, path=?, path_key=? WHERE id=?");
   for (const file of files) {
-    const path = availableName(db, keep, file.path, "project", Date.now());
+    const path = availableName(view, file.path, "project", Date.now());
     move.run(keep, path, pathKey(path), file.id);
   }
   db.prepare("UPDATE drive_files SET drive_id=? WHERE drive_id=?").run(keep, other);

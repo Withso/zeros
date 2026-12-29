@@ -1,4 +1,4 @@
-import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
+import { isSensitiveWorkspacePath } from "../workspace-paths";
 
 const encoder = new TextEncoder();
 const reserved = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i;

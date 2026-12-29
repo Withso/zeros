@@ -1,38 +1,35 @@
+import { deletionTargets, undoTargets } from "@zeros/protocol/drive/batch";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { openZerosDb } from "../db/database";
 import { zerosDataDir } from "../db/paths";
 import { DriveBlobs, digest, snapshot, readSource } from "./blobs";
-import { mergeLines, maxTextBytes } from "./merge";
-import { checkPath, DriveError, maxBytes, pathKey, Refusal, type RefusalCode } from "./names";
-import { availableName, checkRoom, resolveDrive } from "./projects";
-import { newLine, group, prefix, readAddition, contributors } from "./additions";
+import { checkPath, DriveError, pathKey, Refusal } from "@zeros/protocol/drive/names";
+import { names, resolveDrive } from "./projects";
+import { group, prefix, readAddition, contributors } from "./additions";
 import { batch, lastDeletion } from "./batch";
 import { prune, sizes } from "./retention";
-import { decide, extendsGroup, type Writer, type Version, type Entry, type Edit, type Outcome } from "./decide";
-export type { Writer, Version, Entry } from "./decide";
+import type { Writer, Version, Entry } from "@zeros/protocol/drive/decide";
+import {
+  checkSize,
+  prepare,
+  combine,
+  complete,
+  needsGroupSnapshot,
+  replay,
+  localLimits,
+  type Operation,
+  type DriveView,
+  type Receipt,
+  type Answer,
+} from "@zeros/protocol/drive/rules";
 
-export type Answer = { replaced?: Entry; beside?: Entry; newest: Entry | null; saved: Version | null } & (
-  | { result: Outcome }
-  | { result: "refused"; code: RefusalCode }
-);
 interface Mark {
   place: string;
   path: string;
   mtimeMs: number;
   ctimeMs: number;
 }
-interface Request {
-  drive: string;
-  saveId: string;
-  request: string;
-  writer: Writer;
-  base: string | null;
-  mark?: Mark;
-  explicit?: boolean;
-  addition?: { fragment: Buffer; baseHash: string | null; baseBytes: number; now: number };
-}
-
 type Db = Database.Database;
 const entries = "SELECT v.*,f.path,f.deleted_at FROM drive_files f JOIN drive_versions v ON v.id=f.newest_id";
 export const changesQuery = `SELECT v.*,f.path,f.deleted_at,f.change AS path_change FROM drive_files f JOIN drive_versions v ON v.id=f.newest_id
@@ -193,60 +190,75 @@ export class DriveStore {
   }
 
   byPath(drive: string, path: string) {
+    return this.byKey(drive, pathKey(path));
+  }
+  private byKey(drive: string, key: string) {
     return this.db
       .prepare(entries + " WHERE f.drive_id=? AND f.path_key=? AND f.deleted_at IS NULL")
-      .get(drive, pathKey(path)) as Entry | undefined;
+      .get(drive, key) as Entry | undefined;
   }
-  private replay(req: Request): Answer | undefined {
-    const { drive, saveId, request } = req;
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(saveId))
-      throw new TypeError("Use a random UUID for each save.");
-    const done = this.db.prepare("SELECT * FROM drive_saves WHERE save_id=?").get(saveId) as
-      | { drive_id: string; request: string; file_id: string; result: Outcome; saved_id: string | null }
-      | undefined;
-    if (!done) return;
-    if (done.drive_id !== drive || done.request !== request)
-      throw new Refusal("reused", "This save identifier was already used.");
-    const newest = this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(done.file_id, drive) as
-      | Entry
-      | undefined;
-    const saved = done.saved_id ? this.lookup(done.saved_id) : undefined;
-    return { result: done.result, newest: newest ?? null, saved: saved ?? null };
+  private view(drive: string): DriveView {
+    return {
+      ...names(this.db, drive),
+      fileAt: (key) => this.byKey(drive, key),
+      head: (file) => this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(file, drive) as Entry | undefined,
+      version: (id) => this.lookup(id),
+      save: (id) => this.db.prepare("SELECT * FROM drive_saves WHERE save_id=?").get(id) as Receipt | undefined,
+      prior: (file, base, hash) =>
+        this.db
+          .prepare(
+            "SELECT * FROM drive_versions WHERE file_id=? AND parent_id IS ? AND sha256=? AND kind='saved' LIMIT 1",
+          )
+          .get(file, base, hash) as Version | undefined,
+      group: (head) => group(this.db, head),
+    };
   }
-  private commit(req: Request, edit: Edit, path: string, head?: Entry): Answer {
-    const { drive, writer, saveId, mark } = req;
+
+  private async apply(op: Operation, data?: Uint8Array, mark?: Mark): Promise<Answer> {
+    const { drive, saveId } = op;
+    const view = this.view(drive);
+    const prepared = prepare(view, op, Date.now(), localLimits);
+    if ("answer" in prepared) return prepared.answer;
+    const { head, read, merge } = prepared;
+    let current: Uint8Array | undefined, original: Uint8Array | undefined;
+    if (merge) {
+      original = await this.contents(merge.start).catch(() => undefined);
+      if (original) current = await this.contents(merge.current).catch(() => undefined);
+    }
+    if (read) {
+      current = await this.contents(read);
+      if (op.operation !== "add" && read.kind === "added") await this.blobs.put(current, read.sha256);
+    }
+    const joined = data && combine(prepared, data, current, original);
+    const combined =
+      joined &&
+      (joined.fragment
+        ? { bytes: joined.bytes.length, sha256: await digest(joined.bytes, true) }
+        : await this.blobs.put(joined.bytes));
+    if (op.operation === "save" && (head?.sha256 !== op.content.sha256 || head.deleted_at !== null))
+      await this.blobs.put(data!, op.content.sha256);
+    const preparedAt = Date.now();
+    if (head && needsGroupSnapshot(prepared, combined, preparedAt)) {
+      if (current) await this.blobs.put(current, head.sha256);
+      else await this.materialize(head);
+    }
     return this.db.transaction(() => {
-      const replay = this.replay(req);
-      if (replay) return replay;
-      const now = req.addition?.now ?? Date.now();
-      const counter = this.details(drive)!.counter;
-      const { rows, saved, result } = decide({
-        ...req,
-        head,
-        edit,
+      const retried = replay(view, op, prepared.request);
+      if (retried) return retried;
+      const now = op.operation === "add" ? preparedAt : Date.now();
+      const plan = complete(view, prepared, {
         now,
-        counter,
+        counter: this.details(drive)!.counter,
         ids: { file: randomUUID(), first: randomUUID(), second: randomUUID() },
+        combined,
+        fragment: joined?.fragment,
       });
-      if (rows.length && head?.deleted_at != null) {
-        checkRoom(this.db, drive);
-        const free = availableName(this.db, drive, head.path, writer.author ?? writer.who, now);
-        this.db.prepare("UPDATE drive_files SET path=?,path_key=? WHERE id=?").run(free, pathKey(free), head.file_id);
-      }
+      const { rows, saved, result, paths, extend, receipt, addition, replaced, besideId } = plan;
       for (const row of rows) {
-        const extend = row.kind === "added" && head && row.number === head.number;
-        if (row.number === 1 && !extend) {
-          checkRoom(this.db, drive);
-          const name =
-            row.kind === "beside"
-              ? availableName(
-                  this.db,
-                  drive,
-                  path,
-                  row.author ?? row.who,
-                  row.parent_id === head!.id ? head!.created_at : now,
-                )
-              : path;
+        const name = paths.get(row.file_id);
+        if (name && row.file_id === head?.file_id) {
+          this.db.prepare("UPDATE drive_files SET path=?,path_key=? WHERE id=?").run(name, pathKey(name), row.file_id);
+        } else if (name) {
           this.db
             .prepare("INSERT INTO drive_files(id,drive_id,path,path_key,newest_id,change) VALUES (?,?,?,?,'',?)")
             .run(row.file_id, drive, name, pathKey(name), row.change);
@@ -270,8 +282,8 @@ export class DriveStore {
             )
             .run(row);
         }
-        if (req.addition) {
-          const { baseHash, baseBytes, fragment } = req.addition;
+        if (addition) {
+          const { baseHash, baseBytes, fragment } = addition;
           this.db
             .prepare(
               `INSERT INTO drive_additions(id,file_id,number,bytes,sha256,base_hash,base_bytes,fragment,snapshot)
@@ -294,19 +306,19 @@ export class DriveStore {
           .run(row.id, row.kind === "deleted" ? now : null, row.change, row.file_id);
       }
       if (rows.length) this.db.prepare("UPDATE drives SET counter=counter+? WHERE id=?").run(rows.length, drive);
-      const file = head?.file_id ?? saved!.file_id;
+      const file = receipt.file_id;
       this.db
         .prepare(
           "INSERT INTO drive_saves(save_id,drive_id,request,result,file_id,saved_id,created_at) VALUES(?,?,?,?,?,?,?)",
         )
-        .run(saveId, drive, req.request, result, file, saved?.id ?? null, now);
+        .run(saveId, drive, receipt.request, result, file, saved?.id ?? null, now);
       if (mark && saved) this.recordCopy(mark.place, saved.id, mark.mtimeMs, mark.path, mark.ctimeMs);
       return {
         result,
         saved: saved ? this.version(saved.id) : null,
         newest: this.head(file, drive),
-        ...(req.explicit && result === "saved" && head?.deleted_at === null && { replaced: head }),
-        ...(req.explicit && result === "both" && { beside: this.head(rows[0].file_id, drive) }),
+        ...(replaced && { replaced }),
+        ...(besideId && { beside: this.head(besideId, drive) }),
       };
     })();
   }
@@ -348,7 +360,7 @@ export class DriveStore {
     return this.attempt(
       drive,
       async () => {
-        if (data.length > maxBytes) throw new Refusal("size", "Drive files can be at most 100 MB.");
+        checkSize("save", data.length, localLimits);
         return this.write(drive, checkPath(path), await snapshot(data), base, writer, saveId, mark, mode);
       },
       () => this.byPath(drive, path),
@@ -364,97 +376,18 @@ export class DriveStore {
     mark?: Mark,
     mode?: "explicit" | "before-delete",
   ) {
-    const sha256 = await digest(data, true);
-    const req = {
-      drive,
-      saveId,
-      writer,
-      base,
-      mark,
-      explicit: mode === "explicit",
-      request: JSON.stringify(["save", path, base, sha256]),
-    };
-    const replay = this.replay(req);
-    if (replay) return replay;
-    if (mode === "explicit" && !base && this.byPath(drive, path))
-      throw new Refusal("taken", "The Drive already has this file.");
-    if (mode === "before-delete") {
-      const current = this.byPath(drive, path);
-      if (current?.id !== base) return { result: "kept" as const, saved: null, newest: current ?? null };
-    }
-    const candidate = base ? this.lookup(base) : undefined;
-    const start =
-      candidate &&
-      this.db
-        .prepare("SELECT 1 FROM drive_files WHERE id=? AND drive_id=? AND path_key=?")
-        .get(candidate.file_id, drive, pathKey(path))
-        ? candidate
-        : undefined;
-    const head = start ? this.head(start.file_id, drive) : this.byPath(drive, path);
-    if (!head) {
-      checkRoom(this.db, drive);
-      if (availableName(this.db, drive, path, writer.author ?? writer.who, Date.now()) !== path)
-        throw new Refusal("taken", "Another file or folder already uses this path.");
-    }
-    const prior = head
-      ? (this.db
-          .prepare(
-            "SELECT * FROM drive_versions WHERE file_id=? AND parent_id IS ? AND sha256=? AND kind='saved' LIMIT 1",
-          )
-          .get(head.file_id, base, sha256) as Version | undefined)
-      : undefined;
-    const edit: Edit = { operation: "save", start, prior, content: { sha256, bytes: data.length } };
-    if (
-      head?.deleted_at === null &&
-      head.id !== base &&
-      head.sha256 !== sha256 &&
-      !prior &&
-      start &&
-      start.kind !== "deleted" &&
-      start.sha256 !== head.sha256 &&
-      Math.max(start.bytes, head.bytes, data.length) <= maxTextBytes
-    ) {
-      const original = await this.contents(start).catch(() => null);
-      const current = original && (await this.contents(head).catch(() => null));
-      const combined = original && current && mergeLines(original, current, data);
-      if (combined) edit.merged = await this.blobs.put(combined);
-    }
-    if (head?.sha256 !== sha256 || head.deleted_at !== null) await this.blobs.put(data, sha256);
-    if (head?.kind === "added" && head.id !== base && !edit.merged && head.sha256 !== sha256)
-      await this.materialize(head);
-    return this.commit(req, edit, path, head);
+    const content = { sha256: await digest(data, true), bytes: data.length };
+    return this.apply({ operation: "save", drive, path, base, writer, saveId, mode, content }, data, mark);
   }
   add(drive: string, path: string, input: Uint8Array, writer: Writer, saveId: string) {
     return this.attempt(
       drive,
       async () => {
         path = checkPath(path);
-        if (input.byteLength > maxTextBytes) throw new Refusal("size", "Begin a new file.");
+        checkSize("add", input.byteLength, localLimits);
         const data = Buffer.from(input);
-        const request = JSON.stringify(["add", path, await digest(data, true)]);
-        const req = { drive, saveId, request, writer, base: null };
-        const replay = this.replay(req);
-        if (replay) return replay;
-        const head = this.byPath(drive, path);
-        if (!head && availableName(this.db, drive, path, writer.author ?? writer.who, Date.now()) !== path)
-          throw new Refusal("taken", "Choose another name.");
-        if (head && head.bytes >= maxTextBytes) throw new Refusal("size", "Begin a new file.");
-        const current = head ? await this.contents(head) : Buffer.alloc(0);
-        const fragment = newLine(current, data);
-        const combined = Buffer.concat([current, fragment]);
-        const content = { sha256: await digest(combined, true), bytes: combined.length };
-        const previous = head?.kind === "added" ? group(this.db, head) : undefined;
-        const now = Date.now();
-        const edit: Edit = { operation: "add", content, group: previous };
-        const extend = extendsGroup(edit, now);
-        if (!extend && head?.kind === "added") await this.blobs.put(current, head.sha256);
-        const addition = {
-          now,
-          fragment,
-          baseHash: extend ? previous!.baseHash : (head?.sha256 ?? null),
-          baseBytes: extend ? previous!.baseBytes : current.length,
-        };
-        return this.commit({ ...req, addition }, edit, path, head);
+        const content = { sha256: await digest(data, true), bytes: data.length };
+        return this.apply({ operation: "add", drive, path, writer, saveId, content }, data);
       },
       () => this.byPath(drive, path),
     );
@@ -469,8 +402,7 @@ export class DriveStore {
     stillOwned?: () => Promise<boolean>,
   ) {
     return this.enqueue(drive, async () => {
-      const expected = new Map(targets.map((t) => [t.file, t.base]));
-      const heads = this.list(drive).filter((h) => expected.get(h.file_id) === h.id);
+      const heads = deletionTargets(this.list(drive), targets);
       for (const head of heads) if (head.kind === "added") await this.materialize(head);
       if (stillOwned && !(await stillOwned())) return 0;
       return (await batch(this.db, drive, heads, writer, false)).count;
@@ -481,9 +413,7 @@ export class DriveStore {
   }
   undoDetails(drive: string, from: number, to: number, writer: Writer) {
     return this.enqueue(drive, async () => {
-      if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || from > to)
-        throw new DriveError("Choose a valid Drive counter range.");
-      const heads = this.list(drive, true).filter((h) => h.change >= from && h.change <= to);
+      const heads = undoTargets(this.list(drive, true), from, to);
       const verified = new Set<string>();
       for (const head of heads) {
         if (verified.has(head.sha256)) continue;
@@ -494,32 +424,16 @@ export class DriveStore {
     });
   }
   delete(drive: string, file: string, base: string, writer: Writer, saveId: string) {
-    const req = { drive, base, writer, saveId, request: JSON.stringify(["delete", file, base]) };
     return this.attempt(
       drive,
-      async () => {
-        const replay = this.replay(req);
-        if (replay) return replay;
-        const head = this.head(file, drive);
-        if (head.id === base) await this.materialize(head);
-        return this.commit(req, { operation: "delete", head }, head.path, head);
-      },
-      () => this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(file, drive) as Entry | undefined,
+      () => this.apply({ operation: "delete", drive, file, base, writer, saveId }),
+      () => this.view(drive).head(file),
     );
   }
   restore(drive: string, id: string, writer: Writer, saveId: string) {
-    const req = { drive, base: id, writer, saveId, request: JSON.stringify(["restore", id]) };
     return this.attempt(
       drive,
-      async () => {
-        const replay = this.replay(req);
-        if (replay) return replay;
-        const original = this.version(id);
-        const head = this.head(original.file_id, drive);
-        if (original.kind === "added") await this.materialize(original);
-        else await this.blobs.read(original);
-        return this.commit(req, { operation: "restore", original }, head.path, head);
-      },
+      () => this.apply({ operation: "restore", drive, id, writer, saveId }),
       () =>
         this.db
           .prepare(entries + " WHERE f.id=(SELECT file_id FROM drive_versions WHERE id=?) AND f.drive_id=?")

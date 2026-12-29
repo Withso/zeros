@@ -3,7 +3,7 @@ import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, opendir, realpath, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { checkContent, checkPath, DriveError, Refusal, maxBytes } from "./names";
+import { checkContent, checkPath, DriveError, Refusal, maxBytes } from "@zeros/protocol/drive/names";
 
 export interface BlobInfo {
   sha256: string;

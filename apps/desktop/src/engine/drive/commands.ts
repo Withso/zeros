@@ -5,10 +5,12 @@ import { isUtf8 } from "node:buffer";
 import { LocalOrchestrationError, type LocalCommand } from "@zeros/protocol/local-orchestration";
 import { readSource, digest } from "./blobs";
 import { absent, publish, relativeDrive, type Place } from "./folder-io";
-import { maxTextBytes } from "./merge";
+import { maxTextBytes } from "@zeros/protocol/drive/merge";
 import { lengthWarning } from "./instructions";
-import { checkPath, DriveError, explanation, pathKey, Refusal } from "./names";
-import type { Answer, DriveStore, Entry, Version, Writer } from "./store";
+import { checkPath, DriveError, explanation, pathKey, Refusal } from "@zeros/protocol/drive/names";
+import type { DriveStore } from "./store";
+import type { Entry, Version, Writer } from "@zeros/protocol/drive/decide";
+import type { Answer } from "@zeros/protocol/drive/rules";
 
 export type DriveCommand = Extract<LocalCommand, `drive.${string}`>;
 interface Call {
