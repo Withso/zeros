@@ -61,7 +61,7 @@ function fill(id: string, word: string) {
   turn(id, `${id}-1`);
   db.prepare("INSERT OR IGNORE INTO drives(id,name,finder_name,finder_key,created_at) VALUES ('d','d','d','d',1)").run();
   db.prepare("INSERT OR IGNORE INTO drive_files VALUES ('d','d','a','a','v',1,NULL)").run();
-  db.prepare("INSERT INTO drive_turns VALUES (?, 't', 'd', 1, 1)").run(id);
+  db.prepare("INSERT INTO drive_turns VALUES (?, 't', 'd', 1, 1, 1)").run(id);
   saveResetUndo({ resetId: `${id}-undo`, chatId: id, folder: "/repo/work", snapshot: null, postSnapshot: null, resetPaths: [],
     cutOrd: null, messages: [{ ...message(`${id}-0`, `${word} undone`), ord: 0 }], turns: [], createdAt: 1 });
   db.prepare("INSERT INTO mcp_chat_notices (chat_id, server_key, reason) VALUES (?, 'k', 'failed')").run(id);

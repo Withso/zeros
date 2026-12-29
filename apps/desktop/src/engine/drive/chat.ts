@@ -14,9 +14,9 @@ function describe(path: string, before: Version | undefined, after: Version): Dr
     kind: after.kind === "deleted" ? "deleted" : !before || before.kind === "deleted" ? "added" : "changed",
   };
 }
-type Edit = Version & { turn_id: string; path: string; first_change: number };
-export const turnChangesQuery = `SELECT v.*,t.turn_id,t.first_change,f.path FROM drive_turns t
-    CROSS JOIN drive_versions v ON v.file_id=t.file_id AND v.number=t.number AND v.chat_id=t.chat_id
+type Edit = Version & { turn_id: string; path: string; first_change: number; last_change: number };
+export const turnChangesQuery = `SELECT v.*,t.turn_id,t.first_change,t.last_change,f.path FROM drive_turns t
+    CROSS JOIN drive_versions v ON v.file_id=t.file_id AND v.number=t.number AND (v.kind='added' OR (v.chat_id=t.chat_id AND v.change BETWEEN t.first_change AND t.last_change))
     JOIN drive_files f ON f.id=t.file_id
     JOIN drives d ON d.id=f.drive_id AND d.organization_id IS NULL
     WHERE t.chat_id=? AND (? IS NULL OR t.turn_id=?) AND v.kind NOT IN ('merged','beside')
@@ -32,18 +32,44 @@ export async function chatChanges(
   // writers, while its second parent is exactly this writer's input.
   const rows = db.prepare(turnChangesQuery).all(chat, turn ?? null, turn ?? null) as Edit[];
   const changes: (DriveChatChange & { turnId: string })[] = [];
-  const mixed = db.prepare(`SELECT 1 FROM drive_additions WHERE file_id=? AND number=? AND
-    (json_extract(snapshot,'$.chat_id') IS NOT ? OR json_extract(snapshot,'$.change')<?) LIMIT 1`);
+  const pieces = db.prepare("SELECT snapshot FROM drive_additions WHERE file_id=? AND number=? ORDER BY bytes").pluck();
+  const groups = new Map<string, Version[]>();
+  // A minute has one history number. Each append still has its own immutable
+  // prefix, including the exact bytes the next writer started from.
+  function interval(row: Edit): Version | undefined {
+    if (row.kind !== "added") return row;
+    let group = groups.get(row.id);
+    if (!group) {
+      group = (pieces.all(row.file_id, row.number) as string[]).map((s) => JSON.parse(s) as Version);
+      groups.set(row.id, group);
+    }
+    let first = -1,
+      last = -1;
+    for (const [i, piece] of group.entries()) {
+      if (piece.change > row.last_change) break;
+      if (piece.change < row.first_change || piece.chat_id !== chat) continue;
+      if (first < 0) first = i;
+      if (last >= 0 && last !== i - 1) return;
+      last = i;
+    }
+    if (last < 0) return;
+    return { ...group[last], parent_id: first ? group[first - 1].id : row.parent_id };
+  }
   for (let i = 0; i < rows.length; ) {
     if (i % 64 === 0) await setImmediate();
     if (openDriveStore() !== store) return { available: false, reason: "off" };
-    const first = rows[i];
+    const row = rows[i];
     let end = i + 1;
-    while (end < rows.length && rows[end].file_id === first.file_id && rows[end].turn_id === first.turn_id) end++;
-    const edits = rows.slice(i, end);
+    while (end < rows.length && rows[end].file_id === row.file_id && rows[end].turn_id === row.turn_id) end++;
+    const edits = rows
+      .slice(i, end)
+      .map(interval)
+      .filter((v): v is Version => !!v);
+    const complete = edits.length === end - i;
     i = end;
-    const last = edits.at(-1)!;
-    if (edits.some((v) => v.kind === "added" && mixed.get(v.file_id, v.number, chat, v.first_change))) continue;
+    if (!complete) continue;
+    const first = edits[0],
+      last = edits.at(-1)!;
     if (edits.some((v, j) => j > 0 && (v.number !== edits[j - 1].number + 1 || v.parent_id !== edits[j - 1].id)))
       continue;
     const before =
@@ -52,9 +78,9 @@ export async function chatChanges(
         : first.parent_id
           ? store.lookup(first.parent_id)
           : undefined;
-    if (first.number > 1 && (!before || before.file_id !== first.file_id)) continue;
+    if ((first.number > 1 || first.parent_id) && (!before || before.file_id !== first.file_id)) continue;
     if ((!before || before.kind === "deleted") && last.kind === "deleted") continue;
-    changes.push({ ...describe(first.path, before, last), turnId: first.turn_id });
+    changes.push({ ...describe(row.path, before, last), turnId: row.turn_id });
   }
   return { available: true, changes };
 }
@@ -80,15 +106,22 @@ export async function undoChange(
         : await store.restore(drive, before.id, person, randomUUID(), head.id);
   } else {
     if (
-      !before ||
-      before.kind === "deleted" ||
+      (!before && (after.kind !== "added" || after.number !== 1)) ||
+      before?.kind === "deleted" ||
       after.kind === "deleted" ||
       head.deleted_at !== null ||
-      Math.max(before.bytes, after.bytes, head.bytes) > maxTextBytes
+      Math.max(before?.bytes ?? 0, after.bytes, head.bytes) > maxTextBytes
     )
       return conflict;
-    const [base, current, old] = await Promise.all([store.read(after.id), store.read(head.id), store.read(before.id)]);
-    const merged = mergeLines(base, current, old);
+    const [base, current, old] = await Promise.all([
+      store.read(after.id),
+      store.read(head.id),
+      before ? store.read(before.id) : Buffer.alloc(0),
+    ]);
+    const merged =
+      after.kind === "added" && current.subarray(0, base.length).equals(base)
+        ? Buffer.concat([old, current.subarray(base.length)])
+        : mergeLines(base, current, old);
     if (!merged) return conflict;
     result = await store.save(drive, head.path, merged, head.id, person, randomUUID(), undefined, "before-delete");
   }

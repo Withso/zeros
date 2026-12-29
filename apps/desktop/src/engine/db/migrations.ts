@@ -2175,6 +2175,7 @@ MIGRATIONS.push({
       file_id TEXT NOT NULL REFERENCES drive_files(id) ON DELETE CASCADE,
       number INTEGER NOT NULL,
       first_change INTEGER NOT NULL,
+      last_change INTEGER NOT NULL,
       PRIMARY KEY(chat_id, turn_id, file_id, number)
     ) WITHOUT ROWID;
     CREATE INDEX drive_turn_file ON drive_turns(file_id);
