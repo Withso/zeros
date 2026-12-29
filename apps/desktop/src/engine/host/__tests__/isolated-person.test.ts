@@ -107,7 +107,10 @@ posixOnly("runs a terminal and scripts of someone isolated in one closed space, 
   expect(noted.log).toEqual([]);
   noted.onOpen = () => expect((w.services.port as RealHostEnginePort).terminalsIn(w.native(hers), true)).toBe(false);
   const { terminalId } = await w.must<{ terminalId: string }>(open(hers));
-  expect([ended, outside.length, noted.jobs[0]!.argv]).toEqual([[w.checkout(hers)], 1, ["/bin/bash"]]);
+  expect([ended, outside.length]).toEqual([[w.checkout(hers)], 1]);
+  expect(noted.jobs[0]!.argv).toEqual(process.platform === "linux"
+    ? ["/bin/sh", "-c", expect.stringMatching(/\/proc\/self\/oom_score_adj.*exec "\$@"$/s), "sh", "/bin/bash"]
+    : ["/bin/bash"]);
   await w.must(w.operate("priya", "PTY_WRITE", hers, { terminalId, data: "ls\n" }));
   expect(noted.jobs[0]!.typed).toEqual(["ls\n"]);
 

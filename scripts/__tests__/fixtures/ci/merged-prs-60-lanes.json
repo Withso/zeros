@@ -260,6 +260,7 @@
   "274": {
     "full": false,
     "lanes": [
+      "android",
       "cloud-runtime",
       "control-plane",
       "control-plane-db",

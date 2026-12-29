@@ -166,6 +166,32 @@ describe("canvas layout drop intent", () => {
       "parent",
     );
   });
+  it("puts a copy right above its original, also when the original is the topmost layer", () => {
+    const free = (oid: string, x: number) => {
+      const layer = node(oid, "parent", x, 40, 60, 60);
+      return { ...layer, styles: { ...layer.styles, position: "absolute", left: `${x}px`, top: "40px" } };
+    };
+    const parent = node("parent", null, 0, 0, 600, 400, "block");
+    const layers = [free("first", 40), free("second", 60), free("third", 80)];
+    const place = (copied: DesignRuntimeNodeDetails) => createDesignLayoutDropResolver(
+      { ...copied, oid: "copy" }, [parent, ...layers], { zoom: () => 1, copyOf: copied.oid },
+    )({ x: 120, y: 90 }, { x: 90, y: 60 });
+    expect(place(layers[1]!)).toMatchObject({ nodeId: "copy", parentId: "parent", beforeId: "third" });
+    expect(place(layers[2]!)).toMatchObject({ nodeId: "copy", parentId: "parent", beforeId: null });
+  });
+  it("never puts a copy inside its own original", () => {
+    const parent = node("parent", null, 0, 0, 900, 700, "block");
+    const card = {
+      ...node("card", "parent", 100, 100, 300, 200),
+      styles: { ...root.styles, position: "absolute", left: "100px", top: "100px", "--zeros-layout-origin-flow": "1" },
+    };
+    const inner = node("inner", "card", 120, 120, 200, 120);
+    const resolve = createDesignLayoutDropResolver({ ...card, oid: "copy" }, [parent, card, inner], {
+      zoom: () => 1,
+      copyOf: "card",
+    });
+    expect(resolve({ x: 160, y: 160 }, { x: 110, y: 108 })?.parentId).toBe("parent");
+  });
   it("keeps an absolute child's containing-block offsets when its immediate parent is static", () => {
     const parent = node("parent", "root", 100, 0, 400, 300);
     parent.styles.position = "static";
@@ -189,6 +215,21 @@ describe("canvas layout drop intent", () => {
         { x: 80, y: 30 },
       )?.styles,
     ).toMatchObject({ left: "80px", top: "30px" });
+  });
+  it("lands a layer dragged out of a column on whole pixels in its new parent", () => {
+    const frame = node("frame", null, 10, 15, 900, 700);
+    const column = node("column", "frame", 50, 50, 300, 400, "flex");
+    column.styles.flexDirection = "column";
+    const child: DesignRuntimeNodeDetails = {
+      ...node("label", "column", 60, 60),
+      borderCoordinateSpace: [1, 0, 0, 1, 60, 60],
+      styles: { position: "relative", marginLeft: "2.5px", marginTop: "4.25px" },
+    };
+    const drop = createDesignLayoutDropResolver(child, [frame, column, child], { zoom: () => 0.76 });
+    expect(drop({ x: 116, y: 619 }, { x: 65.65, y: 579.22 })).toMatchObject({
+      parentId: "frame",
+      styles: { position: "absolute", left: "53px", top: "560px" },
+    });
   });
   it("lands a layer moved within its parent on whole pixels at any zoom", () => {
     // A zoomed-out pointer travels in fractions of a canvas pixel.

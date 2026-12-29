@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_intake_file">File</string>
+    <string name="composer_intake_photo">Photo</string>
+    <string name="composer_intake_video">Video</string>
+
+    <!-- What the glass over the chat says while something from another app is held over it. -->
+    <string name="composer_drop">Drop to attach</string>
+    <string name="composer_drop_zip">Zip files can’t be attached</string>
+    <string name="composer_drop_other">This can’t be attached</string>
+
+    <!-- The notification of a big upload, for example "Working rows · 173 of 412 MB". -->
+    <string name="composer_uploads">Uploads</string>
+    <string name="composer_upload">Uploading %1$s</string>
+    <string name="composer_upload_progress">%1$s · %2$d of %3$d MB</string>
+    <plurals name="composer_upload_files">
+        <item quantity="one">Uploading %1$d file</item>
+        <item quantity="other">Uploading %1$d files</item>
+    </plurals>
+    <string name="composer_upload_cancel">Cancel</string>
+</resources>

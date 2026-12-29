@@ -12,7 +12,8 @@ import { cn } from "../../shared/ui/cn";
 import { Checkbox } from "../../shared/ui/primitives/checkbox";
 import type { PopoverContentProps } from "../../shared/ui/primitives/popover";
 import { getLastInputModality } from "../../shared/ui/overlay-focus";
-import { ArrowLeft, DesignGlyph, Minus } from "./design-icons";
+import { DesignBesideCardPlace, DesignBesideCardsContext, designBesideCardStays } from "./design-card-beside";
+import { DesignGlyph, Minus, X } from "./design-icons";
 import type { InspectorGlyphName } from "./design-layout-values";
 import {
   useDesignSectionHidden,
@@ -655,42 +656,41 @@ export const DesignCardContext = React.createContext<DesignCalmForm>(false);
  * at; the panel's over the canvas. */
 export const useDesignPopoverSide = (): "left" | "right" => React.useContext(DesignCardContext) === "card" ? "right" : "left";
 
-/** From the keyboard a page starts at its first value, not at the way back. */
-function focusDesignCardPage(event: Event): void {
+/** From the keyboard a card starts at its first value, not at its cross. */
+function focusDesignBesideCard(event: Event): void {
   focusDesignPopoverSurface(event);
   if (event.defaultPrevented || !(event.target instanceof HTMLElement)) return;
-  const first = event.target.querySelector<HTMLElement>('.zd-card-page :is(button, input, [tabindex="0"]):not(:disabled, [tabindex="-1"])');
+  const first = event.target.querySelector<HTMLElement>('.zd-card-body :is(button, input, [tabindex="0"]):not(:disabled, [tabindex="-1"])');
   if (!first) return;
   event.preventDefault();
   first.focus({ preventScroll: true });
 }
 
-/** Where the popovers of the calm rows open as pages in their place; null in
- * today's panel. */
-export const DesignCardPagesContext = React.createContext<HTMLElement | null>(null);
-
 interface DesignPropertyPopoverProps extends Omit<PopoverContentProps, "title" | "surface" | "container" | "padding"> {
   /** The property it edits. Without one the panel shows no header. */
   title?: string;
-  /** Its name in the card, where a page always has a head. */
+  /** Its name as a card, which always has a head. */
   cardTitle?: string;
   actions?: React.ReactNode;
-  /** In the card: what takes this property off the layer again. The panel has
+  /** As a card: what takes this property off the layer again. The panel has
    * that beside the row. */
   onRemove?: () => void;
   disabled?: boolean;
-  /** In the card its children are rows like the card's own. */
+  /** As a card its children are rows like those of the style card. */
   rows?: boolean;
+  /** As a card: what opened it, for one without a trigger. */
+  opener?: () => Element | null;
 }
 
-/** What a property opens: a popover beside the panel, or in the style card a
- * page in the place of its rows, with the way back in its head. */
-export const DesignPropertyPopover = React.forwardRef<HTMLDivElement, DesignPropertyPopoverProps>(function DesignPropertyPopover(
-  { title, cardTitle = title, actions, onRemove, disabled, rows = false, side = "left", children, onInteractOutside, ...props }, ref,
-) {
-  const pages = React.useContext(DesignCardPagesContext);
-  const shared = { ref, "data-design-popover": "", onOpenAutoFocus: pages ? focusDesignCardPage : focusDesignPopoverSurface, ...props };
-  if (!pages) {
+/** What a property opens: a popover beside today's panel, or from the calm rows
+ * a card of its own beside theirs. */
+export function DesignPropertyPopover({
+  title, cardTitle = title, actions, onRemove, disabled, rows = false, opener, side = "left", children, onInteractOutside, ...props
+}: DesignPropertyPopoverProps) {
+  const cards = React.useContext(DesignBesideCardsContext);
+  const cardRef = React.useRef<HTMLDivElement>(null);
+  const shared = { "data-design-popover": "", onOpenAutoFocus: cards ? focusDesignBesideCard : focusDesignPopoverSurface, ...props };
+  if (!cards) {
     return (
       <PopoverContent {...shared} side={side} align={props.align ?? "start"} sideOffset={8} padding="none" onInteractOutside={onInteractOutside}>
         <div className="zd-popover">
@@ -706,16 +706,14 @@ export const DesignPropertyPopover = React.forwardRef<HTMLDivElement, DesignProp
     );
   }
   return (
-    <PopoverContent {...shared} surface="page" container={pages} className={undefined} data-design-card-page="" aria-label={props["aria-label"] ?? cardTitle}
+    <PopoverContent {...shared} ref={cardRef} surface="placed" container={cards.outlet} data-design-card="beside" data-aside="" data-entering=""
+      className="zd-design-card bg-bg1 absolute flex flex-col overflow-hidden" aria-label={props["aria-label"] ?? cardTitle}
       onInteractOutside={(event) => {
-        // The page a page opened is still part of it.
-        if (event.target instanceof Node && pages.contains(event.target)) event.preventDefault();
+        if (designBesideCardStays(cardRef.current, event)) event.preventDefault();
         else onInteractOutside?.(event);
       }}>
-      <PanelHeader size="panel" divider={false} className="pl-1.5">
-        <PopoverClose asChild>
-          <IconButton label="Back"><ArrowLeft /></IconButton>
-        </PopoverClose>
+      <DesignBesideCardPlace opener={opener} />
+      <PanelHeader size="panel" divider={false} data-design-card-head="">
         <PanelHeaderTitle>{cardTitle}</PanelHeaderTitle>
         <PanelHeaderActions>
           {actions}
@@ -726,12 +724,17 @@ export const DesignPropertyPopover = React.forwardRef<HTMLDivElement, DesignProp
               </PopoverClose>
             </Tooltip>
           ) : null}
+          <PopoverClose asChild>
+            <IconButton label="Close"><X /></IconButton>
+          </PopoverClose>
         </PanelHeaderActions>
       </PanelHeader>
-      <div className={cn("zd-card-page", rows ? "zd-card-rows" : "zd-popover")}>{children}</div>
+      <DesignCardContext.Provider value="card">
+        <div className={cn("zd-card-body", rows ? "zd-card-rows" : "zd-popover")}>{children}</div>
+      </DesignCardContext.Provider>
     </PopoverContent>
   );
-});
+}
 
 /** A calm row: its name and one or more values. A single number
  * is a field of its own with `row`, whose name scrubs. */
@@ -745,7 +748,7 @@ export function DesignCardRow({ label, children, ...rest }: { label: string; chi
 }
 
 export function InspectorPopoverAnchor() {
-  if (React.useContext(DesignCardPagesContext)) return null;
+  if (React.useContext(DesignBesideCardsContext)) return null;
   return (
     <PopoverAnchor asChild>
       <span aria-hidden="true" className="zd-popover-edge-anchor" />

@@ -74,6 +74,20 @@ describe("Local CLI transcripts", () => {
     expect(withTools.messages.find((m) => m.role === "tool")).toMatchObject({ tool: { name: "Run tests", input: '{"command":"pnpm test"}', output: "ok" } });
   });
 
+  it("reads a compaction without the summary of the chat above it", () => {
+    const row = (id: string, extra: object) => ({ msgId: id, kind: "tool", createdAt: at, payload: JSON.stringify({ id, kind: "tool", toolKind: "compaction",
+      title: "Context compacted", status: "completed", rawInput: { trigger: "auto" }, createdAt: at++, ...extra }) });
+    upsertChatMessagesBulk("compacted", [
+      row("kept", { content: [{ type: "content", content: { type: "text", text: "Goal: ship the panel" } }] }),
+      row("failed", { status: "failed", rawOutput: { error: "Not enough messages to compact." } }),
+    ]);
+    const page = readTranscript("compacted", { view: "full", afterOrd: 0, limit: 50, includeTools: true, linkForChat: link });
+    expect(page.messages.map((m) => m.tool)).toEqual([
+      { name: "Context compacted", status: "completed", input: '{"trigger":"auto"}', output: "" },
+      { name: "Context compacted", status: "failed", input: '{"trigger":"auto"}', output: '{"error":"Not enough messages to compact."}' },
+    ]);
+  });
+
   it("pages by a cursor that keeps turn labels across pages", () => {
     const first = read("full", { limit: 3 });
     expect(first.messages).toHaveLength(2);

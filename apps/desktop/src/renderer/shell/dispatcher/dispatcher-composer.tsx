@@ -1,4 +1,6 @@
+import { editedCreateDraft } from "../../state/create-draft-target";
 import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
+import type { GithubIssue } from "@zeros/protocol/github-issues";
 // ──────────────────────────────────────────────────────────
 // DispatcherComposer — the "What do you want to work on?" composer
 // ──────────────────────────────────────────────────────────
@@ -23,7 +25,7 @@ import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // Design create callback. The Create page itself uses only the Code composer.
 // ──────────────────────────────────────────────────────────
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from "react";
 import { choiceIsOffered, createModelChoice, setCreateModelChoice } from "./create-model-choice";
 import { getCloudCreateRecovery, subscribeCloudCreateRecovery } from "./cloud-create-outcome";
 import { FolderInput, PenTool } from "lucide-react";
@@ -65,8 +67,9 @@ import {
   type AgentModelSelection,
 } from "./agent-model-picker";
 import { CreateBox } from "./create-box";
+import { attachIssue } from "./create-issue";
 import { toast } from "../../shared/ui/primitives/elements";
-import { createComposerDrafts, pendingCreateComposerDraftKey, type CreateModelChoice } from "../../state/create-composer-drafts";
+import { createComposerDrafts, type CreateModelChoice } from "../../state/create-composer-drafts";
 import { prepareAttachmentSource, supplyLegacyAttachmentBytes } from "../../features/agent/attachment-sources";
 import type { ComposerAttachment } from "../../features/agent/composer-attachments";
 import { textToDoc } from "../../features/agent/composer-editor/serialize";
@@ -145,8 +148,14 @@ interface DispatcherComposerProps {
   onConfigurationChange?: (configuration: DispatcherComposerConfiguration) => void;
   onOpenAttachment?: (attachment: ComposerAttachment) => void;
   onAttachmentsChange?: (attachments: ComposerAttachment[]) => void;
+  issueRef?: Ref<(issue: GithubIssue) => void>;
   /** Registry snapshot — null while loading. */
   agents: BridgeRegistryAgent[] | null;
+  /** They couldn't be read; opening the model menu asks again. */
+  agentsFailed?: boolean;
+  /** Nothing is being read: this place has no agents to offer. */
+  agentsAbsent?: boolean;
+  onModelMenuOpen?: () => void;
   /** Selected project root — the @-file picker reads files from here, and it's
    *  the cwd the "Link workspaces" picker excludes. */
   cwd: string | null;
@@ -167,6 +176,8 @@ interface DispatcherComposerProps {
   permissionModes?: boolean;
 }
 
+const NO_AGENTS: BridgeRegistryAgent[] = [];
+
 export function DispatcherComposer({
   active = true,
   focusOnReady = false,
@@ -177,7 +188,11 @@ export function DispatcherComposer({
   onConfigurationChange,
   onOpenAttachment,
   onAttachmentsChange,
+  issueRef,
   agents,
+  agentsFailed,
+  agentsAbsent = false,
+  onModelMenuOpen,
   cwd,
   localModelDiscovery,
   originUrl,
@@ -189,17 +204,12 @@ export function DispatcherComposer({
   permissionModes = true,
 }: DispatcherComposerProps) {
   const [initialDraft] = useState(() => {
-    const pendingKey = draftKey ? pendingCreateComposerDraftKey(draftKey) : null;
-    const saved = (draftKey ? createComposerDrafts.get(draftKey)?.draft : undefined) ??
-      (pendingKey ? createComposerDrafts.get(pendingKey)?.draft : undefined);
+    const saved = draftKey ? createComposerDrafts.get(draftKey)?.draft : undefined;
     return saved ? structuredClone(saved) : undefined;
   });
-  useLayoutEffect(() => {
-    if (draftKey) createComposerDrafts.adoptPending(draftKey);
-  }, [draftKey]);
   const activeRef = useRef(active);
   activeRef.current = active;
-  const draftChangedRef = useRef(() => {});
+  const draftChangedRef = useRef<(editing?: boolean) => void>(() => {});
   const draftErrorShown = useRef(false);
   const savingDraftRef = useRef(false);
   const draftWriteFailedRef = useRef(false);
@@ -344,7 +354,7 @@ export function DispatcherComposer({
       return true;
     },
     onShiftTab: () => permissionCycleRef.current?.() ?? false,
-    onChange: () => draftChangedRef.current(),
+    onChange: () => draftChangedRef.current(true),
     initialContent: initialDraft ? { json: initialDraft.json ?? textToDoc(initialDraft.text), attachments: initialDraft.attachments } : undefined,
     attachmentImagesActive: active,
     portableAttachmentSources: true,
@@ -365,6 +375,7 @@ export function DispatcherComposer({
     hasPendingAttachmentReads,
     waitForAttachmentReads,
   } = composer;
+  useImperativeHandle(issueRef, () => (issue) => attachIssue(composer, issue));
 
   const recovery = useSyncExternalStore(subscribeCloudCreateRecovery, () => getCloudCreateRecovery(draftKey ?? null));
   const appliedRecovery = useRef<number | undefined>(undefined);
@@ -390,7 +401,7 @@ export function DispatcherComposer({
     recovery.confirmVisible();
   }, [active, designMode, draftKey, editor, recovery, setContent, onAttachmentsChange]);
 
-  draftChangedRef.current = () => {
+  draftChangedRef.current = (editing = false) => {
     const snapshot = serialize();
     if (!snapshot) return;
     if (draftKey) {
@@ -404,8 +415,10 @@ export function DispatcherComposer({
       }
       try {
         savingDraftRef.current = true;
-        createComposerDrafts.set(draftKey, { text: snapshot.displayText, json: snapshot.json, attachments: snapshot.attachments,
+        const previous = createComposerDrafts.get(draftKey);
+        const record = createComposerDrafts.set(draftKey, { text: snapshot.displayText, json: snapshot.json, attachments: snapshot.attachments,
           additionalDirectories: linkedDirsRef.current, ...(choiceRef.current ? { choice: choiceRef.current } : {}) });
+        if (editing && record && record !== previous) editedCreateDraft(draftKey);
         draftWriteFailedRef.current = false;
       } catch (error) {
         draftWriteFailedRef.current = true;
@@ -460,7 +473,7 @@ export function DispatcherComposer({
     setLinkedDirs(next);
     // These pills live outside TipTap. Persist them at the same boundary as
     // editor changes, before a route switch or a native close can unmount us.
-    draftChangedRef.current();
+    draftChangedRef.current(true);
   };
 
   submitRef.current = (afterReads = false, holdPrompt = false) => {
@@ -581,7 +594,9 @@ export function DispatcherComposer({
       ) : undefined}
       pills={<>
         <AgentModelPicker
-          agents={agents}
+          agents={agents ?? (agentsAbsent ? NO_AGENTS : null)}
+          agentsFailed={agentsFailed}
+          onOpen={onModelMenuOpen}
           discoveryCwd={localModelDiscovery && active ? cwd : undefined}
           value={selection}
           effort={effort}

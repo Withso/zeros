@@ -55,6 +55,12 @@ describe("unit segmentation", () => {
     ]);
   });
 
+  it("counts no unit for a tool that floats over a table", () => {
+    const units = revealUnitElements(dom(
+      "<div><div role=\"toolbar\"><button><svg></svg></button></div><table><tbody><tr><td>1</td></tr></tbody></table></div>"));
+    expect(units.map(({ kind }) => kind)).toEqual(["row"]);
+  });
+
   it("shows a table's header row with its first body row", () => {
     const units = revealUnitElements(dom(
       "<table><thead><tr><th>A</th></tr></thead><tbody><tr><td>1</td></tr><tr><td>2</td></tr></tbody></table>"));
@@ -126,6 +132,17 @@ describe("unit segmentation", () => {
     ["See [the docs", "["],
     ["See [the docs](https://example", "["],
     ["Done **bold** and `code` ok.", null],
+    ["Given \\(x_1\\) and \\(y_1", "\\("],
+    ["Then \\[\nx = [1", "\\["],
+    ["Then $$\nx = 1", "$$"],
+    ["Given \\(x\\), \\[y\\] and $$z$$.", null],
+    ["The shell's own number is `$$`, and `**` is a glob, see `a[`.", null],
+    ["Not `$$` but **bold", "**"],
+    ["Not ``$$`` but **bold", "**"],
+    ["The shell's own number is $$ and", "$$"],
+    ["The shell's own number is $$ and it identifies the process", null],
+    ["Then $$\ntotal", "$$"],
+    ["Then $$\ntotal costs \\times", "$$"],
     ["See [the docs](https://example.test) now.", null],
   ])("finds the earliest unclosed opener in %j", (source, opener) => {
     expect(tailHold(source).opener).toBe(opener);

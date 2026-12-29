@@ -19,8 +19,8 @@ import React, {
 } from "react";
 
 import { cn } from "../../shared/ui/cn";
-import { adjacentNavigationIndex, navigationShortcutBlocked, resolveNavigationShortcut } from "../../shared/lib/navigation-shortcuts";
-import { hasShortcutPriorityClaim } from "../../features/agent/shortcut-priority";
+import { adjacentNavigationIndex, type NavigationDirection } from "../../shared/lib/navigation-shortcuts";
+import { usePaneNavigationHotkeys } from "./use-pane-navigation-hotkeys";
 import { useResizeHint } from "../use-resize-hint";
 import {
   selectActiveFolder,
@@ -57,8 +57,10 @@ import type { Workspace } from "../../platform/git";
 import { workspaceOwnsFolder } from "../../state/archive-actions";
 import { ptyKill } from "../../platform/pty";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { isRemoteChatRow } from "../../state/remote-destination";
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import { useSessionsStore } from "../../features/agent/sessions-store";
+import { dbDeleteChat, dbDeleteUnusedChat } from "../../features/agent/agent-history-client";
 import { getLiveChatDraft } from "../../features/agent/composer-live-drafts";
 import { columnChatFor, columnChatIdForSideChat, isSideChat, rememberColumnChat } from "../../features/agent/side-chat";
 import {
@@ -83,6 +85,7 @@ import {
   CHAT_STRIP_TRAILING_CLS,
 } from "./chat-tabs";
 import {
+  draftHasContent,
   isChatDiscardableOnClose,
   messageCountForChatClose,
 } from "./chat-close";
@@ -522,7 +525,7 @@ export function ConversationPaneLayout({
         draftState.pendingAutoSend[chat.id] !== undefined ||
         // A parked turn that didn't send is still the user's message.
         draftState.parkedTurns[chat.id] !== undefined);
-      const discard = !busy && isChatDiscardableOnClose({
+      const discard = !busy && !draftState.queuedEdits[chat.id] && isChatDiscardableOnClose({
         kind: chat.kind,
         title: chat.title,
         messageCount,
@@ -536,8 +539,14 @@ export function ConversationPaneLayout({
         if (!current || current.archived || current.folder !== closedFolder) return;
         const next = replacement, hasSibling = visibleChats.length > 1;
         const currentPaneChats = paneChats;
-        if (discard) dispatch({ type: "DELETE_CHAT", id: chat.id });
-        else editChat(dispatch, chat.id, { archived: true }, { busy });
+        if (discard) {
+          const drafts = useWorkspaceStore.getState().chatComposerDrafts;
+          const draft = draftHasContent(getLiveChatDraft(chat.id)) || draftHasContent(drafts[chat.id]);
+          dispatch({ type: "DELETE_CHAT", id: chat.id });
+          // Leaving the list deletes nothing, so the tab asks for it.
+          if (isCloudWorkspace(chat.folder)) void dbDeleteChat(chat.id).catch(() => {});
+          else if (!isRemoteChatRow(chat)) void dbDeleteUnusedChat(chat.id, draft).catch(() => {});
+        } else editChat(dispatch, chat.id, { archived: true }, { busy });
 
         if (wasActive) {
           if (next) {
@@ -1247,52 +1256,30 @@ function ChatPane({ paneId, ctx }: { paneId: string; ctx: PaneCtx }) {
   }, [handlePaneActivation]);
 
   const paneFolder = ctx.folder;
-  // Native capture also reaches the portaled composer/terminal body. Only the
-  // pane containing keyboard focus owns Command+Left/Right and Command+[/].
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const handler = (event: KeyboardEvent) => {
-      if (hasShortcutPriorityClaim() || navigationShortcutBlocked(event)) return;
-      const shortcut = resolveNavigationShortcut(event);
-      if (shortcut?.kind === "parent-session") {
-        const state = useWorkspaceStore.getState();
-        if (state.activePage !== "workspace" || !state.activeChatId) return;
-        const tree = buildSessionTree(state.chats, paneFolder, { includeArchived: true });
-        const parents = tree.roots.map(node => node.chat.id);
-        const current = parents.indexOf(sessionRootId(tree, state.activeChatId) ?? "");
-        if (current < 0) return;
-        const index = adjacentNavigationIndex(parents.length, current, shortcut.direction, true);
-        if (index === null) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (index === current) return;
-        root.focus({ preventScroll: true });
-        onSelectChat(parents[index]);
-        return;
-      }
-      if (shortcut?.kind !== "chat-tab") return;
-      const state = useWorkspaceStore.getState();
-      if (state.activePage !== "workspace") return;
-      const current = paneChats.findIndex(chat => chat.id === state.activeChatId);
-      if (current < 0) return;
-      const index = adjacentNavigationIndex(paneChats.length, current, shortcut.direction, true);
-      if (index === null) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (index === current) return;
-      const nextId = paneChats[index].id;
-      // Move focus to the pane before hiding the old composer. Otherwise it
-      // remains the engaged input while the next chat mounts, blocking its
-      // autofocus; once Chromium blurs the inert layer to body, subsequent keys
-      // miss this pane. The pane also holds focus for read-only chats or a
-      // destination whose composer/terminal is not ready yet.
-      root.focus({ preventScroll: true });
-      onSelectChat(nextId);
-    };
-    root.addEventListener("keydown", handler, true);
-    return () => root.removeEventListener("keydown", handler, true);
-  }, [onSelectChat, paneChats, paneFolder]);
+  /** False when `ids` holds no chat to step from. */
+  const stepChat = useCallback((ids: readonly string[], from: string | null, direction: NavigationDirection) => {
+    const current = from === null ? -1 : ids.indexOf(from);
+    if (current < 0) return false;
+    const index = adjacentNavigationIndex(ids.length, current, direction, true)!;
+    if (index === current) return true;
+    // Move focus to the pane before hiding the old composer. Otherwise it
+    // remains the engaged input while the next chat mounts, blocking its
+    // autofocus; once Chromium blurs the inert layer to body, subsequent keys
+    // miss this pane. The pane also holds focus for read-only chats or a
+    // destination whose composer/terminal is not ready yet.
+    rootRef.current?.focus({ preventScroll: true });
+    onSelectChat(ids[index]);
+    return true;
+  }, [onSelectChat]);
+  const stepChatTab = useCallback((direction: NavigationDirection) =>
+    stepChat(paneChats.map(chat => chat.id), useWorkspaceStore.getState().activeChatId, direction), [paneChats, stepChat]);
+  const stepParentSession = (direction: NavigationDirection) => {
+    const { chats, activeChatId } = useWorkspaceStore.getState();
+    if (!activeChatId) return false;
+    const tree = buildSessionTree(chats, paneFolder, { includeArchived: true });
+    return stepChat(tree.roots.map(node => node.chat.id), sessionRootId(tree, activeChatId) ?? null, direction);
+  };
+  usePaneNavigationHotkeys(rootRef, stepChatTab, stepParentSession);
 
   const splitRightAllowed = !ctx.readOnly && canSplit.right && !atPaneCap;
   const splitDownAllowed = !ctx.readOnly && canSplit.down && !atPaneCap;

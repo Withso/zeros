@@ -3,7 +3,11 @@ import Foundation
 internal import GRDB
 
 /// The app owns one cache for its sandbox; pool access and file removal share this actor.
-public actor GRDBChatCache: ChatCache {
+public actor GRDBChatCache: ChatCache, AttachmentJournal {
+    /// What you bring with messages that aren't sent. Every purge here is one there too.
+    public nonisolated let attachments: AttachmentFiles
+    /// And what you shared from other apps, which is purged here as well.
+    public nonisolated let shared: SharedInbox?
     private let directory: URL?
     private let afterWritingRows: @Sendable (Int) throws -> Void
     private var databases: [ChatCacheKey.Account: any DatabaseWriter] = [:]
@@ -12,21 +16,27 @@ public actor GRDBChatCache: ChatCache {
     /// Each account's complete membership list from its last `purgeOrganizations`, in lowercase.
     private var members: [ChatCacheKey.Account: Set<String>] = [:]
 
-    public init() {
-        self.init(directory: URL.applicationSupportDirectory.appending(path: "ChatCache", directoryHint: .isDirectory))
+    public init(shared: SharedInbox? = nil) {
+        self.init(directory: URL.applicationSupportDirectory.appending(path: "ChatCache", directoryHint: .isDirectory),
+                  shared: shared)
     }
 
-    public static func inMemory() -> GRDBChatCache {
-        GRDBChatCache(inMemoryAfterWritingRows: { _ in })
+    public static func inMemory(shared: SharedInbox? = nil) -> GRDBChatCache {
+        GRDBChatCache(shared: shared, inMemoryAfterWritingRows: { _ in })
     }
 
-    init(directory: URL) {
+    init(directory: URL, shared: SharedInbox? = nil) {
         self.directory = directory
+        self.shared = shared
+        attachments = AttachmentFiles(directory: directory.appending(path: "Composer", directoryHint: .isDirectory))
         afterWritingRows = { _ in }
     }
 
-    init(inMemoryAfterWritingRows: @escaping @Sendable (Int) throws -> Void = { _ in }) {
+    init(shared: SharedInbox? = nil, inMemoryAfterWritingRows: @escaping @Sendable (Int) throws -> Void = { _ in }) {
         directory = nil
+        self.shared = shared
+        attachments = AttachmentFiles(directory: URL.temporaryDirectory
+            .appending(path: "Composer-" + UUID().uuidString, directoryHint: .isDirectory))
         afterWritingRows = inMemoryAfterWritingRows
     }
 
@@ -70,15 +80,49 @@ public actor GRDBChatCache: ChatCache {
             chat.messageCount = next.messageCount
             chat.historyState = next.historyState
             chat.turnOpenings = next.turnOpenings
+            if let senders = chat.senders {
+                let ids = Set(next.rows.values.map(\.msgId) + next.turnOpenings.values.map(\.msgId))
+                chat.senders = senders.filter { ids.contains($0.key) }
+            }
             try chat.update(db)
             return .committed
+        }
+    }
+
+    public func rememberSenders(_ people: [String: String], for page: ChatCacheRead) async throws {
+        guard !people.isEmpty, let writer = databases[page.key.workspace.account] else { return }
+        try await writer.write { db in
+            guard var chat = try ChatRecord.lookup(page.key).fetchOne(db), chat.generation == page.generation,
+                  let snapshot = try chat.read(page.key, db).snapshot else { return }
+            let ids = Set(snapshot.rows.values.map(\.msgId) + snapshot.turnOpenings.values.map(\.msgId))
+            let known = (chat.senders ?? [:]).merging(people.filter { ids.contains($0.key) }) { $1 }
+            if known != chat.senders {
+                chat.senders = known
+                try chat.update(db)
+            }
+        }
+    }
+
+    public func eraseTranscripts(_ ids: Set<String>, in workspace: ChatCacheKey.Workspace) throws {
+        let writer = try open(workspace)
+        // Each generation owns its messages. Removing it also rejects a reply that used it as a base.
+        _ = try writer.write { db in
+            try ChatRecord.filter(Self.matching(workspace) && ids.contains(Column("chatID"))).deleteAll(db)
         }
     }
 
     /// Access to the workspace ended. Its chats and queued messages go, and until `activate` confirms access again no
     /// late read, commit or queue save can put any of them back. Ids match in any letter case: the account stream
     /// names workspaces in lowercase while reads keep the server's spelling.
-    public func purge(_ scope: ChatCacheKey.Workspace) throws {
+    public func purge(_ scope: ChatCacheKey.Workspace) async throws {
+        let rows = Result { try eraseRows(of: scope) }
+        async let files: Void = attachments.purge(scope)
+        async let share: Void? = shared?.purge(scope)
+        _ = try await (files, share)
+        try rows.get()
+    }
+
+    private func eraseRows(of scope: ChatCacheKey.Workspace) throws {
         let writer = try database(for: scope.account)
         purgedWorkspaces.insert(Fence(scope))
         _ = try writer.write { db in
@@ -89,14 +133,24 @@ public actor GRDBChatCache: ChatCache {
     }
 
     /// Access to the workspace was confirmed again after a purge: it starts empty.
-    public func activate(_ scope: ChatCacheKey.Workspace) throws {
+    public func activate(_ scope: ChatCacheKey.Workspace) async throws {
         purgedWorkspaces.remove(Fence(scope))
+        await attachments.activate(scope)
+        await shared?.activate(scope)
     }
 
     /// Erases every organization the account no longer belongs to, by the server's complete membership list. Until a
     /// later list names one of them again, its reads, commits and saves are refused, so a save still on its way when
     /// access ended can't put its queue back.
-    public func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) throws {
+    public func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) async throws {
+        let rows = Result { try eraseRows(of: account, keeping: organizationIDs) }
+        async let files: Void = attachments.purgeOrganizations(of: account, keeping: organizationIDs)
+        async let share: Void? = shared?.purgeOrganizations(of: account, keeping: organizationIDs)
+        _ = try await (files, share)
+        try rows.get()
+    }
+
+    private func eraseRows(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) throws {
         let writer = try database(for: account)
         let kept = organizationIDs.map { $0.lowercased() }
         members[account] = Set(kept)
@@ -109,11 +163,15 @@ public actor GRDBChatCache: ChatCache {
         }
     }
 
-    public func purge(_ scope: ChatCacheKey.Account) throws {
+    public func purge(_ scope: ChatCacheKey.Account) async throws {
         purgedAccounts.insert(scope)
         purgedWorkspaces = purgedWorkspaces.filter { $0.account != scope }
         members[scope] = nil
-        try removeDatabase(for: scope)
+        let database = Result { try removeDatabase(for: scope) }
+        async let files: Void = attachments.purge(scope)
+        async let share: Void? = shared?.purge(scope)
+        _ = try await (files, share)
+        try database.get()
     }
 
     /// No membership list yet admits every organization: launch erases the ones a list leaves out before queues resume.
@@ -146,7 +204,9 @@ public actor GRDBChatCache: ChatCache {
         return writer
     }
 
-    public func activate(_ account: ChatCacheKey.Account) throws {
+    public func activate(_ account: ChatCacheKey.Account) async throws {
+        try await attachments.activate(account)
+        await shared?.activate(account)
         guard purgedAccounts.contains(account) else { return }
         // A failed sign-out cleanup must finish before an old database can be opened again.
         try removeDatabase(for: account)
@@ -242,6 +302,9 @@ public actor GRDBChatCache: ChatCache {
                 t.primaryKey(["organizationID", "workspaceID", "name"])
             }
         }
+        migrator.registerMigration("v6-chat-senders") { db in
+            try db.alter(table: ChatRecord.databaseTableName) { t in t.add(column: "senders", .text) }
+        }
         try migrator.migrate(writer)
         databases[account] = writer
         return writer
@@ -258,6 +321,7 @@ private struct ChatRecord: Codable, Sendable, FetchableRecord, PersistableRecord
     var messageCount = 0
     var historyState: CloudHistoryState?
     var turnOpenings = [Int: CloudMessageRow]()
+    var senders: [String: String]?
 
     static func lookup(_ key: ChatCacheKey) -> QueryInterfaceRequest<Self> {
         filter(Column("organizationID") == key.workspace.organizationID && Column("workspaceID") == key.workspace.workspaceID
@@ -271,7 +335,7 @@ private struct ChatRecord: Codable, Sendable, FetchableRecord, PersistableRecord
                                       rows: Dictionary(uniqueKeysWithValues: messages.map { ($0.position, $0.message) }),
                                       historyState: historyState, turnOpenings: turnOpenings)
         }
-        return ChatCacheRead(key: key, generation: generation, snapshot: snapshot)
+        return ChatCacheRead(key: key, generation: generation, snapshot: snapshot, senders: senders ?? [:])
     }
 }
 
@@ -291,11 +355,17 @@ extension GRDBChatCache: SendJournal {
         return try JSONDecoder().decode(ChatSendQueue.self, from: record.queue)
     }
 
+    public nonisolated static func storageFailure(_ error: Error) -> Bool {
+        if let db = error as? DatabaseError { return db.resultCode == .SQLITE_FULL || db.resultCode == .SQLITE_IOERR }
+        if let disk = error as? CocoaError { return disk.code == .fileWriteOutOfSpace || disk.code == .fileWriteUnknown }
+        return (error as? POSIXError).map { $0.code == .ENOSPC || $0.code == .EIO } ?? false
+    }
+
     public func save(_ queue: ChatSendQueue, for chat: ChatCacheKey) throws {
         let writer = try open(chat.workspace)
         let bytes = try JSONEncoder().encode(queue)
         try writer.write { db in
-            if queue.isEmpty {
+            if queue.holdsNothing {
                 try SendQueueRecord.lookup(chat).deleteAll(db)
             } else {
                 try SendQueueRecord(organizationID: chat.workspace.organizationID, workspaceID: chat.workspace.workspaceID,
@@ -306,7 +376,10 @@ extension GRDBChatCache: SendJournal {
 
     public func chatsWithSends(_ account: ChatCacheKey.Account) throws -> [ChatCacheKey] {
         let writer = try database(for: account)
-        return try writer.read { db in try SendQueueRecord.fetchAll(db) }.map {
+        // One kept only for how its last turn ended has nothing to go on with.
+        return try writer.read { db in try SendQueueRecord.fetchAll(db) }.filter {
+            (try? JSONDecoder().decode(ChatSendQueue.self, from: $0.queue))?.isEmpty != true
+        }.map {
             ChatCacheKey(workspace: .init(account: account, organizationID: $0.organizationID, workspaceID: $0.workspaceID),
                          chatID: $0.chatID)
         }

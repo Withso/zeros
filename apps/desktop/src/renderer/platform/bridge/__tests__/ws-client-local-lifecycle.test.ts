@@ -73,6 +73,18 @@ afterEach(() => {
 });
 
 describe("local sidecar transport after the cloud handshake changes", () => {
+  it("reports when an approval is handed to the socket and when reconnect drops it", async () => {
+    const reply = { type: "AGENT_PERMISSION_RESPONSE", permissionId: "p", response: { outcome: { outcome: "cancelled" } } } as const;
+    await client.connect();
+    const socket = LocalSocket.instances[0]!;
+    expect(client.send(reply)).toBe(false);
+    socket.open();
+    expect(client.send(reply)).toBe(true);
+    socket.close();
+    expect(client.send(reply)).toBe(false);
+    expect(socket.sent.filter(m => m.type === reply.type)).toHaveLength(1);
+  });
+
   it.each(["/local/personal", "/local/organization"])("keeps %s request bytes on the Local socket even if a command hook exists", async cwd => {
     await client.connect(); const socket = LocalSocket.instances[0]; socket.open();
     const message = { type: "WORKSPACE_REQUEST" as const, op: "cloudCommands.request", params: { cwd, request: { kind: "read" } } };

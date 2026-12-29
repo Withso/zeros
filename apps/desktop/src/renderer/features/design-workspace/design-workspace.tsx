@@ -9,8 +9,8 @@
 
 import { useDesignSurfaceChord } from "./design-canvas-controls";
 import { DesignCanvasSurface } from "./design-canvas-surface";
+import { requestAppPalette } from "../../shell/palette-requests";
 import { designCanvasOf } from "./design-card-frame";
-import { pressDesignKeys } from "./design-palette";
 import { cloudEditorSelection, presentCloudSelection, presentDesignCanvas, visibleCanvasFrames } from "./state/visible-design-canvas";
 import { cloudDesignTarget } from "../../platform/bridge/direct-design";
 import { designLayerPathNodes } from "./design-layer-tree";
@@ -72,6 +72,7 @@ import { DesignAcrossInspector } from "./design-across-inspector";
 import { DesignFramesInspector } from "./design-frames-inspector";
 import { DesignInspector } from "./design-inspector";
 import { DesignLayersCard } from "./design-layers-card";
+import { useDesignFieldLeftFirst } from "./design-leave-field";
 import { DesignStyleCardPlace } from "./design-style-card-place";
 import { DesignWarningsCard } from "./design-warnings-card";
 import { DesignWordsCard } from "./design-words-card";
@@ -116,7 +117,8 @@ export function DesignWorkspaceColumn({
   // A selected tab can outlive its visible native window. Suspend optional
   // work at the shared boundary while caches and protected edits retain their
   // existing ownership; showing the app must not activate a hidden tab.
-  const surfaceActive = useDocumentActive(tabActive);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const surfaceActive = useDocumentActive(useDesignFieldLeftFirst(tabActive, sectionRef));
   const deletingFrameFilesRef = useRef(new Set<string>());
   const [frameDeleteConfirmation, setFrameDeleteConfirmation] = useState<{
     frames: readonly Pick<DesignCanvasFrameWire, "file">[];
@@ -125,7 +127,6 @@ export function DesignWorkspaceColumn({
   } | null>(null);
   const zoomActionsRef = useRef<DesignCanvasZoomActions | null>(null);
   const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
-  const sectionRef = useRef<HTMLElement | null>(null);
   const workspaceId = workspace?.id ?? null;
   const agentPageFollowRef = useRef<DesignAgentPageFollowMemory | null>(null);
   const panelVisible = useDesignWorkspaceUiStore((state) =>
@@ -547,9 +548,10 @@ export function DesignWorkspaceColumn({
   const corners = useMemo(() => ({ frames: designFrameViews(pageSnapshot), ownBackground: storedCanvasBackground !== null }),
     [pageSnapshot, storedCanvasBackground]);
   const openCommands = useCallback(() => {
-    const canvas = designCanvasOf(sectionRef.current);
-    if (canvas) pressDesignKeys(canvas, { key: "k", meta: true });
-  }, []);
+    // What ⌘K lists first depends on what has the keyboard.
+    focusCanvas();
+    requestAppPalette("commands");
+  }, [focusCanvas]);
 
   const toggleDesignSystem = useCallback(() => {
     if (!workspaceId) return;
@@ -662,6 +664,7 @@ export function DesignWorkspaceColumn({
       } : null}
       panel={{
         card: styleCardShown,
+        calm: newDesignTab,
         layersExpanded,
         info: (
           workspaceId && folder && selectedFrame && frameSelected && !selectedNodeId && surfaceActive && panelShown ? (

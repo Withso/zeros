@@ -22,7 +22,8 @@
 // Card chrome matches the composer's frame (bg2 + border1 + rounded-lg)
 // since it docks directly above the composer. Buttons are full-width stacked
 // rows with a keyboard-shortcut hint. Shortcuts: Enter = Yes,
-// ⌘/Ctrl+Enter = don't-ask-again, Backspace/Delete = No.
+// ⌘/Ctrl+Enter = don't-ask-again (no key while ⌘/Ctrl+Enter sends messages),
+// Backspace/Delete = No.
 //
 // The wire response is unchanged — every button routes through the same
 // `onRespond` the old surfaces used, so approve/reject semantics (incl.
@@ -53,9 +54,10 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from "../../platform/bridge/agent-events";
+import { useSendKey } from "../settings/send-key";
 import { isInFocusedPane } from "./pane-focus";
 import { newPolicyId, type PolicyRule } from "./policies";
-import { isStopTurnShortcut } from "./stop-turn-shortcut";
+import { isShortcut } from "../../state/shortcuts";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { Button } from "../../shared/ui/primitives/button";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
@@ -348,9 +350,13 @@ export const PermissionCard = memo(function PermissionCard({
       rejectRef.current?.focus({ preventScroll: true });
     }
   }, [requiresExplicitApproval, request.sessionId, request.nativeRequestId, request.toolCall.toolCallId]);
+  // The card can take the keyboard in the middle of a message. If ⌘/Ctrl+↵ is
+  // what sends it, the same press must not grant something that lasts.
+  const alwaysHint = useSendKey() === "enter" ? "⌘↵" : "";
   const actionsRef = useRef({
     requiresExplicitApproval,
     allowOnce,
+    alwaysHint,
     allowAlways,
     allowProject,
     reject,
@@ -359,6 +365,7 @@ export const PermissionCard = memo(function PermissionCard({
   actionsRef.current = {
     requiresExplicitApproval,
     allowOnce,
+    alwaysHint,
     allowAlways,
     allowProject,
     reject,
@@ -409,11 +416,11 @@ export const PermissionCard = memo(function PermissionCard({
         if ((e.metaKey || e.ctrlKey) && e.shiftKey) {
           a.respondWith(a.allowProject ?? a.allowAlways);
         } else if (e.metaKey || e.ctrlKey) {
-          a.respondWith(a.allowAlways);
+          if (a.alwaysHint) a.respondWith(a.allowAlways);
         } else {
           a.respondWith(a.allowOnce);
         }
-      } else if ((e.key === "Backspace" || e.key === "Delete") && !isStopTurnShortcut(e)) {
+      } else if ((e.key === "Backspace" || e.key === "Delete") && !isShortcut(e, "stop-agent")) {
         // ⇧⌘⌫ stops the whole turn (stop-turn-shortcut.ts), not just this gate.
         e.preventDefault();
         a.respondWith(a.reject);
@@ -449,7 +456,7 @@ export const PermissionCard = memo(function PermissionCard({
         {argumentLines.length > 0 ? (
           <pre
             data-permission-arguments=""
-            className="text-fg2 max-h-32 min-w-0 overflow-auto px-3.5 pt-2.5 font-mono text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
+            className="text-fg2 max-h-32 min-w-0 overflow-auto px-3.5 pt-2.5 font-code text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
           >
             {argumentLines.join("\n")}
           </pre>
@@ -464,7 +471,7 @@ export const PermissionCard = memo(function PermissionCard({
           ) : null}
           <span className="flex-1" />
           {allowAlways ? (
-            <Tooltip label="Always allow" shortcut="⌘↵">
+            <Tooltip label="Always allow" shortcut={alwaysHint || undefined}>
               <Button type="button" variant="secondary" onClick={() => respondWith(allowAlways)}>
                 {allowAlways.name}
               </Button>
@@ -514,7 +521,7 @@ export const PermissionCard = memo(function PermissionCard({
             </span>
           )}
           {detail && (
-            <span className="text-fg2 min-w-0 flex-1 select-text truncate font-mono text-3xxs leading-4">
+            <span className="text-fg2 min-w-0 flex-1 select-text truncate font-code text-3xxs leading-4">
               {detail}
             </span>
           )}
@@ -524,7 +531,7 @@ export const PermissionCard = memo(function PermissionCard({
       {diff ? (
         <pre
           data-permission-diff=""
-          className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-3xxs leading-4 whitespace-pre select-text"
+          className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-code text-3xxs leading-4 whitespace-pre select-text"
         >
           {diff}
         </pre>
@@ -533,7 +540,7 @@ export const PermissionCard = memo(function PermissionCard({
       {request.text ? (
         <pre
           data-permission-text=""
-          className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
+          className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-code text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
         >
           {request.text}
         </pre>
@@ -545,7 +552,7 @@ export const PermissionCard = memo(function PermissionCard({
             <PermRow
               key={option.optionId}
               label={option.name}
-              hint={providerOptionHint(opts, option, index)}
+              hint={providerOptionHint(opts, option, index, alwaysHint)}
               onClick={() => respondWith(option)}
             />
           ))
@@ -560,7 +567,7 @@ export const PermissionCard = memo(function PermissionCard({
         {!useOptionNames && allowAlways && (
           <PermRow
             label={allowAlwaysLabel}
-            hint={requiresExplicitApproval ? "" : "⌘↵"}
+            hint={requiresExplicitApproval ? "" : alwaysHint}
             disabledReason={disabledReason}
             onClick={() => respondWith(allowAlways)}
           />
@@ -616,6 +623,7 @@ function providerOptionHint(
   options: PermissionOption[],
   option: PermissionOption,
   index: number,
+  alwaysHint: string,
 ): string {
   const shortcutGroup = (candidate: PermissionOption): string => {
     switch (candidate.kind) {
@@ -634,7 +642,7 @@ function providerOptionHint(
     case "allow_once":
       return "↵";
     case "allow_always":
-      return "⌘↵";
+      return alwaysHint;
     case "allow_always_project":
       return "⇧⌘↵";
     case "reject_once":

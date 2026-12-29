@@ -34,6 +34,7 @@ import {
 import { branchDisplayName } from "../../shared/lib/branch-name";
 import { cn } from "../../shared/ui/cn";
 import { dialogPickFolder, workspaceList, type Workspace } from "../../platform/git";
+import { workspaceProjectKey } from "../../state/workspace-resolution";
 import { useProjects } from "../../state/use-projects";
 import {
   GIT_READ_MAX_AGE_MS,
@@ -94,32 +95,27 @@ export function WorkspaceDirectoryPicker({
 
   const linkedSet = useMemo(() => new Set(linkedDirs), [linkedDirs]);
 
-  // repoSlug → human project name, for group headings.
-  const projectName = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const p of projects) m.set(p.repoSlug, p.name);
-    return m;
-  }, [projects]);
-
   // Present worktrees only, never the chat's own cwd (already accessible),
   // grouped by repo. Each group sorted by branch for a stable order.
   const groups = useMemo(() => {
+    const names = new Map(projects.map(project => [workspaceProjectKey(project), project.name]));
     const byRepo = new Map<string, Workspace[]>();
     for (const ws of workspaces) {
       if (ws.present === false) continue;
       if (ws.path === cwd) continue;
-      const list = byRepo.get(ws.repoSlug) ?? [];
+      const key = workspaceProjectKey(ws);
+      const list = byRepo.get(key) ?? [];
       list.push(ws);
-      byRepo.set(ws.repoSlug, list);
+      byRepo.set(key, list);
     }
     return Array.from(byRepo.entries())
-      .map(([slug, list]) => ({
-        slug,
-        heading: projectName.get(slug) ?? slug,
+      .map(([key, list]) => ({
+        key,
+        heading: names.get(key) ?? list[0].repoSlug,
         workspaces: list.sort((a, b) => a.branch.localeCompare(b.branch)),
       }))
       .sort((a, b) => a.heading.localeCompare(b.heading));
-  }, [workspaces, cwd, projectName]);
+  }, [workspaces, cwd, projects]);
 
   // Linked dirs that are NOT one of the active worktrees → shown in
   // "Directories" with an explicit Unlink (linked worktrees show a ✓ inline).
@@ -187,7 +183,7 @@ export function WorkspaceDirectoryPicker({
         </CommandGroup>
 
         {groups.map((g) => (
-          <CommandGroup key={g.slug} heading={g.heading}>
+          <CommandGroup key={g.key} heading={g.heading}>
             {g.workspaces.map((ws) => {
               const linked = linkedSet.has(ws.path);
               return (

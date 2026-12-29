@@ -8,6 +8,7 @@
 
 import { hasIndependentHeadRoots } from "@zeros/protocol/git-review-actions";
 import { isContextFolderPath } from "@zeros/protocol/attachment-policy";
+import { changedSubmodules } from "./git-programs";
 import { workspacePushTarget } from "./push-target";
 import * as git from "isomorphic-git";
 import nodeFs from "node:fs";
@@ -590,6 +591,33 @@ async function diffNameStatus(
   return parseNameStatusZ(stdout);
 }
 
+export async function removalChangeCount(ws: Workspace): Promise<number> {
+  if (ws.archivedAt == null) {
+    if (ws.present === false) throw new Error("Workspace unavailable");
+    // Take a fresh reading, outside the badge's short-lived snapshot. A new
+    // file inside a submodule appears in status but not in the HEAD diff.
+    const { stdout } = await runGitRead(ws.path, ["status", "--porcelain=v2", "-z", "-uall",
+      "--no-renames", "--ignore-submodules=none", "--branch", "--no-ahead-behind"]);
+    const { parsed, head } = parseLocalStatus(stdout, false);
+    const paths = new Set<string>();
+    addVisibleChanges(paths, parsed.conflicted, () => true);
+    addVisibleChanges(paths, await diffNameStatus(ws.path, [head ?? await emptyTree(ws.path)]), () => true);
+    addVisiblePaths(paths, [...parsed.untracked, ...changedSubmodules(stdout)], () => true);
+    return paths.size;
+  }
+  // Archive evicts the checkout. Only the saved tree relative to its original
+  // HEAD measures work at risk, even if the branch has since advanced.
+  if (!ws.archiveSnapshot) {
+    if (ws.stashRef) throw new Error("Archive unavailable");
+    return 0;
+  }
+  if (!ws.archivedHead || ![ws.archivedHead, ws.archiveSnapshot].every(sha => /^[0-9a-f]{40,64}$/.test(sha)))
+    throw new Error("Archive unavailable");
+  const paths = new Set<string>();
+  addVisibleChanges(paths, await diffNameStatus(ws.repoRoot, [ws.archivedHead, ws.archiveSnapshot, "--"]), () => true);
+  return paths.size;
+}
+
 /** Lightweight, path-free summary for the Changes badge and scope menu.
  *
  * `git status` remains the source for staged/unstaged/untracked/conflicted
@@ -976,6 +1004,8 @@ export interface DiffOptions {
   /** Also return the raw unified-diff text in `DiffResult.patch`.
    *  `@pierre/diffs` <PatchDiff> consumes this directly — no parse. */
   rawPatch?: boolean;
+  /** Opt in alongside rawPatch. Older callers expect both representations. */
+  patchOnly?: boolean;
   /** Complete context for a visible file's native hunk expansion controls. */
   fullContext?: boolean;
   /** Changes' Hide whitespace: the patch only, never the file list or line totals. */
@@ -1590,7 +1620,7 @@ export async function diff(opts: DiffOptions): Promise<DiffResult> {
     throw err;
   }
   return {
-    hunks: parseUnifiedDiff(stdout),
+    hunks: opts.rawPatch && opts.patchOnly ? [] : parseUnifiedDiff(stdout),
     ...(opts.rawPatch ? { patch: stdout } : {}),
   };
 }
@@ -1696,6 +1726,9 @@ export async function showCommit(
   // The commit may not be in the local store (force-push / behind) — fetch it
   // (or fail with a clear message) before diffing.
   await ensureCommitPresent(ws.path, sha, resolveRepoGit(ws.repoRoot, ws).remote);
+  // The first commit of all added its files. The oldest one of a shallow clone only looks as if it did.
+  const { stdout: commit } = await runGitRead(ws.path, ["cat-file", "commit", sha]);
+  const root = /^parent /m.test(commit.split("\n\n", 1)[0]!) ? [] : ["--root"];
   // core.quotePath=false so a non-ASCII path appears UNQUOTED in the
   // `diff --git` header → the remote secret filter's a/…b/ parser matches it
   // (a quoted header fails closed = the file is dropped, never rendered).
@@ -1703,6 +1736,7 @@ export async function showCommit(
     "-c",
     "core.quotePath=false",
     "diff-tree",
+    ...root,
     "--no-commit-id",
     "-p",
     "-U3",
@@ -1714,6 +1748,7 @@ export async function showCommit(
     "-c",
     "core.quotePath=false",
     "diff-tree",
+    ...root,
     "--no-commit-id",
     "--name-status",
     "-z",

@@ -32,6 +32,11 @@ const BUILTIN_COMMANDS: Record<string, AvailableCommand[]> = {
     },
     { name: "context", description: "Visualize current context usage" },
     {
+      name: "restart",
+      description: "Restart Claude and resume this conversation",
+      runsIn: "zeros", // Claude's SDK doesn't offer its own /restart.
+    },
+    {
       name: "security-review",
       description: "Review changes for vulnerabilities",
     },
@@ -226,22 +231,35 @@ export function slashCommandKind(
   return "text";
 }
 
-/** A mis-pick must not clear or compact the chat, so the picker inserts these and Enter runs the bare command. */
-const CONFIRM_BY_SEND = new Set<string>(["clear", "compact"]);
+/** Whether this name is still ours in the offered list. A command or skill the
+ * person added under the same name replaces the entry, and then goes to the agent. */
+export function zerosRunsCommand(
+  commands: readonly AvailableCommand[],
+  name: string,
+): boolean {
+  return commands.some((command) => command.name === name && command.runsIn === "zeros");
+}
+
+/** A mis-pick must not clear, compact or restart the chat, so the picker inserts these and Enter runs the bare command. */
+const CONFIRM_BY_SEND = new Set<string>(["clear", "compact", "restart"]);
 
 /** Whether picking this command from the slash menu runs it at once. */
 export function slashCommandRunsOnPick(name: string): boolean {
   return !CONFIRM_BY_SEND.has(name);
 }
 
-/** Do not consume slash prompts with arguments or attachments as inline actions. */
+/** Do not consume slash prompts with arguments or attachments as inline actions.
+ * `offered` is the list the composer shows, for commands only Zeros can run. */
 export function bareInlineSlashCommand(
   agentId: string | null | undefined,
   text: string,
   hasAttachments: boolean,
+  offered: readonly AvailableCommand[] = [],
 ): string | null {
   if (hasAttachments) return null;
   const match = text.trim().match(/^\/([A-Za-z0-9_-]+)$/);
   if (!match) return null;
-  return slashCommandKind(agentId, match[1]) === "inline" ? match[1] : null;
+  return slashCommandKind(agentId, match[1]) === "inline" || zerosRunsCommand(offered, match[1])
+    ? match[1]
+    : null;
 }

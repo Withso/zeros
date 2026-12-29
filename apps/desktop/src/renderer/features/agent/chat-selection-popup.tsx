@@ -13,8 +13,10 @@ import {
 import { Popover, PopoverAnchor, PopoverContent } from "@/renderer/shared/ui/primitives/popover";
 import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { useShortcut, useShortcutAriaKeys, useShortcutText } from "@/renderer/state/shortcuts";
 import type { AttachmentValidation } from "./agent-attachments";
 import { CHAT_SCROLL_NAVIGATION_EVENT } from "./chat-scroll-navigation";
+import { enterSends, useSendKey } from "../settings/send-key";
 import {
   CHAT_REPLY_SOURCE,
   CHAT_SELECTION_SOURCE,
@@ -58,9 +60,6 @@ export function stageChatText(stage: StageText, kind: "selection" | "reply", tex
 
 const OFF_SCREEN = new DOMRect(-10_000, -10_000, 0, 0);
 const HIGHLIGHT = "zeros-chat-reply";
-
-const isAddToChatKey = (event: KeyboardEvent) =>
-  (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "l";
 
 const isEditableTarget = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
@@ -348,7 +347,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
     const target = latest.current.shown;
     if (!target || latest.current.reply) return;
     // A failed stage leaves the bar up, so the same selection can be retried.
-    if (latest.current.onAddSelection(target.markdown ?? target.text, target.text)) setDismissed(target);
+    if (latest.current.onAddSelection(target.markdown ?? target.text, target.quote ?? target.text)) setDismissed(target);
   }, []);
 
   const startReply = useCallback(() => {
@@ -366,7 +365,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
     if (send) {
       setSending(true);
       try {
-        done = await sendReply(target.text, text);
+        done = await sendReply(target.quote ?? target.text, text);
       } catch {
         done = false;
       }
@@ -374,7 +373,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
       if (latest.current.reply !== target) return;
       setSending(false);
     } else {
-      done = addReply(target.text, text);
+      done = addReply(target.quote ?? target.text, text);
     }
     if (!done) return;
     setDismissed(target);
@@ -432,21 +431,16 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
 
   // ⌘L adds the selection. Capture, so an editor's own Mod-L never runs, and
   // only while the popup shows: a field elsewhere keeps its own selection.
-  useEffect(() => {
-    if (!active || !root || !shown || reply) return;
-    const keydown = (event: KeyboardEvent) => {
-      if (!isAddToChatKey(event) || isEditableTarget(event.target) || anchorRect() === OFF_SCREEN) return;
-      event.preventDefault();
-      event.stopPropagation();
-      addSelection();
-    };
-    const doc = root.ownerDocument;
-    doc.addEventListener("keydown", keydown, true);
-    return () => doc.removeEventListener("keydown", keydown, true);
-  }, [active, root, shown, reply, addSelection, anchorRect]);
+  const addKeys = useShortcutText("add-selection-to-chat");
+  const addAriaKeys = useShortcutAriaKeys("add-selection-to-chat");
+  useShortcut("add-selection-to-chat", () => addSelection(), {
+    enabled: active && !!root && !!shown && !reply,
+    capture: true,
+    when: (event) => !isEditableTarget(event.target) && anchorRect() !== OFF_SCREEN,
+  });
 
   const fieldKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.nativeEvent.isComposing) return;
+    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.nativeEvent.isComposing || !enterSends(event)) return;
     event.preventDefault();
     void submitReply(event.metaKey || event.ctrlKey);
   };
@@ -457,6 +451,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
     if (reply) closeReply();
   };
   const empty = !draft.trim();
+  const sendKey = useSendKey();
 
   return (
     <Popover open={!!shown} onOpenChange={(open) => { if (!open) close(); }}>
@@ -496,7 +491,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
               data-chat-reply-quote=""
               className="border-border3 text-fg3 line-clamp-2 shrink-0 border-l-2 pl-2 text-xs wrap-anywhere"
             >
-              {previewText(reply.text)}
+              {previewText(reply.quote ?? reply.text)}
             </blockquote>
             <div className="flex min-h-0 items-end gap-2">
               <Textarea
@@ -507,7 +502,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
                 readOnly={sending}
                 placeholder="Reply…"
                 aria-label="Reply"
-                aria-keyshortcuts="Enter Meta+Enter Control+Enter"
+                aria-keyshortcuts={sendKey === "enter" ? "Enter Meta+Enter Control+Enter" : "Meta+Enter Control+Enter"}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={fieldKeyDown}
                 onFocus={() => { fieldOwnsFocus.current = true; }}
@@ -539,13 +534,13 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
             <Button
               variant="ghost"
               size="inline"
-              aria-keyshortcuts="Meta+L Control+L"
+              aria-keyshortcuts={addAriaKeys}
               onPointerDown={(event) => event.preventDefault()}
               onClick={addSelection}
             >
               <MessageSquarePlus />
               Add to chat
-              <ButtonShortcut keys="⌘L" />
+              {addKeys && <ButtonShortcut keys={addKeys} />}
             </Button>
             <Button
               variant="ghost"

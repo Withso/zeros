@@ -3,7 +3,6 @@ import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { PROTOCOL_VERSION } from "@zeros/protocol/version";
 import { latestSchemaVersion } from "./db/migrations";
 import { assertLocalAdmission, assertLocalOverrideIsolated } from "./db/local-storage-identity";
 import { realProfileRoots, zerosDataDir } from "./db/paths";
@@ -14,6 +13,10 @@ import { isLocalDevelopmentRuntime } from "./runtime";
 import { profileIdentity } from "./profile-identity";
 import { socketPath } from "./env/private-directory";
 export { profileIdentity } from "./profile-identity";
+
+// Attachment requires an exact match with a running owner. Only changes
+// to the desktop control contract should force that owner to retire.
+const PROFILE_PROTOCOL_VERSION = 22;
 
 const keys = sealedKeyStore({
   file: "desktop.key", keychain: { service: "build.zeros.engine-service", name: "engine attachment key" },
@@ -75,7 +78,7 @@ export async function discoverProfile(
     cleanup: socketDir !== dir && ownership ? () => {
       try { rmdirSync(socketDir); } catch { /* never remove any remaining contents */ }
     } : undefined,
-    protocol: PROTOCOL_VERSION, schema: latestSchemaVersion() };
+    protocol: PROFILE_PROTOCOL_VERSION, schema: latestSchemaVersion() };
   const existing = await keys.load(dir, storage);
   if (existing.ok) {
     if (existing.storage === "user-file" && !allowUserFile) {

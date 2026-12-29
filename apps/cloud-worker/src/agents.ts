@@ -1,3 +1,4 @@
+import { isConversationReplayPreamble, synthesizeReplayPrompt } from "@zeros/protocol/conversation-replay";
 import { BotParentTools, validBotPrompt, type BotParent } from "./bot-parent";
 import { WorkspaceToolError } from "@zeros/protocol/workspace-tools";
 import { expandVisualize } from "@zeros/protocol/visualize-tools";
@@ -5,7 +6,7 @@ import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutpu
 import { claudeAutoCompactWindowFromEnv, type ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import { cursorCommitCreditFromEnv } from "@zeros/protocol/cursor-commit-credit";
 import type { SessionToolQuery, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
-import { codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
+import { chatSpeed, codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { cleanTurnRun } from "@zeros/protocol/turns";
 import { AgentInteractions } from "./interactions";
 import { INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT } from "./sessions/interaction-history";
@@ -16,7 +17,8 @@ import { cloudFailureMessage, type CloudV2TurnFailure, type CloudMcpFailure, typ
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import type { Driver, CodexCatalog } from "./drivers/driver";
 import { agentTiming, type TimingObserver, type TimingSpan } from "./agent-timings";
-import { recordUser, userMessage, type InboxEntry, type SessionStore, type SteerReceipt } from "./sessions/session-store";
+import { recordUser, userMessage, type CutGuard, type InboxEntry, type SessionStore, type SteerReceipt } from "./sessions/session-store";
+import { CommandOutput } from "./command-output";
 import { boundToolNotification } from "./sessions/tool-output";
 import { WorkspaceError, type WorkerConfig, type WorkspaceScope } from "./workspace/scope";
 import { CodexModelAvailability, creatorModelMetadata, type ModelDiscoveryOptions } from "./credentials/model-availability";
@@ -33,7 +35,7 @@ import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-t
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { authoredPathsFromMessages, backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
-import { nativeFailure, programError, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
+import { isModelOverload, nativeFailure, programError, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { parseEnv } from "node:util";
 import type { WorkspaceApiEnvironment } from "./credentials/workspace-api";
@@ -50,7 +52,7 @@ import { WORKSPACE_IDLE_KEEP_AWAKE_MS } from "./activity";
 type TurnFailureClass = "begin_failed" | "lease_refused" | "driver_failed" | "prompt_failed";
 
 export type DriverFactories = Partial<Record<CloudV2Agent, () => Driver>>;
-export interface AppClient { id: string; userId?: string; send(frame: BridgeMessage): Promise<void> }
+export interface AppClient { id: string; mcpFormFields?: boolean; contextCompact?: boolean; userId?: string; send(frame: BridgeMessage): Promise<void> }
 interface Waiter { client: AppClient; requestId: string; receivedAt: number }
 interface Runtime {
   id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed;
@@ -63,7 +65,9 @@ interface Runtime {
   /** Cursor's commit credit (ZEROS_CURSOR_COMMIT_CREDIT), as the app last sent it. */
   commitCredit?: boolean;
   driver?: Driver; unsubscribe?: () => void; login?: string; opening?: Promise<void>;
+  commandOutput?: CommandOutput;
   configRevision?: number;
+  deferredConfig?: boolean;
   stopInFlight?: number; idleInputStop?: boolean; blockedInputTools?: Set<string>;
   permissionMode?: CloudPermissionMode; activePermissionMode?: CloudPermissionMode; modeRevision?: number;
   modeChanges?: Promise<void>;
@@ -73,8 +77,10 @@ interface Runtime {
   /** The native session was not on disk and a fresh one opened: the client replays the
    * conversation to it (resumedFresh), once, on the load reply or the next binding update. */
   resumedFresh?: boolean;
+  /** Survives delivery of the one-shot notice until this provider session has accepted a turn. */
+  needsCompactHistory?: boolean;
   cancelling?: Promise<"succeeded" | "failed" | "cancelled">;
-  active?: InboxEntry; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
+  active?: InboxEntry; activeSpeed?: ChatSpeed; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
   workflowRunning?: boolean;
   /** A user's Compact now, from the provider's acceptance until it settles. Holds turns and keeps the machine awake. */
   compacting?: Promise<void>;
@@ -102,8 +108,9 @@ interface Runtime {
   /** This execution's calls to Zeros servers, by tool call: the server's id and a name from its native key. */
   mcpCalls?: Map<string, { serverId: string; keyName?: string }>;
   workspaceTools?: WorkspaceToolGrant;
+  botTools?: BotParentTools;
   /** Team sharing (activated): the person this turn runs as, from its lease. The driver lives only as long as it. */
-  context?: { id: string; lease: CloudV2TurnLease; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
+  context?: { id: string; lease: CloudV2TurnLease; speed?: InboxEntry["speed"]; env?: { directory: string; variables: Record<string, string>; unexported?: Unexported }; ended?: CloudV2ContextReason; backgroundHeld?: true };
   contextRetirement?: Promise<void>;
   /** Non-activated Codex: when the route last needed its driver (idleCodexDriver), and whether an idle close parked it. */
   usedAt?: number; idleClosed?: boolean;
@@ -114,7 +121,9 @@ interface Runtime {
 /** An activated begin: the person the control plane chose for this dispatch and its context. */
 /** lease: begin-lease-v1, the new turn's lease from the begin reply (used once, instead of a turn-lease request). */
 export interface OutboxAssignment { actingUser: CloudV2Actor; contextId: string; mode: "prompt" | "steer" | "follow-up"; lease?: CloudV2TurnLease }
+type OutboxStop = (chatId: string, throughEpoch: string, byPerson: boolean, expectedSequence?: string) => Promise<string>;
 type OutboxDispatch = (entry: InboxEntry, reuseContextId?: string) => Promise<boolean | OutboxAssignment>;
+const matchesSpeed = (route: Runtime, entry: InboxEntry) => entry.speed === undefined || entry.speed === chatSpeed(route.speed, route.fast);
 const contextCode = (error: unknown) => error && typeof error === "object" && "contextCode" in error ? error.contextCode : undefined;
 
 const VERSIONS = { codex: "0.180.0", claude: "0.3.356", cursor: "1.7.0" };
@@ -157,10 +166,12 @@ export class Agents {
   turnsHeld?: () => boolean;
   /** Set by the worker: the workspace's first-turn instructions for a driver that opens. */
   instructions?: () => Promise<string | undefined>;
+  reportPlanUsage?: (reading: import("@zeros/protocol/cloud-v2-relay").CloudPlanObservation) => void;
   private outboxDispatch?: OutboxDispatch;
   private contexts?: ExecutionContexts;
   private personal?: PersonalEnvironments;
-  private outboxStop?: (chatId: string, throughEpoch: string, byPerson: boolean) => Promise<string>;
+  private outboxStop?: OutboxStop;
+  private commitCutStop?: OutboxStop;
   private readonly chatMutations = new Map<string, Promise<unknown>>();
   private readonly mutationEpochs = new Map<string, number>();
   private readonly outboxOpenings = new Map<string, Promise<void>>();
@@ -366,8 +377,8 @@ export class Agents {
   /** Between an activated chat's turns no driver exists; selections apply at the next open. */
   private idle(route: Runtime): boolean { return this.acting && !route.context; }
 
-  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: (chatId: string, throughEpoch: string, byPerson: boolean) => Promise<string>): void {
-    this.outboxDispatch = dispatch; this.outboxStop = stop;
+  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: OutboxStop, commitCutStop?: OutboxStop): void {
+    this.outboxDispatch = dispatch; this.outboxStop = stop; this.commitCutStop = commitCutStop;
   }
 
   private assertAdmission(signal?: AbortSignal): void {
@@ -431,43 +442,66 @@ export class Agents {
     return operation;
   }
 
-  mutateChat<T>(chatId: string, _resetContext: boolean, action: () => Promise<T>): Promise<T> {
+  mutateChat<T>(chatId: string, _resetContext: boolean, action: () => Promise<T>, guard?: CutGuard): Promise<T> {
     if (this.disposed || !this.store.metadata(chatId)?.chat)
       return Promise.reject(new WorkspaceError("WORKSPACE_NOT_FOUND", "This conversation is unavailable."));
     const previous = this.chatMutations.get(chatId), route = this.chats.get(chatId);
     this.mutationEpochs.set(chatId, (this.mutationEpochs.get(chatId) ?? 0) + 1);
-    // Retire synchronously, before a held HTTP Stop or receipt can allow
-    // another provider action. New sends wait outside the entire mutation.
-    const retiring = route ? this.retire(route) : Promise.resolve();
-    void retiring.catch(() => {});
+    // Legacy resets retire synchronously. A guarded reset must win the
+    // conditional Stop before touching the driver, inbox or working tree.
+    let retiring = route && !guard ? this.retire(route) : undefined;
+    void retiring?.catch(() => {});
     const operation = (async () => {
       await previous?.catch(() => {});
+      let epoch: string | undefined;
+      if (guard) {
+        if (!await this.store.prepareCut(chatId, guard)) return action();
+        const through = this.store.deliveryEpoch(chatId), commit = this.commitCutStop;
+        if (this.outboxStop) epoch = await this.outboxStop(chatId, through, false, guard.expected.sequence);
+        else if (this.config.promptOutbox || !guard.preserveQueue && guard.expected.sequence !== "0")
+          throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Cannot verify the send queue.");
+        // The provider may have emitted another row during the queue check.
+        await route?.events;
+        if (!await this.store.prepareCut(chatId, guard, async () => {
+          if (commit && !guard.preserveQueue) epoch = await commit(chatId, through, false, guard.expected.sequence);
+          if (route) retiring = this.retire(route);
+          void retiring?.catch(() => {});
+        })) return action();
+      }
       try {
         await this.store.stop(chatId);
-        if (this.outboxStop) {
-          const epoch = await this.outboxStop(chatId, this.store.deliveryEpoch(chatId), false);
-          await this.store.stopOutbox(chatId, epoch);
-        }
+        if (!guard && this.outboxStop) epoch = await this.outboxStop(chatId, this.store.deliveryEpoch(chatId), false);
+        if (epoch !== undefined && !guard?.preserveQueue) await this.store.stopOutbox(chatId, epoch);
       } finally {
         await retiring;
         if (this.chats.get(chatId) === route) this.chats.delete(chatId);
       }
-      await this.store.update(chatId, draft => {
+      if (!guard?.preserveQueue) await this.store.update(chatId, draft => {
         for (const entry of draft.inbox) if (!entry.outbox && entry.state === "queued") { entry.state = "cancelled"; entry.cancelRequested = true; }
       });
       if (this.disposed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "The workspace is stopping.");
       return action();
     })();
+    if (guard) void operation.finally(() => this.store.finishCut(chatId)).catch(() => {});
     this.chatMutations.set(chatId, operation);
     // Retiring the last route ends its MCP use without a driver callback.
     void operation.finally(() => { if (this.chatMutations.get(chatId) === operation) this.chatMutations.delete(chatId); this.activity(); }).catch(() => {});
     return operation;
   }
 
+  acceptEdit?: (item: CloudV2PromptDelivery) => Promise<InboxEntry>;
+
   async receiveOutbox(item: CloudV2PromptDelivery, signal?: AbortSignal): Promise<InboxEntry> {
     const { payload, receipt } = item;
     if (receipt.workspaceId !== this.scope.workspace.id || receipt.chatId !== payload.chatId || receipt.userMessageId !== payload.userMessageId)
       throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This message belongs to another workspace.");
+    if (payload.userMessageId.startsWith("edit-v1-") && !this.store.receipt(payload.chatId, `outbox:${payload.userMessageId}`)) {
+      this.assertAdmission(signal);
+      if (!this.acceptEdit || this.config.botParent || payload.planReview || payload.mode === "steer" ||
+          this.store.metadata(payload.chatId)?.chat?.agentId !== payload.agentId)
+        throw new WorkspaceError("VALIDATION_FAILED", "This message is no longer available.");
+      return this.acceptEdit(item);
+    }
     for (;;) {
       await this.afterMutation(payload.chatId, signal);
       const epoch = this.mutationEpochs.get(payload.chatId) ?? 0;
@@ -480,13 +514,13 @@ export class Agents {
 
   private async admitOutbox(item: CloudV2PromptDelivery, signal?: AbortSignal): Promise<InboxEntry> {
     const { payload } = item;
-    if (this.config.botParent && (!this.botParent || payload.planReview || payload.bubble?.attachments?.length ||
+    if (this.config.botParent && (!this.botParent || payload.planReview || payload.speed !== undefined || payload.bubble?.attachments?.length ||
         !validBotPrompt(this.config, payload.chatId, payload.agentId, payload.prompt, payload)))
       throw new WorkspaceError("invalid-params", "Invalid Bot parent delivery.");
     const reviewer = this.acting ? item.senderUserId : undefined;
     if (payload.planReview) {
       if (this.config.agentInteractions !== 1 || payload.agentId !== "claude" || payload.mode !== "prompt" ||
-          payload.permissionMode !== undefined || payload.model !== undefined || payload.effort !== undefined ||
+          payload.permissionMode !== undefined || payload.model !== undefined || payload.effort !== undefined || payload.speed !== undefined ||
           payload.prompt.length !== 1 || payload.prompt[0]?.type !== "text")
         throw new WorkspaceError("invalid-params", "Invalid Cloud plan review action.");
       if (this.acting && !reviewer) throw new WorkspaceError("session-expired", "This plan is no longer waiting for your review.");
@@ -505,6 +539,7 @@ export class Agents {
     await this.open({ id: "outbox", send: async () => {} }, createMessage({ type: "AGENT_NEW_SESSION", source: "browser",
       chatId: payload.chatId, agentId: payload.agentId, cwd: this.scope.root, workspaceId: this.scope.workspace.id,
       env: { ...(this.config.botParent ? { ZEROS_PERMISSION_MODE: "plan", ZEROS_FAST_MODE: this.config.botParent.fast ? "1" : "0" } : {}),
+        ...(payload.speed !== undefined ? { ZEROS_FAST_MODE: payload.speed === "fast" ? "1" : "0" } : {}),
         ...(payload.model ? { [MODEL_ENV[payload.agentId]]: payload.model } : {}), ...(payload.effort ? { ZEROS_THINKING_EFFORT: payload.effort } : {}) },
     }), true, signal, { ...(item.sessionName?.trim() ? { title: item.sessionName.trim() } : {}) });
     const route = this.chats.get(payload.chatId)!;
@@ -531,10 +566,11 @@ export class Agents {
     }
     if (!route || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering) return;
     const next = this.store.outboxEntries(chatId).find(({ entry }) => entry.state === "queued" && entry.outbox?.acknowledged)?.entry;
-    const matchesActiveMode = () => next?.outbox?.permissionMode === undefined || next.outbox.permissionMode === route.activePermissionMode;
+    const matchesActiveSettings = () => !!next?.outbox && next.outbox.model === route.model && next.outbox.effort === route.effort &&
+      (next.speed === undefined || next.speed === route.active?.speed && next.speed === route.activeSpeed && matchesSpeed(route, next)) &&
+      (next.outbox.permissionMode === undefined || next.outbox.permissionMode === route.activePermissionMode);
     if (!this.config.botParent && route.active && route.nativeRunning && next?.outbox?.mode === "steer" && !next.outbox.steerDeclined &&
-        next.outbox.model === route.model && next.outbox.effort === route.effort &&
-        matchesActiveMode() && !route.interactions?.blocking) {
+        matchesActiveSettings() && !route.interactions?.blocking) {
       const active = route.active, stopping = route.stopping;
       route.outboxSteering = (async () => {
         const content = await preparePromptFiles(this.scope, next.prompt);
@@ -553,7 +589,7 @@ export class Agents {
         if (assigned) {
           const joined = !this.acting || await this.leaseSteer(route, entry, assigned);
           if (route.closed || stopping !== route.stopping) outcome = "interrupted";
-          else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveMode() || route.interactions?.blocking) outcome = "queued";
+          else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveSettings() || route.interactions?.blocking) outcome = "queued";
           else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)));
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
@@ -587,7 +623,7 @@ export class Agents {
     route.stopping++; route.stopInFlight = (route.stopInFlight ?? 0) + 1;
     if (active) active.cancelRequested = true;
     const tools = this.stopWorkspaceTools(route);
-    const stopped = Promise.all([route.interactions?.dismiss(INPUT_CANCELLED),
+    const stopped = Promise.all([route.commandOutput?.flush(), route.interactions?.dismiss(INPUT_CANCELLED),
       route.driver?.stopRoute ? route.driver.stopRoute() : route.driver?.interrupt(), tools]);
     void stopped.catch(() => {});
     try {
@@ -595,6 +631,7 @@ export class Agents {
       if (!active?.outbox) await this.store.stop(chatId);
       await stopped;
       if (running) await route.pumping;
+      await this.drainOutput(route);
     } finally { route.stopInFlight--; }
     this.resumeOutbox(chatId);
   }
@@ -650,8 +687,8 @@ export class Agents {
           const userId = this.acting ? client.userId : undefined;
           if (this.acting && (!userId || userId !== route.context?.lease.userId || route.context.ended || !this.contexts?.live(route.context.id)))
             throw new WorkspaceError("session-expired", "This request is no longer waiting for your answer.");
-          if (message.type === "AGENT_QUESTION_RESPONSE") await route.interactions.reply("question", message.questionId, message.response, message.nativeRequestId, userId);
-          else await route.interactions.reply("permission", message.permissionId, message.response, undefined, userId);
+          if (message.type === "AGENT_QUESTION_RESPONSE") await route.interactions.reply("question", message.questionId, message.response, message.nativeRequestId, userId, message.id, client.mcpFormFields);
+          else await route.interactions.reply("permission", message.permissionId, message.response, undefined, userId, message.id);
           await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: message.id,
             op: message.type, result: { accepted: true } }));
           return;
@@ -744,6 +781,9 @@ export class Agents {
           while (route.opening) await route.opening;
           this.assertCurrent(route);
           if (route.configRevision !== revision) return;
+          // The picker is already saved for the next message. Keep the current
+          // driver unchanged through begin, adapter startup and native retries.
+          if (route.active?.speed !== undefined) { route.deferredConfig = true; return; }
           // Apply the latest snapshot after any opening driver is ready.
           // Only typed selections cross; credentials and arbitrary caller
           // environment never replace worker configuration. Each driver owns
@@ -754,7 +794,7 @@ export class Agents {
             ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}) });
           return;
         }
-        case "AGENT_COMPACT": return await this.compact(message);
+        case "AGENT_COMPACT": return await this.compact(message, client);
         case "AGENT_STOP_BACKGROUND_TASK": {
           const route = this.route(message);
           // Background tasks live in the driver's process; without one none remain.
@@ -839,11 +879,11 @@ export class Agents {
     this.routes.delete(route.id);
     return route.retiring = (async () => {
       // Native abort cannot wait for a held input receipt to become durable.
-      await Promise.all([route.interactions?.dismiss(reason), route.driver?.dispose()]);
+      await Promise.all([route.commandOutput?.flush(), route.interactions?.dismiss(reason), route.driver?.dispose()]);
       await route.preparing?.catch(() => {});
       await route.opening?.catch(() => {});
       await route.pumping;
-      await route.events;
+      await this.drainOutput(route);
       await tools;
     })();
   }
@@ -997,9 +1037,14 @@ export class Agents {
     const chat = this.store.metadata(chatId)!.chat!;
     const session = { sessionId: route.id, executionId: route.id, ...(this.config.agentInteractions === 1 ? { modes: cloudSessionModes(agentId, route.permissionMode ?? "bypass") } : {}), ...(chat.providerBinding ? { providerBinding: chat.providerBinding } : {}), ...(route.background ? { backgroundTasks: route.background } : {}),
       ...(route.resumedFresh && message.type !== "AGENT_NEW_SESSION" ? { resumedFresh: true } : {}) };
-    if (message.type === "AGENT_NEW_SESSION") await client.send(createMessage({ type: "AGENT_SESSION_CREATED", source: "engine", requestId: message.id, agentId, session, initialize: this.initialized(agentId) }));
+    const compact = client.contextCompact ? { canCompact: !this.acting && !!route.driver?.compact && !route.compacting &&
+      !route.interactions?.runtimeBusy && !this.store.hasQueued(route.chatId) && !this.compactBusy(route) && this.hasCompactSession(route) &&
+      this.store.history(route.chatId).some(row => row.kind === "text") } : {};
+    if (message.type === "AGENT_NEW_SESSION") await client.send(createMessage({ type: "AGENT_SESSION_CREATED", source: "engine", requestId: message.id, agentId, session, ...compact, initialize: this.initialized(agentId) }));
     else await client.send(createMessage({ type: "AGENT_SESSION_LOADED", source: "engine", requestId: message.id, agentId,
-      sessionId: route.id, executionId: route.id, response: session, promptActive: !!route.active,
+      sessionId: route.id, executionId: route.id, response: session, ...compact, promptActive: !!route.active,
+      ...(route.active && this.acting && route.context && !route.context.ended && this.contexts?.live(route.context.id)
+        ? { actingUserId: route.context.lease.userId } : {}),
       ...(route.active ? { activeTurnStartedAt: route.active.startedAt, promptId: route.active.promptId } : {}) }));
     // Delivered once: a later binding update must not ask for the replay again.
     if ("resumedFresh" in session) route.resumedFresh = false;
@@ -1023,9 +1068,9 @@ export class Agents {
     if (unavailable) throw Object.assign(new Error(cloudFailureMessage(unavailable)), { cloud: unavailable });
     if (route.opening) return route.opening;
     const login = config.agents[route.agentId];
-    // Personal MCP sign-in changes readiness without changing the shared
-    // server definition. Reopen between turns after that pushed revision.
-    const shared = [login, this.config.mcpServers ?? [], this.config.mcpServers?.length ? this.config.loginRevision : undefined, this.config.agentInteractions, this.config.codeReview];
+    // Reopen idle drivers on revision changes. Personal MCP readiness can also change without changing the login.
+    const pinRevision = route.agentId === "claude" || route.agentId === "codex" || this.config.mcpServers?.length;
+    const shared = [login, this.config.mcpServers ?? [], pinRevision ? config.loginRevision : undefined, this.config.agentInteractions, this.config.codeReview];
     const key = JSON.stringify(context ? [...shared, context.id] : shared);
     if (!this.config.botParent && route.driver && route.login === key && !route.driver.closed) return;
     if (!login) throw new WorkspaceError("auth-required", "Connect this agent before sending a message.");
@@ -1038,6 +1083,8 @@ export class Agents {
       await route.interactions?.dismiss(INPUT_CANCELLED);
       await tools;
       route.unsubscribe?.();
+      await route.commandOutput?.flush();
+      route.commandOutput = undefined;
       route.mcpExecutionId = undefined;
       await route.driver?.dispose();
       // An idle close detached its driver at once; its app-server must exit before another resumes the same thread.
@@ -1093,7 +1140,7 @@ export class Agents {
         if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(notification.update.sessionUpdate)) route.answered = true;
         if (notification.update.sessionUpdate === "error_notice" && notification.update.severity === "error" && !notification.update.recoverable) {
           const update = notification.update;
-          const failure = providerFailure(route.agentId, { code: update.code, message: update.message, cloud: update.cloud }, "prompt", update.turnFailure?.kind ?? update.failureKind);
+          const failure = providerFailure(route.agentId, { code: update.code, message: update.message, cloud: update.cloud, limitResetsAt: update.limitResetsAt }, "prompt", update.turnFailure?.kind ?? update.failureKind);
           noticeCode = failure.providerCode;
           const code = update.code === "claude-background-failed" || update.code === "claude-background-transport-closed" ? update.code : failure.cloud ? failure.kind : failure.providerCode ?? failure.kind;
           notification.update = { ...update, message: sanitizeProviderDisplayText(failure.message) || "The turn failed.", code, failureKind: failure.kind,
@@ -1110,7 +1157,7 @@ export class Agents {
         if (active && notification.update.sessionUpdate === "error_notice" && !notification.update.parentToolId &&
             !notification.update.recoverable && notification.update.severity === "error" &&
             (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = {
-          ...providerFailure(route.agentId, { code: notification.update.code, message: notification.update.message, cloud: notification.update.cloud }, "prompt", notification.update.failureKind),
+          ...providerFailure(route.agentId, { code: notification.update.code, message: notification.update.message, cloud: notification.update.cloud, limitResetsAt: notification.update.limitResetsAt }, "prompt", notification.update.failureKind),
           ...(noticeCode ? { providerCode: noticeCode } : {}) };
         let backgroundTurnId: string | undefined;
         if (notification.update.sessionUpdate === "workflow_progress_update") {
@@ -1214,14 +1261,15 @@ export class Agents {
           if (!this.botParent || context || route.chatId !== parent.chatId || !active?.outbox || route.permissionMode !== "plan" || route.agentId === "codex")
             throw new WorkspaceError("invalid-params", "Invalid Bot turn.");
           const turn = { chatId: route.chatId, userMessageId: active.userMessageId, deliveryId: active.outbox.deliveryId };
-          route.workspaceTools = await this.botParent.mcp.admit(executionId, new BotParentTools(this.botParent, turn, assertToolsCurrent, () => {
+          route.botTools = new BotParentTools(this.botParent, turn, assertToolsCurrent, () => {
             assertToolsCurrent();
             const current = route.active;
             if (!route.nativeRunning || route.activePermissionMode !== "plan" || route.cancelling || current?.cancelRequested ||
                 current?.userMessageId !== turn.userMessageId || current.outbox?.deliveryId !== turn.deliveryId ||
                 !current.outbox.dispatchId || current.outbox.epoch !== this.store.deliveryEpoch(turn.chatId))
               throw new WorkspaceError("session-expired", "Bot delivery ended.");
-          }));
+          });
+          route.workspaceTools = await this.botParent.mcp.admit(executionId, route.botTools);
         } else route.workspaceTools = await this.workspaceToolFactory?.({ coordination, agentId: route.agentId, conversationId: route.chatId, executionId, nativeExecutionId: route.id,
           assertCurrent: assertToolsCurrent, assertExecutionCurrent });
         assertToolsCurrent();
@@ -1235,10 +1283,24 @@ export class Agents {
         const native = await driver.open({ ...(parent ? {
           botParent: parent.projectless ? "projectless" : true, cwd: this.botParent!.directory, sessionId: route.id, model: route.model, effort: route.effort,
           fast: parent.fast, modeId: "plan", mcpServers: route.workspaceTools!.servers,
+          ...(route.agentId === "claude" ? { botReplyReminder: () =>
+            route.driver === driver && !this.lifetime.signal.aborted && !route.turnFailureNotice
+              ? route.botTools?.takeReminder() : undefined } : {}),
         } : { ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review,
-          ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
+          ...reviewOptions(this.config.workspace.behavior), sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.active?.speed ? route.active.speed === "fast" : route.fast, speed: route.active?.speed ?? route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
+          onPlanUsage: reading => {
+            if (route.closed || route.driver !== driver || reading.provider !== route.agentId || context?.ended) return;
+            // A shared lease pins its own credential. The server checks its context against
+            // the current payer and connection, even if another provider changed the revision.
+            if (context && (!this.acting || route.context !== context || !this.contexts?.live(context.id))) return;
+            const current = this.config.agents.claude;
+            const samePrivateLogin = !this.acting && "oauthToken" in login && current &&
+              "oauthToken" in current && current.oauthToken === login.oauthToken;
+            const loginRevision = context || samePrivateLogin ? this.config.loginRevision : config.loginRevision;
+            this.reportPlanUsage?.({ ...reading, loginRevision, ...(context && { contextId: context.id }) });
+          },
           onCodexCatalog: models => {
             if (!context && !this.acting && catalogRevision === this.config.loginRevision && !route.closed && route.driver === driver)
               this.codexCatalog = models;
@@ -1253,8 +1315,8 @@ export class Agents {
             : this.zeros ? { zerosEnvironment: this.zeros.variables(route.chatId) } : {}),
           ...(mcpServers || route.workspaceTools ? { mcpServers: { ...mcpServers, ...route.workspaceTools?.servers } } : {}),
           ...(this.config.agentInteractions === 1 ? { modeId: cloudModeId(route.agentId, route.permissionMode ?? "bypass"),
-            onQuestion: (request, signal) => interactions!.question(withMcpFormSource(request, route.mcpServers,
-              (context ? context.lease.mcpServers : this.config.mcpServers) ?? []), signal),
+            onQuestion: (request, signal, form) => interactions!.question(withMcpFormSource(request, route.mcpServers,
+              (context ? context.lease.mcpServers : this.config.mcpServers) ?? []), signal, form),
             onPermission: (request, signal) => interactions!.permission(request, signal) } : {}),
           onTiming: stage => {
             if (!route.closed && this.chats.get(route.chatId) === route && route.driver === driver)
@@ -1265,7 +1327,12 @@ export class Agents {
           ...("oauthToken" in login ? { oauthToken: login.oauthToken } : "apiKey" in login
             ? { apiKey: login.apiKey } : { proxy: { baseUrl: login.baseUrl, token: login.token } }) });
         if (route.closed) { await driver.dispose(); throw new WorkspaceError("session-expired", "This execution has ended."); }
-        if (native.resumedFresh) route.resumedFresh = true;
+        // Only the control plane can tell whether a Codex proxy uses an API key. Opening it supplies no numbers.
+        if (!parent && (route.agentId === "codex" || (route.agentId === "claude" && "apiKey" in login))) {
+          this.reportPlanUsage?.({ provider: route.agentId, loginRevision: config.loginRevision, ...(context && { contextId: context.id }),
+            observedAt: Date.now(), plan: null, windows: null });
+        }
+        if (native.resumedFresh) { route.resumedFresh = true; route.needsCompactHistory = true; }
         route.idleClosed = false;
         this.markUsed(route);
         // Codex and Cursor can reserve a native session during open. Until a
@@ -1314,22 +1381,35 @@ export class Agents {
     } finally { route.admitting--; }
   }
 
+  private compactBusy(route: Runtime): boolean {
+    return !!(route.admitting || route.active || route.pumping || route.nativeRunning || route.cancelling || route.stopInFlight ||
+      route.outboxSteering || route.steers.size || route.workflowRunning || this.hasBackgroundOrPending(route));
+  }
+
+  private hasCompactSession(route: Runtime): boolean {
+    if (route.needsCompactHistory) return false;
+    const metadata = this.store.metadata(route.chatId);
+    return !!(metadata?.nativeSessionId || metadata?.chat?.providerBinding?.resumeId);
+  }
+
   /** Compact now between turns. The reply is only an AGENT_ERROR; the compaction
    * row reaches every device as ordinary history. */
-  private async compact(message: AgentCompactMessage): Promise<void> {
+  private async compact(message: AgentCompactMessage, client: AppClient): Promise<void> {
     const route = this.route(message);
     // Activated: no driver or credential exists between leased turns.
     if (this.acting) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Compact now is not available in shared cloud workspaces yet.");
     if (route.compacting) return;
-    const busy = () => !!(route.admitting || route.active || route.pumping || route.nativeRunning || route.cancelling || route.stopInFlight ||
-      route.outboxSteering || route.steers.size || route.workflowRunning || this.hasBackgroundOrPending(route));
-    if (busy()) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
-    const metadata = this.store.metadata(route.chatId);
-    if (!metadata?.nativeSessionId && !metadata?.chat?.providerBinding?.resumeId) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
+    if (client.contextCompact && (route.interactions?.runtimeBusy || this.store.hasQueued(route.chatId)))
+      throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
+    if (this.compactBusy(route)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
+    if (!this.hasCompactSession(route)) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
+    if (route.agentId === "cursor" && !client.contextCompact)
+      throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot compact its context in cloud workspaces.");
     await this.ensureDriver(route);
     this.assertCurrent(route);
     if (route.compacting) return;
-    if (busy()) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
+    if (!this.hasCompactSession(route)) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
+    if (this.compactBusy(route)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
     const driver = route.driver;
     if (!driver?.compact) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot compact its context in cloud workspaces.");
     const accepted = driver.compact();
@@ -1381,7 +1461,7 @@ export class Agents {
       return;
     }
     if (route.context) throw tagged(new WorkspaceError("session-expired", "The preceding turn is still retiring."), "context_not_live");
-    const context: NonNullable<Runtime["context"]> = { id: assigned.contextId, lease: await this.lease(route, entry, assigned) };
+    const context: NonNullable<Runtime["context"]> = { id: assigned.contextId, lease: await this.lease(route, entry, assigned), speed: entry.speed };
     route.context = context;
     // Revoked, refused at renewal or expired: the person's turn stops now; the settled turn then retires the context.
     this.contexts?.onEnd(context.id, reason => {
@@ -1574,15 +1654,22 @@ export class Agents {
         try {
           // Hold the background lease through begin. A drain during admission must not replace its driver.
           if (route.context && !this.hasBackgroundOrPending(route)) await this.retireContext(route);
-          if (this.config.botParent && (entry.planReview || !validBotPrompt(this.config, route.chatId, route.agentId, entry.prompt, entry.outbox)))
+          if (this.config.botParent && (entry.planReview || entry.speed !== undefined || !validBotPrompt(this.config, route.chatId, route.agentId, entry.prompt, entry.outbox)))
             throw new WorkspaceError("invalid-params", "Invalid persisted Bot turn.");
           const review = entry.planReview;
           const requestId = entry.requestId;
           if (review) this.store.parkedPlanText(route.chatId, review.id, entry.reviewerUserId);
           const content = entry.outbox && !review ? await preparePromptFiles(this.scope, entry.prompt) : entry.prompt;
-          if (!review && entry.outbox && (route.model !== entry.outbox.model || route.effort !== entry.outbox.effort)) {
-            route.model = entry.outbox.model; route.effort = entry.outbox.effort; route.login = undefined;
-            await this.store.update(route.chatId, draft => { draft.chat!.model = route.model ?? null; draft.chat!.effort = route.effort ?? ""; });
+          if (!review && entry.outbox && (route.model !== entry.outbox.model || route.effort !== entry.outbox.effort ||
+              entry.speed !== undefined && entry.speed !== route.speed)) {
+            if (route.model !== entry.outbox.model || route.effort !== entry.outbox.effort || !matchesSpeed(route, entry)) route.login = undefined;
+            route.model = entry.outbox.model; route.effort = entry.outbox.effort;
+            const speed = entry.speed;
+            if (speed !== undefined) { route.speed = speed; route.fast = speed === "fast"; }
+            await this.store.update(route.chatId, draft => {
+              draft.chat!.model = route.model ?? null; draft.chat!.effort = route.effort ?? "";
+              if (speed !== undefined) { draft.chat!.speed = speed; draft.chat!.fast = speed === "fast"; }
+            });
           }
           if (!review && entry.outbox?.permissionMode !== undefined) {
             const mode = entry.outbox.permissionMode;
@@ -1703,7 +1790,7 @@ export class Agents {
                           completion = driver.prompt(this.withEnvNotice(route, prompt));
                           void completion.catch(() => {});
                           route.permissionMode = mode;
-                          route.nativeRunning = true; route.activePermissionMode = mode;
+                          route.nativeRunning = true; route.activePermissionMode = mode; route.activeSpeed = chatSpeed(route.speed, route.fast);
                         });
                       } catch (error) {
                         if (priorModeId !== effective && route.driver === driver && !route.closed)
@@ -1720,11 +1807,27 @@ export class Agents {
                       route.driver !== reusedDriver || route.modeRevision !== modeRevision || !this.canReuseTurnContext(route, admittedEntry)))
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
                   route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass";
-                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, content))); void completion.catch(() => {});
+                  route.activeSpeed = admittedEntry.speed ?? chatSpeed(route.speed, route.fast);
+                  const history = !this.config.botParent && this.store.replay(route.chatId, admittedEntry.userMessageId);
+                  const replay = history && synthesizeReplayPrompt(history).text;
+                  const first = content[0];
+                  const input = history && first?.type === "text" && isConversationReplayPreamble(first.text) && content.length > 1
+                    ? content.slice(1) : content;
+                  const prompt = replay ? [{ type: "text" as const, text: replay }, ...input] : input;
+                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, prompt)), admittedEntry.speed);
+                  void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
-                  return { completion };
+                  return { completion, replay: !!history };
                 });
-                response = await admission.completion;
+                const prompted = route.driver;
+                try { response = await admission.completion; }
+                finally {
+                  const completed = response?.stopReason === "end_turn" || response?.stopReason === "max_tokens" ||
+                    response?.stopReason === "max_turn_requests";
+                  if (route.driver === prompted && completed) route.needsCompactHistory = false;
+                  if ("replay" in admission && admission.replay && (route.answered || completed && !route.turnFailureNotice))
+                    await this.store.update(route.chatId, draft => { delete draft.replayPending; });
+                }
               }
             }
           }
@@ -1745,7 +1848,12 @@ export class Agents {
         }
         finally {
           route.nativeRunning = false;
-          if (this.config.botParent) await this.retireWorkspaceTools(route);
+          if (this.config.botParent) {
+            await this.retireWorkspaceTools(route);
+            const line = BotParentTools.missingReplyLog(route.botTools);
+            if (line) this.log?.(line);
+            route.botTools = undefined;
+          }
         }
         const endedAt = Date.now();
         // Cancelled after begin, or its lease refused or rejected: no one will retire that context through route.context,
@@ -1754,7 +1862,7 @@ export class Agents {
           void retireContext(this.contexts, begun, failure ? "revoked" : "stop", { personal: this.personal, signal: this.lifetime.signal });
         route.settling = (async () => {
           if (route.interactions?.blocking) await route.interactions.dismiss(INPUT_CANCELLED);
-          await route.events;
+          await this.drainOutput(route);
           await Promise.all([...route.steers.values()]);
           await route.outboxSteering;
           failure = route.turnFailureNotice ?? failure;
@@ -1772,11 +1880,11 @@ export class Agents {
           const notice: SessionNotification | undefined = failure && !route.turnFailureNotice && !entry.cancelRequested && response?.stopReason !== "cancelled"
             ? { sessionId: route.id, update: { sessionUpdate: "error_notice", noticeId: `failure:${entry.userMessageId}`,
                 severity: "error", message: error ?? failure.message, ...(failure.providerCode ? { code: failure.providerCode } : {}),
-                ...(failure.cloud ? { cloud: failure.cloud } : {}), ...(failedAt ? { failureReason: turnFailureFields(failedAt) } : {}),
+                ...(failure.cloud ? { cloud: failure.cloud } : {}), ...(failure.limitResetsAt ? { limitResetsAt: failure.limitResetsAt } : {}), ...(failedAt ? { failureReason: turnFailureFields(failedAt) } : {}),
                 turnFailure: { turnId: entry.userMessageId, kind: failure.kind }, at: Date.now() } }
             : undefined;
           await this.store.finish(route.chatId, entry.requestId, response ? { ...response, userMessageId: entry.userMessageId } : undefined, error, notice,
-            failure && error ? { ...failure, message: error } : failure);
+            failure && error ? { ...failure, message: error } : failure, isModelOverload(failure, native));
           const receipt = this.store.receipt(route.chatId, entry.requestId)!;
           const context = route.context;
           if (context && (context === reusedContext || context.id === begun &&
@@ -1806,6 +1914,7 @@ export class Agents {
           route.turnTiming?.mark("turn_done"); route.turnTiming = undefined;
           await this.turnState(route, entry, ended, stopReason ?? undefined);
           for (const waiter of route.waiters.get(entry.requestId) ?? []) await this.receipt(route, receipt, waiter);
+          if (route.deferredConfig) { route.login = undefined; route.deferredConfig = false; }
           route.waiters.delete(entry.requestId); route.active = undefined; this.activity();
         })();
         await route.settling; route.settling = undefined;
@@ -1851,7 +1960,7 @@ export class Agents {
     await this.stop(route, reason, byPerson, byPerson);
     // Preparation is fenced by stopping/paused; no native turn was admitted.
     // A live turn, however, must retire and persist before its Stop is confirmed.
-    if (running) { await pumping; await route.events; }
+    if (running) { await pumping; await this.drainOutput(route); }
     const receipt = this.store.latestReceipt(route.chatId);
     return receipt?.state === "completed" ? "succeeded"
       : receipt?.state === "failed" || receipt?.state === "interrupted" ? "failed" : "cancelled";
@@ -1865,7 +1974,7 @@ export class Agents {
     const tools = this.stopWorkspaceTools(route);
     // Claim the dismissal first, then interrupt before any provider callback
     // can continue while the control-plane Stop receipt is in flight.
-    const dismissed = route.interactions?.dismiss(reason);
+    const dismissed = Promise.all([route.commandOutput?.flush(), route.interactions?.dismiss(reason, byPerson)]);
     const interrupted = stopBackground && route.driver?.stopRoute ? route.driver.stopRoute() : route.driver?.interrupt();
     void interrupted?.catch(() => {});
     try {
@@ -1980,6 +2089,7 @@ export class Agents {
         route.workflowRunning || route.background?.activity && route.background.activity.state !== "idle") return false;
     return !entry || !!entry.outbox && !entry.planReview && entry.senderUserId === context.lease.userId &&
       entry.outbox.model === route.model && entry.outbox.effort === route.effort &&
+      (entry.speed === undefined ? !!route.login && !route.deferredConfig : entry.speed === context.speed && (route.active === entry || matchesSpeed(route, entry))) &&
       (entry.outbox.permissionMode === undefined || entry.outbox.permissionMode === (route.permissionMode ?? "bypass"));
   }
 
@@ -1992,13 +2102,28 @@ export class Agents {
       (background.tasks.length > 0 && (
         route.driver?.promptRequiresRestart === true ||
         (!!entry?.outbox && (
-          entry.outbox.model !== route.model || entry.outbox.effort !== route.effort ||
+          entry.outbox.model !== route.model || entry.outbox.effort !== route.effort || !matchesSpeed(route, entry) ||
           (entry.outbox.permissionMode !== undefined && entry.outbox.permissionMode !== (route.permissionMode ?? "bypass"))
         ))
       ))
     );
   }
+  // Stop interrupts immediately. Snapshots already received can still be queued
+  // behind earlier writes, so drain those as well before acknowledging the stop.
+  private async drainOutput(route: Runtime): Promise<void> {
+    await route.events;
+    await route.commandOutput?.flush();
+  }
   private update(route: Runtime, notification: SessionNotification): Promise<void> {
+    if (route.agentId !== "codex") return this.broadcastUpdate(route, notification);
+    route.commandOutput ??= new CommandOutput(event => this.broadcastUpdate(route, event), work => {
+      route.events = route.events.then(async () => {
+        if (this.chats.get(route.chatId) === route) await work();
+      }).catch(() => { if (!route.closed) this.cancelForInput(route, INPUT_CANCELLED); });
+    });
+    return route.commandOutput.update(notification);
+  }
+  private broadcastUpdate(route: Runtime, notification: SessionNotification): Promise<void> {
     return this.broadcast(createMessage({ type: "AGENT_SESSION_UPDATE", source: "engine", agentId: route.agentId, executionId: route.id, chatId: route.chatId,
       notification: boundToolNotification(notification) }));
   }

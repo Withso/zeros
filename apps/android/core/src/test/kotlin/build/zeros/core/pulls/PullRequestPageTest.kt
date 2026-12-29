@@ -1,0 +1,848 @@
+package build.zeros.core.pulls
+
+import build.zeros.core.FakeSavedReads
+import build.zeros.core.pulls.FakeGithub.Companion.NEW_HEAD
+import build.zeros.core.pulls.FakeGithub.Companion.check
+import build.zeros.core.pulls.FakeGithub.Companion.checks
+import build.zeros.core.pulls.FakeGithub.Companion.partial
+import build.zeros.core.pulls.FakeGithub.Companion.pull
+import build.zeros.core.pulls.FakeGithub.Companion.review
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import java.time.Duration
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PullRequestPageTest {
+    private val github = FakeGithub()
+
+    private val everything = mapOf("gh.prGet" to 1, "gh.prChecks" to 1, "gh.prReviews" to 1, "gh.prInlineReview" to 1)
+    private val onlyChecks = mapOf("gh.prChecks" to 1)
+    private val nothing = emptyMap<String, Int>()
+
+    private val PullRequestPage.pull get() = checkNotNull(state.value.pull)
+
+    private fun TestScope.open(page: PullRequestPage) =
+        backgroundScope.launch { page.stayCurrent() }.also { runCurrent() }
+
+    private fun TestScope.wait(duration: kotlin.time.Duration): Map<String, Int> {
+        advanceTimeBy(duration)
+        runCurrent()
+        return github.news()
+    }
+
+    @Test
+    fun `it asks as the server wants it, with a minute of patience`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            page.refresh()
+            assertEquals(
+                setOf(
+                    """{"op":"gh.prGet","params":{"prNumber":412}}""",
+                    """{"op":"gh.prChecks","params":{"prNumber":412}}""",
+                    """{"op":"gh.prInlineReview","params":{"prNumber":412}}""",
+                    """{"op":"gh.prReviews","params":{"prNumber":412}}""",
+                ),
+                github.bodies.map { it.toString() }.toSet(),
+            )
+            assertEquals(Duration.ofSeconds(60), github.patience)
+            github.news()
+
+            github.page(backgroundScope, known = null, isOneOfSeveral = true).refresh()
+            assertEquals(
+                """{"op":"gh.prSync","params":{},"repository":"withso/zeros"}""",
+                github.bodies.first().toString(),
+            )
+            assertTrue(github.bodies.all { "repository" in it })
+        }
+
+    @Test
+    fun `what the workspace knows is there before the first answer`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            assertEquals("Working rows", page.pull.title)
+            assertEquals(PullRequestStanding.Open, page.pull.standing)
+            assertNull(page.pull.checks)
+            assertNull(page.pull.merge)
+            assertTrue(page.state.value.isLoading)
+            assertEquals(nothing, github.news())
+        }
+
+    @Test
+    fun aChatReadsOnlyThePullUntilItFindsTheMerge() =
+        runTest {
+            val page = github.page(backgroundScope)
+            page.refreshMerge()
+            assertEquals(mapOf("gh.prGet" to 1), github.news())
+            assertEquals(PullRequestStanding.Open, page.pull.standing)
+            github.pull = FakeGithub.pull(""""state":"merged","mergedAt":1234""")
+            page.refreshMerge()
+            assertEquals(PullRequestStanding.Merged, page.pull.standing)
+            assertEquals(mapOf("gh.prGet" to 1), github.news())
+            page.refreshMerge()
+            assertEquals(nothing, github.news())
+        }
+
+    @Test
+    fun `everything is read and shown`() =
+        runTest {
+            github.checks = checks(check("tests"), check("lint", seconds = 9))
+            github.reviews = "[${review("maya", "approved", 1)}]"
+            val page = github.page(backgroundScope)
+            page.refresh()
+            val state = page.state.value
+            assertFalse(state.isLoading)
+            assertFalse(state.isMissed)
+            assertNull(state.failure)
+            val pull = page.pull
+            assertEquals("Working rows use the run stream", pull.title)
+            assertEquals("https://github.com/withso/zeros/pull/412", pull.url)
+            assertEquals("run-stream" to "main", pull.branch to pull.base)
+            assertEquals(Triple(5, 149, 105), Triple(pull.changedFiles, pull.additions, pull.deletions))
+            assertEquals(PullRequestStanding.ReadyToMerge, pull.standing)
+            assertEquals(true, pull.checks?.areAllPassed)
+            assertEquals(listOf("maya"), pull.reviews?.map { it.name })
+            assertEquals(MergeMethod.Squash, (pull.merge as MergeOffer.Ways).usual)
+            assertNull(pull.fix)
+        }
+
+    @Test
+    fun `the pull request doesn't wait for its checks`() =
+        runTest {
+            github.holds["gh.prChecks"] = CompletableDeferred()
+            val page = github.page(backgroundScope)
+            open(page)
+            assertEquals("Working rows use the run stream", page.pull.title)
+            assertNull(page.pull.checks)
+            assertEquals(PullRequestStanding.Open, page.pull.standing)
+            assertTrue(page.state.value.isLoading)
+            github.holds.getValue("gh.prChecks").complete(Unit)
+            runCurrent()
+            assertEquals(PullRequestStanding.ReadyToMerge, page.pull.standing)
+        }
+
+    @Test
+    fun `it is read every minute while it is on screen, and never else`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            assertEquals(nothing, wait(10.minutes))
+            val screen = open(page)
+            assertEquals(everything, github.news())
+            assertEquals(nothing, wait(59.seconds))
+            assertEquals(everything, wait(1.seconds))
+            assertEquals(everything, wait(60.seconds))
+            screen.cancel()
+            assertEquals(nothing, wait(10.minutes))
+            open(page)
+            assertEquals(everything, github.news())
+        }
+
+    @Test
+    fun `checks are read every 12 seconds while one runs, and all once more when the last one ended`() =
+        runTest {
+            github.checks = checks(check("tests", null))
+            val page = github.page(backgroundScope)
+            open(page)
+            github.news()
+            assertEquals(nothing, wait(11.seconds))
+            assertEquals(onlyChecks, wait(1.seconds))
+            assertEquals(onlyChecks, wait(12.seconds))
+            assertEquals(onlyChecks, wait(12.seconds))
+            assertEquals(onlyChecks, wait(12.seconds))
+            assertEquals(everything, wait(12.seconds))
+            github.checks = checks(check("tests"))
+            assertEquals(everything + ("gh.prChecks" to 2), wait(12.seconds))
+            assertEquals(PullRequestStanding.ReadyToMerge, page.pull.standing)
+            assertEquals(nothing, wait(59.seconds))
+            assertEquals(everything, wait(1.seconds))
+        }
+
+    @Test
+    fun `only the checks may come as a part of them, and then they are read less often`() =
+        runTest {
+            github.checks = checks(check("tests", null), fields = partial())
+            val page = github.page(backgroundScope)
+            open(page)
+            val plain = "workspace-title-code-points"
+            val features = github.features.filterKeys { it in everything }
+            val asks =
+                mapOf<String, String?>("gh.prGet" to plain, "gh.prReviews" to plain, "gh.prInlineReview" to plain)
+            assertEquals(asks + ("gh.prChecks" to "$plain, partial-checks-v1"), features)
+            assertNotNull(page.pull.checks?.missing)
+            github.news()
+            assertEquals(nothing, wait(29.seconds))
+            assertEquals(onlyChecks, wait(1.seconds))
+            assertEquals(everything, wait(30.seconds))
+        }
+
+    @Test
+    fun `a check that waits for a person is read like everything else`() =
+        runTest {
+            github.checks = checks(check("deploy", null, "waiting"))
+            open(github.page(backgroundScope))
+            github.news()
+            assertEquals(nothing, wait(59.seconds))
+        }
+
+    @Test
+    fun `while GitHub works it out, it is asked three times sooner and the last word stays`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            open(page)
+            github.pull = pull(""""mergeableState":"unknown","isMergeable":null""")
+            wait(60.seconds)
+            assertEquals(PullRequestStanding.ReadyToMerge, page.pull.standing)
+            assertEquals(everything, wait(5.seconds))
+            assertEquals(everything, wait(10.seconds))
+            assertEquals(everything, wait(20.seconds))
+            assertEquals(nothing, wait(59.seconds))
+            assertEquals(everything, wait(1.seconds))
+
+            github.pull = pull(""""mergeableState":"unknown","isMergeable":null,"headSha":"$NEW_HEAD"""")
+            wait(60.seconds)
+            assertEquals(PullRequestStanding.Open, page.pull.standing)
+            assertEquals(everything, wait(5.seconds))
+        }
+
+    @Test
+    fun `what is over is read once`() =
+        runTest {
+            github.pull = pull(""""state":"merged","mergedAt":5""")
+            val page = github.page(backgroundScope)
+            open(page)
+            assertEquals(PullRequestStanding.Merged, page.pull.standing)
+            assertNull(page.pull.merge)
+            assertNull(page.pull.fix)
+            github.news()
+            assertEquals(nothing, wait(60.minutes))
+            page.refresh()
+            assertEquals(everything, github.news())
+        }
+
+    @Test
+    fun `without a connection everything stays and is tried again soon`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            open(page)
+            val before = page.pull
+            github.isOnline = false
+            wait(60.seconds)
+            assertEquals(before, page.pull)
+            assertTrue(page.state.value.isMissed)
+            assertEquals(PullRequestFailure.Missed, page.state.value.failure)
+            assertEquals(nothing, wait(4.seconds))
+            assertEquals(everything, wait(1.seconds))
+            assertEquals(everything, wait(10.seconds))
+            assertEquals(everything, wait(20.seconds))
+            assertEquals(everything, wait(40.seconds))
+            assertEquals(everything, wait(60.seconds))
+            github.isOnline = true
+            assertEquals(everything, wait(60.seconds))
+            assertFalse(page.state.value.isMissed)
+            assertNull(page.state.value.failure)
+            assertEquals(nothing, wait(59.seconds))
+        }
+
+    @Test
+    fun `a server in trouble is asked less and less`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            github.refuse("gh.prGet", 502, "github_unavailable", times = 5)
+            open(page)
+            github.news()
+            assertEquals(PullRequestFailure.Missed, page.state.value.failure)
+            assertEquals("Working rows", page.pull.title)
+            for (minutes in listOf(1, 2, 4, 5)) {
+                assertEquals(nothing, wait(minutes.minutes - 1.seconds))
+                assertEquals(everything, wait(1.seconds))
+            }
+            wait(5.minutes)
+            assertNull(page.state.value.failure)
+        }
+
+    @Test
+    fun `checks alone can be missed, and are never called ready then`() =
+        runTest {
+            github.refuse("gh.prChecks", 502)
+            val page = github.page(backgroundScope)
+            page.refresh()
+            assertNull(page.pull.checks)
+            assertEquals(PullRequestStanding.Open, page.pull.standing)
+            assertNull(page.state.value.failure)
+            page.refresh()
+            assertEquals(PullRequestStanding.ReadyToMerge, page.pull.standing)
+
+            github.refuse("gh.prChecks", 502)
+            page.refresh()
+            assertNotNull(page.pull.checks)
+            assertTrue(page.state.value.isMissed)
+        }
+
+    @Test
+    fun `checks of older commits are gone with them`() =
+        runTest {
+            github.checks = checks(check("tests"))
+            val page = github.page(backgroundScope)
+            page.refresh()
+            github.pull = pull(""""headSha":"$NEW_HEAD"""")
+            github.refuse("gh.prChecks", 502)
+            page.refresh()
+            assertNull(page.pull.checks)
+            assertEquals(PullRequestStanding.Open, page.pull.standing)
+        }
+
+    @Test
+    fun `reasons are told apart`() =
+        runTest {
+            val reasons =
+                mapOf(
+                    "github_connection_required" to PullRequestFailure.NoConnection,
+                    "github_sso_required" to PullRequestFailure.NoConnection,
+                    "github_cloud_access_denied" to PullRequestFailure.NoAccess,
+                    "github_repository_unavailable" to PullRequestFailure.NoAccess,
+                    "something_new" to PullRequestFailure.Missed,
+                )
+            for ((code, failure) in reasons) {
+                val page = github.page(backgroundScope)
+                github.refuse("gh.prGet", 403, code)
+                page.refresh()
+                assertEquals(failure, page.state.value.failure, code)
+            }
+        }
+
+    @Test
+    fun `a branch without a pull request has nothing to show`() =
+        runTest {
+            github.pull = null
+            val page = github.page(backgroundScope, known = null)
+            page.refresh()
+            assertEquals(PullRequestFailure.NotFound, page.state.value.failure)
+            assertNull(page.state.value.pull)
+            github.pull = pull()
+            page.refresh()
+            assertNull(page.state.value.failure)
+            assertEquals(412, page.pull.number)
+        }
+
+    @Test
+    fun `a branch with another pull request shows that one`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            page.refresh()
+            github.pull = pull(""""number":500""")
+            github.refuse("gh.prGet", 409, "github_pr_identity_changed")
+            page.refresh()
+            assertEquals(500, page.pull.number)
+            assertNull(page.state.value.failure)
+
+            github.pull = null
+            page.refresh()
+            assertEquals(PullRequestFailure.NotFound, page.state.value.failure)
+            assertNull(page.state.value.pull)
+        }
+
+    @Test
+    fun `checks and reviews of the next pull request don't stand below the last one`() =
+        runTest {
+            github.checks = checks(check("tests"))
+            github.reviews = "[${review("maya", "approved", 1)}]"
+            val page = github.page(backgroundScope)
+            page.refresh()
+            val before = page.pull
+
+            github.pull = pull(""""number":500,"headSha":"$NEW_HEAD"""")
+            github.checks = checks(check("tests", "failure"))
+            github.reviews = "[${review("noor", "approved", 2)}]"
+            github.refuse("gh.prGet", 409, "github_pr_identity_changed")
+            github.refuse("gh.prGet", 502)
+            page.refresh()
+            assertEquals(before, page.pull)
+            assertTrue(page.state.value.isMissed)
+
+            page.refresh()
+            assertEquals(500, page.pull.number)
+            assertEquals(
+                listOf(CheckOutcome.Failed),
+                page.pull.checks
+                    ?.all
+                    ?.map { it.outcome },
+            )
+            assertEquals(listOf("noor"), page.pull.reviews?.map { it.name })
+        }
+
+    @Test
+    fun `an answer about another pull request isn't taken`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            github.pull = pull(""""number":500""")
+            page.refresh()
+            assertEquals(412, page.pull.number)
+            assertEquals(PullRequestFailure.Missed, page.state.value.failure)
+        }
+
+    @Test
+    fun `a workspace that is gone takes its pull request along`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            page.refresh()
+            github.refuse("gh.prGet", 404, "not_found")
+            page.refresh()
+            assertNull(page.state.value.pull)
+            assertEquals(PullRequestFailure.NotFound, page.state.value.failure)
+        }
+
+    @Test
+    fun `who may only look asks nothing`() =
+        runTest {
+            val page = github.page(backgroundScope, isViewOnly = true)
+            open(page)
+            page.refresh()
+            page.merge(MergeMethod.Squash, PullRequestRevision(412, "a", "main", "b", connection = null))
+            assertEquals(nothing, wait(60.minutes))
+            assertTrue(page.state.value.isViewOnly)
+            assertFalse(page.state.value.isLoading)
+            assertEquals("Working rows", page.pull.title)
+        }
+
+    @Test
+    fun `who may only look from now on is told so by the server`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            for (op in everything.keys) github.refuse(op, 409, "workspace_read_only")
+            open(page)
+            assertTrue(page.state.value.isViewOnly)
+            assertNull(page.state.value.failure)
+            github.news()
+            assertEquals(nothing, wait(60.minutes))
+        }
+
+    @Test
+    fun `who may only look from now on is offered nothing any more`() =
+        runTest {
+            for (check in listOf(check("tests"), check("tests", "failure"))) {
+                github.checks = checks(check)
+                val page = github.page(backgroundScope)
+                page.refresh()
+                assertTrue(page.pull.merge != null || page.pull.fix != null)
+                for (op in everything.keys) github.refuse(op, 409, "workspace_read_only")
+                page.refresh()
+                assertTrue(page.state.value.isViewOnly)
+                assertNull(page.pull.merge)
+                assertNull(page.pull.fix)
+                assertNull(page.pull.checks)
+                assertNull(page.pull.reviews)
+                assertEquals("Working rows use the run stream", page.pull.title)
+            }
+        }
+
+    @Test
+    fun `who may only look when the merge begins is told so`() =
+        runTest {
+            val page = ready()
+            github.refuse("gh.prGet", 409, "workspace_read_only", times = 2)
+            page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            assertEquals(MergeFailure.NoPermission, page.state.value.mergeFailure)
+            assertTrue(page.state.value.isViewOnly)
+            assertNull(page.pull.merge)
+        }
+
+    @Test
+    fun `reads never overlap and nobody gets an older one`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            github.holds["gh.prGet"] = CompletableDeferred()
+            open(page)
+            val pulls = List(3) { launch { page.refresh() } }
+            runCurrent()
+            assertEquals(everything, github.news())
+            github.holds.remove("gh.prGet")?.complete(Unit)
+            pulls.forEach { it.join() }
+            assertEquals(everything, github.news())
+            assertEquals(nothing, wait(59.seconds))
+        }
+
+    @Test
+    fun `a failed check opens its last lines`() =
+        runTest {
+            github.checks =
+                checks(check("tests", "failure"), check("lint", "failure", fields = ""","rerunnable":false"""))
+            github.log = """{"log":"one\ntwo\n","truncated":true}"""
+            val page = github.page(backgroundScope)
+            page.refresh()
+            github.news()
+            val (tests, lint) = checkNotNull(page.pull.checks).all
+            assertEquals(CheckLog.Lines(listOf(CheckLogLine("one"), CheckLogLine("two"))), page.log(tests))
+            assertEquals(
+                """{"op":"gh.prCheckLog","params":{"prNumber":412,"checkRunId":1}}""",
+                github.bodies.single().toString(),
+            )
+            github.log = """{"log":null,"truncated":true}"""
+            assertEquals(CheckLog.TooLong, page.log(tests))
+            github.refuse("gh.prCheckLog", 404, "github_check_unavailable")
+            assertEquals(CheckLog.Missed, page.log(tests))
+            assertEquals(CheckLog.Missed, page.log(lint))
+        }
+
+    @Test
+    fun `conflicts and failed checks are offered to the agent`() =
+        runTest {
+            github.pull = pull(""""mergeableState":"dirty"""")
+            github.checks = checks(check("tests", "failure"), check("lint"))
+            val page = github.page(backgroundScope)
+            page.refresh()
+            assertEquals(PullRequestStanding.NeedsAttention, page.pull.standing)
+            assertTrue(page.pull.hasConflicts)
+            val failed = checkNotNull(page.pull.checks).all.take(1)
+            assertEquals(PullRequestFix(412, "run-stream", "main", hasConflicts = true, failed), page.pull.fix)
+        }
+
+    // Merging
+
+    private fun PullRequestPage.saw() = (pull.merge as MergeOffer.Ways).revision
+
+    private fun merges() = github.bodies.filter { "gh.prMerge" in it.toString() }
+
+    private suspend fun TestScope.ready(saved: FakeSavedReads = FakeSavedReads()): PullRequestPage =
+        github.page(backgroundScope, saved = saved).also {
+            it.refresh()
+            github.news()
+        }
+
+    @Test
+    fun `it merges exactly what was seen`() =
+        runTest {
+            val page = ready()
+            page.merge(MergeMethod.Squash, page.saw())
+            assertTrue(page.state.value.isMerging)
+            runCurrent()
+            assertEquals(PullRequestStanding.Merged, page.pull.standing)
+            assertNull(page.pull.merge)
+            assertFalse(page.state.value.isMerging)
+            assertNull(page.state.value.mergeFailure)
+            assertEquals(1, github.merges)
+            assertEquals(
+                """{"prNumber":412,"headSha":"${FakeGithub.HEAD}","baseSha":"${FakeGithub.BASE}","method":"squash"}""",
+                merges().single()["params"].toString(),
+            )
+            assertEquals("kept", (merges().single()["expected"] as JsonObject)["later"].toString().trim('"'))
+        }
+
+    @Test
+    fun `new commits are shown instead of merged`() =
+        runTest {
+            val page = ready()
+            val saw = page.saw()
+            github.pull = pull(""""headSha":"$NEW_HEAD","title":"Now with more"""")
+            page.merge(MergeMethod.Squash, saw)
+            runCurrent()
+            assertEquals(emptyList(), merges())
+            assertEquals(MergeFailure.Changed, page.state.value.mergeFailure)
+            assertEquals("Now with more", page.pull.title)
+            assertFalse(page.state.value.isMerging)
+
+            page.merge(MergeMethod.Squash, page.saw())
+            assertNull(page.state.value.mergeFailure)
+            runCurrent()
+            assertEquals(1, github.merges)
+        }
+
+    @Test
+    fun `another branch at the same commit is not merged into`() =
+        runTest {
+            val page = ready()
+            val saw = page.saw()
+            github.pull = pull(""""baseBranch":"release"""")
+            page.merge(MergeMethod.Squash, saw)
+            runCurrent()
+            assertEquals(emptyList(), merges())
+            assertEquals(MergeFailure.Changed, page.state.value.mergeFailure)
+            assertEquals("release", page.pull.base)
+
+            page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            assertEquals(1, github.merges)
+        }
+
+    @Test
+    fun `another pull request with the same commits is not merged instead`() =
+        runTest {
+            val page = ready()
+            val saw = page.saw()
+            github.pull = pull(""""number":500""")
+            github.refuse("gh.prGet", 409, "github_pr_identity_changed")
+            page.refresh()
+            assertEquals(500, page.pull.number)
+            page.merge(MergeMethod.Squash, saw)
+            runCurrent()
+            assertEquals(emptyList(), merges())
+            assertEquals(MergeFailure.Changed, page.state.value.mergeFailure)
+        }
+
+    @Test
+    fun `another GitHub account doesn't merge what the first one saw`() =
+        runTest {
+            val page = ready()
+            github.connection = "connection-2"
+            page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            assertEquals(emptyList(), merges())
+            assertEquals(MergeFailure.OtherConnection, page.state.value.mergeFailure)
+        }
+
+    @Test
+    fun `what the server refuses is said and read again`() =
+        runTest {
+            val reasons =
+                mapOf(
+                    "github_pr_changed" to MergeFailure.Changed,
+                    "github_authorization_changed" to MergeFailure.OtherConnection,
+                    "github_merge_blocked" to MergeFailure.Blocked,
+                    "github_cloud_write_denied" to MergeFailure.NoPermission,
+                    "github_connection_required" to MergeFailure.NoConnection,
+                    "something_new" to MergeFailure.NotMerged,
+                )
+            for ((code, failure) in reasons) {
+                val page = ready()
+                github.refuse("gh.prMerge", 409, code)
+                page.merge(MergeMethod.Squash, page.saw())
+                runCurrent()
+                assertEquals(failure, page.state.value.mergeFailure, code)
+                assertEquals(1, merges().size)
+                assertEquals("gh.prMerge", github.asked[1])
+                assertTrue("gh.prGet" in github.asked.drop(2))
+                assertFalse(page.state.value.isMerging)
+            }
+            assertEquals(0, github.merges)
+        }
+
+    @Test
+    fun `a merge whose answer got lost is looked up and not done twice`() =
+        runTest {
+            val page = ready()
+            github.lost += "gh.prMerge"
+            page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            assertEquals(PullRequestStanding.Merged, page.pull.standing)
+            assertNull(page.state.value.mergeFailure)
+            assertEquals(1, merges().size)
+            assertEquals(1, github.merges)
+        }
+
+    @Test
+    fun `a server that takes its time with a merge is looked at for half a minute`() =
+        runTest {
+            val page = ready()
+            github.refuse("gh.prMerge", null)
+            page.merge(MergeMethod.Squash, page.saw())
+            wait(5.seconds)
+            assertTrue(page.state.value.isMerging)
+            page.merge(MergeMethod.Squash, page.saw())
+            github.pull = pull(""""state":"merged","mergedAt":5""")
+            wait(10.seconds)
+            assertEquals(PullRequestStanding.Merged, page.pull.standing)
+            assertNull(page.state.value.mergeFailure)
+        }
+
+    @Test
+    fun `a merge that never reached the server can be tried again`() =
+        runTest {
+            val page = ready()
+            github.refuse("gh.prMerge", null)
+            page.merge(MergeMethod.Squash, page.saw())
+            wait(40.seconds)
+            assertEquals(MergeFailure.NotMerged, page.state.value.mergeFailure)
+            assertFalse(page.state.value.isMerging)
+            page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            assertEquals(1, github.merges)
+        }
+
+    @Test
+    fun `nobody claims to know what became of a merge without a connection`() =
+        runTest {
+            val page = ready()
+            github.refuse("gh.prGet", 502)
+            // The look before the merge fails, so nothing is sent.
+            page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            assertEquals(MergeFailure.NotMerged, page.state.value.mergeFailure)
+            assertEquals(emptyList(), merges())
+
+            val hold = CompletableDeferred<Unit>()
+            github.holds["gh.prMerge"] = hold
+            page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            github.isOnline = false
+            hold.complete(Unit)
+            wait(40.seconds)
+            assertEquals(MergeFailure.Unknown, page.state.value.mergeFailure)
+
+            // It was merged, and the next try finds that out before it sends anything.
+            github.isOnline = true
+            github.holds.clear()
+            github.news()
+            page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            assertEquals(PullRequestStanding.Merged, page.pull.standing)
+            assertNull(page.state.value.mergeFailure)
+            assertEquals(emptyList(), merges())
+            assertEquals(1, github.merges)
+        }
+
+    @Test
+    fun `an early look that finds it open is not the last word`() =
+        runTest {
+            val page = ready()
+            github.refuse("gh.prMerge", null)
+            page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            github.isOnline = false
+            wait(40.seconds)
+            assertEquals(MergeFailure.Unknown, page.state.value.mergeFailure)
+        }
+
+    @Test
+    fun `a merge that is found out later leaves no doubt behind`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            open(page)
+            github.refuse("gh.prMerge", null)
+            page.merge(MergeMethod.Squash, page.saw())
+            wait(40.seconds)
+            assertEquals(MergeFailure.NotMerged, page.state.value.mergeFailure)
+            github.pull = pull(""""state":"merged","mergedAt":5""")
+            wait(60.seconds)
+            assertEquals(PullRequestStanding.Merged, page.pull.standing)
+            assertNull(page.state.value.mergeFailure)
+        }
+
+    @Test
+    fun `too many requests aren't a merge`() =
+        runTest {
+            val page = ready()
+            github.refuse("gh.prMerge", 429)
+            page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            assertEquals(MergeFailure.NotMerged, page.state.value.mergeFailure)
+            assertFalse(page.state.value.isMerging)
+        }
+
+    @Test
+    fun `two taps are one merge`() =
+        runTest {
+            val page = ready()
+            val saw = page.saw()
+            repeat(3) { page.merge(MergeMethod.Squash, saw) }
+            runCurrent()
+            repeat(3) { page.merge(MergeMethod.Squash, saw) }
+            runCurrent()
+            assertEquals(1, merges().size)
+        }
+
+    @Test
+    fun `one that is opened twice is merged once, and both pages say so`() =
+        runTest {
+            val pages = List(2) { ready() }
+            // Both look before either merges, so both find it open.
+            val look = CompletableDeferred<Unit>()
+            github.holds["gh.prGet"] = look
+            for (page in pages) page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            github.holds.clear()
+            look.complete(Unit)
+            runCurrent()
+            assertEquals(1, github.merges)
+            for (page in pages) {
+                assertEquals(PullRequestStanding.Merged, page.pull.standing)
+                assertNull(page.state.value.mergeFailure)
+                assertFalse(page.state.value.isMerging)
+            }
+
+            github.news()
+            for (page in pages) {
+                page.merge(
+                    MergeMethod.Squash,
+                    PullRequestRevision(412, FakeGithub.HEAD, "main", FakeGithub.BASE, "connection-1"),
+                )
+            }
+            runCurrent()
+            assertEquals(emptyList(), merges())
+        }
+
+    @Test
+    fun `an answer from before the merge doesn't take it back`() =
+        runTest {
+            val page = ready()
+            val saw = page.saw()
+            val hold = CompletableDeferred<Unit>()
+            github.holds["gh.prReviews"] = hold
+            backgroundScope.launch { page.refresh() }
+            runCurrent()
+            page.merge(MergeMethod.Squash, saw)
+            runCurrent()
+            assertEquals(PullRequestStanding.Merged, page.pull.standing)
+            github.holds.clear()
+            hold.complete(Unit)
+            runCurrent()
+            assertEquals(PullRequestStanding.Merged, page.pull.standing)
+
+            github.pull = pull()
+            page.refresh()
+            assertEquals(PullRequestStanding.Merged, page.pull.standing)
+        }
+
+    @Test
+    fun `the way of the last merge is the next one's`() =
+        runTest {
+            val saved = FakeSavedReads()
+            val page = ready(saved)
+            page.merge(MergeMethod.Commit, page.saw())
+            runCurrent()
+            github.pull = pull()
+            val next = ready(saved).pull.merge as MergeOffer.Ways
+            assertEquals(MergeMethod.Commit, next.usual)
+            assertEquals(listOf(MergeMethod.Squash), next.others)
+        }
+
+    @Test
+    fun `a failure stays while the page is only out of sight, and goes when it is closed`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val screen = open(page)
+            github.refuse("gh.prMerge", 409, "github_merge_blocked")
+            page.merge(MergeMethod.Squash, page.saw())
+            runCurrent()
+            screen.cancel()
+            open(page)
+            assertEquals(MergeFailure.Blocked, page.state.value.mergeFailure)
+            page.close()
+            assertNull(page.state.value.mergeFailure)
+        }
+
+    @Test
+    fun `a merge goes on after the page is closed`() =
+        runTest {
+            val page = github.page(backgroundScope)
+            val screen = open(page)
+            page.merge(MergeMethod.Squash, page.saw())
+            screen.cancel()
+            page.close()
+            runCurrent()
+            assertNull(page.state.value.mergeFailure)
+            assertEquals(1, github.merges)
+        }
+}

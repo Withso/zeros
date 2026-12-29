@@ -175,6 +175,37 @@ export async function runSubscriptionSmoke({ page, check }) {
       await account.click();
       await expect(account).toHaveAttribute("aria-pressed", "true");
       check("Local Claude validates, saves and reopens Bedrock in Custom providers, then switches to Account", true);
+
+      await add.click();
+      await picker.getByRole("button", { name: /^Google Cloud Vertex AI\b/ }).click();
+      const google = page.getByRole("dialog", { name: "Google Cloud Vertex AI", exact: true });
+      const saveGoogle = google.getByRole("button", { name: "Save provider", exact: true });
+      const project = google.getByLabel("Project ID");
+      const location = google.getByLabel("Region");
+      await expect(saveGoogle).toBeDisabled();
+      await project.fill("My Project");
+      await expect(google.getByText("Enter a project ID such as my-project-123.", { exact: true })).toBeVisible();
+      await project.fill("fixture-project");
+      await expect(saveGoogle).toBeEnabled();
+      await location.fill("US East");
+      await expect(google.getByText("Enter a region such as global, us or eu.", { exact: true })).toBeVisible();
+      await expect(saveGoogle).toBeDisabled();
+      await location.fill("");
+      await saveGoogle.click();
+      await expect(google).toHaveCount(0);
+      const savedGoogle = custom.getByRole("button", { name: "Google Cloud Vertex AI fixture-project", exact: true });
+      await expect(savedGoogle).toBeVisible();
+      await page.keyboard.press("Escape");
+      const googleSummary = page.getByRole("button", { name: "Google Cloud Vertex AI · global", exact: true });
+      await expect(googleSummary).toBeVisible();
+      await googleSummary.click();
+      await savedGoogle.click();
+      await expect(project).toHaveValue("fixture-project");
+      await google.getByRole("button", { name: "Cancel", exact: true }).click();
+      await account.click();
+      await expect(account).toHaveAttribute("aria-pressed", "true");
+      await expect(savedGoogle).toHaveCount(0);
+      check("Local Claude validates, saves and reopens Google Cloud Vertex AI, then switches to Account", true);
     } else {
       await expect(dialog.getByRole("button", { name: /^Amazon Bedrock\b/ })).toHaveCount(0);
     }
@@ -741,6 +772,13 @@ export async function runQueueSmoke({ page, check }) {
       await expect(page.locator("#queue-status")).toHaveText("ready");
       await expect(backgroundTasks).toHaveText("Background verification");
       check("Claude completes an ordinary follow-up while background verification remains active", true);
+
+      await send("Stop this reply");
+      await expect(page.locator("#queue-status")).toHaveText("streaming");
+      await page.getByRole("button", { name: "Stop", exact: true }).click();
+      await expect(page.locator("#queue-status")).toHaveText("ready");
+      await expect(backgroundTasks).toHaveText("Background verification");
+      check("Stopping a Claude reply keeps its running command until the engine removes it", true);
 
       await page.evaluate(() => window.__queueRequireProviderRestart());
       await send("Follow up with new settings");

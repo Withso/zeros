@@ -248,7 +248,7 @@ export function AddMachine({ machine, onClose }: Close & { machine?: { machineId
     <div key={system} className="flex flex-col gap-1">
       {system && <span className="text-fg3 text-xs">{system}</span>}
       <div className="bg-bg2 flex items-start justify-between gap-2 rounded-md py-1 pr-1 pl-3">
-        <code className="text-fg1 min-w-0 py-1 font-mono text-xs break-all">{command}</code>
+        <code className="text-fg1 min-w-0 py-1 font-code text-xs break-all">{command}</code>
         <IconButton size="compact" label={system ? `Copy command for ${system}` : "Copy command"} onClick={() => void copyToClipboardWithFallback(command)
           .then(ok => ok ? toast.success("Copied") : toast.error("Could not copy"))}><Copy /></IconButton>
       </div>

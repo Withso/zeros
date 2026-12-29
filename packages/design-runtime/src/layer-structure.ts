@@ -1,10 +1,10 @@
 import { parse } from "parse5";
-import { rebaseDesignHtmlReferences } from "@zeros/design-web";
+import { designTransferStyles, rebaseDesignHtmlReferences } from "@zeros/design-web";
 import { assertDesignRelocationSource, carryDesignStyles } from "./layer-relocation";
 import type { DesignLayers, DesignStructure } from "@zeros/protocol/cloud-design";
 import {
   assertSafeDesignHtmlFragment, designDuplicateReader, healDesignHtmlIdentities, healDesignHtmlIdentitiesForEdit,
-  mutateDesignNodeDeleteSource, mutateDesignNodeHtmlSource,
+  mutateDesignNodeDeleteSource, mutateDesignNodeHtmlSource, remapDesignStyleElements,
 } from "@zeros/design-web/html";
 import { escapeText } from "./source";
 import { DesignSourceConflict } from "./source-store";
@@ -59,31 +59,33 @@ export function structureEdit(target: Frame, nodeId: string, action: DesignStruc
     added = nodes.size;
     const original = healDesignHtmlIdentities(from.source, { native: true, only: nodes }).source;
     // Apply offsets from the end so earlier spans keep their authored bytes.
-    const duplicate = designDuplicateReader(original);
+    const crossFrame = from.file !== target.file;
+    const duplicate = designDuplicateReader(original, crossFrame && !moving ? designTransferStyles : undefined);
     const retainIds = moving && !document.layers.some(layer => nodes.has(layer.id));
     const copies = action.items.map(item => {
       if (retainIds) {
         const { span, offset } = duplicate(item.nodeId, item.duplicate);
         created.push(item.nodeId);
-        return { span, offset, fragment: original.slice(span.startOffset, span.endOffset) };
+        return { span, offset, transfer: undefined, ids: new Map<string, string>(), fragment: original.slice(span.startOffset, span.endOffset) };
       }
       created.push(item.duplicate);
       return duplicate(item.nodeId, item.duplicate);
     }).sort((a, b) => a.offset - b.offset);
     if (action.kind === "paste") {
       const parent = healDesignHtmlIdentities(source, { native: true, only: new Set([nodeId]) }).source;
-      const crossFrame = from.file !== target.file;
       const document = crossFrame ? parse(original, { sourceCodeLocationInfo: true }) : undefined;
       if (document) for (const item of action.items) assertDesignRelocationSource(document, item.nodeId, components);
       const markup = copies.map(item => item.fragment).join("");
       const fragment = crossFrame ? rebaseDesignHtmlReferences(markup, from.file, target.file, { strict: true }) : markup;
       next = mutateDesignNodeHtmlSource(parent, nodeId, fragment, "append", target.file);
       if (document) next = carryDesignStyles(document, original, from.file, copies.map(copy => copy.span),
-        next, target.file, assertSafeDesignHtmlFragment);
+        next, target.file, assertSafeDesignHtmlFragment, moving ? undefined : copies.map(copy => copy.transfer!));
     } else {
       next = original;
       for (const { offset, fragment } of copies.reverse()) next = next.slice(0, offset) + fragment + next.slice(offset);
     }
+    if (from.file === target.file)
+      next = remapDesignStyleElements(next, new Map(copies.flatMap(copy => [...copy.ids])), true);
   }
   return { source: next, validate(result: DesignLayers) {
     const retained = new Set(result.layers.map(layer => layer.id));

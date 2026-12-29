@@ -1,11 +1,7 @@
 import { useRef, useState, type ComponentProps } from "react";
 import { Link, Pencil } from "lucide-react";
-import {
-  hasUnsupportedWorkspaceNameCharacters,
-  parseWorkspaceDisplayName,
-  UNSUPPORTED_WORKSPACE_NAME,
-} from "@zeros/protocol/workspace-display-name";
-import { useImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
+import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
+import { useInlineNameField } from "../../shared/lib/use-inline-name-field";
 import { IconButton, Input, Tooltip } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 
@@ -40,11 +36,10 @@ export function WorkspaceNameInput({ title, onRename, onDone, className, ...prop
   const [value, setValue] = useState(title);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const { shouldIgnoreKeyDown, isComposing, ...imeEvents } = useImeEnterGuard();
   const reject = (description: string) => toast.error("Couldn't rename workspace", { description });
 
   function commit(raw: string) {
-    if (pending.current || isComposing()) return;
+    if (pending.current) return;
     const current = title.normalize("NFC");
     if (!raw || raw.normalize("NFC") === current) {
       onDone();
@@ -72,33 +67,11 @@ export function WorkspaceNameInput({ title, onRename, onDone, className, ...prop
     });
   }
 
+  const field = useInlineNameField({ commit, cancel: onDone, reject });
   return (
     <Input autoFocus appearance="inline" size="inline" className={className} aria-label="Workspace name" value={value} disabled={busy}
       {...props}
-      {...imeEvents}
-      onChange={event => setValue(event.target.value)}
-      onBlur={event => commit(event.currentTarget.value)}
-      onPaste={event => {
-        // A single-line input strips pasted CR and LF before input fires.
-        if (!hasUnsupportedWorkspaceNameCharacters(event.clipboardData.getData("text/plain"))) return;
-        event.preventDefault();
-        reject(UNSUPPORTED_WORKSPACE_NAME);
-      }}
-      onDrop={event => {
-        if (!hasUnsupportedWorkspaceNameCharacters(event.dataTransfer.getData("text/plain"))) return;
-        event.preventDefault();
-        reject(UNSUPPORTED_WORKSPACE_NAME);
-      }}
-      onKeyDown={event => {
-        if (shouldIgnoreKeyDown(event)) return;
-        if (event.key === "Enter") {
-          event.preventDefault();
-          commit(event.currentTarget.value);
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          onDone();
-        }
-      }} />
+      {...field}
+      onChange={event => setValue(event.target.value)} />
   );
 }

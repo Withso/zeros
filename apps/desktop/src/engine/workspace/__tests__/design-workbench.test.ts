@@ -45,6 +45,27 @@ describe("Design in the shared workbench", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it("remaps styles for a whole frame and keeps the original exact through undo", async () => {
+    const call = (op: string, params: object = {}) =>
+      service.handle(op, { workspaceId: workspace.workspaceId, ...params }, { hostLocalResources: true }) as
+        Promise<{ snapshot: { directory: string }; frame: { file: string } }>;
+    const { directory } = (await call("design.initialize")).snapshot;
+    const at = (file: string) => path.join(workspace.path, directory, file);
+    const { file } = (await call("design.frame.create", { title: "Original" })).frame;
+    const source = '<!doctype html><html><head><style>[data-oid=card] b[data-oid=title]{color:teal}</style></head>' +
+      '<body><section data-oid="card"><b data-oid="title">One</b></section></body></html>';
+    await writeFile(at(file), source);
+    const { frame } = await call("design.frame.duplicate", { frame: file });
+    const copy = await readFile(at(frame.file), "utf8");
+    const ids = [...copy.split("<body>").at(-1)!.matchAll(/data-oid="([^"]+)"/g)].map(match => match[1]);
+    const [card, title] = ids.slice(-2);
+    expect(card).not.toBe("card");
+    expect(title).not.toBe("title");
+    expect(copy).toContain(`[data-oid="${card}"] b[data-oid="${title}"]{color:teal}`);
+    await call("design.history.undo");
+    expect(await readFile(at(file), "utf8")).toBe(source);
+  });
+
   it("renders batch thumbnails of saved frames through the capture host for Local callers only", async () => {
     const params = { workspaceId: workspace.workspaceId };
     expect(service.isWriteOp("design.thumbnails.render")).toBe(false);
@@ -188,6 +209,71 @@ describe("Design in the shared workbench", () => {
     expect(await changed()).toBe(0);
     for (let index = 0; index < 20; index += 1) await call("design.history.redo");
     expect(await changed()).toBe(20);
+  });
+
+  describe("undo of a step whose frame changed since", () => {
+    const call = (op: string, params: object = {}) =>
+      service.handle(op, { workspaceId: workspace.workspaceId, snapshotMode: "scoped", ...params }, { hostLocalResources: true }) as Promise<any>;
+    let directory: string;
+    let steps: number;
+    const source = (file: string) => path.join(workspace.path, directory, file);
+    const size = async (file: string) => /font-size: ?(\w+)/.exec(await readFile(source(file), "utf8"))?.[1] ?? null;
+    const frame = async (title: string): Promise<string> => {
+      const { file } = (await call("design.frame.create", { title })).frame;
+      await writeFile(source(file), '<!doctype html>\n<html><head></head><body><h1 data-oid="title">Hello</h1><p data-oid="text">Words</p></body></html>\n');
+      return file;
+    };
+    const resize = async (file: string, value: string) => {
+      const { summary } = await call("design.foundation.open", { frame: file });
+      steps += 1;
+      await call("design.transaction.apply", { frame: file, transaction: { schemaVersion: 1, transactionId: `size-${steps}`,
+        documentId: summary.documentId, baseRevision: summary.revision, actor: { kind: "human", id: "person" }, intent: "Size", createdAt: steps * 10_000,
+        operations: [{ operationId: `size-${steps}`, type: "node.set-styles", nodeId: "title", styles: { "font-size": value } }] } });
+    };
+
+    beforeEach(async () => {
+      steps = 0;
+      ({ directory } = (await call("design.initialize")).snapshot);
+    });
+
+    it("says once that its steps are lost and changes nothing, before it goes on to another frame", async () => {
+      const other = await frame("Other"), edited = await frame("Edited");
+      await resize(other, "11px");
+      await resize(edited, "20px");
+      await resize(edited, "24px");
+      await writeFile(source(edited), (await readFile(source(edited), "utf8")).replace("Words", "Words by an agent"));
+
+      await expect(call("design.history.undo")).rejects.toMatchObject({ code: "DESIGN_STEP_LOST", message: "This frame was changed outside the canvas since then." });
+      expect([await size(other), await size(edited)]).toEqual(["11px", "24px"]);
+
+      expect(await call("design.history.undo")).toMatchObject({ historyFrame: other });
+      expect([await size(other), await size(edited)]).toEqual([null, "24px"]);
+      expect(await readFile(source(edited), "utf8")).toContain("Words by an agent");
+
+      await writeFile(source(other), (await readFile(source(other), "utf8")).replace("Words", "More by an agent"));
+      await expect(call("design.history.redo")).rejects.toMatchObject({ code: "DESIGN_STEP_LOST" });
+      expect(await call("design.history.redo")).toMatchObject({ result: null });
+      expect(await size(other)).toBeNull();
+    });
+
+    it("keeps the steps when only its place or a shared file changed", async () => {
+      const file = await frame("Moved");
+      await writeFile(source("tokens.css"), ":root { --accent: blue; }\n");
+      await resize(file, "20px");
+      const { x, y, width: w, height: h, z } = (await call("design.snapshot")).snapshot.frames.find((candidate: { file: string }) => candidate.file === file);
+      await call("design.frames.move", { moves: [{ frame: file, from: { x, y, w, h, z }, to: { x: x + 500, y, w, h, z } }] });
+      await resize(file, "30px");
+      await writeFile(source("tokens.css"), ":root { --accent: green; }\n");
+      await call("design.foundation.open", { frame: file });
+
+      const sizes: (string | null)[] = [];
+      for (const direction of ["undo", "undo", "undo", "redo", "redo", "redo"]) {
+        await call(`design.history.${direction}`);
+        sizes.push(await size(file));
+      }
+      expect(sizes).toEqual(["20px", "20px", null, "20px", "20px", "30px"]);
+      expect(await readFile(source("tokens.css"), "utf8")).toContain("green");
+    });
   });
 
   it("stores per-page stacking above the old 256 bound and clamps only past the page cap", async () => {

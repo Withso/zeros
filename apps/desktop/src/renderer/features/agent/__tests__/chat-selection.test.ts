@@ -63,6 +63,14 @@ describe("selection text", () => {
     expect(chatSelectionMarkdown(range)).toBe("[Chat A](zeros://chat/a)");
   });
 
+  it("keeps a table's alignment, line breaks and empty cells", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<table><thead><tr><th align="left">A</th><th align="center">B</th><th align="right">C</th><th>D</th></tr></thead><tbody><tr><td align="left">one<br>two</td><td align="center"></td><td align="right"><code>x|y</code></td><td>end</td></tr></tbody></table>';
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    expect(chatSelectionMarkdown(range)).toBe("| A | B | C | D |\n| :--- | :-: | ---: | --- |\n| one<br>two |  | `x\\|y` | end |");
+  });
+
   it("quotes the selected content within a single table cell", () => {
     const root = document.createElement("div");
     root.innerHTML = '<table><tbody><tr><td>Before <strong>Ada</strong> after</td><td>Ready</td></tr></tbody></table>';

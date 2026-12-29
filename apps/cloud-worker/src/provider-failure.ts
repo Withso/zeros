@@ -3,7 +3,7 @@ import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { cloudFailureMessage, CloudProviderFailureSchema, type CloudProviderFailure, type CloudV2Agent } from "@zeros/protocol/cloud-v2-relay";
 import type { BridgeAgentFailure } from "@zeros/protocol/messages";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
-import { normalizeProviderError } from "./drivers/shared/provider-error";
+import { normalizeProviderError, TERMINAL_OVERLOAD } from "./drivers/shared/provider-error";
 import { WorkspaceError, type WorkerConfig } from "./workspace/scope";
 
 const reasonForKind: Record<string, CloudProviderFailure["reason"]> = {
@@ -23,15 +23,15 @@ const object = (value: unknown): Record<string, unknown> | undefined => value &&
 const UNEXPLAINED = "The agent could not complete this request.", OWN_WORDS_MAX = 2_000;
 const CLOSED_CODE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
 const NATIVE = Symbol("native-failure");
-export type NativeFailure = { code?: string; status?: number };
+export type NativeFailure = { code?: string; status?: number; overloadCode?: string };
 
 /** The provider's own code and HTTP status. A driver's cleaned error keeps them where only this reads them. A kind of ours is no code of its. */
 export function nativeFailure(provider: CloudV2Agent, error: unknown): NativeFailure {
   const kept = (object(error) as { [NATIVE]?: NativeFailure } | undefined)?.[NATIVE];
   if (kept) return kept;
-  const { code, status } = normalizeProviderError(provider, error);
+  const { code, status, [TERMINAL_OVERLOAD]: overloadCode } = normalizeProviderError(provider, error);
   return { ...(code && CLOSED_CODE.test(code) && !(code in reasonForKind) && code !== "protocol-error" && redactLogSecrets(code) === code ? { code } : {}),
-    ...(status !== undefined ? { status } : {}) };
+    ...(status !== undefined ? { status } : {}), ...(overloadCode ? { overloadCode } : {}) };
 }
 
 /** An error of this program: neither one that a driver cleaned nor a notice from the agent's own stream. */
@@ -89,9 +89,15 @@ export function providerFailure(provider: CloudV2Agent, error: unknown, stage?: 
     source: "provider" as const, provider, reason,
     ...(deadline !== undefined ? { retryAt: deadline } : {}),
   } : undefined;
+  // Beside `cloud`, never inside it: an older app refuses an unknown field there.
+  const limitResetsAt = cloud?.source === "provider" && cloud.reason === "rate-limited" ? object(error)?.limitResetsAt : undefined;
   const { code: providerCode } = nativeFailure(provider, error);
   return { kind: cloud ? kindForReason[cloud.reason] : "protocol-error", agentId: provider, ...(stage ? { stage } : {}), ...(providerCode ? { providerCode } : {}),
-    message: cloud ? cloudFailureMessage(cloud) : ownWords(error) ?? UNEXPLAINED, ...(cloud ? { cloud } : {}) };
+    message: cloud ? cloudFailureMessage(cloud) : ownWords(error) ?? UNEXPLAINED, ...(cloud ? { cloud } : {}), ...(Number.isSafeInteger(limitResetsAt) ? { limitResetsAt: limitResetsAt as number } : {}) };
+}
+
+export function isModelOverload(failure: BridgeAgentFailure | undefined, native: NativeFailure | undefined): boolean {
+  return failure?.cloud?.source === "provider" && failure.cloud.reason === "provider-unavailable" && !!native?.overloadCode;
 }
 
 /** One verdict for advertised readiness and every new native admission. */
@@ -109,6 +115,6 @@ export function retainProviderFailure(provider: CloudV2Agent, error: unknown, me
   const failure = providerFailure(provider, error);
   const { cloud } = failure;
   const retained = Object.assign(new Error(message), { code: cloud?.source === "provider" ? cloud.reason === "model-unavailable" ? "model-unavailable" : failure.kind
-    : failure.providerCode ?? failure.kind, ...(cloud ? { cloud } : {}) });
+    : failure.providerCode ?? failure.kind, ...(cloud ? { cloud } : {}), ...(failure.limitResetsAt ? { limitResetsAt: failure.limitResetsAt } : {}) });
   return Object.defineProperty(retained, NATIVE, { value: nativeFailure(provider, error) });
 }

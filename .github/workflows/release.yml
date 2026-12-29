@@ -108,7 +108,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec tsx scripts/release/ci-cli.ts --wait
 
-  # Refuses before Production changes. Alpha can still move, so runtime-resolve asks again.
+  # Bind this commit’s Alpha evidence before the first hosted change.
   runtime-ahead:
     name: Check cloud runtime
     needs: approve
@@ -119,6 +119,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      choice: ${{ steps.check.outputs.choice }}
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_CHANNEL: production
@@ -126,7 +128,6 @@ jobs:
       RELEASE_BRANCH: ${{ github.ref_name }}
       ZEROS_CLOUD_WORKSPACES_ENABLED: ${{ vars.ZEROS_CLOUD_WORKSPACES_ENABLED || 'false' }}
       ZEROS_RUNTIME_RELEASE: ${{ vars.ZEROS_RUNTIME_RELEASE }}
-      ZEROS_RUNTIME_KEEP_FOR: ${{ vars.ZEROS_RUNTIME_KEEP_FOR }}
       ZEROS_HOSTED_PROMOTION: ${{ vars.ZEROS_HOSTED_PROMOTION }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -141,7 +142,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm --dir apps/control-plane install --frozen-lockfile --ignore-scripts
-      - name: Require that Alpha's runtime goes along
+      - name: Verify the release commit's Alpha receipt and worker archive
+        id: check
+        env:
+          CLOUD_RUNTIME_ALPHA_STORE_ENDPOINT: ${{ vars.CLOUD_RUNTIME_ALPHA_STORE_ENDPOINT }}
+          CLOUD_RUNTIME_ALPHA_STORE_BUCKET: ${{ vars.CLOUD_RUNTIME_ALPHA_STORE_BUCKET }}
+          CLOUD_RUNTIME_ALPHA_STORE_ACCESS_KEY_ID: ${{ secrets.CLOUD_RUNTIME_ALPHA_STORE_ACCESS_KEY_ID }}
+          CLOUD_RUNTIME_ALPHA_STORE_SECRET_ACCESS_KEY: ${{ secrets.CLOUD_RUNTIME_ALPHA_STORE_SECRET_ACCESS_KEY }}
         run: pnpm exec tsx scripts/release/runtime-auto-cli.ts --check
 
   hosted:
@@ -696,7 +703,7 @@ jobs:
 
   runtime-resolve:
     name: Resolve cloud runtime
-    needs: [approve, hosted]
+    needs: [approve, hosted, runtime-ahead]
     if: github.event.repository.fork == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -713,14 +720,15 @@ jobs:
       runtime_sha256: ${{ steps.resolve.outputs.runtime_sha256 }}
       alpha_run_id: ${{ steps.resolve.outputs.alpha_run_id }}
       alpha_run_attempt: ${{ steps.resolve.outputs.alpha_run_attempt }}
+      alpha_receipt: ${{ steps.resolve.outputs.alpha_receipt }}
     env:
+      RUNTIME_CHECKED_CHOICE: ${{ needs.runtime-ahead.outputs.choice }}
       GH_TOKEN: ${{ github.token }}
       RELEASE_CHANNEL: production
       RELEASE_SHA: ${{ github.sha }}
       RELEASE_BRANCH: ${{ github.ref_name }}
       ZEROS_CLOUD_WORKSPACES_ENABLED: ${{ vars.ZEROS_CLOUD_WORKSPACES_ENABLED || 'false' }}
       ZEROS_RUNTIME_RELEASE: ${{ vars.ZEROS_RUNTIME_RELEASE }}
-      ZEROS_RUNTIME_KEEP_FOR: ${{ vars.ZEROS_RUNTIME_KEEP_FOR }}
       ZEROS_HOSTED_PROMOTION: ${{ vars.ZEROS_HOSTED_PROMOTION }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -756,6 +764,7 @@ jobs:
       runtime_sha256: ${{ needs.runtime-resolve.outputs.runtime_sha256 }}
       alpha_run_id: ${{ needs.runtime-resolve.outputs.alpha_run_id }}
       alpha_run_attempt: ${{ needs.runtime-resolve.outputs.alpha_run_attempt }}
+      alpha_receipt: ${{ needs.runtime-resolve.outputs.alpha_receipt }}
     secrets: inherit
 
   publish:

@@ -30,6 +30,7 @@ import type {
 import type { ListSessionsResponse } from "../../platform/bridge/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
+import type { ResumedMessage } from "./limit-resume";
 import type {
   AgentSessionState,
   StartSessionOptions,
@@ -90,6 +91,10 @@ export type CloudQueuedDraft = import("./composer-editor").ComposerInitialConten
   prepareAdditional?: () => Promise<import("./composer-attachments").ComposerAttachment[]>;
 };
 
+/** "failed" already shows in the chat. "cancelled": the chat was closed or
+ * stopped meanwhile, or its agent isn't Zeros' to restart. */
+export type AgentRestartResult = "restarted" | "busy" | "failed" | "cancelled";
+
 /** Bridge-connected actions. The context value contains ONLY these —
  *  no session data — so the value is stable and downstream consumers
  *  using `useContext(ActionsCtx)` don't re-render on every token. */
@@ -132,7 +137,7 @@ export interface SessionsActions {
      *  with the "sent by Zeros" treatment (icon + blue bubble, copy-only). */
     autoAction?: string,
     /** The provider now owns a pending message/queue entry; not turn completion. */
-    onAccepted?: () => void,
+    onAccepted?: (sequence?: string) => void,
     cloudQueue?: CloudQueuedPrompt,
     /** Retains lifecycle identity when a cloud action prepared before enqueueing. */
     wakeIntent?: CloudWorkspaceWakeIntent,
@@ -140,11 +145,14 @@ export interface SessionsActions {
     followUpBehavior?: import("../settings/follow-up-behavior").FollowUpBehavior,
     /** Durable cloud journal committed and its bubble published; not HTTPS acceptance. */
     onCommitted?: () => void,
+    admitEdit?: () => Promise<string>,
   ): Promise<void>;
   cancel(chatId: string): Promise<void>;
   /** Observe the original cloud command before an explicit Retry. False means
-   * its durable terminal receipt already permits a separate user attempt. */
-  recoverCloudPrompt(chatId: string, turnId: string, retry?: boolean): Promise<boolean>;
+   * its durable terminal receipt already permits a separate user attempt.
+   * `resumeAs`: Zeros sends it by itself, only while it is still the chat's
+   * last message, under an id every device would choose. */
+  recoverCloudPrompt(chatId: string, turnId: string, retry?: boolean, resumeAs?: ResumedMessage): Promise<boolean>;
   /** Revoke only the active native Browser lease. If the official Browser
    * plugin is parked on an approval, dismiss that approval so Codex can
    * observe the stopped tool and continue the surrounding chat turn. */
@@ -213,8 +221,8 @@ export interface SessionsActions {
   ): Promise<AgentConfigurationProvenance>;
   readProviderQuota(agentId: string): Promise<AgentProviderQuota | null>;
   /** Drop a still-pending queued send (by its placeholder message id) and
-   *  remove its greyed bubble, before it flushes. */
-  removeQueued(chatId: string, messageId: string): void;
+   *  remove its greyed bubble, before it flushes. False: it is on its way and stays. */
+  removeQueued(chatId: string, messageId: string): boolean;
   /** Move a waiting follow-up before `beforeId` (null = last). The new order
    *  is the send order, so Local saves and the cloud hand-off keep it. A row
    *  that is already being delivered never moves. */
@@ -224,23 +232,24 @@ export interface SessionsActions {
    *  flushes). Updates both the queued bubble and the prompt that will be
    *  sent. The payload is built by the composer's normal send pipeline
    *  (wire text with mentions expanded + display text + attachments), so
-   *  editing mention-bearing sends is safe. */
+   *  editing mention-bearing sends is safe. False: it is on its way, gone,
+   *  or not read back yet. */
   editQueued(
     chatId: string,
     messageId: string,
     payload: QueuedEditPayload,
-  ): void;
+  ): boolean;
   /** "Send now" for a queued message. While a turn is RUNNING and the agent
    *  supports steering, injects it into the running turn (AGENT_STEER) and
    *  promotes its bubble into the transcript; while idle (queue parked),
    *  flushes it out of FIFO order as a normal send. Resolves false when the
    *  steer was refused/failed — the message then STAYS queued. */
   steerQueued(chatId: string, messageId: string, explicit?: boolean, prepareAttachments?: (payload: import("./refresh-prompt-attachments").PromptAttachments) => Promise<import("./refresh-prompt-attachments").PromptAttachments>): Promise<boolean>;
-  /** Park the send queue (the user is editing a queued message): a turn
-   *  completing while held leaves the queue in place instead of draining it,
-   *  so the edit target can't be yanked mid-edit. */
+  /** The user has a queued message open for editing on screen: a turn that
+   *  fails meanwhile leaves the queue in place. The message itself waits for
+   *  as long as its edit is kept (queued-edits.ts), on screen or not. */
   holdQueue(chatId: string): void;
-  /** Release a `holdQueue` park and drain the next queued send if the chat
+  /** Undo `holdQueue` and drain the next queued send if the chat
    *  is idle+ready. Idempotent. */
   releaseQueue(chatId: string): void;
   reset(chatId: string): void;
@@ -261,6 +270,10 @@ export interface SessionsActions {
    * active so the caller can retry after the slot settles. */
   /** Null when there is no bridge to refresh through. */
   refreshProviderCapabilities(chatId: string): Promise<boolean | null>;
+  /** End this chat's Local agent process and resume the same conversation in a
+   * new one. Messages queued before or sent meanwhile go out afterwards. Work
+   * that is running makes it "busy" and ends nothing, unless `stop` is set. */
+  restartAgent(chatId: string, options?: { stop?: boolean }): Promise<AgentRestartResult>;
   /** Load an explicitly cold transcript from disk. Idempotent and shared per
    *  exact chat; resident slots only receive a background reconcile, while a
    *  retained cold slot publishes `loading` until its authoritative window is

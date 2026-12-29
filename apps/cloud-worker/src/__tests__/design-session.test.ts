@@ -14,6 +14,7 @@ it("rejects malformed targets, traversal, unguarded writes and oversized input b
     ...["..", "/root", "a/../b", ".git", "a/.zeros", "D:\\folder"].map(directory => ({ ...read(), params: { ...params, directory } })),
     { ...read(), params: { ...params, workspaceId: randomUUID() } }, { ...read(), params: { ...params, path: "other" } },
     { ...read(), op: "design.source.write", params: { ...params, source: "private" } },
+    { ...read(), op: "design.source.write", params: { ...params, repository: undefined, expectedRevision: source.revision, source: "private" } },
     { ...read(), op: "design.source.write", params: { ...params, expectedRevision: source.revision, source: "\ud800" } },
     { ...read(), op: "design.source.write", params: { ...params, expectedRevision: source.revision, source: "x".repeat(DESIGN_LIMITS.source + 1) } },
   ]) {

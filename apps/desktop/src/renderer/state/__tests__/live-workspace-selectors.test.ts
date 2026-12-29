@@ -81,6 +81,21 @@ describe("selectLiveVisible", () => {
 });
 
 describe("dedupePendingCreates", () => {
+  it("keeps the same branch pending in a second clone with the same name", () => {
+    const branch = "topic";
+    const p = pending({ repoRoot: "/private/api", branch });
+    const first = ws({ repoRoot: "/work/api", branch });
+    expect(dedupePendingCreates([p], [first])).toEqual([p]);
+    expect(dedupePendingCreates([p], [first, ws({ repoRoot: p.repoRoot, branch })])).toEqual([]);
+  });
+
+  it("keeps cloud matching independent of a local clone with the same branch", () => {
+    const branch = "topic";
+    const p = pending({ placement: "cloud", branch, repoRoot: "cloud-project" });
+    expect(dedupePendingCreates([p], [ws({ branch })])).toEqual([p]);
+    expect(dedupePendingCreates([p], [ws({ placement: "cloud", branch, repoRoot: "cloud-id" })])).toEqual([]);
+  });
+
   it("drops a pending whose branch matches a real row", () => {
     const real = [ws({ branch: "zeros/newbie" })];
     expect(

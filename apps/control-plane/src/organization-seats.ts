@@ -1,4 +1,4 @@
-// Pro organization seats. Every collaborative organization admits at most
+// Without a given plan each collaborative organization admits at most
 // PRO_ORGANIZATION_MEMBER_LIMIT members (owner included) plus pending
 // invitations, and at most PRO_ORGANIZATION_FREE_MEMBER_LIMIT active members
 // without Pro. Members without Pro beyond that allowance are on Hold. Seats are
@@ -22,6 +22,7 @@ export interface OrganizationSeatUsage {
   freeMembers: number;
   heldMembers: number;
   memberLimit: number;
+  unlimitedMembers?: true;
   freeMemberLimit: number;
 }
 
@@ -71,10 +72,12 @@ export async function memberSeatsAcross(
 ): Promise<Map<string, OrganizationSeat>> {
   if (!organizationIds.length) return new Map();
   const { rows } = await tx.query<{ org_id: string; seat: OrganizationSeat }>(
-    `SELECT o.id AS org_id, s.seat
-     FROM unnest($2::uuid[]) AS o(id)
-     CROSS JOIN LATERAL organization_member_seats(o.id, ${LIMITS}) s
-     WHERE s.user_id = $1`,
+    // Released apps use Personal's seat to distinguish offered Cloud from usable Cloud.
+    `SELECT o.id AS org_id, CASE
+       WHEN o.is_personal THEN CASE WHEN organization_cloud_start_allowed(o,$1,account_pro_active($1)) THEN 'pro' ELSE 'free' END
+       ELSE (SELECT s.seat FROM organization_member_seats(o.id, ${LIMITS}) s WHERE s.user_id=$1)
+     END AS seat
+     FROM organizations o WHERE o.id=ANY($2::uuid[])`,
     [userId, organizationIds],
   );
   return new Map(rows.map((row) => [row.org_id, row.seat]));
@@ -86,21 +89,27 @@ export async function organizationSeats(
   organizationId: string,
 ): Promise<{ seats: Map<string, OrganizationSeat>; usage: OrganizationSeatUsage }> {
   const seats = await organizationMemberSeats(tx, organizationId);
-  const pending = await tx.query<{ count: number }>(
-    `SELECT count(*)::integer AS count FROM invitations
+  const pending = await tx.query<{ count: number; rules: { members: number | null } | null }>(
+    `SELECT count(*)::integer AS count, organization_plan_rules($1) AS rules FROM invitations
      WHERE org_id = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now()`,
     [organizationId],
   );
   const values = [...seats.values()];
+  const { count, rules } = pending.rows[0]!;
+  const unlimited = rules?.members === null;
+  // Older apps require a number and must still offer an invitation when places are unlimited.
+  const memberLimit = unlimited ? Math.max(PRO_ORGANIZATION_MEMBER_LIMIT, seats.size + count + 1)
+    : rules?.members ?? PRO_ORGANIZATION_MEMBER_LIMIT;
   return {
     seats,
     usage: {
       members: seats.size,
-      pendingInvitations: pending.rows[0]?.count ?? 0,
-      freeMembers: values.filter((seat) => seat === "free").length,
+      pendingInvitations: count,
+      freeMembers: rules ? 0 : values.filter((seat) => seat === "free").length,
       heldMembers: values.filter((seat) => seat === "hold").length,
-      memberLimit: PRO_ORGANIZATION_MEMBER_LIMIT,
-      freeMemberLimit: PRO_ORGANIZATION_FREE_MEMBER_LIMIT,
+      memberLimit,
+      ...(unlimited ? { unlimitedMembers: true as const } : {}),
+      freeMemberLimit: rules ? 0 : PRO_ORGANIZATION_FREE_MEMBER_LIMIT,
     },
   };
 }
@@ -108,11 +117,12 @@ export async function organizationSeats(
 /** Run with the organization row locked, after superseded invitations are revoked. */
 export async function assertInvitationCapacity(tx: Tx, organizationId: string): Promise<void> {
   const { usage } = await organizationSeats(tx, organizationId);
-  if (usage.members + usage.pendingInvitations >= PRO_ORGANIZATION_MEMBER_LIMIT) {
+  if (!usage.unlimitedMembers && usage.members + usage.pendingInvitations >= usage.memberLimit) {
     throw new HttpError(
       409,
       "organization_member_limit",
-      `This organization already has ${PRO_ORGANIZATION_MEMBER_LIMIT} members and pending invitations`,
+      usage.memberLimit === 1 ? "This organization already has 1 member" :
+        `This organization already has ${usage.memberLimit} members and pending invitations`,
     );
   }
 }
@@ -124,14 +134,14 @@ export async function assertJoinCapacity(
   userId: string,
 ): Promise<void> {
   const { usage } = await organizationSeats(tx, organizationId);
-  if (usage.members >= PRO_ORGANIZATION_MEMBER_LIMIT) {
+  if (!usage.unlimitedMembers && usage.members >= usage.memberLimit) {
     throw new HttpError(
       409,
       "organization_member_limit",
-      `This organization already has ${PRO_ORGANIZATION_MEMBER_LIMIT} members`,
+      `This organization already has ${usage.memberLimit} ${usage.memberLimit === 1 ? "member" : "members"}`,
     );
   }
-  if (usage.freeMembers >= PRO_ORGANIZATION_FREE_MEMBER_LIMIT && !(await accountProActive(tx, userId))) {
+  if (usage.freeMemberLimit > 0 && usage.freeMembers >= usage.freeMemberLimit && !(await accountProActive(tx, userId))) {
     throw new HttpError(
       409,
       "organization_free_member_limit",

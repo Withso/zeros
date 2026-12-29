@@ -7,8 +7,10 @@ import type { CommandHandler } from "../router";
 import { IS_LOCAL_DEVELOPMENT } from "../../runtime-mode";
 import {
   deleteSecret,
+  forgetSecretDamage,
   getSecret,
   replaceSecretIfUnchanged,
+  savedSecretLost,
   SecretStoreReadError,
   secretsFilePath,
   setSecret,
@@ -71,6 +73,27 @@ function updateSessionEntries(
       else setSecret(key, value);
     }
   }
+}
+
+let lossAnnounced = false;
+/** Whether the active session is gone because its file or its entry was
+ * damaged. A session read since then ends that, so a later sign-out is only a
+ * sign-out. */
+function savedSignInLost(signedIn: boolean): boolean {
+  if (signedIn) {
+    forgetSecretDamage();
+    lossAnnounced = false;
+    return false;
+  }
+  return savedSecretLost(TOKENS_KEY);
+}
+
+/** Damage found while the app runs ends the session without a sign-out, so
+ * the window is told once, as for any other session change. */
+function announceLostSignIn(): void {
+  if (lossAnnounced || !savedSignInLost(false)) return;
+  lossAnnounced = true;
+  notifySessionChanged();
 }
 
 /** Serializes refresh rotation with every write that moves a session. */
@@ -477,6 +500,7 @@ export const authGetAccessToken: CommandHandler = async (args) => {
   let tokens: StoredTokens | null;
   try {
     tokens = readTokens();
+    if (!tokens) announceLostSignIn();
   } catch (error) {
     if (error instanceof SecretStoreReadError) { logStoredSessionAbsent(error); return { access_token: null, account: null }; }
     throw error;
@@ -743,7 +767,8 @@ async function signOutParkedAccount(accountId: string): Promise<boolean> {
 
 export const authListAccounts: CommandHandler = () => {
   try {
-    return { accounts: listSignedInAccountsForMain() };
+    const accounts = listSignedInAccountsForMain();
+    return { accounts, savedSignInLost: savedSignInLost(accounts.some((account) => account.active)) };
   } catch (error) {
     if (error instanceof SecretStoreReadError) return { accounts: [] };
     throw error;

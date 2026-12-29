@@ -179,6 +179,7 @@ export class CursorSdkTranslator {
    *  captured when the task opens so we can locate its transcript on
    *  completion (the completed message may not echo args). */
   private readonly subagentAgentIds = new Map<string, string>();
+  private readonly childResults = new Map<string, { agentId?: string; background: boolean }>();
   /** Per-task state is discarded after the final transcript read. */
   private readonly subagents = new Map<string, SubagentState>();
   private subagentsFlushed = false;
@@ -264,6 +265,18 @@ export class CursorSdkTranslator {
       ? { message: this.errorMessage ?? undefined, code: this.terminalErrorCode }
       : null;
   }
+  /** A later run can report a background child's result. Neither a
+   * parent completion nor a reused call or child id alone is sufficient. */
+  reconcileUnfinishedChildren(pending: Set<string>): void {
+    for (const [callId, tool] of this.toolRecords) {
+      if (mapToolKind(tool.name) !== "task") continue;
+      const result = this.childResults.get(callId);
+      const key = JSON.stringify([callId, result?.agentId ?? this.subagentAgentIds.get(callId)]);
+      if (result?.background || tool.status === "in_progress" || tool.status === "pending") pending.add(key);
+      else if (result) pending.delete(key);
+    }
+  }
+
   get stopReason(): StopReason {
     return this.lastStopReason;
   }
@@ -844,6 +857,16 @@ export class CursorSdkTranslator {
     const agentId =
       (value && typeof value.agentId === "string" ? value.agentId : undefined) ??
       this.subagentAgentIds.get(callId);
+    // An incomplete mirror of a launch receipt is not a terminal result.
+    const launch = this.childResults.get(callId);
+    if (value?.isBackground === true) {
+      this.childResults.set(callId, { agentId, background: true });
+    } else if (agentId && value?.agentId === agentId && value.isBackground === false &&
+        (!launch || launch.agentId === agentId) && !this.anonymousToolIds.has(callId) &&
+        this.toolRecords.get(callId)?.status === "completed" && isObj(result) &&
+        (result.status === "success" || (isObj(result.result) && result.result.case === "success"))) {
+      this.childResults.set(callId, { agentId, background: false });
+    }
     const transcriptPath =
       value && typeof value.transcriptPath === "string"
         ? value.transcriptPath

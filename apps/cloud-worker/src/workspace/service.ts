@@ -7,7 +7,7 @@ import { createMessage, type BridgeMessage } from "@zeros/protocol/messages";
 import { LEGACY_RUN_ACTION_ID } from "@zeros/protocol/run-actions";
 import { commandRunner, type CommandRunner } from "./commands";
 import { FileService } from "./files";
-import { AttachmentTransfers } from "./attachments";
+import { type AttachmentBudget, AttachmentTransfers } from "./attachments";
 import { GitService } from "./git";
 import { unsupported, WorkspaceError, type WorkerConfig, type WorkspaceScope } from "./scope";
 import { CheckoutWatch } from "./watch";
@@ -29,6 +29,7 @@ export interface PrSummary { prNumber: number | null; prState: "draft" | "ready"
 const EMPTY_PR: PrSummary = { prNumber: null, prState: null, prUrl: null };
 interface State { workspaceId: string; root: string; baseBranch: string; configuredBase: string; createdAt: number; ownedBranch?: string; publishedBranch?: { branch: string; repository: string; id: string } }
 export interface WorkspaceServiceOptions {
+  attachmentBudget?: AttachmentBudget;
   /** Order 3: the watcher saw content change, or lost events. */
   onContentChange?(): void;
   onHeadChanged?(): void;
@@ -154,7 +155,7 @@ export class WorkspaceService {
       devFixtureUrl: () => this.devFixtureUrl,
       setBaseBranch: branch => this.update(state => ({ ...state, baseBranch: branch })), changed: () => this.invalidate(true) });
     this.files = new FileService(scope, this.run, () => this.invalidate(false));
-    this.attachments = new AttachmentTransfers(scope, join(directory, "attachment-uploads"), () => this.invalidate(false));
+    this.attachments = new AttachmentTransfers(scope, join(directory, "attachment-uploads"), () => this.invalidate(false), options.attachmentBudget);
     if (!scope.repositories.length) return;
     if (options.reportGithubCheckout) this.githubCheckout = new GithubCheckoutReporter(async () => {
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -408,6 +409,7 @@ export class WorkspaceService {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.files.dispose();
     const closed = await Promise.allSettled([this.watcher?.dispose(), this.attachments.dispose(), this.git.flush(), this.metadataQueue, this.checkoutFlight, this.githubCheckout?.dispose()]);
     for (const result of closed) if (result.status === "rejected") throw result.reason;
   }

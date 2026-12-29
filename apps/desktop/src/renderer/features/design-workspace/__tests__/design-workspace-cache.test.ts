@@ -1745,6 +1745,70 @@ describe("design workspace cache", () => {
       expect(platformMocks.readSnapshot).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ["ws_revision", "before"],
+      ["ws_revision", "after"],
+      ["cloud://org-a/workspace-a", "before"],
+      ["cloud://org-a/workspace-a", "after"],
+    ])("refreshes a measured save in %s when the document reply came %s the outside change notification",
+      async (owner, timing) => {
+        const before = snapshot(), frame = before.frames[0]!;
+        const changed = structuredClone(before);
+        changed.frames[0]!.sourceVersion = "b".repeat(24);
+        designWorkspaceSnapshotCache.setData(owner, before);
+        const key = designFoundationKey(owner, frame.file, frame.sourceVersion);
+        let finish!: (value: DesignFoundationOpenWire) => void;
+        platformMocks.foundationOpen
+          .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+          .mockResolvedValueOnce(opened("document:home", "home:1"));
+        const reading = designFoundationCache.load(key, () => fetchDesignFoundation(key));
+        await vi.waitFor(() => expect(platformMocks.foundationOpen).toHaveBeenCalledOnce());
+        if (timing === "after") designWorkspaceSnapshotCache.setData(owner, changed);
+        finish(opened("document:home", "home:2"));
+        await reading;
+        if (timing === "before") designWorkspaceSnapshotCache.setData(owner, changed);
+        designWorkspaceSnapshotCache.setData(owner, before);
+        platformMocks.applyTransaction
+          .mockRejectedValueOnce(new Error("Design document document:home changed: expected home:2, current home:1."))
+          .mockResolvedValueOnce({ result: null });
+        await applyDesignEditCached(owner, frame, draft(), {
+          movementGuard: { sourceVersion: frame.sourceVersion }, isCurrent: () => true,
+        });
+        expect(platformMocks.foundationOpen).toHaveBeenCalledTimes(2);
+        const calls = platformMocks.applyTransaction.mock.calls;
+        expect(calls).toHaveLength(2);
+        expect(calls[0]![2].baseRevision).toBe("home:2");
+        expect(calls[1]).toEqual([owner, frame.file, { ...calls[0]![2], baseRevision: "home:1" }, false, { sourceVersion: frame.sourceVersion }]);
+        expect(designFoundationCache.peekSnapshot(key).data?.summary.revision).toBe("home:1");
+      },
+    );
+
+    it.each(["changed source", "second refusal"])(
+      "stops a measured revision retry on a %s",
+      async (reason) => {
+        const before = snapshot(), frame = before.frames[0]!;
+        designWorkspaceSnapshotCache.setData(workspaceId, before);
+        const key = designFoundationKey(workspaceId, frame.file, frame.sourceVersion);
+        designFoundationCache.setData(key, opened("document:home", "home:1"));
+        platformMocks.applyTransaction.mockRejectedValue(
+          new Error("Design document document:home changed: expected home:1, current home:2."),
+        );
+        platformMocks.foundationOpen.mockImplementationOnce(async () => {
+          if (reason === "changed source") {
+            const after = structuredClone(before);
+            after.frames[0]!.sourceVersion = "b".repeat(24);
+            designWorkspaceSnapshotCache.setData(workspaceId, after);
+          }
+          return opened("document:home", "home:2");
+        });
+        await expect(applyDesignEditCached(workspaceId, frame, draft(), {
+          movementGuard: { sourceVersion: frame.sourceVersion }, isCurrent: () => true,
+        })).rejects.toThrow(/changed/);
+        expect(platformMocks.foundationOpen).toHaveBeenCalledOnce();
+        expect(platformMocks.applyTransaction).toHaveBeenCalledTimes(reason === "changed source" ? 1 : 2);
+      },
+    );
+
     it("joins the exact in-flight document read before committing the original targets once", async () => {
       const current = snapshot([
         { file: "home.html" },
@@ -2486,6 +2550,21 @@ describe("design workspace cache", () => {
     );
     expect(result.snapshot.frames[0]?.sourceVersion).toBe("f".repeat(24));
     expect(platformMocks.readSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("never adds a fragment to a newer version than it was meant for when that is asked", async () => {
+    const workspaceId = "ws_text_once";
+    const current = snapshot(), next = snapshot(), frame = current.frames[0]!;
+    next.frames[0] = { ...next.frames[0]!, sourceVersion: "e".repeat(24) };
+    designWorkspaceSnapshotCache.setData(workspaceId, current);
+    platformMocks.readSnapshot.mockResolvedValue(next);
+    platformMocks.writeHtml.mockRejectedValue(new Error(`Design frame changed before the mutation: ${frame.file}`));
+    const input = { frame: frame.file, nodeId: "root", sourceVersion: frame.sourceVersion, html: '<div data-oid="text-new">Hello</div>' };
+
+    await expect(appendDesignNodeHtmlCached(workspaceId, input, { onlyThisVersion: true })).rejects.toThrow("changed before the mutation");
+    expect(platformMocks.writeHtml).toHaveBeenCalledTimes(1);
+    await expect(appendDesignNodeHtmlCached(workspaceId, input)).rejects.toThrow("changed before the mutation");
+    expect(platformMocks.writeHtml).toHaveBeenCalledTimes(3);
   });
 
   it("rebases a queued Foundation write through the exact compatibility-edit receipt", async () => {

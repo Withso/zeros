@@ -11,18 +11,24 @@ import {
   changeModel,
   directoryBots,
   dockKind,
+  offlineLabel,
+  fastHint,
   fitChoice,
   fitEffort,
-  isAccessLost,
+  isDisconnected,
+  isReallyGone,
+  isRefused,
   isRevisionConflict,
   lastActiveLabel,
   liveActivity,
+  modelsDiffer,
   profileModelSummary,
   queueAction,
   queueCountLabel,
   recoveryOf,
   retryableTurn,
   sendBlocker,
+  shownBot,
   sidebarBots,
   sidebarWord,
   threadEntries,
@@ -65,6 +71,18 @@ describe("lists", () => {
     expect(directoryBots(bots, "archived", "scout")).toEqual([]);
   });
 
+  it("shows the chosen Bot, else the first active one, and none in All Bots", () => {
+    const shown = (selected: string | null, view: "bot" | "all" = "bot", list = bots) => shownBot(list, { selected, view })?.id ?? null;
+    expect(shown("Paused")).toBe("Paused");
+    expect(shown("Atlas")).toBe("Atlas");
+    expect(shown(null)).toBe("Scout");
+    expect(shown("gone")).toBe("Scout");
+    expect(shown("Paused", "all")).toBeNull();
+    expect(shown(null, "bot", [bots[1]!])).toBeNull();
+    expect(shown("Scout", "bot", [])).toBeNull();
+    expect(shownBot(undefined, { selected: "Scout", view: "bot" })).toBeNull();
+  });
+
   it("names only states the owner acts on in the sidebar", () => {
     expect(sidebarWord(bot("a"))).toBeNull();
     expect(sidebarWord(bot("a", { activity: "working" }))).toBeNull();
@@ -72,10 +90,20 @@ describe("lists", () => {
     expect(sidebarWord(bot("a", { activity: "failed" }))).toEqual({ label: "Needs attention", tone: "red" });
   });
 
-  it("labels tiles with when the Bot was last active", () => {
+  it("says that the wake failed only when the service names it", () => {
+    expect(sidebarWord(bot("a", { activity: "failed", failureReason: "wake_failed" }))).toEqual({ label: "Wake failed", tone: "red" });
+    expect(sidebarWord(bot("a", { activity: "failed", failureReason: null }))?.label).toBe("Needs attention");
+    expect(sidebarWord(bot("a", { activity: "failed", failureReason: "something_newer" }))?.label).toBe("Needs attention");
+    expect(sidebarWord(bot("a", { lifecycle: "paused", activity: "failed", failureReason: "wake_failed" }))?.label).toBe("Paused");
+  });
+
+  it("labels a tile with nothing but the time, whatever the Bot does and whether it ever ran", () => {
     const now = Date.parse("2026-12-18T11:00:00.000Z");
-    expect(lastActiveLabel(bot("a", { activity: "working" }), now)).toBe("Active now");
-    expect(lastActiveLabel(bot("a"), now)).toBe("1h ago");
+    for (const patch of [{}, { activity: "working" }, { activity: "waking", hasRun: false }, { hasRun: false }, { hasRun: true }, { lifecycle: "paused" }] as const) {
+      expect(lastActiveLabel(bot("a", patch), now)).toBe("1h ago");
+      expect(lastActiveLabel(bot("a", { ...patch, updatedAt: new Date(now - 5_000).toISOString() }), now)).toBe("Just now");
+    }
+    expect(lastActiveLabel(bot("a", { updatedAt: new Date(now - 3 * 86_400_000).toISOString() }), now)).toBe("3d ago");
   });
 });
 
@@ -134,6 +162,52 @@ describe("model choices", () => {
     expect(changeAgent(OPTIONS, fast, "cursor")).toEqual({ agent: "cursor", model: "auto", effort: null, fast: false });
   });
 
+  it("says beside Fast which models have it, by family when all of a family do", () => {
+    const model = (label: string, supportsFast: boolean) => ({ id: label, label, effortLevels: [], defaultEffort: null, supportsFast });
+    const hint = (claude: ReturnType<typeof model>[], cursor: ReturnType<typeof model>[] = [], agent: "claude" | "cursor" = "claude") => fastHint({
+      agents: [
+        { id: "claude", defaultModel: "", models: claude },
+        { id: "cursor", defaultModel: "", models: cursor },
+      ],
+    }, agent);
+    const opus = model("Claude Opus 5.5", true), older = model("Claude Opus 5", true), sonnet = model("Claude Sonnet 5.5", false);
+    expect(hint([opus, sonnet])).toBe("Opus only");
+    expect(hint([opus, older, sonnet])).toBe("Opus only");
+    expect(hint([opus, model("Claude Opus 5", false), sonnet])).toBe("Opus 5.5 only");
+    // The chosen agent's own models come first; another agent's only when it has none.
+    expect(hint([opus, sonnet], [model("Auto", true)])).toBe("Opus only");
+    expect(hint([opus, sonnet], [model("Auto", false)], "cursor")).toBe("Opus only");
+    expect(hint([model("Claude Fable 5.2", true), model("Claude Fable 5", false), opus, older, sonnet])).toBe("Fable 5.2 and Opus only");
+    // Too many to say in a menu row, or none at all: the described reason remains.
+    expect(hint([model("A 1", true), model("B 1", true), model("C 1", true)])).toBeNull();
+    expect(hint([sonnet])).toBeNull();
+  });
+
+  it("tells a disconnected agent from one without a model, and minds only the agents that count", () => {
+    const only = { ...OPTIONS, agents: OPTIONS.agents.filter((entry) => entry.id === "cursor") };
+    const on = (...providers: string[]) => ["claude", "cursor"].map((provider) => ({ provider, connected: providers.includes(provider) }));
+    expect(isDisconnected(only, on("cursor"), "claude")).toBe(true);
+    expect(isDisconnected(only, [], "claude")).toBe(true);
+    expect(isDisconnected(only, on("claude", "cursor"), "claude")).toBe(false);
+    expect(isDisconnected(OPTIONS, on("cursor"), "claude")).toBe(false);
+    expect(modelsDiffer(OPTIONS, on("claude"))).toBe(true);
+    expect(modelsDiffer(OPTIONS, on("claude"), ["claude"])).toBe(false);
+    expect(modelsDiffer(only, on("claude"), ["claude"])).toBe(true);
+    expect(modelsDiffer(only, on("claude"), [])).toBe(false);
+  });
+
+  it("calls a held message's model gone only when its agent is there without it", () => {
+    const opus = { agent: "claude" as const, model: "opus" }, auto = { agent: "cursor" as const, model: "auto" };
+    const only = (id: string) => ({ ...OPTIONS, agents: OPTIONS.agents.filter((entry) => entry.id === id) });
+    expect(isReallyGone(OPTIONS, opus, "claude")).toBe(false);
+    expect(isReallyGone(OPTIONS, { ...opus, model: "older" }, "claude")).toBe(true);
+    // The Bot's own agent has its line. Another one has none, so the card has to say it.
+    expect(isReallyGone(only("cursor"), opus, "claude")).toBe(false);
+    expect(isReallyGone(only("claude"), auto, "claude")).toBe(true);
+    // Not read yet: the service's word stands.
+    expect(isReallyGone(undefined, opus, "claude")).toBe(true);
+  });
+
   it("names a saved Bot's model in the catalog's words", () => {
     expect(profileModelSummary("claude", "not-in-catalog", "medium", false)).toBe("not-in-catalog Medium");
     expect(profileModelSummary("claude", "claude-opus-5-5[1m]", "medium", false)).not.toContain("claude-opus");
@@ -152,9 +226,12 @@ describe("send blockers", () => {
     expect(blockerTitle({ kind: "reconnect", agent: "claude" })).toBe("Claude is disconnected");
   });
 
-  it("recognises lost access and stale revisions", () => {
-    expect(isAccessLost(new ControlPlaneError(403, "forbidden", ""))).toBe(true);
-    expect(isAccessLost(new ControlPlaneError(404, "not_found", ""))).toBe(false);
+  it("recognises refused access and stale revisions", () => {
+    expect(isRefused(new ControlPlaneError(403, "github_cloud_access_denied", ""))).toBe(true);
+    // A sign-in that ended says nothing about access, and 404 is also the answer to someone who was removed.
+    expect(isRefused(new ControlPlaneError(401, "session_revoked", ""))).toBe(false);
+    expect(isRefused(new ControlPlaneError(403, "pro_required", ""))).toBe(false);
+    expect(isRefused(new ControlPlaneError(404, "not_found", ""))).toBe(false);
     expect(isRevisionConflict(new ControlPlaneError(409, "bot_revision_conflict", ""))).toBe(true);
     expect(isRevisionConflict(new ControlPlaneError(409, "bot_busy", ""))).toBe(false);
   });
@@ -202,13 +279,23 @@ describe("recovery and retry", () => {
     expect(recoveryOf(undefined)).toBeNull();
   });
 
-  it("shows one surface: Restore, then a blocked send, then Recover, then the queue, then Paused", () => {
+  it("shows one surface: Restore, then Recover, then a blocked send, then the queue, then Paused", () => {
     const base = { lifecycle: "active" as const, blocked: false, recovery: null, queueLength: 0 };
     expect(dockKind(base)).toBeNull();
     expect(dockKind({ ...base, lifecycle: "archived", blocked: true, recovery: "replace", queueLength: 2 })).toBe("restore");
-    expect(dockKind({ ...base, blocked: true, recovery: "replace" })).toBe("blocker");
+    expect(dockKind({ ...base, blocked: true })).toBe("blocker");
+    // An unconfirmed Stop blocks every send; only an archived Bot has nothing to say about it.
+    expect(dockKind({ ...base, lifecycle: "paused", stopUnconfirmed: true, blocked: true, recovery: "restart", wakeFailed: true, queueLength: 2 })).toBe("stop");
+    expect(dockKind({ ...base, lifecycle: "archived", stopUnconfirmed: true })).toBe("restore");
+    // A lost machine refuses every send: nothing replaces Recover, and a held send joins its card.
+    expect(dockKind({ ...base, blocked: true, recovery: "replace" })).toBe("recovery");
     // Recover shows with a queue, and the card keeps the queued messages.
     expect(dockKind({ ...base, recovery: "restart", queueLength: 2 })).toBe("recovery");
+    // A failed wake says so and offers the same machine again; a machine that is gone still needs a new one.
+    expect(dockKind({ ...base, wakeFailed: true, recovery: "restart", blocked: true, queueLength: 1 })).toBe("wake");
+    expect(dockKind({ ...base, wakeFailed: true })).toBe("wake");
+    expect(dockKind({ ...base, wakeFailed: true, recovery: "replace" })).toBe("recovery");
+    expect(dockKind({ ...base, wakeFailed: true, lifecycle: "paused" })).toBe("paused");
     expect(dockKind({ ...base, queueLength: 2, lifecycle: "paused" })).toBe("queue");
     expect(dockKind({ ...base, lifecycle: "paused" })).toBe("paused");
     // Paused: nothing replaces Resume. A held send joins the queue under it.
@@ -254,4 +341,12 @@ describe("who is offered Bots", () => {
     expect(botsOffered("dev", true, true)).toBe(true);
     expect(botsOffered("dev", true, false)).toBe(false);
   });
+});
+
+it("dates an offline conversation only when it isn't from today", () => {
+  const now = new Date(2026, 11, 27, 18, 0).getTime();
+  const at = (day: number) => offlineLabel(new Date(2026, 11, day, 10, 24).getTime(), now);
+  expect(at(27)).toMatch(/^Offline · history from 10:24( AM)?$/);
+  expect(at(26)).toMatch(/^Offline · history from yesterday at 10:24/);
+  expect(at(24)).toMatch(/^Offline · history from \D*24\D* at 10:24/);
 });

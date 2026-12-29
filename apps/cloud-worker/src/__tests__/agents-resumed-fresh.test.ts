@@ -23,7 +23,7 @@ class GoneDriver extends FakeDriver {
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function restored(Driver: typeof FakeDriver) {
+async function restored(Driver: typeof FakeDriver, compact = false) {
   const directory = await mkdtemp(join(tmpdir(), "zeros-resumed-fresh-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const start = async (make: () => FakeDriver) => {
@@ -31,7 +31,7 @@ async function restored(Driver: typeof FakeDriver) {
     const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {},
       drivers: { codex: () => { const driver = make(); drivers.push(driver); return driver; } } });
     cleanups.push(() => worker.dispose());
-    worker.start(); await relay.receive(config); await relay.receive({ t: "open", clientId: CLIENT_A });
+    worker.start(); await relay.receive(config); await relay.receive({ t: "open", clientId: CLIENT_A, ...(compact ? { contextCompact: true } : {}) });
     const request = async (type: string, fields: Record<string, unknown>) => {
       const frame = browserFrame(type, fields); await relay.request(CLIENT_A, frame); return { id: frame.id, reply: relay.response(frame.id) };
     };
@@ -76,4 +76,34 @@ it("changes nothing for a chat whose native session is still there", async () =>
   expect(loaded.reply?.type).toBe("AGENT_SESSION_LOADED");
   expect((loaded.reply as Extract<BridgeMessage, { type: "AGENT_SESSION_LOADED" }>).response).not.toHaveProperty("resumedFresh");
   expect(next.drivers[0]!.opened?.nativeSessionId).toBe(`native-${executionId}`);
+});
+
+class CompactingReplacement extends GoneDriver {
+  compactions = 0;
+  async compact() {
+    this.compactions++;
+    return { settled: Promise.resolve() };
+  }
+}
+
+it("keeps Compact off after the fresh notice is consumed until the replacement receives history", async () => {
+  const { next, loaded } = await restored(CompactingReplacement, true);
+  if (loaded.reply?.type !== "AGENT_SESSION_LOADED") throw new Error("Missing restored chat");
+  const route = { agentId: "codex", chatId: "chat", sessionId: loaded.reply.sessionId, executionId: loaded.reply.executionId };
+  const driver = next.drivers[0] as CompactingReplacement;
+  const reload = async () => (await next.request("AGENT_LOAD_SESSION", { ...route, cwd: WORKSPACE_KEY, workspaceId: WORKSPACE_ID })).reply;
+  expect(loaded.reply).toMatchObject({ response: { resumedFresh: true }, canCompact: false });
+  const again = await reload();
+  expect(again).not.toHaveProperty("response.resumedFresh");
+  expect(again).toMatchObject({ canCompact: false });
+  expect((await next.request("AGENT_COMPACT", route)).reply).toMatchObject({ type: "AGENT_ERROR", message: "There is nothing to compact yet." });
+  expect(driver.compactions).toBe(0);
+  await next.request("AGENT_PROMPT", { ...route, userMessageId: randomUUID(), prompt: [{ type: "text", text: "after restore" }] });
+  await expect.poll(() => driver.prompts.length).toBe(1);
+  driver.emit({ sessionUpdate: "provider_binding_update", providerBinding: { providerId: "codex", kind: "native", resumeId: "fresh" } } as never);
+  driver.complete();
+  await expect.poll(() => next.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(1);
+  expect(await reload()).toMatchObject({ canCompact: true });
+  await next.request("AGENT_COMPACT", route);
+  expect(driver.compactions).toBe(1);
 });

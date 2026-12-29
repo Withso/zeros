@@ -4,6 +4,10 @@ import { promisify } from "node:util";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
+import { createMessage } from "@zeros/protocol/messages";
+import { engineMessageJson } from "../../transport/local";
+import { parseInboundBridgeWebSocketFrame } from "../../../renderer/platform/bridge/runtime-client";
 import { WorkspaceService } from "../service";
 import { closeState, createWorkspace, setStateRootForTesting } from "../../git";
 import { upsertRepoByRoot } from "../../db/projects";
@@ -45,11 +49,13 @@ describe("Changes history through the application boundary", () => {
     const preSnapshot = await snapshotWorkingTree(
       root,
       snapshotRef("chat", turnId, "pre"),
+      { largeFiles: [] },
     );
     await write(name, body);
     const postSnapshot = await snapshotWorkingTree(
       root,
       snapshotRef("chat", turnId, "post"),
+      { largeFiles: [] },
     );
     startTurn({
       chatId: "chat",
@@ -102,6 +108,36 @@ describe("Changes history through the application boundary", () => {
     closeState();
     setStateRootForTesting(null);
     await rm(temp, { recursive: true, force: true });
+  });
+
+  it.each([850_000, 8_500])("fits a large %i-line deletion into one renderer reply", async (lines) => {
+    const row = "  123456,".padEnd(8_500_000 / lines - 1, " ") + "\n";
+    await write("catalog.ts", "export const catalog = [\n" + row.repeat(lines) + "];\n");
+    await commit("large catalog");
+    await write("catalog.ts", "export const catalog = [\n" + "  123456,\n".repeat(38) + "];\n");
+
+    const result = await bridgeGitDiff(bridge, {
+      workspaceId: root, filePath: "catalog.ts", mode: "worktree-vs-head",
+      rawPatch: true, fullContext: true,
+    });
+    const raw = engineMessageJson(createMessage({
+      type: "WORKSPACE_RESPONSE", source: "engine", requestId: "catalog", op: "git.diff", result,
+    }));
+    expect(result.patch?.length).toBeGreaterThan(8 * 1024 * 1024);
+    expect(Buffer.byteLength(raw)).toBeLessThanOrEqual(MAX_BRIDGE_FRAME_BYTES);
+    expect(parseInboundBridgeWebSocketFrame(raw)?.type).toBe("WORKSPACE_RESPONSE");
+    expect(result.hunks).toHaveLength(0);
+  }, 20_000);
+
+  it("still includes parsed hunks for older raw patch requests", async () => {
+    await write("a.txt", "changed\n");
+    const result = await service.handle("git.diff", {
+      workspaceId: root, mode: "worktree-vs-head", rawPatch: true,
+    });
+    expect(result).toMatchObject({
+      patch: expect.stringContaining("+changed"),
+      hunks: [expect.objectContaining({ filePath: "a.txt" })],
+    });
   });
 
   it("retains both rename paths when loading full context through the bridge", async () => {

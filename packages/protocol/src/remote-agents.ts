@@ -70,7 +70,13 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * One announcement names at most eight. A session may send a second one before it resumes; a host from before
  * `questions` refuses that one alone, so what such a host needs stands in the first.
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests', 'questions', 'agent-modes', 'permission-options', 'chat-rewinds']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests', 'questions', 'agent-modes', 'permission-options', 'chat-rewinds', 'chat-focus']);
+/** One connection's complete selection. Null restores unrestricted delivery, [] leaves only status and decisions live. */
+const chatAddress = z.strictObject({ workspaceId: z.uuid(), chatId: z.uuid() });
+export const RemoteChatFocusSchema = z.array(chatAddress).max(64).nullable();
+export type RemoteChatFocus = z.infer<typeof RemoteChatFocusSchema>;
+export const RemoteDeferredEventSchema = chatAddress.extend({ kind: z.literal('deferred'), turnId: z.uuid() });
+
 export type RemoteSessionCapability = z.infer<typeof RemoteSessionCapabilitySchema>;
 /** Names a later controller may announce: a host ignores any it doesn't implement. */
 const capabilityName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AVATAR_COLORS } from "../../features/bots/avatar";
-import { createBot, getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, performBotAction, watchBot } from "../cloud-bots";
+import { createBot, getBot, getBotOptions, getBotMessages, getBotResult, sendBotMessage, sendBotQueueItem, performBotAction, retryBotWake, watchBot } from "../cloud-bots";
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../cloud-workspaces", () => ({ cloudAccountRequest: request }));
@@ -53,6 +53,63 @@ describe("owner Bot requests", () => {
     expect((await getBot(org, id)).projectId).toBeNull();
   });
 
+  it("names a message's model with exactly the four values the service takes, and only when there is one", async () => {
+    const choice = { agent: "claude" as const, model: "m", effort: null, fast: false };
+    const more = { ...choice, label: "Not for the service" };
+    const receipt = { receipt: { id: randomUUID(), ordinal: 1, sentAt: new Date().toISOString() } };
+    const body = () => request.mock.lastCall?.[2]?.body;
+    respond(receipt); await sendBotMessage(org, id, "Hi", key, more);
+    expect(body()).toEqual({ text: "Hi", choice });
+    respond(receipt); await sendBotMessage(org, id, "Hi", key);
+    expect(body()).toEqual({ text: "Hi" });
+    respond({ ok: true }); await sendBotQueueItem(org, id, key, 3, more);
+    expect(body()).toEqual({ expectedRevision: 3, choice });
+    respond({ ok: true }); await sendBotQueueItem(org, id, key, 3);
+    expect(body()).toEqual({ expectedRevision: 3 });
+    respond({ ok: true }); await retryBotWake(org, id, 7, key, more);
+    expect(body()).toEqual({ expectedRevision: 7, retryMessageId: key, choice });
+    respond({ ok: true }); await retryBotWake(org, id, 7, key);
+    expect(body()).toEqual({ expectedRevision: 7, retryMessageId: key });
+  });
+
+  it("reads the models of messages, and never stops at one or at a reason it doesn't know", async () => {
+    const choice = { agent: "cursor", model: "default", effort: null, fast: false };
+    const queued = (patch: object) => ({ id: randomUUID(), text: "Hi", revision: 1, editing: false, ...patch });
+    respond({ nextAfter: null, activity: "idle", lifecycle: "active",
+      messages: [{ choice }, { choice: { ...choice, agent: "newer" } }, {}].map((patch, n) => ({ id: `t${n}`, role: "user", text: "Hi", createdAt: new Date().toISOString(), ...patch })),
+      queue: [queued({ choice, blockedReason: "model_unavailable" }), queued({ choice: { agent: "newer" }, blockedReason: "newer_reason" }), queued({ choice: null, blockedReason: null }), queued({})] });
+    const page = await getBotMessages(org, id);
+    expect(page.messages.map((entry) => entry.choice ?? null)).toEqual([choice, null, null]);
+    expect(page.queue.map((entry) => [entry.choice ?? null, entry.blockedReason ?? null])).toEqual([[choice, "model_unavailable"], [null, "newer_reason"], [null, null], [null, null]]);
+    respond({ modelChange: true, agentChange: true, agents: [] });
+    expect(await getBotOptions(org)).toEqual({ modelChange: true, agentChange: true, agents: [] });
+  });
+
+  it("reads why a Bot failed and whether it ever ran, and accepts a service that says neither", async () => {
+    const page = { messages: [{ id: "t", role: "user", text: "Hi", createdAt: new Date().toISOString(), status: "failed", failureReason: "wake_failed" }],
+      nextAfter: null, queue: [], activity: "failed", lifecycle: "active", hasRun: true, failureReason: "wake_failed" };
+    respond(page);
+    const read = await getBotMessages(org, id);
+    expect(read).toMatchObject({ hasRun: true, failureReason: "wake_failed" });
+    expect(read.messages[0]).toMatchObject({ status: "failed", failureReason: "wake_failed" });
+    // A reason this version doesn't know must not hide the Bot.
+    respond({ bot: { ...profileOf(null), hasRun: false, failureReason: "something_newer" } });
+    expect(await getBot(org, id)).toMatchObject({ hasRun: false, failureReason: "something_newer" });
+    respond({ bot: profileOf(null) });
+    const old = await getBot(org, id);
+    expect(old.hasRun).toBeUndefined();
+    expect(old.failureReason).toBeUndefined();
+  });
+
+  it("retains an unconfirmed Stop only on the message the server marks", async () => {
+    const message = { id: "request", role: "user", text: "Wait", createdAt: new Date().toISOString(), status: "working" };
+    respond({ messages: [{ ...message, stopPending: true }, { ...message, id: "later" }],
+      nextAfter: null, queue: [], activity: "working", lifecycle: "active" });
+    const read = await getBotMessages(org, id);
+    expect(read.messages[0]?.stopPending).toBe(true);
+    expect(read.messages[1]).not.toHaveProperty("stopPending");
+  });
+
   it("keeps profile and conversation reads scoped to their destination", async () => {
     respond({ bot: { id: randomUUID() } });
     await expect(getBot(org, id)).rejects.toThrow();
@@ -81,6 +138,15 @@ describe("owner Bot requests", () => {
     await performBotAction(org, id, "delete", 3);
     expect(request.mock.lastCall?.[0]).toBe(base);
     expect(request.mock.lastCall?.[2]).toMatchObject({ method: "DELETE", body: { expectedRevision: 3 } });
+  });
+
+  it("names the request on a retry after a failed wake, and never on a plain Recover", async () => {
+    respond({ ok: true });
+    await retryBotWake(org, id, 7, key);
+    expect(request.mock.lastCall?.[0]).toBe(base + "/recover");
+    expect(request.mock.lastCall?.[2]).toMatchObject({ method: "POST", body: { expectedRevision: 7, retryMessageId: key } });
+    await performBotAction(org, id, "recover", 7);
+    expect(request.mock.lastCall?.[2]?.body).toEqual({ expectedRevision: 7 });
   });
 
   it("cancels a subscription at its owner and ignores a late notification", async () => {

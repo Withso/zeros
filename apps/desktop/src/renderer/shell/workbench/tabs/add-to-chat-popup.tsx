@@ -4,6 +4,7 @@ import { MessageSquarePlus } from "lucide-react";
 import { Popover, PopoverAnchor, PopoverContent } from "@/renderer/shared/ui/primitives/popover";
 import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { useShortcut, useShortcutAriaKeys, useShortcutText } from "@/renderer/state/shortcuts";
 import { useWorkspaceDispatch, useWorkspaceStore } from "@/renderer/state/store";
 import { formatLineReference, readCodeSelection, type CodeSelection } from "./code-selection";
 
@@ -15,9 +16,6 @@ export const offScreenRect = () => (offScreen ??= new DOMRect(-10_000, -10_000, 
 
 const sameLines = (a: CodeSelection | null, b: CodeSelection | null) =>
   a === b || (!!a && !!b && a.start === b.start && a.end === b.end && a.removed === b.removed);
-
-const isAddToChatKey = (event: KeyboardEvent) =>
-  (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "l";
 
 /** "Add to chat ⌘L" above a code selection in `root`: the source editor or a
  *  rendered diff. Adds a `path:L20-22` reference to the active chat's
@@ -71,6 +69,8 @@ export function AddToChatPopup({
       schedule();
     };
     document.addEventListener("selectionchange", schedule);
+    // The editable diff draws a keyboard selection itself.
+    root.addEventListener("keyup", schedule);
     root.addEventListener("pointerdown", down, true);
     root.addEventListener("focusout", schedule);
     document.addEventListener("pointerup", up, true);
@@ -78,6 +78,7 @@ export function AddToChatPopup({
     return () => {
       if (frame) cancelAnimationFrame(frame);
       document.removeEventListener("selectionchange", schedule);
+      root.removeEventListener("keyup", schedule);
       root.removeEventListener("pointerdown", down, true);
       root.removeEventListener("focusout", schedule);
       document.removeEventListener("pointerup", up, true);
@@ -119,18 +120,12 @@ export function AddToChatPopup({
   }, []);
 
   // Capture so the editors' own Mod-L (CodeMirror selects a line) never runs.
-  useEffect(() => {
-    if (!active || !root || !shown) return;
-    const keydown = (event: KeyboardEvent) => {
-      // A selection scrolled out of view leaves ⌘L to the editor.
-      if (!isAddToChatKey(event) || anchorRect() === offScreenRect()) return;
-      event.preventDefault();
-      event.stopPropagation();
-      add();
-    };
-    root.addEventListener("keydown", keydown, true);
-    return () => root.removeEventListener("keydown", keydown, true);
-  }, [active, root, shown, add, anchorRect]);
+  // A selection scrolled out of view leaves ⌘L to the editor.
+  useShortcut("add-selection-to-chat", () => add(), {
+    enabled: active && !!shown,
+    capture: true,
+    when: (event) => !!root && event.target instanceof Node && root.contains(event.target) && anchorRect() !== offScreenRect(),
+  });
 
   return (
     <AddToChatPopover
@@ -161,6 +156,8 @@ export function AddToChatPopover({
   onDismiss: () => void;
 }) {
   const anchor = useMemo(() => ({ current: { getBoundingClientRect: anchorRect } }), [anchorRect]);
+  const keys = useShortcutText("add-selection-to-chat");
+  const ariaKeys = useShortcutAriaKeys("add-selection-to-chat");
 
   return (
     <Popover open={open} onOpenChange={(next) => { if (!next) onDismiss(); }}>
@@ -184,13 +181,13 @@ export function AddToChatPopover({
           <Button
             variant="ghost"
             size="inline"
-            aria-keyshortcuts="Meta+L Control+L"
+            aria-keyshortcuts={ariaKeys}
             onPointerDown={(event) => event.preventDefault()}
             onClick={onAdd}
           >
             <MessageSquarePlus />
             Add to chat
-            <ButtonShortcut keys="⌘L" />
+            {keys && <ButtonShortcut keys={keys} />}
           </Button>
         </Toolbar>
       </PopoverContent>

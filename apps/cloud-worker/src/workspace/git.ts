@@ -1,3 +1,4 @@
+import { mergePreview } from "./merge-preview";
 import { createHash } from "node:crypto";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
@@ -37,6 +38,7 @@ const AGENT_DIFF_GIT_BYTES = 6 * 1024 * 1024;
 
 export class GitService {
   private readonly run: CommandRunner;
+  private previewing = false;
   private mutations = Promise.resolve();
   constructor(readonly scope: WorkspaceScope, private readonly options: GitOptions = {}) { this.run = options.run ?? commandRunner(scope.root); }
   get baseBranch(): string { return this.options.baseBranch?.() ?? this.scope.workspace.baseBranch; }
@@ -355,6 +357,11 @@ export class GitService {
 
   private async read(op: string, params: Record<string, unknown>): Promise<unknown> {
     switch (op) {
+      case "git.mergePreview":
+        if (this.previewing) return { state: "unknown" };
+        this.previewing = true;
+        try { return await mergePreview(this.scope.root, params); }
+        finally { this.previewing = false; }
       case "git.status": return this.status(params);
       case "git.changeCounts": return this.counts();
       case "git.changeLineCounts": return this.counts(true);
@@ -380,7 +387,7 @@ export class GitService {
         }
         try {
           const patch = await this.git(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", params.fullContext === true ? "-U2147483647" : "-U3", ...whitespace(params), ...range, "--", ...this.literal(paths)], { readOnly: true, maxBuffer: 6 * 1024 * 1024 });
-          return { hunks: parseUnifiedDiff(patch), ...(params.rawPatch === true ? { patch } : {}) };
+          return { hunks: params.rawPatch === true && params.patchOnly === true ? [] : parseUnifiedDiff(patch), ...(params.rawPatch === true ? { patch } : {}) };
         } catch (error) {
           if (files && error instanceof WorkspaceError && error.code === "GIT_OUTPUT_TOO_LARGE") return { hunks: [], files, summary: true };
           throw error;

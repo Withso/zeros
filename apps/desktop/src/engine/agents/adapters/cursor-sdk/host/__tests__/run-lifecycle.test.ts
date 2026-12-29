@@ -159,10 +159,10 @@ describe("cursor-host run lifecycle", () => {
     expect(host.events.some((event) => event.ev === "run.elicitation")).toBe(false);
   });
 
-  it("asks the engine about a tool approval and answers Cursor with its decision", async () => {
+  it("waits two hours for the engine to answer a tool approval", async () => {
     const { host, agent } = await start();
     const sending = host.request("agent.send", {
-      ...agent, runId: "r20", message: { text: "approve" }, options: {},
+      ...agent, runId: "r20", message: { text: "approve-overnight" }, options: {},
       observers: { toolApproval: true },
     });
     const asked = await host.next((event) => event.ev === "run.toolApproval");

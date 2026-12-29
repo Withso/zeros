@@ -20,7 +20,11 @@ android {
         versionName = "0.1.0"
         // The public application at the sign-in provider, not a secret.
         buildConfigField("String", "AUTH_CLIENT_ID", "\"client_01MAM3GV9C0SVCZDT4TXZ3MGJ8\"")
+        // "false" keeps every message on the phone, should sending have to stop.
+        buildConfigField("boolean", "SENDS", "true")
+        buildConfigField("boolean", "TARGETED_STOP", "true")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunnerArguments["listener"] = "build.zeros.android.SystemStalls"
     }
 
     buildFeatures { buildConfig = true }
@@ -76,11 +80,14 @@ kotlin {
 
 dependencies {
     implementation(project(":cloud"))
+    implementation(project(":composer"))
     implementation(project(":core"))
     implementation(project(":design"))
     implementation(project(":home"))
+    implementation(project(":session"))
     implementation(libs.activity.compose)
     implementation(libs.browser)
+    implementation(libs.work.runtime)
     implementation(libs.play.update)
     constraints {
         // Google Play's library brings one from 2018, which mixes up the answers of screens that the app opens.

@@ -1,3 +1,5 @@
+import { mf, start } from "../../../../../apps/relay/test/harness";
+import { inspect } from "../../../../../apps/relay/test/client";
 import { RemoteHostsService } from "../service";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,7 +15,7 @@ import { pairWithHarness, profileText, socketCarrier, testController, type Carri
 import { relayFixture } from "./relay-fixture";
 
 async function setup(script: CarrierScript = {}, rotateSoon = false,
-  wrap: (relay: ControllerRelay) => Partial<RemoteControllerDeps> = relay => ({ relay }), harness: Parameters<typeof relayFixture>[1] = {}) {
+  wrap: (relay: ControllerRelay) => Partial<RemoteControllerDeps> = relay => ({ relay }), harness: Parameters<typeof relayFixture>[1] = {}, grants = FULL) {
   const { h, port, connector, authority, restartConnector, registerAgain, publish, forget } = await relayFixture(rotateSoon, harness);
   const open = socketCarrier(() => h.socketPath, undefined, script);
   const c = await testController(open);
@@ -24,7 +26,7 @@ async function setup(script: CarrierScript = {}, rotateSoon = false,
     controller.shutdown();
     rmSync(c.dir, { recursive: true, force: true });
   });
-  const host = await pairWithHarness(h, c, { web: FULL });
+  const host = await pairWithHarness(h, c, { web: grants });
   const select = (carrier: "ssh" | "relay") => controller.selectCarrier(host.hostId, host.pairingAlias, carrier);
   const connect = async (options?: ConnectOptions) => {
     const result = await controller.connect(HOST, options);
@@ -610,3 +612,49 @@ it("says in the app's log that it ended the line for a message that nobody can r
   await session.ended;
   expect(warn.mock.calls.flat()).toEqual([`[remote-hosts] connection ended here computer=${HOST.slice(0, 8)} reason=bad-frame`]);
 });
+
+it("changes pace on the same live connection and keeps large reads behind the computer's shared budget", async () => {
+  await mf.dispose();
+  await start("1", "dev", { SLOW_AFTER_DAILY: "1" });
+  onTestFinished(async () => { await mf.dispose(); await start(); });
+  const c = await setup({}, false, undefined, {}, [...FULL, "edit", "terminal"]);
+  const terminalId = randomUUID();
+  const typed = vi.fn();
+  c.h.port.terminalIsolation = () => "anyone";
+  c.h.port.terminal = async (_native, _repo, _scope, command) => {
+    if (command.operation === "PTY_WRITE") typed(command.params);
+    return { terminalId };
+  };
+  const pace = vi.spyOn(c.h.adapter, "relaySlow");
+  const direct = await c.connect();
+  expect(await direct.enableRelay()).toBe(true);
+  const { workspaceId } = (await direct.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const dest = { kind: "workspace" as const, hostId: HOST, workspaceId };
+  expect(c.select("relay")).toBe(true);
+  const events: string[] = [];
+  const live = await c.connect({ onEvent: event => events.push(event.kind) });
+  const chatId = randomUUID();
+  await live.operate("chats.upsert", dest, { chat: { chatId } });
+  const { turnId } = (await live.operate("AGENT_PROMPT", dest, { chatId, prompt: "go" })).result as { turnId: string };
+  const room = await inspect(c.store.get(HOST)!.carriers.relay!.roomId);
+  expect(live.slow).toBe(false);
+  await room.impair("daily");
+  expect((await live.read("workspace.list")).ok).toBe(true);
+  await expect.poll(() => live.slow).toBe(true);
+  expect(pace).toHaveBeenLastCalledWith(true);
+  const began = performance.now();
+  const reads = [0, 1].map(() => live.read("checkout.read", dest, { path: "test", encoding: "base64", maxBytes: 192 * 1024 }));
+  c.h.port.open.set("ask", { turnId, kind: "question" });
+  c.h.port.emit({ kind: "question", turnId, providerRequestId: "ask", prompt: "Which?" });
+  const input = { terminalId, data: "x" };
+  expect(await live.operate("PTY_WRITE", dest, input)).toMatchObject({ ok: true });
+  expect(typed).toHaveBeenCalledWith(input);
+  await expect.poll(() => events.includes("question")).toBe(true);
+  expect(performance.now() - began).toBeLessThan(1000);
+  await Promise.all(reads);
+  expect(performance.now() - began).toBeGreaterThan(1500);
+  await room.impair("rollover");
+  expect((await live.read("workspace.list")).ok).toBe(true);
+  await expect.poll(() => live.slow).toBe(false);
+  expect(pace).toHaveBeenLastCalledWith(false);
+}, 15_000);

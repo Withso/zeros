@@ -12,21 +12,28 @@ const installed = vi.hoisted(() => ({
   apps: new Set<string>(),
   xed: true,
   xedFails: false,
+  onXed: vi.fn(),
 }));
 const XCODE = "/Applications/Xcode.app";
 const XED = `${XCODE}/Contents/Developer/usr/bin/xed`;
 
-vi.mock("node:fs", async (original) => {
-  const fs = await original<typeof import("node:fs")>();
-  return {
-    ...fs,
-    existsSync: (p: string) => installed.apps.has(p) || fs.existsSync(p),
-    statSync: ((p: string, ...rest: unknown[]) =>
-      p === XED && installed.xed
-        ? { isFile: () => true, isDirectory: () => false }
-        : (fs.statSync as (...args: unknown[]) => unknown)(p, ...rest)) as typeof fs.statSync,
-  };
-});
+const bundles = new Map([
+  ["Windsurf.app", "com.exafunction.windsurf"],
+  ["Sublime Text.app", "com.sublimetext.4"],
+  ["WebStorm.app", "com.jetbrains.WebStorm"],
+  ["iTerm.app", "com.googlecode.iterm2"],
+  ["Ghostty.app", "com.mitchellh.ghostty"],
+  ["Fork.app", "com.DanPristupov.Fork"],
+  ["Warp.app", "dev.warp.Warp-Stable"],
+  ["Xcode.app", "com.apple.dt.Xcode"],
+]);
+vi.mock("node:fs/promises", async original => ({
+  ...await original<typeof import("node:fs/promises")>(),
+  access: async (p: string) => {
+    if (!installed.apps.has(p)) throw Object.assign(Error("missing"), { code: "ENOENT" });
+  },
+  stat: async (p: string) => ({ isFile: () => p === XED && installed.xed }),
+}));
 vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
   spawn: vi.fn(() => {
@@ -37,8 +44,12 @@ vi.mock("node:child_process", async (original) => ({
     });
     return child;
   }),
-  execFile: vi.fn((cmd: string, _args: string[], _options: unknown, done: (err: Error | null, stdout?: string) => void) => {
-    // mdfind, plutil and sips find nothing; only xed is a real launch here.
+  execFile: vi.fn((cmd: string, args: string[], _options: unknown, done: (err: Error | null, stdout?: string) => void) => {
+    if (cmd === "mdfind") return queueMicrotask(() => done(null, args[0].includes("com.apple.dt.Xcode") ? XCODE : ""));
+    if (args.includes("CFBundleIdentifier")) {
+      return queueMicrotask(() => done(null, bundles.get(args.at(-1)!.split("/").at(-3)!)));
+    }
+    if (cmd === XED) installed.onXed();
     queueMicrotask(() =>
       cmd === XED && !installed.xedFails ? done(null, "") : done(new Error(`${cmd} unavailable`)),
     );
@@ -123,4 +134,17 @@ it.each([
   Object.assign(installed, state);
   await openInApp({ appId: "xcode", path: root }, {} as never);
   expect(spawn).toHaveBeenCalledWith("open", ["-a", XCODE, root], expect.anything());
+});
+
+it("rechecks a Spotlight bundle if Xcode changes while xed fails", async () => {
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  installed.onXed.mockImplementationOnce(() => bundles.set("Xcode.app", "org.example.Other"));
+  installed.xedFails = true;
+  try {
+    await expect(openInApp({ appId: "xcode", path: root }, {} as never)).rejects.toMatchObject({ code: "appGone" });
+    expect(spawn).not.toHaveBeenCalled();
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    bundles.set("Xcode.app", "com.apple.dt.Xcode");
+  }
 });

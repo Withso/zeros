@@ -10,6 +10,7 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 
 import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { useCloudListPending } from "../../state/cloud-list-pending";
+import { workspaceProjectKey } from "../../state/workspace-resolution";
 import { projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
 import { DashboardEmptyState } from "./dashboard-empty-state";
@@ -107,9 +108,11 @@ import {
   type DashboardView,
 } from "./preferences";
 import {
+  dashboardLanding,
   dashboardMachineRow,
   dashboardRowBuilder,
   dashboardRowsForArchive,
+  dashboardRowsWithChanges,
   dashboardPendingLabel,
   dashboardPendingRepository,
   filterDashboardRows,
@@ -123,8 +126,15 @@ import { usePrMergeDenied } from "../../platform/pr-merge-access";
 import { mergeFailureToast } from "../../shell/pr/merge-failure-toast";
 import { noticeBranchDeletion } from "../../shell/pr/branch-deletion-notice";
 import { mergeButtonTooltip, usePrMergeMethods } from "../../platform/pr-merge-method";
-import { allChecksHoldReason, getWaitForAllChecks } from "../settings/wait-for-all-checks";
+import { getWaitForAllChecks, requireEveryCheck } from "../settings/wait-for-all-checks";
 import { workspacePrTone } from "../../shell/workspace-glyph";
+import {
+  COLUMN_COUNT_CLS,
+  COLUMN_HEAD_CLS,
+  COLUMN_LIST_CLS,
+  DashboardBoard,
+  useBoardPickUp,
+} from "./dashboard-board";
 import { DashboardToolbar, DashboardViewToggle } from "./dashboard-toolbar";
 import { DashboardOrganizationLine } from "./dashboard-organization-line";
 import {
@@ -150,7 +160,6 @@ import {
 import { formatCompactAge } from "../agent/format-age";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import {
-  ghPrChecks,
   ghPrMergeDefault,
   workspaceDeleteSnapshot,
   type Workspace,
@@ -178,19 +187,19 @@ import {
   workspaceIsReadOnly,
 } from "../../state/workspace-history";
 import { pullRequestTarget } from "../../state/workspace-repositories";
+import {
+  setWorkspaceStatus,
+  useMaySetWorkspaceStatus,
+  useWorkspaceStatusChanges,
+} from "../../state/workspace-status-change";
 
-/** Stable empty list so non-Backlog columns don't allocate a new array each
- *  render (the pending placeholders only ever appear under Backlog). */
+/** Stable empty list for a view that shows no pending creates. */
 const EMPTY_PENDING_ROWS: PendingWorkspaceCreate[] = [];
 
-// Board columns: a 16px status icon, a 13 medium label and a 12px fg3 count,
-// 12px above the first card.
-const COLUMN_HEAD_CLS = "mb-3 flex shrink-0 items-center gap-2";
-const COLUMN_COUNT_CLS = "text-fg3 text-3xxs leading-4 tabular-nums";
 // A workspace card: 12px corners on bg2 with a border1 edge; hover lifts to
 // border3 + selected-bg. Content stacks 4 / 8 / 8 under the 20px top row.
 const CARD_CLS =
-  "border-border1 bg-bg2 hover:border-border3 hover:bg-selected-bg focus-visible:outline-accent flex cursor-pointer flex-col rounded-xl border p-3 text-left transition-colors duration-fast ease-out select-none focus-visible:outline-1 focus-visible:-outline-offset-2";
+  "border-border1 bg-bg2 hover:border-border3 hover:bg-selected-bg focus-visible:outline-accent flex cursor-pointer flex-col rounded-xl border p-3 text-left transition-colors duration-fast ease-out select-none focus-visible:outline-1 focus-visible:-outline-offset-2 data-dragging:opacity-40";
 const CARD_TOP_CLS = "flex h-5 items-center gap-2";
 const CARD_BRANCH_CLS = "text-fg2 min-w-0 flex-1 truncate text-xs leading-4.5";
 const CARD_NUMBER_CLS = "text-fg3 text-3xxs shrink-0 leading-4.5 tabular-nums";
@@ -371,8 +380,8 @@ export function DashboardPage() {
     chats,
     active,
   );
-  const projectBySlug = useMemo(
-    () => new Map(projects.map((project) => [project.repoSlug, project])),
+  const projectByOwner = useMemo(
+    () => new Map(projects.map((project) => [workspaceProjectKey(project), project])),
     [projects],
   );
   const projectGroupOf = useMemo(
@@ -414,11 +423,11 @@ export function DashboardPage() {
         ? EMPTY_PENDING_ROWS
         : filterDashboardPending(
             dedupedPending,
-            projectBySlug,
+            projectByOwner,
             repoFilter,
             query,
           ),
-    [dedupedPending, projectBySlug, repoFilter, query, preferences.archive, by],
+    [dedupedPending, projectByOwner, repoFilter, query, preferences.archive, by],
   );
   // Confirmed archived and missing rows share this column. Archive intent
   // alone never inserts a row; its confirmed commit removes the live card
@@ -448,9 +457,10 @@ export function DashboardPage() {
     ],
   );
 
+  const statusChanges = useWorkspaceStatusChanges();
   const allRows = useMemo(
-    () => [...rows, ...elsewhere, ...archivedRows],
-    [rows, elsewhere, archivedRows],
+    () => dashboardRowsWithChanges([...rows, ...elsewhere, ...archivedRows], statusChanges),
+    [rows, elsewhere, archivedRows, statusChanges],
   );
   const visibleRows = useMemo(
     () =>
@@ -516,6 +526,24 @@ export function DashboardPage() {
         onArchived={revealArchived}
       />
     );
+  const columns = preferences.view === "list" || preferences.archive === "archived"
+    ? []
+    : LIFECYCLE_STATUSES.map((status) => {
+        const items = byStatus.get(status.value) ?? [];
+        return {
+          status,
+          rows: items,
+          cards: items.map((row) => renderRow(row)),
+          pending: status.value !== "backlog" ? [] : pendingRows.map((pending) => (
+            <PendingDashboardCard
+              key={pending.token}
+              label={dashboardPendingLabel(pending)}
+              {...dashboardPendingRepository(pending, projectByOwner, projectGroupOf)}
+              showRepoChip={showRepoChip}
+            />
+          )),
+        };
+      });
   return (
     <div className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
       <div
@@ -557,7 +585,7 @@ export function DashboardPage() {
         </FilterTab>
         {projects.map((p) => (
           <FilterTab
-            key={p.repoSlug}
+            key={p.id}
             active={repoFilter === p.repoSlug}
             onClick={() => setRepoFilter(p.repoSlug)}
           >
@@ -616,58 +644,22 @@ export function DashboardPage() {
           )}
         />
       ) : (
-        <div
-          className="zeros-hscroll min-h-0 flex-1 overflow-x-auto overflow-y-hidden pb-3"
-          data-dashboard-view="board"
-        >
-          <div className="flex h-full min-h-0 w-max gap-4 px-6">
-            {showArchived && (
-              <ArchivedColumn
-                rows={filteredArchived}
-                archivesComplete={archiveCompleteForOwner}
-                showRepoChip={showRepoChip}
-                active={active}
-                display={preferences.display}
-                ownerName={ownerNameOf}
-              />
-            )}
-            {preferences.archive !== "archived" &&
-              LIFECYCLE_STATUSES.map((status) => {
-                const items = byStatus.get(status.value) ?? [];
-                const pendingHere =
-                  status.value === "backlog" ? pendingRows : EMPTY_PENDING_ROWS;
-                return (
-                  <div
-                    key={status.value}
-                    className="flex h-full min-h-0 w-72 shrink-0 flex-col"
-                    role="group"
-                    aria-label={`${status.label} workspaces`}
-                  >
-                    <div className={COLUMN_HEAD_CLS}>
-                      <StatusIcon status={status.value} className="size-4" />
-                      <span className="text-fg1 text-xs leading-4.5 font-medium">
-                        {status.label}
-                      </span>
-                      <span className={COLUMN_COUNT_CLS}>
-                        {items.length + pendingHere.length}
-                      </span>
-                    </div>
-                    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                      {pendingHere.map((pending) => (
-                        <PendingDashboardCard
-                          key={pending.token}
-                          label={dashboardPendingLabel(pending)}
-                          {...dashboardPendingRepository(pending, projectBySlug, projectGroupOf)}
-                          showRepoChip={showRepoChip}
-                        />
-                      ))}
-                      {items.map((row) => renderRow(row))}
-                    </div>
-                  </div>
-                );
-              })}
-          </div>
-        </div>
+        <DashboardBoard
+          columns={columns}
+          landing={(id, status) => dashboardLanding(visibleRows, id, status, preferences.sort)}
+          active={active}
+          onMove={(row, status) => setWorkspaceStatus(row.workspace, status)}
+          archived={showArchived && (
+            <ArchivedColumn
+              rows={filteredArchived}
+              archivesComplete={archiveCompleteForOwner}
+              showRepoChip={showRepoChip}
+              active={active}
+              display={preferences.display}
+              ownerName={ownerNameOf}
+            />
+          )}
+        />
       )}
     </div>
   );
@@ -726,7 +718,7 @@ export function ArchivedColumn({
           <span className={COLUMN_COUNT_CLS}>{rows.length}</span>
         )}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pb-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className={COLUMN_LIST_CLS}>
         {rows.map((row) => (
           <ArchivedCard
             key={row.workspace.id}
@@ -1130,6 +1122,7 @@ function DashboardCard({
   const cloud = isCloudWorkspace(w.path);
   const { machine } = row;
   const archiveThere = useRemoteChange(w.path, "workspace.archive");
+  const pickUp = useBoardPickUp(), movable = useMaySetWorkspaceStatus(w) === "yes" && pickUp !== null;
   const remoteTurn = useRemoteActivity(w.path), remoteUnread = useRemoteWorkspaceUnread(w.path);
   // A computer's chats usually aren't loaded here: its stream says what they do.
   const agentStatus = machine
@@ -1150,14 +1143,9 @@ function DashboardCard({
     if (w.prNumber == null || mergeDenied) return;
     setBusy("merge");
     try {
-      if (getWaitForAllChecks()) {
-        const hold = allChecksHoldReason(await ghPrChecks({ workspaceId: prTarget, prNumber: w.prNumber }));
-        if (hold) throw new Error(hold);
-      }
-      const merged = await ghPrMergeDefault({
-        workspaceId: prTarget,
-        prNumber: w.prNumber,
-      });
+      const target = { workspaceId: prTarget, prNumber: w.prNumber };
+      const pr = getWaitForAllChecks() ? await requireEveryCheck(target) : undefined;
+      const merged = await ghPrMergeDefault(target, pr);
       notifyWorkspacesChanged(w.repoSlug);
       toast.success(`Merged "${row.title}"`);
       noticeBranchDeletion(merged);
@@ -1290,6 +1278,9 @@ function DashboardCard({
         data-dashboard-workspace={w.id}
         aria-label={`Open ${row.title}${agentStatus ? `, ${agentStatus.label}` : ""}`}
         onPointerEnter={warm}
+        onPointerDown={movable ? (event) => pickUp(row, event) : undefined}
+        // Pressing the repository's picture would start the browser's own drag.
+        onDragStart={movable ? (event) => event.preventDefault() : undefined}
         onFocus={warm}
         onClick={() => {
           if (!mutating && active) onOpen();

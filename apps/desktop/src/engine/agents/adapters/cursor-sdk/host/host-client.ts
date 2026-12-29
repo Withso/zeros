@@ -227,6 +227,8 @@ interface Pending {
   resolve: (value: unknown) => void;
   reject: (err: unknown) => void;
   timer?: ReturnType<typeof setTimeout>;
+  sendingRun?: string;
+  arm?: () => void;
 }
 
 function clearPendingTimer(pending: Pending): void {
@@ -427,13 +429,19 @@ export class CursorHostClient {
   private toolApproval(runId: string, m: Record<string, unknown>, callbacks: CursorLocalSendCallbacks | undefined): void {
     const approvalId = typeof m.approvalId === "string" ? m.approvalId : null;
     if (!approvalId) return;
+    // The SDK can ask before send or resumeTurn returns its run handle.
+    const sending = !callbacks?.hostTools && [...this.pending.values()].find(p => p.sendingRun === runId);
+    const release = () => {
+      if (!this.toolApprovals.delete(approvalId) || !sending) return;
+      if (![...this.toolApprovals.values()].some(card => card.runId === runId)) sending.arm?.();
+    };
     if (m.ev === "run.toolApprovalSettled") {
       this.toolApprovals.get(approvalId)?.controller.abort();
-      this.toolApprovals.delete(approvalId);
+      release();
       return;
     }
     const answer = (decision: CursorToolApprovalDecision) => {
-      this.toolApprovals.delete(approvalId);
+      release();
       void this.request("approval.respond", { approvalId, decision }).catch(() => {});
     };
     const rejected: CursorToolApprovalDecision = { kind: "rejected", reason: CURSOR_TOOL_APPROVAL_UNANSWERED };
@@ -444,6 +452,7 @@ export class CursorHostClient {
       return;
     }
     const controller = new AbortController();
+    if (sending) clearPendingTimer(sending);
     this.toolApprovals.set(approvalId, { runId, controller });
     void Promise.resolve()
       .then(() => handler(request as CursorToolApprovalRequest, { signal: controller.signal }))
@@ -609,16 +618,21 @@ export class CursorHostClient {
       };
       this.pending.set(id, pending);
       if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
-        pending.timer = setTimeout(() => {
-          if (this.pending.get(id) !== pending) return;
-          this.pending.delete(id);
-          pending.timer = undefined;
-          reject(
-            new Error(
-              `cursor host request ${op} timed out after ${timeoutMs}ms`,
-            ),
-          );
-        }, timeoutMs);
+        if (op === "agent.send" || op === "agent.resumeTurn") pending.sendingRun = (args as { runId: string }).runId;
+        pending.arm = () => {
+          if (this.pending.get(id) !== pending || pending.timer) return;
+          pending.timer = setTimeout(() => {
+            if (this.pending.get(id) !== pending) return;
+            this.pending.delete(id);
+            pending.timer = undefined;
+            reject(
+              new Error(
+                `cursor host request ${op} timed out after ${timeoutMs}ms`,
+              ),
+            );
+          }, timeoutMs);
+        };
+        pending.arm();
       }
       try {
         const line = JSON.stringify({ k: "req", id, op, args });
@@ -637,6 +651,15 @@ export class CursorHostClient {
   }
 
   get pid(): number | undefined { return this.transport?.pid; }
+
+  idle(): boolean {
+    return !!this.transport && !this.pending.size && !this.queues.size && !this.runCallbacks.size &&
+      !this.toolApprovals.size && !this.hostCalls.size;
+  }
+
+  checkpoint(cwd: string, agentId: string, runId: string): Promise<string | null> {
+    return this.request("store.checkpoint", { cwd, agentId, runId });
+  }
 
   async dispose(): Promise<void> {
     const t = this.transport;
@@ -1111,6 +1134,8 @@ export function spawnSubprocessTransport(
 }
 
 export interface CursorHostRuntime {
+  idle(): boolean;
+  checkpoint(cwd: string, agentId: string, runId: string): Promise<string | null>;
   module: CursorSdkModule;
   dispose(): Promise<void>;
   pid(): number | undefined;
@@ -1122,7 +1147,8 @@ export function createCursorHostRuntime(
   options: CursorHostSpawnOptions,
 ): CursorHostRuntime {
   const client = new CursorHostClient(() => spawnSubprocessTransport(options));
-  return { module: client.module(), dispose: () => client.dispose(), pid: () => client.pid };
+  return { module: client.module(), dispose: () => client.dispose(), pid: () => client.pid,
+    idle: () => client.idle(), checkpoint: (cwd, agentId, runId) => client.checkpoint(cwd, agentId, runId) };
 }
 
 let singleton: CursorHostClient | null = null;

@@ -1,0 +1,9 @@
+{
+  "id": "design-frame-copy-titles",
+  "kind": "replay",
+  "area": "desktop-design",
+  "fixedBy": "pr:3610",
+  "symptom": "Duplicating a copy of a screen appended another copy to its title every time. Repeated duplicates of the original all received the same title.",
+  "rule": "Pick the first free numbered copy title on the destination page and reserve room for its suffix. Reserve both the title and the place while a copy saves. Test rapid pastes with a related duplicate pending. Keep existing file naming and the identity of cut frames independent of display titles.",
+  "check": "pnpm test:git apps/desktop/src/engine/design/__tests__/document.test.ts"
+}

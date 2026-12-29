@@ -134,7 +134,11 @@ const commandTable: Record<string, CommandHandler> = {
   open_in_terminal: notImpl("open_in_terminal", 3),
   open_agent_config: notImpl("open_agent_config", 3),
   open_install_terminal: notImpl("open_install_terminal", 3),
+  list_code_fonts: notImpl("list_code_fonts", 1),
   detect_open_apps: notImpl("detect_open_apps", 3),
+  choose_open_app: notImpl("choose_open_app", 3),
+  remove_open_app: notImpl("remove_open_app", 3),
+  undo_remove_open_app: notImpl("undo_remove_open_app", 3),
   native_app_icons: notImpl("native_app_icons", 3),
   native_app_names: notImpl("native_app_names", 3),
   tool_artwork_images: notImpl("tool_artwork_images", 3),
@@ -363,6 +367,9 @@ const commandTable: Record<string, CommandHandler> = {
   // (lifecycle list/create/archive/etc. moved to the engine bridge; only the
   //  repo-bootstrap + folder-inspect commands run on this IPC channel.)
   workspace_init_repo: notImpl("workspace_init_repo", 3.7),
+  workspace_clone_list: notImpl("workspace_clone_list", 3.7),
+  workspace_clone_forget: notImpl("workspace_clone_forget", 3.7),
+  workspace_clone_cancel: notImpl("workspace_clone_cancel", 3.7),
   workspace_clone: notImpl("workspace_clone", 3.7),
   workspace_inspect_folder: notImpl("workspace_inspect_folder", 3.7),
   dialog_pick_folder: notImpl("dialog_pick_folder", 3.7),
@@ -399,6 +406,7 @@ const commandTable: Record<string, CommandHandler> = {
   window_drag_start: notImpl("window_drag_start", 0),
   window_drag_end: notImpl("window_drag_end", 0),
   window_zoom_toggle: notImpl("window_zoom_toggle", 0),
+  window_close: notImpl("window_close", 0),
   // Theme plumbing (registered in commands/command-registry.ts): the renderer reports the
   // resolved --bg1 hex + theme mode so the native window chrome matches. They
   // were registered via setCommand without a table entry, which warned
@@ -407,6 +415,10 @@ const commandTable: Record<string, CommandHandler> = {
   window_set_background: notImpl("window_set_background", 0),
   appearance_set_mode: notImpl("appearance_set_mode", 0),
   app_zoom_set: notImpl("app_zoom_set", 0),
+  shortcuts_get: notImpl("shortcuts_get", 0),
+  shortcuts_save: notImpl("shortcuts_save", 0),
+  shortcuts_record: notImpl("shortcuts_record", 0),
+  shortcuts_open_settings: notImpl("shortcuts_open_settings", 0),
 };
 
 export function listCommandNames(): string[] {

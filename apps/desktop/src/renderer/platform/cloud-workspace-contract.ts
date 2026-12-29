@@ -2,10 +2,13 @@ import { z } from "zod";
 import { WORKSPACE_NAME_LIMIT } from "@zeros/protocol/workspace-display-name";
 import { CloudGithubUnavailableReasonSchema } from "@zeros/protocol/cloud-github-connection";
 import { CloudV2AgentCostSchema, CloudV2SetupStatusSchema } from "@zeros/protocol/cloud-v2-relay";
+import { readListedStatusNote, type ListedStatusNote } from "../state/status-note";
 import { CloudWorkspaceSharingSchema } from "./team-sharing-schema";
 
 // An optional field this build cannot parse drops only itself, not the workspace document.
 const lenient = <T extends z.ZodType>(schema: T) => schema.optional().catch(undefined);
+export const ListedStatusNoteSchema: z.ZodType<ListedStatusNote> = z.unknown().transform((value, context) =>
+  readListedStatusNote(value) ?? (context.addIssue({ code: "custom" }), z.NEVER));
 /** Retention S3: Keep (only on a workspace that is not archived), and while archived why and what goes when. */
 export const CloudWorkspaceRetentionSchema = z.object({
   keep: z.boolean(),
@@ -140,6 +143,15 @@ export const CloudWorkspaceDocumentSchema = z.object({
   /** Retention (CLOUD_V2_RETENTION_ENABLED): present only from a server that runs it; absent means no Keep and no dates. */
   retention: lenient(CloudWorkspaceRetentionSchema),
   sharing: lenient(CloudWorkspaceSharingSchema),
+  /** This person's own pin where nobody shares (`sharing` has its own); absent from a server that keeps none. */
+  pinned: lenient(z.boolean()),
+  /** When a person last stopped or archived it, from any device; null for never. Absent from a server that doesn't say. */
+  personStoppedAt: lenient(z.string().datetime().nullable()),
+  /** Sleep rules (CLOUD_V2_SLEEP_RULES_ENABLED): until when using a sleeping workspace wakes it; null when only its button
+   * does. Absent from a server without them, and before the workspace first slept: then opening it wakes it too. */
+  wakesOnUseUntil: lenient(z.string().datetime().nullable()),
+  /** The newest status of its chats that waits for the person; absent from a server that doesn't send one. */
+  statusNote: lenient(ListedStatusNoteSchema),
   version: z.number().int().nonnegative(),
   error: z.object({ code: z.string(), message: z.string() }).nullable(),
   createdAt: z.string().datetime(),

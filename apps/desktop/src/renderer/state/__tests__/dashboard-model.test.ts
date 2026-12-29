@@ -180,13 +180,13 @@ describe("Home board and list projection", () => {
 
   it("sorts repositories by their visible name then by workspace name", () => {
     const builder = dashboardRowBuilder(
-      [project, { ...project, id: "api", repoSlug: "z-api", name: "API" }],
+      [project, { ...project, id: "api", repoRoot: "/api", repoSlug: "z-api", name: "API" }],
       [],
       new Map(),
     );
     const rows = [
       builder(workspace("b")),
-      builder(workspace("a", { repoSlug: "z-api" })),
+      builder(workspace("a", { repoRoot: "/api", repoSlug: "z-api" })),
     ];
     expect(
       filterDashboardRows(rows, null, "", "repository").map((r) => r.repoName),

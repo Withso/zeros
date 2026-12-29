@@ -25,8 +25,15 @@
    here.
    ============================================================ */
 
+:root[data-code-font] {
+  --code-stack: var(--code-family), var(--font-mono);
+  --code-synthesis: none;
+}
+
 /* ── Dark theme ── */
 :root {
+  --code-stack: var(--font-mono);
+
   /* Composer Tools text actions: the accent-text word gains ten lightness
      points on hover in Dark and loses ten in Light (override below), so hover
      always adds contrast. */
@@ -156,6 +163,20 @@
 }
 :root[data-chat-width="wide"] {
   --chat-lane: 1200px;
+}
+
+/* The owner's messages to a Bot, in the Bot's own colour: --bot-color is the
+   avatar colour, set beside this attribute (features/bots/bot-thread.tsx). Only
+   its hue and part of its chroma are kept; the lightness is fixed per theme, so
+   the text stays readable whatever the colour. bot-message-color.test.ts checks
+   all of them. */
+[data-bot-color] {
+  --bot-message-bg: oklch(from var(--bot-color) 0.27 calc(c * 0.36) h);
+  --bot-message-fg: oklch(from var(--bot-color) 0.85 calc(c * 0.55) h);
+}
+[data-theme="light"] [data-bot-color] {
+  --bot-message-bg: oklch(from var(--bot-color) 0.95 calc(c * 0.18) h);
+  --bot-message-fg: oklch(from var(--bot-color) 0.44 calc(c * 0.95) h);
 }
 
 /* ── Light theme ── */

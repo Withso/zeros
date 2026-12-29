@@ -69,9 +69,9 @@ export type AgentFailureKind =
    *  to an explicit close. The provider conversation is still valid; callers
    *  must not discard its durable binding or cold-start a replacement. */
   | "lifecycle-superseded"
-  /** Provider/account throttling. Terminal for this send (we do not amplify
-   *  a 429 with an immediate automatic replay), but the composer stays usable
-   *  and the UI presents calm retry-later copy. */
+  /** Provider/account throttling, or an overloaded Codex server. Terminal for
+   *  this send (we do not amplify a 429 with an immediate automatic replay),
+   *  but the composer stays usable and the UI presents calm retry-later copy. */
   | "rate-limited"
   /** The kernel fence was installed, but the exact execution's asynchronous
    * behavioral proof failed. That process tree is stopped; sibling executions
@@ -110,6 +110,8 @@ export interface AgentFailure {
   advice?: string;
   /** Epoch ms when a provider rate limit resets, when the provider said. */
   retryAt?: number;
+  /** Epoch ms when the person's own usage limit resets, when the provider said. */
+  limitResetsAt?: number;
   /** Set only where the adapter has evidence the provider runtime itself
    * failed, so an override binary can be named without guessing from `kind`. */
   runtimeCause?: ProviderBinaryCause;
@@ -276,6 +278,9 @@ export interface McpRemoteServerRegistration<T extends "http" | "sse"> {
 // ── Gateway construction shape (drop-in with AgentSessionManager) ──
 
 export interface AgentGatewayOptions {
+  /** Only the Local desktop engine owns these clocks. */
+  localRuntimeIdle?: (executionId: string, resumeId: string) => boolean;
+  localRuntimeClocks?: import("./local-runtime-idle").LocalRuntimeClocks;
   projectRoot: string;
   events: AgentGatewayEvents;
   /** Production injects the engine-wide actor router: Code runs on the native
@@ -300,6 +305,9 @@ export interface AgentGatewayOptions {
 // internal to the adapter.
 
 export interface AgentAdapterContext {
+  /** Only the Local desktop engine owns these clocks. */
+  localRuntimeIdle?: (executionId: string, resumeId: string) => boolean;
+  localRuntimeClocks?: import("./local-runtime-idle").LocalRuntimeClocks;
   projectRoot: string;
   /** Private host-selected authentication identity for account-scoped caches.
    * Never serialize or log this fingerprint. */
@@ -313,8 +321,9 @@ export interface AgentAdapterContext {
   sessionDirRoot: string;
   /** Emit events up to the gateway. */
   emit: AgentGatewayEvents;
-  /** Every onPermissionRequest reaches a person who answers it or lets it
-   * time out. Providers may then ask about calls their own safety check could
+  /** Gateway approvals can block a turn outside the provider process. */
+  watchToolApprovals?: (executionId: string, listener: (waiting: boolean) => void) => () => void;
+  /** Every onPermissionRequest reaches a person. Providers may then ask about calls their own safety check could
    * not judge. Hosts that answer prompts automatically leave this unset. */
   personAnswersPermissions?: boolean;
   /** A remote host's sessions, whatever mode they run in: they stay in their own checkout. */
@@ -722,8 +731,8 @@ export interface AgentAdapter {
     browserUse?: AgentBrowserUse;
   }): Promise<void> | void;
 
-  /** Abort the current turn. */
-  cancel(opts: { sessionId: string }): Promise<void>;
+  /** Abort the current turn. A foreground prompt may still be in engine preparation. */
+  cancel(opts: { sessionId: string; foregroundPrompt?: boolean }): Promise<void>;
 
   /** Stop one provider-owned background task without interrupting the parent
    * turn or sibling work. Optional for providers with no background-task API. */

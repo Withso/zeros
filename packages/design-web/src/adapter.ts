@@ -45,7 +45,7 @@ import type {
   DesignWebDocumentState,
   DesignWebMutation,
 } from "./model";
-import { updateDesignWebState } from "./revision";
+import { designWebFileDigest, updateDesignWebState } from "./revision";
 import { designPartOfNodeId } from "./component-overrides";
 import { designSlotOfNodeId } from "./component-slots";
 import {
@@ -1033,6 +1033,16 @@ export const designWebTransactionAdapter: DesignTransactionAdapter<DesignWebDocu
             : mutation.affectedFiles,
       };
     },
+    written: (state, inverseOperations) =>
+      Object.fromEntries(
+        inverseOperations.map((operation) =>
+          operation.type === "source.splice"
+            ? [`file:${operation.file}`, designWebFileDigest(state, operation.file)]
+            : operation.type === "frame.set-geometry"
+              ? [`frame:${operation.frame}`, canonicalDesignJson(state.frames[operation.frame] ?? null)]
+              : ["document", state.revision],
+        ),
+      ),
   };
 
 export function readDesignWebProjection(state: DesignWebDocumentState) {

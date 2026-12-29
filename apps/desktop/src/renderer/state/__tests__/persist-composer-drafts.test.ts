@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { loadPersistedDrafts, schedulePersistDrafts, persistDraftsNow, recoverPendingAutoSend } from "../persist-composer-drafts";
 import { setLiveChatDraft } from "../../features/agent/composer-live-drafts";
+import { setLiveQueuedEdit } from "../../features/agent/live-queued-edits";
 import { registerLiveEditDraft, pruneLiveEditDrafts } from "../../features/agent/edit-live-drafts";
 import { editSeedSource } from "../../features/agent/edit-seed";
 import type { WorkspaceState } from "../store";
@@ -424,6 +425,7 @@ describe("persist-composer-drafts", () => {
     const parked = (text: string) => ({ id: "a", ...draft(text) });
     const draft = (text: string) => ({ text, attachments: [] });
     const edit = { text: "edit", newAttachments: [], keptOriginals: [] };
+    const queuedEdit = (text: string) => ({ messageId: "queued", said: "said", from: null, draft: draft(text) });
     const state = {
       chats: [
         { id: "chat-1", folder: "/Users/me/app" },
@@ -434,6 +436,7 @@ describe("persist-composer-drafts", () => {
       editComposerDrafts: { "chat-1:m1": edit, "chat-2:m1": edit, [`${scoped}:m1`]: edit },
       pendingAutoSend: { "chat-1": 1, "chat-2": 2, [scoped]: 3 },
       parkedTurns: { "chat-1": [parked("parked")], "chat-2": [parked("remote parked")], [scoped]: [parked("remote id parked")] },
+      queuedEdits: { "chat-1": queuedEdit("local"), "chat-2": queuedEdit("remote folder"), [scoped]: queuedEdit("remote id") },
     } as unknown as WorkspaceState;
     expect(persistDraftsNow(state)).toBe(true);
     const written = store.get(KEY) ?? "";
@@ -443,6 +446,7 @@ describe("persist-composer-drafts", () => {
       edits: { "chat-1:m1": edit },
       autoSend: { "chat-1": 1 },
       parked: { "chat-1": [parked("parked")] },
+      queuedEdits: { "chat-1": queuedEdit("local") },
     });
 
     store.set(KEY, JSON.stringify({
@@ -450,17 +454,73 @@ describe("persist-composer-drafts", () => {
       edits: { "chat-1:m1": edit, [`${scoped}:m1`]: edit },
       autoSend: { "chat-1": 1, [scoped]: 3 },
       parked: { "chat-1": [parked("parked")], [scoped]: [parked("remote id parked")] },
+      queuedEdits: { "chat-1": queuedEdit("local"), [scoped]: queuedEdit("remote id") },
     }));
     expect(loadPersistedDrafts()).toEqual({
       chats: { "chat-1": draft("local") },
       edits: { "chat-1:m1": edit },
       autoSend: { "chat-1": 1 },
       parked: { "chat-1": [parked("parked")] },
+      queuedEdits: { "chat-1": queuedEdit("local") },
     });
   });
 
   it("falls to the original message only when there is nothing to restore", () => {
     expect(editSeedSource(null)).toBe("original");
     expect(editSeedSource({ text: "", json: null })).toBe("original");
+  });
+});
+
+describe("the queued message being changed in a chat", () => {
+  const doc = (text: string) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+  const edit = (text: string, attachments: unknown[] = []) => ({ messageId: "queued-1", said: "Use blue", from: doc("Use blue"), draft: { text, attachments, json: doc(text) } });
+  const state = (queuedEdits: Record<string, unknown>, chatComposerDrafts: Record<string, unknown> = {}) =>
+    ({ chatComposerDrafts, editComposerDrafts: {}, pendingAutoSend: {}, parkedTurns: {}, queuedEdits }) as unknown as WorkspaceState;
+  const CLOUD_CHAT = "cloud:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:chat";
+  afterEach(() => setLiveQueuedEdit("chat-1", null));
+
+  it("comes back with what was typed last, beside the chat's own draft", () => {
+    installStorage();
+    setLiveQueuedEdit("chat-1", { text: "Use light blue", attachments: [], json: doc("Use light blue") });
+    persistDraftsNow(state({ "chat-1": edit("Use light") }, { "chat-1": { text: "Mine", attachments: [], json: null } }));
+    expect(loadPersistedDrafts()).toMatchObject({ queuedEdits: { "chat-1": edit("Use light blue") }, chats: { "chat-1": { text: "Mine" } } });
+  });
+
+  it("is gone once it ended, even when the composer typed after that", () => {
+    installStorage();
+    setLiveQueuedEdit("chat-1", { text: "Late", attachments: [], json: null });
+    persistDraftsNow(state({}));
+    expect(loadPersistedDrafts().queuedEdits).toEqual({});
+  });
+
+  it("leaves the parts an older app reads as they were, and reads what such an app wrote", () => {
+    const { store } = installStorage();
+    persistDraftsNow(state({ "chat-1": edit("Use light blue") }, { "chat-1": { text: "Mine", attachments: [], json: null } }));
+    const { queuedEdits: _new, ...older } = JSON.parse(store.get(KEY)!);
+    expect(older).toEqual({ chats: { "chat-1": { text: "Mine", attachments: [], json: null } }, edits: {}, autoSend: {}, parked: {} });
+    store.set(KEY, JSON.stringify(older));
+    expect(loadPersistedDrafts()).toMatchObject({ queuedEdits: {}, chats: { "chat-1": { text: "Mine" } } });
+  });
+
+  it("ignores a record it can't read", () => {
+    const { store } = installStorage();
+    store.set(KEY, JSON.stringify({ parked: {}, queuedEdits: { a: null, b: { messageId: 1 }, c: { messageId: "m", said: "s", draft: { text: 1 } }, d: { messageId: "m", said: "s", from: 7, draft: { text: "ok", attachments: [] } } } }));
+    expect(loadPersistedDrafts().queuedEdits).toEqual({ d: { messageId: "m", said: "s", from: null, draft: { text: "ok", attachments: [] } } });
+  });
+
+  it("goes above the draft of a cloud chat, whose waiting messages don't survive a restart", () => {
+    installStorage();
+    persistDraftsNow(state({ [CLOUD_CHAT]: edit("Use light blue") }, { [CLOUD_CHAT]: { text: "Mine", attachments: [], json: null } }));
+    const loaded = loadPersistedDrafts();
+    expect(loaded.queuedEdits).toEqual({});
+    expect(loaded.chats[CLOUD_CHAT]).toMatchObject({ text: "Use light blue\n\nMine", json: { content: [...doc("Use light blue").content, { type: "paragraph" }, ...doc("Mine").content] } });
+  });
+
+  it("gives its words to the composer when its files don't fit, so saving can't take them off the message", () => {
+    installStorage({ maxBytes: 2_000 });
+    persistDraftsNow(state({ "chat-1": edit("Use light blue", [{ id: "a", name: "big.txt", kind: "text", text: "x".repeat(4_000) }]), "chat-2": edit("Only words") }));
+    const loaded = loadPersistedDrafts();
+    expect(Object.keys(loaded.queuedEdits)).toEqual(["chat-2"]);
+    expect(loaded.chats["chat-1"]).toMatchObject({ text: "Use light blue", attachments: [] });
   });
 });

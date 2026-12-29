@@ -3,7 +3,7 @@ import ZerosCore
 
 /// An edit opened to its lines, as on the Chat board: removed lines on red, added lines on green, and the file's line
 /// numbers where the provider reported them.
-nonisolated struct ToolDiff: Equatable, Sendable {
+nonisolated enum ToolDiff {
     nonisolated struct Line: Equatable, Sendable {
         enum Change: Equatable, Sendable { case context, removed, added, gap }
         let change: Change
@@ -12,63 +12,11 @@ nonisolated struct ToolDiff: Equatable, Sendable {
         let text: String
     }
 
-    let lines: [Line]
-    /// Changed lines past the display limit, counted so the box can say so.
-    let more: Int
-
     static let limit = 400
     /// Unchanged lines kept on each side of a change worked out here.
     static let context = 2
     /// A line longer than this is cut: the box scrolls sideways, but not forever.
     static let lineLimit = 400
-
-    /// Claude's structured patch, with the file's real line numbers, else the edit's old and new text compared here.
-    static func of(_ f: [String: CloudJSONValue], input: [String: CloudJSONValue]) -> ToolDiff? {
-        if let hunks = f["rawOutput"]?.objectValue?["structuredPatch"]?.arrayValue, let diff = patch(hunks) { return diff }
-        var pairs: [(old: String, new: String)] = []
-        if case .array(let blocks) = f["content"] {
-            for block in blocks {
-                guard let item = block.objectValue, item["type"]?.text == "diff", let new = item["newText"]?.text else { continue }
-                pairs.append((item["oldText"]?.text ?? "", new))
-            }
-        }
-        if pairs.isEmpty, let new = input["new_string"]?.text { pairs.append((input["old_string"]?.text ?? "", new)) }
-        guard !pairs.isEmpty else { return nil }
-        var lines: [Line] = []
-        for (index, pair) in pairs.enumerated() {
-            if index > 0 { lines.append(Line(change: .gap, number: nil, text: "")) }
-            lines += compare(old: pair.old, new: pair.new)
-        }
-        return lines.isEmpty ? nil : bounded(lines)
-    }
-
-    /// Hunks of `{oldStart, newStart, lines}`, each line led by " ", "-" or "+".
-    static func patch(_ hunks: [CloudJSONValue]) -> ToolDiff? {
-        var lines: [Line] = []
-        for hunk in hunks {
-            guard let fields = hunk.objectValue, var old = fields["oldStart"]?.integer, var new = fields["newStart"]?.integer,
-                  let body = fields["lines"]?.arrayValue else { return nil }
-            if !lines.isEmpty { lines.append(Line(change: .gap, number: nil, text: "")) }
-            for line in body.compactMap(\.text) {
-                let text = String(line.dropFirst())
-                switch line.first {
-                case "-":
-                    lines.append(Line(change: .removed, number: old, text: text))
-                    old += 1
-                case "+":
-                    lines.append(Line(change: .added, number: new, text: text))
-                    new += 1
-                // "\ No newline at end of file" says nothing a reader needs.
-                case "\\": continue
-                default:
-                    lines.append(Line(change: .context, number: new, text: text))
-                    old += 1
-                    new += 1
-                }
-            }
-        }
-        return lines.isEmpty ? nil : bounded(lines)
-    }
 
     /// The changed middle of two texts with a little context around it. Without the file, line numbers are unknown;
     /// only a new file's lines are numbered.
@@ -132,15 +80,6 @@ nonisolated struct ToolDiff: Equatable, Sendable {
         var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         if lines.last?.isEmpty == true { lines.removeLast() }
         return lines
-    }
-
-    private static func bounded(_ lines: [Line]) -> ToolDiff {
-        let kept = lines.prefix(limit).map { line in
-            line.text.count > lineLimit ? Line(change: line.change, number: line.number, text: String(line.text.prefix(lineLimit)) + "…")
-                                        : line
-        }
-        let more = lines.dropFirst(limit).filter { $0.change == .added || $0.change == .removed }.count
-        return ToolDiff(lines: Array(kept), more: more)
     }
 }
 

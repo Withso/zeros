@@ -27,7 +27,7 @@ export function isQueuePauseReason(value: unknown): value is QueuePauseReason {
 
 /** Chat-owned follow-ups. Stop pauses dispatch without changing payloads or
  * order. An explicit send resumes it; editing and delivery callbacks do not. */
-export class SendQueue<T extends { bubbleId: string }> extends Map<
+export class SendQueue<T extends { bubbleId: string; sendWhilePaused?: boolean }> extends Map<
   string,
   T[]
 > {
@@ -44,6 +44,8 @@ export class SendQueue<T extends { bubbleId: string }> extends Map<
   }
 
   pause(chatId: string, reason?: QueuePauseReason): void {
+    // A second Stop also stops an edit still waiting for its session.
+    for (const entry of this.get(chatId) ?? []) delete entry.sendWhilePaused;
     if (this.paused.has(chatId) && this.paused.get(chatId) === reason) return;
     this.paused.set(chatId, reason);
     this.onChange?.(chatId);
@@ -63,8 +65,12 @@ export class SendQueue<T extends { bubbleId: string }> extends Map<
     const ids = this.sending.get(chatId);
     return messageId ? ids?.has(messageId) === true : !!ids?.size;
   }
+  canDispatch(chatId: string, messageId?: string): boolean {
+    const first = this.get(chatId)?.[0];
+    return !this.isPaused(chatId) || !!first?.sendWhilePaused && (!messageId || first.bubbleId === messageId);
+  }
   canDrain(chatId: string): boolean {
-    return !this.isPaused(chatId) && !this.isSending(chatId);
+    return this.canDispatch(chatId) && !this.isSending(chatId);
   }
   claim(chatId: string, messageId: string): boolean {
     if (this.isSending(chatId, messageId)) return false;
@@ -112,5 +118,31 @@ export class SendQueue<T extends { bubbleId: string }> extends Map<
     this.sending.clear();
     super.clear();
     for (const chatId of chats) this.onChange?.(chatId);
+  }
+}
+
+type QueueHolder = "edit" | "restart";
+
+/** Chats where someone has an edit of a queued message open on screen, or whose
+ * agent restarts. Each holder lets go on its own; no holder named lets go of all. */
+export class QueueHolds {
+  private readonly holders: Record<QueueHolder, Set<string>> = { edit: new Set(), restart: new Set() };
+  /** `edited` names the message being changed in a chat, on screen or not. */
+  constructor(private readonly edited: (chatId: string) => string | undefined = () => undefined) {}
+
+  /** Whether this message may not go out yet. An edit holds its own message and, by their order, those after it. */
+  waits(chatId: string, messageId: string): boolean {
+    return this.holders.restart.has(chatId) || this.edited(chatId) === messageId;
+  }
+
+  has(chatId: string): boolean {
+    return this.holders.edit.has(chatId) || this.holders.restart.has(chatId);
+  }
+  add(chatId: string, holder: QueueHolder = "edit"): void {
+    this.holders[holder].add(chatId);
+  }
+  delete(chatId: string, holder?: QueueHolder): void {
+    if (holder) this.holders[holder].delete(chatId);
+    else for (const chats of Object.values(this.holders)) chats.delete(chatId);
   }
 }

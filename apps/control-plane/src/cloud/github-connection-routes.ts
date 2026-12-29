@@ -15,13 +15,14 @@ import {
   CloudGithubSourceBranchesSchema,
   CloudGithubSourcePullRequestsSchema,
 } from "./github-connection-contract.js";
+import { GithubIssueListSchema, GithubIssueNumberSchema, GithubIssueSchema, GithubIssueSearchSchema } from "./github-issues.js";
 
 const query = z.object({ organizationId: z.string().uuid() });
 const SOURCES = "/v1/cloud-v2/organizations/:organizationId/github/repositories/:owner/:name";
 const sourceParams = z.object({ organizationId: z.string().uuid(), owner: githubName, name: githubName });
 /** The closed codes a source list answers with. Anything else GitHub or the credential path reports is unavailable. */
 const SOURCE_CODES = new Set(["not_found", "github_connection_required", "github_authorization_expired",
-  "github_authorization_changed", "github_sso_required", "github_repository_unavailable"]);
+  "github_authorization_changed", "github_sso_required", "github_repository_unavailable", "github_issues_unavailable", "github_issue_unavailable"]);
 const HIDDEN_REPOSITORY = new Set(["github_cloud_access_denied", "github_repository_invalid", "github_repository_changed"]);
 
 export function sourceFailure(error: unknown): Response {
@@ -153,6 +154,26 @@ export function createCloudGithubConnectionRoutes(
       try {
         return c.json(CloudGithubSourcePullRequestsSchema.parse(
           await service.sources({ organizationId, userId: c.get("user").id }, `${owner}/${name}`, "pulls")));
+      } catch (error) { return sourceFailure(error); }
+    });
+    app.get(`${SOURCES}/issues`, rateLimit("cloud-github-sources", 120, 60_000), async (c) => {
+      c.header("Cache-Control", "no-store");
+      const parsed = sourceParams.extend({ search: GithubIssueSearchSchema.optional() }).safeParse({ ...c.req.param(), search: c.req.query("search") });
+      if (!parsed.success) throw new HttpError(422, "invalid_input", "Invalid repository.");
+      const { organizationId, owner, name, search } = parsed.data;
+      try {
+        return c.json(GithubIssueListSchema.parse(
+          await service.issues({ organizationId, userId: c.get("user").id }, `${owner}/${name}`, { search })));
+      } catch (error) { return sourceFailure(error); }
+    });
+    app.get(`${SOURCES}/issues/:number`, rateLimit("cloud-github-sources", 120, 60_000), async (c) => {
+      c.header("Cache-Control", "no-store");
+      const parsed = sourceParams.extend({ number: z.string().regex(/^[0-9]{1,10}$/).transform(Number).pipe(GithubIssueNumberSchema) }).safeParse(c.req.param());
+      if (!parsed.success) throw new HttpError(422, "invalid_input", "Invalid issue.");
+      const { organizationId, owner, name, number } = parsed.data;
+      try {
+        return c.json(GithubIssueSchema.parse(
+          await service.issues({ organizationId, userId: c.get("user").id }, `${owner}/${name}`, { number })));
       } catch (error) { return sourceFailure(error); }
     });
   }

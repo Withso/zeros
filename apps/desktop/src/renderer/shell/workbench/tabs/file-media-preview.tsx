@@ -13,11 +13,13 @@ import {
   MoreHorizontal,
   Film,
   ExternalLink,
+  File,
 } from "lucide-react";
 import { IconButton, Tooltip, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, Toolbar, ToolbarSeparator, ToolbarText, Slider } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useDocumentActive } from "@/renderer/state/use-document-active";
-import { WorkbenchEmptyState } from "../tab-status";
+import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
+import { BrokenPicture } from "./broken-picture";
 import { WORKBENCH_TITLE_ACTION_CLS } from "../tab-chrome";
 import { copyFileMediaImage } from "./file-media-actions";
 import { useFileMediaViewport } from "./file-media-viewport";
@@ -39,6 +41,8 @@ interface FileMediaPreviewProps {
   path: string;
   active: boolean;
   actionsContainer: HTMLElement | null;
+  /** Reads the file again; left out when it isn't the one in the workspace. */
+  reload?: () => Promise<unknown>;
 }
 
 /** Owns only this file's transient camera and media lifetime. FileViewer keys
@@ -52,6 +56,7 @@ export function FileMediaPreview({
   path,
   active,
   actionsContainer,
+  reload,
 }: FileMediaPreviewProps) {
   const visible = useDocumentActive(active);
   const identity = sourceIdentity ?? source ?? JSON.stringify([mediaSource?.cwd, path, mediaSource?.media.version]);
@@ -270,12 +275,9 @@ export function FileMediaPreview({
           ready ? "cursor-grab" : "cursor-default",
         )}
       >
-        {failed && (
-          <WorkbenchEmptyState
-            type="files"
-            message={`This ${kind} can't be previewed. Download it to open it.`}
-          />
-        )}
+        {failed && (kind === "image"
+          ? <BrokenPicture key={identity} cwd={workspaceCwd} path={path} reload={reload} />
+          : <EmptyState icon={File}>This video can't be previewed. Download it to open it.</EmptyState>)}
         {displayedSource &&
           (kind === "image" ? (
             <img

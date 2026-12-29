@@ -9,7 +9,7 @@ import {
   browserAgentNavigationDisposition,
   browserInputDisposition,
   browserInputStopsAgent,
-  browserSidebarKeyDisposition,
+  browserSideKeyDisposition,
   browserControlBarDisposition,
   browserAgentGlowPhase,
   normalizeBrowserAgentColor,
@@ -730,16 +730,18 @@ describe("Zeros native browser surface", () => {
     }
   });
 
-  it("gives ⌘B to the page first, and to the sidebar while an agent has the page's keys locked", () => {
-    const press = { actor: "user" as const, agentDispatched: false, sidebarKey: "press" as const };
-    expect(browserSidebarKeyDisposition(press)).toBe("pass");
-    expect(browserSidebarKeyDisposition({ ...press, actor: "agent" })).toBe("toggle");
+  it("gives ⌘B, ⌥⌘B and ⌘. to the page first, and to Zeros while an agent has the page's keys locked", () => {
+    const press = { actor: "user" as const, agentDispatched: false, held: false, inMenuBar: true };
+    expect(browserSideKeyDisposition(press)).toBe("pass");
+    // Nobody would run what the page leaves.
+    expect(browserSideKeyDisposition({ ...press, inMenuBar: false })).toBe("toggle");
+    expect(browserSideKeyDisposition({ ...press, inMenuBar: false, held: true })).toBe("ignore");
+    expect(browserSideKeyDisposition({ ...press, actor: "agent" })).toBe("toggle");
     // The agent's own key belongs to the page.
-    expect(browserSidebarKeyDisposition({ ...press, actor: "agent", agentDispatched: true })).toBe("pass");
+    expect(browserSideKeyDisposition({ ...press, actor: "agent", agentDispatched: true })).toBe("pass");
     // Held down, it would open and close the sidebar again and again.
-    expect(browserSidebarKeyDisposition({ ...press, sidebarKey: "held" })).toBe("ignore");
-    expect(browserSidebarKeyDisposition({ ...press, actor: "agent", sidebarKey: "held" })).toBe("ignore");
-    expect(browserSidebarKeyDisposition({ ...press, actor: "agent", sidebarKey: null })).toBe("pass");
+    expect(browserSideKeyDisposition({ ...press, held: true })).toBe("ignore");
+    expect(browserSideKeyDisposition({ ...press, actor: "agent", held: true })).toBe("ignore");
   });
 
   it("shows the Browser tab control bar only while an agent owns an attached workbench page", () => {

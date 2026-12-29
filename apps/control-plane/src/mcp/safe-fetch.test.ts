@@ -88,6 +88,25 @@ describe("control-plane MCP network boundary", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("forwards normalized headers without relying on the optional iterable API", async () => {
+    const fixture = bufferedResponse(0, true);
+    // The worker typechecks this module with Node headers and no DOM.Iterable.
+    class CallbackHeaders extends Headers {
+      constructor(init?: ConstructorParameters<typeof Headers>[0]) {
+        super(init);
+        if (init) Object.defineProperty(this, Symbol.iterator, { value: undefined });
+      }
+    }
+    vi.stubGlobal("Headers", CallbackHeaders);
+    try {
+      const response = await safeMcpFetch("https://example.test/mcp", {
+        headers: [["X-Example", "one"], ["x-example", "two"], ["Accept", "application/json"]],
+      }, { request: fixture.request, lookup: async () => [{ address: "8.8.8.8", family: 4 }] });
+      await response.text();
+      expect(fixture.request.mock.calls[0]?.[1]).toMatchObject({ headers: { "x-example": "one, two", accept: "application/json" } });
+    } finally { vi.unstubAllGlobals(); fixture.close(); }
+  });
+
   it.each(["cancel", "abort"])("pins validated DNS in the real request options and closes the source socket on %s", async action => {
     let sourceClosed = false;
     const controller = new AbortController();
@@ -95,6 +114,7 @@ describe("control-plane MCP network boundary", () => {
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const request = vi.fn(((url: string | URL, options: import("node:https").RequestOptions, callback: (res: import("node:http").IncomingMessage) => void) => {
       expect(new URL(String(url)).hostname).toBe("example.test");
+      expect(options.headers).toEqual({ accept: "application/json", "x-test": "one, two" });
       const lookup = options.lookup as (host: string, options: object, callback: (error: unknown, address: string, family: number) => void) => void;
       lookup("example.test", {}, (_error: unknown, address: string, family: number) => {
         expect([address, family]).toEqual(["8.8.8.8", 4]);
@@ -102,7 +122,9 @@ describe("control-plane MCP network boundary", () => {
       return httpRequest({ ...options, hostname: "127.0.0.1", host: "127.0.0.1", port: (server.address() as { port: number }).port, path: "/" }, callback);
     }) as typeof httpsRequest);
     try {
-      const response = await safeMcpFetch("https://example.test/mcp", { signal: controller.signal }, { request, lookup: async () => [{ address: "8.8.8.8", family: 4 }] });
+      const response = await safeMcpFetch("https://example.test/mcp", {
+        signal: controller.signal, headers: [["Accept", "application/json"], ["X-Test", "one"], ["x-test", "two"]],
+      }, { request, lookup: async () => [{ address: "8.8.8.8", family: 4 }] });
       if (action === "abort") {
         const body = response.text();
         controller.abort();

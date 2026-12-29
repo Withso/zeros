@@ -7,6 +7,7 @@ import {
   chatPaletteEntries,
   messageMatchLine,
   messagePaletteEntries,
+  openableLocalChatIds,
   projectPaletteEntries,
   projectSettingsPaletteEntries,
   selectPaletteEntries,
@@ -208,8 +209,42 @@ describe("message search", () => {
     const plan = messageSearchPlan("  needle  ", [
       ...remoteRows, ...rows, workspace("other", { path: "cloud://org-a/other" }),
     ]);
-    await searchPaletteMessages(plan!, search);
-    expect(search.mock.calls).toEqual([["needle", 40], ["needle", 10, "cloud://org-a/other"]]);
+    await searchPaletteMessages(plan!, search, { localChatIds: ["a", "b"] });
+    expect(search.mock.calls).toEqual([["needle", 40, undefined, ["a", "b"]], ["needle", 10, "cloud://org-a/other"]]);
+  });
+
+  it("asks nothing when no chat here can be opened, and calls that no failure", async () => {
+    const search = vi.fn(async () => []);
+    const plan = messageSearchPlan("needle", [local])!;
+    expect(await searchPaletteMessages(plan, search, { localChatIds: [] })).toEqual({ hits: [], failed: false });
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it("looks in every chat here that can be opened, and in no other", () => {
+    const design = workspace("design", { kind: "design" });
+    const otherOrganization = workspace("other", { organizationId: "org-b", placement: "local" });
+    const there = workspace("there", { path: remoteWorkspaceKey(target) });
+    const chats = [
+      chat("open", local.path),
+      chat("closed", local.path, { archived: true }),
+      chat("in an archived workspace", archived.path),
+      chat("closed in an archived workspace", archived.path, { archived: true }),
+      chat("of a removed repository", "/gone/checkout"),
+      chat("of another organization", otherOrganization.path),
+      chat("in a design workspace", design.path),
+      chat("in the cloud", cloud.path),
+      chat("on another computer", there.path),
+    ];
+    const visible = [local, archived, design, cloud, there];
+    const all = [...visible, otherOrganization];
+    const ids = openableLocalChatIds(chatPaletteEntries(chats, visible, all, NOW));
+    expect(ids).toEqual(["closed", "in an archived workspace", "open"]);
+    // The same chats get a row when all of them match.
+    const hits = chats.filter((row) => row.folder.startsWith("/")).map((row) => ({ chatId: row.id, msgId: "m", line: "needle", createdAt: 1 }));
+    expect(messagePaletteEntries(hits, chats, visible, all).map((entry) => entry.label).sort()).toEqual(ids);
+    // An answer or a rename moves chats in the list; it doesn't change where to look.
+    const moved = chats.map((row, index) => ({ ...row, updatedAt: 1000 - index }));
+    expect(openableLocalChatIds(chatPaletteEntries(moved, visible, all, NOW))).toEqual(ids);
   });
 
   it("merges sources, keeps going when one fails and reports when all fail", async () => {
@@ -225,8 +260,9 @@ describe("message search", () => {
     const result = await searchPaletteMessages(
       { query: "flaky", local: true, cloudFolders: [cloud.path, "cloud://org-a/down"] },
       search,
+      { localChatIds: ["local-chat"] },
     );
-    expect(search).toHaveBeenCalledWith("flaky", 40);
+    expect(search).toHaveBeenCalledWith("flaky", 40, undefined, ["local-chat"]);
     expect(search).toHaveBeenCalledWith("flaky", 10, cloud.path);
     expect(result.failed).toBe(false);
     expect(result.hits.map((hit) => [hit.chatId, hit.line])).toEqual([
@@ -261,11 +297,11 @@ describe("message search", () => {
         return folder === at(1) ? [hit(chatId, 2)] : [];
       });
       const chatsOf = vi.fn(async (folder: string) => [chat(chatId, folder, { title: "Tests that fail now and then" })]);
-      const done = searchPaletteMessages({ query: "flaky", local: true, cloudFolders: [], remoteFolders: [at(1), at(2)] }, search, { chatsOf, onHere: (hits) => here.push(hits.map((found) => found.chatId)) });
+      const done = searchPaletteMessages({ query: "flaky", local: true, cloudFolders: [], remoteFolders: [at(1), at(2)] }, search, { localChatIds: ["local-chat"], chatsOf, onHere: (hits) => here.push(hits.map((found) => found.chatId)) });
       await vi.waitFor(() => expect(here).toEqual([["local-chat"]]));
       answer();
       const result = await done, row = workspace("there", { id: at(1), path: at(1), repoRoot: at(1), repoSlug: at(1) });
-      expect(search.mock.calls).toEqual([["flaky", 40], ["flaky", 10, at(1)], ["flaky", 10, at(2)]]);
+      expect(search.mock.calls).toEqual([["flaky", 40, undefined, ["local-chat"]], ["flaky", 10, at(1)], ["flaky", 10, at(2)]]);
       // Only a workspace with a hit is asked for its chats' names.
       expect([chatsOf.mock.calls, result.failed, result.missed]).toEqual([[[at(1)]], false, undefined]);
       const entries = messagePaletteEntries(result.hits, [chat("local-chat", local.path)], [local, row], [local, row]);
@@ -281,7 +317,7 @@ describe("message search", () => {
         return [hit("local-chat", 1)];
       });
       const chatsOf = async () => [];
-      expect(await searchPaletteMessages({ query: "flaky", local: true, cloudFolders: [], remoteFolders: [at(1)] }, search, { chatsOf })).toMatchObject({ failed: false, missed: true, hits: [{ chatId: "local-chat" }] });
+      expect(await searchPaletteMessages({ query: "flaky", local: true, cloudFolders: [], remoteFolders: [at(1)] }, search, { localChatIds: ["local-chat"], chatsOf })).toMatchObject({ failed: false, missed: true, hits: [{ chatId: "local-chat" }] });
       expect(await searchPaletteMessages({ query: "flaky", local: false, cloudFolders: [], remoteFolders: [at(1)] }, search, { chatsOf })).toEqual({ hits: [], failed: true, missed: true });
     });
 

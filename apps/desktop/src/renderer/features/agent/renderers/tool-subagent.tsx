@@ -4,6 +4,8 @@ import { memo, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { ArrowUpRight, Bot, ChevronDown, ChevronRight, MessageSquare } from "lucide-react";
 import { useTurnSequence } from "../use-turn-sequence";
 import { useTurnDisclosure } from "../turn-disclosures";
+import { useFindFold } from "../find/find-folds";
+import { findPartKey } from "../find/find-text";
 import { MessageView } from "./message-view";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
 import type { RendererContext } from "./types";
@@ -37,41 +39,11 @@ export const SubagentCard = memo(
     inTab?: boolean;
   }) {
     const links = useLocalLinks();
-    const input = toolRecord(tool.rawInput);
     const output = toolRecord(tool.rawOutput);
-    const info = matchSubagent(tool);
-    const headerText =
-      readString(info?.description) ??
-      readString(input.description) ??
-      readString(input.prompt) ??
-      readString(input.task) ??
-      readString(input.agentPath)?.split("/").at(-1) ??
-      // A placeholder title ("Agent", "spawnAgent") is never a description.
-      (placeholderTitle(tool.title) ? "" : tool.title);
-    const model = readString(output.resolvedModel) ?? readString(input.model);
-    const modelLabel =
-      model && model !== "inherit" ? agentModelLabel(model) : undefined;
-    const subagentType = readString(info?.subagentType);
-    // Resolved metadata survives native launch acknowledgements and resumes.
-    const nativeCodexEffort = readString(input.reasoningEffort);
-    const effort = nativeCodexEffort
-      ? nativeCodexEffort === "none" ? "None"
-        : nativeCodexEffort === "minimal" ? "Minimal"
-          : effortLabel("codex", (nativeCodexEffort === "ultra" ? "ultracode" : nativeCodexEffort) as ChatEffort)
-      : readString(output.effort) ?? readString(input.effort);
-    const effortText = effort && (nativeCodexEffort ? effort : effortLabel("claude", effort as ChatEffort));
-    const label = ["Agent", subagentType, modelLabel].filter(Boolean).join(" · ");
-    const prompt = readString(input.prompt) ?? readString(input.task);
+    const { headerText, modelLabel, effortText, label, prompt } = subagentHeader(tool);
     const children = ctx.subagentChildren.get(tool.toolCallId) ?? NO_CHILDREN;
     const result = agentReportText(tool);
-    // Native child final output already appears in the nested conversation. A
-    // tool-result copy of that same report is redundant, not another message.
-    const resultInChildren = children.some(
-      (child) =>
-        child.kind === "text" &&
-        child.role === "agent" &&
-        child.text.trim() === result.trim(),
-    );
+    const resultInChildren = reportInChildren(result, children);
     const promptHtml = useMemo(
       () => (prompt ? renderMarkdown(prompt, { workspaceImages: true }) : ""),
       [prompt],
@@ -85,6 +57,8 @@ export const SubagentCard = memo(
       (tool.status === "pending" || tool.status === "in_progress") &&
       !unreported;
     const failed = tool.status === "failed";
+    const stopped = tool.status === "completed" && output._zerosToolCompletion === "stopped";
+    const status = stopped && <span className="shrink-0 text-xs text-fg2">Stopped</span>;
     const sequence = useTurnSequence(children, running, ctx.chatId);
     const tailId = sequence.at(-1)?.events.at(-1)?.id ?? null;
     const childCtx = useMemo(
@@ -93,6 +67,10 @@ export const SubagentCard = memo(
     );
     const [open, setOpen] = useTurnDisclosure<boolean>(tool.id, "agent", false);
     const [promptOpen, setPromptOpen] = useTurnDisclosure<boolean>(tool.id, "prompt", false);
+    const promptKey = findPartKey(tool.id, "prompt");
+    const resultKey = findPartKey(tool.id, "result");
+    useFindFold({ open: open || inTab, reveal: () => setOpen(true), holds: ({ key, path }) => key !== tool.id && path.includes(tool.id) });
+    useFindFold({ open: promptOpen, reveal: () => setPromptOpen(true), holds: ({ key }) => key === promptKey });
     const bodyId = useId();
     const promptId = useId();
     const headerRef = useRef<HTMLButtonElement>(null);
@@ -115,13 +93,14 @@ export const SubagentCard = memo(
         <ListRow
           ref={headerRef}
           type="button"
+          data-find-row={linkedHeader ? undefined : tool.id}
           data-list-row-disclosure=""
           // With links in its header, the ListRowGroup around the pills draws
           // the row, so the header hovers and focuses like every feed row.
           className={cn("min-w-0 transition-colors", linkedHeader ? LIST_ROW_IN_GROUP : "group/subagent-row")}
           onClick={toggleOpen}
           aria-label={`Agent ${headerText}`.trim()}
-          aria-description={[failed ? "Agent failed" : undefined, modelLabel, effortText].filter(Boolean).join(" · ") || undefined}
+          aria-description={[failed ? "Agent failed" : stopped ? "Stopped" : undefined, modelLabel, effortText].filter(Boolean).join(" · ") || undefined}
           aria-expanded={open}
           aria-controls={bodyId}
         >
@@ -164,6 +143,7 @@ export const SubagentCard = memo(
           </ToolName>
           {!linkedHeader && <span
             data-tool-preview=""
+            data-find-part=""
             className={cn(
               "truncate text-xs",
               TOOL_DESCRIPTION_FIT,
@@ -172,13 +152,15 @@ export const SubagentCard = memo(
           >
             {headerText}
           </span>}
+          {!linkedHeader && status}
         </ListRow>
     );
     const headerWithLinks = linkedHeader ? (
-      <ListRowGroup className="group/subagent-row flex-wrap" onToggle={toggleOpen}>
+      <ListRowGroup data-find-row={tool.id} className="group/subagent-row flex-wrap" onToggle={toggleOpen}>
         {header}
         {headerLinks.map((href) => <LocalLinkPill key={href} href={href} />)}
-        <span data-tool-preview="" className={cn("truncate text-xs", TOOL_DESCRIPTION_FIT, failed ? "text-red-text" : "text-fg2")}>{headerText}</span>
+        <span data-tool-preview="" data-find-part="" className={cn("truncate text-xs", TOOL_DESCRIPTION_FIT, failed ? "text-red-text" : "text-fg2")}>{headerText}</span>
+        {status}
       </ListRowGroup>
     ) : header;
     // Local binds a native child session; cloud has the child's transcript
@@ -239,13 +221,15 @@ export const SubagentCard = memo(
                   <span className="text-fg1 text-reading leading-5">Prompt</span>
                 </ListRow>
                 {promptOpen && (
-                  <LocalLinkHtml
-                    id={promptId}
-                    className="zeros-agent-md py-2"
-                    html={promptHtml}
-                    workspaceCwd={ctx.attachmentCwd}
-                    workspaceActive={ctx.attachmentImagesActive}
-                  />
+                  <div data-find-row={promptKey}>
+                    <LocalLinkHtml
+                      id={promptId}
+                      className="zeros-agent-md py-2"
+                      html={promptHtml}
+                      workspaceCwd={ctx.attachmentCwd}
+                      workspaceActive={ctx.attachmentImagesActive}
+                    />
+                  </div>
                 )}
               </div>
             )}
@@ -267,31 +251,33 @@ export const SubagentCard = memo(
                 </div>
               ),
             )}
-            {resultHtml &&
-              !resultInChildren &&
-              (failed ? (
-                <ToolDetailSurface label="Agent error" failed>
+            {resultHtml && !resultInChildren && (
+              <div data-find-row={resultKey}>
+                {failed ? (
+                  <ToolDetailSurface label="Agent error" failed>
+                    <LocalLinkHtml
+                      className="zeros-agent-md px-3 py-2"
+                      html={resultHtml}
+                      workspaceCwd={ctx.attachmentCwd}
+                      workspaceActive={ctx.attachmentImagesActive}
+                    />
+                  </ToolDetailSurface>
+                ) : (
                   <LocalLinkHtml
-                    className="zeros-agent-md px-3 py-2"
+                    className="zeros-agent-md"
                     html={resultHtml}
                     workspaceCwd={ctx.attachmentCwd}
                     workspaceActive={ctx.attachmentImagesActive}
                   />
-                </ToolDetailSurface>
-              ) : (
-                <LocalLinkHtml
-                  className="zeros-agent-md"
-                  html={resultHtml}
-                  workspaceCwd={ctx.attachmentCwd}
-                  workspaceActive={ctx.attachmentImagesActive}
-                />
-              ))}
+                )}
+              </div>
+            )}
             {!running &&
               !resultHtml &&
               children.length === 0 &&
               output.status !== "async_launched" && (
                 <ToolDetailSurface label="Agent details" failed={failed}>
-                  {renderDetail(tool, ctx)}
+                  <div data-find-row={resultKey}>{renderDetail(tool, ctx)}</div>
                 </ToolDetailSurface>
               )}
           </div>
@@ -300,6 +286,43 @@ export const SubagentCard = memo(
     );
   },
 );
+
+/** What a sub-agent's row says: its kind, model, effort and task. */
+export function subagentHeader(tool: AgentToolMessage) {
+  const input = toolRecord(tool.rawInput);
+  const output = toolRecord(tool.rawOutput);
+  const info = matchSubagent(tool);
+  const headerText =
+    readString(info?.description) ??
+    readString(input.description) ??
+    readString(input.prompt) ??
+    readString(input.task) ??
+    readString(input.agentPath)?.split("/").at(-1) ??
+    // A placeholder title ("Agent", "spawnAgent") is never a description.
+    (placeholderTitle(tool.title) ? "" : tool.title);
+  const model = readString(output.resolvedModel) ?? readString(input.model);
+  const modelLabel =
+    model && model !== "inherit" ? agentModelLabel(model) : undefined;
+  const subagentType = readString(info?.subagentType);
+  // Resolved metadata survives native launch acknowledgements and resumes.
+  const nativeCodexEffort = readString(input.reasoningEffort);
+  const effort = nativeCodexEffort
+    ? nativeCodexEffort === "none" ? "None"
+      : nativeCodexEffort === "minimal" ? "Minimal"
+        : effortLabel("codex", (nativeCodexEffort === "ultra" ? "ultracode" : nativeCodexEffort) as ChatEffort)
+    : readString(output.effort) ?? readString(input.effort);
+  const effortText = effort && (nativeCodexEffort ? effort : effortLabel("claude", effort as ChatEffort));
+  const label = ["Agent", subagentType, modelLabel].filter(Boolean).join(" · ");
+  const prompt = readString(input.prompt) ?? readString(input.task);
+  return { headerText, modelLabel, effortText, label, prompt };
+}
+
+/** Native child final output already appears in the nested conversation. A
+ * tool-result copy of that same report is redundant, not another message. */
+export function reportInChildren(result: string, children: readonly AgentMessage[]): boolean {
+  return children.some((child) =>
+    child.kind === "text" && child.role === "agent" && child.text.trim() === result.trim());
+}
 
 function readString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;

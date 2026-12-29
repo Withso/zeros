@@ -126,6 +126,29 @@ export async function runCloudFirstMessageSmoke({ page, check, harnessBase, scre
       expect(places.filter((place, index) => place !== places[index - 1])).toEqual([false, true, false]);
       check(`After Create ${file ? "a message with a file" : "the first message"} stands above the composer until the workspace is ready, then once in the chat, under one heading`, true);
     }
+    // From a server with the sleep rules: the machine falls asleep before it took the message, then under an empty chat.
+    const sleeps = (status, wakesOnUseUntil) => page.evaluate(([status, wakesOnUseUntil]) =>
+      window.cloudFirstMessageFixture.publish(status, { wakesOnUseUntil }), [status, wakesOnUseUntil]);
+    const box = page.locator('[data-composer-ask="composer"]'), wake = page.getByRole("button", { name: "Wake workspace", exact: true });
+    await sleeps("stopped", null);
+    await expect(page.locator("[data-queued-messages]")).toContainText("Waiting for workspace");
+    await expect(page.locator("[data-queued-messages]")).not.toContainText("Starting workspace");
+    await expect(page.locator("[data-cloud-wake]")).toHaveCount(0);
+    check("A message that waits for its sleeping workspace says so on its own card, with nothing above it", true);
+    await page.reload();
+    await expect.poll(() => page.evaluate(() => !!window.cloudFirstMessageFixture), { timeout: 60_000 }).toBe(true);
+    await page.evaluate(() => window.cloudFirstMessageFixture.create({ message: false }));
+    await sleeps("stopped", new Date(Date.now() + 600_000).toISOString());
+    await expect(box).toBeVisible();
+    await expect(wake).toHaveCount(0);
+    const before = await box.boundingBox();
+    await sleeps("stopped", null);
+    await expect(wake).toBeVisible();
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/cloud-wake.png`, animations: "disabled" });
+    await sleeps("waking", null);
+    await expect(page.locator("[data-cloud-wake]")).toHaveText("Waiting for workspace");
+    expect(await box.boundingBox()).toEqual(before);
+    check("A sleeping workspace has one button above the composer once use no longer wakes it, then says what it waits for, and the composer never moves", true);
     expect(errors).toEqual([]);
   } finally {
     await page.unroute(pattern, route);

@@ -67,6 +67,8 @@ internal fun InsideScreens(
     clock: () -> ZonedDateTime,
     profile: Profile,
     onViewMenu: () -> Unit,
+    /** Null as long as the app can't open a workspace. */
+    onOpen: ((String) -> Unit)?,
 ) {
     val now = rememberNow(clock)
     val icons = rememberUpdatedState(place.icons)
@@ -85,7 +87,7 @@ internal fun InsideScreens(
     }
     val open: (HomeRow) -> Unit = {
         actions.open(it.id)
-        notYetTaps++
+        if (onOpen == null) notYetTaps++ else onOpen(it.id)
     }
 
     CompositionLocalProvider(LocalRepositoryLogos provides logos) {

@@ -76,6 +76,7 @@ export function FileEditorOptions({
   active,
   controls,
   canDiff,
+  canBlame = canDiff,
   diffView,
   diffWaiting = false,
   onDiffViewChange,
@@ -83,6 +84,8 @@ export function FileEditorOptions({
   active: boolean;
   controls: FileEditorControls | null;
   canDiff: boolean;
+  /** Git blame needs only the workspace; a file without a Diff view can still have it. */
+  canBlame?: boolean;
   /** Whether this tab shows Diff view: the shared preference, or the tab's own
    *  request (opened from a Changes card). */
   diffView: boolean;
@@ -160,8 +163,8 @@ export function FileEditorOptions({
           <OptionSwitch
             id={`${id}-blame`}
             label="Git blame"
-            checked={preferences.gitBlame && canDiff}
-            disabled={!canDiff}
+            checked={preferences.gitBlame && canBlame}
+            disabled={!canBlame}
             onCheckedChange={(gitBlame) => setFileEditorPreferences({ gitBlame })}
           />
         )}

@@ -40,6 +40,7 @@ beforeAll(async () => {
           export const useWorkspaceFileDiffSnapshot = () => snapshot;
           export const loadWorkspaceFileDiff = async () => snapshot.data;
           export const workspaceFileDiffKey = query => JSON.stringify(query);
+          export const prefetchWorkspaceFileRead = () => {}, prefetchWorkspaceFileDiff = () => {};
         ` : args.path.endsWith("tab-status") ? "export const useWorkbenchStatusSource = () => {};"
           : args.path.endsWith("scroll-memory") ? "export const useScrollMemory = () => {};"
           : args.path.endsWith("use-code-theme") ? 'export const useCodeTheme = () => "github-dark";'

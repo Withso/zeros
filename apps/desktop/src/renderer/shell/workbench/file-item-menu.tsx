@@ -8,7 +8,6 @@ import {
   FINDER_APP_ID,
   TERMINAL_APP_ID,
   detectedIdeApps,
-  ensureDetectedOpenApps,
   findOpenApp,
   openItemWithApp,
   refreshDetectedOpenApps,
@@ -28,12 +27,14 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/renderer/shared/ui/primitives/context-menu";
-import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { openAppFailure } from "../open-app-actions";
 import { Kbd } from "@/renderer/shared/ui/primitives/kbd";
 import { cn } from "@/renderer/shared/ui/cn";
 import { openLinkFiles } from "@/renderer/platform/link-files-signal";
 import { useMyUserId } from "@/renderer/platform/team-sharing-state";
 import { getCloudWorkspaceDocuments } from "@/renderer/state/cloud-workspace-catalog";
+import { peekWorkspaceFileRead } from "../workspace-file-data-cache";
+import { canDownloadWorkspaceFile, isFileGone, saveWorkspaceFile } from "./file-download";
 import { fileLinkTargets, linkFilesRequest } from "../file-links/file-link-model";
 import { availableWorkspaceSyncFolder } from "../../../../shared/workspace-sync";
 
@@ -41,6 +42,8 @@ interface FileItemProps {
   cwd?: string;
   path: string;
   folder?: boolean;
+  /** The list this item is in shows it as deleted. */
+  deleted?: boolean;
   onCopyPath?: (path: string) => void;
   itemClassName?: string;
 }
@@ -57,10 +60,10 @@ function cloudFolder(cwd?: string) {
   }
 }
 
-function OpenItemSubmenu({ target, itemClassName }: { target: OpenItemTarget; itemClassName?: string }) {
+function OpenItemSubmenu({ target, itemClassName, folder }: { target: OpenItemTarget; itemClassName?: string; folder?: boolean }) {
   const detected = useDetectedOpenApps();
   useEffect(() => {
-    void ensureDetectedOpenApps();
+    void refreshDetectedOpenApps();
   }, []);
   const apps = [
     findOpenApp(detected, FINDER_APP_ID)!,
@@ -96,17 +99,16 @@ function OpenItemSubmenu({ target, itemClassName }: { target: OpenItemTarget; it
           <ContextMenuItem
             key={app.id}
             className={itemClassName}
-            data-app-shortcut={index + 1}
+            data-app-shortcut={index < 9 ? index + 1 : undefined}
             onSelect={() => {
-              void openItemWithApp(app.id, target).catch(() => {
-                toast.error(`Couldn't open in ${app.name}.`);
-                void refreshDetectedOpenApps();
+              void openItemWithApp(app.id, target).catch(error => {
+                openAppFailure(app, folder ? "folder" : "file", error);
               });
             }}
           >
             <OpenAppIcon app={app} />
-            <span>{app.name}</span>
-            <Kbd className="ml-auto">{index + 1}</Kbd>
+            <span title={app.name} className="max-w-60 truncate">{app.name}</span>
+            {index < 9 && <Kbd className="ml-auto">{index + 1}</Kbd>}
           </ContextMenuItem>
         ))}
       </ContextMenuSubContent>
@@ -115,7 +117,7 @@ function OpenItemSubmenu({ target, itemClassName }: { target: OpenItemTarget; it
 }
 
 // Mounted only inside the open context menu, and keyed by its exact target.
-function AvailableItemSubmenu({ target, itemClassName }: { target: OpenItemTarget; itemClassName?: string }) {
+function AvailableItemSubmenu({ target, itemClassName, folder }: { target: OpenItemTarget; itemClassName?: string; folder?: boolean }) {
   const [available, setAvailable] = useState<boolean | null>(null);
   useEffect(() => {
     let current = true;
@@ -138,10 +140,10 @@ function AvailableItemSubmenu({ target, itemClassName }: { target: OpenItemTarge
       </ContextMenuItem>
     );
   }
-  return available ? <OpenItemSubmenu target={target} itemClassName={itemClassName} /> : null;
+  return available ? <OpenItemSubmenu folder={folder} target={target} itemClassName={itemClassName} /> : null;
 }
 
-export function FileItemMenuItems({ cwd, path, folder = false, onCopyPath, itemClassName }: FileItemProps) {
+export function FileItemMenuItems({ cwd, path, folder = false, deleted = false, onCopyPath, itemClassName }: FileItemProps) {
   const cloud = cloudFolder(cwd);
   const workspaceId = cloud?.workspaceId ?? null;
   const relativePath = cloud?.relativePath ?? "";
@@ -181,6 +183,9 @@ export function FileItemMenuItems({ cwd, path, folder = false, onCopyPath, itemC
     const request = workspaceId && safeItem ? linkFilesRequest(docs.find((doc) => doc.id === workspaceId), relativePath, path, folder) : null;
     return request && fileLinkTargets(docs, me, request).length > 0 ? request : null;
   }, [workspaceId, relativePath, path, folder, safeItem, me]);
+  // A Local file is already on this Mac. A list can name a folder by its closing slash alone.
+  const download = cloudCwd && !folder && !path.endsWith("/") && canDownloadWorkspaceFile(cwd) &&
+    !deleted && !isFileGone(peekWorkspaceFileRead({ cwd, path })) ? cwd : null;
   const copy =
     onCopyPath ??
     ((value: string) => {
@@ -189,7 +194,7 @@ export function FileItemMenuItems({ cwd, path, folder = false, onCopyPath, itemC
   return (
     <>
       {target && localPath && canOpenPathLocally(localPath) && (
-        <AvailableItemSubmenu key={JSON.stringify([target, localRoot])} target={target} itemClassName={itemClassName} />
+        <AvailableItemSubmenu folder={folder || path.endsWith("/")} key={JSON.stringify([target, localRoot])} target={target} itemClassName={itemClassName} />
       )}
       {copyPath && (
         <ContextMenuItem
@@ -202,6 +207,11 @@ export function FileItemMenuItems({ cwd, path, folder = false, onCopyPath, itemC
       <ContextMenuItem className={itemClassName} onSelect={() => copy(path)}>
         Copy relative path
       </ContextMenuItem>
+      {download && (
+        <ContextMenuItem className={itemClassName} onSelect={() => { void saveWorkspaceFile(download, path); }}>
+          Download
+        </ContextMenuItem>
+      )}
       {link && (
         <ContextMenuItem className={itemClassName} onSelect={() => openLinkFiles(link)}>
           Link to workspace…

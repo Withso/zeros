@@ -4,6 +4,7 @@ import type { AgentTextMessageAttachment } from "../features/agent/use-agent-ses
 import type { WorkbenchScopeMap } from "../shell/workbench/tab-model";
 import type { WorkspaceListFilter } from "./workspace-list-filter";
 import type { Workspace } from "../platform/git";
+import type { StatusNote } from "./status-note";
 import type {
   ProviderBinding,
   ProviderMetadata,
@@ -81,6 +82,17 @@ export interface EditDraftStash {
    *  source of truth for restoring an in-progress edit; `text`/`newAttachments`
    *  stay for back-compat + the pristine check. */
   json?: object | null;
+}
+
+/** A queued message being changed. While it stands here that message waits, so
+ *  it goes with the edit: on save, on cancel, with its message or its chat. */
+export interface QueuedEdit {
+  messageId: string;
+  /** What the message said when the edit began. */
+  said: string;
+  /** The message as it came into the composer, to tell an edit that changed nothing. */
+  from: object | null;
+  draft: ComposerDraft;
 }
 
 export type ProjectConnection = {
@@ -320,6 +332,9 @@ export type WorkspaceState = {
   // Edit drafts keyed `${chatId}:${messageId}`, so chat deletion cleans up with a
   // prefix scan.
   editComposerDrafts: Record<string, EditDraftStash>;
+  /** The queued message being changed in each chat, on screen or not. Persisted
+   *  with the drafts. */
+  queuedEdits: Record<string, QueuedEdit>;
   /** In memory only: chats just deleted or pruned with their workspace. A
    *  composer that unmounts after the removal must not write their drafts
    *  back. Chat ids are never reused. */
@@ -512,4 +527,7 @@ export type ChatThread = {
   parentChatId?: string;
   /** The top of this chat's tree; set together with `parentChatId`. */
   rootChatId?: string;
+  /** The agent's own few words. The engine or worker writes it without moving
+   * `updatedAt`; read from the chat list, never written back. */
+  statusNote?: StatusNote;
 };

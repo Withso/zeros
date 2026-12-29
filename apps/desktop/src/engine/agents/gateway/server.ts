@@ -1015,7 +1015,7 @@ export class McpGateway {
         ...(backend.account ? { account: backend.account } : {}),
         readOnly: isReadOnlyTool(tool), arguments: args, canAlwaysAllow, signal });
     } catch {
-      decision = "deny";
+      decision = "expired";
     }
     // The card named an account. If the server now runs as another one (an
     // account switch reloaded it), the answer was for a different call.

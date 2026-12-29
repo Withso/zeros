@@ -43,7 +43,7 @@ const DEFAULT_LIMIT = 20_000;
 
 /** Dirs the non-git fallback never descends into. (The git path doesn't
  *  need this — .gitignore already excludes them.) */
-const SKIP_DIRS = new Set([
+export const SKIP_DIRS: ReadonlySet<string> = new Set([
   "node_modules",
   ".git",
   "dist",

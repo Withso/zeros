@@ -40,6 +40,7 @@ interface AgentModelPickerProps {
   /** Registry snapshot — null while loading. Filtered to runnable agents
    *  that have a curated catalog so no empty groups render. */
   agents: BridgeRegistryAgent[] | null;
+  agentsFailed?: boolean;
   /** The agents of another computer with their models, in place of `agents`.
    *  `initialize` then holds the chosen agent's models. */
   offered?: readonly OfferedAgent[];
@@ -61,6 +62,7 @@ interface AgentModelPickerProps {
 
 export function AgentModelPicker({
   agents,
+  agentsFailed,
   offered,
   onManageOffered,
   initialize = null,
@@ -102,6 +104,8 @@ export function AgentModelPicker({
   return (
     <AgentModelMenu
       agents={agents}
+      agentsFailed={agentsFailed}
+      onReadAgents={onOpen}
       offered={offered}
       onManageOffered={onManageOffered}
       initialize={initialize}

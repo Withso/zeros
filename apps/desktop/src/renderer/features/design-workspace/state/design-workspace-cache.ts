@@ -119,6 +119,8 @@ const localMutationTailByWorkspace = new Map<string, Promise<void>>();
 const changesGettingReady = new Map<string, Promise<void>>();
 const historyRunning = new Map<string, Promise<void>>();
 const historyPresses = new Map<string, number>();
+/** How many presses there were when an undo or redo found its step lost. */
+const historyLostAfter = new Map<string, number>();
 const editLifetimeListeners = new Map<string, Set<() => void>>();
 export function hasPendingDesignEdits(workspaceId: string): boolean {
   return pendingLocalMutationByWorkspace.has(workspaceId) || localMutationTailByWorkspace.has(workspaceId);
@@ -696,11 +698,12 @@ async function executeWithFreshGenerationRetry<T>(
   frame: string,
   requestedSourceVersion: string,
   execute: (sourceVersion: string) => Promise<T>,
+  retry = true,
 ): Promise<T> {
   try {
     return await execute(requestedSourceVersion);
   } catch (error) {
-    if (!isStaleDesignGenerationError(error)) throw error;
+    if (!retry || !isStaleDesignGenerationError(error)) throw error;
     let fresh: string | undefined;
     try {
       const snapshot = await refreshDesignWorkspaceSnapshot(workspaceId);
@@ -845,6 +848,7 @@ export const designWorkspaceSnapshotCache =
   });
 setDesignSelectionSnapshotReader(
   (workspaceId) => preparedDesignSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data),
+  (workspaceId) => pendingEditCountByWorkspace.has(workspaceId) ? localMutationTailByWorkspace.get(workspaceId) : undefined,
 );
 setDesignKnownPagesReader(
   (workspaceId) => designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.preparation?.pageHashes,
@@ -2237,6 +2241,8 @@ export async function appendDesignNodeHtmlCached(
     sourceVersion: string;
     html: string;
   },
+  /** Refused once the frame has changed since, as the same fragment may be in it by then. */
+  options?: { onlyThisVersion?: boolean },
 ): Promise<{
   mutation: DesignMutationResultWire;
   snapshot: DesignWorkspaceSnapshotWire;
@@ -2278,6 +2284,7 @@ export async function appendDesignNodeHtmlCached(
         );
         return { mutation: result.mutation, snapshot };
       },
+      !options?.onlyThisVersion,
     ),
   );
 }
@@ -2691,7 +2698,7 @@ async function applyPreparedDesignTransactionCached(
     };
     const revisionKey = frameMutationKey(workspaceId, frame);
     const execute = async (transaction: DesignTransaction) => {
-      const baseRevision = measured ? transaction.baseRevision : await resolveFoundationBaseRevision(
+      let baseRevision = measured ? transaction.baseRevision : await resolveFoundationBaseRevision(
         workspaceId,
         frame,
         transaction.baseRevision,
@@ -2706,9 +2713,28 @@ async function applyPreparedDesignTransactionCached(
       const beforeSnapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
       const beforeState = historyStateKey(beforeSnapshot);
       assertPreparedCurrent();
-      const result = measured
-        ? await designApplyTransaction(workspaceId, frame, rebasedTransaction, false, { ...measured.movementGuard, sourceVersion: movementSourceVersion(workspaceId, frame, measured) })
-        : await designApplyTransaction(workspaceId, frame, rebasedTransaction);
+      const guard = measured && { ...measured.movementGuard, sourceVersion: movementSourceVersion(workspaceId, frame, measured) };
+      let result: DesignApiMutationReplyWire;
+      try {
+        result = guard
+          ? await designApplyTransaction(workspaceId, frame, rebasedTransaction, false, guard)
+          : await designApplyTransaction(workspaceId, frame, rebasedTransaction);
+      } catch (error) {
+        // The document read can see an outside write before its notification.
+        // A revision refusal wrote nothing. Retry only that same guarded move.
+        if (!guard || !String(error).includes(`Design document ${transaction.documentId} changed: expected `)) throw error;
+        const assertSameMove = () => {
+          assertPreparedCurrent();
+          if (currentFrameSourceVersion(workspaceId, frame) !== guard.sourceVersion) throw error;
+        };
+        assertSameMove();
+        const key = designFoundationKey(workspaceId, frame, guard.sourceVersion);
+        designFoundationCache.invalidate(key);
+        const fresh = await designFoundationCache.load(key, () => fetchDesignFoundation(key));
+        assertSameMove();
+        baseRevision = fresh.summary.revision;
+        result = await designApplyTransaction(workspaceId, frame, { ...transaction, baseRevision }, false, guard);
+      }
       assertOwner();
       recordLocalGeneration(
         localFoundationRevisionByFrame,
@@ -3118,13 +3144,14 @@ export function applyDesignHistoryCached(
   direction: "undo" | "redo",
 ): Promise<DesignApiMutationReplyWire> {
   const ready = changesGettingReady.get(workspaceId);
-  const take = () => trackDesignRootSizing(workspaceId, applyDesignHistoryInLane(workspaceId, frame, direction));
+  const pressed = designHistoryPresses(workspaceId) + 1;
+  const take = () => trackDesignRootSizing(workspaceId, applyDesignHistoryInLane(workspaceId, frame, direction, pressed));
   const taking = ready ? ready.then(take) : take();
   const running = Promise.allSettled([taking, historyRunning.get(workspaceId)]).then(() => {
     if (historyRunning.get(workspaceId) === running) historyRunning.delete(workspaceId);
   });
   historyRunning.set(workspaceId, running);
-  historyPresses.set(workspaceId, designHistoryPresses(workspaceId) + 1);
+  historyPresses.set(workspaceId, pressed);
   return taking;
 }
 
@@ -3151,6 +3178,7 @@ async function applyDesignHistoryInLane(
   workspaceId: string,
   frame: string | null,
   direction: "undo" | "redo",
+  pressed: number,
   press?: DesignHistoryPress,
 ): Promise<DesignApiMutationReplyWire> {
   const owner = designMutationOwner(workspaceId);
@@ -3245,6 +3273,12 @@ async function applyDesignHistoryInLane(
       void runtime.restoreGeneration(runtime.sourceVersion, false).catch(() => {});
   };
   const step = async (): Promise<DesignApiMutationReplyWire> => {
+    // Nobody could know yet that the step was lost: these presses meant it, not
+    // the next one, which can be on another page.
+    if (pressed <= (historyLostAfter.get(workspaceId) ?? 0)) {
+      recover();
+      return { result: null };
+    }
     if (awaitingPrediction) {
       predictionRef = weakPrediction(predict());
       settlePrediction();
@@ -3256,7 +3290,11 @@ async function applyDesignHistoryInLane(
       ).map((candidate) => [candidate.file, candidate.sourceVersion]),
     );
     const reply = await designHistory(workspaceId, frame, direction,
-      isCloudWorkspace(workspaceId) ? Object.fromEntries(previousSourceVersions) : undefined);
+      isCloudWorkspace(workspaceId) ? Object.fromEntries(previousSourceVersions) : undefined).catch((error: unknown) => {
+      if ((error as { code?: unknown } | null)?.code === "DESIGN_STEP_LOST")
+        historyLostAfter.set(workspaceId, designHistoryPresses(workspaceId));
+      throw error;
+    });
     // A scoped reply carries only the restored frames. History keys the state
     // the cache will publish, so project it onto the catalog first.
     const result = reply.snapshot ? { ...reply, snapshot: projectDesignMutationSnapshot(
@@ -3381,7 +3419,7 @@ async function applyDesignHistoryInLane(
     }
     if (historyFrame) await groupsKnown;
     const goesOn = historyFrame && currentOwner() && designHistoryGroupStep(workspaceId, direction, { ...result, historyFrame })?.goesOn;
-    return goesOn ? applyDesignHistoryInLane(workspaceId, frame, direction, { groupsKnown, livePreviewSequence, selectionOwner, visualIntent }) : result;
+    return goesOn ? applyDesignHistoryInLane(workspaceId, frame, direction, pressed, { groupsKnown, livePreviewSequence, selectionOwner, visualIntent }) : result;
   };
   if (!press) return runLocalDesignMutation(workspaceId, step, "history", recover);
   try {
@@ -3408,6 +3446,7 @@ export function resetDesignWorkspaceCacheForTests(): void {
   localMutationTailByWorkspace.clear();
   changesGettingReady.clear();
   historyRunning.clear();
+  historyLostAfter.clear();
   localFrameGenerationByOwner.clear();
   localTokenGenerationByWorkspace.clear();
   localFoundationRevisionByFrame.clear();

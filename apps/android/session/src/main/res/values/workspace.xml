@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Words of several parts. Some other screens say the same, but each may change alone. -->
+<resources
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:ignore="DuplicateStrings">
+    <string name="workspace_asleep">The workspace is asleep</string>
+    <string name="workspace_cancel">Cancel</string>
+    <string name="workspace_copy_or_share">Copy or share</string>
+    <string name="workspace_let_agent_fix">Let the agent fix it</string>
+    <string name="workspace_not_up_to_date">Not up to date</string>
+    <string name="workspace_offline">Offline</string>
+    <string name="workspace_open_on_github">Open on GitHub</string>
+    <string name="workspace_reconnecting">Reconnecting…</string>
+    <string name="workspace_refresh">Refresh</string>
+    <string name="workspace_refreshing">Refreshing</string>
+    <string name="workspace_start">Start</string>
+    <string name="workspace_unarchive">Unarchive</string>
+    <string name="workspace_waiting">Waiting for workspace</string>
+    <string name="workspace_wake">Wake workspace</string>
+    <string name="workspace_your_messages">Your messages</string>
+</resources>

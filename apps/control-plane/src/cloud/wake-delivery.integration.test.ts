@@ -1,0 +1,231 @@
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import pg from "pg";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { resetMigratedTestDatabase } from "../test-database.js";
+import { grantTestPro } from "../test-pro.js";
+import { PIN, closeMachines, machine } from "./__fixtures__/wake-machine.js";
+import type { CloudV2Compute } from "./boat.js";
+import { WORKER_OFF_COMMAND } from "./checkpoint.js";
+import { CloudV2Lifecycle } from "./lifecycle.js";
+import { CloudV2Store } from "./store.js";
+
+const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+const sandbox = "bx_wake1234", KEY = 2;
+const sealed = (keyVersion: number) => ({ version: 1, keyVersion, ciphertext: "fixture" });
+const TODAY = ["resume", "install", "host", "sign-in"], ONE = ["resume", "one command"];
+
+/** The real commands on a real shell, and the real store. A worker says hello with the sign-in it was started with, and a
+ * new boot for each start. */
+database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
+  let pool: pg.Pool, store: CloudV2Store, vm: ReturnType<typeof machine>, lifecycle: CloudV2Lifecycle;
+  let calls: string[], delivered: string[], held: string[], lose: "before" | "after" | null, boots: Map<number, string>;
+  const id = randomUUID(), org = randomUUID(), user = randomUUID();
+  const publicKeys = [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()];
+  const compute = {
+    resume: async () => { calls.push("resume"); },
+    exec: async (_id: string, command: string) => {
+      const kind = command.includes("zeros-wake-") ? "one command" : command.includes("restart zeros-worker.service") ? "sign-in" : "install";
+      calls.push(kind);
+      if (kind !== "install" && lose === "before") { held.push(command); throw new Error("the answer got lost"); }
+      const result = await vm.exec(command);
+      if (kind !== "install") delivered.push(command);
+      if (kind !== "install" && lose === "after") { lose = null; throw new Error("the answer got lost"); }
+      return { exitCode: result.exitCode ?? -1, stdout: result.stdout, timedOut: false };
+    },
+    execLong: async () => ({ exitCode: 0, stdout: "", timedOut: false }),
+    hostPort: async () => { calls.push("host"); return { url: "https://asked-41783.on.boat.dev", token: "synthetic-port-token" }; },
+  } as unknown as CloudV2Compute;
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 6 }); });
+  afterAll(async () => { await pool.end(); });
+  afterEach(closeMachines);
+  beforeEach(async () => {
+    await resetMigratedTestDatabase(pool);
+    await pool.query("INSERT INTO users(id,email,display_name) VALUES ($1,$2,'Fixture')", [user, `${user}@example.test`]);
+    await grantTestPro(pool, user);
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES ($1,$2,'Fixture',$3,false,true)", [org, `org-${org}`, user]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'owner')", [org, user]);
+    calls = []; delivered = []; held = []; lose = null; boots = new Map();
+    store = new CloudV2Store(pool);
+    vm = machine({ publicKeys });
+    lifecycle = new CloudV2Lifecycle({ store, compute, publicKeys, sleep: async () => {}, logger: { warn: () => {} }, fastWake: true, portKeyVersion: KEY,
+      runtime: { sha256: PIN, url: async () => "https://example.test/runtime.tar.gz" },
+      sealPortToken: () => sealed(KEY), stopWorker: async () => true, bootEnv: () => ({ ZEROS_WORKSPACE_ID: id }), sandboxName: () => "fixture" });
+    await store.createWorkspace({ id, organizationId: org, creatorUserId: user, name: "Fixture", repository: "fixture/app", branch: "topic", baseBranch: "main", computerBuildId: null });
+    await store.recordInitialSandbox(id, "0", sandbox, new Date());
+    await store.setWorkerRoute(id, sandbox, "https://stored-41783.on.boat.dev", sealed(KEY));
+    await store.transition(id, ["creating"], "running");
+    await stopAndStart();
+  });
+  const stopAndStart = async () => {
+    await store.transition(id, ["running"], "stopping");
+    await vm.exec(WORKER_OFF_COMMAND);
+    await store.transition(id, ["stopping"], "stopped", { revoke: true });
+    await store.transition(id, ["stopped"], "starting");
+    calls.length = 0;
+  };
+  /** The next look, as if its wait had passed. */
+  const look = async () => {
+    calls.length = 0;
+    await pool.query("UPDATE cloud_v2_workspaces SET next_attempt_at=clock_timestamp() WHERE id=$1 AND state='starting'", [id]);
+    await lifecycle.tick();
+  };
+  const boot = () => { const at = vm.starts(); if (!boots.has(at)) boots.set(at, randomUUID()); return boots.get(at)!; };
+  /** The worker's hello: whether the server took it. `accept` also lets it finish its configuration. */
+  const hello = async (accept = true) => {
+    const session = await store.beginWorkerHello(vm.startedWith(), boot());
+    if (!session) return false;
+    return !accept || Boolean(await store.acceptWorkerHello(vm.startedWith(), boot(), session));
+  };
+  const state = async () => (await store.get(id, user)).state;
+  const route = async () => (await pool.query("SELECT worker_route_url AS url, worker_port_token AS token FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0];
+  /** A first try Boat holds, whose answers are lost; then a second step that arrives. */
+  const lostThenDelivered = async () => {
+    lose = "before"; await look();
+    expect(calls).toEqual(["resume", ...Array(6).fill("one command")]);
+    // Every try of the step is the same command with the same sign-in.
+    expect(new Set(held).size).toBe(1);
+    lose = null; await look();
+    expect(calls).toEqual(TODAY);
+  };
+
+  it("wakes with one command on the stored address, and refuses the sign-in of the start before", async () => {
+    await look();
+    expect(calls).toEqual(ONE);
+    expect(await route()).toMatchObject({ url: "https://stored-41783.on.boat.dev" });
+    expect(await hello()).toBe(true);
+    expect(await state()).toBe("running");
+    const before = vm.startedWith(), beforeBoot = boot();
+    // Two wakes right after each other: each has its own sign-in, and the earlier one never works again.
+    await stopAndStart();
+    expect(await store.beginWorkerHello(before, beforeBoot)).toBeNull();
+    await look();
+    expect(calls).toEqual(ONE);
+    expect(vm.startedWith()).not.toBe(before);
+    expect(await store.beginWorkerHello(before, randomUUID())).toBeNull();
+    expect(await hello()).toBe(true);
+    expect(await state()).toBe("running");
+  });
+
+  it.each([["before the worker signed in", null], ["while the worker is configuring", false], ["while the workspace runs", true]] as const)(
+    "is not undone by a first command that arrives late, %s", async (_name, signedIn) => {
+      await lostThenDelivered();
+      if (signedIn !== null) expect(await hello(signedIn)).toBe(true);
+      const good = vm.startedWith(), starts = vm.starts();
+      expect((await vm.exec(held.at(-1)!)).stdout).toMatch(/^zeros-wake-late\n(?:zeros-ran-\d+\n)?$/);
+      expect([vm.startedWith(), vm.starts(), vm.read("home/.config/zeros/worker-token")]).toEqual([good, starts, good]);
+      expect(await hello()).toBe(true);
+      expect(await state()).toBe("running");
+    });
+
+  it("is not undone by a command of an earlier start", async () => {
+    await lostThenDelivered();
+    expect(await hello()).toBe(true);
+    await stopAndStart(); await look();
+    expect(calls).toEqual(ONE);
+    const good = vm.startedWith();
+    expect((await vm.exec(held.at(-1)!)).stdout).toMatch(/^zeros-wake-late\n(?:zeros-ran-\d+\n)?$/);
+    expect(vm.startedWith()).toBe(good);
+    expect(await hello()).toBe(true);
+    expect(await state()).toBe("running");
+  });
+
+  it("does not start the worker again when the same command arrives after the workspace runs", async () => {
+    await look();
+    expect(await hello()).toBe(true);
+    expect((await vm.exec(delivered.at(-1)!)).stdout.split("\n")).toContain("zeros-wake-running-pin");
+    expect(vm.starts()).toBe(1);
+    expect(await state()).toBe("running");
+  });
+
+  it("counts a command as delivered when only its answer was lost", async () => {
+    lose = "after"; await look();
+    expect(calls).toEqual([...ONE, "one command"]);
+    expect(vm.starts()).toBe(1);
+    expect(await hello()).toBe(true);
+    expect(await state()).toBe("running");
+  });
+
+  it("takes the two commands when the worker did not say hello after the first", async () => {
+    await look();
+    expect(calls).toEqual(ONE);
+    const first = vm.startedWith();
+    await look();
+    expect(calls).toEqual(TODAY);
+    // The first command once more, late: the two commands' sign-in stays.
+    expect((await vm.exec(delivered[0]!)).stdout).toMatch(/^zeros-wake-late\n(?:zeros-ran-\d+\n)?$/);
+    expect(vm.startedWith()).not.toBe(first);
+    expect(await hello()).toBe(true);
+  });
+
+  it.each([
+    ["no address is stored", "worker_route_url=NULL, worker_port_token=NULL"],
+    ["the stored address was sealed with an earlier key", `worker_port_token='${JSON.stringify(sealed(KEY - 1))}'`],
+  ])("asks for the address and takes the two commands when %s", async (_name, change) => {
+    await pool.query(`UPDATE cloud_v2_workspaces SET ${change} WHERE id=$1`, [id]);
+    await look();
+    expect(calls).toEqual(TODAY);
+    expect(await route()).toEqual({ url: "https://asked-41783.on.boat.dev", token: sealed(KEY) });
+    expect(await hello()).toBe(true);
+    await stopAndStart(); await look();
+    expect(calls).toEqual(ONE);
+  });
+
+  it("forgets the address with its machine", async () => {
+    for (const change of [() => store.transition(id, ["starting"], "starting", { boatSandboxId: "bx_other1234" }),
+      () => store.defer(id, "starting", 0, { boatSandboxId: "bx_third1234" })]) {
+      expect((await route()).url).not.toBeNull();
+      await change();
+      expect(await route()).toEqual({ url: null, token: null });
+      await pool.query("UPDATE cloud_v2_workspaces SET worker_route_url='https://stored-41783.on.boat.dev', worker_port_token=$2 WHERE id=$1", [id, sealed(KEY)]);
+    }
+    // The same machine named again keeps it.
+    await store.defer(id, "starting", 0, { boatSandboxId: "bx_third1234" });
+    expect((await route()).url).toBe("https://stored-41783.on.boat.dev");
+  });
+
+  it("forgets an address an earlier machine left behind when the next machine is recorded", async () => {
+    // As rows are today: the machine is gone from the row and its address is still there.
+    const attempt = randomUUID(), left = (extra: string, values: unknown[] = []) => pool.query(`UPDATE cloud_v2_workspaces SET boat_sandbox_id=NULL,
+      worker_route_url='https://stored-41783.on.boat.dev', worker_port_token=$2, ${extra} WHERE id=$1`, [id, sealed(KEY), ...values]);
+    await left("restore_pending=false, restore_attempt=NULL");
+    const { rows: [row] } = await pool.query<{ generation: string }>("SELECT stop_generation::text AS generation FROM cloud_v2_workspaces WHERE id=$1", [id]);
+    expect(await store.recordInitialSandbox(id, row!.generation, "bx_other1234", new Date())).not.toBeNull();
+    expect(await route()).toEqual({ url: null, token: null });
+    await left(`checkpoint_object=$4, checkpoint_key='{}', checkpoint_sha256=$5, checkpoint_bytes=1, checkpoint_saved_at=clock_timestamp(),
+      restore_pending=true, restore_attempt=$3, restore_create='{}'`, [attempt, `cloud-v2/checkpoints/${id}/${attempt}.zck`, "a".repeat(64)]);
+    expect(await store.replaceSandbox(id, attempt, "bx_third1234", new Date())).toBe("starting");
+    expect(await route()).toEqual({ url: null, token: null });
+  });
+
+  it("asks for the address when only its key is stored", async () => {
+    await pool.query("UPDATE cloud_v2_workspaces SET worker_route_url=NULL WHERE id=$1", [id]);
+    await look();
+    expect(calls).toEqual(TODAY);
+    expect((await route()).url).toBe("https://asked-41783.on.boat.dev");
+  });
+
+  it("keeps an address asked for again only for the start and the machine it was asked for", async () => {
+    await look(); expect(await hello()).toBe(true);
+    const current = await store.workerRoute(id);
+    const replace = (sandboxId: string, generation: string) => store.replaceWorkerRoute(id, sandboxId, "https://again-41783.on.boat.dev", sealed(KEY), generation);
+    expect(await replace("bx_other1234", current!.stopGeneration)).toBe(false);
+    expect(await replace(sandbox, "0")).toBe(false);
+    expect(await replace(sandbox, current!.stopGeneration)).toBe(true);
+    expect((await route()).url).toBe("https://again-41783.on.boat.dev");
+    await store.transition(id, ["running"], "stopping");
+    expect(await replace(sandbox, (await store.workerRoute(id))!.stopGeneration)).toBe(false);
+  });
+});
+
+it("never writes a workspace's machine without deciding about its address", () => {
+  const sources = (directory: string): string[] => readdirSync(directory, { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? sources(join(directory, entry.name)) : /(?<!\.test|\.measure)\.ts$/.test(entry.name) ? [join(directory, entry.name)] : []);
+  const writes = sources(join(import.meta.dirname, "..")).filter(path => !/(?:__fixtures__|test-fixture\.ts$)/.test(path)).flatMap(path =>
+    [...readFileSync(path, "utf8").matchAll(/UPDATE cloud_v2_workspaces(?: w)? SET([\s\S]*?)\bWHERE\b/g)]
+      .filter(([, set]) => /(?<![\w.])boat_sandbox_id\s*=\s*(?!\$\d+\s+THEN)/.test(set!.replace(/CASE WHEN[\s\S]*?THEN/g, "")))
+      .map(([, set]) => ({ path: path.split("/").at(-1)!, decides: /worker_route_url\s*=/.test(set!) && /worker_port_token\s*=/.test(set!) })));
+  expect(writes.length).toBeGreaterThanOrEqual(8);
+  expect(writes.filter(write => !write.decides)).toEqual([]);
+});

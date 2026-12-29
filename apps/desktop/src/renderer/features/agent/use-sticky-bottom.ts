@@ -151,8 +151,17 @@ export function useStickyBottom(
     if (!scrollEl || !enabled) return;
     let lastHeight = layoutScrollHeight(scrollEl);
     let lastViewport = scrollEl.clientHeight;
+    // Where the chat stood when a button went down on its text. A click and a
+    // selection need the words to stay under the pointer: nothing follows then.
+    let pressedAt: number | null = null;
+    let endPress = () => {};
     const measure = (resized = false) => {
       if (!enabledRef.current || scrollEl.clientHeight === 0) return;
+      if (pressedAt !== null) {
+        if (scrollEl.scrollTop >= pressedAt - 1) return;
+        // A selection dragged past the top scrolls up: the reader left the end.
+        endPress();
+      }
       const geometryChanged =
         lastHeight !== layoutScrollHeight(scrollEl) ||
         lastViewport !== scrollEl.clientHeight;
@@ -216,7 +225,43 @@ export function useStickyBottom(
         measure();
       });
     };
+    const down = new Set<number>();
+    const onPress = (event: PointerEvent) => {
+      // Another finger joins the press: it ends when all of them are up.
+      if (pressedAt !== null) {
+        down.add(event.pointerId);
+        return;
+      }
+      const following = stickRef.current && !jumpingRef.current && !readingNavigationRef.current;
+      onGesture();
+      // On the chat's own box it is the scroll bar, whose release is not told.
+      if (!following || event.target === scrollEl) return;
+      const press = new AbortController();
+      pressedAt = scrollEl.scrollTop;
+      down.clear();
+      down.add(event.pointerId);
+      endPress = () => {
+        press.abort();
+        pressedAt = null;
+        endPress = () => {};
+      };
+      // Before the click, which decides by itself whether the chat follows on.
+      const release = () => {
+        endPress();
+        setFollowing(true);
+        measure();
+      };
+      const up = ({ pointerId }: PointerEvent) => {
+        if (down.delete(pointerId) && !down.size) release();
+      };
+      const options = { capture: true, passive: true, signal: press.signal };
+      window.addEventListener("pointerup", up, options);
+      window.addEventListener("pointercancel", up, options);
+      window.addEventListener("blur", release, { signal: press.signal });
+      window.addEventListener("pointermove", (move) => { if (!move.buttons) up(move); }, options);
+    };
     const onNavigation = (event: Event) => {
+      endPress();
       cancelJumpRef.current();
       const { follow = false, target } = (event as CustomEvent<ChatScrollNavigation>).detail ?? {};
       readingTargetRef.current = target;
@@ -237,7 +282,7 @@ export function useStickyBottom(
     scrollEl.addEventListener("scroll", onScroll, { passive: true });
     scrollEl.addEventListener("wheel", onGesture, { passive: true });
     scrollEl.addEventListener("touchstart", onGesture, { passive: true });
-    scrollEl.addEventListener("pointerdown", onGesture, { passive: true });
+    scrollEl.addEventListener("pointerdown", onPress, { passive: true });
     scrollEl.addEventListener("click", onGesture, { passive: true });
     scrollEl.addEventListener("keydown", onKeyDown);
     const ro = typeof ResizeObserver === "undefined"
@@ -249,6 +294,7 @@ export function useStickyBottom(
     setFollowing(stickRef.current);
     measure();
     return () => {
+      endPress();
       cancelJumpRef.current();
       if (gestureFrame) cancelAnimationFrame(gestureFrame);
       readingNavigationRef.current = false;
@@ -256,7 +302,7 @@ export function useStickyBottom(
       scrollEl.removeEventListener("scroll", onScroll);
       scrollEl.removeEventListener("wheel", onGesture);
       scrollEl.removeEventListener("touchstart", onGesture);
-      scrollEl.removeEventListener("pointerdown", onGesture);
+      scrollEl.removeEventListener("pointerdown", onPress);
       scrollEl.removeEventListener("click", onGesture);
       scrollEl.removeEventListener("keydown", onKeyDown);
       ro?.disconnect();

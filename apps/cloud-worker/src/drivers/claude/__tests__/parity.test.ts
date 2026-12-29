@@ -48,3 +48,46 @@ for (const fixture of streams) it(`native SDK → driver → persisted rows: ${f
     expect(reopened.window("chat").messages).toEqual(folded.map(message => ({ msgId: message.id, kind: message.kind, payload: JSON.stringify(message), createdAt: message.createdAt })));
   } finally { await driver.dispose(); await rm(directory, { recursive: true, force: true }); }
 });
+
+it("places Claude's compaction summary like Local: held, on a settled row, dropped with a failure", () => {
+  vi.spyOn(Date, "now").mockReturnValue(1000);
+  const status = (fields: object) => ({ type: "system", subtype: "status", ...fields });
+  const compacting = status({ status: "compacting" }), succeeded = status({ status: null, compact_result: "success" });
+  const failed = status({ status: null, compact_result: "failed" });
+  const boundary = { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 168_000 } };
+  const steps = [compacting, "held", succeeded, boundary, compacting, succeeded, "early", boundary, compacting, boundary, "late",
+    boundary, "alone", "next", boundary, compacting, "dropped", failed, compacting, boundary, "last"];
+  const run = (Translator: typeof ClaudeStreamTranslator) => {
+    const events: SessionNotification[] = []; ids.next = 0;
+    const translator = new Translator({ sessionId: input.sessionId, emit: event => events.push(event) });
+    translator.beginTurn();
+    for (const step of steps) if (typeof step === "string") translator.noteCompactionSummary(`<summary>${step}</summary>`); else translator.feed(step);
+    return events;
+  };
+  const actual = run(ClaudeStreamTranslator);
+  expect(actual).toEqual(run(LocalTranslator));
+  const rows = actual.reduce<AgentMessage[]>((messages, event) => applyUpdate(messages, event), []);
+  expect(rows.map(row => row.kind === "tool" && row.content?.map(item => item.type === "content" && item.content.type === "text" && item.content.text)))
+    .toEqual([["held"], ["early"], ["late"], ["alone"], ["next"], undefined, ["last"]]);
+});
+
+it.each(["late success", "late command", "aborted_tools", "child"])("keeps Local and Cloud in step for %s", scenario => {
+  for (const Translator of [ClaudeStreamTranslator, LocalTranslator]) {
+    const events: SessionNotification[] = [];
+    const t = new Translator({ sessionId: input.sessionId, emit: (e: SessionNotification) => events.push(e) });
+    const run = (name: string, id: string) => ({ type: "tool_use", name, id, input: { command: "sleep 60" } });
+    t.beginTurn();
+    if (scenario === "child") t.feed({ type: "assistant", message: { content: [run("Agent", "parent")] } });
+    if (scenario === "late command") t.endActivity();
+    t.feed({ type: "assistant", ...(scenario === "child" && { parent_tool_use_id: "parent" }), message: { content: [run("Bash", "cmd")] } });
+    if (scenario === "aborted_tools") t.feed({ type: "result", terminal_reason: "aborted_tools", is_error: true });
+    else if (scenario !== "late command") t.endActivity();
+    if (scenario.startsWith("late")) t.feed({ type: "user", message: { content: [
+      { type: "tool_result", tool_use_id: "cmd", is_error: scenario === "late command", content: "done" },
+    ] } });
+    const rows = events.reduce<AgentMessage[]>((list, event) => applyUpdate(list, event), []).filter(m => m.kind === "tool");
+    expect(rows).toHaveLength(scenario === "child" ? 2 : 1);
+    for (const row of rows) expect(row).toMatchObject({ status: "completed",
+      rawOutput: scenario === "late success" ? "done" : { _zerosToolCompletion: "stopped" } });
+  }
+});

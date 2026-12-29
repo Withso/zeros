@@ -67,6 +67,7 @@ function fixture() {
     dispatch: vi.fn(),
     readOnly: false,
     editParkedTurn: vi.fn(),
+    keptQueuedEdit: undefined,
   };
   const bind = new Function(
     "environment",

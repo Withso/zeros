@@ -19,7 +19,11 @@ export type ProviderErrorCategory =
   | "transport-closed"
   | "protocol-error";
 
+// A normalized code may have come from JSON quoted in a diagnostic. Only the original
+// structured error can establish overload, even if a driver normalizes it again.
+export const TERMINAL_OVERLOAD = Symbol("terminal-overload");
 export interface ProviderError {
+  [TERMINAL_OVERLOAD]?: string | null;
   message: string;
   code?: string;
   status?: number;
@@ -33,7 +37,7 @@ const AUTH =
 const RATE =
   /\b(?:429|rate[\s_-]*limit(?:ed|_error|\s+exceeded)?|too many requests|resource exhausted|usage limit exceeded)\b/i;
 const NETWORK =
-  /\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE)\b|fetch\s+failed|socket\s+hang\s?up|getaddrinfo|network\s+(?:error|failure|timeout|unreachable)|connection\s+(?:error|closed|reset|refused|failed|lost)|timed?\s+out|api\s+error[:\s(]*5\d\d\b|overloaded_error|\boverloaded\b/i;
+  /\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE)\b|fetch\s+failed|socket\s+hang\s?up|getaddrinfo|network\s+(?:error|failure|timeout|unreachable)|connection\s+(?:error|closed|reset|refused|failed|lost)|timed?\s+out|api\s+error[:\s(]*5\d\d\b|\bunexpected status 5\d\d\b|overloaded_error|\boverloaded\b/i;
 const MODEL_ACCESS =
   /\bmodel\b[^\n.]{0,100}\b(?:access\s+(?:denied|required)|not\s+(?:enabled|permitted)|requires\s+(?:a\s+)?(?:different|paid|pro|max)|(?:do\s+not|don't)\s+have\s+access)\b|\b(?:does\s+not|do\s+not|doesn't|don't)\s+have\s+access\s+to\s+(?:the\s+)?model\b|\bmax\s*mode\b/i;
 
@@ -161,13 +165,14 @@ export function normalizeProviderError(
   value: unknown,
 ): ProviderError {
   const nativeCodes: string[] = [];
+  const structured = new Set<string>();
   const statuses: number[] = [];
   const names: string[] = [];
   const zerosProxyCodes: string[] = [];
   const messages: string[] = [];
   const seen = new Set<unknown>();
   let visits = 0;
-  const visit = (input: unknown, depth: number): void => {
+  const visit = (input: unknown, depth: number, terminal = false): void => {
     if (depth > 5 || visits++ >= 24 || input == null || seen.has(input)) return;
     seen.add(input);
     if (typeof input === "string") {
@@ -211,8 +216,8 @@ export function normalizeProviderError(
     const obj = record(input);
     if (!obj) return;
     // The innermost provider error outranks generic transport/RPC wrappers.
-    visit(obj.error, depth + 1);
-    visit(obj.data, depth + 1);
+    visit(obj.error, depth + 1, terminal);
+    visit(obj.data, depth + 1, terminal);
     visit(obj.cause, depth + 1);
     // Anthropic's 403 verification response wraps the actionable code in a
     // generic permission_error. Read only the documented classification key.
@@ -223,16 +228,20 @@ export function normalizeProviderError(
       if (detailCode) nativeCodes.push(detailCode);
     }
     if (obj.type === "zeros_proxy_error" && string(obj.code)) zerosProxyCodes.push(string(obj.code)!);
+    const addCode = (code: string) => {
+      nativeCodes.push(code);
+      if (terminal) structured.add(code);
+    };
     for (const raw of [obj.code, obj.errorCode, obj.type]) {
       const code = string(raw);
-      if (code) nativeCodes.push(code);
+      if (code) addCode(code);
     }
     const info = obj.codexErrorInfo;
-    if (typeof info === "string") nativeCodes.push(info);
+    if (typeof info === "string") addCode(info);
     else if (record(info)) {
       const [tag, detail] =
         Object.entries(info as Record<string, unknown>)[0] ?? [];
-      if (tag) nativeCodes.push(tag);
+      if (tag) addCode(tag);
       const status = record(detail)?.httpStatusCode;
       if (typeof status === "number") statuses.push(status);
     }
@@ -244,7 +253,7 @@ export function normalizeProviderError(
     visit(obj.message, depth + 1);
     visit(obj.additionalDetails, depth + 1);
   };
-  visit(value, 0);
+  visit(value, 0, true);
 
   // Retain the outer explanation and any distinct nested provider details.
   // Generic RPC/startup wrappers must not hide the actual provider's message.
@@ -259,15 +268,18 @@ export function normalizeProviderError(
     explanations.join("\n") ||
     `${provider === "claude" ? "Claude" : provider === "codex" ? "Codex" : "Cursor"} reported an error${nativeCodes[0] ? ` (${nativeCodes[0]})` : " without an explanation"}.`;
   const status = statuses[0];
+  const previous = outer && TERMINAL_OVERLOAD in outer ? outer[TERMINAL_OVERLOAD] : undefined;
+  const rateLimited = outer?.rateLimited === true || statuses.includes(429) ||
+    nativeCodes.some(code => RATE_CODES.has(codeKey(code))) || RATE.test(message);
   const finish = (
     category: ProviderErrorCategory,
     code = nativeCodes[0],
-  ): ProviderError => ({
-    message,
-    ...(code ? { code } : {}),
-    ...(status ? { status } : {}),
-    category,
-  });
+  ): ProviderError => {
+    const overload = !rateLimited && category === "transport-closed" && code && structured.has(code) &&
+      (code === "serverOverloaded" || code === "overloaded" || code === "overloaded_error") ? code : null;
+    return Object.defineProperty({ message, ...(code ? { code } : {}), ...(status ? { status } : {}), category },
+      TERMINAL_OVERLOAD, { value: previous === undefined || previous === overload ? overload : null });
+  };
   // The SDK's explicit action names the credential/account layer to fix, even
   // when its underlying cause is invalid_token, HTTP 401, or a connection error.
   const zerosProxyCode = zerosProxyCodes[0];
@@ -288,11 +300,7 @@ export function normalizeProviderError(
     // Cursor's own code for a run that a later one replaced.
     if (provider === "cursor" && key === "expired") return finish("session-expired", code);
     if (TERMINAL_CODES.has(key)) return finish("protocol-error", code);
-    if (key === "serveroverloaded")
-      return finish(
-        provider === "codex" ? "rate-limited" : "transport-closed",
-        code,
-      );
+    if (key === "serveroverloaded") return finish("transport-closed", code);
   }
   if (status === 429) return finish("rate-limited");
   if (status === 401) return finish("auth-required");
@@ -325,11 +333,7 @@ export function normalizeProviderError(
     )
   )
     return finish("transport-closed");
-  if (
-    RATE.test(detail) ||
-    (provider === "codex" && /server overloaded/i.test(detail))
-  )
-    return finish("rate-limited");
+  if (RATE.test(detail)) return finish("rate-limited");
   if (modelUnavailable) return finish("model-unavailable");
   if (
     status === 403 ||

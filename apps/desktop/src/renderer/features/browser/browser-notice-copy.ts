@@ -269,6 +269,15 @@ export const BROWSER_FRAME_CRASH_COPY: BrowserCardCopy & { action: string } = {
   action: "Reload",
 };
 
+/** The page held back what would leave it (Reload, Back, a new address, a
+ * link, closing its tab). */
+export const BROWSER_FRAME_LEAVE_COPY: BrowserCardCopy & { leave: string; stay: string } = {
+  tone: "warn",
+  title: "This page may have changes that aren’t saved",
+  leave: "Leave",
+  stay: "Stay",
+};
+
 const DIALOG_ANSWER: Record<"alert" | "confirm" | "prompt", string> = {
   alert: "OK",
   confirm: "Cancel",

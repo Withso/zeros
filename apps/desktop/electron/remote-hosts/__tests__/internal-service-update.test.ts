@@ -1,5 +1,7 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { windowsArg } from "../../../src/engine/host/service-definition";
 import type { ServiceInventoryDeps } from "../../../src/engine/host/service-inventory";
 import { serviceAwareUpdate as update, UpdateRefused, type ServiceUpdateDeps } from "../internal-service-update";
@@ -306,4 +308,36 @@ describe("updating with Cloud mirror services", () => {
     expect(report).toContain("  The mirror restarted while it was checked.\n");
     expect(report).toContain("running (supervisor process 9), not connected.");
   });
+});
+
+it.each([true, false])("restarts only the previously running service after an installation file exchange (serves %s)", serves => {
+  const m = machine({ serves: () => serves });
+  const folder = mkdtempSync(resolve(tmpdir(), "exchange-services-"));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  const inventory = listed([["build.zeros.host.a", resolve(folder, "zeros.cjs"), "host", "service", "run", "--profile", at("/srv/a")]]);
+  const run = () => serviceAwareUpdate(folder, m.publish, { ...m.deps, inventory, installationFiles: true, byItself: true });
+  if (serves) expect(run()).toBe(2);
+  else expect(run).toThrow(/Check service status/);
+  expect(m.calls.filter(call => call.includes("service stop"))).toEqual(["host service stop --if-idle --by-itself --profile /srv/a"]);
+  expect(m.calls.filter(call => call.includes("service start"))).toEqual(["host service start --profile /srv/a"]);
+  expect(m.version()).toBe(2);
+});
+
+it.skipIf(windows)("runs service commands from the installed Node path even after the waiting file is gone", () => {
+  const folder = mkdtempSync(resolve(tmpdir(), "exchange-services-"));
+  try {
+    const runtime = resolve(folder, "node"), log = resolve(folder, "commands");
+    const write = (tag: string) => writeFileSync(runtime, `#!/bin/sh
+echo "${tag} $*" >> "${log}"
+case "$*" in
+  *"service status"*) echo "Host service: enabled, running (supervisor process 9)." ;;
+esac
+`, { mode: 0o700 });
+    write("old");
+    const m = machine();
+    const deps = { ...m.deps, installationFiles: true, inventory: listed([["build.zeros.host.a", resolve(folder, "zeros.cjs"), "host", "service", "run", "--profile", "/srv/a"]]) };
+    delete deps.cli;
+    expect(serviceAwareUpdate(folder, () => { write("new"); return m.publish(); }, deps)).toBe(2);
+    expect(readFileSync(log, "utf8")).toMatch(/old .*service stop.*\nnew .*service start/);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
 });

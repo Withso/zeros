@@ -62,6 +62,11 @@ describe("login-shell variables in agent spawn environments", () => {
     });
   });
 
+  it("keeps an agent route that the person's shell sets and Zeros does not manage", () => {
+    const route = { CLAUDE_CODE_USE_FOUNDRY: "1", ANTHROPIC_FOUNDRY_RESOURCE: "fixture" };
+    expect(parseLoginShellEnv(JSON.stringify(route))).toEqual(route);
+  });
+
   it("drops malformed couriers and invalid names", () => {
     expect(parseLoginShellEnv("not json")).toEqual({});
     expect(parseLoginShellEnv("[1]")).toEqual({});

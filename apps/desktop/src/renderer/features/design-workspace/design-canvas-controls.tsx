@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import { Frame, Square, Type, ChevronDown, Hand, MousePointer2, StylePanel } from "./design-icons";
+import { matchesShortcutPeriod } from "../../shared/lib/shortcut-letter";
 import { cn } from "../../shared/ui/cn";
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup,
@@ -8,6 +9,12 @@ import {
 import { DesignToolbarButton } from "./design-inspector-kit";
 
 type Page = { id: string; title: string };
+
+/** Who picked what the canvas shows goes on there: its keys work at once. */
+export function focusDesignCanvas(from: Element | null | undefined): void {
+  from?.closest("[data-design-workspace-surface]")
+    ?.querySelector<HTMLElement>("[data-design-canvas-viewport]")?.focus({ preventScroll: true });
+}
 
 export function DesignPageMenu({
   page, pages, switchPage, triggerRef, active, pending, open, setOpen, onCloseAutoFocus, children,
@@ -216,7 +223,7 @@ export function DesignPanelToggle({ active, panelVisible, workspaceId, findings,
  * does so with everything around the canvas. */
 function isDesignSurfaceChord(event: KeyboardEvent, key: string): boolean {
   return (
-    event.key === key &&
+    (key === "." ? matchesShortcutPeriod(event) : event.key === key) &&
     (event.metaKey || event.ctrlKey) &&
     !event.altKey &&
     !event.shiftKey &&
@@ -244,6 +251,7 @@ export function useDesignSurfaceChord(
         focused &&
         focused !== document.body &&
         !sectionRef.current?.contains(focused) &&
+        !(key === "." && focused.closest("[data-design-popover]")) &&
         focused.closest<HTMLElement>("[data-design-directory-workspace]")?.dataset.designDirectoryWorkspace !== workspaceId
       ) {
         return;
@@ -251,7 +259,11 @@ export function useDesignSurfaceChord(
       event.preventDefault();
       run();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    // On document, so that it always claims the chord before the shell's window
+    // listeners, which use ⌘. for the sides of the window. Text fields on the
+    // canvas stop their keys, and an unclaimed ⌘. goes to the View menu: capture.
+    const capture = key === ".";
+    document.addEventListener("keydown", onKeyDown, capture);
+    return () => document.removeEventListener("keydown", onKeyDown, capture);
   }, [key, run, surfaceActive, workspaceId, sectionRef]);
 }

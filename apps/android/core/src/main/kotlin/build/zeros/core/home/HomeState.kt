@@ -20,7 +20,7 @@ public data class HomeRow(
     val createdAt: Instant?,
 ) {
     public val id: String get() = workspace.id
-    public val name: String get() = workspace.title ?: workspace.name
+    public val name: String get() = workspace.displayName
     public val isArchived: Boolean get() = workspace.archivedAt != null
 }
 

@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdtemp, open, rm, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, open, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
 import { authoredPathsFromMessages, commitShasFromMessages } from "@zeros/protocol/turn-attribution";
 import { isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT, type TurnCommitLink } from "@zeros/protocol/turns";
 import { changesHistorySchema, turnHistoryCursorSchema } from "@zeros/protocol/changes-history";
-import { applyTurnSpanReset, undoTurnReset, type TurnInfo, type TurnResetHost } from "@zeros/protocol/turns";
+import { skippedIdentities, resetCount, turnListing, savedUntracked, newlyTracked, turnAdd, checkTurnFiles, observedFiles, type SkippedFile, applyTurnSpanReset, undoTurnReset, type TurnInfo, type TurnResetHost } from "@zeros/protocol/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { InboxEntry, SessionStore, StoredTurn } from "../sessions/session-store";
 import { boundedInteger, commandRunner, type CommandOptions, type CommandRunner } from "./commands";
@@ -91,16 +91,30 @@ export class TurnService {
 
   private inProject(repository: Repository, path: string): string { return repository.folder ? `${repository.folder}/${path}` : path; }
 
-  private async snapshot(chatId: string, turnId: string, phase: "pre" | "post"): Promise<string | null> {
-    return this.capture(phase === "pre" ? ref(chatId, turnId, phase) : undefined);
+  private async snapshot(chatId: string, turnId: string, phase: "pre" | "post", skipped: SkippedFile[], beforeUntracked: string[], preSnapshot?: string): Promise<string | null> {
+    return this.capture(phase === "pre" ? ref(chatId, turnId, phase) : undefined, skipped, beforeUntracked, preSnapshot);
   }
 
   /** Every repository's tree; a repository that cannot be read is left out (its paths are then skipped by a reset). */
-  private async capture(reference?: string): Promise<string | null> {
+  private async capture(reference?: string, skipped: SkippedFile[] = [], beforeUntracked?: string[], preSnapshot?: string): Promise<string | null> {
     const trees: [string, string][] = [];
+    let deadline: number | undefined;
+    const retry = () => {
+      const now = performance.now();
+      deadline ??= now + 3_000;
+      return Math.ceil(deadline - now);
+    };
     for (const repository of this.repositories) {
-      const tree = await this.captureRepository(repository, reference);
+      const prefix = this.inProject(repository, "");
+      const inside = skipped.filter(file => file.path.startsWith(prefix)).map(file => ({ ...file, path: file.path.slice(prefix.length) }));
+      const before = preSnapshot ? this.trees(preSnapshot).get(repository.folder) : undefined;
+      const names = beforeUntracked?.filter(path => path.startsWith(prefix)).map(path => path.slice(prefix.length));
+      const tree = await this.captureRepository(repository, inside, retry, reference, names, before);
+      if (beforeUntracked && !preSnapshot) for (const name of names ?? []) beforeUntracked.push(prefix + name);
+      const kept = skipped.filter(file => !file.path.startsWith(prefix));
+      skipped.splice(0, skipped.length, ...kept, ...inside.map(file => ({ ...file, path: prefix + file.path })));
       if (tree) trees.push([repository.folder, tree]);
+      else skipped.push({ path: repository.folder });
     }
     if (!this.several) return trees[0]?.[1] ?? null;
     return trees.length ? `${SEVERAL}${trees.map(([folder, tree]) => `${folder}=${tree}`).join(",")}` : null;
@@ -114,15 +128,16 @@ export class TurnService {
     }
   }
 
-  private async captureRepository(repository: Repository, reference?: string): Promise<string | null> {
+  private async captureRepository(repository: Repository, skipped: SkippedFile[], retry: () => number, reference?: string, beforeUntracked?: string[], preSnapshot?: string): Promise<string | null> {
     let directory: string | undefined;
     try {
-      if ((await this.git(repository, ["rev-parse", "--show-toplevel"])).trim() !== repository.scope.root) return null;
+      const locations = await this.git(repository, ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-path", "index"]);
+      if (!locations.startsWith(repository.scope.root + "\n")) return null;
+      const indexPath = locations.slice(repository.scope.root.length + 1, -1);
       directory = await mkdtemp(join(tmpdir(), "zeros-turn-"));
       const index = join(directory, "index");
       const run = commandRunner(repository.scope.root, { GIT_INDEX_FILE: index });
       const git = async (args: string[], input?: string) => (await run("git", ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", ...args], { input, timeout: 15_000 })).stdout;
-      const indexPath = (await this.git(repository, ["rev-parse", "--path-format=absolute", "--git-path", "index"])).trim();
       try {
         const handle = await open(indexPath, constants.O_RDONLY | constants.O_NOFOLLOW);
         try {
@@ -138,12 +153,43 @@ export class TurnService {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         await git(["read-tree", "--empty"]);
       }
-      const paths = await git(["ls-files", "-z"]);
-      if (paths) {
-        await git(["update-index", "--no-assume-unchanged", "-z", "--stdin"], paths);
-        await git(["update-index", "--no-skip-worktree", "-z", "--stdin"], paths);
+      // One listing against the copied index. Git marks untracked paths with ?,
+      // skip-worktree with S, and assume-unchanged by lowercasing the flag.
+      const raw: Buffer[] = [];
+      const { bytes } = await run("git", ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false",
+        "ls-files", "--cached", "--others", "--exclude-standard", "-v", "-z"], { binary: true, timeout: 15_000, maxBuffer: 256 * 1024 * 1024 });
+      if (!bytes) return null;
+      const others: string[] = [], tracked: string[] = [], assumed: string[] = [], sparse: string[] = [];
+      for (const row of turnListing(bytes, raw)) {
+        if (!row) continue;
+        (row.startsWith("? ") ? others : tracked).push(row.slice(2));
+        if (row.startsWith("H ")) continue;
+        if (/^[a-z]/.test(row)) assumed.push(row.slice(2));
+        if (/^[Ss]/.test(row)) sparse.push(row.slice(2));
       }
-      await git(["-c", "core.sparseCheckout=false", "add", "--sparse", "-A", "--", "."]);
+      if (preSnapshot) {
+        const added = await git(["diff", "--cached", "--name-only", "--diff-filter=A", "--no-renames", "-z", preSnapshot, "--"]);
+        for (const name of newlyTracked(tracked, beforeUntracked ?? [], added)) others.push(name);
+      } else if (beforeUntracked) {
+        for (const name of others) beforeUntracked.push(name);
+      }
+      if (assumed.length) await git(["update-index", "--no-assume-unchanged", "-z", "--stdin"], assumed.join("\0") + "\0");
+      if (sparse.length) await git(["update-index", "--no-skip-worktree", "-z", "--stdin"], sparse.join("\0") + "\0");
+      const excluded = await checkTurnFiles(others, skipped, reference ? "pre" : "post", path => lstat(join(repository.scope.root, path)));
+      if (excluded.length) await git(["update-index", "--force-remove", "-z", "--stdin"], excluded.join("\0") + "\0");
+      const add = ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.sparseCheckout=false", "add", "--sparse", "-A"];
+      const { args, input } = turnAdd(excluded, raw);
+      let blocked: string | undefined;
+      try {
+        await run("git", [...add, ...args], { input, timeout: 15_000, onSnapshotObstacle: path => { blocked = path; } });
+      } catch (error) {
+        if (!blocked || reference?.startsWith("refs/zeros/resets/")) throw error;
+        skipped.push({ path: blocked });
+        const timeout = retry();
+        if (timeout <= 0) throw error;
+        const next = turnAdd([...excluded, blocked], raw);
+        await run("git", [...add, ...next.args], { input: next.input, timeout });
+      }
       // Untracked .context files are agents' working files: leave them out as an ignore rule would.
       const captured = (await git(["ls-files", "-z", "--", `:(literal)${CONTEXT_FOLDER}`])).split("\0").filter(Boolean);
       if (captured.length) {
@@ -163,17 +209,21 @@ export class TurnService {
       onCheckpoint?.();
       return;
     }
+    const untracked: string[] = [];
+    const skippedFiles: SkippedFile[] = [];
     let refresh: Promise<void> | undefined, preSnapshot: string | null;
     // Keep the old checkpoint current while any refresh observed during
     // capture is settling. Publish the new checkpoint without another await.
     do {
       refresh = backgroundRefresh?.();
       if (refresh) await refresh;
-      preSnapshot = await this.snapshot(chatId, entry.userMessageId, "pre");
+      untracked.length = skippedFiles.length = 0;
+      preSnapshot = await this.snapshot(chatId, entry.userMessageId, "pre", skippedFiles, untracked);
     } while (refresh !== backgroundRefresh?.());
     onCheckpoint?.();
-    if (!preSnapshot) return;
-    await this.store.saveTurn({ chatId, turnId: entry.userMessageId, workspaceId: this.scope.workspace.id,
+    const beforeUntracked = savedUntracked(untracked);
+    await this.store.saveTurn({ ...(beforeUntracked ? { beforeUntracked } : {}),
+      ...(skippedFiles.length ? { skippedFiles } : {}), chatId, turnId: entry.userMessageId, workspaceId: this.scope.workspace.id,
       folder: this.scope.root, agentId, ord: this.store.turnRecords(chatId).length + 1,
       summary: (entry.bubble?.displayText ?? entry.prompt.flatMap(block => block.type === "text" ? [block.text] : []).join(" ")).slice(0, 500),
       startedAt: entry.startedAt, endedAt: null, status: "running", stopReason: null, preSnapshot, postSnapshot: null, files: [] });
@@ -201,11 +251,13 @@ export class TurnService {
     // Commits this turn's shell tools reported, kept only when they exist here.
     const commits = state ? await this.resolveCommits(commitShasFromMessages(messages)) : turn.commits;
     const snapshotStartedAt = Date.now();
-    const postSnapshot = turn.preSnapshot ? await this.snapshot(chatId, turnId, "post") : null;
+    const skippedFiles = (turn.skippedFiles ?? []).map(file => ({ ...file }));
+    const postSnapshot = turn.preSnapshot ? await this.snapshot(chatId, turnId, "post", skippedFiles, turn.beforeUntracked ?? [], turn.preSnapshot) : null;
     // Retain the terminal merge base when a background refresh captures later edits.
     const summaryOnly = !state && turn.endedAt !== null;
     const lastObservation = turn.observation ?? turn;
     const record: StoredTurn = { ...turn, ...state, endedAt: state ? Date.now() : turn.endedAt,
+      ...(skippedFiles.length ? { skippedFiles } : {}),
       ...(commits?.length ? { commits } : {}) };
     if (turn.preSnapshot && postSnapshot) {
       try {
@@ -219,21 +271,23 @@ export class TurnService {
         if (inferPaths && !this.store.turnRecords().some(other =>
           other.chatId !== chatId && other.folder === turn.folder && other.startedAt <= observedThrough &&
           (other.endedAt === null || other.endedAt >= observedSince))) {
-          const observed = await this.metadata(lastObservation.postSnapshot ?? turn.preSnapshot, postSnapshot);
+          const observed = await this.metadata(lastObservation.postSnapshot ?? turn.preSnapshot, postSnapshot, undefined, false, true);
           for (const file of observed) {
             paths.add(file.path);
             if (file.oldPath) paths.add(file.oldPath);
           }
         }
-        const nextFiles = (await this.metadata(turn.preSnapshot, postSnapshot, [...paths])).map(({ path, oldPath, status, additions, deletions }) =>
+        const diff = (await this.metadata(turn.preSnapshot, postSnapshot, [...paths], false, true)).map(({ path, oldPath, status, additions, deletions }) =>
           ({ path, oldPath, status: status as TurnInfo["files"][number]["status"], additions, deletions }));
+        const nextFiles = observedFiles(diff, skippedFiles, authored);
         if (summaryOnly) {
           if (postSnapshot !== turn.postSnapshot) await this.pin(ref(chatId, turnId, "observed"), postSnapshot);
+          record.files = observedFiles(record.files, skippedFiles);
           record.observation = { postSnapshot, files: nextFiles };
         } else {
           await this.pin(ref(chatId, turnId, "post"), postSnapshot);
           record.postSnapshot = postSnapshot;
-          record.files = nextFiles.filter(file => authored.has(file.path));
+          record.files = nextFiles.filter(file => !file.tooLarge && authored.has(file.path));
           record.observation = record.files.length < nextFiles.length ? { postSnapshot, files: nextFiles } : undefined;
         }
         record.snapshotStartedAt = snapshotStartedAt;
@@ -284,25 +338,25 @@ export class TurnService {
     }
   }
 
-  async reset(chatId: string, resetUuid: string, turns: TurnInfo[]) {
+  async reset(chatId: string, resetUuid: string, turns: StoredTurn[]) {
     const reset = `${Date.now()}-${resetUuid}`;
-    return applyTurnSpanReset(this.resetHost(phase => this.capture(`refs/zeros/resets/${hash(chatId)}/${reset}/${phase}`)),
+    return applyTurnSpanReset(this.resetHost((phase, omitted) => this.capture(phase === "check" ? undefined : `refs/zeros/resets/${hash(chatId)}/${reset}/${phase}`, omitted), skippedIdentities(turns)),
       turns.filter(turn => turn.files.length).map(turn => ({ paths: turn.files.map(file => file.path),
         preSnapshot: turn.preSnapshot, postSnapshot: turn.postSnapshot })));
   }
 
-  async undo(snapshot: string, paths: string[], mergeBase: string | null) {
+  async undo(snapshot: string, paths: string[], mergeBase: string | null, turns: StoredTurn[] = []) {
     if (!mergeBase) return paths.map(path => ({ path, result: "skipped" as const, reason: "no snapshot available" }));
-    return undoTurnReset(this.resetHost(async () => null), snapshot, paths, mergeBase);
+    return undoTurnReset(this.resetHost((_, omitted) => this.capture(undefined, omitted), skippedIdentities(turns)), snapshot, paths, mergeBase);
   }
 
   /** A workspace of one: its checkout's host. Several: each path goes to the
    * repository that holds it, with that repository's tree of each snapshot; a
    * snapshot without that repository's tree refuses the path, so it is skipped
    * (never treated as absent and deleted). */
-  private resetHost(snapshot: TurnResetHost["snapshot"]): TurnResetHost {
-    if (!this.several) return turnResetHost(this.scope, snapshot);
-    const hosts = new Map(this.repositories.map(repository => [repository, turnResetHost(repository.scope, async () => null)]));
+  private resetHost(snapshot: TurnResetHost["snapshot"], identities: ReadonlySet<string>): TurnResetHost {
+    if (!this.several) return turnResetHost(this.scope, snapshot, identities);
+    const hosts = new Map(this.repositories.map(repository => [repository, turnResetHost(repository.scope, async () => null, identities)]));
     const at = (path: string) => { const located = this.locate(path); return { host: hosts.get(located.repository)!, ...located }; };
     const tree = (revision: string, repository: Repository) => {
       const found = this.trees(revision).get(repository.folder);
@@ -319,6 +373,7 @@ export class TurnService {
         return true;
       },
       blobOid: (revision, path) => { const { host, repository, path: inside } = at(path); return host.blobOid(tree(revision, repository), inside); },
+      canReset: path => { const { host, path: inside } = at(path); return host.canReset!(inside); },
       diskBlobOid: path => { const { host, path: inside } = at(path); return host.diskBlobOid(inside); },
       indexBlobOid: path => { const { host, path: inside } = at(path); return host.indexBlobOid(inside); },
       restore: (path, revision, expected) => { const { host, repository, path: inside } = at(path); return host.restore(inside, revision === null ? null : tree(revision, repository), expected); },
@@ -395,12 +450,13 @@ export class TurnService {
 
   /** `renames` is for display. Stored turns keep a move's two paths apart, because
    * a reset restores each stored path from the turn's pre-image. */
-  private async metadata(pre: string, post: string, paths?: string[], renames = false): Promise<DiffFileSummary[]> {
+  private async metadata(pre: string, post: string, paths?: string[], renames = false, partial = false): Promise<DiffFileSummary[]> {
     if (paths?.length === 0) return [];
     const files: DiffFileSummary[] = [];
     const targets = paths ? this.byRepository(paths) : this.repositories.map(repository => [repository, []] as const);
     for (const [repository, inside] of targets) {
       const from = this.trees(pre).get(repository.folder), to = this.trees(post).get(repository.folder);
+      if (partial && (!from || !to)) continue;
       if (!from || !to) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "This turn's recorded diff is no longer available.");
       const args = ["--no-ext-diff", "--no-textconv", renames ? "--find-renames" : "--no-renames", "-z", from, to, "--", ...inside.map(path => `:(literal)${path}`)];
       const [names, numbers] = await Promise.all([
@@ -451,16 +507,18 @@ export class TurnService {
       return { turns: turns.slice(0, boundedInteger(params.limit, 500, 1000, 1)) };
     }
     const turn = this.store.turnRecord(reqString(params, "chatId"), reqString(params, "turnId"));
-    if (op === "turns.get") return { turn: turn ?? null };
+    if (op === "turns.get") return turn && params.resetScope === true
+      ? { turn, resetCount: resetCount(this.store.turnRecords(turn.chatId, { resettableOnly: true }), turn.ord) }
+      : { turn: turn ?? null };
     if (op !== "turns.diff") return unsupported();
     if (!turn) throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This turn is no longer available.");
     const path = params.path === undefined ? undefined : this.scope.relative(params.path);
-    const paths = turn.files.filter(file => path === undefined || path === file.path).map(file => file.path);
+    const paths = turn.files.filter(file => !file.tooLarge && (path === undefined || path === file.path)).map(file => file.path);
     if (!paths.length) return { patch: "" };
     if (!turn.preSnapshot || !turn.postSnapshot) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "This turn's recorded diff is no longer available.");
     if (path !== undefined) {
       // Either name of a moved file opens the move itself.
-      const moved = (await this.metadata(turn.preSnapshot, turn.postSnapshot, turn.files.map(file => file.path), true))
+      const moved = (await this.metadata(turn.preSnapshot, turn.postSnapshot, turn.files.filter(file => !file.tooLarge).map(file => file.path), true))
         .find(file => file.oldPath && (file.path === path || file.oldPath === path));
       if (moved?.oldPath) paths.splice(0, paths.length, moved.oldPath, moved.path);
     }
@@ -491,6 +549,7 @@ export class TurnService {
     if (params.fullContext === true && !requested.length) throw new WorkspaceError("VALIDATION_FAILED", "Full context requires a file.");
     const spans = new Map<string, { pre: string; post: string }>();
     for (const turn of turns.reverse()) for (const file of turn.files) {
+      if (file.tooLarge) continue;
       if (requested.length && !requested.includes(file.path)) continue;
       if (within !== undefined && !file.path.startsWith(`${within}/`)) continue;
       if (!turn.preSnapshot || !turn.postSnapshot) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "This turn's recorded diff is no longer available.");
@@ -523,6 +582,6 @@ export class TurnService {
       if (limit !== undefined && error instanceof WorkspaceError && error.code === "GIT_OUTPUT_TOO_LARGE") return { hunks: [], files, summary: true };
       throw error;
     }
-    return { hunks: parseUnifiedDiff(patch), files, ...(params.rawPatch === true ? { patch } : {}) };
+    return { hunks: params.rawPatch === true && params.patchOnly === true ? [] : parseUnifiedDiff(patch), files, ...(params.rawPatch === true ? { patch } : {}) };
   }
 }

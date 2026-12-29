@@ -59,7 +59,7 @@ export {
   PopoverClose,
   PopoverContent,
   PopoverAnchor,
-  PopoverPages,
+  PopoverOutlet,
   usePopoverOpenControl,
 } from "./popover";
 export {

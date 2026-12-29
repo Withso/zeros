@@ -8,7 +8,7 @@ import { CLAUDE_AUTO_UNCHECKED_CODE } from "@zeros/protocol/claude-auto-mode";
 import { CLOUD_MCP_REMOVED_CODE, CLOUD_MCP_SIGN_IN_WAIT_CODE, CLOUD_MCP_TOOL_CALL_CODE, CloudMcpFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
-import { generatedImageInputPaths, generatedImagePath, isCodexImageGenerationTool, isImageGenerationTool, structuredToolOutput } from "./tool-artifacts";
+import { generatedImageInputPaths, generatedImagePath, isCodexImageGenerationTool, isImageGenerationTool } from "./tool-artifacts";
 import { FileTag } from "./file-tag";
 import { filePillPath, openFilePill, warmFilePill } from "@/renderer/shell/workbench/file-pill-navigation";
 import { fileRefPath } from "../markdown-file-path";
@@ -42,7 +42,7 @@ import { ReconnectingNoticeRow } from "../reconnecting-notice";
 import { Button } from "@/renderer/shared/ui";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
-import { commandReadActions, displayCommand, type CommandReadAction } from "./tool-command";
+import { commandReadActions, type CommandReadAction } from "./tool-command";
 import { EventRow, WORKING_FEED_GAP } from "./event-row";
 import { streamingThoughtReady } from "../working-group";
 import { cn } from "@/renderer/shared/ui/cn";
@@ -74,6 +74,15 @@ import { toolPresentationReady } from "./tool-readiness";
 import { isTransientConnectionNotice } from "../transcript-notices";
 import { AgentNotice, AgentNoticeText } from "../agent-notice";
 import { getLang } from "./syntax";
+import {
+  capturedOutputText,
+  cleanCommandOutput,
+  operationText,
+  readPathOf,
+  structuredResultText,
+  toolContentTexts,
+} from "./tool-detail-text";
+import { findPartKey } from "../find/find-text";
 import type { Renderer, RendererContext } from "./types";
 
 /** Pick a shiki language for a tool's expandable output. We syntax-highlight
@@ -107,32 +116,21 @@ function langForTool(tool: AgentToolMessage): string {
 // monospace, fg1 code surface (shiki tokens override fg1 when highlighted).
 // The one code style in chat: 13/20 mono, as in markdown blocks and Read.
 const OUTPUT_CLASS =
-  "px-3 py-2 font-mono text-xs leading-5 text-fg1 [&_pre]:whitespace-pre-wrap [&_pre]:break-words";
+  "px-3 py-2 font-code text-xs leading-5 text-fg1 [&_pre]:whitespace-pre-wrap [&_pre]:break-words";
 
-function readPathOf(tool: AgentToolMessage): string | null {
-  const input = (
-    tool.rawInput && typeof tool.rawInput === "object" ? tool.rawInput : {}
-  ) as Record<string, unknown>;
-  for (const v of [
-    input.file_path,
-    input.path,
-    input.filePath,
-    input.target_file,
-  ]) {
-    if (typeof v === "string" && v) return v;
-  }
-  return null;
+/** A failed MCP call of the agent's own, one waiting for sign-in (D36) or a call
+ * to a removed server shows once as the chat's toast above the composer
+ * (mcp-chat-toasts.tsx), not again in the transcript. */
+export function shownAsMcpToast(message: AgentMessage): boolean {
+  return message.kind === "error_notice" && (message.code === CLOUD_MCP_TOOL_CALL_CODE ||
+    message.code === CLOUD_MCP_SIGN_IN_WAIT_CODE || message.code === CLOUD_MCP_REMOVED_CODE);
 }
 
 export const EventRowRenderer: Renderer<AgentMessage> = memo(
   function EventRowRenderer({ message, ctx }) {
     if (isQuietTranscriptNotice(message)) return null;
     if (message.kind === "error_notice" && message.code === "claude-background-recovered") return null;
-    // A failed MCP call of the agent's own, one waiting for sign-in (D36) or
-    // a call to a removed server shows once as the chat's toast above the
-    // composer (mcp-chat-toasts.tsx), not again in the transcript.
-    if (message.kind === "error_notice" && (message.code === CLOUD_MCP_TOOL_CALL_CODE || message.code === CLOUD_MCP_SIGN_IN_WAIT_CODE
-      || message.code === CLOUD_MCP_REMOVED_CODE)) return null;
+    if (shownAsMcpToast(message)) return null;
     if (message.kind === "tool" && !toolPresentationReady(message)) return null;
     // A streaming thought appears as one unit, name and description together,
     // once its opening line has settled (or when it finishes).
@@ -163,7 +161,7 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
         (message.severity === "error" && !message.recoverable) || message.code === "strict_safety_review"
       );
       if (!blocksChat || usage)
-        return <div role="status" className="text-fg2 py-1 text-reading leading-5" data-provider-notice=""
+        return <div role="status" className="text-fg2 py-1 text-reading leading-5" data-provider-notice="" data-find-row={message.id}
           data-provider-usage-notice={usage ? "" : undefined}
           data-chrome-setup-notice={chromeSetup ? "" : undefined}>
           <AgentNoticeText message={message.code === "model_safety_buffering" ? "Verifying response…" : message.message} />
@@ -180,7 +178,7 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
             {mcp.data.reason === "sign-in-required" || mcp.data.reason === "sign-in-refused" ? "Connect" : "Retry"}
           </Button> : null}
         </div>;
-      return <AgentNotice message={message.message} />;
+      return <AgentNotice data-find-row={message.id} message={message.message} />;
     }
     if (message.kind === "tool") {
       const reads = commandReadActions(message);
@@ -244,7 +242,7 @@ function CommandReadRows({ tool, reads, ctx }: {
   const label = readLabel(readLineCount(tool), true);
   const detail = (
     <>
-      <div className="text-fg2 px-3 pt-2 text-xs">One command reading {reads.length} files; the result below belongs to the whole command.</div>
+      <div className="text-fg2 px-3 pt-2 text-xs" data-find-skip="">One command reading {reads.length} files; the result below belongs to the whole command.</div>
       {renderDetail(tool, ctx)}
     </>
   );
@@ -252,9 +250,10 @@ function CommandReadRows({ tool, reads, ctx }: {
   // exactly like independent tool calls around them.
   return (
     <div className={cn("flex flex-col", WORKING_FEED_GAP)}>
-      {reads.map((read) => (
+      {reads.map((read, index) => (
         <EventRow
           key={read.key}
+          findKey={findPartKey(tool.id, index)}
           message={tool}
           ctx={ctx}
           meta={{ Icon: FileText, label, target: read.path, filePath: read.path, targetFile: true, targetKind: "file", expandable: true }}
@@ -276,7 +275,7 @@ interface SafetyReviewView {
   retried?: boolean;
 }
 
-function readSafetyReview(tool: AgentToolMessage): SafetyReviewView | null {
+export function readSafetyReview(tool: AgentToolMessage): SafetyReviewView | null {
   if (!tool.rawOutput || typeof tool.rawOutput !== "object") return null;
   const value = (tool.rawOutput as Record<string, unknown>).zerosSafetyReview;
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -323,9 +322,9 @@ function SafetyReviewDetail({
   return (
     <div className="text-fg2 space-y-2 text-xs">
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
-        <span>Status: {review.retried ? "Retried" : review.status}</span>
-        {review.actionType ? <span>Action: {review.actionType}</span> : null}
-        {review.riskLevel ? <span>Risk: {review.riskLevel}</span> : null}
+        <span data-find-part="">Status: {review.retried ? "Retried" : review.status}</span>
+        {review.actionType ? <span data-find-part="">Action: {review.actionType}</span> : null}
+        {review.riskLevel ? <span data-find-part="">Risk: {review.riskLevel}</span> : null}
       </div>
       {review.rationale ? (
         <p className="whitespace-pre-wrap">{review.rationale}</p>
@@ -452,41 +451,6 @@ export function renderDetail(
   return null;
 }
 
-function capturedOutput(tool: AgentToolMessage): unknown {
-  const raw = commandResultOutput(tool.rawOutput);
-  const output = toolRecord(raw);
-  if ("exitCode" in output || (tool.toolKind === "execute" && ("stdout" in output || "stderr" in output || typeof output.output === "string")))
-    return (typeof output.output === "string" && output.output) ||
-      [output.stdout, output.stderr].filter((v) => typeof v === "string" && v).join("\n");
-  if (tool.toolKind === "web_search" && "results" in output) return output.results;
-  if (tool.toolKind === "read") {
-    const value = toolRecord(output.value ?? output.success);
-    if (typeof value.content === "string") return value.content;
-    if (typeof output.content === "string") return output.content;
-  }
-  return raw;
-}
-
-/** Meaningful operation text; transport metadata remains in the stored event. */
-function operationText(tool: AgentToolMessage): string | null {
-  const input = toolRecord(tool.rawInput);
-  if (
-    tool.toolKind === "execute" ||
-    (["list", "search"].includes(tool.toolKind ?? "") &&
-      typeof input.command === "string")
-  )
-    return displayCommand(input) ?? asDisplayString(input);
-  if (tool.toolKind === "read") return readPathOf(tool);
-  if (["search", "list", "fetch", "web_search"].includes(tool.toolKind ?? "")) {
-    const action = toolRecord(input.action);
-    const values = [input.globPattern ?? input.pattern ?? input.query ?? input.regex ?? action.query ?? action.pattern,
-      input.file_path ?? input.path ?? input.targetDirectory ?? input.url ?? action.url];
-    const text = values.filter((value): value is string => typeof value === "string" && !!value).join("\n");
-    if (text) return text;
-  }
-  return asDisplayString(tool.rawInput);
-}
-
 /** Mounted only while expanded. One operation and its actual result share the
  * surrounding detail surface; no status/JSON-envelope panels or nested scroll. */
 function ToolDetail({ tool, ctx }: { tool: AgentToolMessage; ctx: RendererContext }) {
@@ -508,10 +472,10 @@ function ToolDetail({ tool, ctx }: { tool: AgentToolMessage; ctx: RendererContex
           className={`${OUTPUT_CLASS} ${body ? "border-border1 border-b" : ""}`}
         />
       )}
-      {unreported && <div className="text-fg2 px-3 py-2 text-xs">Completion not reported. The provider did not report whether this tool completed.</div>}
-      {nativeEnding && <div className="text-fg2 px-3 py-2 text-xs">The tool was {nativeEnding}.</div>}
+      {unreported && <div className="text-fg2 px-3 py-2 text-xs" data-find-skip="">Completion not reported. The provider did not report whether this tool completed.</div>}
+      {nativeEnding && <div className="text-fg2 px-3 py-2 text-xs" data-find-skip="">The tool was {nativeEnding}.</div>}
       {body ?? (!unreported && !nativeEnding && !pendingChecks && (
-        <div className="text-fg2 px-3 py-2 text-xs italic">
+        <div className="text-fg2 px-3 py-2 text-xs italic" data-find-skip="">
           {tool.status === "failed"
             ? typeof output.exitCode === "number" && output.exitCode !== 0
               ? `Exited with code ${output.exitCode}. No output.`
@@ -527,7 +491,7 @@ function ToolDetail({ tool, ctx }: { tool: AgentToolMessage; ctx: RendererContex
                 : "No output was captured."}
         </div>
       ))}
-      {pendingChecks && <div className="text-fg2 px-3 py-2 text-xs">{pendingChecks}</div>}
+      {pendingChecks && <div className="text-fg2 px-3 py-2 text-xs" data-find-skip="">{pendingChecks}</div>}
     </div>
   );
 }
@@ -551,15 +515,7 @@ function renderToolOutput(tool: AgentToolMessage, ctx: RendererContext): React.R
   }
   for (const link of tool.resourceLinks ?? []) resources.set(link.uri, { label: link.title ?? link.name, description: link.description });
   if (path && ![...resources.keys()].some(uri => fileRefPath(uri, true) === path)) resources.set(path, { label: path.split("/").pop() ?? path });
-  let structured: string | null = null;
-  if (tool.content?.length && !["read", "execute", "search", "list"].includes(tool.toolKind ?? "")) {
-    const output = structuredToolOutput(tool.rawOutput);
-    const record = toolRecord(output);
-    // Hide only empty native metadata; sibling results and real failures
-    // remain inspectable beside images from Codex or any other provider.
-    const emptyFailure = isCodexImageGenerationTool(tool) && Object.keys(record).length === 1 && record.failure == null;
-    if (!emptyFailure) structured = asDisplayString(output);
-  }
+  const structured = structuredResultText(tool);
   const body = renderToolBody(tool, ctx, !!structured || markdown.size > 0);
   if (!resources.size && !structured && !sources.length) return body;
   return <div className="min-w-0">
@@ -572,7 +528,7 @@ function renderToolOutput(tool: AgentToolMessage, ctx: RendererContext): React.R
     ))}</div>}
     {body}
     {sources.length > 0 && <div data-generated-image-sources="" className="flex flex-wrap items-center gap-1.5 px-3 py-2 text-xs text-fg3">
-      <span>Edited from</span>
+      <span data-find-skip="">Edited from</span>
       {sources.map((source) => {
         const active = ctx.attachmentImagesActive !== false && !!filePillPath(ctx.attachmentCwd, source);
         const warm = () => { if (active) warmFilePill(ctx.attachmentCwd, source); };
@@ -587,7 +543,7 @@ function renderToolOutput(tool: AgentToolMessage, ctx: RendererContext): React.R
 }
 
 function GeneratedImagePlaceholder({ codex = true }: { codex?: boolean }) {
-  return <p data-generated-image-placeholder="" className="px-3 py-2 text-xs text-fg3">{codex ? "Image saved by Codex" : "Image preview unavailable"}</p>;
+  return <p data-generated-image-placeholder="" data-find-skip="" className="px-3 py-2 text-xs text-fg3">{codex ? "Image saved by Codex" : "Image preview unavailable"}</p>;
 }
 
 function GeneratedImagePreview({ src, codex }: { src: string; codex: boolean }) {
@@ -619,7 +575,7 @@ function renderToolBody(
   if (tool.toolKind === "read" && tool.status !== "failed" && !isImagePath(readPathOf(tool))) {
     const text = readToolText(tool);
     if (text === "" && tool.status === "completed")
-      return <div className="text-fg2 px-3 py-2 text-xs">No lines returned.</div>;
+      return <div data-find-skip="" className="text-fg2 px-3 py-2 text-xs">No lines returned.</div>;
     if (text && text.length > 0) {
       const { code, startLine } = parseReadBody(text, tool.rawInput);
       return (
@@ -634,47 +590,25 @@ function renderToolBody(
 
 
   if (tool.content && tool.content.length > 0) {
-    const texts: string[] = [];
+    const texts = toolContentTexts(tool);
     const images: string[] = [];
     const audio: string[] = [];
     for (const block of tool.content) {
-      const b = block as any;
-      if (b.type === "content") {
-        const c = b.content;
-        if (c?.type === "text" && typeof c.text === "string") {
-          texts.push(c.text);
-        } else if (
-          c?.type === "image" &&
-          typeof c.data === "string" && c.data.length > 0 &&
-          typeof c.mimeType === "string"
-        ) {
-          // A tool returning an image (screenshot, MCP image result).
-          images.push(`data:${c.mimeType};base64,${c.data}`);
-        } else if (c?.type === "image" && typeof c.uri === "string") {
-          images.push(c.uri);
-        } else if (
-          c?.type === "audio" &&
-          typeof c.data === "string" && c.data.length > 0 &&
-          typeof c.mimeType === "string" &&
-          c.mimeType.startsWith("audio/")
-        ) {
-          audio.push(`data:${c.mimeType};base64,${c.data}`);
-        } else if (c?.type === "resource" && c.resource && !embeddedMarkdownResource(c)) {
-          if (typeof c.resource.text === "string") texts.push(c.resource.text);
-        }
-      } else if (b.type === "text" && typeof b.text === "string") {
-        // Defensive: a FLAT (un-wrapped) text block from a non-conformant
-        // adapter. The per-agent translators normalize these, but native/edge
-        // shapes can still land here — never drop them silently.
-        texts.push(b.text);
-      } else if (b.type === "diff" && typeof b.newText === "string") {
-        // A diff block on a NON-edit tool (EditCard owns the `edit` kind).
-        // Surface the new content so it isn't invisible.
-        const header = typeof b.path === "string" ? `--- ${b.path}\n` : "";
-        texts.push(header + b.newText);
+      if (block.type !== "content") continue;
+      const c = block.content as any;
+      if (c?.type === "image" && typeof c.data === "string" && c.data.length > 0 && typeof c.mimeType === "string") {
+        // A tool returning an image (screenshot, MCP image result).
+        images.push(`data:${c.mimeType};base64,${c.data}`);
+      } else if (c?.type === "image" && typeof c.uri === "string") {
+        images.push(c.uri);
+      } else if (
+        c?.type === "audio" &&
+        typeof c.data === "string" && c.data.length > 0 &&
+        typeof c.mimeType === "string" &&
+        c.mimeType.startsWith("audio/")
+      ) {
+        audio.push(`data:${c.mimeType};base64,${c.data}`);
       }
-      // `terminal` blocks carry no inline text here — the rawOutput
-      // fallback below covers shell/terminal output.
     }
     if (texts.length > 0 || images.length > 0 || audio.length > 0) {
       if (isImageGenerationTool(tool) && !images.length && texts.length === 1 && texts[0] === "Image saved by Codex")
@@ -715,10 +649,7 @@ function renderToolBody(
   // populate `rawOutput` (or emit only a terminal block) instead of
   // canonical content blocks. The renderer never read rawOutput before,
   // so shell/terminal output silently vanished for some agents.
-  const captured = capturedOutput(tool);
-  const hasArtifacts = generatedImagePath(tool) || tool.content?.some(block => block.type === "content" && (block.content.type === "resource_link" || block.content.type === "resource"));
-  const outStr = asDisplayString(hasArtifacts && tool.status !== "failed" && captured && typeof captured === "object" && !Array.isArray(captured)
-    ? structuredToolOutput(captured) : captured);
+  const outStr = capturedOutputText(tool);
   if (outStr) return <ToolText tool={tool} text={outStr} />;
   return null;
 }
@@ -755,23 +686,4 @@ function ToolText({ tool, text: rawText }: { tool: AgentToolMessage; text: strin
   if (printed?.startLine != null)
     return <CodeWithGutter code={text} lang={lang} startLine={printed.startLine} />;
   return <HighlightedCode code={text} lang={lang} className={OUTPUT_CLASS} />;
-}
-
-// eslint-disable-next-line no-control-regex -- Match terminal OSC and CSI escape sequences.
-const TERMINAL_ESCAPE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c|(?=[\x1b\r\n]|$))|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\x1b[\x20-\x2f]*[\x30-\x7e]/g;
-
-function cleanCommandOutput(text: string): string {
-  const plain = text.replace(TERMINAL_ESCAPE, "").replaceAll("\r\n", "\n");
-  if (!plain.includes("\r") && !plain.includes("\b")) return plain;
-  return plain.split("\n").map((line) => {
-    const end = line.endsWith("\r") ? line.length - 1 : line.length;
-    const latest = line.slice(line.lastIndexOf("\r", end - 1) + 1, end);
-    if (!latest.includes("\b")) return latest;
-    const characters = [];
-    for (const character of latest) {
-      if (character === "\b") characters.pop();
-      else characters.push(character);
-    }
-    return characters.join("");
-  }).join("\n");
 }

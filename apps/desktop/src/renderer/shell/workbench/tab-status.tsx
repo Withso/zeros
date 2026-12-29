@@ -35,7 +35,10 @@ import {
 import type { WorkbenchTab, WorkbenchTabType } from "./tab-model";
 import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
+import { WorkspaceLinkFolder } from "../../platform/workspace-link-origin";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { useCloudWake } from "../../state/use-cloud-wake";
+import { CloudWakeTab } from "../cloud-wake";
 import { useRemoteComputerOffline, useRemoteOfflineLine } from "../../features/remote-hosts/remote-computer-expired";
 import { CHANGES_OFFLINE, FILE_OFFLINE, FILES_OFFLINE, PANEL_OFFLINE } from "../../features/remote-hosts/remote-chat-words";
 import {
@@ -245,6 +248,7 @@ export function WorkbenchTabFrame({
   const emptyStatus = status ?? (availabilityStatus && { ...availabilityStatus, action: undefined });
   // Another computer is offline: what was read stays, and a tab with nothing to show says so in its one line.
   const blocked = (emptyStatus !== null || offline) && !snapshot.hasContent;
+  const wake = useCloudWake(cloud && visible && blocked && !status ? folder : null);
   // A Browser tab has no top banner: its status is one of its bottom cards,
   // and a tab with nothing to show says it in the page area instead.
   const browser = tab.type === "browser";
@@ -269,6 +273,7 @@ export function WorkbenchTabFrame({
       <ActivityScope.Provider value={folder && !isCloudWorkspace(folder) ? visible : undefined}>
       <div
         data-workbench-frame={tab.type}
+        data-workspace-use="tab"
         data-terminal-workbench={terminalWorkbench ? "" : undefined}
         data-workbench-key={key}
         className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
@@ -296,7 +301,7 @@ export function WorkbenchTabFrame({
             )}
             {...(blocked ? { inert: "", "aria-hidden": true } : {})}
           >
-            {children}
+            <WorkspaceLinkFolder.Provider value={folder}>{children}</WorkspaceLinkFolder.Provider>
           </div>
           {browser && (
             <BrowserFrameStatusCard
@@ -320,7 +325,7 @@ export function WorkbenchTabFrame({
           {/* A quiet cloud fallback has no status to show as a card. */}
           {blocked && (!browser || !shownStatus) && (
             <div className="absolute inset-0 flex min-h-0 flex-col">
-              <WorkbenchEmptyStateContent
+              {wake ? <CloudWakeTab icon={WORKBENCH_STATUS_ADAPTERS[tab.type].icon} folder={folder} state={wake} /> : <WorkbenchEmptyStateContent
                 type={tab.type}
                 message={offline
                   ? offlineLine(tab.type === "files" ? tab.filePath ? FILE_OFFLINE : FILES_OFFLINE : tab.type === "changes" ? CHANGES_OFFLINE : PANEL_OFFLINE)
@@ -331,7 +336,7 @@ export function WorkbenchTabFrame({
                     emptyStatus,
                     !!tab.filePath,
                   )}
-              />
+              />}
             </div>
           )}
         </div>

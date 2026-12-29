@@ -5,6 +5,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { configureCloudPersonal } from "../db-context.js";
 import { withSystemTx } from "../db.js";
+import { getSecuritySnapshot, listSecurityEvents } from "../security-events.js";
 import { CloudV2Computers } from "./computer.js";
 import * as runtime from "./runtime-capabilities.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
@@ -79,12 +80,44 @@ suite("cloud in a Personal organization", () => {
     expect(document.teamSharing).toBeUndefined();
     expect(document.workspace.teamSharing).toBeUndefined();
     // Team-only routes are absent.
-    for (const [path, method] of [["follow", "POST"], ["pin", "POST"], ["followers", "GET"], ["events", "GET"], ["reassign-candidates", "GET"]] as const)
+    for (const [path, method] of [["follow", "POST"], ["unfollow", "POST"], ["followers", "GET"], ["events", "GET"], ["reassign-candidates", "GET"]] as const)
       expect((await fixture.call(`/v1/cloud-v2/workspaces/${fixture.workspace.id}/${path}`, method, method === "POST" ? {} : undefined, fixture.creator, team)).status, path).toBe(404);
-    expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_workspace_pins WHERE workspace_id=$1", [fixture.workspace.id])).rows[0].n).toBe(0);
     // Someone outside the organization learns nothing, with or without the header.
     for (const headers of [team, {}])
       expect((await fixture.call(`/v1/cloud-v2/workspaces/${fixture.workspace.id}`, "GET", undefined, fixture.outsider, headers)).status).toBe(404);
+  });
+
+  it.each([true, false])("keeps its owner's pin, in every document, to them alone (team headers: %s)", async withTeam => {
+    const fixture = await setup();
+    const headers = withTeam ? { "X-Zeros-Team-Sharing": "1", "X-Zeros-Team-Ownership": "1" } : {};
+    const call = (path: string, method = "GET", user = fixture.creator) =>
+      fixture.call(`/v1/cloud-v2/workspaces${path}`, method, method === "POST" ? {} : undefined, user, headers);
+    const pinned = async () => {
+      const { workspaces } = await (await call(`?organizationId=${fixture.organizationId}&archived=include&limit=200`)).json();
+      const { workspace } = await (await call(`/${fixture.workspace.id}`)).json();
+      const listed = new Map(workspaces.map((row: { id: string; pinned?: boolean }) => [row.id, row.pinned]));
+      return { listed: listed.get(fixture.workspace.id), other: listed.get(fixture.own.id), read: workspace.pinned };
+    };
+    expect(await pinned()).toEqual({ listed: false, other: false, read: false });
+    const cursor = (await getSecuritySnapshot(pool, fixture.creator)).cursor;
+    for (let twice = 0; twice < 2; twice++) {
+      const reply = await call(`/${fixture.workspace.id}/pin`, "POST");
+      expect(reply.status).toBe(200);
+      expect(await reply.json()).toEqual({ pinned: true });
+    }
+    expect(await pinned()).toEqual({ listed: true, other: false, read: true });
+    // The person's other computers hear of it once, from the pin's own trigger.
+    expect((await listSecurityEvents(pool, fixture.creator, cursor, { catalogScope: true })).filter(event => event.payload.workspaceId === fixture.workspace.id)
+      .map(event => event.payload.change)).toEqual(["document"]);
+    // A reply to another change carries it too, and archiving keeps it for a later restore.
+    const archived = await call(`/${fixture.workspace.id}/archive`, "POST");
+    expect(archived.status).toBeLessThan(300);
+    expect((await archived.json()).workspace.pinned).toBe(true);
+    expect((await call(`/${fixture.workspace.id}/pin`, "POST", fixture.outsider)).status).toBe(404);
+    expect((await call(`/${fixture.workspace.id}/unpin`, "POST", fixture.outsider)).status).toBe(404);
+    expect((await pool.query("SELECT user_id FROM cloud_v2_workspace_pins WHERE workspace_id=$1", [fixture.workspace.id])).rows).toEqual([{ user_id: fixture.creator.id }]);
+    expect(await (await call(`/${fixture.workspace.id}/unpin`, "POST")).json()).toEqual({ pinned: false });
+    expect(await pinned()).toEqual({ listed: false, other: false, read: false });
   });
 
   it("refuses shared execution: an active workspace there has no live access and no execution authority", async () => {
@@ -123,6 +156,8 @@ suite("cloud in a Personal organization", () => {
       return (await response.json()).workspaces.find((row: { id: string }) => row.id === fixture.workspace.id);
     };
     const before = await listed();
+    const pin = (verb: "pin" | "unpin", user = fixture.creator) => fixture.call(`/v1/cloud-v2/workspaces/${fixture.workspace.id}/${verb}`, "POST", {}, user, team);
+    expect((await pin("pin")).status).toBe(200);
     // A window that has already closed, as when Pro ends by itself (cloud-organization-enabled.integration.test.ts proves no write is needed).
     await pool.query("UPDATE account_entitlements SET valid_from=clock_timestamp()-interval '1 day',valid_until=clock_timestamp()-interval '1 second' WHERE user_id=$1", [fixture.creator.id]);
     for (const headers of [team, {}]) {
@@ -132,7 +167,11 @@ suite("cloud in a Personal organization", () => {
     }
     expect((await fixture.call(`/v1/cloud-v2/workspaces/${fixture.workspace.id}/start`, "POST", {}, fixture.creator, team)).status).toBe(403);
     // Listed with the same state, not dropped.
-    expect(await listed()).toMatchObject({ id: before.id, state: before.state });
+    expect(await listed()).toMatchObject({ id: before.id, state: before.state, pinned: true });
+    // Its row can still leave Pinned, by its owner alone.
+    expect((await pin("unpin", fixture.outsider)).status).toBe(404);
+    expect((await pin("unpin")).status).toBe(200);
+    expect(await listed()).toMatchObject({ pinned: false });
     // Nobody else learns it exists, and with the switch off it is the 404 of before.
     expect((await read(fixture.outsider)).status).toBe(404);
     configureCloudPersonal(pool, false);

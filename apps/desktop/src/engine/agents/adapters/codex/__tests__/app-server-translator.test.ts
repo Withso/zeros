@@ -1480,7 +1480,8 @@ describe("CodexAppServerTranslator", () => {
           message: "Server overloaded",
         },
       });
-      expect(env.t.rateLimitFailure).toBe("Server overloaded");
+      expect(env.t.terminalFailure).toMatchObject({ category: "transport-closed", code: "serverOverloaded" });
+      expect(env.t.rateLimitFailure).toBeNull();
       expect(env.t.authQuotaFailure).toBeNull();
     });
 

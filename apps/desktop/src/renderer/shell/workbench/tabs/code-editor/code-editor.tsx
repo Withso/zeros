@@ -32,7 +32,6 @@ import {
   history,
   defaultKeymap,
   historyKeymap,
-  indentWithTab,
   redo,
 } from "@codemirror/commands";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
@@ -45,6 +44,7 @@ import { wrappedLineIndent } from "./wrapped-line-indent";
 import { fileFolding } from "./file-folding";
 import { shikiLangForPath } from "./shiki-lang";
 import { useCodeThemeFg } from "./use-code-theme-fg";
+import { useCodeFontRevision } from "@/renderer/shared/theme/code-font";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import { resolveCodeTheme } from "@/renderer/shared/theme/code-themes";
 import { useScrollMemory } from "../../../scroll-memory";
@@ -139,7 +139,6 @@ const BASE_EXTENSIONS: Extension[] = [
     ...searchKeymap,
     ...historyKeymap,
     { key: "Mod-Shift-z", run: redo, preventDefault: true },
-    indentWithTab,
   ]),
   // zerosEditorTheme is NOT here — its `dark` flag tracks the code theme's
   // appearance, so it lives in the per-render extensions memo below.
@@ -323,6 +322,18 @@ export function CodeEditor({
     if (view && reveal && !offscreen) revealLine(view, reveal);
   }, [reveal, offscreen, scrollDom]);
 
+  const fontRevision = useCodeFontRevision();
+  const measuredFont = useRef(fontRevision);
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || offscreen || measuredFont.current === fontRevision) return;
+    measuredFont.current = fontRevision;
+    // Match CodeMirror's document.fonts.ready refresh. requestMeasure alone
+    // can reuse the old character width, and setState would reset Vim and find.
+    (view as unknown as { viewState: { mustMeasureContent: "refresh" } }).viewState.mustMeasureContent = "refresh";
+    view.requestMeasure();
+  }, [fontRevision, offscreen]);
+
   // Unified code theme → exact Shiki color parity with diffs + code blocks. The
   // Lezer language (langExt) stays for structure; Shiki only paints color.
   const codeThemeOpt = resolveCodeTheme(useCodeTheme());
@@ -467,6 +478,8 @@ export function CodeEditor({
       onChange={handleChange}
       onCreateEditor={handleCreateEditor}
       basicSetup={false}
+      // A command editor is one field of a form, so Tab moves on from it.
+      indentWithTab={!compact}
       theme="none"
       extensions={extensions}
       height={compact ? undefined : "100%"}

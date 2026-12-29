@@ -72,7 +72,7 @@ d("cloud v2 shared base sweeps", () => {
     it("removes a builder an interrupted build left behind, and a save it may have made", async () => {
       const claim = await bases.claim({ channel: "alpha" }, A);
       if (claim.kind !== "claimed") throw new Error("not claimed");
-      const { sandboxId } = await boat.create({ key: `shared-base:${claim.row.build_id}`, name: "zeros-alpha-build-x", env: {} });
+      const { sandboxId } = await boat.create({ kind: "base-build", key: `shared-base:${claim.row.build_id}`, name: "zeros-alpha-build-x", env: {} });
       await bases.builderCreated(claim.row.name, sandboxId);
       await bases.saveRequested(claim.row.name);
       await boat.saveSnapshot(sandboxId, claim.row.name);
@@ -435,7 +435,7 @@ d("cloud v2 shared base sweeps", () => {
     it("is true for an interrupted build and its leftover builder, and the next probed tick fails it and removes the builder", async () => {
       const claim = await bases.claim({ channel: "alpha" }, A);
       if (claim.kind !== "claimed") throw new Error("not claimed");
-      const { sandboxId } = await boat.create({ key: `shared-base:${claim.row.build_id}`, name: "zeros-alpha-build-x", env: {} });
+      const { sandboxId } = await boat.create({ kind: "base-build", key: `shared-base:${claim.row.build_id}`, name: "zeros-alpha-build-x", env: {} });
       await bases.builderCreated(claim.row.name, sandboxId);
       const s = sweeper(A);
       // Building and beating: nothing to do.

@@ -1,0 +1,481 @@
+package build.zeros.session.workspace
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import build.zeros.core.changes.FileChange
+import build.zeros.core.changes.checkout
+import build.zeros.core.home.OpenWorkspace
+import build.zeros.core.known
+import build.zeros.core.pulls.CheckLog
+import build.zeros.core.pulls.ConflictFiles
+import build.zeros.core.pulls.MergeMethod
+import build.zeros.core.pulls.PullRequestCheck
+import build.zeros.core.pulls.PullRequestFix
+import build.zeros.core.pulls.PullRequestRevision
+import build.zeros.core.pulls.pullRequestPlace
+import build.zeros.core.rooms.Details
+import build.zeros.core.rooms.DetailsChange
+import build.zeros.core.rooms.DetailsProgress
+import build.zeros.core.rooms.DetailsRepository
+import build.zeros.core.rooms.Room
+import build.zeros.core.rooms.WrittenMessages
+import build.zeros.core.transcripts.TranscriptUse
+import build.zeros.design.ZerosBack
+import build.zeros.session.WhileStarted
+import build.zeros.session.otherName
+import kotlinx.coroutines.delay
+import java.time.ZonedDateTime
+import build.zeros.core.pulls.PullRequestPage as CorePullRequestPage
+
+/** Everything that is open on the desk, over the whole screen. Back closes one after the other. */
+@Composable
+public fun WorkspaceDesk.Over() {
+    val pages = opened.pages
+    val top = pages.lastOrNull()
+    ZerosBack(
+        current = Layer(top),
+        behind = if (top == null) null else Layer(pages.getOrNull(pages.size - 2)),
+        onBack = ::closePage,
+        isEnabled = opened.menu == null && opened.sheet == null,
+        isMoving = true,
+    ) { layer ->
+        // Nothing stands for the session, which shows through.
+        layer.page?.let {
+            // What isn't a button here must not reach the session below.
+            Box(Modifier.fillMaxSize().pointerInput(Unit) {}) { Page(it) }
+        }
+    }
+    Menus()
+    Sheets()
+    Questions()
+}
+
+private data class Layer(
+    val page: DeskPage?,
+)
+
+@Composable
+private fun WorkspaceDesk.Page(page: DeskPage) {
+    val around = around ?: return
+    when (page) {
+        DeskPage.Sessions -> SessionsPage(around)
+        DeskPage.Changes -> Changes(around)
+        DeskPage.PullRequest -> PullRequest(around)
+    }
+}
+
+@Composable
+private fun WorkspaceDesk.SessionsPage(around: OpenWorkspace) {
+    val found by around.search.state.collectAsState()
+    val drafts by this.drafts.collectAsState(emptyMap())
+    val actions =
+        remember(this, around) {
+            ChatsActions(
+                onOpen = ::show,
+                onNew = ::start,
+                onRefresh = { launch { rooms.refresh() } },
+                onSearch = around.search::ask,
+                onSearchAgain = around.search::again,
+                follow = rooms::follow,
+            )
+        }
+    ChatsPage(
+        workspace = workspace?.displayName.orEmpty(),
+        state = sessions,
+        search = found,
+        connection = connection,
+        now = rememberNow(),
+        actions = actions,
+        onBack = ::closePage,
+        drafts = drafts,
+    )
+}
+
+@Composable
+private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
+    val workspace = workspace ?: return
+    val pages by around.pullRequests.collectAsState()
+    val place = workspace.pullRequestPlace(visit.repository.takeIf { DeskPage.PullRequest in opened.pages })
+    val review = place?.let { pages[it.repository.lowercase()] }
+    if (place?.known?.state == "merged") {
+        // The first read in the chat may have failed before it learned the merged head.
+        review?.let { page ->
+            WhileStarted(page) {
+                if (page.state.value.pull
+                        ?.mergedAt == null
+                ) {
+                    page.refresh()
+                }
+            }
+        }
+    }
+    FollowChanges(around, isPage = true, repository = visit.repository.takeIf { DeskPage.PullRequest in opened.pages })
+    val current = chat
+    val transcript =
+        current
+            ?.state
+            ?.collectAsState()
+            ?.value
+            ?.transcript
+    LaunchedEffect(current, transcript) {
+        if (current != null && transcript != null) {
+            around.changes.latest(current.address.chatId, transcript)
+        }
+    }
+    ChangesScreen(
+        opened = around,
+        workspace = workspace,
+        textSize = textSize,
+        onCreatePullRequest = createPullRequest,
+        onCopy = ::copy,
+        onLink = ::browse,
+        onBack = ::closePage,
+    )
+}
+
+/** Reads what changed as long as this is there. The page fades away while what comes after it is there already. */
+@Composable
+private fun WorkspaceDesk.FollowChanges(
+    around: OpenWorkspace,
+    isPage: Boolean = false,
+    repository: String? = null,
+) {
+    DisposableEffect(around, repository) {
+        changesFollowed++
+        if (isPage) around.changes.reopen(repository) else around.changes.open(repository = repository)
+        onDispose {
+            changesFollowed--
+            val isPageNext = !isPage && DeskPage.Changes in opened.pages
+            if (changesFollowed == 0 && !isPageNext) around.changes.close()
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
+    val pages by around.pullRequests.collectAsState()
+    val repository = visit.repository
+    val page = if (repository == null) pages.values.firstOrNull() else pages[repository.lowercase()]
+    val link = opened.reviewLink
+    val state = page?.state?.collectAsState()?.value
+    val pull = state?.pull
+    // The ordinary workspace page follows a replacement. A link is to one particular review, even after rotation.
+    if (link != null && (
+            state == null || (pull == null && state.failure != null) ||
+                (pull != null && !link.matchesReview(pull.repository, pull.number))
+        )
+    ) {
+        LaunchedEffect(link) {
+            if (opened.pages.lastOrNull() == DeskPage.PullRequest && opened.reviewLink == link) {
+                closePage()
+                browse(link)
+            }
+        }
+        return
+    }
+    if (page == null) {
+        LaunchedEffect(Unit) { closePage() }
+        return
+    }
+    if (state == null) return
+    val changes by around.changes.state.collectAsState()
+    val conflicts =
+        remember(changes.files, changes.checkout, pull) {
+            changes.files
+                ?.takeIf {
+                    val origin = changes.checkout
+                    origin != null && pull != null && origin.repository.equals(pull.repository, true) &&
+                        origin.branch == pull.branch && origin.baseBranch == pull.base
+                }?.files
+                ?.filter { it.change.known == FileChange.Conflicted }
+                ?.map { it.path }
+                ?.ifEmpty { null }
+        }
+    val revision = state.pull?.takeIf { it.hasConflicts }?.revision
+    var preview by remember(page, revision) { mutableStateOf<ConflictFiles?>(null) }
+    val comments = remember(page, this) { PullCommentActions(this) }
+    WhileStarted(page) { page.stayCurrent { comments.hasRead = true } }
+    DisposableEffect(page) {
+        // The page is also gone from the screen for a moment when the phone is turned.
+        onDispose { if (DeskPage.PullRequest !in opened.pages) page.close() }
+    }
+    if (state.pull?.hasConflicts == true && opened.pages.lastOrNull() == DeskPage.PullRequest) {
+        if (revision != null) {
+            WhileStarted(page, revision, changes.wakefulness) { preview = page.conflicts(revision) }
+        }
+        FollowChanges(around, repository = repository)
+    }
+    PullRequestPage(
+        state = state,
+        comments = comments,
+        actions = remember(this, page) { PageActions(this, page) },
+        conflictingFiles = preview?.paths ?: conflicts,
+        conflictsTruncated = preview?.truncated == true,
+        isAgentWorking = isAgentWorking,
+        // A job for a workspace that can't work, such as an archived one, would wait where nobody sees it.
+        isFixHidden = requests.send == null || rights?.mayWrite != true,
+    )
+    comments.Over(state)
+}
+
+private class PageActions(
+    private val desk: WorkspaceDesk,
+    private val page: CorePullRequestPage,
+) : PullRequestActions {
+    override fun back() = desk.closePage()
+
+    override fun open(url: String) = desk.browse(url)
+
+    override fun openChanges() = desk.openChanges()
+
+    override suspend fun refresh() = page.refresh()
+
+    override suspend fun log(check: PullRequestCheck): CheckLog = page.log(check)
+
+    override fun merge(
+        method: MergeMethod,
+        saw: PullRequestRevision,
+    ) = page.merge(method, saw)
+
+    override fun fix(fix: PullRequestFix) =
+        desk.give { around ->
+            val instructions = around.instructions
+            fix.job(instructions.resolveConflicts(), instructions.fixErrors())
+        }
+
+    /** The line about it stands below the messages. */
+    override fun merged() = desk.closeAll()
+}
+
+@Composable
+private fun WorkspaceDesk.Menus() {
+    ChatsMenu(
+        isOpen = opened.menu == DeskMenu.Sessions,
+        state = sessions,
+        onClose = { opened.menu = null },
+        onOpen = { show(it) },
+        onNew = ::start,
+        onAll = { open(DeskPage.Sessions) },
+    )
+
+    val around = around
+    val changes =
+        around
+            ?.changes
+            ?.state
+            ?.collectAsState()
+            ?.value
+    val isMoreOpen = opened.menu == DeskMenu.More
+    if (isMoreOpen && around != null && DeskPage.Changes !in opened.pages) {
+        // The number of files is only read while somebody can see it.
+        FollowChanges(around)
+    }
+    val room = sessions.current
+    ChatMenu(
+        page =
+            when (opened.menu) {
+                DeskMenu.More -> ChatMenuPage.Chat
+                DeskMenu.Share -> ChatMenuPage.Share
+                else -> null
+            },
+        onPage = {
+            opened.menu =
+                when (it) {
+                    ChatMenuPage.Chat -> DeskMenu.More
+                    ChatMenuPage.Share -> DeskMenu.Share
+                    null -> null
+                }
+        },
+        state = sessions,
+        changes =
+            changes
+                ?.takeIf { it.checkout == workspace?.checkout }
+                ?.files
+                ?.files
+                ?.size,
+        canUnarchive = rights?.mayUnarchive == true,
+        actions = menuActions(room),
+    ) {
+        if (room != null) Share(room)
+    }
+}
+
+private fun WorkspaceDesk.menuActions(room: Room?) =
+    ChatMenuActions(
+        onNew = ::start,
+        onMessages = if (requests.goTo == null) null else ({ open(DeskSheet.Messages) }),
+        onChanges = if (rights?.isViewOnly == true) null else ({ openChanges() }),
+        onContext = requests.openContext,
+        onTools = requests.openTools.takeIf { rights?.mayReadTools == true },
+        onRename = { opened.renaming = room?.id },
+        onMarkUnread = { room?.let { rooms.markUnread(it.id) } },
+        showsInBetween = showsInBetween,
+        onToggleInBetween = ::toggleInBetween,
+        onDetails = {
+            // What went wrong the last time was said then.
+            around?.details?.forget()
+            open(DeskSheet.Details)
+        },
+        onUnarchive = { workspace?.let { around?.details?.ask(DetailsChange.Unarchive, it) } },
+        onClose = { room?.let { rooms.close(it.id) } },
+    )
+
+@Composable
+private fun WorkspaceDesk.Share(room: Room) {
+    val link = workspace?.let { links?.chat(it, room.id) }
+    val close = { action: () -> Unit ->
+        opened.menu = null
+        action()
+    }
+    val state = chat?.state?.collectAsState()?.value
+    ShareMenu(
+        onBack = { opened.menu = DeskMenu.More },
+        onCopyConcise = { close { askFor(TranscriptUse.CopyConcise) } },
+        onCopyFull = { close { askFor(TranscriptUse.CopyFull) } },
+        onCopyLink = link?.let { { close { copy(it) } } },
+        onShare = { close { askFor(TranscriptUse.Share) } },
+        hasMessages = state?.transcript?.messageCount != 0,
+    )
+}
+
+@Composable
+private fun WorkspaceDesk.Sheets() {
+    val around = around
+    val workspace = workspace
+    val sheet = opened.sheet
+    if (sheet == DeskSheet.Details || sheet == DeskSheet.Messages) {
+        LaunchedEffect(home, sheet) { home.refreshMembers() }
+    }
+    val close = { opened.sheet = null }
+
+    val details = remember(workspace) { workspace?.let { Details.of(it, home.viewerId) } }
+    DetailsSheet(
+        details = details.takeIf { sheet == DeskSheet.Details },
+        maker = if (sheet == DeskSheet.Details) home.otherName(details?.makerId) else null,
+        isWorking = isAgentWorking,
+        progress =
+            around
+                ?.details
+                ?.state
+                ?.collectAsState()
+                ?.value ?: DetailsProgress(),
+        actions =
+            DetailsActions(
+                onCopyBranch = ::copy,
+                onPullRequest = ::openPullRequest,
+                onSetup = ::showSetup,
+                onCopyLink = workspace?.let { links?.workspace(it) }?.let { { copy(it) } },
+                onChange = { change -> workspace != null && around?.details?.make(change, workspace) == true },
+            ),
+        onClose = close,
+    )
+
+    val setups =
+        around
+            ?.setups
+            ?.collectAsState()
+            ?.value
+            .orEmpty()
+    val selected = setups.find { it.repository == opened.repository }
+    // A sheet can lose its content without a dismissal gesture. Release the covered session too.
+    val missing =
+        when (sheet) {
+            DeskSheet.Details -> details == null
+            DeskSheet.Messages -> chat == null
+            DeskSheet.SetupOutput -> details?.setups?.none { it.repository == opened.repository } != false
+            null -> false
+        }
+    if (missing) LaunchedEffect(sheet) { if (opened.sheet == sheet) close() }
+    if (around != null && selected != null) {
+        key(selected) {
+            val setup by selected.state.collectAsState()
+            val isOpen = sheet == DeskSheet.SetupOutput
+            if (isOpen) WhileStarted(selected) { selected.followOutput() }
+            SetupOutputSheet(
+                state = setup.takeIf { isOpen },
+                actions =
+                    SetupOutputActions(
+                        onReadAgain = selected::readAgain,
+                        onRepair = repair(selected),
+                        onStart = around.sleep::start,
+                    ),
+                onClose = close,
+            )
+        }
+    }
+    Messages(sheet == DeskSheet.Messages, close)
+}
+
+@Composable
+private fun WorkspaceDesk.Messages(
+    isOpen: Boolean,
+    onClose: () -> Unit,
+) {
+    val chat = chat
+    var written by remember(home, chat, isOpen) { mutableStateOf(WrittenMessages()) }
+    if (isOpen && chat != null) LaunchedEffect(home, chat) { home.yourMessages(chat).collect { written = it } }
+    YourMessagesSheet(
+        written = written.takeIf { isOpen && chat != null },
+        onMessage = { message ->
+            onClose()
+            if (chat != null) requests.goTo?.invoke(chat.address.chatId, message.id)
+        },
+        onLoadOlder = {
+            if (written.failure != null && chat != null) home.retrySenders(chat)
+            chat?.loadOlder()
+        },
+        onClose = onClose,
+    )
+}
+
+private fun WorkspaceDesk.openPullRequest(repository: DetailsRepository) {
+    openPullRequestFor(repository.repository)
+}
+
+@Composable
+private fun WorkspaceDesk.Questions() {
+    renaming?.let { room ->
+        RenameDialog(
+            room = room,
+            onRename = {
+                opened.renaming = null
+                rooms.rename(room.id, it)
+            },
+            onCancel = { opened.renaming = null },
+        )
+    }
+    sessions.question?.let {
+        CloseQuestion(
+            room = it,
+            onClose = { rooms.answer(closes = true) },
+            onCancel = { rooms.answer(closes = false) },
+            unsent = sessions.unsent,
+        )
+    }
+}
+
+/** Again every minute, for how long ago something was. */
+@Composable
+private fun rememberNow(): ZonedDateTime {
+    var now by remember { mutableStateOf(ZonedDateTime.now()) }
+    WhileStarted {
+        while (true) {
+            now = ZonedDateTime.now()
+            delay(MINUTE)
+        }
+    }
+    return now
+}
+
+private const val MINUTE = 60_000L

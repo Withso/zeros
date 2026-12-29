@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { runDesignFlowGroupSmoke } from "./ui-smoke-design-flow-group.mjs";
 
 // The new Design tab (a staff switch, off by default): what acts on all that
 // is selected, and what ⌘K does with a frame: play it, save it as a picture.
@@ -23,6 +24,7 @@ export async function runDesignSelectionActionsSmoke({ page, check }) {
     return designWorkspaceView(id).selectedTargets;
   }, ID);
 
+  await runDesignFlowGroupSmoke({ page, check });
   await open("newDesignTab&palette");
   await expect.poll(() => page.evaluate(async (id) => {
     const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");

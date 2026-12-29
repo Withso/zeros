@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
 import { createWorkspaceMediaReader, readWorkspaceFile } from "@/renderer/platform/files";
 import { gitBlame, gitDiff } from "@/renderer/platform/git";
@@ -729,6 +730,32 @@ describe("workspace file data cache", () => {
     expect(image.kind).toBe("image");
     expect(source).toEqual({ kind: "text", path: "logo.svg", bytes: svg.length, content: svg });
     expect(peekWorkspaceFileRead({ cwd, path: "logo.svg" })).toBe(image);
+  });
+
+  it("asks for the encoding the file was shown in, and never of another computer", async () => {
+    const shown = { ...textResult("a.txt", "café"), encoding: "windows-1252" };
+    for (const [cwd, options] of [["/repo", [{ encoding: "windows-1252" }]], [remoteWorkspaceKey({ hostId: "33333333-3333-4333-8333-333333333333", workspaceId: "44444444-4444-4444-8444-444444444444" }), []]] as const) {
+      readFile.mockClear(); readFile.mockResolvedValue(shown);
+      await loadWorkspaceFileRead({ cwd, path: "a.txt" });
+      expect(readFile).toHaveBeenLastCalledWith(cwd, "a.txt");
+      await loadWorkspaceFileRead({ cwd, path: "a.txt" }, { force: true });
+      expect(readFile).toHaveBeenLastCalledWith(cwd, "a.txt", ...options);
+    }
+    readFile.mockResolvedValue({ ...textResult("b.txt", "x\ufffd"), encoding: "unknown" });
+    await loadWorkspaceFileRead({ cwd: "/repo", path: "b.txt" });
+    await loadWorkspaceFileRead({ cwd: "/repo", path: "b.txt" }, { force: true });
+    expect(readFile).toHaveBeenLastCalledWith("/repo", "b.txt");
+  });
+
+  it("reads an SVG's code in its own encoding and keeps its byte order mark", async () => {
+    const read = async (path: string, bytes: number[]) => {
+      readFile.mockResolvedValue({ kind: "image", path, bytes: bytes.length, dataUrl: `data:image/svg+xml;base64,${btoa(String.fromCharCode(...bytes))}` });
+      return loadWorkspaceFileRead({ cwd: "/repo", path, source: true });
+    };
+    const latin = [..."<svg><text>café</text></svg>"].map(character => character.charCodeAt(0));
+    expect(await read("latin.svg", latin)).toMatchObject({ kind: "text", content: "<svg><text>café</text></svg>", encoding: "windows-1252" });
+    expect(await read("mark.svg", [0xef, 0xbb, 0xbf, 0x3c, 0x73])).toEqual({ kind: "text", path: "mark.svg", bytes: 5, content: "\ufeff<s" });
+    expect(await read("damaged.svg", [0xe2, 0x86, 0x92, 0xe9])).toMatchObject({ content: "→\ufffd", encoding: "unknown" });
   });
 
   it("reads a streamed SVG's source in ranges and refuses one over the text limit", async () => {

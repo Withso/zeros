@@ -1,4 +1,8 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { databaseCommand } from "../dev-environment/postgres.mjs";
 import { seedLocalEnvironment } from "../dev-environment/local-seed.mjs";
 import { gate0LocalIdentity } from "../../apps/control-plane/src/cloud/gate0-cli.js";
 
@@ -72,4 +76,17 @@ it("bootstraps through the authenticated API and closes only its own temporary s
   expect(f.signIn).toHaveBeenCalledWith(expect.objectContaining({ subject: "user_localfixture", organizationId: "org_localfixture" }), f.request);
   expect(f.request.mock.calls.map(([url]) => url)).toContain("http://127.0.0.1:23456/v1/me");
   expect(f.session.close).toHaveBeenCalledOnce();
+});
+
+it.each([["true", "false"], [undefined, "true"]])("seeds with the plan switch the running stack has (%s), not this shell's (%s)", async (stack, shell) => {
+  const root = mkdtempSync(path.join(tmpdir(), "zeros-seed-switch-")), directory = path.join(root, "scripts/dev-environment");
+  vi.stubEnv("ORGANIZATION_PLANS_ENABLED", shell);
+  try {
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(path.join(directory, "database.mjs"), "console.log(JSON.stringify({ plans: process.env.ORGANIZATION_PLANS_ENABLED ?? null }))");
+    const { state } = fixture().workspace;
+    const workspace = { state: { ...state, database: { name: "zeros_dev", migrationPassword: "m", runtimePassword: "r" },
+      cloudSwitches: { CLOUD_V2_RETENTION_ENABLED: "true", ...(stack === undefined ? {} : { ORGANIZATION_PLANS_ENABLED: stack }) } } };
+    expect(await databaseCommand(workspace, { database: 23_000 }, root, "seed")).toEqual({ plans: stack ?? null });
+  } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
 });

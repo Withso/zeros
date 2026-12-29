@@ -1,10 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  designFrameCopyTitle,
   designPageCatalogSchema,
   designPageCreateInputSchema,
   designPageDeleteInputSchema,
   designPageRenameInputSchema,
 } from "../design-pages";
+
+it("numbers a very long title without rescanning copy numbers inside it", () => {
+  const title = `Task${" copy 0".repeat(20_000)}`;
+  const start = performance.now();
+  expect(designFrameCopyTitle(title, ["Task copy"])).toBe("Task copy 2");
+  expect(designFrameCopyTitle(`${title} draft`, [])).toMatch(/^Task copy 0 copy 0 /);
+  expect(performance.now() - start).toBeLessThan(250);
+});
 
 describe("Design page operation boundaries", () => {
   it("accepts a default create and trims a valid authored title", () => {

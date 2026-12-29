@@ -1,4 +1,5 @@
 import { memo, useMemo } from "react";
+import { LocalLinkHtml } from "@/renderer/features/agent/local-links/text";
 import { renderMarkdown } from "@/renderer/features/agent/markdown";
 import { cn } from "@/renderer/shared/ui/cn";
 
@@ -42,7 +43,7 @@ function SuggestionDiff({ replaces, lines }: { replaces: string; lines: readonly
   return (
     <div role="group" aria-label="Suggested change" data-review-suggestion="" className="border-border1 my-2 min-w-0 overflow-hidden rounded-md border">
       <div aria-hidden className="text-fg3 border-border1 border-b px-2.5 py-1 text-3xxs leading-4">Suggested change</div>
-      <div className="overflow-x-auto font-mono text-3xxs leading-5">
+      <div className="overflow-x-auto font-code text-3xxs leading-5">
         {replaces.split("\n").map((line, index) => (
           <div key={`-${index}`} data-suggestion-line="removed" className="bg-red-bg text-red-on-bg flex min-w-max">
             <span aria-hidden className="w-6 shrink-0 text-center select-none">−</span>
@@ -81,7 +82,7 @@ export const ReviewMarkdown = memo(function ReviewMarkdown({
     <>
       {parts.map((part, index) =>
         part.kind === "html" ? (
-          <div key={index} className={cn("zeros-md-prose", proseClassName)} dangerouslySetInnerHTML={{ __html: part.html }} />
+          <LocalLinkHtml key={index} className={cn("zeros-md-prose", proseClassName)} html={part.html} />
         ) : (
           <SuggestionDiff key={index} replaces={replaces!} lines={part.lines} />
         ),
