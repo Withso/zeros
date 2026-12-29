@@ -800,7 +800,6 @@ function AgentChatBody({
   ]);
   const remoteTurn = useRemoteTurn(chatId, session.messages, surfaceActive, session.leadingPrompt, chatThread?.agentId);
   const rewindable = useRemoteRewinds(chatId, session.messages, surfaceActive);
-  const remoteEditBox = useRemoteEditBox(chatId, surfaceActive && !!rewindable);
   const isStreaming = remoteTurn.running || (
     !readOnly &&
     !(isCloudWorkspace(session.cwd) && session.cloudPromptPending) &&
@@ -1369,6 +1368,7 @@ function AgentChatBody({
   // Lifted here so opening one turn's edit composer closes any other; null means
   // none.
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const remoteEditBox = useRemoteEditBox(chatId, surfaceActive && !!rewindable && !!editingMessageId, chatThread?.agentId ?? "");
 
   // Cloud modes require the exact session's acknowledgement. Local retains
   // its static vocabulary before binding.

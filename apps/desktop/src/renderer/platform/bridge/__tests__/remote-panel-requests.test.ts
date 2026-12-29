@@ -98,6 +98,17 @@ it("answers in the shapes the panels already read", () => {
 });
 
 describe("Files", () => {
+  it.each([20_000, 20_001])("preserves whether a listing of %i files was cut", async count => {
+    const files = Array.from({ length: count }, (_, i) => `src/${i}.ts`);
+    setup((_, { offset, limit }) => {
+      const end = Number(offset) + Number(limit);
+      return ok({ paths: files.slice(Number(offset), end), truncated: end < count });
+    });
+    const listing = await bridgeWorkspaceFileListing(runtime, key);
+    expect(listing.files).toHaveLength(20_000);
+    expect(!!listing.truncated).toBe(count > 20_000);
+  });
+
   it("lists every tracked file, page by page, and no ignored ones", async () => {
     const files = Array.from({ length: 450 }, (_, n) => `src/${String(n).padStart(3, "0")}.ts`);
     const { reads } = setup((operation, { offset = 0, limit = 200 }) => {

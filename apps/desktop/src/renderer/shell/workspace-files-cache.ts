@@ -20,6 +20,8 @@
 // result and resurrecting a file that was just discarded/deleted.
 // ──────────────────────────────────────────────────────────
 
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { remoteRouter } from "../platform/bridge/remote-router";
 import { listWorkspaceFileListing } from "@/renderer/platform/git";
 import { invalidateMentionFiles } from "../features/agent/mention-files-cache";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
@@ -50,6 +52,7 @@ let offCloudCacheAccess: (() => void) | undefined;
 
 function listingKey(cwd: string): string | undefined {
   const folder = workspaceCacheKey(cwd);
+  if (isRemoteDestinationValue(folder)) return remoteRouter()?.fileListKey?.(folder);
   return isCloudWorkspace(folder) ? cloudFileListAccess(folder)?.key : folder;
 }
 
@@ -143,12 +146,14 @@ export async function loadWorkspaceFiles(cwd: string): Promise<string[]> {
 /** Paths and Design ownership publish as one exact-key snapshot. */
 export async function loadWorkspaceFileListing(
   cwd: string,
+  options?: { refresh: boolean },
 ): Promise<WorkspaceFileListing> {
   const folder = workspaceCacheKey(cwd);
   const cloud = isCloudWorkspace(folder);
   const access = cloud ? cloudFileListAccess(folder) : null;
-  const key = cloud ? access?.key : folder;
-  if (!key) throw new Error("Cloud file listing access changed");
+  const remote = isRemoteDestinationValue(folder);
+  const key = remote ? listingKey(folder) : cloud ? access?.key : folder;
+  if (!key) throw new Error("File listing access changed");
   const retainedListing = () => {
     const latest = cache.get(key);
     if (latest) return latest.listing;
@@ -161,12 +166,13 @@ export async function loadWorkspaceFileListing(
   }
   let accessChanged = false;
   const current = () => {
+    if (remote) return listingKey(folder) === key;
     if (!access) return true;
     const next = cloudFileListAccess(folder);
     return !accessChanged && next?.ready && next.readKey === access.readKey;
   };
   const hit = cache.get(key);
-  if (hit && hit.readKey === access?.readKey && !hit.stale && Date.now() - hit.at < FRESH_MS) {
+  if (!options?.refresh && hit && hit.readKey === access?.readKey && !hit.stale && Date.now() - hit.at < FRESH_MS) {
     touchCacheEntry(key, hit);
     return hit.listing;
   }
@@ -178,7 +184,7 @@ export async function loadWorkspaceFileListing(
   let offAccess: (() => void) | undefined;
   const p = listWorkspaceFileListing(cwd)
     .then((listing) => {
-      if (!current()) throw new Error("Cloud file listing access changed");
+      if (!current()) throw new Error("File listing access changed");
       // An invalidation may have happened while git ls-files was running. That
       // response describes the OLD disk generation: return it to its original
       // caller, but never publish it into the shared cache.
@@ -200,11 +206,13 @@ export async function loadWorkspaceFileListing(
           : listing.designDirectories;
       const stable =
         previous &&
+        previous.truncated === listing.truncated &&
         previous.files === files &&
         previous.designDirectories === designDirectories
           ? previous
           : {
               files,
+              ...(listing.truncated && { truncated: true }),
               ...(designDirectories !== undefined ? { designDirectories } : {}),
             };
       writeCacheEntry(key, { listing: stable, at: Date.now(), stale: false,
@@ -292,7 +300,7 @@ export function primeWorkspaceFiles(
 ): void {
   const folder = workspaceCacheKey(cwd);
   const access = isCloudWorkspace(folder) ? cloudFileListAccess(folder) : null;
-  const key = isCloudWorkspace(folder) ? access?.key : folder;
+  const key = listingKey(folder);
   if (!key) return;
   const listing = {
     files,
@@ -326,9 +334,11 @@ export function peekWorkspaceFileListing(
     }
     return peekCloudFileList(key, access.lineage) ?? null;
   }
-  const entry = cache.get(key);
+  const identity = listingKey(key);
+  if (!identity) return null;
+  const entry = cache.get(identity);
   if (!entry) return null;
-  touchCacheEntry(key, entry);
+  touchCacheEntry(identity, entry);
   return entry.listing;
 }
 

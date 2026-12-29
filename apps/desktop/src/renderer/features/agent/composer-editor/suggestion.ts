@@ -55,7 +55,7 @@ export function matchesSlashTab(item: AvailableCommand, tab: SlashTab): boolean 
  *  "Loading…" / "Couldn't load…" message instead of silently not appearing
  *  (or conflating "fetch failed" with "genuinely empty"). The "/" trigger is
  *  synchronous, so it is always "ready". */
-export type SuggestionStatus = "loading" | "ready" | "error";
+export type SuggestionStatus = "loading" | "ready" | "error" | "loading-files" | "remote-ready" | "truncated" | "unavailable";
 
 export interface SuggestionAnchor {
   element: HTMLElement;
@@ -255,7 +255,8 @@ export class SuggestionStore {
 
   dismissUnmatchedMention({ items, status }: Pick<SuggestionState, "items" | "status">): boolean {
     const { trigger, query, anchor } = this.state;
-    if (trigger !== "@" || !/\s/.test(query) || items.length > 0 || status === "loading") return false;
+    if (trigger !== "@") return false;
+    if (status !== "unavailable" && (!/\s/.test(query) || items.length > 0 || status === "loading" || status === "loading-files")) return false;
     this.unmatchedMentionQuery = query;
     anchor?.dismiss();
     this.close();
@@ -324,7 +325,10 @@ function makeRender(
           return true;
         case "Enter":
         case "Tab":
-          if (trigger === "@" && store.getSnapshot().items.length === 0) return false;
+          if (trigger === "@" && store.getSnapshot().items.length === 0) {
+            const { status } = store.getSnapshot();
+            return status === "loading-files" || status === "truncated";
+          }
           store.choose();
           return true;
         case "ArrowLeft":
