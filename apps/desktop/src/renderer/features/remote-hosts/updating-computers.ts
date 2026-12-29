@@ -7,8 +7,8 @@ import { getOrganizationStoreGeneration } from "../team/team-store";
 /** A computer that takes longer to come back may not be updating at all. */
 const LONGEST_MS = 3 * 60_000;
 
-interface Seen { version: string; pairing: string; account: number; ended?: { at: number; timer: ReturnType<typeof setTimeout> } }
-/** Computers whose last answer to this app was that an update is running. */
+interface Seen { runningVersion: string | null; pairing: string; account: number; ended?: { at: number; timer: ReturnType<typeof setTimeout> } }
+/** Computers whose last answer to this app was that an update waits or runs. */
 const seen = new Map<string, Seen>();
 const listeners = new Set<() => void>();
 let stopFollowing: (() => void) | undefined;
@@ -40,23 +40,28 @@ function follow() {
 export function heardOfUpdate(hostId: string, pairing: string, account: number, said: HostUpdate | "none" | null): void {
   // At night a computer only looks for a newer version, which ends no connection.
   if (account !== getOrganizationStoreGeneration()) return;
-  if (!said || said === "none" || said.state !== "updating" || !said.available) return forget(hostId);
+  if (!said || said === "none" || !said.available || (said.state !== "waiting" && said.state !== "updating")) return forget(hostId);
+  const runningVersion = said.state === "updating" ? said.available : null;
   const known = seen.get(hostId);
-  if (known?.pairing === pairing && known.account === account && known.version === said.available) return;
+  if (known?.pairing === pairing && known.account === account && known.runningVersion === runningVersion) return;
   forget(hostId);
-  seen.set(hostId, { pairing, account, version: said.available });
+  seen.set(hostId, { pairing, account, runningVersion });
   stopFollowing ??= onRemoteRouterChange(follow);
 }
 
 /** Whether this computer is away for an update, as far as this app knows. */
 export function useAwayForUpdate(hostId: string): boolean {
-  return !!useUpdatingVersion(hostId);
+  return !!useAwayUpdate(hostId);
 }
 
 export function useUpdatingVersion(hostId: string): string | null {
+  return useAwayUpdate(hostId)?.runningVersion ?? null;
+}
+
+function useAwayUpdate(hostId: string): Seen | null {
   return useSyncExternalStore(subscribe, () => {
     const known = seen.get(hostId);
-    return !!known?.ended && known.account === getOrganizationStoreGeneration() && Date.now() - known.ended.at < LONGEST_MS ? known.version : null;
+    return !!known?.ended && known.account === getOrganizationStoreGeneration() && Date.now() - known.ended.at < LONGEST_MS ? known : null;
   }, () => null);
 }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
