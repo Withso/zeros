@@ -39,7 +39,7 @@ it("waits for a closing command and retries a held destination without removing 
 it("reads the target and original pair back from the command file", () => {
   const before = { node: "a".repeat(64), program: "b".repeat(64) };
   const after = { node: "c".repeat(64), program: "d".repeat(64) };
-  expect(interruptedExchange(transitionFile("win32", before, after, 23))).toEqual({ target: 23, before });
+  expect(interruptedExchange(transitionFile("win32", before, after, 23))).toEqual({ target: 23, before, after });
   expect(interruptedExchange(transitionFile("win32", before, after))).toBeNull();
 });
 
