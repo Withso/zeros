@@ -62,6 +62,7 @@ export class Organization extends DurableObject<Reporting> {
     edit: boolean,
     corrected = false,
     transition?: { revision: number; binned: boolean },
+    held = 0,
   ): Promise<Share> {
     const storage = this.ctx.storage,
       kv = storage.kv;
@@ -89,8 +90,8 @@ export class Organization extends DurableObject<Reporting> {
       }
       if (transition) kv.put("fence:" + account.drive, transition.revision);
       const chunk = Math.min(4 * 1024 * 1024, Math.floor(limit / 1000));
-      const normal = Math.min(ordinary, need === 0 ? used : Math.max(used + chunk, need));
-      const maximum = Math.max(used, normal, need);
+      const normal = Math.min(ordinary, need === 0 ? used + held : Math.max(used + chunk, need));
+      const maximum = Math.max(used + held, normal, need);
       const dirty = (prev?.used ?? 0) !== used || corrected;
       const changed = dirty ? (kv.get<number>("generation") ?? 0) + 1 : 0;
       if (!prev || dirty || prev.reserved !== maximum || transition) {
