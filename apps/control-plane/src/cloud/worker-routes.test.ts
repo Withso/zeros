@@ -128,6 +128,21 @@ it.each(["", "boot-timings-v10", "boot-timings-v1"])("negotiates boot timing mar
     if (!feature) expect(legacyWorkerFrame.safeParse(body.config).success).toBe(true);
   }
 });
+it("accepts only numeric wake measurements from the current boot, once the switch is on", async () => {
+  const f = fixture();
+  const sample = { loadedMs: 101, majorPageFaults: 0, cpuSomeUs: 4355, systemdToNodeMs: 11 };
+  expect((await f.request("wake-sample", sample)).status).toBe(200);
+  f.deps.wakeSamples = { workerLoaded: vi.fn() };
+  for (const invalid of [{ extra: 10 }, { cpuFullUs: "private" }, { systemdToNodeMs: -1 }, { ioSomeUs: 1e20 }])
+    expect((await f.request("wake-sample", { ...sample, ...invalid })).status).toBe(400);
+  expect((await f.request("wake-sample", sample)).status).toBe(200);
+  expect(f.deps.wakeSamples.workerLoaded).toHaveBeenCalledWith(expect.any(String), f.bootId, sample);
+  f.revoke();
+  expect((await f.request("wake-sample", sample)).status).toBe(401);
+  expect(f.deps.wakeSamples.workerLoaded).toHaveBeenCalledTimes(1);
+  expect(f.deps.store.markActive).not.toHaveBeenCalled();
+});
+
 it("records authorized boot timing marks without changing activity or accepting a foreign boot", async () => {
   const f = fixture(); f.deps.timing = vi.fn();
   const headers = { "x-zeros-worker-features": "boot-timings-v1" };

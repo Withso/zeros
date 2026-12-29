@@ -20,6 +20,7 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
 async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
   eventResult?: (event: any) => unknown; batchStatus?: (body: any, encoding: string | null) => number | undefined; activityStatus?: (body: any) => number | undefined;
+  wakeSample?: () => Promise<{ loadedMs: number }>;
   activityPrompts?: boolean; waitingConfirmed?: (body: any) => boolean;
   /** The control plane is unreachable: every route answers 503 (the request is still recorded, with `down`). */
   down?: () => boolean; retryMaxMs?: number } = {}) {
@@ -69,6 +70,7 @@ async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) 
   });
   const transport = new HybridTransport({ apiUrl: "https://api.example.test", workspaceId: config.workspace.id, runtimeSha256: "a".repeat(64),
     // The first safety heartbeat is a full minute away: no test sees an unplanned activity.
+    ...(options.wakeSample && { wakeSample: options.wakeSample }),
     tokenFile, publicKeys, port: 0, fetch: fetcher, retryBaseMs: 10, retryMaxMs: options.retryMaxMs ?? 20, heartbeatPhase: options.heartbeatPhase ?? Date.now() });
   transport.start({ open: async () => {}, close: () => {}, frame: async frame => { incoming.push(frame); options.onFrame?.(frame); } });
   cleanups.push(async () => { await transport.dispose(); await rm(directory, { recursive: true, force: true }); });
@@ -535,6 +537,20 @@ it.each([
   expect(failure.message).not.toContain("PRIVATE_CONTROL_PLANE_DIAGNOSTIC");
   expect(JSON.stringify(failure)).not.toContain("PRIVATE_CONTROL_PLANE_DIAGNOSTIC");
 });
+it("reports one wake sample after setup without waiting for systemd or retrying an old server", async () => {
+  let resolve!: (sample: { loadedMs: number }) => void;
+  const promise = new Promise<{ loadedMs: number }>(done => { resolve = done; });
+  const f = await fixture({ wakeSample: () => promise });
+  await f.transport.send({ t: "idle", idle: false });
+  await expect.poll(() => f.requests.some(request => request.path === "activity")).toBe(true);
+  expect(f.requests.some(request => request.path === "wake-sample")).toBe(false);
+  resolve({ loadedMs: 170 });
+  await expect.poll(() => f.requests.filter(request => request.path === "wake-sample")).toMatchObject([
+    { body: { loadedMs: 170 }, authorized: true },
+  ]);
+  expect(f.requests.filter(request => request.path === "hello")).toHaveLength(1);
+});
+
 it("bounds optional timing reports per phase and ignores an older control plane's missing endpoint", async () => {
   const f = await fixture();
   for (let i = 0; i < 20; i++) f.transport.reportTiming({ phase: "worker_checkout", durationMs: 10 });
