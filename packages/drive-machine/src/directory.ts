@@ -14,11 +14,15 @@ export function resolveSystemPath(file: string): string {
 }
 
 /** Use a held directory descriptor on Linux and Darwin's no-follow path for later rename, unlink and mkdir. */
-export function openBoundedDirectorySync(directory: string, create = false): { fd: number; path: string; close(): void } {
+export function openBoundedDirectorySync(
+  directory: string,
+  create = false,
+  mode = 0o777,
+): { fd: number; path: string; close(): void } {
   const target = resolveSystemPath(directory);
   if (process.platform === "darwin") {
     const guarded = `/.nofollow${target}`;
-    if (create) mkdirSync(guarded, { recursive: true });
+    if (create) mkdirSync(guarded, { recursive: true, mode });
     const fd = openSync(guarded, constants.O_RDONLY | constants.O_DIRECTORY | 0x20000000);
     return { fd, path: guarded, close: () => closeSync(fd) };
   }
@@ -28,10 +32,20 @@ export function openBoundedDirectorySync(directory: string, create = false): { f
   try {
     for (const component of target.split(path.sep).filter(Boolean)) {
       const child = `/proc/self/fd/${fd}/${component}`;
-      if (create) { try { mkdirSync(child); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; } }
-      const next = openSync(child, flags); closeSync(fd); fd = next;
+      if (create) {
+        try {
+          mkdirSync(child, { mode });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
+      }
+      const next = openSync(child, flags);
+      closeSync(fd);
+      fd = next;
     }
     return { fd, path: `/proc/self/fd/${fd}`, close: () => closeSync(fd) };
-  } catch (error) { closeSync(fd); throw error; }
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
 }
-

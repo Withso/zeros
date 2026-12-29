@@ -47,7 +47,7 @@ export async function localStat(root: string, path: string) {
   }
 }
 
-function checkFolders(root: string, path: string) {
+export function checkFolders(root: string, path: string) {
   let current = root;
   for (const component of [".", ...path.split("/").slice(0, -1)]) {
     current = join(current, component);
@@ -65,6 +65,7 @@ export async function publish(
   data: Uint8Array | null,
   expected: Stats | undefined,
   allowed: () => boolean,
+  beforePublish?: (file: Stats) => void,
 ) {
   if (path !== mark) checkPath(path);
   const parent = openBoundedDirectorySync(join(root, dirname(path)), !!data);
@@ -78,6 +79,7 @@ export async function publish(
       try {
         await handle.writeFile(data);
         await handle.sync();
+        if (beforePublish) beforePublish(await handle.stat());
       } finally {
         await handle.close();
       }
