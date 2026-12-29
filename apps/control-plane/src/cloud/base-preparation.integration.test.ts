@@ -351,6 +351,37 @@ d("ready copies: a safe switch-on", () => {
       expect(creates()).toHaveLength(before);
     });
 
+    it("weekly base refresh and free starts wait on day seven, then start one builder of each kind", async () => {
+      const computers = await installed();
+      const bases = new CloudV2SharedBases(pool);
+      const deps = { pool, bases, compute: boat, scope, runtime };
+      const first = await claimSharedBaseBuild(deps);
+      expect(first.code).toBe("shared_base_ready");
+      const before = creates().length;
+      await pool.query("UPDATE cloud_v2_shared_bases SET ready_at=clock_timestamp()-interval '7 days' WHERE name=$1", [first.name]);
+      await pool.query("UPDATE cloud_v2_computer_builds SET finished_at=clock_timestamp()-interval '7 days' WHERE org_id=$1", [org]);
+      const allow = vi.fn(async () => false);
+      boat.freeStarts = { allow };
+      const sweep = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime: next,
+        refreshDelayMs: 0, cloneToken: async () => "synthetic-clone-token" });
+      const tick = async () => {
+        await claimSharedBaseBuild({ ...deps, runtime: next });
+        await sweep.scheduleRefreshes();
+        await sweep.tick();
+      };
+      await tick();
+      expect(creates()).toHaveLength(before);
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "queued" });
+      expect(allow).toHaveBeenCalledTimes(2);
+      allow.mockResolvedValue(true);
+      await tick();
+      await tick();
+      expect(await bases.state(scope, next.sha256)).toMatchObject({ state: "ready", runtimeSha256: next.sha256 });
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "succeeded", runtimeSha256: next.sha256 });
+      expect(creates()).toHaveLength(before + 2);
+      expect(allow).toHaveBeenCalledTimes(4);
+    });
+
     it("refreshes only a changed runtime from day seven and keeps the off behavior", async () => {
       const computers = await installed();
       expect(await computers.refreshCandidates(next.sha256)).toEqual([]);
