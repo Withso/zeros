@@ -76,7 +76,7 @@ export interface CloudV2Compute {
    * dataExpiredAt set; never compute that expiry from stoppedAt (Alpha, 2026-11-21). */
   inspect(sandboxId: string): Promise<BoatInspection>;
   /** Re-arms the lease to `ttlSeconds` (default CLOUD_V2_LEASE_SECONDS); harmless on a running machine. */
-  resume(sandboxId: string, ttlSeconds?: number): Promise<void>;
+  resume(sandboxId: string, ttlSeconds?: number, size?: "large" | "default"): Promise<void>;
   label?(sandboxId: string, machine: BoatMachine): Promise<void>;
   /** Boat sets the deadline to now + ttl, without restarting the sandbox. */
   extendLease(sandboxId: string, ttlSeconds: number): Promise<void>;
@@ -129,8 +129,20 @@ const Inspected = z.object({ sandbox: z.object({ name: z.string().max(256).nulla
   lastSnapshotStatus: z.string().max(32).nullable().optional().catch(undefined) }).passthrough() }).passthrough();
 /** What Boat says of a machine. `hydrated`, `snapshotAttemptAt` and `snapshotStatus` describe its disk: absent when
  * Boat did not say (boat-disk.ts then cannot tell). */
-export type BoatInspection = { name: string | null; state: string; stoppedAt?: Date | null; snapshotAvailable?: boolean; dataExpiredAt?: Date | null;
+export type BoatInspection = { cpus?: number; name: string | null; state: string; stoppedAt?: Date | null; snapshotAvailable?: boolean; dataExpiredAt?: Date | null;
   hydrated?: boolean; snapshotAttemptAt?: Date | null; snapshotStatus?: string | null };
+// Only count evidence for the sandbox we asked about. Inconsistent or new
+// formats leave the period provisional and never invalidate a disk read.
+function reportedCpus(sandbox: Record<string, unknown>, id: string): number | undefined {
+  if (sandbox.id !== id) return;
+  const type = sandbox.type;
+  const byType = type === "small" ? 2 : type === "default" ? 4 : type === "large" ? 8 : type === "xlarge" ? 16 : undefined;
+  if (sandbox.vcpu === undefined) return byType;
+  const cpus = sandbox.vcpu;
+  if (typeof cpus !== "number" || ![2,4,8,16].includes(cpus) || (type !== undefined && byType !== cpus)) return;
+  return cpus;
+}
+
 const LabelRead = z.object({ sandbox: z.object({ id: z.string(), labels: z.record(z.string(), z.string()) }) });
 const RequestMatches = z.object({
   sandboxes: z.array(z.object({ id: z.string().regex(SANDBOX_ID), labels: z.record(z.string(), z.string()),
@@ -159,7 +171,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     private readonly client: Pick<BoatApiClient, "request">,
     private readonly machineType = "default",
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
-    private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy;
+    private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy; largeMachines?: ReadonlySet<string>;
       recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
   ) {}
 
@@ -169,18 +181,32 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     return previewScope ? createHash("sha256").update(`${previewScope}:${key}`).digest("hex") : key;
   }
 
+  private async withSizeFallback<T>(size: string | undefined, send: (type: string | undefined, fallback: boolean) => Promise<T>): Promise<T> {
+    try { return await send(size, false); }
+    catch (error) {
+      if (!(error instanceof CloudProviderError) || size !== "large" || error.code !== "provider_size_refused") throw error;
+      (this.settings.warn ?? console.warn)("[cloud-v2] Boat refused large, retrying with the default size");
+      return send(this.machineType, true);
+    }
+  }
+
   private async allocate(path: string, input: BoatCreateInput | BoatForkInput, body: Record<string, unknown>, copy: boolean) {
     const idempotencyKey = this.idempotencyKey(input.key);
     const labels = boatLabels(input, this.settings.previewScope ?? this.settings.channel, idempotencyKey);
     try {
-      return await this.client.request(path, {
-        method: "POST", idempotencyKey,
+      const large = !this.settings.previewScope && (input.kind === "workspace" || input.kind === "recovery") &&
+        this.settings.largeMachines?.has(input.organizationId.toLowerCase());
+      return await this.withSizeFallback(large ? "large" : this.machineType, (type, fallback) => this.client.request(path, {
+        method: "POST",
+        // Boat can retain the refused body for two minutes. Only an explicit size
+        // refusal permits this second key. Keep the original request label on both.
+        idempotencyKey: fallback ? createHash("sha256").update(`default-size:${idempotencyKey}`).digest("hex") : idempotencyKey,
         body: {
-          type: this.machineType, ...body, monitoring: false, labels,
+          type, ...body, monitoring: false, labels,
           // Keep files written by an install script when starting from an existing disk.
           ...(cleanMachineEnabled(this.settings.cleanMachines ?? false, input) ? { noEnv: true, ...(copy ? { keepFiles: true } : {}) } : {}),
         },
-      });
+      }));
     } catch (error) {
       if (!(error instanceof CloudProviderError) || error.code !== "provider_idempotency_conflict" || this.settings.previewScope) throw error;
       // A setting may have changed since a lost reply. A missing list entry never authorizes a new key.
@@ -236,7 +262,8 @@ export class BoatCloudV2Compute implements CloudV2Compute {
 
   async inspect(sandboxId: string): Promise<BoatInspection & { stoppedAt: Date | null }> {
     const { sandbox } = Inspected.parse(await this.client.request(`/sandboxes/${this.id(sandboxId)}`, { method: "GET" }));
-    return { name: sandbox.name ?? null, state: sandbox.state, stoppedAt: sandbox.stoppedAt ? new Date(sandbox.stoppedAt) : null,
+    const cpus = reportedCpus(sandbox, sandboxId);
+    return { name: sandbox.name ?? null, state: sandbox.state, ...(cpus ? { cpus } : {}), stoppedAt: sandbox.stoppedAt ? new Date(sandbox.stoppedAt) : null,
       ...(sandbox.snapshotAvailable !== undefined ? { snapshotAvailable: sandbox.snapshotAvailable } : {}),
       ...(sandbox.dataExpiredAt ? { dataExpiredAt: new Date(sandbox.dataExpiredAt) } : {}),
       ...(sandbox.hydrated !== undefined ? { hydrated: sandbox.hydrated } : {}),
@@ -244,9 +271,18 @@ export class BoatCloudV2Compute implements CloudV2Compute {
       ...(sandbox.lastSnapshotStatus !== undefined ? { snapshotStatus: sandbox.lastSnapshotStatus } : {}) };
   }
 
-  async resume(sandboxId: string, ttlSeconds: number = CLOUD_V2_LEASE_SECONDS): Promise<void> {
+  async resume(sandboxId: string, ttlSeconds: number = CLOUD_V2_LEASE_SECONDS, size?: "large" | "default"): Promise<void> {
     if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0 || ttlSeconds > CLOUD_V2_LEASE_SECONDS) throw new Error("Invalid Boat lease");
-    await this.client.request(`/sandboxes/${this.id(sandboxId)}/resume`, { method: "POST", body: { ttlSeconds } });
+    const path = `/sandboxes/${this.id(sandboxId)}/resume`;
+    const send = (type?: string) => this.client.request(path, { method: "POST", body: { ttlSeconds, ...(type ? { type } : {}) } });
+    if (!size || this.settings.previewScope) { await send(); return; }
+    try { await this.withSizeFallback(size, send); }
+    catch (error) {
+      // A retry can find an already running VM. A smaller disk might also
+      // not fit. In either case rearm the same machine without a size change.
+      if (!(error instanceof CloudProviderError) || error.code !== "provider_resize_unavailable") throw error;
+      await send();
+    }
   }
 
   async label(sandboxId: string, machine: BoatMachine): Promise<void> {

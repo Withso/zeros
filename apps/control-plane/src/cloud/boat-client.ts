@@ -394,6 +394,13 @@ export class BoatApiClient {
           throw new BoatForkRefusedError();
         const allocation = (path === "/sandboxes" || /^\/sandboxes\/[A-Za-z0-9_-]+\/fork$/.test(path)) &&
           input.method === "POST" && Boolean(input.idempotencyKey);
+        const resuming = input.method === "POST" && /^\/sandboxes\/[A-Za-z0-9_-]+\/resume$/.test(path);
+        const size = input.body && typeof input.body === "object" && "type" in input.body ? input.body.type : undefined;
+        if ((allocation || resuming) && size === "large" && response.status === 403 && value?.code === "machine_class_plan_required")
+          throw new CloudProviderError("provider_size_refused", "Boat refused the machine size", false, retryOptions);
+        if (resuming && size && ((response.status === 409 && value?.code === "sandbox_running_stop_first") ||
+            ([400, 409, 422].includes(response.status) && value?.code === "type_too_small")))
+          throw new CloudProviderError("provider_resize_unavailable", "Boat cannot resize this machine", false, retryOptions);
         // A prior request under this key might already have succeeded. Never treat this as a refusal.
         if (allocation && response.status === 409 && value?.code === "idempotency_key_reused")
           throw new CloudProviderError("provider_idempotency_conflict", "Boat request differs from an earlier attempt", true, retryOptions);

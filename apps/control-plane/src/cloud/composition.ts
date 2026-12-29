@@ -32,6 +32,7 @@ import { cloudAgentCredentialKeys } from "../agent-credentials/agent-credentials
 import type { CloudAgentCredentialMaterial } from "../agent-credentials/agent-credential-envelope.js";
 import { createCloudV2AgentLogins, createCloudV2CodexRefresh } from "./agent-logins.js";
 import { BoatCloudV2Compute } from "./boat.js";
+import { CloudMachineSizes } from "./machine-sizes.js";
 import { CloudV2DeletionReceipts } from "./boat-deletions.js";
 import type { CloudV2ControlFrame } from "./contract.js";
 import { CLOUD_V2_AUTOMATIC_BASE_BUDGET, CloudV2ComputerBuilder, CloudV2Computers } from "./computer.js";
@@ -234,12 +235,15 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     if (workspace.executionMode && workspace.executionMode !== "active") return selected;
     return await executionCreationRuntime(pool, workspace.id, selected, activeCreateRuntime) ?? selected;
   };
+  const largeMachines = !preview && v2.largeMachines;
   const deletions = preview ? undefined : new CloudV2DeletionReceipts(pool);
   const compute = new BoatCloudV2Compute(new BoatApiClient({
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, { channel: config.deploymentChannel, ...(previewScope ? { previewScope } : {}), cleanMachines: v2.cleanMachines ?? false,
+    ...(largeMachines ? { largeMachines } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
     unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
+  const machineSizes = roles.lifecycle && largeMachines ? new CloudMachineSizes(pool, compute, largeMachines) : undefined;
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true,
     securityScopes: config.securityEventScopedWakes === true,
@@ -1021,7 +1025,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         return;
       }
       if (notice.channel === CLOUD_V2_READY_CHANNEL) {
-        if (/^[a-f0-9-]{36}$/.test(notice.payload ?? "")) { readySignals.ready(notice.payload!); connections?.hintReady(notice.payload!); }
+        if (notice.payload && /^[a-f0-9-]{36}$/.test(notice.payload)) {
+          readySignals.ready(notice.payload);
+          connections?.hintReady(notice.payload);
+          void machineSizes?.confirm(notice.payload);
+        }
         return;
       }
       try {
@@ -1218,6 +1226,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const lifecycle = roles.lifecycle ? new CloudV2Lifecycle({
     fastWake: v2.fastWake === true, portKeyVersion: keys.currentKeyVersion,
     starts,
+    ...(machineSizes ? { machineSizes } : {}),
     ...(providerStop ? { providerStop } : {}),
     ...(recovery ? { recovery } : {}),
     executionActivations: new CloudExecutionActivations(pool, execution),
