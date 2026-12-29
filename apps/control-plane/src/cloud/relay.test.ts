@@ -518,6 +518,8 @@ describe("cloud v2 relay", () => {
       const second = await app();
       await first;
       await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
+      // The worker's side sees the connection a moment before the relay does.
+      await vi.waitFor(() => expect(finish).toHaveBeenCalled());
       expect(second.readyState).toBe(WebSocket.OPEN);
       expect(waiting).toHaveBeenCalledOnce();
       expect(waiting.mock.calls[0]![1]).toBeGreaterThanOrEqual(opened);
