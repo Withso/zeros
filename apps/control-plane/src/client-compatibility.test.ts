@@ -1,3 +1,4 @@
+import { hostedTestEnv } from "./test-hosted-env.js";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -417,7 +418,7 @@ describe.each(["ios", "android"] as const)("%s minimum version", (platform) => {
       ...workosTestEnv(),
       DATABASE_URL: "postgres://fixture@localhost/unused",
       AUTH_AUDIENCE: "https://api.example.test",
-      RAILWAY_ENVIRONMENT_NAME: channel,
+      ...hostedTestEnv(channel), RAILWAY_ENVIRONMENT_NAME: channel,
       [`AUTH_${name}_CLIENT_ID`]: clientId,
       [`${name}_MINIMUM_VERSION`]: minimum,
     });
