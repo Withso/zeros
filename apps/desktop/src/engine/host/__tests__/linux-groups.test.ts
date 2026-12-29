@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { enterServiceGroup, HostGroups, openHostGroups, reserve, workloadGroup } from "../linux-groups";
 
-vi.mock("node:fs", async original => { const actual = await original<typeof import("node:fs")>(); return { ...actual, readFileSync: vi.fn(actual.readFileSync) }; });
+vi.mock("node:fs", async original => { const actual = await original<typeof import("node:fs")>(); return { ...actual, openSync: vi.fn(actual.openSync), readFileSync: vi.fn(actual.readFileSync) }; });
 // Only the tests look.
 beforeEach(() => { vi.mocked(readFileSync).mockClear(); vi.useFakeTimers({ toFake: ["setTimeout"] }); return () => { vi.useRealTimers(); }; });
 
@@ -42,10 +42,12 @@ function computer(own = SERVICE) {
   const remove = async (dir: string) => { if (existsSync(join(dir, "cgroup.procs")) && readFileSync(join(dir, "cgroup.procs"), "utf8")) throw Error("EBUSY"); rmSync(dir, { recursive: true }); };
   mkdirSync(work);
   let now = 1_000_000, waited = 0;
-  /** `share`: for how much of that time a program waited for memory. */
+  const pressure = (file: string, total: number) => put(file, ["some", "full"].map((kind, at) => `${kind} avg10=0.00 avg60=0.00 avg300=0.00 total=${Math.round(total / (at + 1))}\n`).join(""));
+  /** `share`: for how much of that time a program of the service waited for memory. Another service waits all the time. */
   const later = (ms: number, share = 1) => {
     now += ms; waited += ms * share * 1_000;
-    put(join(proc, "pressure/memory"), ["some", "full"].map((kind, at) => `${kind} avg10=0.00 avg60=0.00 avg300=0.00 total=${Math.round(waited / (at + 1))}\n`).join(""));
+    pressure(join(base, "memory.pressure"), waited);
+    pressure(join(proc, "pressure/memory"), now * 1_000);
   };
   const said: string[] = [], ended: number[] = [], refuses = new Set<number>();
   const kill = (pid: number) => { ended.push(pid); if (refuses.has(pid)) throw Object.assign(Error("not permitted"), { code: "EPERM" }); };
@@ -104,6 +106,30 @@ it("takes a mark back also when the list of the group or a score can't be read f
   expect(c.score(25)).toBe(999);
   await c.looks(1);
   expect(c.score(25)).toBe(800);
+});
+
+it("takes a mark back once a program of its own account allows it again, and doesn't wait for another account's", async () => {
+  const c = builds(), closed = new Set<number>(), { openSync: actual } = await vi.importActual<typeof import("node:fs")>("node:fs");
+  onTestFinished(() => { vi.mocked(openSync).mockImplementation(actual); });
+  vi.mocked(openSync).mockImplementation((file, how) => {
+    if ([...closed].some(pid => file === join(c.proc, `${pid}/oom_score_adj`))) throw Object.assign(Error("refused"), { code: "EACCES" });
+    return actual(file, how);
+  });
+  c.memory(8_192, 1_000);
+  await c.looks(1);
+  // 25 has the mark, 24 has the usual score, and 27 is another account's.
+  c.program(c.group, 24, 22, { holds: 60 });
+  c.program(c.group, 27, 22, { score: 999, user: 1 + process.getuid!() });
+  for (const pid of [24, 25, 27]) closed.add(pid);
+  c.memory(8_192, 6_000);
+  await c.looks(4);
+  expect([25, 26].map(c.score)).toEqual([999, 800]);
+  closed.delete(25);
+  await c.looks(2);
+  expect([24, 25, 27].map(c.score)).toEqual([800, 800, 999]);
+  vi.mocked(openSync).mockClear();
+  await c.looks(1);
+  expect(openSync).not.toHaveBeenCalled();
 });
 
 it("never touches a program that got the number of one in the group", async () => {
@@ -200,10 +226,10 @@ it("ends as many commands of one group as it takes, the biggest first, and waits
   expect(c.ended).toHaveLength(2);
 });
 
-it("ends nothing while programs hardly wait for memory, or where the kernel doesn't say", async () => {
-  const c = builds(), waited = join(c.proc, "pressure/memory");
+it("ends nothing while the service's own programs hardly wait for memory, or where the kernel doesn't say", async () => {
+  const c = builds(), waited = join(c.base, "memory.pressure");
   c.memory(8_192, 60);
-  await c.looks(20, 0.1);
+  await c.looks(20, 0.02);
   // One long wait, spread over an hour in which the computer slept.
   c.later(3_600_000);
   await c.groups.look();
@@ -236,10 +262,83 @@ it("doesn't try a second time to end one that it may not end", async () => {
   await c.looks(8);
   expect(c.ended).toEqual([25, 26]);
   expect(c.said).toEqual(["Memory was short, with 60 MB available. Ended in agent-10-1: cc1plus (200 MB)."]);
+  // Also not where others follow that are smaller.
+  c.gone(26);
+  for (const pid of [27, 28]) c.program(c.group, pid, 22, { holds: 190 });
+  await c.looks(8);
+  expect(c.ended).toEqual([25, 26, 27, 28]);
+});
+
+it("looks for others when one that it may not end stays, or one that it ended is still there after half a minute", async () => {
+  const c = builds(), other = join(c.work, "agent-10-2");
+  c.memory(8_192, 60);
+  c.refuses.add(25);
+  await c.looks(2);
+  expect(c.ended).toEqual([25, 26]);
+  c.program(other, 33, 32, { holds: 1_500 }); c.holds(other, 1_500);
+  await c.looks(14);
+  expect(c.ended).toEqual([25, 26]);
+  await c.looks(4);
+  expect(c.ended).toEqual([25, 26, 33]);
+  // What was refused is nothing to wait for.
+  c.gone(26);
+  const now = builds();
+  now.memory(8_192, 60);
+  now.refuses.add(25).add(26);
+  await now.looks(2);
+  now.program(join(now.work, "agent-10-2"), 33, 32, { holds: 1_500 }); now.holds(join(now.work, "agent-10-2"), 1_500);
+  await now.looks(3);
+  expect(now.ended).toEqual([25, 26, 33]);
+});
+
+/** Another agent's command has grown to more than the build holds. */
+const overtakes = (c: ReturnType<typeof builds>) => { c.program(join(c.work, "agent-10-2"), 33, 32, { holds: 1_800 }); c.holds(join(c.work, "agent-10-2"), 1_802); };
+
+it("ends nothing where another group holds more by now, and looks again properly", async () => {
+  const c = builds();
+  c.memory(8_192, 60);
+  await c.looks(1);
+  overtakes(c);
+  // This look doesn't get through.
+  await c.fails(file => { if (file.endsWith("31/stat")) c.later(6_000, 0); }, () => c.looks(1));
+  expect(c.ended).toEqual([]);
+  await c.looks(1);
+  expect(c.ended).toEqual([]);
+  await c.looks(1);
+  expect(c.ended).toEqual([33]);
+});
+
+it.each(["agent-10-1", "agent-10-2"])("ends nothing while it can't be read what %s holds by now", async name => {
+  const c = builds();
+  c.memory(8_192, 60);
+  await c.looks(1);
+  await c.fails(file => file === join(c.work, name, "memory.stat"), () => c.looks(1));
+  expect(c.ended).toEqual([]);
+});
+
+it("ends commands also beside another agent that holds more itself", async () => {
+  const c = builds();
+  c.program(join(c.work, "agent-10-2"), 32, 31, { holds: 2_000 }); c.holds(join(c.work, "agent-10-2"), 2_100);
+  c.memory(8_192, 60);
+  await c.looks(2);
+  expect(c.ended).toEqual([25, 26]);
+});
+
+it("doesn't use what it saw more than a minute ago, also where no look got through since", async () => {
+  const c = builds();
+  c.memory(8_192, 60);
+  await c.looks(1);
+  await c.fails(file => { if (file.endsWith("21/stat")) c.later(6_000, 0); }, async () => { await c.looks(8, 0); await c.looks(2); });
+  expect(c.ended).toEqual([]);
+  await c.looks(1);
+  expect(c.ended).toEqual([]);
+  await c.looks(1);
+  expect(c.ended).toEqual([25, 26]);
 });
 
 it.each<[string, (c: ReturnType<typeof builds>) => void]>([
   ["swap is there, which the kernel may use", c => c.memory(8_192, 60, 2_000, 300)],
+  ["a tenth of a large swap is free, which is more than stays free of the memory", c => c.memory(8_192, 60, 32_768, 3_000)],
   ["its commands don't hold what is missing", c => { for (const pid of [25, 26]) c.program(c.group, pid, 22, { holds: 20 }); c.holds(c.group, 1_003); c.memory(8_192, 60); }],
   ["they share what they hold", c => { c.holds(c.group, 340); c.memory(8_192, 60); }],
   ["each of them is small", c => { for (const pid of [25, 26]) c.program(c.group, pid, 22, { holds: 63 }); c.memory(8_192, 390); }],
@@ -264,6 +363,8 @@ it.each<[string, (c: ReturnType<typeof builds>) => void, number[]]>([
   ["it is in another service's group of the same name", c => put(join(c.proc, "25/cgroup"), `0::/other.service/work/${basename(c.group)}\n`), [26, 27]],
   ["it has become small", c => c.program(c.group, 25, 22, { holds: 1 }), [26, 27]],
   ["it holds less than before, so that another has to end too", c => c.program(c.group, 25, 22, { holds: 100 }), [25, 26, 27]],
+  ["it is a terminal's shell by now", c => c.program(c.group, 25, 22, { holds: 300, leads: true }), [26, 27]],
+  ["it is another account's by now", c => c.program(c.group, 25, 22, { holds: 300, user: 1 + process.getuid!() }), [26, 27]],
 ])("looks once more before it ends one: %s", async (_name, change, ended) => {
   const c = builds();
   c.program(c.group, 27, 22, { holds: 180 });
@@ -286,7 +387,7 @@ it("ends them with few reads and with what it knows, when reading takes long bec
     expect(reads.filter(file => file.endsWith("/stat"))).toEqual([join(c.proc, "21/stat")]);
     reads.length = 0;
     // The host's own timer comes late too.
-    c.later(25_000, 0.5);
+    c.later(25_000, 0.05);
     await c.groups.look();
   });
   expect(c.ended).toEqual([25, 26]);
