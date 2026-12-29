@@ -14,7 +14,7 @@ import ZerosCore
         sample.workspace.merge(fields) { $1 }
         if let start { sample.answers["start"] = start }
         let app = AppDependencies(transport: SessionSampleTransport(sample, base: FixtureTransport()), credentials: { FixtureTransport.account },
-                                  cache: .inMemory(), now: { .now }, uuid: UUID.init)
+                                  cache: GRDBChatCache.inMemory(), now: { .now }, uuid: UUID.init)
         await app.session.open()
         let scope = try #require(app.session.scope), workspace = scope.key.workspace(SessionSampleTransport.workspaceID)
         await scope.workspaces.load()
