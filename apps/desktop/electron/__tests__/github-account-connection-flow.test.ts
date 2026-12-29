@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
+  cli: vi.fn<() => Promise<boolean>>(),
   channel: "alpha" as "alpha" | "stable" | "dev",
   values: new Map<string, string>(),
   settings: {} as Record<string, unknown>,
@@ -29,7 +30,13 @@ vi.mock("../cross-process-lock", () => ({
   CrossProcessLockTimeoutError: class extends Error {},
   withCrossProcessFileLock: (_path: string, operation: () => Promise<unknown>) => operation(),
 }));
-vi.mock("../../src/engine/git/github", () => ({ readGhCliCredential: async () => null, verifyGithubToken: vi.fn() }));
+vi.mock("../../src/engine/git/github", () => ({
+  readGhCliCredential: async () => await state.cli() ? {
+    method: "gh-cli", accessToken: "fixture-cli", gitHost: "github.com", gitHttpUsername: "x-access-token",
+    login: "local-user",
+  } : null,
+  verifyGithubToken: vi.fn(),
+}));
 vi.mock("../github-settings-store", () => ({
   readGithubSettings: () => state.settings,
   writeGithubSettings: (patch: Record<string, unknown>) => {
@@ -128,6 +135,7 @@ function connectedServer(connected = true) {
 
 beforeEach(() => {
   state.channel = "alpha";
+  state.cli.mockReset().mockResolvedValue(false);
   state.values.clear();
   state.settings = {};
   state.account = "account-a";
@@ -144,9 +152,9 @@ afterEach(() => {
 /** Past the window in which Settings reuses the last confirmed connection without asking again. */
 const later = () => vi.setSystemTime(Date.now() + 60_000);
 
-describe("account GitHub tokens behind the Alpha gate", () => {
-  it("never asks the control plane on Stable, and leaves the legacy pair alone", async () => {
-    state.channel = "stable";
+describe("developer GitHub connection", () => {
+  it("never asks the control plane in development, and leaves the legacy pair alone", async () => {
+    state.channel = "dev";
     connectedServer();
     state.values.set("github.app", legacyPair("account-a"));
     await syncGithubAccountConnection();
@@ -154,6 +162,68 @@ describe("account GitHub tokens behind the Alpha gate", () => {
     expect(state.calls).toEqual([]);
     expect(slot()).toMatchObject({ refreshToken: "ghr_legacy" });
     expect(state.settings).toEqual({});
+  });
+});
+
+describe.each(["alpha", "stable"] as const)("account GitHub connections on %s", channel => {
+  beforeEach(() => { state.channel = channel; });
+
+  it.each([true, false])("keeps the active CLI across account sync and restart (explicit choice %s)", async (explicit) => {
+    state.cli.mockResolvedValue(true);
+    if (explicit) state.settings.auth_method = "gh-cli";
+    connectedServer();
+    const launch = async () => {
+      vi.resetModules();
+      const { initializeGithubCredentialStore, githubCredentialStore, agentGitCredentials } = await import("../github-auth-runtime");
+      const { syncGithubAccountConnection, resetGithubAccountConnectionForTests } = await import("../github-app-flow");
+      const { githubCredentialForEngine } = await import("../github-engine-credential");
+      const selected = async () => ({
+        method: await githubCredentialStore.getSelectedMethod(),
+        credential: githubCredentialForEngine(await githubCredentialStore.getSelectedCredential(), state.account),
+      });
+      await initializeGithubCredentialStore();
+      const before = await selected();
+      expect(before).toMatchObject({ method: "gh-cli", credential: { method: "gh-cli", login: "local-user" } });
+      try {
+        await syncGithubAccountConnection();
+        expect(await selected()).toEqual(before);
+        expect(paths()).not.toContain("/v1/github/token");
+        await agentGitCredentials.migrate();
+        expect(agentGitCredentials.state()).toEqual({ mode: "own", notice: false });
+      } finally {
+        resetGithubAccountConnectionForTests();
+      }
+    };
+    await launch();
+    await launch();
+    expect(paths()).toEqual(["/v1/github/connection", "/v1/github/connection"]);
+    expect(slot()).toBeNull();
+  });
+
+  it.each(["method", "disconnect", "account", "unreadable"])("does not adopt over a changed or uncertain CLI (%s)", async change => {
+    connectedServer();
+    state.cli.mockImplementationOnce(async () => {
+      if (change === "method") state.settings.auth_method = "pat";
+      if (change === "disconnect") state.settings.disconnected_at = "2026-12-01T00:00:00Z";
+      if (change === "account") state.account = "account-b";
+      if (change === "unreadable") throw new Error("CLI unavailable");
+      return false;
+    });
+    await syncGithubAccountConnection();
+    expect(state.cli).toHaveBeenCalledOnce();
+    expect(paths()).toEqual(["/v1/github/connection"]);
+    expect(state.settings.auth_method).toBe(change === "method" ? "pat" : undefined);
+    expect(Boolean(state.settings.disconnected_at)).toBe(change === "disconnect");
+    expect(slot()).toBeNull();
+  });
+
+  it("leaves an explicit disconnect alone without probing the CLI", async () => {
+    connectedServer();
+    state.settings.disconnected_at = "2026-12-01T00:00:00Z";
+    await syncGithubAccountConnection();
+    expect(state.cli).not.toHaveBeenCalled();
+    expect(paths()).toEqual(["/v1/github/connection"]);
+    expect(state.settings).toEqual({ disconnected_at: "2026-12-01T00:00:00Z" });
   });
 
   it.each([
