@@ -4,19 +4,20 @@ import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import { CloudV2SetupStatusSchema, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
 import { WorkspaceSetup, type SetupRunner } from "../setup";
+import { setupNotice, setupOutput } from "../setup-notices";
 import { config } from "../../__tests__/worker-fixtures";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { script?: string; runner?: SetupRunner; report?: (status: CloudV2SetupStatus) => Promise<void> } = {}) {
+async function fixture(options: { repository?: string; script?: string; runner?: SetupRunner; report?: (status: CloudV2SetupStatus) => Promise<void> } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-setup-status-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const reports: CloudV2SetupStatus[] = [];
   const report = options.report ?? (async (status: CloudV2SetupStatus) => { reports.push(status); });
   let idle!: () => void;
   const settled = new Promise<void>(resolve => { idle = resolve; });
-  const setup: WorkspaceSetup = new WorkspaceSetup({ directory, workspace: { ...config.workspace, checkoutPath: directory, setup: options.script ?? "true" },
+  const setup: WorkspaceSetup = new WorkspaceSetup({ directory, workspace: { ...config.workspace, repository: options.repository ?? config.workspace.repository, checkoutPath: directory, setup: options.script ?? "true" },
     gitEnvironment: {}, runner: options.runner, report, activity: () => { if (!setup.busy) idle(); } });
   cleanups.push(() => setup.dispose());
   const statusDirectory = join(directory, "workspace-setup");
@@ -93,4 +94,44 @@ it("answers the Setup tab with the saved, redacted log and the outcome", async (
   // A run a hard stop left running has no result.
   await writeFile(f.statusPath, JSON.stringify({ workspaceId: config.workspace.id, state: "running", startedAt: "2026-11-10T10:00:00.000Z" }));
   expect((await f.setup.info()).state).toBe("stopped");
+});
+
+it("reports an interrupted setup and a fresh manual run separately, and stays quiet for a no-op", async () => {
+  const f = await fixture({ runner: async () => 0 });
+  await mkdir(f.statusDirectory);
+  await writeFile(f.statusPath, JSON.stringify({ workspaceId: config.workspace.id, state: "running", startedAt: new Date(1000).toISOString() }));
+  expect(await f.setup.agentStatus()).toMatchObject({ state: "interrupted", startedAt: 1000 });
+  const next = await f.setup.rerun(1000);
+  await f.setup.done();
+  expect(await f.setup.agentStatus()).toMatchObject({ state: "succeeded", startedAt: next.startedAt });
+  const empty = await fixture({ script: "" });
+  empty.setup.start(true);
+  await empty.setup.done();
+  expect(await empty.setup.agentStatus()).toBeUndefined();
+});
+
+it("names the repository still running and shares the setup output limit without losing attribution", async () => {
+  let finish!: () => void;
+  const held = new Promise<void>(resolve => { finish = resolve; });
+  const a = await fixture({ repository: "demo/first", runner: async (_, __, { output }) => {
+    output(Buffer.from("start\nready\n")); return 0;
+  } });
+  const b = await fixture({ repository: "demo/second", runner: async (_, __, { output }) => {
+    output(Buffer.from("loading\nbuilding\n")); await held; return 0;
+  } });
+  const both = [a.setup, b.setup];
+  a.setup.start(true);
+  await a.settled;
+  b.setup.start(true);
+  try {
+    await vi.waitFor(async () => expect((await setupOutput(both, 4, true))?.lines)
+      .toEqual(["[demo/first]", "ready", "[demo/second]", "building"]));
+    const first = await setupNotice(both, [], true);
+    expect(first?.text).toMatch(/demo\/first finished.*demo\/second is still running/);
+    expect(await setupNotice(both, first!.keys, true)).toBeUndefined();
+    expect(await setupOutput(both, 1, true)).toEqual({ lines: ["[demo/second] building"], truncated: true });
+    finish();
+    await b.settled;
+    expect((await setupNotice(both, first!.keys, true))?.text).toBe("Setup for demo/second finished.");
+  } finally { finish(); }
 });

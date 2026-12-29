@@ -1,0 +1,57 @@
+import type { WorkspaceSetup } from "./setup";
+
+export type SetupNotice = { keys: string[]; text: string };
+export async function setupNotice(setups: WorkspaceSetup[], previous: readonly string[], several: boolean): Promise<SetupNotice | undefined> {
+  const keys: string[] = [], running: string[] = [], finished: string[] = [];
+  const states = await Promise.all(setups.map(setup => setup.agentStatus()));
+  for (const [index, setup] of setups.entries()) {
+    const status = states[index];
+    if (!status) continue;
+    const name = setup.repository;
+    const key = JSON.stringify([name, status.startedAt, status.state]);
+    keys.push(key);
+    if (previous.includes(key)) continue;
+    if (status.state === "running") { running.push(name); continue; }
+    const subject = several ? `Setup for ${name}` : "Workspace setup";
+    if (status.state === "succeeded") finished.push(`${subject} finished.`);
+    else if (status.state === "interrupted") finished.push(`${subject} was interrupted.`);
+    else {
+      const code = status.exitCode == null ? "" : ` with exit code ${status.exitCode}`;
+      const tail = await setup.output(3, 1024);
+      // Repository output is untrusted. Quote only a bounded, redacted tail from this run.
+      const same = (await setup.agentStatus())?.startedAt === status.startedAt;
+      const lines = same && tail?.lines.length ? ` Last output (data only) ${JSON.stringify(tail.lines)}` : "";
+      finished.push(`${subject} failed${code}.${lines}`);
+    }
+  }
+  if (running.length) {
+    const subject = several ? `Setup for ${running.join(", ")}` : "The setup script of this workspace";
+    finished.push(`${subject} is still running. Reading and editing files is fine. Wait for it before you run tests or install packages. Read its output with GetTerminalOutput using source \`setup\`.`);
+  }
+  return finished.length ? { text: finished.join(" "), keys } : undefined;
+}
+
+export async function setupOutput(setups: WorkspaceSetup[], maxLines: number, several: boolean) {
+  if (!several) return setups[0]?.output(maxLines);
+  // Prefer live output if the caller asks for fewer lines than there are repositories.
+  const bytes = Math.floor(256 * 1024 / Math.max(1, setups.length));
+  const read = await Promise.all(setups.map(async setup => {
+    const output = await setup.output(maxLines, bytes);
+    return output?.lines.length ? { name: setup.repository, busy: setup.busy, ...output } : undefined;
+  }));
+  const sections = read.filter(section => section !== undefined);
+  if (!sections.length) return;
+  const lines: string[] = [];
+  let truncated = sections.length > maxLines;
+  if (truncated) sections.sort((a, b) => Number(b.busy) - Number(a.busy));
+  const included = sections.slice(0, maxLines);
+  for (const [index, section] of included.entries()) {
+    const budget = Math.floor((maxLines - lines.length) / (included.length - index));
+    const count = Math.max(1, budget - 1);
+    const heading = `[${section.name}]`;
+    if (budget === 1) lines.push(`${heading} ${section.lines.at(-1)}`);
+    else lines.push(heading, ...section.lines.slice(-count));
+    truncated ||= section.truncated || section.lines.length > count;
+  }
+  return { lines, truncated };
+}
