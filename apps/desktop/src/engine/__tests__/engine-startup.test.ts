@@ -53,6 +53,7 @@ import { McpGateway } from "../agents/gateway/server";
 import * as registry from "../agents/mcp-registry";
 import { RoutingExecutionBoundary } from "../agents/containment/routing-boundary";
 import * as mutations from "../git/mutation-lock";
+import { refreshIndexLater, stopIndexRefresh } from "../git/index-refresh";
 
 function fixture() {
   const local = { start: vi.fn(), stop: vi.fn(), actualPort: 39393 };
@@ -422,7 +423,8 @@ describe("engine startup readiness", () => {
     const started = engine.start();
     try {
       await vi.waitFor(() => expect(maintenance.indexLocks).toHaveBeenCalledOnce());
-      expect([...maintenance.indexLocks.mock.calls[0]![0]]).toContain("/unused/one");
+      const [roots, signal] = maintenance.indexLocks.mock.calls[0]!;
+      expect([[...roots].includes("/unused/one"), signal]).toEqual([true, expect.any(AbortSignal)]);
       expect(engine.running).toBe(true);
       expect(maintenance.archiveRefs).not.toHaveBeenCalled();
       release();
@@ -432,6 +434,14 @@ describe("engine startup readiness", () => {
       await started;
       await engine.stop();
     }
+  });
+
+  it("refreshes Git's list in new workspaces from its start until it stops", async () => {
+    const engine = fixture(), begins = () => { refreshIndexLater("ws_local", "/unused/one"); return stopIndexRefresh("ws_local") !== undefined; };
+    expect(begins()).toBe(false);
+    await engine.start();
+    try { expect(begins()).toBe(true); } finally { await engine.stop(); }
+    expect(begins()).toBe(false);
   });
 
   it("retires maintenance on shutdown before starting another repository scan", async () => {

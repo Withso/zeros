@@ -30,8 +30,15 @@ function sameFile(a: BigIntStats, b: BigIntStats): boolean {
  * this lock, it fails. So the content is compared before the lock is taken, and under it only whether that is still the same file. All at once,
  * so that a quit can't come in between. `withoutLinks` is for a caller that has to renew the list on a disk without hard links too. */
 export function swapIndex(index: string, before: IndexFile, renewed: string, options: { withoutLinks?: boolean } = {}): boolean {
-  const lock = `${index}.lock`;
   if (!sameFile(statSync(index, { bigint: true }), before.stat) || !readFileSync(index).equals(before.bytes)) return false;
+  // The system frees the old list when its last user is gone, which takes longer than all the rest. Open, it outlives the lock. Windows
+  // doesn't replace an open file.
+  const old = process.platform === "win32" ? null : openSync(index, "r");
+  try { return replaceIndex(index, before, renewed, options.withoutLinks === true); } finally { if (old !== null) closeSync(old); }
+}
+
+function replaceIndex(index: string, before: IndexFile, renewed: string, withoutLinks: boolean): boolean {
+  const lock = `${index}.lock`;
   let linked = true;
   try {
     linkSync(renewed, lock);
@@ -39,7 +46,7 @@ export function swapIndex(index: string, before: IndexFile, renewed: string, opt
     const code = (error as NodeJS.ErrnoException).code ?? "";
     if (code === "EEXIST") return false;
     if (!NO_LINKS.has(code)) throw error;
-    if (!options.withoutLinks) return false;
+    if (!withoutLinks) return false;
     linked = false;
     try { closeSync(openSync(lock, "wx")); } catch (taken) {
       if ((taken as NodeJS.ErrnoException).code === "EEXIST") return false;
@@ -99,13 +106,30 @@ export async function clearLeftIndexFolders(common: string): Promise<void> {
   for (const name of await readdir(common)) {
     const folder = path.join(common, name), info = OWNED.test(name) ? await lstat(folder).catch(() => null) : null;
     if (!info?.isDirectory() || !isLeft(folder, info.mtimeMs)) continue;
-    const copies = (await readdir(folder)).map(file => path.join(folder, file));
-    for (const lock of await indexLocks(common)) for (const copy of copies) if (isSameEntry(copy, lock)) rmSync(lock, { force: true });
+    const copies = await entriesOf((await readdir(folder)).map(file => path.join(folder, file)));
+    if (copies.size) for (const [entry, lock] of await entriesOf(await indexLocks(common))) if (copies.has(entry)) await removeLeftLock(common, copies.get(entry)!, lock);
     await rm(folder, { recursive: true, force: true });
   }
 }
 
-function isSameEntry(a: string, b: string): boolean {
-  const [one, two] = [a, b].map(file => { try { return lstatSync(file, { bigint: true }); } catch { return null; } });
-  return !!one && !!two && one.isFile() && one.dev === two.dev && one.ino === two.ino;
+/** Two copies of Zeros can find the same folder. As soon as one has removed the lock, somebody's Git can take it again, and the other must not
+ * remove that one. So the copy first moves to a folder of this process, which only one can do. If this one ends before it is done, the next
+ * start finds that folder in the same way. */
+async function removeLeftLock(common: string, copy: string, lock: string): Promise<void> {
+  const folder = await createIndexFolder(common, "zeros-index-"), own = path.join(folder, "index");
+  try { renameSync(copy, own); } catch (error) {
+    await removeIndexFolder(folder);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  if (entryOf(lstatSync(own, { bigint: true })) === entryOf(lstatSync(lock, { bigint: true, throwIfNoEntry: false }))) rmSync(lock, { force: true });
+  await removeIndexFolder(folder);
+}
+
+const entryOf = (info?: BigIntStats) => info?.isFile() ? `${info.dev}:${info.ino}` : null;
+
+/** The files by what tells that two names stand for the same one. */
+async function entriesOf(files: string[]): Promise<Map<string, string>> {
+  const entries = await Promise.all(files.map(async file => [entryOf(await lstat(file, { bigint: true }).catch(() => undefined)), file] as const));
+  return new Map(entries.filter((entry): entry is [string, string] => entry[0] !== null));
 }

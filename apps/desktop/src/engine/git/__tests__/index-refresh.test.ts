@@ -1,19 +1,28 @@
 // Git trusts every file of a new workspace soon after it was made, and nobody's work in it is touched or held up for that.
 import fs from "node:fs";
 import { mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { archiveWorkspace, createWorkspace, deleteWorkspace, restoreWorkspace } from "..";
+import { archiveWorkspace, closeState, createWorkspace, deleteWorkspace, restoreWorkspace } from "..";
 import { adoptExistingWorktree, createWorkspaceFromBranch } from "../cross-tool";
 import * as gitCommands from "../git-exec";
-import { clearLeftIndexLocks, indexRefreshSettled, refreshIndexLater, stopIndexRefresh, stopIndexRefreshes } from "../index-refresh";
+import { clearLeftIndexLocks, indexRefreshSettled, makingCheckout, refreshIndexLater, stopIndexRefresh, stopIndexRefreshes } from "../index-refresh";
+import { getLoginShellPath } from "../../agents/adapters/shared/login-shell-path";
 import { withWorkspaceMutation } from "../mutation-lock";
-import { beginWorkspaceLifecycle } from "../state";
-import { reconcileInterruptedWorkspaceLifecycles } from "../worktree";
-import { around, checkout, common, early, git, indexOf, leftovers, refresh, repoRoot, sameSecond, second, untrusted, workdir } from "./index-refresh-checkout";
+import { beginWorkspaceLifecycle, worktreesRoot } from "../state";
+import { migrateWorktreesToNewRoot, reconcileInterruptedWorkspaceLifecycles } from "../worktree";
+import { around, checkout, common, early, git, indexOf, leftovers, refresh, repoRoot, sameSecond, second, untrusted, withoutChangeTime, workdir } from "./index-refresh-checkout";
 import { sleep } from "./lfs-server";
 
-vi.mock("../../agents/adapters/shared/login-shell-path", () => ({ getLoginShellPath: async () => "" }));
+vi.mock("../../agents/adapters/shared/login-shell-path", () => ({ getLoginShellPath: vi.fn(async () => "") }));
+
+/** Replaces a function of the file system in every module, until the returned function is called. */
+function patchedFile<T extends object>(owner: T, name: keyof T, by: (real: (...args: unknown[]) => unknown) => unknown): () => void {
+  const real = owner[name], change = (to: unknown) => { (owner as Record<keyof T, unknown>)[name] = to; syncBuiltinESMExports(); };
+  change(by(real as (...args: unknown[]) => unknown));
+  return () => change(real);
+}
 
 describe("every way to make a workspace", () => {
   it("a new one", async () => {
@@ -95,6 +104,43 @@ describe("a workspace that is being made comes first", () => {
     expect(await untrusted(folder)).toBe(0);
   });
 
+  /** A refresh whose first Git would work for longer than a test may take, and what happens in which order. */
+  const longRefresh = (long: (time: number) => boolean = time => time === 1) => {
+    const real = gitCommands.runGit, order: string[] = [];
+    let times = 0;
+    vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, options) => {
+      if (args[0] === "worktree") order.push(args[1]!);
+      if (!args.includes("--refresh")) return real(cwd, args, options);
+      order.push("refresh");
+      if (!long(++times)) return real(cwd, args, options);
+      try { return await real(cwd, ["cat-file", "--batch"], { signal: options!.signal, timeoutMs: 60_000 }); } finally { order.push("stopped"); }
+    });
+    return order;
+  };
+
+  it("a refresh that already works stops for it, and gets another turn", async () => {
+    const folder = await checkout(), order = longRefresh();
+    refreshIndexLater("one", folder);
+    await vi.waitFor(() => expect(order).toEqual(["refresh"]), { timeout: 5_000 });
+    const made = await createWorkspace({ repoRoot });
+    await indexRefreshSettled("one");
+    expect(order.slice(0, 4)).toEqual(["refresh", "stopped", "add", "refresh"]);
+    await indexRefreshSettled(made.workspaceId);
+    expect([await untrusted(folder), await untrusted(made.path), await leftovers()]).toEqual([0, 0, []]);
+  });
+
+  it("but only once, so that it ends where many are made one after the other", async () => {
+    const folder = await checkout(), order = longRefresh(time => time < 3);
+    refreshIndexLater("one", folder);
+    await vi.waitFor(() => expect(order).toEqual(["refresh"]), { timeout: 5_000 });
+    await makingCheckout(async () => {});
+    await vi.waitFor(() => expect(order).toEqual(["refresh", "stopped", "refresh"]), { timeout: 5_000 });
+    await makingCheckout(() => sleep(300));
+    expect(order).toHaveLength(3);
+    await stopIndexRefresh("one");
+    expect([order.length, await leftovers()]).toEqual([4, []]);
+  });
+
   it("one that can't be made holds nothing up", async () => {
     const folder = await checkout();
     await expect(createWorkspaceFromBranch({ repoRoot, branchName: "nowhere" })).rejects.toThrow();
@@ -115,7 +161,7 @@ describe("a workspace that is being made comes first", () => {
 describe("what a person or an agent does meanwhile", () => {
   it("an edit of the same size in the second of the checkout stays an edit", async () => {
     const folder = await checkout(), file = path.join(folder, "src/1.txt"), listed = (await stat(await indexOf(folder))).mtime;
-    await git(folder, "config", "core.trustctime", "false");
+    await withoutChangeTime(folder);
     await writeFile(file, "two 1\n");
     await utimes(file, listed, listed);
     expect(await git(folder, "status", "--porcelain")).toBe(" M src/1.txt\n");
@@ -126,7 +172,7 @@ describe("what a person or an agent does meanwhile", () => {
 
   it("an edit of the same size just after Git compared the file stays an edit", async () => {
     const folder = await checkout(), file = path.join(folder, "src/1.txt");
-    await git(folder, "config", "core.trustctime", "false");
+    await withoutChangeTime(folder);
     let now = 0;
     const done = around("before", async () => {
       // Written again with the same content, so that Git takes over the new time.
@@ -230,6 +276,40 @@ describe("an early end leaves nothing behind", () => {
     expect([fs.existsSync(made.path), await leftovers()]).toEqual([false, []]);
   });
 
+  it.each(["the rules for Git LFS", "the shell's path"])("archive while it looks up %s", async what => {
+    await writeFile(path.join(repoRoot, ".gitattributes"), "*.png filter=lfs\n");
+    await git(repoRoot, "add", ".");
+    await git(repoRoot, "commit", "-q", "-m", "rules");
+    await git(repoRoot, "push", "-q");
+    const made = await createWorkspace({ repoRoot }), real = gitCommands.runGitRead;
+    let limit: number | undefined, asked = false;
+    vi.spyOn(gitCommands, "engineLfsBinary").mockReturnValue(null);
+    if (what === "the shell's path") vi.mocked(getLoginShellPath).mockImplementationOnce(() => { asked = true; return new Promise(() => {}); });
+    else vi.spyOn(gitCommands, "runGitRead").mockImplementation(async (cwd, args, options) => {
+      if (asked || !args.includes(":(glob)**/.gitattributes")) return real(cwd, args, options);
+      [asked, limit] = [true, options?.timeoutMs];
+      return gitCommands.runGit(cwd, ["cat-file", "--batch"], { ...options, timeoutMs: 60_000 });
+    });
+    await vi.waitFor(() => expect(asked).toBe(true), { timeout: 5_000 });
+    if (what === "the rules for Git LFS") expect(limit).toBeLessThanOrEqual(10_000);
+    await archiveWorkspace({ workspaceId: made.workspaceId, stashUncommitted: true });
+    expect([fs.existsSync(made.path), await leftovers()]).toEqual([false, []]);
+  });
+
+  it("a workspace moves to another folder while Git works on the copy: Git ends first", async () => {
+    await createWorkspace({ repoRoot });
+    const real = gitCommands.runGit, order: string[] = [];
+    vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, options) => {
+      if (args[1] === "move") order.push("move");
+      if (!args.includes("--refresh")) return real(cwd, args, options);
+      order.push("refresh");
+      try { return await real(cwd, ["cat-file", "--batch"], { signal: options!.signal, timeoutMs: 60_000 }); } finally { order.push("stopped"); }
+    });
+    await vi.waitFor(() => expect(order).toEqual(["refresh"]), { timeout: 5_000 });
+    expect(await migrateWorktreesToNewRoot(worktreesRoot(), path.join(workdir, "moved"))).toEqual({ moved: 1, failed: 0 });
+    expect([order, await leftovers()]).toEqual([["refresh", "stopped", "move"], []]);
+  });
+
   it("Zeros quits while Git works on the copy: Git ends first", async () => {
     const folder = await checkout(), index = await indexOf(folder), before = await readFile(index), real = gitCommands.runGit;
     let ended = false, quit: Promise<void> | undefined;
@@ -244,6 +324,32 @@ describe("an early end leaves nothing behind", () => {
     await vi.waitFor(() => expect(quit).toBeDefined());
     await quit;
     expect([(await readFile(index)).equals(before), await leftovers()]).toEqual([true, []]);
+  });
+
+  it("closing the state stops the one that works, and nothing that waits or comes later begins", async () => {
+    const real = gitCommands.runGit, asked: string[] = [];
+    let ended = false;
+    vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, options) => {
+      if (!args.includes("--refresh")) return real(cwd, args, options);
+      asked.push(path.basename(cwd));
+      try { return await real(cwd, ["cat-file", "--batch"], { signal: options!.signal, timeoutMs: 60_000 }); } finally { ended = true; }
+    });
+    const [one, two, three] = await Promise.all(["one", "two", "three"].map(name => checkout(name)));
+    refreshIndexLater("one", one!);
+    await vi.waitFor(() => expect(asked).toEqual(["one"]), { timeout: 5_000 });
+    refreshIndexLater("two", two!);
+    const running = ["one", "two"].map(indexRefreshSettled);
+    closeState();
+    refreshIndexLater("three", three!);
+    expect(stopIndexRefresh("three")).toBeUndefined();
+    await Promise.all(running);
+    expect([asked, ended, await leftovers()]).toEqual([["one"], true, []]);
+  });
+
+  it("a workspace that is made without an engine, as in other tests, gets none", async () => {
+    await stopIndexRefreshes();
+    const made = await createWorkspace({ repoRoot });
+    expect(stopIndexRefresh(made.workspaceId)).toBeUndefined();
   });
 
   it("the folder disappears by itself, without a word", async () => {
@@ -298,6 +404,33 @@ describe("an early end leaves nothing behind", () => {
     await killed(folder);
     await clearLeftIndexLocks([path.join(workdir, "nowhere"), repoRoot]);
     expect([await leftovers(), await git(folder, "status", "--porcelain")]).toEqual([[], ""]);
+  });
+
+  it("looks a repository up once, however often it is named, and never blocks for it", async () => {
+    const looked: string[] = [], blocked: unknown[] = [], restore = (["lstat", "readdir"] as const).map(name => patchedFile(fs.promises, name, real => (...args: unknown[]) => { if (args[0] === common()) looked.push(name); return real(...args); }));
+    restore.push(...(["lstatSync", "realpathSync", "openSync", "readFileSync", "readdirSync", "statSync"] as const).map(name => patchedFile(fs, name, real => Object.assign((...args: unknown[]) => { blocked.push(args[0]); return real(...args); }, real))));
+    try {
+      await clearLeftIndexLocks([...Array<string>(500).fill(repoRoot), `${repoRoot}/`, path.join(repoRoot, "..", "repo")]);
+    } finally { for (const end of restore) end(); }
+    expect([looked, blocked.filter(file => String(file).startsWith(workdir))]).toEqual([["lstat", "readdir"], []]);
+  });
+
+  it("a drive that doesn't answer holds up neither the others nor a quit, and with two of them it stops", async () => {
+    const folder = await checkout(), slow = (name: string) => path.join(workdir, name), asked: string[] = [];
+    await killed(folder);
+    const restore = patchedFile(fs.promises, "lstat", real => (...args: unknown[]) => {
+      if (!String(args[0]).startsWith(slow("slow"))) return real(...args);
+      asked.push(path.basename(path.dirname(String(args[0]))));
+      return new Promise(() => {});
+    });
+    try {
+      await clearLeftIndexLocks([slow("slow-1"), repoRoot, slow("slow-2"), slow("slow-3")]);
+      expect([asked, await leftovers()]).toEqual([["slow-1", "slow-2"], []]);
+      const quit = new AbortController(), from = performance.now(), ended = clearLeftIndexLocks([slow("slow-4"), repoRoot], quit.signal);
+      quit.abort();
+      await ended;
+      expect(performance.now() - from).toBeLessThan(1_500);
+    } finally { restore(); }
   });
 
   it("and does so before it finishes what was interrupted in a workspace", async () => {

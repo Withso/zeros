@@ -13,7 +13,7 @@ import { clearLeftIndexFolders, createIndexFolder, readIndex, removeIndexFolder,
 let common: string, index: string;
 const lock = () => `${index}.lock`;
 const text = (file: string) => readFile(file, "utf8").catch(() => null);
-const patched = <K extends "linkSync" | "statSync">(name: K, by: (real: (typeof fs)[K]) => unknown) => {
+const patched = <K extends "linkSync" | "renameSync" | "rmSync" | "statSync">(name: K, by: (real: (typeof fs)[K]) => unknown) => {
   const real = fs[name], change = (to: unknown) => { (fs as unknown as Record<string, unknown>)[name] = to; syncBuiltinESMExports(); };
   change(by(real));
   return () => change(real);
@@ -162,6 +162,46 @@ describe("what a Zeros that is gone left behind", () => {
       await clearLeftIndexFolders(common);
       expect([await text(lock()), await readdir(common)]).toEqual([null, ["worktrees"]]);
     } finally { other.kill("SIGKILL"); }
+  });
+
+  /** The same clean-up in another Zeros. With `dies` that one is killed instead of removing the lock. */
+  const another = (dies = false) => spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const { rmSync } = fs;
+    fs.rmSync = (file, options) => ${dies} && file === ${JSON.stringify(lock())} ? process.kill(process.pid, "SIGKILL") : rmSync(file, options);
+    syncBuiltinESMExports();
+    const { clearLeftIndexFolders } = await import(${JSON.stringify(modules)});
+    await clearLeftIndexFolders(${JSON.stringify(common)});`], { encoding: "utf8" });
+  const left = async () => {
+    const folder = path.join(common, "zeros-index-999999999-abcdef");
+    await mkdir(folder);
+    await writeFile(path.join(folder, "index"), "copy");
+    await fs.promises.link(path.join(folder, "index"), lock());
+  };
+
+  it.each(["moves the copy", "removes the lock"])("two Zeros at once: another one cleans up just before the first %s, and somebody's Git then wants the lock", async when => {
+    await left();
+    let theirs: boolean | undefined;
+    const meanwhile = () => {
+      if (theirs !== undefined) return;
+      const { status, stderr } = another();
+      expect([status, stderr]).toEqual([0, ""]);
+      try { fs.writeFileSync(lock(), "theirs", { flag: "wx" }); theirs = true; } catch { theirs = false; }
+    };
+    restore.push(patched("renameSync", real => (from: string, to: string) => { if (when === "moves the copy") meanwhile(); real(from, to); }),
+      patched("rmSync", real => (file: string, options: fs.RmOptions) => { if (when === "removes the lock" && file === lock()) meanwhile(); real(file, options); }));
+    await clearLeftIndexFolders(common);
+    expect(theirs).toBeDefined();
+    expect([await text(lock()), await readdir(common)]).toEqual([theirs ? "theirs" : null, ["worktrees"]]);
+  });
+
+  it("a Zeros that dies while it cleans up leaves what the next one needs for it", async () => {
+    await left();
+    expect(another(true).signal).toBe("SIGKILL");
+    expect([await text(lock()), (await readdir(common)).filter(name => name.startsWith("zeros-index-")).length > 0]).toEqual(["copy", true]);
+    await clearLeftIndexFolders(common);
+    expect([await text(lock()), await readdir(common)]).toEqual([null, ["worktrees"]]);
   });
 
   it("never removes what this Zeros uses, but does for an earlier one that had the same number", async () => {

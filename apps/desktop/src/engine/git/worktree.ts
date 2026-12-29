@@ -5720,6 +5720,7 @@ export async function migrateWorktreesToNewRoot(
         continue;
       }
       await mkdir(path.dirname(newPath), { recursive: true });
+      await stopIndexRefresh(ws.id);
       await runWorktreeRegistryMutation(ws.repoRoot, [
         "worktree",
         "move",

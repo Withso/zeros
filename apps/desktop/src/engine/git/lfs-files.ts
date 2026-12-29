@@ -76,13 +76,13 @@ async function rulesFingerprint({ gitDir, common }: Checkout): Promise<string | 
 
 /** Whether any folder has a rule for Git LFS. Remembered until one of the rules changes, so that a repository without one
  * costs no process after an operation. */
-export async function usesLfs(cwd: string): Promise<boolean> {
+export async function usesLfs(cwd: string, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<boolean> {
   const checkout = checkoutAt(cwd);
   if (!checkout) return false;
   const { root, common } = checkout, of = await rulesFingerprint(checkout), known = rules.get(root);
   if (of === "") return false;
   if (of !== null && known?.of === of) return known.found;
-  const files = (await runGitRead(root, ["ls-files", "-z", "--", ":(glob)**/.gitattributes"])).stdout.split("\0").filter(Boolean);
+  const files = (await runGitRead(root, ["ls-files", "-z", "--", ":(glob)**/.gitattributes"], options)).stdout.split("\0").filter(Boolean);
   const found = [path.join(common, "info", "attributes"), ...files.map(file => path.join(root, file))].some(hasLfsRule);
   rules.delete(root);
   if (of !== null) rules.set(root, { of, found });

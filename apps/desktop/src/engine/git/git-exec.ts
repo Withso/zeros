@@ -413,6 +413,8 @@ async function runFileInner(command: string, args: string[], opts: RunFileOption
 
 export interface RunGitOptions {
   retryLock?: false;
+  /** Git before 2.36 takes the `core.fsmonitor=false` of every command for a program, and marks Git's list for it. */
+  withoutFileWatcher?: boolean;
   binary?: boolean;
   backgroundFetch?: boolean;
   onProgress?: (chunk: string) => void;
@@ -2061,10 +2063,14 @@ export async function userGitIdentityConfigured(cwd: string): Promise<boolean> {
 }
 
 /** One setting as this account's own Git reads it, also inside a host profile, which leaves ~/.gitconfig
- * out because it can name programs to run. Reading runs none. */
-export function accountGitSetting(cwd: string, key: "user.name" | "user.email" | "core.fsmonitor"): Promise<string> {
-  return runFile("git", ["config", "--includes", "--get", key], {
-    cwd, env: gitChildEnv(), accountGitConfig: true, timeoutMs: 5_000, maxBufferBytes: 64 * 1024,
+ * out because it can name programs to run. Reading runs none. With `unset`, Git turns what is written there into `true` or `false`. */
+export function accountGitSetting(
+  cwd: string,
+  key: "user.name" | "user.email" | "core.fsmonitor" | "core.trustctime" | "core.checkStat",
+  options: { unset?: "true" | "false"; signal?: AbortSignal } = {},
+): Promise<string> {
+  return runFile("git", ["config", "--includes", ...(options.unset ? ["--type=bool", `--default=${options.unset}`] : []), "--get", key], {
+    cwd, env: gitChildEnv(), accountGitConfig: true, timeoutMs: 5_000, maxBufferBytes: 64 * 1024, ...(options.signal ? { signal: options.signal } : {}),
   }).then(result => result.stdout.trim(), () => "");
 }
 
@@ -2162,6 +2168,7 @@ export async function runGit(
       ...parsedCommand.globalArgs,
       "--no-pager",
       ...policyArgs,
+      ...(opts.withoutFileWatcher ? ["-c", "core.fsmonitor="] : []),
       ...(opts.lfs ? lfsArgs(opts.lfs) : []),
       ...(opts.backgroundFetch || opts.onProgress ? ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"] : []),
       // Even one object can be huge. Keep a pack so its growth suppresses the quiet hint.

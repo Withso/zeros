@@ -230,7 +230,7 @@ import {
 import { RunManager } from "./run/run-manager";
 import { getLocalWorkspaceOwnerForPath, getWorkspaceById, getWorkspaceByPath, listWorkspaces } from "./git/state";
 import { stopGitTransfers } from "./git/git-transfer";
-import { clearLeftIndexLocks, stopIndexRefreshes } from "./git/index-refresh";
+import { clearLeftIndexLocks, startIndexRefreshes, stopIndexRefreshes } from "./git/index-refresh";
 import { listKnownRepoRoots } from "./db/projects";
 import { exclusiveWorkspaceRuns, resolveRunActions } from "./settings/repo-scripts";
 import { configureSettingsOwnerLookup, getLocalChatMcpOrganizationId } from "./settings/team-context";
@@ -2964,6 +2964,7 @@ export class ZerosEngine {
     }
     bootPhases.mark("legacy-state");
 
+    startIndexRefreshes();
     // 1a.2. Finish any create/archive/restore/delete interrupted between Git,
     // filesystem, and SQLite BEFORE any relocation or seed janitor can reinterpret
     // its source/target paths. A failed entry retains its journal and is skipped
@@ -3393,7 +3394,7 @@ export class ZerosEngine {
     // repository and must not hold chat/history/Git reads behind old archives.
     this.startupMaintenance = startStartupMaintenance([
       // First: while such a lock is there, every Git command in that workspace fails.
-      { name: "index-locks", run: () => clearLeftIndexLocks([...listKnownRepoRoots(), ...listWorkspaces().map((workspace) => workspace.repoRoot)]) },
+      { name: "index-locks", run: (signal) => clearLeftIndexLocks([...listKnownRepoRoots(), ...listWorkspaces().map((workspace) => workspace.repoRoot)], signal) },
       { name: "chat-erasures", run: () => this.workspace.chatErasures.start() },
       { name: "drive", run: async (signal) => {
         const { openDriveStore } = await import("./drive/store");

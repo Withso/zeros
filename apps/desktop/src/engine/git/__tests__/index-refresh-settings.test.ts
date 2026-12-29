@@ -4,7 +4,7 @@ import { readdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as gitCommands from "../git-exec";
-import { checkout, git, indexOf, leftovers, refresh, repoRoot, run, sameSecond, untrusted, workdir } from "./index-refresh-checkout";
+import { checkout, git, indexOf, leftovers, refresh, repoRoot, run, sameSecond, untrusted, withoutChangeTime, workdir } from "./index-refresh-checkout";
 import { hasGitLfs, lfsRepository, lfsServer, picture } from "./lfs-server";
 
 vi.mock("../../agents/adapters/shared/login-shell-path", () => ({ getLoginShellPath: async () => "" }));
@@ -66,6 +66,25 @@ describe("a person's own Git settings", () => {
     } finally { process.umask(before); }
   });
 
+  it.each(["core.trustctime=false", "core.trustctime=", "core.trustctime=00", "core.checkStat=minimal"])("%s: the list is left alone, as nothing would show an edit whose old time was put back", async setting => {
+    const folder = await checkout(), file = path.join(folder, "src/1.txt"), index = await indexOf(folder), { atime, mtime } = await stat(file);
+    await set(folder, setting);
+    const before = (await stat(index)).mtimeMs;
+    await refresh(folder);
+    await writeFile(file, "two 1\n");
+    await utimes(file, atime, mtime);
+    expect([(await stat(index)).mtimeMs === before, await git(folder, "status", "--porcelain")]).toEqual([true, " M src/1.txt\n"]);
+  });
+
+  it("a checkout that was made outside Zeros gets no part of a file watcher", async () => {
+    const folder = path.join(workdir, "outside");
+    await run("git", ["worktree", "add", "-q", "-b", "outside", folder], { cwd: repoRoot });
+    await sameSecond(folder);
+    const before = await form(folder);
+    await refresh(folder);
+    expect([await untrusted(folder), await form(folder), before.includes("FSMN")]).toEqual([0, before, false]);
+  });
+
   it("an old Git, and one that names no version, are left out", async () => {
     const folder = await checkout(), real = gitCommands.runFile;
     for (const version of ["git version 2.29.3", "something else"]) {
@@ -111,7 +130,7 @@ describe.skipIf(!hasGitLfs)("files that Git LFS keeps elsewhere", () => {
       const { mtime } = await stat(path.join(at.ours, ".git/index"));
       await writeFile(path.join(at.ours, "b.png"), edited);
       await utimes(path.join(at.ours, "b.png"), mtime, mtime);
-      await at.git(at.ours, "config", "core.trustctime", "false");
+      await withoutChangeTime(at.ours);
       const looks = () => Promise.all([at.git(at.ours, ...at.lfs, "status", "--porcelain"), gitCommands.runGitRead(at.ours, ["status", "--porcelain"]).then(result => result.stdout.trim())]);
       await refresh(at.ours);
       expect(await looks()).toEqual(["M b.png", "M b.png"]);

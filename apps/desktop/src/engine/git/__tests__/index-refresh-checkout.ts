@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { closeState, setStateRootForTesting } from "..";
 import * as gitCommands from "../git-exec";
-import { indexRefreshSettled, refreshIndexLater, stopIndexRefreshes } from "../index-refresh";
+import { indexRefreshSettled, refreshIndexLater, startIndexRefreshes, stopIndexRefreshes } from "../index-refresh";
 import { sleep } from "./lfs-server";
 
 export const run = promisify(execFile);
@@ -35,6 +35,7 @@ beforeEach(async () => {
   workdir = await realpath(await mkdtemp(path.join(tmpdir(), "zeros-index-refresh-")));
   repoRoot = path.join(workdir, "repo");
   setStateRootForTesting(path.join(workdir, "state"));
+  startIndexRefreshes();
   await run("git", ["init", "-q", "--bare", "-b", "main", path.join(workdir, "remote")]);
   await run("git", ["init", "-q", "-b", "main", repoRoot]);
   await git(repoRoot, "config", "user.email", "test@example.test");
@@ -67,6 +68,12 @@ export async function sameSecond(folder: string): Promise<string> {
   await utimes(await indexOf(folder), newest, newest);
   return folder;
 }
+/** An edit in the second of the checkout has the change time that Git knows, too. Here Git is told not to look at it instead, and Zeros isn't told. */
+export const withoutChangeTime = async (folder: string) => {
+  await git(folder, "config", "core.trustctime", "false");
+  const real = gitCommands.accountGitSetting;
+  vi.spyOn(gitCommands, "accountGitSetting").mockImplementation(async (cwd, key, options) => key === "core.trustctime" ? "true" : real(cwd, key, options));
+};
 export const refresh = async (folder: string, id = "one") => { refreshIndexLater(id, folder); await indexRefreshSettled(id); };
 /** Runs something at the moment when the copy is renewed and about to take the list's place, or before that. */
 export const around = (when: "before" | "after", then: () => unknown) => {
