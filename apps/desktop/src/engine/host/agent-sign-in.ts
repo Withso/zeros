@@ -506,8 +506,11 @@ export class HostSignIns {
     return answer;
   }
 
-  get activeForUpdate(): boolean {
-    return this.running.size > 0 || this.unended.size > 0 || this.linkEnds.size > 0;
+  get activeForUpdate(): boolean { return this.updateCount > 0; }
+
+  get updateCount(): number {
+    // The same sign-in can be in the provider map and awaiting its terminal or link exit.
+    return Math.max(this.running.size, this.unended.size + this.linkEnds.size);
   }
 
   async stop(): Promise<void> {

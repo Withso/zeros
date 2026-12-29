@@ -90,6 +90,7 @@ import {
 } from "./settings/store";
 import { importLocalSettingsAtBoot, publishSettingsSnapshot } from "./settings/local-layers";
 import { onSettingsNoticesChanged, recordMcpImportNotices } from "./settings/notices";
+import { driveFolders } from "./drive/folders";
 import { onWorktreeContentChange, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
 import { invalidateWorkspaceChangeProbes } from "./git/workspace-change-probe";
@@ -857,6 +858,7 @@ export class ZerosEngine {
   private settingsWatcher: SettingsWatcher | null = null;
   private stopSettingsCommits: (() => void) | null = null;
   private pendingSettingsCommit: SettingsLayerRef[] | null = null;
+  private stopDriveFolders?: () => Promise<void>;
   private gitWatcher: GitWatcher | null = null;
   /** Native worktree watching for a packaged Local engine (watch-host.cjs). */
   private watchHost: WatchHostClient | null = null;
@@ -3269,6 +3271,7 @@ export class ZerosEngine {
     // workspaces invalidation so File / All Files / Changes re-pull together.
     // One-shot Design style builds re-run on their inputs from this watcher,
     // rather than each running a watcher of its own.
+    this.stopDriveFolders = driveFolders()?.start();
     this.stopStyleBuildInputs = onWorktreeContentChange(designStyleInputChanged);
     const recordingAhead = new DesignRecordingAhead(designRecordingAheadDeps());
     this.designRecordingAhead = recordingAhead;
@@ -3551,6 +3554,8 @@ export class ZerosEngine {
     this.stopSettingsCommits?.();
     this.stopSettingsCommits = null;
     this.pendingSettingsCommit = null;
+    if (this.stopDriveFolders) await settle(this.stopDriveFolders);
+    this.stopDriveFolders = undefined;
     const gitWatcher = this.gitWatcher;
     this.gitWatcher = null;
     this.stopStyleBuildInputs?.();
@@ -5738,6 +5743,7 @@ export class ZerosEngine {
               releasePromptStart = resolve;
             }),
           );
+          let finishDrive: (() => Promise<void>) | undefined;
           let turnCtx: TurnSnapshotContext | null = null;
           let replayContext: ReturnType<typeof getConversationContext> = null;
           const replayAtStart = this.sessionLoadResponses.get(msg.sessionId);
@@ -5784,6 +5790,14 @@ export class ZerosEngine {
             }
             this.localUserMessagePersisted(msg.sessionId, activePrompt.turnId, msg.prompt, client, msg.bubble);
             preamble.mark("persist");
+            const drive = driveFolders();
+            if (drive) {
+              const cwd = this.agents.sessionWorkspaceBinding(msg.sessionId)?.cwd ??
+                (activePrompt.chatId ? getChatLocation(activePrompt.chatId)?.folder : undefined);
+              finishDrive = await drive.begin(lifecycleWorkspaceId, cwd ?? undefined, {
+                chatId: activePrompt.chatId ?? undefined, author: msg.agentId,
+              }).catch(() => undefined);
+            }
             // Record this turn: snapshot the work tree BEFORE the agent runs.
             turnCtx = await this.beginTurn(
               msg.sessionId,
@@ -6059,6 +6073,7 @@ export class ZerosEngine {
               }),
             );
           } finally {
+            if (finishDrive) void finishDrive();
             reservation?.release();
             activePrompt.adapterSettled = true;
             this.disarmCancelSettleDeadline(activePrompt);

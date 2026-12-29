@@ -28,6 +28,8 @@ import {
   status,
   updateWorkspace,
 } from "..";
+import { eraseNotedChat } from "../../db/chat-deletion";
+import { upsertChat } from "../../db/chats";
 import { openZerosDb } from "../../db/database";
 import { allChangesFloor } from "../diff";
 import { GitError } from "../errors";
@@ -542,3 +544,151 @@ function evidence2(root: string) {
     status: git(root, "--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=all"),
   };
 }
+
+it.each([true, false])(
+  "archives, forks and restores only the right Drive contents, enabled=%s",
+  async (enabled) => {
+    vi.stubEnv("ZEROS_DRIVE_ENABLED", enabled ? "1" : "0");
+    try {
+      const { driveFolders } = await import("../../drive/folders");
+      const { upsertRepoByRoot } = await import("../../db/projects");
+      const { deleteWorkspace } = await import("..");
+      upsertRepoByRoot({ repoRoot });
+      const from = await source();
+      const dir = ".context/drive/";
+      const note = dir + "memo";
+      const refused = dir + "secret.pem";
+      write(from.path, note, "one");
+      write(from.path, refused, "private");
+      const fork = await forkWorkspace({ repoRoot }, { workspaceId: from.id });
+      expect(tree(fork.path)[note]).toBe("one");
+      expect(tree(fork.path)[refused]).toBe("private");
+      const archived = await archiveWorkspace({ workspaceId: from.id, stashUncommitted: true });
+      const paths = git(repoRoot, "ls-tree", "-r", "--name-only", archived.archiveSnapshot!);
+      expect(paths.includes(note)).toBe(!enabled);
+      expect(paths).toContain(refused);
+      const visible = tree(path.join(workdir, "state/archived-contexts"));
+      expect(Object.keys(visible).some((p) => p.endsWith("drive/memo"))).toBe(!enabled);
+      expect(Object.values(visible)).toContain("private");
+      const copies = (id: string) =>
+        openZerosDb().prepare("SELECT count(*) FROM drive_copies WHERE place=?").pluck().get(id);
+      expect(copies(from.id)).toBe(0);
+      write(fork.path, note, "newer");
+      await driveFolders()?.open(fork.workspaceId, fork.path, { end: true });
+      const restored = await restoreWorkspace(from.id);
+      expect(tree(restored.path)[note]).toBe(enabled ? "newer" : "one");
+      expect(tree(restored.path)[refused]).toBe("private");
+      expect(copies(from.id)).toBe(enabled ? 1 : 0);
+      // The chat goes for good with its workspace. What it wrote belongs to the project and stays.
+      upsertChat({
+        id: "writer", folder: fork.path, agentId: "claude", agentName: "Claude", model: null, effort: "", permissionMode: "default",
+        lastModeId: null, prePlanModeId: null, fast: false, additionalDirectories: [], title: "writer", createdAt: 1, updatedAt: 1,
+        sessionId: null, pinned: false, archived: false, sourceChatId: null, kind: "chat",
+      });
+      await driveFolders()?.begin(fork.workspaceId, fork.path, { chatId: "writer" });
+      write(fork.path, note, "final");
+      await deleteWorkspace({ workspaceId: fork.workspaceId, includeBranch: true, eraseChats: { keep: [] } });
+      expect(eraseNotedChat("writer")).toMatchObject({ chatId: "writer" });
+      expect(copies(fork.workspaceId)).toBe(0);
+      const written = openZerosDb().prepare("SELECT count(*) FROM drive_versions WHERE chat_id='writer'").pluck().get();
+      expect(written).toBe(enabled ? 1 : 0);
+      await driveFolders()?.open(from.id, restored.path);
+      expect(tree(restored.path)[note]).toBe(enabled ? "final" : "one");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+  30000,
+);
+
+it("shares live local worktrees and skips another organization, Cloud and idle checkouts", async () => {
+  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  try {
+    const { driveFolders } = await import("../../drive/folders");
+    const { upsertRepoByRoot } = await import("../../db/projects");
+    upsertRepoByRoot({ repoRoot });
+    const from = await source(),
+      other = await source(),
+      idle = await source();
+    // New organization workspaces can only be created in Cloud. Model a
+    // pre-existing owner and a Cloud mirror in the actual workspace registry.
+    const org = await createWorkspace({ repoRoot });
+    const cloud = await createWorkspace({ repoRoot });
+    openZerosDb()
+      .prepare("UPDATE workspaces SET organization_id='org',placement=? WHERE id=?")
+      .run("local", org.workspaceId);
+    openZerosDb()
+      .prepare("UPDATE workspaces SET organization_id='org',placement=? WHERE id=?")
+      .run("cloud", cloud.workspaceId);
+    const sync = driveFolders()!;
+    await sync.open(from.id);
+    await sync.open(idle.id);
+    const finish = await sync.begin(other.id, other.path, { chatId: "review" });
+    write(from.path, ".context/drive/note", "first");
+    await sync.open(from.id, from.path, { end: true });
+    expect(tree(other.path)[".context/drive/note"]).toBe("first");
+    expect(tree(idle.path)[".context/drive/note"]).toBeUndefined();
+    await sync.open(org.workspaceId, org.path);
+    await sync.open(cloud.workspaceId, cloud.path);
+    for (const target of [org, cloud]) expect(tree(target.path)[".context/drive/note"]).toBeUndefined();
+    await finish!();
+    await sync.open(idle.id);
+    expect(tree(idle.path)[".context/drive/note"]).toBe("first");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 30000);
+
+it("archives a private Drive folder even when both intake attempts fail", async () => {
+  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  try {
+    const { driveFolders } = await import("../../drive/folders");
+    const { upsertRepoByRoot } = await import("../../db/projects");
+    const io = await import("../../drive/folder-io");
+    upsertRepoByRoot({ repoRoot });
+    const from = await source();
+    await driveFolders()!.open(from.id);
+    const file = ".context/drive/last";
+    write(from.path, file, "unsaved");
+    const failure = vi.spyOn(io, "inspect").mockRejectedValue(new Error("disk unavailable"));
+    const archived = await archiveWorkspace({ workspaceId: from.id, stashUncommitted: true });
+    expect(failure.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(git(repoRoot, "show", archived.archiveSnapshot + ":" + file)).toBe("unsaved");
+    expect(Object.values(tree(path.join(workdir, "state/archived-contexts")))).toContain("unsaved");
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
+}, 30000);
+
+it.each(["switched off again", "folder of another app", "own folder, look fails at the start"])("forks and archives preserve private Drive files without a receipt, %s", async (how) => {
+  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  try {
+    const { driveFolders } = await import("../../drive/folders");
+    const { upsertRepoByRoot } = await import("../../db/projects");
+    upsertRepoByRoot({ repoRoot });
+    const from = await source();
+    await driveFolders()!.open(from.id);
+    const file = ".context/drive/last";
+    write(from.path, file, "unsaved");
+    if (how === "switched off again") vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+    if (how === "folder of another app") write(from.path, ".context/drive/.zeros-drive", "another");
+    if (how.startsWith("own")) {
+      const { openDriveStore } = await import("../../drive/store");
+      vi.spyOn(openDriveStore()!, "project").mockRejectedValue(new Error("database is locked"));
+    }
+    const fork = await forkWorkspace({ repoRoot }, { workspaceId: from.id });
+    expect.soft(tree(fork.path)[file]).toBe("unsaved");
+    const archived = await archiveWorkspace({ workspaceId: from.id, stashUncommitted: true });
+    const inSnapshot = git(repoRoot, "ls-tree", "-r", "--name-only", archived.archiveSnapshot!).includes(file);
+    const inCopy = Object.values(tree(path.join(workdir, "state/archived-contexts"))).includes("unsaved");
+    const restored = await restoreWorkspace(from.id);
+    const back = tree(restored.path)[file];
+    expect.soft(inSnapshot).toBe(true);
+    expect.soft(inCopy).toBe(true);
+    expect(back).toBe("unsaved");
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
+}, 30000);

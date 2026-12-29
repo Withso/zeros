@@ -75,11 +75,20 @@ function absorb(db: Db, keep: string, other: string) {
   }
   db.prepare("UPDATE drive_files SET drive_id=? WHERE drive_id=?").run(keep, other);
   db.prepare("UPDATE drive_projects SET drive_id=? WHERE drive_id=?").run(keep, other);
+  // Keep the proof of ownership even after the old Finder folder is gone.
+  // A sleeping workspace may still have that mark when it next opens.
+  db.prepare("UPDATE drive_redirects SET drive_id=? WHERE drive_id=?").run(keep, other);
+  db.prepare("INSERT INTO drive_redirects SELECT id,?,finder_name,finder_key FROM drives WHERE id=?").run(keep, other);
   db.prepare("DELETE FROM drives WHERE id=?").run(other);
   return true;
 }
 
-export function resolveDrive(db: Db, canonicalId: string, organization: string | null) {
+export function resolveDrive(
+  db: Db,
+  canonicalId: string,
+  organization: string | null,
+  pending: ReadonlyMap<string, Promise<void>>,
+) {
   const project = db
     .prepare("SELECT root_path,remote_url,name FROM repos WHERE canonical_id=? AND hidden=0")
     .get(canonicalId) as { root_path: string; remote_url: string | null; name: string | null } | undefined;
@@ -116,6 +125,8 @@ export function resolveDrive(db: Db, canonicalId: string, organization: string |
   let id = bound?.id ?? match?.id;
   const name = project.name || "Project";
   if (bound && match) {
+    const wait = pending.get(bound.id) ?? pending.get(match.id);
+    if (wait) return { wait };
     const older =
       bound.created_at < match.created_at || (bound.created_at === match.created_at && bound.rowid < match.rowid);
     id = older ? bound.id : match.id;
@@ -123,7 +134,13 @@ export function resolveDrive(db: Db, canonicalId: string, organization: string |
   }
   if (!id) {
     id = randomUUID();
-    const finder = finderName(name, (key) => !!db.prepare("SELECT 1 FROM drives WHERE finder_key=?").get(key));
+    const finder = finderName(
+      name,
+      (key) =>
+        !!db
+          .prepare("SELECT 1 FROM drives WHERE finder_key=? UNION ALL SELECT 1 FROM drive_redirects WHERE finder_key=?")
+          .get(key, key),
+    );
     db.prepare(
       `INSERT INTO drives(id, organization_id, github_id, repository, name, finder_name, finder_key, created_at)
       VALUES (?,?,?,?,?,?,?,?)`,

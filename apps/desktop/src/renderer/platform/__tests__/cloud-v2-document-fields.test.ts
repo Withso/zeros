@@ -43,6 +43,15 @@ describe("a v2 reply becomes the popup's document", () => {
     for (const unknown of [{}, { personStoppedAt: "yesterday" }]) expect(parse(unknown)).not.toHaveProperty("personStoppedAt", expect.anything());
     expect(parse({}).personStoppedAt).toBeUndefined(); expect(parse({ personStoppedAt: 5 }).personStoppedAt).toBeUndefined();
   });
+  it("carries until when use wakes it, and an older server or a malformed time leaves it as it was", () => {
+    const parse = (extra: object) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, ...extra })));
+    expect(parse({ wakesOnUseUntil: "2026-12-28T10:10:00.000Z" }).wakesOnUseUntil).toBe("2026-12-28T10:10:00.000Z");
+    expect(parse({ wakesOnUseUntil: null }).wakesOnUseUntil).toBeNull();
+    for (const without of [{}, { wakesOnUseUntil: "soon" }, { wakesOnUseUntil: 5 }]) expect(parse(without).wakesOnUseUntil).toBeUndefined();
+    // A desktop from before the field: the same document still parses, the field dropped, so it goes on as it was.
+    const older = CloudWorkspaceDocumentSchema.omit({ wakesOnUseUntil: true });
+    expect(older.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, wakesOnUseUntil: null })))).not.toHaveProperty("wakesOnUseUntil");
+  });
   it("carries the submodules a restore could not put back, drops a malformed list, and an older desktop ignores it", () => {
     const unrestored = [{ path: "/home/user/proj/app/lib", reason: "repository_unavailable", since: "2026-11-23T08:00:00.000Z" }];
     const parse = (value: unknown) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, unrestoredSubmodules: value })));

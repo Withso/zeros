@@ -9,6 +9,7 @@ import { useRecoveringRead } from "../../state/use-recovering-read";
 import { NOT_CONNECTED } from "../remote-hosts/remote-chat-words";
 import type { RemoteMachine } from "../remote-hosts/remote-workspaces-sync";
 import { getOrganizationStoreGeneration } from "../team/team-store";
+import { useInternalFeatureActive } from "./internal-features";
 import { Action } from "./machine-agents";
 import { agentsRefusalText, installOutcomeText } from "./machine-agents-model";
 import { SettingsGroup, SettingsRow } from "./settings-ui";
@@ -21,8 +22,22 @@ const NEWS_MS = [3_000, 15_000];
 /** A build without a name of its own says "Build 41". */
 const version = (name: string) => name.startsWith("Build ") ? name : `Version ${name}`;
 
-export function machineUpdateView({ version: now, available, state }: HostUpdate): { line: string; offers: "update" | "cancel" | null; off?: string } {
-  if (state === "waiting" && available) return { line: `Updates to ${available} when nothing runs`, offers: "cancel" };
+function waitingFor(blockers: HostUpdate["blockers"]): string {
+  const parts: string[] = [];
+  const add = (count: number, noun: string, verb = "finished") => {
+    if (count) parts.push(`${count} ${noun}${count === 1 ? " is" : "s are"} ${verb}`);
+  };
+  if (blockers) {
+    add(blockers.terminals, "terminal", "closed");
+    add(blockers.agents, "agent");
+    add(blockers.signIns, "sign-in");
+    add(blockers.installations, "installation");
+  }
+  return parts.length ? "once " + new Intl.ListFormat("en").format(parts) : "when nothing runs";
+}
+
+export function machineUpdateView({ version: now, available, state, blockers }: HostUpdate): { line: string; offers: "update" | "cancel" | null; off?: string } {
+  if (state === "waiting" && available) return { line: `Updates to ${available} ${waitingFor(blockers)}`, offers: "cancel" };
   if (state === "updating" && available) return { line: `Updating to ${available}…`, offers: null };
   if (!available) return { line: version(now), offers: null };
   return { line: `${version(now)} · ${available} available`, offers: "update", ...(state === "by-hand" && { off: "Update it on that computer." }) };
@@ -30,11 +45,12 @@ export function machineUpdateView({ version: now, available, state }: HostUpdate
 
 /** Zeros itself on a computer, for whoever may manage it. Nothing at all where it can't say. */
 export function MachineUpdate({ machine, computer, surfaceActive }: { machine: RemoteMachine; computer: string; surfaceActive: boolean }) {
-  const { hostId, pairing, connected } = machine, key = JSON.stringify([getOrganizationStoreGeneration(), hostId, pairing]);
+  const details = useInternalFeatureActive("remoteUpdateDetails");
+  const { hostId, pairing, connected } = machine, key = JSON.stringify([getOrganizationStoreGeneration(), hostId, pairing, details]);
   const ask = async () => {
     const bridge = activeRemoteHostBridge();
     if (!bridge) throw remoteUnavailableError();
-    return bridge.hostUpdate.show(hostId);
+    return bridge.hostUpdate.show(hostId, details);
   };
   const read = useRecoveringRead(updates, key, ask, { enabled: surfaceActive, connected, maxAgeMs: 1_000 });
   const shown = typeof read.data === "object" ? read.data : undefined, active = useDocumentActive(surfaceActive);
@@ -86,7 +102,7 @@ export function MachineUpdate({ machine, computer, surfaceActive }: { machine: R
     const now = await run(async () => activeRemoteHostBridge()!.hostUpdate.cancel(hostId), now => now.state === "idle");
     if (typeof now === "object" && now?.state === "idle") asked.current = null;
   };
-  const { line, offers, off } = machineUpdateView(shown), reason = connected ? off : NOT_CONNECTED;
+  const { line, offers, off } = machineUpdateView(details ? shown : { ...shown, blockers: undefined }), reason = connected ? off : NOT_CONNECTED;
   return (
     <SettingsGroup aria-label="Zeros">
       <SettingsRow label="Zeros" hint={line}>

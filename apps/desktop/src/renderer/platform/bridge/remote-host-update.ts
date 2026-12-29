@@ -4,7 +4,7 @@ import { RemoteRefusedError } from "./remote-unavailable";
 
 interface Host {
   catalog(hostId: string): Promise<{ ok: boolean; reason?: string; result?: unknown }>;
-  show(hostId: string): Promise<HostUpdate>;
+  show(hostId: string, includeBlockers: boolean): Promise<HostUpdate>;
   change(hostId: string, operation: HostUpdateChange): Promise<void>;
 }
 
@@ -27,8 +27,10 @@ export class RemoteHostUpdate {
   constructor(private readonly host: Host) {}
 
   /** "none": nothing there says or installs it, as on a Mac opened through its own app or with an older Zeros. */
-  async show(hostId: string): Promise<HostUpdate | "none"> {
-    return listsHostRead(await this.host.catalog(hostId), "hostUpdate.show") ? this.host.show(hostId) : "none";
+  async show(hostId: string, details = false): Promise<HostUpdate | "none"> {
+    const listed = await this.host.catalog(hostId);
+    if (!listsHostRead(listed, "hostUpdate.show")) return "none";
+    return this.host.show(hostId, details && takesRevision(listed, "hostUpdate.show", 2));
   }
 
   start(hostId: string): Promise<void> { return this.host.change(hostId, "hostUpdate.start"); }

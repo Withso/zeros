@@ -1956,6 +1956,7 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const [releaseCandidates, setReleaseCandidates] = useInternalFeature("releaseCandidates");
   const [bots, setBots] = useInternalFeature("bots");
   const [remoteChatFocus, setRemoteChatFocus] = useInternalFeature("remoteChatFocus");
+  const [remoteUpdateDetails, setRemoteUpdateDetails] = useInternalFeature("remoteUpdateDetails");
   const [remoteWorkspaces, setRemoteWorkspaces] = useInternalFeature("remoteWorkspaces");
   const agentControlFeatures = agentControlFeaturesAt("internal");
   return (
@@ -2021,6 +2022,16 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
             checked={remoteChatFocus}
             onCheckedChange={setRemoteChatFocus}
             aria-label="Stream visible remote chats"
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Remote update details"
+          hint="Show what an update on another computer is waiting for."
+        >
+          <Switch
+            checked={remoteUpdateDetails}
+            onCheckedChange={setRemoteUpdateDetails}
+            aria-label="Remote update details"
           />
         </SettingsRow>
         <RemoteAccessPauseRow surfaceActive={surfaceActive} />

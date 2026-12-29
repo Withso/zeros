@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, lstatSync, mkdirSync, openSync } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
+import { storedCopy, type ArchivedDrive } from "../drive/archive";
 import { openBoundedDirectorySync } from "./bounded-read-sync";
 
 export const ARCHIVED_CONTEXT_LIMITS = {
@@ -18,6 +19,7 @@ interface ArchiveInput {
   workspace: string;
   identity: string;
   archivedAt?: number;
+  storedDrive?: ArchivedDrive;
   isCurrent?(): boolean;
 }
 interface ArchiveRecord { key: string; repository: string; workspace: string; archivedAt: number; bytes: number; files: number }
@@ -195,10 +197,10 @@ async function lock(root: Directory): Promise<() => Promise<void>> {
   }
 }
 
-async function copyTree(source: Directory, destination: Directory, limits: typeof ARCHIVED_CONTEXT_LIMITS, current: () => void) {
+async function copyTree(source: Directory, destination: Directory, limits: typeof ARCHIVED_CONTEXT_LIMITS, current: () => void, stored?: ArchivedDrive) {
   const result = { bytes: 0, files: 0, limited: false };
   let entries = 0;
-  const visit = async (from: Directory, to: Directory, depth: number): Promise<void> => {
+  const visit = async (from: Directory, to: Directory, depth: number, prefix = ""): Promise<void> => {
     current();
     const names: string[] = [];
     const listing = await fs.opendir(from.path);
@@ -226,7 +228,7 @@ async function copyTree(source: Directory, destination: Directory, limits: typeo
         let next: Directory;
         try { next = childDirectory(from, name); } catch (error) { if (unsafe(error)) continue; throw error; }
         let output: Directory | undefined;
-        try { output = await directory(to, name); await visit(next, output, depth + 1); }
+        try { output = await directory(to, name); await visit(next, output, depth + 1, prefix + name + "/"); }
         finally { next.close(); output?.close(); }
       } else if (entry.isFile()) {
         let input: FileHandle | undefined, output: FileHandle | undefined;
@@ -234,6 +236,10 @@ async function copyTree(source: Directory, destination: Directory, limits: typeo
           try { input = await fs.open(path.join(from.path, name), READ); } catch (error) { if (unsafe(error)) continue; throw error; }
           const before = await input.stat();
           if (!before.isFile()) continue;
+          if (stored?.size && await storedCopy(stored, prefix + name, input, before.size)) {
+            const after = await input.stat();
+            if (before.ctimeMs === after.ctimeMs && before.size === after.size) continue;
+          }
           if (before.size > limits.bytes - result.bytes) { result.limited = true; continue; }
           output = await fs.open(path.join(to.path, name), WRITE, 0o600);
           const buffer = Buffer.alloc(Math.min(64 * 1024, before.size));
@@ -374,7 +380,7 @@ export async function archiveContext(input: ArchiveInput, limits = ARCHIVED_CONT
       throw new Error("The context archive destination is already in use.");
     const staged = await directory(repo, temporary);
     let copied: Awaited<ReturnType<typeof copyTree>>;
-    try { copied = await copyTree(source, staged, { ...limits, bytes: Math.min(limits.bytes, limits.totalBytes) }, current); } finally { staged.close(); }
+    try { copied = await copyTree(source, staged, { ...limits, bytes: Math.min(limits.bytes, limits.totalBytes) }, current, input.storedDrive); } finally { staged.close(); }
     current();
     const record: ArchiveRecord = { key, repository, workspace, archivedAt: input.archivedAt ?? Date.now(), bytes: copied.bytes, files: copied.files };
     let movedPrevious = false, published = false;

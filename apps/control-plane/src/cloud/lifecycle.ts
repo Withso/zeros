@@ -3,6 +3,7 @@
 // repeats it: creation uses the workspace id as Boat's idempotency key, and
 // the worker credential is delivered by command after boot, never in the
 // sandbox definition, so it can be rotated on any retry.
+import type { CloudStartRecords } from "./start-records.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { deleteBoatMachine, CLOUD_V2_LEASE_SECONDS, workspaceMachine, type CloudV2Compute, type CloudV2CommandResult } from "./boat.js";
@@ -202,6 +203,7 @@ export function emitCloudV2Timing(observer: ((record: CloudV2TimingRecord) => vo
 }
 
 export type CloudV2LifecycleDeps = {
+  starts?: CloudStartRecords;
   /** Database-only scan, once a minute, for running workspaces whose messages do not move (cloud/provider-stop.ts). */
   providerStop?: { scan(): Promise<void> };
   store: Pick<CloudV2Store, "claimPending" | "nextLifecycleDue" | "defer" | "transition" | "rotateWorkerToken" | "workspaceImage" | "pinRestoreImage" | "revoke" | "idleSince" | "setWorkerRoute" | "leasesDue" | "markLeaseRenewed" | "recordInitialSandbox"
@@ -793,9 +795,10 @@ export class CloudV2Lifecycle {
 
   private async runStep(workspace: CloudV2LifecycleWorkspace & { attempts: number }, now: number): Promise<void> {
     try {
-      if (workspace.state === "creating" || workspace.state === "starting")
+      if (workspace.state === "creating" || workspace.state === "starting") {
+        this.deps.starts?.begin(workspace);
         await this.measure(workspace, "total", () => this.step(workspace, now));
-      else await this.step(workspace, now);
+      } else await this.step(workspace, now);
     } catch (error) {
       const code = errorCode(error);
       // Boat's status tells a refused request (4xx) from an outage (5xx); the closed code alone hid which.
@@ -884,6 +887,7 @@ export class CloudV2Lifecycle {
           return;
         }
         const boot = await this.boot(workspace);
+        this.deps.starts?.runtime(workspace, boot.runtime.sha256);
         const baseCommit = projectless || workspace.baseCommit || !this.deps.remoteHead ? null : this.lookupBaseCommit(workspace);
         let sandboxId = workspace.boatSandboxId;
         const fixtureImage = projectless ? undefined : this.deps.fixtureImage?.(workspace);
@@ -901,9 +905,11 @@ export class CloudV2Lifecycle {
         }
         // A fork of the repository's ready copy already holds the base, the
         // checkout and its setup. Without one the create clones directly.
-        const forked = !projectless && this.deps.readyCopies && !fixtureImage ? await this.deps.readyCopies.prepare(workspace) : null;
+        const forked = !projectless && this.deps.readyCopies && !fixtureImage
+          ? await this.measure(workspace, "boat_create", () => this.deps.readyCopies!.prepare(workspace), undefined, true) : null;
         if (forked && "waitMs" in forked) { await store.defer(workspace.id, "creating", forked.waitMs); return; }
         if (forked) {
+          this.deps.starts?.kind(workspace, "ready_copy");
           image = { from: image.from, prune: [], checkout: true };
           if (!sandboxId) {
             const recorded = await store.recordInitialSandbox(workspace.id, workspace.stopGeneration, forked.sandboxId, new Date(this.deps.now?.() ?? Date.now()));
@@ -988,6 +994,7 @@ export class CloudV2Lifecycle {
           return;
         }
         const boot = await this.boot(workspace);
+        this.deps.starts?.runtime(workspace, boot.runtime.sha256);
         if (restoring && workspace.executionIntent && workspace.executionRestoreClaimed) {
           // A consumed restore claim cannot receive another credential, even if the first reply was lost.
           await this.deps.assertExecution?.(workspace);
@@ -1058,6 +1065,7 @@ export class CloudV2Lifecycle {
         const route = () => this.measure(workspace, "protected_route", () => this.host(workspace, sandboxId!));
         const routed = restoring ? undefined : route();
         routed?.catch(() => {});
+        if (installed.kept && keep) this.deps.starts?.runtime(workspace, keep);
         const bootEnv = installed.kept && keep
           ? await this.deps.bootEnv(workspace, { sha256: keep, url: async (target = keep) => boot.runtime.url(target) }) : boot.env;
         if (restoring) {
@@ -1166,6 +1174,7 @@ export class CloudV2Lifecycle {
     options: { find?: boolean; bootEnv?: Record<string, string> } = {}): Promise<string | null> {
     const { store, compute } = this.deps;
     if (!workspace.checkpoint) return null;
+    if (!options.find) this.deps.starts?.kind(workspace, "restore");
     let attempt = workspace.restoreAttempt, request = workspace.restoreCreate;
     if (lost !== undefined) {
       const next = randomUUID();
@@ -1233,6 +1242,9 @@ export class CloudV2Lifecycle {
       perDay: this.deps.maintenancePerDay ?? CLOUD_V2_MAINTENANCE_PER_DAY, staleMs: CLOUD_V2_MAINTENANCE_STALE_MS, excludeIds: [...this.inFlight.keys()] });
     if (!row) return false;
     const vm = row.boatSandboxId!, start = this.deps.now?.() ?? Date.now();
+    const asked = row.maintenance ? Date.parse(row.maintenance.startedAt) : start;
+    let resumeMs: number | undefined;
+    this.deps.starts?.maintenance(row.id, asked, attempt);
     let outcome: "stopped" | "adopted" | "gone" | "failed" = "failed", workerFoundRunning = false, workerOff: boolean | undefined;
     let machineStoppedAt: Date | null = null, snapshotAvailable: boolean | undefined, dataExpiredAt: Date | null = null;
     let changedSinceStop: boolean | undefined, scrub: ArchiveScrubResult | undefined, archiveSuspectStop = false;
@@ -1250,6 +1262,7 @@ export class CloudV2Lifecycle {
         outcome = "gone";
         return true;
       }
+      resumeMs = Math.max(0, (this.deps.now?.() ?? Date.now()) - start);
       await held();
       // Anything the user left running outside the worker's service also runs for this minute. A resume returns before
       // the machine takes commands: the first one waits, as the start path's do, or every check after it reads as changed.
@@ -1312,6 +1325,8 @@ export class CloudV2Lifecycle {
         ...(snapshotAvailable !== undefined ? { snapshotAvailable } : {}), dataExpiredAt,
         ...(changedSinceStop !== undefined ? { changedSinceStop } : {}), ...(scrub ? { scrub } : {}), ...(archiveSuspectStop ? { archiveSuspect: true } : {}) })
         .catch(error => this.deps.logger?.warn(`[cloud-v2] maintenance wake not recorded (${errorCode(error)})`));
+      const elapsed = Math.max(0, (this.deps.now?.() ?? Date.now()) - start);
+      this.deps.starts?.maintenance(row.id, asked, attempt, outcome, resumeMs ?? elapsed, elapsed);
       emitCloudV2Timing(this.deps.timing, { workspaceId: row.id.slice(0, 8), state: row.state, phase: "maintenance_wake", outcome,
         durationMs: Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)) });
     }
@@ -2157,17 +2172,21 @@ export class CloudV2Lifecycle {
     return { runtime, env: await this.deps.bootEnv(workspace, runtime) };
   }
 
-  private async measure<T>(workspace: CloudV2Workspace, phase: LifecyclePhase, run: () => Promise<T>, detail?: (value: T) => TimingDetail): Promise<T> {
+  private async measure<T>(workspace: CloudV2Workspace, phase: LifecyclePhase, run: () => Promise<T>, detail?: (value: T) => TimingDetail, fork = false): Promise<T> {
+    this.deps.starts?.phase(workspace, phase);
     const start = this.deps.now?.() ?? Date.now();
     let value: T;
     try { value = await run(); }
     catch (error) {
+      this.deps.starts?.step(workspace, phase, (this.deps.now?.() ?? Date.now()) - start, errorCode(error));
       // When it failed: a phase run alongside slower work (the route, beside repository preparation) is awaited late.
       if (error && typeof error === "object" && !(FAILED_AT in error)) Object.defineProperty(error, FAILED_AT, { value: this.deps.now?.() ?? Date.now() });
       throw error;
     }
-    emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase,
-      durationMs: Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), ...detail?.(value) });
+    const durationMs = Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), fields = detail?.(value);
+    if (!fork || (value && typeof value === "object" && "sandboxId" in value))
+      this.deps.starts?.step(workspace, phase, durationMs, undefined, fields);
+    if (!fork) emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase, durationMs, ...fields });
     return value;
   }
 

@@ -290,7 +290,8 @@ export async function runRepoSettingsSmoke({ page, check }) {
   await expect(page.getByRole("switch", { name: "New Design tab", exact: true })).not.toBeChecked();
   // Live updates for visible chats only: staff opt into it.
   await expect(page.getByRole("switch", { name: "Stream visible remote chats", exact: true })).not.toBeChecked();
-  await expect(page.getByRole("switch")).toHaveCount(6);
+  await expect(page.getByRole("switch", { name: "Remote update details", exact: true })).not.toBeChecked();
+  await expect(page.getByRole("switch")).toHaveCount(7);
   await resourceSummary.click();
   await expect(resourceSummary).not.toBeChecked();
   await page.getByRole("tab", { name: "General", exact: true }).click();

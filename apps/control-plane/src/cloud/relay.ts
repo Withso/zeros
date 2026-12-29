@@ -2,6 +2,7 @@ import { workerSupportsDevFixtureGit, workerSupportsHistoryCadence, workerSuppor
 // The app keeps its ordinary bridge and one-use connect ticket. Each control-
 // plane replica dials the worker's private Boat route; no worker rendezvous or
 // cross-replica app affinity is needed. Only app sockets are retained here.
+import type { CloudStartRecords } from "./start-records.js";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { randomUUID } from "node:crypto";
@@ -78,6 +79,7 @@ const REFUSED_BOOT_REREAD_MS = 5_000;
 const GRANT_REFUSED = new Set([401, 403, 429]);
 
 export type CloudV2RelayDeps = {
+  starts?: Pick<CloudStartRecords, "waiting">;
   execution?: CloudExecutionContexts;
   store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision"> &
     Partial<Pick<CloudV2Store, "markMachinePersonActivity">>;
@@ -672,6 +674,26 @@ export class CloudV2Relay implements PromptReceiptSink {
   }
   /** Resolves true when its window ran out while opens or Stops it does not close still have time left. */
   private async connect(room: Room): Promise<boolean | undefined> {
+    const finish = room.clients.size && ["creating", "starting", "stopped"].includes(room.workspace.state)
+      ? this.deps.starts?.waiting(room.workspace.id, Date.now()) : undefined;
+    if (!finish) return this.connectWindow(room);
+    let attempts = 0, ready = false;
+    try {
+      // The room's dial flight owns this wait across windows, even after the workspace says running.
+      let carry: boolean | undefined;
+      do {
+        const prior = attempts;
+        carry = await this.connectWindow(room, (count, accepted) => {
+          attempts = prior + count;
+          if (accepted) { ready = true; finish("ready", Date.now(), attempts); }
+        });
+      } while (carry && room.clients.size && this.wanted(room));
+      return carry;
+    } finally {
+      if (!ready) finish(room.clients.size && this.wanted(room) ? "failed" : "left", Date.now(), attempts);
+    }
+  }
+  private async connectWindow(room: Room, progress?: (attempts: number, ready: boolean) => void): Promise<boolean | undefined> {
     const started = this.deps.now?.() ?? Date.now();
     // Opens and Stops bring their own deadlines; a redial for attached clients gets one window. The window is fixed
     // here so opens that keep arriving cannot stretch it: each ends, records its outcome and reads the route again.
@@ -702,6 +724,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     let lastFailure: { route: WorkerRoute; error: WorkerConnectionFailure; mark: number } | undefined, windowDialed = false, heldBack = false;
     for (let attempt = 0, attempts = 0; this.wanted(room) && Date.now() < deadline(); attempt++, attempts++) {
       if (await this.current(room) !== "allowed") return;
+      progress?.(attempts + 1, false);
       // A reread keeps the route it replaces until it succeeds: a read that throws (a transient database error) is no
       // evidence the workspace stopped or its boot was replaced, so the connect retries that route on its backoff.
       let replaced: WorkerRoute | undefined;
@@ -849,6 +872,7 @@ export class CloudV2Relay implements PromptReceiptSink {
             for (const client of room.clients.values()) { clearTimeout(client.connectTimer); delete client.connectTimer; delete client.connectBy; }
             if (!controlOnly) this.offerPush(room);
             const at = this.deps.now?.() ?? Date.now();
+            if (room.clients.size) progress?.(attempts + 1, true);
             emitCloudV2Timing(this.deps.timing, { workspaceId: room.workspace.id.slice(0, 8), phase: "relay_ready",
               durationMs: Math.max(0, Math.round(at - started)), dialMs: Math.max(0, Math.round(dialed - dialStarted)), configMs: Math.max(0, Math.round(at - dialed)),
               ...(boundedRoute ? { readyWaitMs: Math.round(readyWaitMs), routeReads, gatewayFailures, ...(reroutes ? { reroutes } : {}),
