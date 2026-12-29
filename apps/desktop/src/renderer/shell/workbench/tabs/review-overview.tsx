@@ -267,7 +267,7 @@ interface ReviewAutoFix { state: "on" | "off" | "paused"; onChange: (on: boolean
 
 function AutoFixSwitch({ state, onChange }: ReviewAutoFix) {
   return (
-    <label data-review-auto-fix={state} className="text-fg2 mr-2 inline-flex h-7 shrink-0 cursor-pointer items-center gap-2 text-xs">
+    <label data-review-auto-fix={state} className="text-fg2 mr-3 inline-flex h-7 shrink-0 cursor-pointer items-center gap-2 text-xs">
       {state === "paused" ? AUTO_FIX_WORDS.paused : AUTO_FIX_WORDS.label}
       <Switch checked={state === "on"} onCheckedChange={onChange} />
     </label>
@@ -326,28 +326,29 @@ export function ReviewHeader({
           <StateIcon aria-hidden />
           {chip.label}
         </span>
-        <span className="flex-1" />
-        {autoFix && (pr.state === "ready" || pr.state === "draft") ? <AutoFixSwitch {...autoFix} /> : null}
-        <ViewDeployment deployments={deployments} />
-        {url ? (
-          <IconButton size="standard" label={`Open pull request #${pr.number} on ${hostLabel}`} asChild>
-            <a href={url} target="_blank" rel="noreferrer">
-              <ExternalLink aria-hidden />
-            </a>
-          </IconButton>
-        ) : null}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <IconButton size="standard" label="More pull request actions">
-              <MoreHorizontal aria-hidden />
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-0.5">
+          {autoFix && (pr.state === "ready" || pr.state === "draft") ? <AutoFixSwitch {...autoFix} /> : null}
+          <ViewDeployment deployments={deployments} />
+          {url ? (
+            <IconButton size="standard" label={`Open pull request #${pr.number} on ${hostLabel}`} asChild>
+              <a href={url} target="_blank" rel="noreferrer">
+                <ExternalLink aria-hidden />
+              </a>
             </IconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {url ? <DropdownMenuItem onSelect={() => copyWithToast(url, "link")}>Copy link</DropdownMenuItem> : null}
-            <DropdownMenuItem onSelect={() => copyWithToast(pr.headBranch, "branch name")}>Copy branch name</DropdownMenuItem>
-            <DropdownMenuItem onSelect={onRefresh}>Refresh</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+          ) : null}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton size="standard" label="More pull request actions">
+                <MoreHorizontal aria-hidden />
+              </IconButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {url ? <DropdownMenuItem onSelect={() => copyWithToast(url, "link")}>Copy link</DropdownMenuItem> : null}
+              <DropdownMenuItem onSelect={() => copyWithToast(pr.headBranch, "branch name")}>Copy branch name</DropdownMenuItem>
+              <DropdownMenuItem onSelect={onRefresh}>Refresh</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
       <p className="text-fg3 m-0 mt-3 text-xs tabular-nums">
         {repoSlug ? `${repoSlug} · ` : ""}#{pr.number}
