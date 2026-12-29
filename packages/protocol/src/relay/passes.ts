@@ -55,6 +55,11 @@ export class PassPublisher {
     return { kind: "publish" as const, sequence, salt, pass };
   }
 
+  /** The same pair, still in its own registration. No new publication or later expiry. */
+  keep(scope: "session" | "reentry", pass: { passId: string; exp: number }, now: number): Pass {
+    return issue(this, this.signer, pass.passId, scope, now, pass.exp);
+  }
+
   /**
    * A recovery pass of an earlier registration as its device holds it, for
    * `{kind: "restore", pass}`. Ed25519 signatures are deterministic, so

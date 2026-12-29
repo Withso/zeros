@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { join, basename, dirname } from "node:path";
 import { rmdir } from "node:fs/promises";
 import type Database from "better-sqlite3";
 import { archiveDigest, type ArchivedDrive } from "./archive";
 import { digest, readSource } from "./blobs";
-import { inspect, mark, prepare, publish, readMark, reason, type Place, type Seen } from "./folder-io";
+import { inspect, mark, prepare, publish, readMark, removeVacant, reason, type Place, type Seen } from "./folder-io";
 import { beside, pathKey, DriveError, Refusal } from "@zeros/protocol/drive/names";
 import { maxTextBytes } from "@zeros/protocol/drive/merge";
 import type { DriveStore } from "./store";
@@ -108,6 +108,7 @@ export class Reconciler {
     let copies = this.copies(place);
     const missing = this.missing.get(key) ?? new Map<string, number>();
     this.missing.set(key, missing);
+    for (const name of missing.keys()) if (!copies.has(name)) missing.delete(name);
     const reset =
       !owner || redirect || opts.restore || opts.removing || place.retiring || (!files.size && copies.size >= 2);
     const record = (id: string, path: string, stat: Seen["stat"]) =>
@@ -257,19 +258,35 @@ export class Reconciler {
     if (!opts.removing) {
       const latest = this.store.list(drive);
       const byFile = new Map(latest.map((entry) => [entry.file_id, entry]));
+      const moving = new Set<string>();
+      const vacated = new Set<string>();
+      const rememberParents = (path: string) => {
+        for (let dir = dirname(path); dir !== "."; dir = dirname(dir)) vacated.add(dir);
+      };
       for (const [name, copy] of copies) {
         const item = files.get(name);
-        if (!item || protectedPaths.has(name) || opts.busy() || !accepted.has(name)) continue;
         const current = byFile.get(copy.file_id);
-        if (current && pathKey(current.path) === name) continue;
+        if (
+          current &&
+          pathKey(current.path) === name &&
+          (!item || basename(current.path) === basename(item.path).normalize("NFC"))
+        )
+          continue;
+        if (current || this.store.head(copy.file_id, drive).who !== "person") rememberParents(item?.path ?? copy.path);
+        // A copy is keyed by file ID. Publishing its new path too early
+        // forgets the base still being edited under its former name.
+        if (item && current) moving.add(copy.file_id);
+        if (!item || protectedPaths.has(name) || opts.busy() || !accepted.has(name)) continue;
         // A merge can move this file to a free name. Never remove the old
         // working copy until its exact bytes are safe in the store.
         try {
-          if (!current || accepted.get(name) === copy.version_id) {
-            await this.store.read(accepted.get(name)!);
+          const version = accepted.get(name)!;
+          if (!current || this.store.lookup(version)?.file_id === copy.file_id) {
+            await this.store.read(version);
             await publish(root, item.path, null, item.stat, () => !opts.busy());
             if (!opts.busy()) {
               this.store.forgetCopy(key, copy.file_id);
+              moving.delete(copy.file_id);
               files.delete(name);
               accepted.delete(name);
             }
@@ -279,6 +296,7 @@ export class Reconciler {
         }
       }
       for (const head of latest) {
+        if (moving.has(head.file_id)) continue;
         const name = pathKey(head.path);
         const item = files.get(name);
         if (missing.has(name) || protectedPaths.has(name) || accepted.get(name) === head.id || (item && opts.busy()))
@@ -294,6 +312,9 @@ export class Reconciler {
           this.revisit(place, 1500);
         }
       }
+      if (!opts.busy())
+        for (const dir of [...vacated].sort((a, b) => b.length - a.length))
+          await removeVacant(root, dir).catch(() => this.revisit(place));
     }
     this.remember(key, refused);
     return result;

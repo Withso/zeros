@@ -91,7 +91,11 @@ export class DriveFolders {
     if (this.running && !this.places.has(place.key)) this.background(this.safely(() => this.update(place)));
     return place.root;
   }
-  private finder(drive: string): Place {
+  withFinder<T>(drive: string, run: (place: Place, sync: () => Promise<unknown>) => Promise<T>) {
+    const place = this.finder(drive);
+    return this.exclusive(place, () => run(place, () => this.inspect(place, {})));
+  }
+  finder(drive: string): Place {
     const details = this.store.details(drive)!;
     return { key: "finder:" + drive, root: join(dirname(worktreesRoot()), "drive", details.finder_name), drive };
   }

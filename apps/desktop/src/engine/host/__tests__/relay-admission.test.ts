@@ -10,10 +10,14 @@ import { PassBook, type Pass } from "@zeros/protocol/relay/passes";
 import { respondToOffer, verifyReply } from "@zeros/protocol/relay/replies";
 import { RelayKeys } from "@zeros/protocol/relay/rotation";
 import { REMOTE_RELAY_RECOVERY_RENEW_MS } from "@zeros/protocol/remote-agents";
+import { inspect, open, setup } from "../../../../../relay/test/client";
+import { mf, start, ticket } from "../../../../../relay/test/harness";
+import { frame, hostCarrier, settled, stream, wires } from "../../../../../relay/test/carriers";
 import { HostControllers, OutdatedControllerError } from "../controllers";
 import { generateDeviceKey } from "../device-keys";
 import { openHostStateDb } from "../host-db";
 import { HostRelayAdmission } from "../relay-admission";
+import { RelayPassLimit } from "../../transport/relay-link";
 import { RECOVERY_ISSUE_INTERVAL_MS, type RelayBroker } from "../relay-routes";
 
 const input = { repositories: { web: ["read" as const] } };
@@ -25,13 +29,13 @@ const passOf = (answer: { pass: Pass } | { current: true }) => {
   return answer.pass;
 };
 
-function fixture(directory?: NonNullable<ConstructorParameters<typeof HostControllers>[2]>["directory"]) {
+function fixture(directory?: NonNullable<ConstructorParameters<typeof HostControllers>[2]>["directory"], roomId = randomToken(16)) {
   const folder = mkdtempSync(path.join(os.tmpdir(), "relay-"));
   const file = path.join(folder, "host.db");
   const clock = { time: Date.now() };
   const now = () => clock.time;
   const host = device();
-  const room = { roomId: randomToken(16), environment: "dev" as const };
+  const room = { roomId, environment: "dev" as const };
   const id = { hostId: randomUUID(), profileId: randomUUID() };
   const pin = { ...id, hostKey: host.publicKey };
   const keys = new RelayKeys(host, room);
@@ -62,6 +66,7 @@ function fixture(directory?: NonNullable<ConstructorParameters<typeof HostContro
     rmSync(folder, { recursive: true, force: true });
   });
   const promoted: string[] = [];
+  const roomSize: { live?: number } = {};
   function connect(pass: Pass, generation = 1) {
     const start = beginRelay(relayContext(cert), Buffer.from(cert.relayKey, "base64url"));
     const server = keys.accept(cert.generation, start.message, now());
@@ -72,7 +77,7 @@ function fixture(directory?: NonNullable<ConstructorParameters<typeof HostContro
       get closed() { return closed; },
       send() { throw new Error("unexpected bytes"); },
       close() { closed = true; },
-      async promote(kind) { promoted.push(kind); },
+      async promote(kind) { promoted.push(kind); return roomSize.live; },
     });
     const close = () => {
       closed = true;
@@ -113,7 +118,7 @@ function fixture(directory?: NonNullable<ConstructorParameters<typeof HostContro
   };
   const admit = (pass: Pass, key: ReturnType<typeof device>, controllerId: string) =>
     connect(pass).request(key, { mode: "admit", controllerId });
-  return { id, current, requestPair, restart, invite, connect, pair, admit, broker, revoked, promoted, clock, book };
+  return { roomSize, id, current, requestPair, restart, invite, connect, pair, admit, broker, revoked, promoted, clock, book };
 }
 
 it("emits no identity for an invitation pass alone, SSH hello or a proof from another tunnel", async () => {
@@ -710,4 +715,138 @@ it("pairs an earlier app as before, and not at all with an invitation that asks 
   newer.decide(newer.confirm.frame);
   expect(newer.approve()).toMatchObject({ grantEpoch: 1 });
   expect(current.auth.adding()).toBe(false);
+});
+
+it.each([undefined, 3499, 3500])("keeps renewals open and reserves the last 500 places for known devices at %s", async live => {
+  const { roomSize, current, invite, requestPair, admit } = fixture();
+  roomSize.live = live;
+  const key = device();
+  const grant = current.controllers.register({ ...input, deviceKey: key.publicKey, displayName: "Laptop" });
+  const known = requestPair(await invite(), key);
+  const body = known.verify((await known.authenticate()).reply);
+  if (body.type !== "pair-verdict") throw new Error("missing grant");
+  const again = admit(body.reentry, key, grant.controllerId);
+  expect(again.verify((await again.authenticate()).reply).type).toBe("welcome");
+  known.close();
+  const next = requestPair(await invite(), device());
+  const result = await next.authenticate();
+  if (live === undefined || live < 3500) expect(result.kind).toBe("offer");
+  else expect(next.verify(result.reply)).toMatchObject({ type: "pair-ended", reason: "device-limit" });
+});
+
+it("counts only devices with access at the 700-device boundary, and only on a larger room", async () => {
+  const { current, invite, requestPair, roomSize, clock } = fixture();
+  const { controllers } = current;
+  const register = (expiresAt?: number) => controllers.register({ ...input, deviceKey: device().publicKey, displayName: "Laptop", expiresAt });
+  for (let n = 0; n < 699; n++) register();
+  controllers.issue(input); // A test controller has no device key.
+  controllers.revoke(register().controllerId);
+  register(clock.time + minute);
+  clock.time += minute;
+  roomSize.live = 702;
+  const attempt = async () => {
+    const invitation = await invite();
+    const request = requestPair(invitation, device());
+    const body = request.verify((await request.authenticate()).reply);
+    request.close();
+    current.auth.cancel(invitation.invitationId);
+    return body;
+  };
+  expect((await attempt()).type).toBe("pair-offer");
+  register();
+  expect(await attempt()).toMatchObject({ type: "pair-ended", reason: "device-limit" });
+  roomSize.live = undefined;
+  expect((await attempt()).type).toBe("pair-offer");
+});
+
+it("drains pending revocations then tries exactly once more before keeping a valid pair", async () => {
+  const { current, broker, admit } = fixture();
+  const key = device();
+  const grant = current.controllers.register({ ...input, deviceKey: key.publicKey, displayName: "Laptop" });
+  const first = await current.auth.issueFor(grant, () => true);
+  const issue = broker.issue;
+  const order: string[] = [];
+  let full = true;
+  broker.issue = async (scope, until) => {
+    order.push(scope);
+    if (full && scope === "reentry") throw new RelayPassLimit();
+    return issue(scope, until);
+  };
+  broker.revoke = async () => { order.push("revoke"); };
+  broker.keep = async previous => {
+    expect(previous).toEqual({ session: { passId: first.session.passId, exp: first.session.exp },
+      reentry: { passId: first.reentry.passId, exp: first.reentry.exp } });
+    return first;
+  };
+  const c = admit(first.session, key, grant.controllerId);
+  const result = await c.authenticate();
+  expect(c.verify(result.reply)).toMatchObject({ type: "welcome", ...first });
+  expect(result).toHaveProperty("session.principal.controllerId", grant.controllerId);
+  expect(order).toEqual(["session", "reentry", "revoke", "session", "reentry"]);
+  c.close();
+  full = false;
+  const back = admit(first.session, key, grant.controllerId);
+  const renewed = back.verify((await back.authenticate()).reply);
+  expect(renewed.type).toBe("welcome");
+  expect(renewed).not.toMatchObject(first);
+});
+
+it("refuses only the return attempt when a recovery pass needs two places, and accepts a later return", async () => {
+  const { current, broker, admit } = fixture();
+  const key = device();
+  const grant = current.controllers.register({ ...input, deviceKey: key.publicKey, displayName: "Laptop" });
+  const pass = passOf(await current.auth.recoveryFor(grant, () => true));
+  const issue = broker.issue;
+  const full = vi.fn(async () => { throw new RelayPassLimit(); });
+  broker.issue = full;
+  const c = admit(pass, key, grant.controllerId);
+  await expect(c.authenticate()).rejects.toThrow(RelayPassLimit);
+  expect(full).toHaveBeenCalledTimes(4);
+  c.close();
+  broker.issue = issue;
+  const again = admit(pass, key, grant.controllerId);
+  expect(again.verify((await again.authenticate()).reply).type).toBe("welcome");
+});
+
+it("refuses a removed device even after the room forgets its revocation, while another stream keeps working", async () => {
+  await mf.dispose();
+  await start("1", "dev", { MANY_PASSES: "1" });
+  onTestFinished(() => { for (const wire of wires.splice(0)) wire.destroy(); });
+  const earlier = await setup({ recovery: true }), room = await inspect(earlier.roomId);
+  const { current, broker, admit, clock } = fixture(undefined, earlier.roomId);
+  const key = device();
+  const grant = current.controllers.register({
+    ...input, deviceKey: key.publicKey, displayName: "Laptop", expiresAt: clock.time + day,
+  });
+  broker.issue = (scope, until) => earlier.publish(earlier.book.issue(scope, clock.time, until));
+  const pass = passOf(await current.auth.recoveryFor(grant, () => true));
+  earlier.host.socket.close();
+  await expect.poll(async () => (await room.inspect()).connections).toBe(0);
+  await room.age(31 * day);
+  await expect.poll(async () => (await room.inspect()).binding).toBeUndefined();
+
+  const s = await setup({ recovery: true, registration: await ticket(earlier.owner, earlier.roomId, earlier.pair) });
+  const host = hostCarrier(s), other = await stream(s, host);
+  s.host.send({ kind: "restore", pass });
+  expect(await s.host.json()).toMatchObject({ kind: "restored" });
+  broker.revoke = async passId => {
+    s.host.send({ kind: "revoke", passId });
+    expect(await s.host.json()).toEqual({ kind: "revoked", passId });
+  };
+  current.controllers.revoke(grant.controllerId);
+  await current.auth.flush();
+  expect((await room.passes())[pass.passId]).toBe(true);
+  await room.fill(3999, true);
+  const latest = await s.publish(s.book.issue("recovery", Date.now()));
+  await broker.revoke(latest.passId);
+  expect((await room.passes())[pass.passId]).toBeUndefined();
+  // Even if a stale restore reaches the room now, it still takes a grant on the computer.
+  s.host.send({ kind: "restore", pass });
+  expect(await s.host.json()).toMatchObject({ kind: "restored" });
+  const old = await open("/stream", pass);
+  expect(await s.host.json()).toMatchObject({ kind: "stream", passId: pass.passId });
+  expect(() => admit(pass, key, grant.controllerId)).toThrow("no-challenge");
+  old.socket.close();
+  other.hostWire.write(frame(120, 1));
+  await settled(() => other.received.frames === 1, other.notices, host.notices);
 });
