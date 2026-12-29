@@ -14,7 +14,7 @@ import { agentsGroupOf, agentsRowStatus } from "../../../shell/workbench/tabs/ag
 import { chatAwaitingYou } from "../../../shell/next-chat-needs-you";
 import type { Workspace } from "../../../platform/git";
 import { ChatStatusLine } from "../chat-status-line";
-import { statusNoteHolds } from "../chat-status-note";
+import { statusNoteHolds, useStatusNoteOf } from "../chat-status-note";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import type { AgentSessionState } from "../use-agent-session";
 
@@ -48,6 +48,13 @@ describe("whether a status still holds", () => {
     ["the turn failed", { slot: slot({ turnFailed: true }) }],
     ["the turn failed on another Mac", { live: { state: "failed" } }],
   ])("ends at once when %s", (_, now) => { expect(statusNoteHolds(note(), now)).toBe(false); });
+  it("knows the same turn by its number, whatever the two clocks say", () => {
+    // `at` is the machine's clock, the turn's start can be this Mac's.
+    expect(statusNoteHolds(note(), { slot: running({ activeTurnStartedAt: 60 }) })).toBe(true);
+    expect(statusNoteHolds(working(), { slot: running({ activeTurnStartedAt: 60 }) })).toBe(true);
+    // Another Mac's turn has no number here: a turn that ended on this Mac proves nothing about it.
+    expect(statusNoteHolds(note(), { slot: slot({ foregroundTurnId: "turn-1" }), live: { state: "working", startedAt: 60 } })).toBe(false);
+  });
   it("lets a stuck agent's status, which has no turn, go with the next one", () => {
     expect(statusNoteHolds(note({ turnId: null }), { slot: running() })).toBe(true);
     expect(statusNoteHolds(note({ turnId: null }), { slot: running({ foregroundTurnId: "turn-2", activeTurnStartedAt: 60 }) })).toBe(false);
@@ -124,6 +131,22 @@ describe.each([["Local", "/repo", "chat"], ["Cloud", "cloud://11111111-1111-4111
     chats(chat({ statusNote: note(), archived: true }));
     expect(read()).toEqual(NO_SIGNAL);
     expect(chatAwaitingYou(id)).toBe(false);
+  });
+
+  it("is worked out once for each change, however many rows ask", () => {
+    let asked = 0;
+    const counted = { ...note(), get at() { asked++; return 50; } }, rows = Array.from({ length: 30 }, (_, index) => index ? `${id}-${index}` : id);
+    const drawn = rows.map(() => 0);
+    const Row = ({ index }: { index: number }) => { drawn[index]!++; return createElement("i", null, useStatusNoteOf([rows[index]!])?.text); };
+    chats(chat({ statusNote: counted }), ...rows.slice(1).map(row => chat({ id: row })));
+    act(() => root.render(rows.map((row, index) => createElement(Row, { key: row, index }))));
+    expect(host.textContent).toBe("Which plan should I take?");
+    asked = 0; drawn.fill(0);
+    act(() => useSessionsStore.getState().setSession(id, slot({ cwd: folder })));
+    expect([asked, drawn.filter(Boolean).length]).toEqual([1, 0]);
+    act(() => useSessionsStore.setState({ pendingLocalTurns: { [id]: "message-2" } }));
+    expect(host.textContent).toBe("");
+    expect(drawn).toEqual(rows.map((_, index) => index ? 0 : 1));
   });
 
   it("reads as words in the row, with its meaning for a screen reader", () => {

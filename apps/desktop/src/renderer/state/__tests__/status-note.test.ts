@@ -76,7 +76,7 @@ describe.each([["Local", LOCAL], ["Cloud", CLOUD]])("a status on a %s chat's row
 
   it("sends a rename once, with no status in it", async () => {
     const persist = vi.fn(async (_rows: ChatThread[]) => {});
-    const mirror = new ChatEngineMirror({ persist, deleteChat: async () => {}, hasPendingEdit: () => false, canSyncCloud: () => true, metrics: { pushed: () => {} }, warn: () => {} });
+    const mirror = new ChatEngineMirror({ persist, hasPendingEdit: () => false, canSyncCloud: () => true, metrics: { pushed: () => {} }, warn: () => {} });
     const { chats } = mirror.reconcile([], { chats: [row(folder, { statusNote: note() })], chatDeletions: [], confirmedCloudWorkspaces: confirmed });
     mirror.pushAhead(chats);
     expect(persist).not.toHaveBeenCalled();
