@@ -4,7 +4,7 @@
 import type { ChildProcess } from "node:child_process";
 import { Duplex } from "node:stream";
 import { z } from "zod";
-import { MAX_PACKET, MAX_QUEUED } from "./relay-link";
+import { MAX_PACKET, MAX_QUEUED, relayChannels } from "./relay-link";
 
 const kind = z.enum(["relay.sock", "relay-control.sock"]);
 type Name = z.infer<typeof kind>;
@@ -41,7 +41,7 @@ export class RelayChildLink {
   }
 
   open(name: Name, connected: (socket: Duplex) => void): Duplex {
-    if (this.stopped || this.listener || this.streams.size >= 16 || this.next >= 0xffffffff)
+    if (this.stopped || this.listener || this.streams.size >= relayChannels(true) || this.next >= 0xffffffff)
       throw new Error("invalid-relay-channel");
     const id = ++this.next;
     const socket = this.make(id);
@@ -85,7 +85,7 @@ export class RelayChildLink {
     if (!parsed.success) return this.close();
     const { id, part } = parsed.data;
     if (typeof part === "string") {
-      if (!this.listener || id <= this.next || this.streams.size >= 16) return this.close();
+      if (!this.listener || id <= this.next || this.streams.size >= relayChannels(true)) return this.close();
       this.next = id;
       this.listener(part, this.make(id));
       return;

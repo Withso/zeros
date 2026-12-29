@@ -8,7 +8,7 @@
   "invalid-request", "unknown-operation", "unknown-workspace", "binding-changed", "wrong-request",
   "wrong-kind", "wrong-turn", "stale-resolver", "wrong-workspace", "invalid-params", "invalid-response",
   "outcome-unknown", "failed", "repository-unavailable", "notice-unavailable", "uncertain",
-  "not-admitted", "not-connected", "no-answer", "superseded", "unreachable", "relay-allowance-used",
+  "not-admitted", "not-connected", "no-answer", "superseded", "unreachable", "relay-allowance-used", "relay-full",
   "relay-disconnected", "relay-protocol-error", "device-key-changed", "host-not-running",
   "access-revoked", "access-expired", "permissions-changed", "not-set-up", "disconnected"
 ]
