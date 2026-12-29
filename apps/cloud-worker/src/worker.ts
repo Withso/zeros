@@ -1146,7 +1146,7 @@ export class CloudWorker {
           }
         }
         return reply;
-      }, (chatId, version) => this.history?.acknowledgeChatEdit(chatId, version));
+      }, (chatId, version) => this.history?.acknowledgeChatEdit(chatId, version), config.botParent?.chatId);
       const inbox = this.promptInbox;
       if (config.botParent) inbox.resume("parent-configuration");
       // The negotiated cadence applies from the inbox's first poll, not from the next configuration.

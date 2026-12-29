@@ -116,6 +116,12 @@ export function createBotRoutes(deps: BotRouteDeps): Hono {
       const accepted = await conversations.send(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")), key, text, choice);
       return c.json(accepted, 202);
     });
+    app.post(`${messages}/:turn/retry`, write, limit, async c => {
+      parse(z.strictObject({}), await c.req.json().catch(() => null));
+      const accepted = await conversations.retryAnswer(parse(uuid, c.req.param("org")), c.get("user"), parse(uuid, c.req.param("id")),
+        parse(uuid, c.req.param("turn")));
+      return c.json(accepted, 202);
+    });
     const queue = `${root}/:id/queue/:itemId`;
     for (const action of ["edit", "remove", "send"] as const) {
       app.on(action === "send" ? "POST" : action === "edit" ? "PATCH" : "DELETE", action === "send" ? queue + "/send" : queue,

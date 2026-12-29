@@ -56,7 +56,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
       { token, boot, features: features + ",history-batch-v1,turn-events-v1" });
     const answer = () => worker("bot-reply", { ...delivery, chatId, text: "Verified" });
     const finish = (state = "completed") => worker("prompts/outcome", { userMessageId, dispatchId, state });
-    return { id, answer, finish, batch };
+    return { id, answer, finish, batch, boot, token, dispatchId, userMessageId };
   }
 
   it("lists only with the Personal switch and an internal owner", async () => {
@@ -300,6 +300,20 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
     expect((await submit()).status).toBe(200);
     expect(await sent()).toBe(1);
     expect((await history(path)).queue).toEqual([]);
+  });
+
+  it("records a refused login when Pro ends during a Bot answer without leaving work running", async () => {
+    const path = await make();
+    const { boot, token, dispatchId, userMessageId } = await running(path);
+    await expire();
+    const response = await f.worker("prompts/outcome", { dispatchId, userMessageId, state: "failed" },
+      { boot, token, botFailureReason: "auth-required" });
+    expect(response.status).toBe(200);
+    expect(await history(path)).toMatchObject({ activity: "failed", retryMessageId: null,
+      messages: [{ status: "failed", failureReason: "auth-required" }] });
+    expect((await post(path + "/messages/" + userMessageId + "/retry", {})).status).toBe(403);
+    await renew();
+    expect((await history(path)).retryMessageId).toBe(userMessageId);
   });
 
   it("shows a refused late answer as failed and never auto-sends on replay after renewal", async () => {

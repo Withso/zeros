@@ -103,12 +103,13 @@ export async function executionFixture(pool: pg.Pool, options: { releaseDefaults
   await pool.query("UPDATE cloud_v2_workspaces SET state='starting',boat_sandbox_id='bx_fixture1234' WHERE id=$1", [seed.workspace.id]);
   const token = await cp.store.rotateWorkerToken(seed.workspace.id), boot = randomUUID();
   // Like the worker's fetch, a body carries its Content-Length (history routes read the session first without one).
-  const worker = (path: string, body?: unknown, options: { features?: string; token?: string; boot?: string; method?: string; reuseContextId?: string; gzip?: boolean } = {}) => {
+  const worker = (path: string, body?: unknown, options: { botFailureReason?: string; features?: string; token?: string; boot?: string; method?: string; reuseContextId?: string; gzip?: boolean } = {}) => {
     const json = body === undefined ? undefined : JSON.stringify(body);
     const payload = json !== undefined && options.gzip ? gzipSync(json) : json;
     return app.request(`/v2/cloud/worker/${path}`, {
       method: options.method ?? "POST", headers: { authorization: `Bearer ${options.token ?? token}`, "x-zeros-worker-boot": options.boot ?? boot,
         "x-zeros-worker-features": options.features ?? features,
+        ...(options.botFailureReason ? { "x-zeros-bot-failure-reason": options.botFailureReason } : {}),
         ...(options.reuseContextId ? { "x-zeros-turn-context": options.reuseContextId } : {}),
         ...(options.gzip ? { "content-encoding": "gzip" } : {}),
         ...(payload === undefined ? {} : { "content-type": "application/json", "content-length": String(Buffer.byteLength(payload)) }) },
