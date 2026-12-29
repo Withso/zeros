@@ -3,16 +3,17 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { waitingFile } from "../../../../../../scripts/internal-release/exchange-files.mjs";
+import { addExchangeList, waitingFile } from "../../../../../../scripts/internal-release/exchange-files.mjs";
+import { startExchanges } from "../exchange-schedule";
 import { candidate, stageExchange, stageInstallationFile } from "../installation-exchange";
 
-const hook = vi.hoisted(() => ({ beforeRead: undefined as (() => void) | undefined }));
+const hook = vi.hoisted(() => ({ beforeRead: undefined as ((file: unknown) => void) | undefined }));
 vi.mock("node:fs", async load => {
   const fs = await load<typeof import("node:fs")>();
   return { ...fs, readFileSync: (...args: Parameters<typeof fs.readFileSync>) => {
     const run = hook.beforeRead;
     hook.beforeRead = undefined;
-    run?.();
+    run?.(args[0]);
     return fs.readFileSync(...args);
   } };
 });
@@ -123,4 +124,29 @@ links("downloads again instead of reusing a waiting link", async () => {
   await expect(stageExchange(root, [file], Buffer.from("release"), load, 100_000_000)).rejects.toThrow("offline");
   expect(existsSync(waiting)).toBe(false);
   expect(readFileSync(other, "utf8")).toBe(contents);
+});
+
+it.runIf(process.platform === "linux")("starts the services again only with the program that was checked", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
+  const { root } = folder(), dir = join(root, "build-1"), launch = vi.fn();
+  mkdirSync(dir);
+  for (const name of ["zeros.cjs", "node", "manager.cjs", "NODE-LICENSE", "zeros", "release.json"]) {
+    writeFileSync(join(dir, name), name);
+    if (name !== "manager.cjs") writeFileSync(join(root, name), name);
+  }
+  addExchangeList(dir, process.platform, true);
+  const program = join(root, waitingFile("manager.cjs")), copy = join(root, waitingFile("restart-program"));
+  // The first read by its name comes after the check.
+  const swap = (file: unknown) => { if (file === program) writeFileSync(program, "another one"); else hook.beforeRead = swap; };
+  hook.beforeRead = swap;
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  onTestFinished(() => { said.mockRestore(); });
+  const stop = startExchanges({ installation: { root, version: 1 }, idle: () => true, quiet: async () => true, managed: () => true },
+    async () => async name => Buffer.from(name), launch);
+  await vi.advanceTimersByTimeAsync(60_000);
+  stop?.();
+  expect(readFileSync(program, "utf8")).toBe("another one");
+  expect(existsSync(copy) && readFileSync(copy, "utf8") === "another one").toBe(false);
+  expect(launch).not.toHaveBeenCalled();
 });
