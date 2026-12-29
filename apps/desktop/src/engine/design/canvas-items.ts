@@ -169,8 +169,55 @@ function drawnItemIndex(stored: readonly unknown[], issues: readonly DesignCanva
     !!entry && typeof entry === "object" && (entry as { id?: unknown }).id === id);
 }
 
+/** Puts an item on a page of `canvas`, in place of the one with its id, or throws
+ * and changes nothing. Fields of the stored entry that are not the item's own
+ * are kept. */
+export function placeDesignCanvasItem(canvas: CanvasDocument, page: CanvasPage, item: object): DesignCanvasItem {
+  const problem = designCanvasItemInputProblem(item);
+  if (problem) throw new DesignCanvasItemError(problem);
+  const requested = item as Record<string, unknown>;
+  const stored = pageItemsForWrite(page);
+  const id = requested.id === undefined ? newItemId(canvas) : requested.id as string;
+  const drawn = readDesignCanvasItems(canvas).get(page.id)!;
+  const index = requested.id === undefined ? -1 : drawnItemIndex(stored, drawn.issues, id);
+  if (requested.id !== undefined) {
+    const current = drawn.items.find((item) => item.id === id);
+    if (index < 0 || !current)
+      throw new DesignCanvasItemError("That item is not on this page any more. Refresh before editing it.");
+    if (current.kind !== requested.kind) throw new DesignCanvasItemError("An item keeps its kind.");
+  }
+  // Authored extras survive; the item's own fields come from the request.
+  const kept = index < 0 ? {} : Object.fromEntries(Object.entries(stored[index] as Record<string, unknown>)
+    .filter(([key]) => !ITEM_FIELDS.has(key)));
+  const entry = { ...kept, ...requested, id };
+  const next = index < 0 ? [...stored, entry] : stored.map((value, position) => position === index ? entry : value);
+  // The written page must still draw this item: caps and ids hold.
+  const check = readDesignCanvasItems({ ...canvas, pages: (canvas.pages ?? []).map((candidate) =>
+    candidate === page ? { ...candidate, items: next } : candidate) }).get(page.id)!;
+  const written = check.items.find((item) => item.id === id);
+  if (!written) {
+    const issue = check.issues.find((candidate) => candidate.id === id || candidate.kind === "limit");
+    throw new DesignCanvasItemError(issue?.kind === "limit"
+      ? `A page holds at most ${DESIGN_CANVAS_ITEM_LIMITS.itemsPerPage} items and ${DESIGN_CANVAS_ITEM_LIMITS.textBytesPerPage / 1024} KiB of item text.`
+      : issue?.message ?? "The item cannot be placed.");
+  }
+  page.items = next;
+  return written;
+}
+
+export function removeDesignCanvasItem(canvas: CanvasDocument, page: CanvasPage, itemId: string): void {
+  const stored = pageItemsForWrite(page);
+  const drawn = readDesignCanvasItems(canvas).get(page.id)!;
+  if (!drawn.items.some((item) => item.id === itemId))
+    throw new DesignCanvasItemError("That item is not on this page any more. Refresh before deleting it.");
+  const index = drawnItemIndex(stored, drawn.issues, itemId);
+  const next = stored.filter((_, position) => position !== index);
+  if (next.length) page.items = next;
+  else delete page.items;
+}
+
 /** Create or replace one item on a page in one catalog write and one history
- * step. Fields of the stored entry that are not the item's own are kept. */
+ * step. */
 export async function putDesignCanvasItem(
   workspace: string,
   input: { pageId: unknown; item: unknown },
@@ -179,38 +226,11 @@ export async function putDesignCanvasItem(
   const pageId = designPageIdSchema.parse(input.pageId);
   const problem = designCanvasItemInputProblem(input.item);
   if (problem) throw new DesignCanvasItemError(problem);
-  const requested = input.item as Record<string, unknown>;
   return withDesignDocumentWrite(workspace, async () => {
     await initializeDesignDocumentUnlocked(workspace);
     const canvas = await readCanvas(workspace);
     const before = capture ? captureDesignCatalogPoint(workspace, canvas) : undefined;
-    const page = designPageForWrite(canvas, pageId);
-    const stored = pageItemsForWrite(page);
-    const id = requested.id === undefined ? newItemId(canvas) : requested.id as string;
-    const drawn = readDesignCanvasItems(canvas).get(page.id)!;
-    const index = requested.id === undefined ? -1 : drawnItemIndex(stored, drawn.issues, id);
-    if (requested.id !== undefined) {
-      const current = drawn.items.find((item) => item.id === id);
-      if (index < 0 || !current)
-        throw new DesignCanvasItemError("That item is not on this page any more. Refresh before editing it.");
-      if (current.kind !== requested.kind) throw new DesignCanvasItemError("An item keeps its kind.");
-    }
-    // Authored extras survive; the item's own fields come from the request.
-    const kept = index < 0 ? {} : Object.fromEntries(Object.entries(stored[index] as Record<string, unknown>)
-      .filter(([key]) => !ITEM_FIELDS.has(key)));
-    const entry = { ...kept, ...requested, id };
-    const next = index < 0 ? [...stored, entry] : stored.map((value, position) => position === index ? entry : value);
-    // The written page must still draw this item: caps and ids hold.
-    const check = readDesignCanvasItems({ ...canvas, pages: (canvas.pages ?? []).map((candidate) =>
-      candidate === page ? { ...candidate, items: next } : candidate) }).get(page.id)!;
-    const written = check.items.find((item) => item.id === id);
-    if (!written) {
-      const issue = check.issues.find((candidate) => candidate.id === id || candidate.kind === "limit");
-      throw new DesignCanvasItemError(issue?.kind === "limit"
-        ? `A page holds at most ${DESIGN_CANVAS_ITEM_LIMITS.itemsPerPage} items and ${DESIGN_CANVAS_ITEM_LIMITS.textBytesPerPage / 1024} KiB of item text.`
-        : issue?.message ?? "The item cannot be placed.");
-    }
-    page.items = next;
+    const written = placeDesignCanvasItem(canvas, designPageForWrite(canvas, pageId), input.item as object);
     await writeCanvas(workspace, canvas);
     publishDesignCatalogChange(workspace, before, canvas, [], capture);
     return written;
@@ -230,15 +250,7 @@ export async function deleteDesignCanvasItem(
     await initializeDesignDocumentUnlocked(workspace);
     const canvas = await readCanvas(workspace);
     const before = capture ? captureDesignCatalogPoint(workspace, canvas) : undefined;
-    const page = designPageForWrite(canvas, pageId);
-    const stored = pageItemsForWrite(page);
-    const drawn = readDesignCanvasItems(canvas).get(page.id)!;
-    if (!drawn.items.some((item) => item.id === itemId))
-      throw new DesignCanvasItemError("That item is not on this page any more. Refresh before deleting it.");
-    const index = drawnItemIndex(stored, drawn.issues, itemId);
-    const next = stored.filter((_, position) => position !== index);
-    if (next.length) page.items = next;
-    else delete page.items;
+    removeDesignCanvasItem(canvas, designPageForWrite(canvas, pageId), itemId);
     await writeCanvas(workspace, canvas);
     publishDesignCatalogChange(workspace, before, canvas, [], capture);
     return { id: itemId };
