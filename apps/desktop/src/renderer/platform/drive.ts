@@ -25,6 +25,8 @@ function operation<K extends keyof DriveOperations>(name: K) {
   };
 }
 export const drive = {
+  chatChanges: operation("chatChanges"),
+  undoChange: operation("undoChange"),
   get: operation("get"),
   list: operation("list"),
   bin: operation("bin"),

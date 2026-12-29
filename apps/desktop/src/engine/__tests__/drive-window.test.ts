@@ -198,3 +198,28 @@ it("coalesces counter notifications with a trailing edge", async () => {
     stop();
   }
 });
+
+it("pins root instructions only once, then pages by most recent change and searches by name", async () => {
+  await save("AGENTS.md");
+  await save("MEMORY.md");
+  for (let i = 0; i < 201; i++) await save("file" + i);
+  await save("sub/MEMORY.md");
+  const page = await call("list");
+  expect(page).toMatchObject({
+    pinned: [{ path: "MEMORY.md" }, { path: "AGENTS.md" }],
+    files: { length: 200, 0: { path: "sub/MEMORY.md" }, 1: { path: "file200" } },
+  });
+  expect(await call("list", { page: 1 })).toMatchObject({ files: [{ path: "file1" }, { path: "file0" }] });
+  expect(await call("list", { search: "memory" })).toMatchObject({
+    files: [{ path: "MEMORY.md" }, { path: "sub/MEMORY.md" }],
+  });
+});
+it("counts a bin group across pages", async () => {
+  const files = [];
+  for (let i = 0; i < 201; i++) {
+    const v = await save("file" + i);
+    files.push({ fileId: v.file_id, versionId: v.id });
+  }
+  await call("delete", { files });
+  expect(await call("bin", { page: 1 })).toMatchObject({ files: [{ groupCount: 201 }] });
+});
