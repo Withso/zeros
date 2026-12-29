@@ -2605,27 +2605,28 @@ export class CloudV2Store {
     return Boolean(result.rowCount);
   }
 
-  /** Retention S2: the next due maintenance wake, deadline-first, within the shared budget of machine
-   * starts (wakes and backup forks). Due: a sleeping workspace 10 days (plus a stable 0–12 h spread)
-   * after its machine last stopped (a person's stop or a wake's, whichever is later; greatest() skips
-   * a null); an archived one on the same schedule, once per archive.
+  /** Retention S2: the next due maintenance wake, deadline-first. After 12 days a wake can exceed
+   * the shared budget of wakes and backup forks and still counts towards it. A sleeping workspace is
+   * due 10 days (plus a stable 0–12 h spread) after its machine last stopped (a person's stop or a
+   * wake's, whichever is later). An archived workspace is due once per archive on the same schedule.
    * A wake whose mark went stale (its step died) is taken over. Serialized so the budget is exact. */
   async claimMaintenanceWake(input: { attempt: string; perHour: number; perDay: number; staleMs: number; excludeIds?: readonly string[];
     freeStarts?: { allow(): Promise<boolean> } }):
-    Promise<(CloudV2LifecycleWorkspace & { maintenanceWake: { attempt: string; archived: boolean; urgent?: boolean; scrub?: ArchiveScrubMode } }) | null> {
+    Promise<(CloudV2LifecycleWorkspace & { maintenanceWake: { attempt: string; archived: boolean; urgent?: boolean; overBudget?: boolean; scrub?: ArchiveScrubMode } }) | null> {
     // Release both locks before asking Boat. A free quote still needs a fresh claim under both locks.
     const claim = (checkPrice: boolean) => withSystemTx(this.pool, async tx => {
       await tx.query("/* lock_purpose='cloud-v2-maintenance-claim' */ SELECT pg_advisory_xact_lock(hashtextextended('cloud-v2-maintenance-claim',0))");
       const budget = (await tx.query<{ hour: number; day: number }>(`SELECT
         count(*) FILTER (WHERE started_at > clock_timestamp() - interval '1 hour')::int AS hour, count(*)::int AS day
         FROM cloud_v2_maintenance_wakes WHERE started_at > clock_timestamp() - interval '1 day'`)).rows[0]!;
-      if (budget.hour >= input.perHour || budget.day >= input.perDay) return null;
+      const overBudget = budget.hour >= input.perHour || budget.day >= input.perDay;
       const due = (await tx.query<{ id: string; maintenance_attempt: string | null; urgent: boolean }>(
         `SELECT w.id, w.maintenance_attempt, greatest(w.machine_stopped_at, w.stopped_at) + interval '12 days' <= clock_timestamp() AS urgent
          ${cloudV2MaintenanceWakeDue(SqlFragment.integer(input.staleMs, 0, Number.MAX_SAFE_INTEGER)).text}
            AND NOT (w.id = ANY($1::uuid[]))
          ORDER BY greatest(w.machine_stopped_at, w.stopped_at) LIMIT 1 FOR UPDATE SKIP LOCKED`, [input.excludeIds ?? []])).rows[0];
-      if (!due) return null;
+      // Oldest eligible stop first. If it can wait, so can every later one.
+      if (!due || (overBudget && !due.urgent)) return null;
       if (checkPrice && !due.urgent) return "check" as const;
       if (due.maintenance_attempt) await tx.query(`UPDATE cloud_v2_maintenance_wakes SET outcome='failed', finished_at=clock_timestamp()
         WHERE attempt=$1 AND finished_at IS NULL`, [due.maintenance_attempt]);
@@ -2641,7 +2642,8 @@ export class CloudV2Store {
         SELECT id, $2, 'wake', greatest(machine_stopped_at, stopped_at) + interval '14 days' FROM cloud_v2_workspaces WHERE id=$1`, [due.id, input.attempt]);
       const row = rows[0]!;
       return { ...lifecycleWorkspace(row), maintenanceWake: { attempt: input.attempt, archived: row.archived_at !== null,
-        ...(input.freeStarts && due.urgent ? { urgent: true } : {}), ...(row.scrub_mode ? { scrub: row.scrub_mode } : {}) } };
+        ...(input.freeStarts && due.urgent ? { urgent: true } : {}), ...(overBudget ? { overBudget: true } : {}),
+        ...(row.scrub_mode ? { scrub: row.scrub_mode } : {}) } };
     });
     const due = await claim(!!input.freeStarts);
     if (due !== "check") return due;

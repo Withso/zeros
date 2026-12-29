@@ -1342,6 +1342,32 @@ d("cloud v2 retention", () => {
       expect(warnings.some(line => line.includes("day 12"))).toBe(true);
     });
 
+    it.each(["hour", "day"])("a full %s waits on day 11 but counts an urgent wake on day 12", async period => {
+      await sleeping(11);
+      const limits = period === "hour" ? { maintenancePerHour: 1, maintenancePerDay: 9 } : { maintenancePerHour: 9, maintenancePerDay: 1 };
+      const allow = vi.fn(async () => false);
+      if (period === "day") boat.freeStarts = { allow };
+      await pool.query("INSERT INTO cloud_v2_maintenance_wakes (workspace_id, attempt, kind) VALUES ($1, $2, 'backup_fork')", [id, randomUUID()]);
+      await lifecycle(limits).tick();
+      expect(resumes()).toEqual([]);
+      expect(await wakes()).toHaveLength(1);
+      await earlier(DAY);
+      await lifecycle(limits).tick();
+      expect(resumes()).toHaveLength(1);
+      expect(await wakes()).toMatchObject([{ kind: "backup_fork" }, { kind: "wake", outcome: "stopped" }]);
+      expect(allow).not.toHaveBeenCalled();
+      expect(warnings.filter(line => line.includes("day 12"))).toEqual([expect.stringContaining(
+        period === "day" ? "start price and maintenance budget" : "maintenance budget")]);
+      // With the original charge gone, the urgent wake alone still holds a due backup.
+      await pool.query("DELETE FROM cloud_v2_maintenance_wakes WHERE kind='backup_fork'");
+      await pool.query("UPDATE cloud_v2_workspaces SET backup_probe='unknown', retention_started_at=stopped_at WHERE id=$1", [id]);
+      const claim = () => store.claimCheckpointRetry({ leaseMs: 1000, firstDelayMs: 0, windowMs: 14 * DAY,
+        retention: { forksPerHour: 10, maintenance: { perHour: limits.maintenancePerHour, perDay: limits.maintenancePerDay } } });
+      expect(await claim()).toBeNull();
+      await pool.query("UPDATE cloud_v2_maintenance_wakes SET started_at=started_at-interval '25 hours' WHERE kind='wake'");
+      expect(await claim()).toMatchObject({ id });
+    });
+
     it("free starts never holds a person's wake", async () => {
       await sleeping(10.6);
       const allow = vi.fn(async () => false);
@@ -1656,7 +1682,7 @@ d("cloud v2 retention", () => {
       expect(resumes()).toHaveLength(1);
     });
 
-    it("works a switch-on backlog larger than a day's budget deadline-first, and reports what it cannot reach", async () => {
+    it("works an urgent backlog larger than a day's budget one at a time, oldest first", async () => {
       // 12 sleeping workspaces whose machines Boat should delete within the next 12 to 24 hours; nothing
       // on them needs a backup, so the whole budget goes to wakes.
       const others: { id: string; vm: string; days: number }[] = [];
@@ -1674,12 +1700,13 @@ d("cloud v2 retention", () => {
       const realResume = boat.resume.bind(boat);
       boat.resume = async (sandbox, ttl) => { order.push(sandbox); return realResume(sandbox, ttl); };
       const running = lifecycle({ maintenancePerDay: 5, maintenancePerHour: 5 });
-      for (let scan = 0; scan < 20; scan++) await running.tick();
-      // Only the day's budget, the nearest deletions first.
-      expect(order).toEqual([...others].sort((a, b) => b.days - a.days).slice(0, 5).map(entry => entry.vm));
-      expect(Number((await pool.query("SELECT count(*) AS n FROM cloud_v2_maintenance_wakes")).rows[0].n)).toBe(5);
-      // One summary line an hour, written after the first wake: 4 more fit today's budget, and the 7
-      // after them cannot be reached before Boat deletes them.
+      const oldest = others.sort((a, b) => b.days - a.days).map(entry => entry.vm);
+      for (let scan = 0; scan < oldest.length; scan++) {
+        await running.tick();
+        expect(order).toEqual(oldest.slice(0, scan + 1));
+      }
+      expect(Number((await pool.query("SELECT count(*) AS n FROM cloud_v2_maintenance_wakes")).rows[0].n)).toBe(12);
+      // The summary still estimates how many need the exception to the normal budget.
       const summaries = warnings.filter(line => line.startsWith("[cloud-v2] maintenance backlog:"));
       expect(summaries).toHaveLength(1);
       expect(summaries[0]).toMatch(/11 due, 11 past due by 2 days, 7 beyond the budget before Boat's expected deletion/);
@@ -2848,11 +2875,10 @@ d("cloud v2 retention", () => {
     describe("alerts", () => {
       it("alerts a missed wake once per stop, and again after a new stop", async () => {
         await stop();
-        // No wake can run: the maintenance budget is spent.
+        // The first wake can run. Its one-hour cooldown prevents another wake on the re-aged stop below.
         await pool.query("UPDATE cloud_v2_workspaces SET stopped_at=stopped_at - interval '12 days 1 hour', retention_started_at=retention_started_at - interval '13 days' WHERE id=$1", [id]);
         const alerts = () => errors.filter(line => line.startsWith("[cloud-v2] missed maintenance wake:"));
         await lifecycle({ maintenancePerDay: 1, maintenancePerHour: 1 }).tick();
-        // (The wake itself may run once; block any more and re-age the stop.)
         await pool.query("UPDATE cloud_v2_workspaces SET machine_stopped_at=NULL, stopped_at=clock_timestamp() - interval '12 days 1 hour', missed_wake_alerted_at=NULL WHERE id=$1", [id]);
         await pool.query("INSERT INTO cloud_v2_maintenance_wakes (workspace_id, attempt, kind) SELECT $1, gen_random_uuid(), 'backup_fork' FROM generate_series(1, 5)", [id]);
         errors.length = 0;

@@ -1423,8 +1423,11 @@ export class CloudV2Lifecycle {
       perHour: this.deps.maintenancePerHour ?? CLOUD_V2_MAINTENANCE_PER_HOUR,
       perDay: this.deps.maintenancePerDay ?? CLOUD_V2_MAINTENANCE_PER_DAY, staleMs: CLOUD_V2_MAINTENANCE_STALE_MS, excludeIds: [...this.inFlight.keys()] });
     if (!row) return false;
-    if (row.maintenanceWake.urgent) this.deps.logger?.warn(
-      `[cloud-v2] day 12 maintenance wake proceeds regardless of start price workspace=${row.id.slice(0, 8)}`);
+    const { urgent, overBudget } = row.maintenanceWake;
+    if (urgent || overBudget) {
+      const bypassed = [urgent && "start price", overBudget && "maintenance budget"].filter(Boolean).join(" and ");
+      this.deps.logger?.warn(`[cloud-v2] day 12 maintenance wake proceeds regardless of ${bypassed} workspace=${row.id.slice(0, 8)}`);
+    }
     const vm = row.boatSandboxId!, start = this.deps.now?.() ?? Date.now();
     const asked = row.maintenance ? Date.parse(row.maintenance.startedAt) : start;
     let resumeMs: number | undefined;
@@ -1599,9 +1602,7 @@ export class CloudV2Lifecycle {
     }
   }
 
-  /** Once an hour: how far the maintenance budget is from what is due. A workspace the budget cannot
-   * reach before Boat's expected deletion falls back to its last backup or checkpoint, as today; that
-   * is one summary line, not an alert each. */
+  /** Once an hour: estimate how many machines need the day-12 exception to the normal budget. */
   private async reportBacklog(now: number): Promise<void> {
     if (now < this.nextBacklogReport) return;
     this.nextBacklogReport = now + 60 * 60_000;
@@ -1617,7 +1618,7 @@ export class CloudV2Lifecycle {
     emitCloudV2Timing(this.deps.timing, { workspaceId: "-", phase: "maintenance_backlog", durationMs: 0,
       due: backlog.due, overdue: backlog.overdue, expired: backlog.expired, unreachable });
     if (unreachable || backlog.overdue) this.deps.logger?.warn(`[cloud-v2] maintenance backlog: ${backlog.due} due, ${backlog.overdue} past due by 2 days, `
-      + `${unreachable} beyond the budget before Boat's expected deletion (they restore from their last backup or checkpoint)`);
+      + `${unreachable} beyond the budget before Boat's expected deletion (wakes can exceed the budget from day 12)`);
   }
 
   /** Retention's stop: switches the worker service off and verifies it, then
