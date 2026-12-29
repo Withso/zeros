@@ -13,8 +13,10 @@ export async function setupNotice(setups: WorkspaceSetup[], previous: readonly s
     if (previous.includes(key)) continue;
     if (status.state === "running") { running.push(name); continue; }
     const subject = several ? `Setup for ${name}` : "Workspace setup";
-    if (status.state === "succeeded") finished.push(`${subject} finished.`);
-    else if (status.state === "interrupted") finished.push(`${subject} was interrupted.`);
+    if (status.state === "succeeded") {
+      // An old success only closes the wait in a chat that heard about this exact run.
+      if (previous.includes(JSON.stringify([name, status.startedAt, "running"]))) finished.push(`${subject} finished.`);
+    } else if (status.state === "interrupted") finished.push(`${subject} was interrupted.`);
     else {
       const code = status.exitCode == null ? "" : ` with exit code ${status.exitCode}`;
       const tail = await setup.output(3, 1024);
@@ -28,7 +30,7 @@ export async function setupNotice(setups: WorkspaceSetup[], previous: readonly s
     const subject = several ? `Setup for ${running.join(", ")}` : "The setup script of this workspace";
     finished.push(`${subject} is still running. Reading and editing files is fine. Wait for it before you run tests or install packages. Read its output with GetTerminalOutput using source \`setup\`.`);
   }
-  return finished.length ? { text: finished.join(" "), keys } : undefined;
+  return keys.some(key => !previous.includes(key)) ? { text: finished.join(" "), keys } : undefined;
 }
 
 export async function setupOutput(setups: WorkspaceSetup[], maxLines: number, several: boolean) {

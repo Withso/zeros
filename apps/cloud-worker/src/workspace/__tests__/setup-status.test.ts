@@ -101,9 +101,13 @@ it("reports an interrupted setup and a fresh manual run separately, and stays qu
   await mkdir(f.statusDirectory);
   await writeFile(f.statusPath, JSON.stringify({ workspaceId: config.workspace.id, state: "running", startedAt: new Date(1000).toISOString() }));
   expect(await f.setup.agentStatus()).toMatchObject({ state: "interrupted", startedAt: 1000 });
+  const interrupted = await setupNotice([f.setup], [], false);
+  expect(interrupted?.text).toContain("interrupted");
+  expect(await setupNotice([f.setup], interrupted!.keys, false)).toBeUndefined();
   const next = await f.setup.rerun(1000);
   await f.setup.done();
   expect(await f.setup.agentStatus()).toMatchObject({ state: "succeeded", startedAt: next.startedAt });
+  expect((await setupNotice([f.setup], interrupted!.keys, false))?.text).toBe("");
   const empty = await fixture({ script: "" });
   empty.setup.start(true);
   await empty.setup.done();
@@ -127,11 +131,16 @@ it("names the repository still running and shares the setup output limit without
     await vi.waitFor(async () => expect((await setupOutput(both, 4, true))?.lines)
       .toEqual(["[demo/first]", "ready", "[demo/second]", "building"]));
     const first = await setupNotice(both, [], true);
-    expect(first?.text).toMatch(/demo\/first finished.*demo\/second is still running/);
+    expect(first?.text).toMatch(/^Setup for demo\/second is still running/);
+    expect(first?.text).not.toContain("first");
     expect(await setupNotice(both, first!.keys, true)).toBeUndefined();
     expect(await setupOutput(both, 1, true)).toEqual({ lines: ["[demo/second] building"], truncated: true });
     finish();
     await b.settled;
     expect((await setupNotice(both, first!.keys, true))?.text).toBe("Setup for demo/second finished.");
+    const late = await setupNotice(both, [], true);
+    expect(late?.text).toBe("");
+    expect(late?.keys).toHaveLength(2);
+    expect(await setupNotice(both, late!.keys, true)).toBeUndefined();
   } finally { finish(); }
 });

@@ -1749,7 +1749,7 @@ export class Agents {
               const forDriver = <T extends { type: string }>(content: T[]) => {
                 if (!notice) return content;
                 void this.store.update(route.chatId, draft => { draft.setupNotices = notice.keys; }).catch(() => {});
-                return [{ type: "text" as const, text: notice.text }, ...content];
+                return notice.text ? [{ type: "text" as const, text: notice.text }, ...content] : content;
               };
               // Stop can arrive while the pre-turn snapshot is being captured.
               if (route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };
