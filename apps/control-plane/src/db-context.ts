@@ -72,6 +72,9 @@ const organizationPlans = new WeakMap<object, boolean>();
 export function configureOrganizationPlans(pool: object, enabled: boolean) {
   organizationPlans.set(pool, enabled);
 }
+export function organizationPlansEnabled(pool: object): boolean {
+  return organizationPlans.get(pool) === true;
+}
 
 // The account and staff operators also run from release, preview and rehearsal commands.
 // Apply the switch here so an independently opened pool cannot omit it on a benefit write.
@@ -116,7 +119,7 @@ export const DATABASE_CONTEXT_STATEMENTS: ReadonlySet<string> = new Set(
       }))]));
 export function configuredDatabaseContext(pool: object, context: string): string {
   const owned = personalDatabaseContext(ownershipDatabaseContext(context, ownership.has(pool)), personal.has(pool));
-  const settings = planDatabaseContext(owned, organizationPlans.get(pool) === true);
+  const settings = planDatabaseContext(owned, organizationPlansEnabled(pool));
   const configured = open.has(pool) ? openDatabaseContext(settings) : settings;
   return paused.has(pool) ? pausedDatabaseContext(configured) : configured;
 }

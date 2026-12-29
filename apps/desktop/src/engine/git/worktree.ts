@@ -21,6 +21,7 @@ import path from "node:path";
 import { driveFolders } from "../drive/folders";
 import { archiveContext, bringContextBack, deleteArchivedContext } from "../files/archived-contexts";
 import { ArchiveInspection } from "./archive-loss";
+import { abandonArchive, archiveHash, followArchiveQuestion, forgetArchiveScript, prepareArchive } from "./archive-script-question";
 import { removalChangeCount } from "./diff";
 import { writeGitTemporaryFile } from "./git-temporary";
 
@@ -41,6 +42,7 @@ import {
   runWorktreeRegistryMutation,
   withWorktreeRegistryLock,
 } from "./worktree-registry";
+import { clearLeftIndexLocks, makingCheckout, refreshIndexLater, stopIndexRefresh } from "./index-refresh";
 import { isConflictEntry, parsePorcelainZ } from "./porcelain";
 import {
   allocatedNameSuffix,
@@ -377,7 +379,9 @@ function withWorkspaceLifecycleFlight<T>(
       }),
     );
   }
-  const promise = run().finally(() => {
+  // Its Git must not work in a folder that is about to go.
+  const refresh = operation === "create" ? undefined : stopIndexRefresh(workspaceId);
+  const promise = (refresh ? refresh.then(run) : run()).finally(() => {
     if (workspaceLifecycleFlights.get(workspaceId)?.promise === promise) {
       workspaceLifecycleFlights.delete(workspaceId);
     }
@@ -1735,7 +1739,7 @@ export function createWorkspace(
     const root = normalizePathForCompare(path.resolve(input.repoRoot));
     if (repairingRepositories.has(root))
       return Promise.reject(new GitError({ code: "VALIDATION_FAILED", message: "Workspace lifecycle operation in progress" }));
-    const pending = withGitActivity(() => createWorkspaceInner(input, internal), () => path.join(realpathSync(input.repoRoot), ".git"));
+    const pending = withGitActivity(() => makingCheckout(() => createWorkspaceInner(input, internal)), () => path.join(realpathSync(input.repoRoot), ".git"));
     creatingWorkspaces.set(pending, root);
     return pending.finally(() => creatingWorkspaces.delete(pending));
   };
@@ -2263,6 +2267,7 @@ async function createWorkspaceInner(
       `(base=${tBase - tStart}ms, add=${tAdd - tBase}ms, ` +
       `seed-scan=${tSeeds - tAdd}ms, hooks=${tEnd - tSeeds}ms)`,
   );
+  if (placement === "local") refreshIndexLater(workspaceId, workspacePath);
 
   return {
     workspaceId,
@@ -2331,6 +2336,7 @@ export async function recoverWorkspaceLifecycleEntry(
   row: Workspace,
   repoTaskBoundaryFactory?: RepoTaskBoundaryFactory,
 ): Promise<void> {
+  await clearLeftIndexLocks([row.repoRoot]);
   switch (entry.operation) {
     case "create": {
       const targetPath = entry.targetPath ?? entry.sourcePath;
@@ -2993,13 +2999,11 @@ async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions, inspecti
   return head;
 }
 
-// An unanswered question must never be a durable instruction to delete a checkout.
-const completedHooks = new Map<string, { command: string; names: string[] }>();
-
 // The renderer asks just before starting Archive. Consume that walk once, never its answer.
 const archiveChecks = new Map<string, { path: string; at: number; inspection: ArchiveInspection }>();
 
 export async function checkWorkspaceArchive(opts: ArchiveOptions, running?: ArchiveInspection) {
+  const onQuestion = followArchiveQuestion(opts);
   if (!running) archiveChecks.delete(opts.workspaceId);
   const inspection = running ?? new ArchiveInspection();
   const ws = getWorkspace(opts.workspaceId);
@@ -3015,7 +3019,7 @@ export async function checkWorkspaceArchive(opts: ArchiveOptions, running?: Arch
         // on the path to Undo. The checkpoint still enumerates every configured match.
         const scan = hasEnv || [ws.path, ws.repoRoot].some(root => resolvePatternSource(root, ws.repoRoot).source !== "default");
         return [...(scan ? await workspaceFilesToCopy(ws) : []), ...readProvisionPaths(ws.id)];
-      });
+      }).catch(onQuestion);
     }
     await archiveBranchPolicy(ws, opts, inspection);
     if (!running) {
@@ -3449,7 +3453,9 @@ async function archiveWorkspaceInner(
           : []),
       ]),
     ];
-    const omissions = opts.mergedPullRequest ? {} : await inspection.check(ws, opts, async () => archiveIncludePaths);
+    const omissions = opts.mergedPullRequest ? {} : await inspection
+      .check(ws, opts, async () => archiveIncludePaths)
+      .catch(followArchiveQuestion(opts));
     backupWorkspaceSettings(ws.id, ws.path);
     contextMs += Date.now() - contextStartedAt;
     const archiveSnapshot = await snapshotWorkingTree(
@@ -3526,16 +3532,16 @@ async function archiveWorkspaceInner(
     // Keep the previous verified archive pinned until the new checkpoint has a
     // durable owner. A database failure retains both the live files and the
     // previous recovery point; the pending ref also protects the new capture.
-    beginWorkspaceLifecycle(journal, {
-      stashRef: null,
-      archivedHead,
-      archiveSnapshot,
-    });
+    prepareArchive(opts, journal);
     ws = getWorkspace(ws.id);
     checkpointMs += Date.now() - checkpointStartedAt;
   }
 
   const confirmed = journal.payload.confirmedSubmodules;
+  const previous = journal.payload.archiveHook as ReturnType<typeof resolveArchiveScript> | undefined;
+  const answered = journal.payload.answeredArchiveCommandHash;
+  let completed = typeof answered === "string" && !previous ? answered : undefined;
+  if (previous?.command && journal.payload.archiveHookCompleted === true) completed = archiveHash(previous.command);
   const recheck = async (included?: string[]) => {
     try {
       return await inspection.check(ws, {
@@ -3545,13 +3551,7 @@ async function archiveWorkspaceInner(
           (Array.isArray(confirmed) ? confirmed.filter((name): name is string => typeof name === "string") : undefined),
       }, included && (async () => included), !!included);
     } catch (error) {
-      clearWorkspaceLifecycle(ws.id);
-      const names = isGitError(error) && error.context?.unsavedSubmodules;
-      const hook = journal?.payload.archiveHook as ReturnType<typeof resolveArchiveScript> | undefined;
-      if (Array.isArray(names) && hook?.command && journal?.payload.archiveHookCompleted) {
-        completedHooks.set(ws.id, { command: hook.command, names });
-        if (completedHooks.size > 200) completedHooks.delete(completedHooks.keys().next().value!);
-      }
+      abandonArchive(opts, error, completed);
       throw error;
     }
   };
@@ -3567,10 +3567,8 @@ async function archiveWorkspaceInner(
     const hook = resolveArchiveScript(ws.path);
     archiveScriptSkipped = !!hook.command && opts.runScript === null;
     if (archiveScriptSkipped && hook.required) throw requiredArchiveScriptLeftOut(ws);
-    const done = completedHooks.get(ws.id);
-    completedHooks.delete(ws.id);
-    const answered = done && done.command === hook.command && done.names.every(name => opts.confirmedSubmodules?.includes(name));
-    if (!hook.command || archiveScriptSkipped || answered) {
+    if (completed && completed !== archiveHash(hook.command)) completed = undefined;
+    if (!hook.command || archiveScriptSkipped || completed) {
       sealWorkspaceArchiveCheckpoint(ws.id, {
         archiveSnapshot: journal.archiveSnapshot,
         archivedHead: journal.archivedHead,
@@ -3608,6 +3606,7 @@ async function archiveWorkspaceInner(
       } finally {
         hookMs += Date.now() - hookStartedAt;
       }
+      completed = archiveHash(hook.command);
       journal = { ...journal, payload: { ...journal.payload, archiveHookCompleted: true } };
       updateWorkspaceLifecycleDetails(ws.id, journal);
     }
@@ -3759,7 +3758,7 @@ async function archiveWorkspaceInner(
     stashRef: null,
     archivedHead: journal.archivedHead,
     archiveSnapshot: journal.archiveSnapshot,
-  });
+  }, () => forgetArchiveScript(ws.id));
   stagedWorktree?.commit();
   await driveFolders()?.release(ws.id);
   // Cleanup follows the DB commit. A crash here leaves only a stale app-data
@@ -4160,7 +4159,7 @@ export function restoreWorkspace(workspaceId: string): Promise<RestoreResult> {
   return withWorkspaceLifecycleFlight(workspaceId, "restore", async () => {
     const startedAt = Date.now();
     const timings: RestoreTimings = {};
-    const result = await restoreWorkspaceInner(workspaceId, false, timings);
+    const result = await makingCheckout(() => restoreWorkspaceInner(workspaceId, false, timings));
     console.log(
       `[worktree] restored ${workspaceId} in ${Date.now() - startedAt}ms ` +
         `(check=${timings.check ?? 0}ms, add=${timings.add ?? 0}ms, ` +
@@ -4601,7 +4600,7 @@ export function recoverMissingWorkspace(
             message:
               "No saved snapshot is available. Restore the original folder from Trash or a backup. Your chats and workspace record were kept.",
           });
-        return restoreWorkspaceInner(workspaceId, true);
+        return makingCheckout(() => restoreWorkspaceInner(workspaceId, true));
       }
       if (getWorkspaceLifecycle(ws.id))
         throw new GitError({
@@ -5202,6 +5201,7 @@ async function restoreWorkspaceInner(
       ...(targetBranch !== ws.branch ? { branch: targetBranch } : {}),
     },
     () => {
+      forgetArchiveScript(workspaceId);
       if (targetPath !== journal.sourcePath) {
         rebindChatsFolder(journal.sourcePath, targetPath, workspaceId);
       }
@@ -5244,6 +5244,7 @@ async function restoreWorkspaceInner(
   // Re-write the recovery seed (app-data; the worktree is fresh after `worktree add`).
   const refreshed = getWorkspace(workspaceId);
   writeWorktreeSeed(refreshed);
+  refreshIndexLater(workspaceId, targetPath);
   endPhase("finish");
   return {
     restoredAt,
@@ -5714,6 +5715,7 @@ export async function migrateWorktreesToNewRoot(
         continue;
       }
       await mkdir(path.dirname(newPath), { recursive: true });
+      await stopIndexRefresh(ws.id);
       await runWorktreeRegistryMutation(ws.repoRoot, [
         "worktree",
         "move",

@@ -78,7 +78,10 @@ export function githubClient(config: Pick<PromotionConfig, "repository" | "sourc
     const parent = await currentAlphaParent();
     return parent !== null && env.ZEROS_ALPHA_CI_FAST_PATH === "enabled";
   };
-  const fullChecks = () => Promise.all(REQUIRED_CI.map(async check => requiredCIEvidence(config, check.file, check.name,
+  // Other operator workflows also run on release branches. Keep their existing CI rule.
+  const releaseParent = `${config.repository}/.github/workflows/release.yml@refs/heads/${config.branch}`;
+  const candidate = env.GITHUB_WORKFLOW_REF === releaseParent ? { ...config, releaseBranch: config.branch } : config;
+  const fullChecks = () => Promise.all(REQUIRED_CI.map(async check => requiredCIEvidence(candidate, check.file, check.name,
     await read(`/actions/workflows/${check.file}/runs?head_sha=${config.sourceSha}&per_page=100`))));
   const requiredChecks = async () => await alphaFastPath() ? alphaRequiredChecks(config, read) : fullChecks();
   let admissionProof: { key: string; confirmed: Promise<void> } | undefined;

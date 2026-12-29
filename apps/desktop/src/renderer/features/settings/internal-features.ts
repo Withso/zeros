@@ -35,7 +35,6 @@ export type InternalFeature =
   | "resourceSummary"
   | "designGpuCanvas"
   | "newDesignTab"
-  | "releaseCandidates"
   | "remoteWorkspaces"
   | "remoteChatFocus"
   | "remoteUpdateDetails"
@@ -52,7 +51,6 @@ const KNOWN: ReadonlySet<string> = new Set<InternalFeature>([
   "resourceSummary",
   "designGpuCanvas",
   "newDesignTab",
-  "releaseCandidates",
   "remoteWorkspaces",
   "remoteChatFocus",
   "remoteUpdateDetails",
