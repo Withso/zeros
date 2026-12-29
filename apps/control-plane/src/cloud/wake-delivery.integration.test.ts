@@ -242,10 +242,34 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     expect(await hello()).toBe(true);
     const steps = await readySteps(now + 1_000);
     expect(steps.wake_command).toEqual({ reason, firstWaited: reason === "timeout" ? null : 3_000, secondWaited: 200,
-      ...(reason === "restart_failed" ? { restartFailure: "systemctl_exit_17" } : {}) });
+      ...(reason === "restart_failed" ? { restartFailure: "systemctl_exit_17", restartAttempts: 1, restartFirstExit: 17 } : {}) });
     expect(steps.runtime_install.waited).toBe(reason === "timeout" ? undefined : reason === "restart_failed" ? 200 : 3_200);
     expect(JSON.stringify({ steps, timings })).not.toContain("private/file");
   });
+
+  it.each(["combined", "separate"] as const)("retries two restart failures in one %s call and accepts hello immediately", async path => {
+    if (path === "separate") await pool.query("UPDATE cloud_v2_workspaces SET worker_route_url=NULL,worker_port_token=NULL WHERE id=$1", [id]);
+    vm.failRestarts(17, 5);
+    await look();
+    expect(calls).toEqual(path === "combined" ? ONE : TODAY);
+    expect(vm.starts()).toBe(1);
+    expect(vm.calls().filter(call => call === "restart zeros-worker.service")).toHaveLength(3);
+    expect(await hello()).toBe(true);
+    const steps = await readySteps();
+    expect(steps.token_delivery).toMatchObject({ attempts: 1, restart: "worked", restartAttempts: 3, restartFirstExit: 17 });
+    expect(steps.wake_command).toBeUndefined();
+  });
+
+  it("keeps the original restart count and first exit across a fallback", async () => {
+    vm.failRestarts(5, 7, 7, 7, 7, 7, 9);
+    await look();
+    expect(calls).toEqual(["resume", "one command", "install", "host", "sign-in"]);
+    expect(vm.starts()).toBe(1);
+    expect(await hello()).toBe(true);
+    const steps = await readySteps();
+    expect(steps.wake_command).toMatchObject({ reason: "restart_failed", restartAttempts: 6, restartFirstExit: 5 });
+    expect(steps.token_delivery).toMatchObject({ attempts: 2, restart: "worked", restartAttempts: 8, restartFirstExit: 5 });
+  }, 12_000);
 
   it("records the restart exit code, then recovers at the early check", async () => {
     vm.fail("restart zeros-worker.service");
@@ -257,7 +281,8 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
       expect(timings).toContainEqual(expect.objectContaining({ ...failed, phase: "token_delivery" }));
       await records.drain();
       const { rows } = await pool.query("SELECT steps FROM cloud_v2_start_records WHERE workspace_id=$1", [id]);
-      expect(rows[0].steps.token_delivery).toMatchObject(failed);
+      expect(rows[0].steps.wake_command).toMatchObject({ restartAttempts: 6, restartFirstExit: 1 });
+      expect(rows[0].steps.token_delivery).toMatchObject({ ...failed, restartAttempts: 12, restartFirstExit: 1 });
       vm.mend("restart zeros-worker.service");
       await vi.advanceTimersByTimeAsync(10_000);
       await vi.waitFor(async () => expect(await store.nextLifecycleDue()).toBe(0));
@@ -266,7 +291,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
       expect(await hello()).toBe(true);
       expect(await state()).toBe("running");
     } finally { vi.useRealTimers(); }
-  });
+  }, 18_000);
 
   it("cannot advance a poll if hello binds the boot during the read", async () => {
     const check = store.missingWorkerHello.bind(store);
@@ -293,7 +318,7 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     await pool.query("UPDATE cloud_v2_workspaces SET updated_at=clock_timestamp()-interval '11 minutes' WHERE id=$1", [id]);
     await look();
     expect(await store.get(id, user)).toMatchObject({ state: "failed", errorCode: "worker_boot_timeout" });
-  });
+  }, 18_000);
 
   it("takes the two commands when the worker did not say hello after the first", async () => {
     await look();
