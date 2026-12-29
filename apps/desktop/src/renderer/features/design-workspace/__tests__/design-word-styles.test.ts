@@ -66,7 +66,7 @@ describe("styling single words", () => {
     const text = open(`One <span data-oid="s" id="s" style="color: red; opacity: 0.5">two</span> three`, { s: { color: "red", opacity: "0.5" } });
     expect(html(style(text, "two", "color", "navy"))).toBe(`One <span data-oid="s" id="s" style="opacity: 0.5; color: navy">two</span> three`);
     const linked = open(`One <a data-oid="a" href="pricing.html" class="x">two</a> three`, { a: { color: "blue" } });
-    expect(html(style(linked, "two", "color", "tomato"))).toBe(`One <a data-oid="a" href="pricing.html" class="x"><span style="color: tomato">two</span></a> three`);
+    expect(html(style(linked, "two", "color", "tomato"))).toBe(`One <a data-oid="a" href="pricing.html" class="x" style="color: tomato">two</a> three`);
     const bold = open(`One <strong data-oid="b" style="color: red">two</strong> three`, { b: { color: "red", fontWeight: "700" } });
     expect(html(press(bold, "two", "font-weight"))).toBe(`One <span data-oid="b" style="color: red">two</span> three`);
   });
@@ -87,6 +87,17 @@ describe("styling single words", () => {
     const large = { ...text, styles: { ...text.styles, b: { fontWeight: "700", fontSize: "48px" } } };
     expect(html(style(large, "two three", "font-size", "32px"))).toBe(
       `One <span data-oid="s" id="day" style="font-size: 32px">two <strong data-oid="b"><span style="font-size: 32px">three</span></strong></span> four`);
+  });
+
+  it("changes a link in its place, with everything in it", () => {
+    const text = open(`One <a data-oid="a" href="pricing.html">two <strong data-oid="b">three</strong></a> four`,
+      { a: { color: "blue", textDecoration: "underline" }, b: { fontWeight: "700" } });
+    const red = style(text, "two three", "color", "tomato");
+    expect(html(red)).toBe(`One <a data-oid="a" href="pricing.html" style="color: tomato">two <strong data-oid="b">three</strong></a> four`);
+    expect(html(press(red, "two three", "text-decoration"))).toBe(
+      `One <a data-oid="a" href="pricing.html" style="color: tomato; text-decoration: none">two <strong data-oid="b">three</strong></a> four`);
+    expect(html(style(text, "two", "color", "tomato"))).toBe(
+      `One <a data-oid="a" href="pricing.html"><span style="color: tomato">two</span> <strong data-oid="b">three</strong></a> four`);
   });
 
   it("takes the line off some words of a text that has it as a whole", () => {

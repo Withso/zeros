@@ -17,6 +17,7 @@ import { designPartOfNodeId } from "./component-overrides";
 import { designSlotOfNodeId, designSlottedFragment } from "./component-slots";
 
 import { normalizeDesignCssProperty, validateDesignCssValue } from "./css";
+import { isDesignTextLink } from "./link-address";
 import { designSrcsetReferences, isContainedDesignReference } from "./references";
 import {
   designShadowHostOfContent,
@@ -960,7 +961,8 @@ function assertSafeElement(element: Element, sourceFile: string): void {
     }
     if (
       URL_ATTRIBUTES.has(name) &&
-      !isContainedDesignReference(attribute.value, sourceFile)
+      !isContainedDesignReference(attribute.value, sourceFile) &&
+      !isDesignTextLink(element, attribute)
     ) {
       throw new Error(
         `URL in ${attribute.name} must stay inside the design document.`,
@@ -1125,19 +1127,20 @@ export function mutateDesignNodeAttributeSource(
   if (/^on/i.test(normalized)) {
     throw new Error(`Event handler attributes are not allowed: ${name}.`);
   }
+  if (value !== null && value.length > 100_000) {
+    throw new Error(`Design attribute is too long: ${name}.`);
+  }
+  const element = elementForMutation(source, nodeId, undefined, { shadow: true });
   if (
     value !== null &&
     ["href", "src", "action", "formaction", "poster", "xlink:href"].includes(
       normalized,
     ) &&
-    !isContainedDesignReference(value, sourceFile)
+    !isContainedDesignReference(value, sourceFile) &&
+    !isDesignTextLink(element, { name: normalized, value })
   ) {
     throw new Error(`URL in ${name} must stay inside the design document.`);
   }
-  if (value !== null && value.length > 100_000) {
-    throw new Error(`Design attribute is too long: ${name}.`);
-  }
-  const element = elementForMutation(source, nodeId, undefined, { shadow: true });
   const startTag = element.sourceCodeLocation?.startTag;
   if (!startTag)
     throw new Error(`Design element has no authored start tag: ${nodeId}`);

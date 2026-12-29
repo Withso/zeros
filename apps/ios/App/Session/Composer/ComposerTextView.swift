@@ -30,7 +30,7 @@ struct ComposerTextView: UIViewRepresentable {
     /// The field is as high as it gets by itself, or no longer.
     var overflows: (Bool) -> Void
     /// You changed the words. Not when the app does.
-    var typed: () -> Void = {}
+    var typed: (ComposerText, ComposerText) -> Void = { _, _ in }
 
     /// How far the words stand from the view's sides. It is inside the view, so that a tap beside the words counts and
     /// the selection's handles aren't cut off.
