@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
-import { parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
+import { cloudScopedId, cloudWorkspaceKey, parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
+import type { CloudWorkspaceDocument } from "../../platform/cloud-workspace-contract";
 import { accountStreamLive, subscribeAccountStreamLive } from "../../state/cloud-account-stream";
-import { firstStatusNote, type StatusNote } from "../../state/status-note";
+import { canReadCloudWorkspace, getCloudWorkspaceDocuments, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
+import { firstStatusNote, sameStatusNote, type ListedStatusNote, type StatusNote } from "../../state/status-note";
 import { useWorkspaceStore, type ChatThread } from "../../state/store";
 import { workingActivity } from "./agent-activity";
 import { useSessionsStore } from "./sessions-store";
@@ -52,47 +54,82 @@ function chatNow(chatId: string, { sessions, pendingLocalTurns, cancellingChats,
     live: cloud ? live[cloud.workspaceId.toLowerCase()]?.[cloud.id] : undefined };
 }
 
-interface Held { chats: readonly NotedChat[]; sessions?: Sessions; live?: Live; notes: ReadonlyMap<string, StatusNote> }
-const EMPTY: Held = { chats: NONE, notes: NO_NOTES };
-let last = EMPTY;
+type NotedDocument = CloudWorkspaceDocument & { statusNote: ListedStatusNote };
+const UNLISTED: readonly NotedDocument[] = [];
+let scannedDocuments: readonly CloudWorkspaceDocument[] | null = null, notedInList = UNLISTED;
 
-/** Every chat whose status holds now, by its id. Each row, tab and last line asks after every change, so the answer is
- * worked out once for the same chats, sessions and live turns, and stays the same object while it says the same. */
-export function readStatusNotes(): ReadonlyMap<string, StatusNote> {
-  const chats = notedChats(useWorkspaceStore.getState().chats);
-  if (!chats.length) return (last = EMPTY).notes;
-  const sessions = useSessionsStore.getState(), live = accountStreamLive();
-  if (last.chats === chats && last.sessions === sessions && last.live === live) return last.notes;
-  const holding = chats.filter(chat => statusNoteHolds(chat.statusNote, chatNow(chat.id, sessions, live)));
-  const same = holding.length === last.notes.size && holding.every(chat => last.notes.get(chat.id) === chat.statusNote);
-  last = { chats, sessions, live, notes: same ? last.notes : new Map(holding.map(chat => [chat.id, chat.statusNote])) };
-  return last.notes;
+function notedDocuments(documents: readonly CloudWorkspaceDocument[]): readonly NotedDocument[] {
+  if (documents === scannedDocuments) return notedInList;
+  scannedDocuments = documents;
+  const next = documents.filter((doc): doc is NotedDocument => !!doc.statusNote && doc.status !== "archived" && canReadCloudWorkspace(doc));
+  return notedInList = next.length ? next : UNLISTED;
 }
 
-const follow = (listener: () => void) => {
-  const stops = [useWorkspaceStore.subscribe(listener), useSessionsStore.subscribe(listener), subscribeAccountStreamLive(listener)];
+type Notes = ReadonlyMap<string, StatusNote>;
+/** What holds now, by a chat's id and by a workspace's key, for the same chats, documents, sessions and live turns. */
+interface Held { by: readonly unknown[]; chats: Notes; workspaces: ReadonlyMap<string, ListedStatusNote> }
+const EMPTY: Held = { by: [], chats: NO_NOTES, workspaces: new Map() };
+let held = EMPTY;
+
+/** The same map while it says the same, so only a row whose status changes is drawn again. */
+function kept<T extends StatusNote>(previous: ReadonlyMap<string, T>, next: readonly (readonly [string, T])[]): ReadonlyMap<string, T> {
+  const entries = next.map(([id, note]) => [id, sameStatusNote(previous.get(id), note) ? previous.get(id)! : note] as const);
+  return entries.length === previous.size && entries.every(([id, note]) => previous.get(id) === note) ? previous : new Map(entries);
+}
+
+const anyNotes = () => notedChats(useWorkspaceStore.getState().chats).length > 0 || notedDocuments(getCloudWorkspaceDocuments()).length > 0;
+
+/** Each row, tab and last line asks after every change, so the answer is worked out once for all of them. */
+function notesNow(): Held {
+  if (!anyNotes()) return held = EMPTY;
+  const chats = useWorkspaceStore.getState().chats, documents = getCloudWorkspaceDocuments();
+  const sessions = useSessionsStore.getState(), live = accountStreamLive(), by = [chats, documents, sessions, live];
+  if (by.every((input, index) => input === held.by[index])) return held;
+  const holds = (note: StatusNote, chatId: string) => statusNoteHolds(note, chatNow(chatId, sessions, live));
+  const own = notedChats(chats).filter(chat => holds(chat.statusNote, chat.id)).map(chat => [chat.id, chat.statusNote] as const);
+  const listed = notedDocuments(documents).flatMap(doc => {
+    const target = { organizationId: doc.organizationId, workspaceId: doc.id }, note = doc.statusNote, id = cloudScopedId(target, note.chatId);
+    // A chat this Mac loaded after the status speaks for itself, also when it has none any more.
+    const row = chats.find(chat => chat.id === id);
+    if (row && (row.archived || row.updatedAt > note.at || (row.statusNote?.at ?? -1) >= note.at)) return [];
+    return holds(note, id) ? [[cloudWorkspaceKey(target), note] as const] : [];
+  });
+  return held = { by, chats: kept(held.chats, own), workspaces: kept(held.workspaces, listed) };
+}
+
+const followNotes = (listener: () => void) => {
+  const stops = [useWorkspaceStore.subscribe(listener), subscribeCloudWorkspaces(listener)];
+  return () => { for (const stop of stops) stop(); };
+};
+const followAll = (listener: () => void) => {
+  const stops = [followNotes(listener), useSessionsStore.subscribe(listener), subscribeAccountStreamLive(listener)];
   return () => { for (const stop of stops) stop(); };
 };
 const nothing = () => () => {};
+const no = () => false;
 
-/** A row follows the sessions only while some chat carries a status. */
-function useNotes<T>(pick: (notes: ReadonlyMap<string, StatusNote>) => T, enabled = true): T {
-  const any = useWorkspaceStore(state => enabled && notedChats(state.chats).length > 0);
-  const read = () => pick(any ? readStatusNotes() : NO_NOTES);
-  return useSyncExternalStore(any ? follow : nothing, read, read);
+/** Follows the sessions only while some chat or workspace carries a status. */
+function useNotes<T>(pick: (notes: Held) => T, enabled = true): T {
+  const has = enabled ? anyNotes : no, any = useSyncExternalStore(enabled ? followNotes : nothing, has, has);
+  const read = () => pick(any ? notesNow() : EMPTY);
+  return useSyncExternalStore(any ? followAll : nothing, read, read);
 }
 
-const all = (notes: ReadonlyMap<string, StatusNote>) => notes;
+const ofChats = (notes: Held) => notes.chats, ofWorkspaces = (notes: Held) => notes.workspaces;
 
-export function useStatusNotes(enabled = true): ReadonlyMap<string, StatusNote> {
-  return useNotes(all, enabled);
-}
+/** Every chat whose status holds now, by its id. */
+export const useStatusNotes = (enabled = true): Notes => useNotes(ofChats, enabled);
+export const readStatusNotes = (): Notes => notesNow().chats;
+
+/** Every workspace whose waiting status only the list of cloud workspaces knows, by its path. */
+export const useListedStatusNotes = (): Held["workspaces"] => useNotes(ofWorkspaces);
+export const listedStatusNoteOf = (path: string): ListedStatusNote | null => notesNow().workspaces.get(path) ?? null;
 
 /** The status a set of chats shows as one, such as a workspace's row. */
-export function statusNoteOf(notes: ReadonlyMap<string, StatusNote>, chatIds: readonly string[]): StatusNote | null {
-  return notes.size ? firstStatusNote(chatIds.flatMap(id => notes.get(id) ?? [])) : null;
+export function statusNoteOf(notes: Notes, chatIds: readonly string[], listed?: StatusNote | null): StatusNote | null {
+  return notes.size || listed ? firstStatusNote([...chatIds.flatMap(id => notes.get(id) ?? []), ...(listed ? [listed] : [])]) : null;
 }
 
-export function useStatusNoteOf(chatIds: readonly string[]): StatusNote | null {
-  return useNotes(notes => statusNoteOf(notes, chatIds));
+export function useStatusNoteOf(chatIds: readonly string[], workspacePath?: string): StatusNote | null {
+  return useNotes(notes => statusNoteOf(notes.chats, chatIds, workspacePath ? notes.workspaces.get(workspacePath) : null));
 }

@@ -58,6 +58,12 @@ export function cloudScopedId(
   return `cloud:${target.organizationId.toLowerCase()}:${target.workspaceId.toLowerCase()}:${encodeURIComponent(id)}`;
 }
 
+const ANY_WORKSPACE: CloudWorkspaceTarget = { organizationId: "00000000-0000-4000-8000-000000000000", workspaceId: "00000000-0000-4000-8000-000000000000" };
+/** Whether cloudScopedId accepts an id. It throws, so a reader of an id it doesn't trust asks here first. */
+export function canScopeCloudId(id: string): boolean {
+  try { return !!cloudScopedId(ANY_WORKSPACE, id); } catch { return false; }
+}
+
 export function parseCloudScopedId(
   value: unknown,
 ): (CloudWorkspaceTarget & { id: string }) | null {

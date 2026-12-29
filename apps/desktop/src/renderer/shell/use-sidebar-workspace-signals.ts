@@ -5,12 +5,13 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { cloudSendInFlight, combinedAgentActivity, workingActivity } from "../features/agent/agent-activity";
 import { chatUnread, subscribeChatUnread } from "../features/agent/chat-unread";
-import { readStatusNotes, statusNoteOf, useStatusNotes } from "../features/agent/chat-status-note";
+import { readStatusNotes, statusNoteOf, useListedStatusNotes, useStatusNotes } from "../features/agent/chat-status-note";
 import { isSideChat } from "../features/agent/side-chat-seeds";
 import { awaitingKindOfChat, useSessionsStore, type ChatAwaitingKind } from "../features/agent/sessions-store";
 import { useComposerDraftPresence } from "../state/composer-draft-presence";
 import type { Workspace } from "../platform/git";
 import { NO_SIGNAL, type SidebarWorkspaceSignal } from "./sidebar-view-model";
+import { firstStatusNote } from "../state/status-note";
 import { useWorkspaceStore } from "../state/workspace-store";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { setupFailureShown, useSetupFailureAcknowledgements } from "../state/setup-failure-acknowledgements";
@@ -87,8 +88,9 @@ export function useWorkspaceStatusSignals(
   const cloudErrorIds = useCloudErrorWorkspaceIds(workspaces);
   const cloudLiveTurns = useCloudLiveTurns(workspaces);
   const cloudAsleepIds = useCloudAsleepWorkspaceIds(workspaces);
+  const listedNotes = useListedStatusNotes();
   return useCallback((workspace: Workspace): SidebarWorkspaceSignal => {
-    const signal = signalLookup(workspace.id), liveTurn = cloudLiveTurns.get(workspace.id);
+    const signal = signalLookup(workspace.id), liveTurn = cloudLiveTurns.get(workspace.id), listed = listedNotes.get(workspace.path);
     return {
       ...signal,
       awaiting: signal.awaiting ?? (liveTurn === "waiting" ? "input" : null),
@@ -96,8 +98,9 @@ export function useWorkspaceStatusSignals(
       working: (signal.working || liveTurn === "working") && (!cloudAsleepIds.has(workspace.id) || !!signal.sending),
       setupFailed: setupFailureShown(workspace, setupAcknowledgements.has(workspace.id)),
       cloudError: cloudErrorIds.has(workspace.id),
+      ...(listed ? { note: firstStatusNote(signal.note ? [signal.note, listed] : [listed])! } : {}),
     };
-  }, [cloudAsleepIds, cloudErrorIds, cloudLiveTurns, setupAcknowledgements, signalLookup]);
+  }, [cloudAsleepIds, cloudErrorIds, cloudLiveTurns, listedNotes, setupAcknowledgements, signalLookup]);
 }
 
 type SessionsState = ReturnType<typeof useSessionsStore.getState>;
