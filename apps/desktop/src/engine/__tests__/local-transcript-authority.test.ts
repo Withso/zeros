@@ -248,7 +248,7 @@ it("cannot transfer a chat to a recreated checkout with the same ID, path and br
   await save([chat]);
   upsertChatMessagesBulk(chat.id, [message("original")]);
   expect(desktop.transcriptAccess(chat.id).authority).not.toBe("legacy");
-  await app.workspace.handle("workspace.delete", { workspaceId: first.id, includeBranch: true });
+  await app.workspace.handle("workspace.delete", { workspaceId: first.id, includeBranch: true, keepChats: [chat.id] });
   const next = await checkout(first);
   expect(next.path).toBe(first.path);
   expect(next.canonicalId).not.toBe(first.canonicalId);

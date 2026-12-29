@@ -16,9 +16,11 @@ export type StreamInfo = z.infer<typeof streamInfo>;
 export const keyOf = (p: Route) => p.stream + ":" + p.generation;
 
 /** A request header naming what this peer can read; the room then says what it does. */
-export const RELAY_FEATURES = { "x-relay-features": "split-rates" } as const;
+export const RELAY_FEATURES = { "x-relay-features": "split-rates, slow" } as const;
 /** What a host asks for on `/host`: also recovery passes, which only a host restores. */
-export const HOST_RELAY_FEATURES = { "x-relay-features": "split-rates, recovery" } as const;
+export const HOST_RELAY_FEATURES = { "x-relay-features": "split-rates, recovery, slow" } as const;
+export const initialPace = { slow: z.literal(true).optional(), resetIn: z.int().positive().max(86_400_000).optional() };
+export const paceNotice = z.strictObject({ kind: z.literal("pace"), slow: z.boolean(), resetIn: initialPace.resetIn });
 /** The room charges each socket only for its own records. */
 const rates = z.literal("split").optional();
 /** The room keeps recovery passes and takes restores from this host socket. */
@@ -32,7 +34,7 @@ export class RelayRestoreRefused extends Error {
 }
 
 export const controlHello = z.strictObject({
-  kind: z.literal("connect"), token: encoded(32), roomId: encoded(16), epoch: z.int().positive(), rates, features,
+  kind: z.literal("connect"), token: encoded(32), roomId: encoded(16), epoch: z.int().positive(), rates, features, ...initialPace,
 });
 export const dataHello = streamInfo.extend({ kind: z.literal("attach"), token: encoded(32) });
 const stage = route.extend({ kind: z.enum(["pairing-verified", "admitted"]) });
@@ -46,11 +48,13 @@ export const engineCommand = z.discriminatedUnion("kind", [
   stage.extend({ id: uuid }),
 ]);
 export const connectorReply = z.discriminatedUnion("kind", [
+  paceNotice,
   z.strictObject({ kind: z.literal("ack"), id: uuid, pass: passSchema.optional() }),
   z.strictObject({ kind: z.literal("refused"), id: uuid, reason: restoreRefusal.optional() }),
 ]);
 export const roomNotice = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("ready"), epoch: z.int().positive(), challenge: uuid, rates, features }),
+  paceNotice,
+  z.strictObject({ kind: z.literal("ready"), epoch: z.int().positive(), challenge: uuid, rates, features, ...initialPace }),
   z.strictObject({ kind: z.literal("published"), passId: encoded(16) }),
   z.strictObject({ kind: z.literal("restored"), passId: encoded(16) }),
   z.strictObject({ kind: z.literal("restore-refused"), passId: encoded(16), reason: restoreRefusal }),

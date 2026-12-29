@@ -16,7 +16,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { openZerosDb } from "./index";
-import { nextRev } from "./sync";
+import { isChatErased, nextRev } from "./sync";
 import {
   turnHistoryCursorSchema,
   type TurnHistoryCursor,
@@ -230,7 +230,7 @@ export function startTurn(input: {
   beforeUntracked?: string[];
   skippedFiles?: SkippedFile[];
 }): void {
-  if (!input.chatId || !input.turnId) return;
+  if (!input.chatId || !input.turnId || isChatErased(input.chatId)) return;
   const observation = input.skippedFiles?.length || input.beforeUntracked?.length
     ? JSON.stringify({ files: [], postSnapshot: null, skippedFiles: input.skippedFiles, beforeUntracked: input.beforeUntracked }) : null;
   const db = openZerosDb();
@@ -652,7 +652,7 @@ export function getRawTurnsFrom(chatId: string, turnId: string): TurnDbRow[] {
 /** Re-insert captured raw turn rows verbatim at their original ords (reset undo),
  *  bumping `rev`. INSERT OR REPLACE so a partial overlap is harmless. */
 export function reinsertTurns(rows: TurnDbRow[]): void {
-  if (rows.length === 0) return;
+  if (rows.length === 0 || isChatErased(rows[0].chat_id)) return;
   const db = openZerosDb();
   const stmt = db.prepare(
     `INSERT OR REPLACE INTO turns

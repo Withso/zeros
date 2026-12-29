@@ -20,7 +20,7 @@ function queueFixture(provider: "codex" | "cursor") {
   const engine = Object.assign(Object.create(ZerosEngine.prototype), {
     clientAccount: new Map(), localRuntimeClocks: clocks, localQueues,
     router, conversationBindSerial: 0, conversationBindAborts: new Map(), sessionUpdateBatcher: { flush: vi.fn() },
-    conversationBindTokens: new Map(), recentlyLocalOwned: new Map(), workspace: { retireDesignCatalog: vi.fn() },
+    conversationBindTokens: new Map(), recentlyLocalOwned: new Map(), workspace: { retireDesignCatalog: vi.fn(), isBeingRemoved: () => false },
     questionOwner: new Map(), permissionOwner: new Map(), clientAccountNames: new Map(), clientTokenExp: new Map(),
     sessionChat: new Map([["execution", "chat"], ["other", "sibling"]]),
     conversationExecution: new Map([["chat", "execution"], ["sibling", "other"]]),

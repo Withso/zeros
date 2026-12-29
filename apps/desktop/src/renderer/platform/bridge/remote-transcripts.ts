@@ -1,5 +1,6 @@
 import { remoteTurnNoticeText } from "../../../../shared/remote-turn-notice";
 import type { z } from "zod";
+import { RELAY_ALLOWANCE } from "@zeros/protocol/relay/allowance";
 import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL, agentHandoverOver, readAgentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { applyUpdate, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { SessionNotification } from "@zeros/protocol/agent-events";
@@ -13,6 +14,9 @@ import { RemoteTranscriptEntrySchema, type RemoteTranscriptEntry } from "./remot
 import { RemoteRefusedError } from "./remote-unavailable";
 
 const PAGE = 200;
+// A warm chat already knows its last entry. Probe just the tail, then size
+// any earlier reads to the remaining gap.
+const WARM_PAGE = RELAY_ALLOWANCE.warmHistoryEntries;
 /** Pages asked for at once. */
 const PAGES = 4;
 /** How far back one transcript page goes to find a prompt to begin with. */
@@ -128,6 +132,9 @@ export class RemoteTranscripts {
     if (received.kind === "deferred") {
       if (chat) {
         chat.omissions = (chat.omissions ?? 0) + 1;
+        // A marker carries no overlapping text. Catch up from the confirmed
+        // entry and hold any later live events until that read completes.
+        chat.replayed = undefined;
         chat.unread = true;
         chat.waiting = [];
       }
@@ -156,7 +163,7 @@ export class RemoteTranscripts {
   private async catchUp(host: PanelHost, chatId: string, chat: Chat, drop: () => void): Promise<void> {
     const { omissions } = chat;
     const before = chat.waiting.length;
-    const newest = await readWindow(host, chatId);
+    const newest = await readWindow(host, chatId, undefined, chat.last ? WARM_PAGE : PAGE);
     const arrived = chat.waiting.length;
     const { entries, steps } = chat.last ? await entriesAfter(host, chatId, newest, chat.last) : await entriesFromPrompt(host, chatId, newest);
     if (chat.omissions !== omissions) return;
@@ -172,6 +179,7 @@ export class RemoteTranscripts {
     for (; next < rest.length && continues(chat, rest[next]!); next += 1) this.append(chat, rest[next]!);
     chat.waiting = rest.slice(next);
     chat.unread = chat.waiting.length > 0;
+    if (!chat.unread) chat.replayed = undefined;
   }
 
   private append(chat: Chat, event: TurnEvent): void {
@@ -227,8 +235,8 @@ export async function transcriptPrefix({ target, bindingGeneration }: PanelHost,
   return remoteTranscriptPrefix(target.hostId, target.workspaceId, await bindingGeneration(), chatId);
 }
 
-async function readWindow(host: PanelHost, chatId: string, before?: number): Promise<Window> {
-  const window = await host.read<Window>("messages.window", { chatId, limit: PAGE, ...(before === undefined ? {} : { before }) });
+async function readWindow(host: PanelHost, chatId: string, before?: number, limit = PAGE): Promise<Window> {
+  const window = await host.read<Window>("messages.window", { chatId, limit, ...(before === undefined ? {} : { before }) });
   if (window.chatId !== chatId) throw new RemoteRefusedError("invalid-response");
   return window;
 }
@@ -241,16 +249,16 @@ const meets = (left: readonly RemoteRewoundRange[], older: number, newer: number
 };
 
 /** Goes back from `newest` until `enough`. A host numbers a chat's entries in order, so several pages can be asked for at once. */
-async function readBack(host: PanelHost, chatId: string, newest: Window, enough: (read: Read) => boolean): Promise<Read> {
+async function readBack(host: PanelHost, chatId: string, newest: Window, enough: (read: Read) => boolean, after = 0): Promise<Read> {
   let { entries, hasOlder } = newest;
   const left = [...newest.rewound?.ranges ?? []];
   let full = entries.length === PAGE;
   for (let pages = 1; pages < TURN_PAGES && hasOlder && entries.length && !enough({ entries, left, hasOlder });) {
     const first = entries[0]!.seq;
-    const starts = Array.from({ length: full ? PAGES : 1 }, (_, n) => first - n * PAGE).filter(before => before > 1);
+    const starts = Array.from({ length: full ? PAGES : 1 }, (_, n) => first - n * PAGE).filter(before => before > after + 1);
     if (!starts.length) break;
     pages += starts.length;
-    for (const window of await Promise.all(starts.map(before => readWindow(host, chatId, before)))) {
+    for (const window of await Promise.all(starts.map(before => readWindow(host, chatId, before, after ? Math.min(PAGE, before - after - 1) : PAGE)))) {
       left.push(...window.rewound?.ranges ?? []);
       // A page of long entries ends early, and the one asked for after it doesn't meet it. Where something was taken back, one overlaps the next.
       if (!hasOlder || (window.entries.length && (window.entries.at(-1)!.seq >= entries[0]!.seq || !meets(left, window.entries.at(-1)!.seq, entries[0]!.seq)))) break;
@@ -275,7 +283,7 @@ async function entriesFromPrompt(host: PanelHost, chatId: string, newest: Window
 
 async function entriesAfter(host: PanelHost, chatId: string, newest: Window, last: number) {
   const reaches = ({ entries, left }: Read) => meets(left, last, entries[0]!.seq);
-  const read = await readBack(host, chatId, newest, reaches), { entries } = read;
+  const read = await readBack(host, chatId, newest, reaches, last), { entries } = read;
   if (entries.length && !reaches(read)) throw new RemoteRefusedError("invalid-response");
   const after = entries.filter(entry => entry.seq > last);
   return { entries: after, steps: withTakenBack(after, read.left, last) };

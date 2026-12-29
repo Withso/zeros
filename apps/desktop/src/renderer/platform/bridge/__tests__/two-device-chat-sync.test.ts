@@ -113,7 +113,6 @@ async function twoDevices(readHistory = false) {
     let chats: ChatThread[] = [];
     const mirror = new ChatEngineMirror({
       persist: rows => bridgeChatBulkUpsert(client, rows.map(threadToRow)),
-      deleteChat: async () => {},
       hasPendingEdit: () => false,
       canSyncCloud: () => true,
       metrics: new ChatSyncMetrics(() => {}),

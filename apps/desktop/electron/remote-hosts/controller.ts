@@ -131,6 +131,7 @@ export type OpenCarrier = (target: SshCarrierTarget) =>
   | { ok: false; evidence: SshCarrierEvidence };
 
 export interface AdmittedChannel {
+  readonly slow?: boolean;
   readonly ended: Promise<RemoteHostEvidence>;
   send(bytes: Buffer): void;
   listen(receive: (bytes: Buffer) => void): void;
@@ -2420,6 +2421,11 @@ export class RemoteHostSession {
       (this.deliveryFailed ? { state: "unreachable" as const, cause: "delivery-failed" } : remoteHostStateOf(await link.connection.ended, { paired: true })));
     void link.done.then(() => this.watch(false));
     link.attach(frame => this.claim(frame));
+  }
+
+  get slow(): boolean {
+    const { connection } = this.link;
+    return "slow" in connection && connection.slow === true;
   }
 
   get closed(): boolean {

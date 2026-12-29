@@ -30,6 +30,21 @@ describe("team ownership in the desktop's documents", () => {
     expect(today.sharing).not.toHaveProperty("ownership");
   });
 
+  it.each(["workspace_creator_required", "member_access_revoked"])("only suggests reassignment for a team workspace after %s", errorCode => {
+    const failed = (extra: Record<string, unknown>) => cloudV2Document(CloudV2WorkspaceSchema.parse(ws({
+      state: "failed", errorCode, recoverable: true, ...extra,
+    })));
+    const common = "This workspace's Creator no longer has cloud access. The work is kept.";
+    const team = failed(owned({ viewerRole: "member", readOnly: true, canReassign: false }));
+    expect(team.error?.message).toBe(`${common} An admin can reassign it, then start it again.`);
+    expect(team.capabilities.canStart).toBe(false);
+    for (const fields of [{}, owned({ privateOwnerUserId: alex, canReassign: false }), owned({ teamWriting: undefined, canReassign: false })]) {
+      expect(failed(fields).error?.message).toBe(`${common} Start it when they have access again.`);
+    }
+    expect(failed(owned({})).error?.message).toBe(team.error?.message);
+    expect(failed(owned({ recoverable: false })).capabilities.canStart).toBe(false);
+  });
+
   it("never accepts a missing Creator without team ownership, and drops malformed ownership instead of guessing", () => {
     expect(CloudV2WorkspaceSchema.safeParse(ws({ ...admin, creatorUserId: null })).success).toBe(false);
     for (const bad of [{ creatorRevision: "0" }, { creatorRevision: "x" }, { noCreatorReason: "fired" }, { canReassign: "yes" }])

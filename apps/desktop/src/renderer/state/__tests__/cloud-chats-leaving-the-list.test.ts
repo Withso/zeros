@@ -103,9 +103,15 @@ async function desktop(count: number, title = "Fix the header") {
   await ask("messages.import", { chatId: ids[0], messages: [{ msgId: "m", kind: "text", createdAt: 1,
     payload: JSON.stringify({ id: "m", kind: "text", role: "user", text: "The oldest message", createdAt: 1 }) }] });
 
-  vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+  const deletes: string[] = [];
+  const noteDelete = (frame: Record<string, any>) => { if (String(frame.op).startsWith("chats.delete")) deletes.push(frame.params.id); };
+  vi.spyOn(RuntimeClient.prototype, "request").mockImplementation(async frame => {
+    noteDelete(frame as Record<string, any>);
+    throw new Error("Local engine is not running");
+  });
   const client = new WorkspaceRuntimeClient({
-    open: async () => ({ client: { status: "connected", lastRejection: null, on: () => () => {}, onStatusChange: () => () => {}, request },
+    open: async () => ({ client: { status: "connected", lastRejection: null, on: () => () => {}, onStatusChange: () => () => {},
+      request: async (frame: Record<string, any>) => { noteDelete(frame); return request(frame); } },
       scope: { ...target, engineWorkspaceId: target.workspaceId, root }, release: () => {} }) as unknown as CloudPeer,
     workspaces: () => [],
     canAccess: scope => canReadCloudWorkspace(cloudWorkspaceDocument(scope)),
@@ -118,8 +124,7 @@ async function desktop(count: number, title = "Fix the header") {
   const store = useWorkspaceStore.getState();
   store.dispatch({ type: "MERGE_CHATS", chats: [thread("local", "/local", "Local"), ...ids.map(id => thread(cloudScopedId(target, id), folder, title))] });
 
-  const deleteChat = vi.fn(dbDeleteChat);
-  const mirror = new ChatEngineMirror({ persist: async () => {}, deleteChat, hasPendingEdit: () => false, canSyncCloud: () => true,
+  const mirror = new ChatEngineMirror({ persist: async () => {}, hasPendingEdit: () => false, canSyncCloud: () => true,
     metrics: { pushed: () => {} }, warn: () => {} });
   const refs = { prevChatsRef: { current: null }, prevChatsLengthRef: { current: null }, tombstoneTimerRef: { current: null } };
   /** React compares the list once per step, after everything that happened in it. */
@@ -129,11 +134,11 @@ async function desktop(count: number, title = "Fix the header") {
       persistWorkspaceChatCache, CHATS_STORAGE_KEY, CHATS_BACKUP_KEY, CHATS_TOMBSTONE_KEY, setSetting: () => {}, window });
     vm.runInContext(effectCode, context);
     (context.compare as () => void)();
-    await Promise.allSettled(deleteChat.mock.results.map(result => result.value));
+    await new Promise(resolve => setTimeout(resolve));
   };
   await compare();
   return {
-    client, mirror, deleteChat, compare, chatId: (index: number) => cloudScopedId(target, ids[index]!),
+    client, mirror, deletes, compare, chatId: (index: number) => cloudScopedId(target, ids[index]!),
     shown: () => useWorkspaceStore.getState().chats.filter(chat => chat.folder === folder).length,
     onMachine: async () => (await ask("chats.list")).chats.length as number,
     messages: async () => (await ask("messages.window", { chatId: ids[0] })).messages.length as number,
@@ -148,7 +153,7 @@ it.each([
   installAccountPresentationIdentity({ ...user, sessionId: "second-sign-in" });
   expect(d.shown()).toBeLessThan(count);
   await d.compare();
-  expect(d.deleteChat).not.toHaveBeenCalled();
+  expect(d.deletes).toEqual([]);
   expect(await d.onMachine()).toBe(count);
   expect(await d.messages()).toBe(1);
 
@@ -165,8 +170,20 @@ it("keeps them when their workspace is missing from an incomplete list, and when
   expect(d.shown()).toBe(0);
   installAccountPresentationIdentity({ ...user, sub: "account-b", sessionId: "other-sign-in" });
   await d.compare();
-  expect(d.deleteChat).not.toHaveBeenCalled();
+  expect(d.deletes).toEqual([]);
   expect(await d.onMachine()).toBe(3);
+});
+
+it("keeps a Local chat and a chat of another computer that leave the list", async () => {
+  const d = await desktop(1);
+  const { dispatch } = useWorkspaceStore.getState();
+  dispatch({ type: "MERGE_CHATS", chats: [thread("chat-1", "remote://host-1/ws-1", "Remote")] });
+  await d.compare();
+  dispatch({ type: "DELETE_CHAT", id: "local" });
+  dispatch({ type: "DELETE_CHAT", id: "chat-1" });
+  await d.compare();
+  expect(useWorkspaceStore.getState().chats.map(chat => chat.id)).toEqual([d.chatId(0)]);
+  expect(d.deletes).toEqual([]);
 });
 
 it("deletes the chat of an unused tab that a person closes, and no other", async () => {
@@ -174,7 +191,7 @@ it("deletes the chat of an unused tab that a person closes, and no other", async
   useWorkspaceStore.getState().dispatch({ type: "DELETE_CHAT", id: d.chatId(2) });
   await dbDeleteChat(d.chatId(2));
   await d.compare();
-  expect(d.deleteChat).not.toHaveBeenCalled();
+  expect(d.deletes).toEqual(["chat-0002"]);
   expect(await d.onMachine()).toBe(2);
   expect(await d.messages()).toBe(1);
 });
@@ -188,5 +205,5 @@ it("deletes a workspace as a whole, without a request for each chat", async () =
   useWorkspaceStore.getState().dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
   await d.compare();
   expect(d.shown()).toBe(0);
-  expect(d.deleteChat).not.toHaveBeenCalled();
+  expect(d.deletes).toEqual([]);
 });

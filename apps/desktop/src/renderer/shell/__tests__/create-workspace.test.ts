@@ -56,7 +56,7 @@ vi.mock("../../shared/ui/primitives/elements", () => ({
   },
 }));
 vi.mock("../../features/agent/agent-history-client", () => ({
-  dbDeleteChat: vi.fn(async () => {}),
+  dbDeleteUnusedChat: vi.fn(async () => {}),
 }));
 vi.mock("../../features/agent/composer-editor/context-graph-staging", () => ({
   discardQueuedContextGraphWrites: (cwd: string) =>

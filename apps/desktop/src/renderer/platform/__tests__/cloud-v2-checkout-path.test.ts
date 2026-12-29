@@ -40,7 +40,7 @@ describe("cloud v2 checkout path", () => {
     expect(woke.error).toEqual({ code: "worker_boot_timeout", message: "The workspace computer did not start in time. Start it to try again." });
     const route = cloudV2Document(failed("provider_route_invalid", true));
     expect(route.capabilities).toMatchObject({ canStart: true });
-    expect(route.error?.message).toBe("This workspace couldn't start. Start it to try again.");
+    expect(route.error?.message).toBe("This workspace couldn't start right now. The work is kept. Start it to try again.");
     // Without the server's mark (a create that timed out, or an older server), Delete stays the way forward.
     const created = cloudV2Document(failed("worker_boot_timeout"));
     expect(created.capabilities).toMatchObject({ canStart: false, startUnavailableReason: "This workspace failed. Create a new one." });

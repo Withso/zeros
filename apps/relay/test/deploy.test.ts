@@ -43,7 +43,7 @@ const keys = { issuer: key(), ticket: key() };
 it("is put up with public keys and no logs, and only with both keys", () => {
   expect(config("alpha", keys, true)).toMatchObject({
     name: "zeros-relay-alpha", preview_urls: false, observability: { enabled: false }, logpush: false, durable_objects: { code_update_strategy: { mode: "immediate" } },
-    vars: { ENVIRONMENT: "alpha", ENABLED: "1", TICKET_PUBLIC_KEY: keys.ticket, ISSUER_KEY: keys.issuer },
+    vars: { ENVIRONMENT: "alpha", ENABLED: "1", SLOW_AFTER_DAILY: "0", TICKET_PUBLIC_KEY: keys.ticket, ISSUER_KEY: keys.issuer },
   });
   expect(config("alpha", keys, false).vars.ENABLED).toBe("0");
   for (const wrong of [{ issuer: "", ticket: "" }, { ...keys, ticket: "" }, { issuer: keys.issuer, ticket: keys.issuer }])
@@ -59,7 +59,7 @@ it("has the next secret's halves beside the present ones, each of them once", ()
 
 it("shares nothing between Alpha's and Production's: not the name, the limits or the kind of address", () => {
   const [alpha, production] = places.map(place => config(place, keys, true));
-  expect(production).toMatchObject({ name: "zeros-relay", workers_dev: false, preview_urls: false, observability: { enabled: false }, logpush: false, vars: { ENVIRONMENT: "production", ENABLED: "1" } });
+  expect(production).toMatchObject({ name: "zeros-relay", workers_dev: false, preview_urls: false, observability: { enabled: false }, logpush: false, vars: { ENVIRONMENT: "production", ENABLED: "1", SLOW_AFTER_DAILY: "0" } });
   expect(alpha.workers_dev).toBe(true);
   expect(new Set([alpha, production].flatMap(({ ratelimits }) => ratelimits.map(limit => limit.namespace_id))).size).toBe(4);
   // Named, a domain would be asked for with a token that may change none.
