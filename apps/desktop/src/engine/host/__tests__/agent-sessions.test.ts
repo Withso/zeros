@@ -2694,6 +2694,65 @@ describe("host session modes and models", () => {
     expect(await h.sessions.models("opencode")).toBeNull();
   });
 
+  it("offers Cursor's catalog before a first chat without starting a provider, including with an unknown version", async () => {
+    for (const version of ["1.0.0", null]) {
+      const h = harness({ runtime: { ...RUNTIME, provider: "cursor", version } });
+      expect((await h.sessions.models("cursor"))?.map(model => model.name)).toEqual(["Auto", "Grok 4.7", "Grok 4.6", "Composer 2.5"]);
+      expect(h.created).not.toHaveBeenCalled();
+    }
+    const missing = harness({ runtime: false });
+    expect(await missing.sessions.models("cursor")).toBeNull();
+    expect(missing.created).not.toHaveBeenCalled();
+  });
+
+  it("uses only Cursor's list once it has answered, even when nothing can be picked", async () => {
+    const choices = choiceStore({ "chat-1": { modelId: "grok-4.6" } });
+    const h = harness({ choices });
+    await turn(h, { provider: "cursor" });
+    h.gateway.advertised = [{ value: "another-model", label: "Another model" }];
+    expect(await h.sessions.models("cursor")).toEqual([{ id: "another-model", name: "Another model" }]);
+    expect(choices.get("chat-1").modelId).toBe("grok-4.6");
+    h.gateway.advertised = [];
+    expect(await h.sessions.models("cursor")).toEqual([]);
+    expect((await h.sessions.models("codex"))?.some(model => model.id === "gpt-6.3-astra")).toBe(true);
+    h.gateway.advertised = [{ value: "grok-4.6", selectable: false }];
+    expect(await h.sessions.models("cursor")).toEqual([]);
+    const next = await turn(h, { provider: "cursor" });
+    expect([h.texts(next.turnId), choices.get("chat-1").modelId]).toEqual([[HOST_MODEL_RESET_TEXT], null]);
+  });
+
+  it("opens the first Cursor chat on the chosen catalog model and reports the model Cursor substituted", async () => {
+    const choices = choiceStore(), h = harness({ choices });
+    expect(await h.sessions.chooseModel("chat-1", "cursor", "grok-4.7")).toBe("saved");
+    const { turnId } = h.start({ provider: "cursor" });
+    const sessionId = await h.session();
+    expect(h.gateway.sessions[0]!.opts.env.CURSOR_MODEL).toBe("grok-4.7");
+    expect(h.gateway.sessions[0]!.opts.env.ZEROS_REQUIRE_EXACT_MODEL).toBeUndefined();
+    h.gateway.advertised = [{ value: "composer-2.5" }];
+    h.gateway.events.onSessionUpdate("cursor", { sessionId, turnId, update: {
+      sessionUpdate: "model_fallback", noticeId: "notice-1", provider: "cursor", fromModel: "grok-4.7", toModel: "composer-2.5", scope: "local", reason: "unavailable",
+    } });
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    expect(h.texts(turnId)).toContain("Model fallback to Composer 2.5 because Grok 4.7 isn't available for this account");
+    expect(choices.get("chat-1").modelId).toBe("composer-2.5");
+    expect(h.events).toContainEqual({ kind: "choice", turnId });
+  });
+
+  it("leaves a newer model choice alone when Cursor substitutes for the current turn", async () => {
+    const choices = choiceStore({ "chat-1": { modelId: "grok-4.7" } }), h = harness({ choices });
+    const { turnId } = h.start({ provider: "cursor" });
+    const sessionId = await h.session();
+    expect(await h.sessions.chooseModel("chat-1", "cursor", "grok-4.6")).toBe("saved");
+    h.gateway.events.onSessionUpdate("cursor", { sessionId, turnId, update: {
+      sessionUpdate: "model_fallback", noticeId: "notice-2", provider: "cursor", fromModel: "grok-4.7", toModel: "composer-2.5", scope: "local", reason: "unavailable",
+    } });
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    expect(h.texts(turnId)).toHaveLength(1);
+    expect(choices.get("chat-1").modelId).toBe("grok-4.6");
+  });
+
   it("offers the catalog models their program knows: Claude's also beside its own list, which names only the newest, and Codex's until its account's list is there", async () => {
     const choices = choiceStore();
     const h = harness({ choices });
@@ -2711,7 +2770,7 @@ describe("host session modes and models", () => {
     expect(codex).toContain("gpt-6.3-astra");
     // Offered only once the provider's own list has it.
     expect(codex).not.toContain("gpt-daybreak-blue-latest");
-    expect([await h.sessions.models("cursor"), await h.sessions.models("opencode")]).toEqual([null, null]);
+    expect(await h.sessions.models("opencode")).toBeNull();
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-opus-5-6")).toBe("invalid");
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-fable-5-2[1m]")).toBe("invalid");
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-haiku-5-5")).toBe("saved");
