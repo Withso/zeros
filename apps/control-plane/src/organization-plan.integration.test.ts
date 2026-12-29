@@ -120,7 +120,7 @@ database("organization plans", () => {
     } finally { await client.end(); }
   });
 
-  it("uses old seat words on /v1/me without changing personal account capabilities", async () => {
+  it("keeps seat words and personal Pro on /v1/me while Internal also allows creation", async () => {
     const id = randomUUID();
     const person = await ensureUser(pool, { provider: "workos", providerSubject: id, displayName: "Member", email: `${id}@example.test` });
     const app = new Hono();
@@ -135,7 +135,7 @@ database("organization plans", () => {
         await change(`INSERT INTO organization_plans(org_id,plan) VALUES($1,$2)
           ON CONFLICT(org_id) DO UPDATE SET plan=excluded.plan`, [personal, plan]);
         const result = await me();
-        expect(result.capabilities).toMatchObject({ pro: false, createOrganization: false });
+        expect(result.capabilities).toMatchObject({ pro: false, createOrganization: plan === "internal" });
         expect(result.organizations).toMatchObject([{ seat: plan === "free" ? "free" : "pro", workspaceCapabilities: { local: true, cloud: true } }]);
         expect(result.teams).toEqual(result.organizations);
       }

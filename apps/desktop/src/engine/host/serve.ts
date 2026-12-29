@@ -442,7 +442,7 @@ export function composeHostServices(
     noteMissing: (id, consent) => controllers.noteMissing(id, consent),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
-    streamView: (scope, workspaceId, chatId) => sink.transport?.streamView(scope, workspaceId, chatId) ?? "standard",
+    streamView: (scope, workspaceId, chatId, count) => sink.transport?.streamView(scope, workspaceId, chatId, count) ?? "standard",
     showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
     now, diskFull: () => diskFull(profile.layout.root),
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)), rewinds: new HostRewinds(db, new SqliteTranscriptSenders(db), now),
@@ -545,7 +545,7 @@ export function composeHostServices(
   }) : undefined;
   return {
     adapter, transport, controllers, repositories, port, pairings, update, names, github,
-    directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), options.directory) : null,
+    directoryRequests: directory ? new DirectoryRequests(directory, options.directory?.ask ?? askDirectoryAt(directory.origin), { ...options.directory, chat: transport }) : null,
     handoverRequests: handoverRequests || null,
     admin: createHostAdmin({ controllers, repositories, pairings, workspaces, attachment, enrollment }),
   };

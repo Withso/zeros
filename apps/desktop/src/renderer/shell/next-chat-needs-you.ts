@@ -1,13 +1,17 @@
+import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { listedStatusNoteOf, readStatusNotes } from "../features/agent/chat-status-note";
 import { chatUnread, remoteUnreadChats } from "../features/agent/chat-unread";
 import { awaitingKindOfChat, useSessionsStore } from "../features/agent/sessions-store";
+import { computersActive } from "../features/remote-hosts/computers-gate";
+import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { getActiveOrganizationIdSnapshot } from "../features/team/team-store";
 import type { Workspace } from "../platform/git";
-import { cloudWorkspaceKey, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceKey, parseCloudScopedId, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { activeRemoteHostBridge } from "../platform/bridge/remote-host-bridge";
 import { accountStreamLive } from "../state/cloud-account-stream";
 import { cloudFolderIsReader } from "../state/cloud-workspace-creators";
 import { isRemoteDestinationValue } from "../state/remote-destination";
+import { remoteProjectForFolder } from "../state/remote-workspace-catalog";
 import { useWorkspaceStore, type ChatThread } from "../state/store";
 import { workspaceIsReadOnly } from "../state/workspace-history";
 
@@ -33,18 +37,22 @@ export function chatsNeedingYou(input: {
   chats: readonly ChatRow[];
   awaiting: (chatId: string) => boolean;
   unread: (chatId: string) => boolean;
-  elsewhere?: { waiting: (key: string) => readonly string[]; unread: (key: string) => readonly string[] };
+  elsewhere?: (key: string) => { waiting: readonly string[]; unread: readonly string[] } | undefined;
 }): ChatNeedingYou[] {
   const byPath = new Map<string, Workspace>();
   const out: ChatNeedingYou[] = [];
   for (const workspace of input.workspaces) {
     if (isRemoteDestinationValue(workspace.path)) {
-      const waiting = new Set(input.elsewhere?.waiting(workspace.path)), updatedAt = workspace.lastActiveAt ?? 0;
+      const available = input.elsewhere?.(workspace.path);
+      if (!available) continue;
+      const waiting = new Set(available.waiting), updatedAt = workspace.lastActiveAt ?? 0;
       for (const chatId of waiting) out.push({ chatId, workspace, tier: 0, updatedAt });
-      for (const chatId of input.elsewhere?.unread(workspace.path) ?? []) if (!waiting.has(chatId)) out.push({ chatId, workspace, tier: 1, updatedAt });
+      for (const chatId of available.unread) if (!waiting.has(chatId)) out.push({ chatId, workspace, tier: 1, updatedAt });
       continue;
     }
     if (workspace.kind === "design" || workspaceIsReadOnly(workspace) || cloudFolderIsReader(workspace.path)) continue;
+    const cloud = parseCloudWorkspaceKey(workspace.path);
+    if (cloud && !hasCloudWorkspaceAccountAccess(cloud.organizationId)) continue;
     byPath.set(workspace.path, workspace);
   }
   for (const chat of input.chats) {
@@ -92,29 +100,42 @@ type Source = {
   open: (workspace: Workspace, chatId: string) => void;
 };
 let source: Source | null = null;
-let previous: ChatNeedingYou | null = null;
-/** Where the window stood when `previous` was asked for. */
-let askedAt: number | undefined;
-const elsewhere = { waiting: (key: string) => activeRemoteHostBridge()?.waitingChats(key) ?? [], unread: remoteUnreadChats };
+let lastJump: { organizationId: string | null; from: string | null; version: number | undefined; target: ChatNeedingYou } | undefined;
+
+// Match openRemoteWorkspace without connecting or loading history on a shortcut.
+// For an open workspace the window's chat list takes precedence over saved rows.
+function elsewhere(key: string) {
+  const bridge = activeRemoteHostBridge(), target = parseRemoteWorkspaceKey(key);
+  if (!bridge || !target || !computersActive()) return;
+  const waiting = bridge.waitingChats(key), unread = remoteUnreadChats(key);
+  if (bridge.connected(key)) return { waiting, unread };
+  if ((!waiting.length && !unread.length) || bridge.host(target.hostId)?.expired) return;
+  const saved = remoteProjectForFolder(key)
+    ? useWorkspaceStore.getState().chats.filter(chat => chat.folder === key).map(chat => chat.id)
+    : bridge.rows.view().find(row => row.key === key)?.saved.map(chat => chat.key);
+  const kept = new Set(saved);
+  return { waiting: waiting.filter(id => kept.has(id)), unread: unread.filter(id => kept.has(id)) };
+}
 
 /** The sidebar supplies the selected owner's workspaces and its open call. */
 export function connectNextChatNeedingYou(next: Source | null): void {
   source = next;
 }
 
-/** Opens the next chat that needs the user; returns whether one opened. */
+/** Returns whether a jump was requested. The destination may still refuse it. */
 export function openNextChatNeedingYou(): boolean {
   // The owner can change before the sidebar publishes the new list.
   if (!source || source.organizationId !== getActiveOrganizationIdSnapshot()) return false;
   const state = useWorkspaceStore.getState(), current = state.activePage === "workspace" ? state.activeChatId : null;
   const candidates = chatsNeedingYou({ workspaces: source.workspaces, chats: state.chats, awaiting: chatAwaitingYou, unread: chatUnread, elsewhere });
-  // A chat on another computer opens once that computer has answered, and one that is gone there never does. While the
-  // window hasn't moved since, the next press goes on from the one it asked for, and asks for it again only if it's the last.
-  const asked = previous && previous.chatId !== current && askedAt === state.navigationVersion && isRemoteDestinationValue(previous.chatId) ? previous.chatId : null;
-  const target = asked && nextChatNeedingYou(candidates.filter(row => row.chatId !== current), asked, previous) || nextChatNeedingYou(candidates, current, previous);
+  // Only the active chat confirms a jump. If the window stayed put, continue
+  // past the attempt for this round without changing the current tab.
+  const jump = lastJump?.organizationId === source.organizationId ? lastJump : undefined;
+  const missed = jump && jump.from === current && jump.version === state.navigationVersion ? jump.target : null;
+  const target = missed && nextChatNeedingYou(candidates.filter(row => row.chatId !== current), missed.chatId, missed)
+    || nextChatNeedingYou(candidates, current, jump?.target);
   if (!target) return false;
-  previous = target;
-  askedAt = state.navigationVersion;
+  lastJump = { organizationId: source.organizationId, from: current, version: state.navigationVersion, target };
   source.open(target.workspace, target.chatId);
   return true;
 }

@@ -36,7 +36,6 @@ export function composeMacHost(options: Options) {
   const controllers: HostControllers = port.controllers(db, identity, () => directory);
   const directory = HostDirectory.open({ db, identity, signer, devices: controllers });
   if (!directory) throw new Error("This Mac needs its own signed directory.");
-  const requests = new DirectoryRequests(directory, options.askDirectory, { problem: reason => { if (reason === "refused") options.doubted(); } });
   const bindings = new HostWorkspaceBindings(db);
   // A Mac takes no work from other places. Before it does, results there need two rules of the computers: the turn that one begins has the
   // rights of the work it belongs to, never the person's "Always allow", and what can't start is tried again by the minute's look.
@@ -53,6 +52,7 @@ export function composeMacHost(options: Options) {
       relayOnly: true, relay: options.relay(controllers) },
   });
 
+  const requests = new DirectoryRequests(directory, options.askDirectory, { chat: transport, problem: reason => { if (reason === "refused") options.doubted(); } });
   let scheduled = false;
   function observe() {
     if (scheduled) return;

@@ -31,6 +31,7 @@ struct SessionComposer: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: field.picking?.isOpen)
         .offersPaste(.shared)
         .task(id: model.key) {
+            composer.inserted = { [weak model] in model?.draftInserted() }
             composer.isAsleep = { [weak model] in model?.isAsleep == true }
             field.picking = model.makePicking()
             await composer.load()
@@ -218,7 +219,7 @@ struct SessionComposer: View {
             fillsHeight: field.isFull, workspace: model.workspace.workspaceID, isListOpen: field.picking?.isOpen == true,
             pillMenu: pillMenu, key: press,
             pastes: paste, pastesLong: { composer.addPasted($0) }, overflows: { field.overflows = $0 },
-            typed: { model.useField() })
+            typed: { model.typed($0, $1) })
             .id(model.key)
     }
 
@@ -388,6 +389,7 @@ struct SessionComposer: View {
 
     private func keep(_ spoken: String) {
         guard !spoken.isEmpty else { return }
+        model.draftInserted()
         composer.apply(ComposerSpeech(spoken, in: composer.text, at: composer.selection).edit)
     }
 

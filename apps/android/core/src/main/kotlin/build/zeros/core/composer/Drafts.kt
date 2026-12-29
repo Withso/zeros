@@ -376,7 +376,7 @@ public class Drafts(
 /** What a later launch can go on with, or null. */
 internal val Draft.lasting: Draft?
     get() {
-        if (isEmpty && handoff == null && revision == null) return null
+        if (isEmpty && handoff == null && revision == null) return wokeAtMillis?.let { Draft(wokeAtMillis = it) }
         return copy(
             tiles = tiles.map { if (it.state is TileState.Uploading) it.copy(state = TileState.Waiting) else it },
         )
