@@ -374,6 +374,7 @@ export async function runDesignSourceSurfacesSmoke({ page: parent, check, vector
   }
   await runDesignSourceAlphaSmoke({ page: parent, check });
   await runDesignDrawnInPictureSmoke({ page: parent, check });
+  await runDesignPasteInPictureSmoke({ page: parent, check });
 }
 
 /** Compare real compositor pixels through passive -> editor -> passive. A
@@ -499,6 +500,41 @@ export async function openDesignFramesAtRest(parent, query = "layoutGestures") {
     };
     return { page, home, editor, picture, hold, release, close };
   } catch (error) { await close(); throw error; }
+}
+
+export async function runDesignPasteInPictureSmoke({ page: parent, check }) {
+  const { page, home, editor, picture, hold, release, close } = await openDesignFramesAtRest(parent);
+  try {
+    await picture();
+    const redLayer = () => page.evaluate(() => {
+      const doc = new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html");
+      return [...doc.querySelectorAll("[data-oid]")].find(layer => layer.style.background === "red")?.dataset.oid ?? null;
+    });
+    expect(await redLayer()).toBe("home-heading");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setSelectedTargets(
+      "ws_design_harness", [{ frame: "home.html", nodeId: "home-heading" }], { activeFrame: "home.html" }));
+    await expect(editor).toBeVisible();
+    await expect(page.locator('[data-design-selected-element][data-design-element-overlay="home-heading"]')).toBeVisible();
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect.poll(redLayer).toBeNull();
+    const buffers = home.locator("iframe[data-design-document-buffer]");
+    await expect(buffers).toHaveCount(0);
+    await expect(home.locator("iframe[data-design-source-ready]")).toHaveCount(1);
+
+    // If the editor cannot load, the cut must still be available on retry.
+    hold();
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(page.getByText("The frames didn’t open in time.")).toBeVisible({ timeout: 15_000 });
+    await expect(buffers).toHaveCount(0);
+    release();
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect.poll(redLayer).toMatch(/^copy-/);
+    check("a cut layer can be pasted into a frame showing its picture, even after a failed load", true);
+  } finally {
+    await close();
+  }
 }
 
 /** A layer drawn in a frame that shows its picture waits for the editor
