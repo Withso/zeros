@@ -177,7 +177,8 @@ function LocalDrives({
           ),
       );
   };
-  const actions: Actions = {
+  const handlers = useRef<Actions>();
+  handlers.current = {
     open: ({ id, path, file }, history) => go({ id, folder: file ? driveFileFolder(path) : path, file, history }),
     rename: ({ id, path, file }) => begin({ id, path, kind: file ? "file" : "folder", fileId: file?.fileId }),
     download: async ({ id, path, file }) => {
@@ -205,6 +206,11 @@ function LocalDrives({
           refreshDrive();
         }
       };
+      if (!count && (file || kept || skipped)) {
+        toast.error("Couldn’t delete", { description: "The files changed and stayed in place." });
+        refreshDrive();
+        return;
+      }
       toast(kept || skipped ? "Deleted " + count + " files" : "Deleted " + label, {
         description: skipped
           ? skipped + " changed and stayed in place."
@@ -232,7 +238,9 @@ function LocalDrives({
     }
     const files = answer.results.filter((f) => f.code === "taken");
     if (files.length) setExisting({ id, files });
-    for (const f of answer.results) if (f.code && f.code !== "taken") toast.error(refusalText(f.path, f.code));
+    const refused = answer.results.flatMap((f) => (f.code && f.code !== "taken" ? [refusalText(f.path, f.code)] : []));
+    if (refused.length === 1) toast.error(refused[0]);
+    else if (refused.length) toast.error("Couldn’t upload " + refused.length + " files", { description: refused[0] });
     refreshDrive();
   }
   const parts: { label: string; onOpen?: () => void }[] = [{ label: "Drive", onOpen: () => go(null) }];
