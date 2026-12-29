@@ -138,6 +138,7 @@ export const CLOUD_V2_INSTALL_SCRIPT_MAX_BYTES = 16_000;
 export const CloudV2InstallScriptSchema = z.string().max(CLOUD_V2_INSTALL_SCRIPT_MAX_BYTES)
   .refine(value => Buffer.byteLength(value) <= CLOUD_V2_INSTALL_SCRIPT_MAX_BYTES, "Install script is too long");
 export type CloudV2ComputerOptions = {
+  repairMissingBases?: boolean;
   /** CloudV2Config.readyCopies: builds make the base only. */
   readyCopies?: boolean;
   /** Leased Dev only. A projectless parent may request a clean base on first send. */
@@ -188,6 +189,7 @@ type ConfiguredSources = { repositories: CloudV2RepositoryDraft[]; sources: unkn
 const configurationKey = (row: ComputerConfiguration | undefined) => JSON.stringify(row ?
   [row.recipe_revision, row.active_build_id, row.recipe, row.recipe_source_targets] : null);
 type Resources = Row & {
+  private_missing_reported_at?: Date | null;
   base_shared?: boolean;
   cleanup_requested_at: Date | null; builder_create_pending: boolean; builder_deleted_at: Date | null;
   snapshot_deleted_at: Date | null; operation_until: Date | null; active: boolean; pinned: boolean;
@@ -306,6 +308,23 @@ function notFound(error: unknown): boolean {
   const value = error as { code?: unknown; httpStatus?: unknown } | null;
   return typeof value === "object" && value !== null && (value.httpStatus === 404 || value.code === "provider_not_found");
 }
+
+/** Renewal and replacement share the six-hour pause and the three-attempt limit. Alias c is the computer. */
+const runtimeRefreshAllowed = (pin: SqlFragment) => sql`
+  NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds f WHERE f.org_id = c.org_id AND f.reason = 'runtime'
+    AND f.runtime_sha256 = ${pin} AND f.state IN ('failed','cancelled') AND f.created_at > clock_timestamp() - interval '6 hours'
+    AND coalesce(f.error_code,'') NOT IN ('computer_build_interrupted','computer_refresh_superseded'))
+  AND (SELECT count(*) FROM cloud_v2_computer_builds f WHERE f.org_id = c.org_id AND f.reason = 'runtime'
+    AND f.runtime_sha256 = ${pin} AND f.state IN ('failed','cancelled')
+    AND coalesce(f.error_code,'') NOT IN ('computer_build_interrupted','computer_refresh_superseded')) < 3`;
+
+/** An interrupted build has its own retry schedule. A later failed manual build also holds automatic refreshes. */
+const refreshIntentCurrent = (pin: SqlFragment) => sql`
+  NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds f WHERE f.org_id=c.org_id AND f.version>b.version
+    AND f.state IN ('failed','cancelled') AND (f.runtime_sha256=${pin} OR f.runtime_sha256 IS NULL)
+    AND f.error_code IS DISTINCT FROM 'computer_refresh_superseded'
+    AND (f.reason IN ('manual','reactivate') OR (f.error_code='computer_build_interrupted'
+      AND NOT EXISTS(SELECT 1 FROM cloud_v2_computer_builds newer WHERE newer.org_id=f.org_id AND newer.version>f.version))))`;
 
 export class CloudV2Computers {
   /** `lockPool` holds the build locks, each for a whole build or cleanup;
@@ -631,17 +650,22 @@ export class CloudV2Computers {
     return { kind: "none", installScript: computer?.install_script ?? null, snapshotName: computer?.snapshot_name ?? null };
   }
 
-  /** An automatic base build, queued: no creator, no source, the organization's install script. */
+  /** An automatic base uses the configured install script. A replacement
+   * reinstalls the lost build's script, even if there is a newer saved edit. */
   private async insertAutomatic(tx: Tx, organizationId: string, options: { reason: CloudV2BuildReason; baseSnapshot: string | null;
-    runtimeSha256?: string; automaticBaseBuildId?: string; revision?: number; retryOf?: string; retryAttempt?: number }): Promise<string> {
+    runtimeSha256?: string; automaticBaseBuildId?: string; revision?: number; retryOf?: string; retryAttempt?: number;
+    reinstallFrom?: string }): Promise<string> {
     const id = randomUUID();
     await tx.query(
       `INSERT INTO cloud_v2_computer_builds (id, org_id, version, recipe, state, created_by, reason, base_snapshot, runtime_sha256, source_targets,
          source_policy_version, automatic_base_build_id, automatic_recipe_revision, retry_of, retry_attempt, base_only, install_script, automatic)
        VALUES ($1, $2, coalesce((SELECT max(version) FROM cloud_v2_computer_builds WHERE org_id = $2), 0) + 1, '{"repositories":[]}', 'queued', NULL,
-         $3, $4, $5, '[]', 2, $6, $7, $8, $9, true, (SELECT install_script FROM cloud_v2_computers WHERE org_id = $2), true)`,
+         $3, $4, $5, '[]', 2, $6, $7, $8, $9, true, CASE WHEN $10::uuid IS NULL
+           THEN (SELECT install_script FROM cloud_v2_computers WHERE org_id = $2)
+           ELSE (SELECT install_script FROM cloud_v2_computer_builds WHERE id=$10 AND org_id=$2) END, true)`,
       [id, organizationId, options.reason, options.baseSnapshot, options.runtimeSha256 ?? null, options.automaticBaseBuildId ?? null,
-        options.automaticBaseBuildId ? options.revision ?? 0 : null, options.retryOf ?? null, options.retryAttempt ?? 1]);
+        options.automaticBaseBuildId ? options.revision ?? 0 : null, options.retryOf ?? null, options.retryAttempt ?? 1,
+        options.reinstallFrom ?? (this.options.repairMissingBases && !options.baseSnapshot ? options.retryOf : null) ?? null]);
     return id;
   }
 
@@ -888,12 +912,7 @@ export class CloudV2Computers {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ org_id: string; active_build_id: string; created_by: string | null; recipe: CloudV2Recipe; base_only: boolean; runtime_stale: boolean; refresh_due: boolean }>(
       `SELECT * FROM (SELECT c.org_id, c.active_build_id, b.created_by, b.recipe, b.base_only, b.finished_at, c.refresh_next_at,
          (NOT b.base_shared AND (b.runtime_sha256 IS DISTINCT FROM $1 OR (b.source_policy_version <> 3 AND NOT b.base_only))
-           AND NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds f WHERE f.org_id = c.org_id AND f.reason = 'runtime'
-             AND f.runtime_sha256 = $1 AND f.state IN ('failed','cancelled') AND f.created_at > clock_timestamp() - interval '6 hours'
-             AND coalesce(f.error_code,'') NOT IN ('computer_build_interrupted','computer_refresh_superseded'))
-           AND (SELECT count(*) FROM cloud_v2_computer_builds f WHERE f.org_id = c.org_id AND f.reason = 'runtime'
-             AND f.runtime_sha256 = $1 AND f.state IN ('failed','cancelled')
-             AND coalesce(f.error_code,'') NOT IN ('computer_build_interrupted','computer_refresh_superseded')) < 3) AS runtime_stale,
+           AND ${runtimeRefreshAllowed(sql`$1`).text}) AS runtime_stale,
          (b.finished_at < clock_timestamp() - interval '24 hours' AND NOT b.base_only
            AND (b.recipe->>'rebuiltFrom') IS NULL
            AND coalesce(c.refresh_next_at, '-infinity') <= clock_timestamp()
@@ -910,11 +929,7 @@ export class CloudV2Computers {
          -- only such builds are: refreshing a base would queue a build with no repository.
          AND b.base_only = $3
          AND NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds q WHERE q.org_id = c.org_id AND q.state IN ('queued','building'))
-         AND NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds f WHERE f.org_id=c.org_id AND f.version>b.version
-           AND f.state IN ('failed','cancelled') AND (f.runtime_sha256=$1 OR f.runtime_sha256 IS NULL)
-           AND f.error_code IS DISTINCT FROM 'computer_refresh_superseded'
-           AND (f.reason IN ('manual','reactivate') OR (f.error_code='computer_build_interrupted'
-             AND NOT EXISTS(SELECT 1 FROM cloud_v2_computer_builds newer WHERE newer.org_id=f.org_id AND newer.version>f.version))))
+         AND ${refreshIntentCurrent(sql`$1`).text}
        ) due WHERE runtime_stale OR refresh_due
        ORDER BY runtime_stale DESC, coalesce(refresh_next_at, finished_at) NULLS FIRST, org_id LIMIT $2`, [runtimeSha256, limit, this.options.readyCopies === true]));
     return rows.map(row => ({ organizationId: row.org_id, activeBuildId: row.active_build_id, createdBy: row.created_by, recipe: row.recipe,
@@ -944,11 +959,13 @@ export class CloudV2Computers {
       `UPDATE cloud_v2_computer_builds SET runtime_sha256 = $2 WHERE id = $1`, [buildId, runtimeSha256]));
   }
 
+  private inventoryStatus?: string;
+
   /** One complete inventory per pass, never a provider call under a row lock.
    * On a refused create only consider that name. A shared or historical image,
    * a different channel and a legacy image holding repositories are out of scope. */
   async checkPrivateBases(compute: Pick<CloudV2Compute, "listNamedSnapshots">,
-    options: { channel: string; owner?: CloudV2ResourceOwner | undefined; repair: boolean; warn(line: string): void }, only?: string): Promise<void> {
+    options: { channel: string; owner?: CloudV2ResourceOwner | undefined; warn(line: string): void; info?(line: string): void }, only?: string): Promise<void> {
     if (!this.options.readyCopies || !compute.listNamedSnapshots) return;
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{
       id: string; org_id: string; version: number; snapshot_id: string; seen: boolean; requested_at: Date;
@@ -960,9 +977,15 @@ export class CloudV2Computers {
     const live = rows.filter(b => b.snapshot_id === cloudV2SnapshotName(options.channel, b.org_id, b.version, options.owner));
     if (!live.length) return;
     const list = await compute.listNamedSnapshots(3000).catch(() => null);
-    if (!list || list.partial || !list.snapshots.length || list.allowance?.used !== list.snapshots.length) return;
-    const names = new Set(list.snapshots.map(s => s.name));
-    if (names.size !== list.snapshots.length || names.has("")) return;
+    const names = new Set(list?.snapshots.map(s => s.name));
+    const status = !list ? "unavailable" : !names.size ? "empty"
+      : list.partial || names.size !== list.snapshots.length || names.has("") ? "partial"
+      : list.allowance?.used !== names.size ? "counts" : "usable";
+    if (status !== this.inventoryStatus) {
+      this.inventoryStatus = status;
+      options.info?.(`[cloud-v2] private base list ${status === "usable" ? status : "unusable reason=" + status}`);
+    }
+    if (status !== "usable") return;
     for (const b of live) {
       if (names.has(b.snapshot_id)) {
         if (b.seen) await withSystemTx(this.pool, tx => tx.query(
@@ -970,57 +993,92 @@ export class CloudV2Computers {
            WHERE id=$1 AND snapshot_id=$2 AND private_missing_since <= $3`, [b.id, b.snapshot_id, b.requested_at]));
         continue;
       }
-      const report = await this.baseMissing(b.id, b.org_id, b.snapshot_id, { requestedAt: b.requested_at, repair: options.repair });
+      const report = await this.observeLoss(b.id, b.org_id, b.snapshot_id, b.requested_at);
       if (report) options.warn(`[cloud-v2] confirmed missing private base build=${b.id.slice(0, 8)}`);
     }
   }
 
-  /** For an inventory observation the build must still be live under the
-   * organization lock. Return true only to the server that should log this loss.
-   * A legacy builder instead names its own pending attempt and the source it lost. */
-  async baseMissing(buildId: string, organizationId: string, snapshotName: string,
-    observation?: { requestedAt: Date; repair: boolean }): Promise<boolean> {
+  private async observeLoss(buildId: string, organizationId: string, snapshotName: string,
+    requestedAt: Date): Promise<boolean> {
     return withSystemTx(this.pool, async tx => {
       await this.lockOrganization(tx, organizationId);
-      let report = false;
-      if (observation) {
-        // Two servers looking together count once. The second request must
-        // start at least a minute after the first answer was recorded.
-        const { rows: [current] } = await tx.query<{ first: boolean; spaced: boolean; reported: boolean }>(
-          `SELECT b.private_missing_since IS NULL AS first, b.private_missing_since <= $4::timestamptz - interval '1 minute' AS spaced,
-             b.private_missing_reported_at IS NOT NULL AS reported
-           FROM cloud_v2_computers c JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.org_id=c.org_id
-           WHERE c.org_id=$1 AND c.active_build_id=$2 AND c.snapshot_name=$3 AND b.snapshot_id=$3
-             AND b.base_only AND NOT b.base_shared AND b.state='succeeded' FOR UPDATE OF c,b`,
-          [organizationId, buildId, snapshotName, observation.requestedAt]);
-        if (!current) return false;
-        if (current.first) {
-          await tx.query("UPDATE cloud_v2_computer_builds SET private_missing_since=clock_timestamp() WHERE id=$1", [buildId]);
-          return false;
-        }
-        if (!current.spaced) return false;
-        report = !current.reported;
-        if (report) await tx.query("UPDATE cloud_v2_computer_builds SET private_missing_reported_at=clock_timestamp() WHERE id=$1", [buildId]);
-        if (!observation.repair) return report;
-      } else {
-        await tx.query(`UPDATE cloud_v2_computer_builds SET builder_create_pending = false, operation_until = NULL WHERE id = $1`, [buildId]);
-        // "As live" would become empty once the live pointer is gone: keep the
-        // configured repositories by writing them out first, same revision.
-        const computer = (await tx.query<{ recipe: unknown; active_build_id: string | null }>(
-          `SELECT recipe, active_build_id FROM cloud_v2_computers WHERE org_id = $1 AND snapshot_name = $2 FOR UPDATE`, [organizationId, snapshotName])).rows[0];
-        if (computer && computer.recipe === null && computer.active_build_id) {
-          const live = await this.configured(tx, organizationId, null, computer.active_build_id);
-          await tx.query(`UPDATE cloud_v2_computers SET recipe = $2, recipe_source_targets=(
-            SELECT CASE WHEN source_policy_version IN (2,3) THEN source_targets END FROM cloud_v2_computer_builds WHERE org_id=$1 AND id=$3)
-            WHERE org_id = $1`, [organizationId, JSON.stringify({ repositories: live }), computer.active_build_id]);
-        }
+      // Two servers looking together count once. The second request must
+      // start at least a minute after the first answer was recorded.
+      const { rows: [current] } = await tx.query<{ first: boolean; spaced: boolean; reported: boolean }>(
+        `SELECT b.private_missing_since IS NULL AS first, b.private_missing_since <= $4::timestamptz - interval '1 minute' AS spaced,
+           b.private_missing_reported_at IS NOT NULL AS reported
+         FROM cloud_v2_computers c JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.org_id=c.org_id
+         WHERE c.org_id=$1 AND c.active_build_id=$2 AND c.snapshot_name=$3 AND b.snapshot_id=$3
+           AND b.base_only AND NOT b.base_shared AND b.state='succeeded' FOR UPDATE OF c,b`,
+        [organizationId, buildId, snapshotName, requestedAt]);
+      if (!current) return false;
+      if (current.first) {
+        await tx.query("UPDATE cloud_v2_computer_builds SET private_missing_since=clock_timestamp() WHERE id=$1", [buildId]);
+        return false;
       }
-      const expected = observation ? buildId : null;
+      if (!current.spaced) return false;
+      if (!current.reported) await tx.query("UPDATE cloud_v2_computer_builds SET private_missing_reported_at=clock_timestamp() WHERE id=$1", [buildId]);
+      if (this.options.repairMissingBases) await this.replacement(tx, organizationId, buildId);
+      return !current.reported;
+    });
+  }
+
+  /** Under the organization lock. Leave the old build live for forks until a
+   * normal runtime renewal takes over. It changes nothing a ready copy holds. */
+  private async replacement(tx: Tx, organizationId: string, expected: string): Promise<string | null> {
+    const live = (await tx.query<{ id: string; lost: boolean; revision: string; allowed: boolean }>(
+      `SELECT b.id, b.private_missing_reported_at IS NOT NULL AS lost, c.recipe_revision::text AS revision,
+         (${runtimeRefreshAllowed(sql`$2`).text} AND ${refreshIntentCurrent(sql`$2`).text}) AS allowed
+       FROM cloud_v2_computers c JOIN cloud_v2_computer_builds b ON b.id=c.active_build_id AND b.org_id=c.org_id
+       JOIN organizations o ON o.id=c.org_id AND cloud_organization_enabled(o)
+       WHERE c.org_id=$1 AND b.base_only AND b.state='succeeded' AND b.snapshot_id=c.snapshot_name FOR UPDATE OF c,b`,
+      [organizationId, this.options.runtimeSha256])).rows[0];
+    if (!live) return null;
+    if (live.id !== expected || !live.lost) return live.id;
+    const busy = (await tx.query<{ id: string; base_only: boolean }>(
+      "SELECT id,base_only FROM cloud_v2_computer_builds WHERE org_id=$1 AND state IN ('queued','building') LIMIT 1", [organizationId])).rows[0];
+    if (busy) return busy.base_only ? busy.id : null;
+    if (!live.allowed || !this.options.runtimeSha256) return null;
+    return this.insertAutomatic(tx, organizationId, { reason: "runtime", baseSnapshot: null, runtimeSha256: this.options.runtimeSha256,
+      automaticBaseBuildId: live.id, revision: Number(live.revision), reinstallFrom: live.id });
+  }
+
+  /** Only a direct create needs the image. Bind it to the pending replacement,
+   * or to the new base if activation won the race. This gives it the ordinary
+   * waiting workspace priority and starts its boot clock when the wait ends. */
+  async waitForReplacement(id: string, organizationId: string, buildId: string): Promise<boolean> {
+    if (!this.options.repairMissingBases) return false;
+    return withSystemTx(this.pool, async tx => {
+      await this.lockOrganization(tx, organizationId);
+      const next = await this.replacement(tx, organizationId, buildId);
+      if (!next) return false;
+      if (next !== buildId) await tx.query(
+        `UPDATE cloud_v2_workspaces SET computer_build_id=$4, waiting_for_base_at=clock_timestamp(), updated_at=clock_timestamp()
+         WHERE id=$1 AND org_id=$2 AND computer_build_id=$3 AND state='creating' AND boat_sandbox_id IS NULL`,
+        [id, organizationId, buildId, next]);
+      return true;
+    });
+  }
+
+  /** Boat no longer has the snapshot this build started from. Nothing was
+   * created; the organization has no live snapshot, so the next build is clean. */
+  async baseMissing(buildId: string, organizationId: string, snapshotName: string): Promise<void> {
+    await withSystemTx(this.pool, async tx => {
+      await tx.query(`UPDATE cloud_v2_computer_builds SET builder_create_pending = false, operation_until = NULL WHERE id = $1`, [buildId]);
+      // "As live" would become empty once the live pointer is gone: keep the
+      // configured repositories by writing them out first, same revision.
+      const computer = (await tx.query<{ recipe: unknown; active_build_id: string | null }>(
+        `SELECT recipe, active_build_id FROM cloud_v2_computers WHERE org_id = $1 AND snapshot_name = $2 FOR UPDATE`, [organizationId, snapshotName])).rows[0];
+      if (computer && computer.recipe === null && computer.active_build_id) {
+        const live = await this.configured(tx, organizationId, null, computer.active_build_id);
+        await tx.query(`UPDATE cloud_v2_computers SET recipe = $2, recipe_source_targets=(
+          SELECT CASE WHEN source_policy_version IN (2,3) THEN source_targets END FROM cloud_v2_computer_builds WHERE org_id=$1 AND id=$3)
+          WHERE org_id = $1`, [organizationId, JSON.stringify({ repositories: live }), computer.active_build_id]);
+      }
       await tx.query(`UPDATE cloud_v2_computers SET active_build_id = NULL, snapshot_name = NULL, updated_at = clock_timestamp()
-        WHERE org_id = $1 AND snapshot_name = $2 AND ($3::uuid IS NULL OR active_build_id=$3)`, [organizationId, snapshotName, expected]);
+        WHERE org_id = $1 AND snapshot_name = $2`, [organizationId, snapshotName]);
       await tx.query(`UPDATE cloud_v2_computer_builds SET snapshot_id = NULL, snapshot_deleted_at = clock_timestamp()
-        WHERE org_id = $1 AND snapshot_id = $2 AND ($3::uuid IS NULL OR id=$3)`, [organizationId, snapshotName, expected]);
-      return report;
+        WHERE org_id = $1 AND snapshot_id = $2`, [organizationId, snapshotName]);
     });
   }
 
@@ -1761,8 +1819,10 @@ export class CloudV2ComputerBuilder {
     }
     // The legacy build is kept for the setting being turned off again, never past its organization's erasure.
     const kept = resource.legacy && !resource.cleanup_requested_at;
-    if (!resource.active && !kept && !resource.pinned && !resource.snapshot_deleted_at && resource.base_shared) {
-      // The shared Zeros base belongs to every organization on it: only the reference goes.
+    if (!resource.active && !kept && !resource.pinned && !resource.snapshot_deleted_at &&
+        (resource.base_shared || (computers.options.repairMissingBases && resource.private_missing_reported_at && !resource.cleanup_requested_at))) {
+      // A shared image belongs to other organizations too. A lost image is already gone.
+      // In both cases only the reference goes. Explicit erasure still verifies private names.
       assertHeld(); await computers.confirmDeleted(id, "snapshot");
     } else if (!resource.active && !kept && !resource.pinned && !resource.snapshot_deleted_at) {
       // Older builds may have cleared snapshot_id before a failed delete. Their

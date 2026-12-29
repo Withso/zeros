@@ -246,8 +246,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const largeMachines = !preview && v2.largeMachines;
   const deletions = preview ? undefined : new CloudV2DeletionReceipts(pool);
   const checkPrivateBases = !preview && v2.readyCopies ? (name?: string): Promise<void> =>
-    computers.checkPrivateBases(compute, { channel: config.deploymentChannel, owner, repair: v2.repairMissingBases === true,
-      warn: line => console.warn(line) }, name) : undefined;
+    computers.checkPrivateBases(compute, { channel: config.deploymentChannel, owner,
+      warn: line => console.warn(line), info: line => console.info(line) }, name) : undefined;
   const compute = new BoatCloudV2Compute(new BoatApiClient({
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, { channel: config.deploymentChannel, ...(previewScope ? { previewScope } : {}), cleanMachines: v2.cleanMachines ?? false,
@@ -365,6 +365,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const previewBotHomes = !!verifiedPreview && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
   const computers = new CloudV2Computers(pool, lockPool, github.resolveRepository, github.resolveRecentRepository,
     { readyCopies: v2.readyCopies === true, previewBotHomes, sharedBase,
+      repairMissingBases: !!checkPrivateBases && v2.repairMissingBases === true,
       ...(v2.readyCopies === true ? { sharedBaseAvailable, runtimeSha256: runtime.sha256 } : {}),
       ...(v2.automaticBasePerHour || v2.automaticBasePerDay ? { automaticBaseBudget: { perHour: v2.automaticBasePerHour ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perHour,
         perDay: v2.automaticBasePerDay ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET.perDay } } : {}) });
@@ -1257,6 +1258,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     }),
     ...(builder ? { builds: builder } : {}),
     ...(readyCopyForks ? { readyCopies: readyCopyForks } : {}),
+    ...(computers.options.repairMissingBases ? { waitForReplacement: computers.waitForReplacement.bind(computers) } : {}),
     ...(readyCopyBuilder ? { readyCopyBuilds: readyCopyBuilder } : {}),
     ...(config.workerEventScheduling ? { probeClaims: true } : {}),
     sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue, leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
