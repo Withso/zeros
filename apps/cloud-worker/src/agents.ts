@@ -167,6 +167,7 @@ export class Agents {
   /** Set by the worker: the workspace's first-turn instructions for a driver that opens. */
   instructions?: () => Promise<string | undefined>;
   firstWords?: (deliveryId: string) => void;
+  setupNotice?: (previous: readonly string[]) => Promise<import("./workspace/setup-notices").SetupNotice | undefined>;
   reportPlanUsage?: (reading: import("@zeros/protocol/cloud-v2-relay").CloudPlanObservation) => void;
   private outboxDispatch?: OutboxDispatch;
   private contexts?: ExecutionContexts;
@@ -1750,6 +1751,13 @@ export class Agents {
                 route.observeBackgroundChanges = undefined;
                 route.backgroundRefresh = undefined;
               });
+              const notice = await this.setupNotice?.(this.store.setupNotices(route.chatId));
+              // Only the driver's input gets the note. History, replay and handovers use the original entry.
+              const forDriver = <T extends { type: string }>(content: T[]) => {
+                if (!notice) return content;
+                void this.store.update(route.chatId, draft => { draft.setupNotices = notice.keys; }).catch(() => {});
+                return notice.text ? [{ type: "text" as const, text: notice.text }, ...content] : content;
+              };
               // Stop can arrive while the pre-turn snapshot is being captured.
               if (route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };
               else {
@@ -1794,7 +1802,7 @@ export class Agents {
                       try {
                         await driver.setMode!(effective);
                         settled = await this.store.settleParkedPlan(route.chatId, route.id, requestId, mode, current, reviewer, () => {
-                          completion = driver.prompt(this.withEnvNotice(route, prompt));
+                          completion = driver.prompt(forDriver(this.withEnvNotice(route, prompt)));
                           void completion.catch(() => {});
                           route.permissionMode = mode;
                           route.nativeRunning = true; route.activePermissionMode = mode; route.activeSpeed = chatSpeed(route.speed, route.fast);
@@ -1821,7 +1829,7 @@ export class Agents {
                   const input = history && first?.type === "text" && isConversationReplayPreamble(first.text) && content.length > 1
                     ? content.slice(1) : content;
                   const prompt = replay ? [{ type: "text" as const, text: replay }, ...input] : input;
-                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, prompt)), admittedEntry.speed);
+                  const completion = route.driver!.prompt(this.config.botParent ? content : forDriver(this.withEnvNotice(route, this.withSender(admittedEntry, prompt))), admittedEntry.speed);
                   void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
                   return { completion, replay: !!history };

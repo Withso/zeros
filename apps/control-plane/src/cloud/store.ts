@@ -268,6 +268,8 @@ function unrestoredSubmodules(value: unknown): CloudV2UnrestoredSubmodule[] {
 export type CloudV2TokenDelivery = { state: CloudV2WorkspaceState; sandboxId: string; stopGeneration: string; creationRuntimeSha256?: string; first?: { portKeyVersion: number } };
 export type CloudV2LifecycleWorkspace = CloudV2Workspace & {
   startRequestedAt?: number; priorStopAt?: number;
+  /** This claim follows an earlier sign-in attempt on the same start. */
+  workerTokenIssued?: true;
   /** C4B: the recorded unrestored submodules, with their places: a later start puts their held parts back. */
   submodulesUnrestored?: CloudV2UnrestoredSubmodule[];
   /** C4: the submodules it fetched (its 'fetch' rows); absent when none, so its checkouts need no query for them. */
@@ -2285,17 +2287,17 @@ export class CloudV2Store {
    * record, holds the workspace's key until it commits, and never makes a claim pass the workspace by. */
   async claimPending(limit: number, leaseMs: number, excludeIds: readonly string[] = [],
     states: readonly CloudV2WorkspaceState[] = ["creating", "starting", "stopping", "deleting"]): Promise<(CloudV2LifecycleWorkspace & { attempts: number })[]> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<LifecycleRow & { attempts: number }>(
+    const { rows } = await withSystemTx(this.pool, tx => tx.query<LifecycleRow & { attempts: number; issued: boolean }>(
       `WITH claimed AS MATERIALIZED (
          SELECT id ${cloudV2ClaimableWorkspaces(sql`$4::text[]`, sql`$3::uuid[]`).text}
          ORDER BY coalesce(next_attempt_at, updated_at) LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED)
        UPDATE cloud_v2_workspaces w SET attempts = w.attempts + 1,
          next_attempt_at = clock_timestamp() + make_interval(secs => $2::double precision / 1000)
        FROM claimed WHERE w.id = claimed.id
-       RETURNING ${LIFECYCLE_COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, w.attempts, ${lifecycleSubmodules("w")}`,
+       RETURNING ${LIFECYCLE_COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, w.attempts, w.worker_token_hash IS NOT NULL AS issued, ${lifecycleSubmodules("w")}`,
       [limit, leaseMs, excludeIds, states],
     ));
-    return rows.map(row => ({ ...lifecycleWorkspace(row), attempts: row.attempts }));
+    return rows.map(row => ({ ...lifecycleWorkspace(row), attempts: row.attempts, ...(row.issued && { workerTokenIssued: true as const }) }));
   }
 
   async leasesDue(before: Date, limit = 4): Promise<CloudV2Workspace[]> {
@@ -3122,6 +3124,17 @@ export class CloudV2Store {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ revision: string }>(
       "SELECT login_revision::text AS revision FROM cloud_v2_workspaces WHERE id=$1 AND state<>'deleted'", [id]));
     return rows[0]?.revision ?? null;
+  }
+
+  /** Check the same unbound sign-in before and after the read at Boat. Only an
+   * idle poll may move forward, never a claim, refusal or a newer delivery. */
+  async missingWorkerHello(id: string, sandboxId: string, tokenHash: Buffer, advance: boolean): Promise<boolean> {
+    const waiting = `WHERE id=$1 AND boat_sandbox_id=$2 AND worker_token_hash=$3 AND worker_boot_id IS NULL
+      AND state IN ('creating','starting') AND attempts=0 AND next_attempt_at>clock_timestamp()`;
+    const result = await withSystemTx(this.pool, tx => tx.query(advance
+      ? `UPDATE cloud_v2_workspaces SET next_attempt_at=clock_timestamp() ${waiting}`
+      : `SELECT 1 FROM cloud_v2_workspaces ${waiting}`, [id, sandboxId, tokenHash]));
+    return result.rowCount === 1;
   }
 
   /** The image a new or replacement VM for this workspace boots, by its

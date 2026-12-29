@@ -35,6 +35,7 @@ function invalid(): never { throw new Error("invalid-relay-exchange"); }
 
 export class RelayIngress implements ControllerListener {
   private readonly pump = new RelayPump();
+  private many = false;
   private readonly admitted = new Map<RelayWire, string>();
   private keys?: RelayKeys;
   private sockets?: HostRelaySockets;
@@ -66,7 +67,10 @@ export class RelayIngress implements ControllerListener {
     const broker = this.sockets = await HostRelaySockets.start({
       enabled: true, environment, token, roomId, roomKey, runtimeDir, link: this.options.link, accept: peer => this.accept(peer, host),
       slow: slow => host.relaySlow?.(slow),
-      rates: split => this.pump.setShare(split ? RELAY_SPLIT_RATE_SHARE : RELAY_SHARED_RATE_SHARE),
+      rates: (split, many) => {
+        this.many = split && many;
+        this.pump.setShare(split ? RELAY_SPLIT_RATE_SHARE : RELAY_SHARED_RATE_SHARE);
+      },
       connected: room => this.recover(room),
     });
     this.admission = new HostRelayAdmission({
@@ -229,8 +233,13 @@ export class RelayIngress implements ControllerListener {
       const { principal, transcript } = result.session;
       dispatch = host.admitted(socket, principal, reason =>
         signReply(host.signer, transcript, { type: "access-ended", reason }));
+      // authenticate waits for the room's admission. Pending handshakes buy no extra packets.
       this.admitted.set(socket, principal.controllerId);
-      socket.once("close", () => this.admitted.delete(socket));
+      if (this.many) this.pump.setShare(RELAY_SPLIT_RATE_SHARE, this.admitted.size);
+      socket.once("close", () => {
+        this.admitted.delete(socket);
+        if (this.many) this.pump.setShare(RELAY_SPLIT_RATE_SHARE, this.admitted.size);
+      });
       socket.writeControl(encodeRemoteFrame(result.reply));
       socket.stream.admit();
       state = "live";

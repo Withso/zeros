@@ -28,10 +28,10 @@ function listen() {
 }
 
 // Chromium owns decoding; the renderer only forwards bounded ranges from the captured workspace reader.
-export async function openWorkspaceMedia(input: { cwd: string; path: string; bytes: number; media: FileMediaDescriptor }): Promise<FileMediaLease> {
+export async function openWorkspaceMedia(input: { cwd: string; path: string; bytes: number; media: FileMediaDescriptor }, reader?: ReturnType<typeof createWorkspaceMediaReader>): Promise<FileMediaLease> {
   if (!isNativeRuntime()) throw new Error("Open this file in the desktop app to stream its preview.");
   const descriptor = fileMediaDescriptorSchema.parse(input.media);
-  const readRange = createWorkspaceMediaReader(input.cwd), sourceId = crypto.randomUUID();
+  const readRange = reader ?? createWorkspaceMediaReader(input.cwd), sourceId = crypto.randomUUID();
   await listen();
   readers.set(sourceId, async request => {
     if (!Number.isSafeInteger(request.offset) || !Number.isSafeInteger(request.length) || request.offset < 0 || request.length < 1 || request.length > FILE_MEDIA_CHUNK_BYTES || request.offset + request.length > input.bytes) throw new Error("Invalid media range");

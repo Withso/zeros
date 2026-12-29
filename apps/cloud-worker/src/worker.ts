@@ -39,7 +39,8 @@ import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
 import { checkoutFailureOf, cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
 import { fetchPlannedSubmodules } from "./workspace/submodules";
-import { WorkspaceSetup, readSetupOutput, type SetupRunner } from "./workspace/setup";
+import { setupNotice, setupOutput } from "./workspace/setup-notices";
+import { WorkspaceSetup, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
 import { SyncBudget } from "./workspace/sync-budget";
@@ -1331,6 +1332,8 @@ export class CloudWorker {
       const currentGitEnvironment = () => projectless ? {} : this.workspaceGitEnvironment(config.workspace.repository);
       const parentDirectory = join(this.options.directory, "parent-provider");
       if (config.botParent) await mkdir(parentDirectory, { recursive: true, mode: 0o700 });
+      const setups = () => [setup, ...Array.from(repositories.values(), entry => entry.setup)]
+        .filter((value): value is WorkspaceSetup => !!value);
       agents = new Agents(store, rootScope, this.options.drivers ?? {
         codex: () => new CodexDriver({ gitEnvironment: currentGitEnvironment() }),
         claude: () => new ClaudeDriver({ gitEnvironment: currentGitEnvironment(), checkNativeSessions: true }),
@@ -1353,8 +1356,8 @@ export class CloudWorker {
               const userId = contextId ? this.contexts?.userOf(contextId) : undefined;
               return terminals!.output({ ...request, ...(source === "auto" ? {} : { kind: source }), ...(userId ? { userId } : {}) });
             }
-            const setupOutput = await readSetupOutput(this.options.directory, scope.workspace.id, request.maxLines);
-            return setupOutput && { terminalId: "setup", truncated: setupOutput.truncated, lines: setupOutput.lines.map(line => application.text(line)) };
+            const output = await setupOutput(setups(), request.maxLines, scope.several);
+            return output && { terminalId: "setup", ...output, lines: output.lines.map(line => application.text(line)) };
           }, diff: request => workspace!.git.agentDiff(request),
           ...(this.localCommandsEnabled && this.options.transport.localCommand ? { localCommands: { checkout: scope.root, reason: this.localCommandReason,
             run: (command, signal) => {
@@ -1379,6 +1382,7 @@ export class CloudWorker {
         this.options.transport.reportFirstWords?.(deliveryId);
       };
       agents.reportPlanUsage = reading => this.options.transport.reportPlanUsage?.(reading);
+      if (!config.botParent) agents.setupNotice = previous => setupNotice(setups(), previous, scope.several);
       agents.instructions = () => workspaceAgentInstructions(scope, entry => (entry.checkoutPath === scope.workspace.checkoutPath ? workspace
         : repositories.get(entry.repository.toLowerCase())?.service)?.agentInstructionContext());
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),

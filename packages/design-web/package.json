@@ -17,6 +17,7 @@
     "./css": "./src/css.ts",
     "./document-body": "./src/document-body.ts",
     "./html": "./src/html.ts",
+    "./link-address": "./src/link-address.ts",
     "./model": "./src/model.ts",
     "./playwright": "./src/playwright.ts",
     "./revision": "./src/revision.ts"

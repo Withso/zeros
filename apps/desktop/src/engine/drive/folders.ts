@@ -82,6 +82,11 @@ export class DriveFolders {
     timer.unref();
     this.timers.set(place.key, timer);
   }
+  windowFolder(drive: string) {
+    const place = this.finder(drive);
+    if (this.running && !this.places.has(place.key)) this.background(this.safely(() => this.update(place)));
+    return place.root;
+  }
   private finder(drive: string): Place {
     const details = this.store.details(drive)!;
     return { key: "finder:" + drive, root: join(dirname(worktreesRoot()), "drive", details.finder_name), drive };
@@ -177,6 +182,9 @@ export class DriveFolders {
       for (const place of this.places.values()) if (place.drive === old_id) place.drive = drive;
     }
     return !!rows.length;
+  }
+  publishWindowChanges(drive: string) {
+    if (this.running) this.deliver(drive, "");
   }
   private deliver(drive: string, source: string) {
     if (this.deliveries.has(drive)) {

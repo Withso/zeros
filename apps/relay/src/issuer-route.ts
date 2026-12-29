@@ -6,6 +6,7 @@ import { issuerMessage, issuerRequestLife, validId, validKey, verify } from "./t
 const MAX_BODY = 1024;
 const fields = {
   reserve: ["v", "action", "environment", "at", "nonce", "owner", "roomId", "roomKey"],
+  usage: ["v", "action", "environment", "at", "nonce", "owner", "roomId", "slot"],
   remove: ["v", "action", "environment", "at", "nonce", "owner", "roomId", "slot"],
 } as const;
 export type IssuerAction = keyof typeof fields;
@@ -68,6 +69,11 @@ export async function issuerRequest(req: Request, env: Bindings, action: IssuerA
   if (!body) return empty(401);
   const { nonce, owner, roomId, value } = body;
   const ledger = env.OWNERS.getByName(owner);
+  if (action === "usage") {
+    if (!validId(value, 16)) return empty(400);
+    const totals = await ledger.usage(owner, roomId, value, nonce);
+    return totals ? Response.json(totals, { headers: { "Cache-Control": "no-store" } }) : empty(404);
+  }
   if (action === "remove") {
     if (!validId(value, 16)) return empty(400);
     const outcome = await ledger.remove(owner, roomId, value);
