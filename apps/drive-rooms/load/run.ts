@@ -86,8 +86,9 @@ export async function load(h: Harness, seconds: number, speed: number, machines:
   assert.equal(initial.size, 10000);
   const sign = leader.welcome.sign;
   leader.close();
-  const before = await room.stats();
-  server.size(before.size);
+  // Miniflare RPC results belong to the current runtime. Copy scalar values before replacement.
+  const { counter: initialCounter, writes: initialWrites, size } = await room.stats();
+  server.size(size);
   const marks: string[] = [];
   const started = new Map<string, { time: number; writer: number }>();
   const seen: number[] = [];
@@ -290,9 +291,9 @@ export async function load(h: Harness, seconds: number, speed: number, machines:
     planetScale: server.planetScale,
     probe,
     seconds: duration / 1000,
-    versions: final.counter - before.counter,
+    versions: final.counter - initialCounter,
     conflictCopies,
-    rows: (previousWrites + expired.writes - before.writes) / (final.counter - before.counter),
+    rows: (previousWrites + expired.writes - initialWrites) / (final.counter - initialCounter),
     seen: seen.length,
     p95: seen[Math.ceil(n * (machines - 1) * 0.95) - 1] ?? Infinity,
     p99: seen[Math.ceil(n * (machines - 1) * 0.99) - 1] ?? Infinity,
