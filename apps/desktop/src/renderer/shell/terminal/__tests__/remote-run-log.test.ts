@@ -9,6 +9,8 @@ vi.mock("@xterm/xterm", () => ({ Terminal: class {
   options = {}; rows = 24; cols = 80;
   constructor(options: { convertEol?: boolean }) { screen.convertEol = options.convertEol; }
   loadAddon() {} open() {} refresh() {} dispose() {}
+  parser = { registerOscHandler: () => ({ dispose() {} }) }; element = undefined;
+  hasSelection() { return false; } onSelectionChange() { return { dispose() {} }; }
   reset() { screen.resets++; screen.text = ""; }
   write(chunk: string) { screen.writes.push(chunk); screen.text += chunk; }
 } }));

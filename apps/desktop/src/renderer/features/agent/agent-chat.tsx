@@ -280,6 +280,7 @@ import {
   sendSessionRecoveryMode,
   unreadableTranscriptSendAction,
 } from "./session-reload-lifecycle";
+import { useRemoteBox } from "../remote-hosts/remote-box-deliveries";
 import { RemoteChatOffline } from "../remote-hosts/remote-computer-expired";
 import { useRemoteTurn } from "../remote-hosts/remote-turn";
 import { resendRemoteMessage, useRemoteEditBox, useRemoteRewinds } from "../remote-hosts/remote-rewinds";
@@ -1368,6 +1369,9 @@ function AgentChatBody({
   // Lifted here so opening one turn's edit composer closes any other; null means
   // none.
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  /** On another computer its own message box takes what is selected here. */
+  const remoteBox = useRemoteBox(chatId ?? null), quotes = interactive || (surfaceActive && !!remoteBox);
+  const addChatText = (kind: "selection" | "reply", text: string, label: string) => remoteBox ? remoteBox.add(kind, text, label) : stageChatText(stageTextAttachment, kind, text, label);
   const remoteEditBox = useRemoteEditBox(chatId, surfaceActive && !!rewindable && !!editingMessageId, chatThread?.agentId ?? "");
 
   // Cloud modes require the exact session's acknowledgement. Local retains
@@ -5443,11 +5447,11 @@ function AgentChatBody({
           // A quote never crosses chats, even if this body is reused for another.
           key={chatId ?? "new-chat"}
           root={scrollEl}
-          active={interactive}
-          ownsKeyboard={interactive && !!chatId && activeChatId === chatId}
-          onAddSelection={(markdown, label) => stageChatText(stageTextAttachment, "selection", markdown, label)}
-          onAddReply={(quote, reply) => stageChatText(stageTextAttachment, "reply", formatReply(quote, reply), reply)}
-          onSendReply={sendChatReply}
+          active={quotes}
+          ownsKeyboard={quotes && !!chatId && activeChatId === chatId}
+          onAddSelection={(markdown, label) => addChatText("selection", markdown, label)}
+          onAddReply={(quote, reply) => addChatText("reply", formatReply(quote, reply), reply)}
+          onSendReply={remoteBox?.reply ?? sendChatReply}
         />
         {/* A sibling of the scroller so the rail stays pinned; z-2 paints above
             the top mask. */}

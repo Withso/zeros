@@ -28,6 +28,7 @@ import { withImageDownloadFilename, type FileMediaDescriptor } from "@zeros/prot
 import { openMediaInDefaultApp, openWorkspaceMedia, type FileMediaLease } from "@/renderer/platform/file-media";
 import { isNativeRuntime } from "@/renderer/platform/runtime";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { isAwayFromChat, useAddsToChat } from "@/renderer/features/remote-hosts/adds-to-chat";
 import { useWorkspaceStore } from "@/renderer/state/store";
 import { workspaceFileAccessKey } from "@/renderer/platform/workspace-file-scope";
 import { deliverFilesToChat } from "@/renderer/features/agent/composer-file-attachment-delivery";
@@ -104,8 +105,9 @@ export function FileMediaPreview({
     setExtracting(false);
     return () => { extraction.current?.abort(); extraction.current = null; };
   }, [visible, identity, workspaceCwd, targetChatId]);
+  const takesFrames = useAddsToChat(targetChatId, "file", visible);
   const attachFrames = async () => {
-    if (!visible || !ready || !displayedSource || !workspaceCwd || !targetChatId || extraction.current) return;
+    if (!visible || !ready || !displayedSource || !workspaceCwd || !targetChatId || extraction.current || isAwayFromChat(targetChatId)) return;
     const controller = new AbortController(); extraction.current = controller; setExtracting(true);
     const access = workspaceFileAccessKey(workspaceCwd), name = path.split("/").pop() ?? path;
     try {
@@ -116,6 +118,7 @@ export function FileMediaPreview({
       if ((state.activeChatByFolder[workspaceCwd] ?? state.activeChatId) !== targetChatId ||
           !state.chats.some(chat => chat.id === targetChatId && chat.folder === workspaceCwd && !chat.archived)) return;
       if (!files.length) { toast.error("No frames could be extracted from this video."); return; }
+      if (isAwayFromChat(targetChatId)) return;
       deliverFilesToChat(targetChatId, { id: `video-frames:${crypto.randomUUID()}`, files, groupName: `${name} frames` }, { focus: false });
       toast.success("Frames and timeline attached");
     } catch { if (!controller.signal.aborted) toast.error("Couldn't attach video frames."); }
@@ -240,7 +243,7 @@ export function FileMediaPreview({
               <DropdownMenuContent align="start">
                 {lease ? <DropdownMenuItem onSelect={() => { void lease.download(path.split("/").pop() ?? path).catch(() => toast.error("Couldn't download this file.")); }}><Download className="size-3.5" />Download</DropdownMenuItem>
                   : <DropdownMenuItem asChild disabled={!source}><a href={source} download={path.split("/").pop()}><Download className="size-3.5" />Download</a></DropdownMenuItem>}
-                <DropdownMenuItem disabled={!ready || !visible || !targetChatId || extracting} onSelect={() => void attachFrames()}><Film className="size-3.5" />{extracting ? "Extracting frames…" : "Attach as frames"}</DropdownMenuItem>
+                {takesFrames && <DropdownMenuItem disabled={!ready || !visible || !targetChatId || extracting} onSelect={() => void attachFrames()}><Film className="size-3.5" />{extracting ? "Extracting frames…" : "Attach as frames"}</DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu> : <Tooltip label={downloadLabel}>
               {lease ? <IconButton
