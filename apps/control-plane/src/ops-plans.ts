@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { AuthedUser } from "./auth.js";
 import { HttpError } from "./authz.js";
 import { withSystemTx, type Tx } from "./db.js";
-import { requireFreshOpsUser, type OpsDeploymentChannel } from "./ops.js";
+import { requireFreshOpsUser } from "./ops.js";
 import { PRO_ORGANIZATION_MEMBER_LIMIT } from "./organization-seats.js";
 import { ORGANIZATION_RIGHTS_SQL, compareRights, type PlanRightsLine } from "./plan-rights.js";
 import { ORGANIZATION_PLANS, PLAN_IDS, type PlanId } from "./plans.js";
@@ -98,12 +98,12 @@ function preview(data: Snapshot, input: z.infer<typeof proposal>) {
     expiryLosses: validUntil ? losses(data, plan, null).counts : null };
 }
 
-export function createOpsPlanRoutes(pool: pg.Pool, channel: OpsDeploymentChannel) {
+export function createOpsPlanRoutes(pool: pg.Pool, enabled: boolean) {
   const app = new Hono();
   const base = "/v1/ops/organizations";
   app.use(`${base}/*`, async (c, next) => {
     c.header("Cache-Control", "no-store");
-    if (channel !== "alpha" && channel !== "development") throw missing();
+    if (enabled !== true) throw missing();
     const user = c.get("user");
     requireFreshOpsUser(user);
     if (user.staffRole !== "platform_owner") throw denied();
