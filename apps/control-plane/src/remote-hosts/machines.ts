@@ -1,3 +1,4 @@
+import { organizationRoom, selectUsage } from "./usage.js";
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { z } from "zod";
@@ -60,8 +61,15 @@ async function takeRoom(tx: Tx, machine: MachineRow, room: MachineRoom | null): 
  * notes the one that is about to be registered. A computer Zeros doesn't know
  * is as before.
  */
-export async function admitMachineToRelay(tx: Tx, userId: string, { hostId, profileId }: { hostId: string; profileId: string }, room?: MachineRoom): Promise<void> {
+export async function admitMachineToRelay(tx: Tx, userId: string, { hostId, profileId }: { hostId: string; profileId: string }, room?: MachineRoom, countUsage = false): Promise<void> {
   const machine = (await tx.query<MachineRow>(`${OF_HOST} FOR UPDATE`, [hostId, profileId])).rows[0];
+  if (countUsage && machine?.org_id && !machine.released_at && room) {
+    // An administrator can reserve a room for a computer enrolled by somebody else.
+    await tx.query(`INSERT INTO remote_usage_rooms(machine_id, registered_by)
+      SELECT $1, user_id FROM organization_members WHERE user_id=$2 AND org_id=$3 AND role IN ('owner','admin')
+      ON CONFLICT (machine_id) DO UPDATE SET registered_by=excluded.registered_by`, [machine.id, userId, machine.org_id]);
+    return;
+  }
   if (machine?.owner_user_id !== userId) return;
   if (machine.released_at) throw released();
   if (room) await takeRoom(tx, machine, room);
@@ -139,7 +147,12 @@ const documentOf = (machine: MachineRow, format: RemoteDirectory["format"], fact
 /** Computers people control from another device, who may use each, and the signed directory each one asks for. */
 export class RemoteMachines {
   constructor(readonly pool: pg.Pool, private readonly signer: DirectorySigner, private readonly signals: Pick<RemoteMachineSignals, "open">,
-    private readonly options: { now?: () => number; holdMs?: number; manyDevices?: boolean } = {}) {}
+    private readonly options: { now?: () => number; holdMs?: number; manyDevices?: boolean; countUsage?: boolean } = {}) {}
+
+  async usage(owner: string, machine: string, selected: string | null) {
+    if (!this.options.countUsage) throw new HttpError(404, "not_found", "Not found");
+    return withSystemTx(this.pool, tx => selectUsage(tx, owner, machine, selected));
+  }
 
   private now() { return (this.options.now ?? Date.now)(); }
 
@@ -190,6 +203,10 @@ export class RemoteMachines {
     await withSystemTx(this.pool, async tx => {
       const machine = (await tx.query<MachineRow>("SELECT * FROM remote_machines WHERE id = $1 FOR UPDATE", [id])).rows[0];
       if (!machine) throw proofInvalid();
+      if (machine.org_id && this.options.countUsage) {
+        if (machine.released_at) throw released();
+        return organizationRoom(tx, id, parsed.data.room);
+      }
       if (machine.org_id) throw new HttpError(409, "not_personal", "Only a personal computer's room is kept");
       if (machine.released_at) throw released();
       await takeRoom(tx, machine, parsed.data.room);

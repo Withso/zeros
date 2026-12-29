@@ -39,10 +39,10 @@ suite("computers people control from another device", () => {
   afterAll(async () => { await signals.stop(); await listening.end(); await pool.end(); });
   beforeEach(async () => { await resetMigratedTestDatabase(pool); });
 
-  async function setup(options: { holdMs?: number; manyDevices?: boolean } = {}) {
+  async function setup(options: { holdMs?: number; manyDevices?: boolean; countUsage?: boolean } = {}) {
     let now = Date.now();
     const secrets = [{ sequence: 1, secret: randomBytes(32) }], signer = directorySigner(secrets);
-    const machines = new RemoteMachines(pool, signer, signals, { now: () => now, holdMs: options.holdMs ?? 0, manyDevices: options.manyDevices });
+    const machines = new RemoteMachines(pool, signer, signals, { now: () => now, holdMs: options.holdMs ?? 0, manyDevices: options.manyDevices === true, countUsage: options.countUsage === true });
     const org = randomUUID(), web = randomUUID(), api = randomUUID();
     const person = async (name: string | null, role: "owner" | "admin" | "member" | null) => {
       const id = randomUUID();
@@ -107,7 +107,153 @@ suite("computers people control from another device", () => {
       { deviceKey: key.key, at: now, signature: signed(remoteMachineDeviceProof({ accountId: who, machineId, at: now }), key.privateKey), ...change }) });
     return { app, machines, signer, org, web, api, owner, admin, priya, stranger, host, as, enrollment, question, send, ask, room, says, remove, issuer, enrolled, device, person, sign: (id: string | null) => { session = id; }, advance: (ms: number) => { now += ms; }, now: () => now };
   }
+  it("counts a room once across readers, late answers, a new counter and a month boundary", async () => {
+    const w = await setup({ countUsage: true }), id = await w.enrolled(w.admin, null), room = w.room();
+    expect(await w.says(room)).toBe(204);
+    const { collectUsage } = await import("./usage.js");
+    const counterId = w.room().slot;
+    let reads = 0, now = Date.UTC(2027, 0, 31, 23), seen = 1;
+    const look = async (messages: number, counter = counterId) => {
+      await pool.query("UPDATE remote_machines SET last_answered_at = to_timestamp($1) WHERE id=$2", [seen++, id]);
+      now += 300000;
+      const read = async (user: string, target: typeof room) => {
+        expect(user).toBe(w.admin);
+        expect(target).toEqual(room);
+        reads++;
+        return { counterId: counter, messages, bytes: messages * 100 };
+      };
+      await Promise.all([collectUsage(pool, read, now), collectUsage(pool, read, now)]);
+    };
+    await look(10);
+    expect(reads).toBe(1);
+    const { withUserTx } = await import("../db.js");
+    for (const table of ["remote_usage_rooms", "remote_usage_counters", "remote_usage_months"]) {
+      expect((await pool.query("SELECT * FROM " + table)).rowCount).toBe(1);
+      expect((await withUserTx(pool, w.admin, tx => tx.query("SELECT * FROM " + table))).rowCount).toBe(0);
+    }
+    await look(10);
+    await look(6);
+    await look(12);
+    await look(3, w.room().slot);
+    expect(reads).toBe(5);
+    const quiet = vi.fn(async () => { throw Error("nothing new"); });
+    await collectUsage(pool, quiet, now + 300000);
+    expect(quiet).not.toHaveBeenCalled();
+    now = Date.UTC(2027, 1, 1);
+    await look(14);
+    expect((await pool.query("SELECT org_id, user_id, messages, bytes, period_start, period_end FROM remote_usage_months ORDER BY period_start")).rows).toEqual([
+      { org_id: null, user_id: w.admin, messages: "15", bytes: "1500", period_start: new Date(Date.UTC(2027,0,1)), period_end: new Date(Date.UTC(2027,1,1)) },
+      { org_id: null, user_id: w.admin, messages: "2", bytes: "200", period_start: new Date(Date.UTC(2027,1,1)), period_end: new Date(Date.UTC(2027,2,1)) },
+    ]);
+  });
+
+  it("attributes only a personal owner's selected membership and checks it again when adding", async () => {
+    const w = await setup({ countUsage: true }), id = await w.enrolled(w.priya, null), room = w.room();
+    await w.says(room);
+    const select = async (user: string, organizationId: string | null) => (await w.as(user, "POST", "/" + id + "/usage", { organizationId })).status;
+    expect(await select(w.admin, w.org)).toBe(404);
+    expect(await select(w.priya, randomUUID())).toBe(403);
+    const { collectUsage } = await import("./usage.js");
+    let now = Math.floor(Date.now() / 86400000) * 86400000 - 3600000;
+    const look = async (messages: number) => {
+      await pool.query("UPDATE remote_machines SET last_answered_at = clock_timestamp() WHERE id=$1", [id]);
+      now += 300000;
+      await collectUsage(pool, async () => ({ counterId: room.slot, messages, bytes: messages * 100 }), now);
+    };
+    await look(3);
+    expect(await select(w.priya, w.org)).toBe(204);
+    await look(10);
+    await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [w.org, w.priya]);
+    await look(15);
+    expect((await pool.query("SELECT org_id, user_id, messages FROM remote_usage_months ORDER BY org_id NULLS LAST")).rows).toEqual([
+      { org_id: w.org, user_id: null, messages: "7" }, { org_id: null, user_id: w.priya, messages: "8" },
+    ]);
+  });
+
   type World = Awaited<ReturnType<typeof setup>>;
+  it("looks up the room under the administrator who got its ticket, even after another enrolled it", async () => {
+    const w = await setup({ countUsage: true }), id = await w.enrolled(), room = w.room();
+    const { collectUsage } = await import("./usage.js");
+    const { admitMachineToRelay } = await import("./machines.js");
+    const { withSystemTx } = await import("../db.js");
+    expect(await w.says(null)).toBe(204);
+    await withSystemTx(pool, tx => admitMachineToRelay(tx, w.owner, w.host, room, true));
+    await withSystemTx(pool, tx => admitMachineToRelay(tx, w.stranger, w.host, room, true));
+    expect(await w.says(room)).toBe(204);
+    await pool.query("UPDATE remote_machines SET last_answered_at=clock_timestamp() WHERE id=$1", [id]);
+    const read = vi.fn(async () => ({ counterId: room.slot, messages: 10, bytes: 200 }));
+    await collectUsage(pool, read);
+    expect(read).toHaveBeenCalledExactlyOnceWith(w.owner, room);
+  });
+  it("adds actual traffic to the shared hourly connection counter once", async () => {
+    const w = await setup({ countUsage: true }), id = await w.enrolled(), room = w.room();
+    expect(await w.says(room)).toBe(204);
+    const { collectUsage } = await import("./usage.js");
+    const start = Math.floor(Date.now() / 3600000) * 3600000 - 3600000;
+    for (const [i, messages] of [10, 15, 15, 12, 22].entries()) {
+      await pool.query("UPDATE remote_machines SET last_answered_at=clock_timestamp() WHERE id=$1", [id]);
+      await collectUsage(pool, async () => ({ counterId: room.slot, messages, bytes: messages * 4 }), start + i * 300000);
+    }
+    expect((await pool.query("SELECT scope, amount, hour_start FROM organization_usage WHERE org_id=$1 AND kind='connection_messages'", [w.org])).rows)
+      .toEqual([{ scope: id, amount: "22", hour_start: new Date(start) }]);
+  });
+
+  it("counts for the only paid organization and otherwise keeps the personal total", async () => {
+    const w = await setup({ countUsage: true }), id = await w.enrolled(w.priya, null), room = w.room();
+    expect(await w.says(room)).toBe(204);
+    const { withPlanOperator } = await import("../test-organization-plan.js");
+    const { collectUsage } = await import("./usage.js");
+    const paid = (org: string) => withPlanOperator(pool, w.owner, client =>
+      client.query("INSERT INTO organization_plans(org_id,plan) VALUES ($1,'pro')", [org]));
+    const personal = randomUUID();
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES ($1::uuid,$1::uuid::text,'Personal',$2,true,false)", [personal, w.priya]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'owner')", [personal, w.priya]);
+    let now = Math.floor(Date.now() / 86400000) * 86400000 - 3600000;
+    const look = async (messages: number) => {
+      await pool.query("UPDATE remote_machines SET last_answered_at=clock_timestamp() WHERE id=$1", [id]);
+      now += 300000;
+      await collectUsage(pool, async () => ({ counterId: room.slot, messages, bytes: messages * 4 }), now);
+    };
+    await look(3);
+    await paid(personal);
+    await look(9);
+    await paid(w.org);
+    await look(10);
+    expect((await pool.query("SELECT org_id,user_id,messages FROM remote_usage_months ORDER BY org_id NULLS LAST")).rows).toEqual([
+      { org_id: personal, user_id: null, messages: "6" }, { org_id: null, user_id: w.priya, messages: "4" },
+    ]);
+  });
+
+  it("splits 200 active rooms between servers, leaves quiet ones alone and retries an unavailable room", async () => {
+    const w = await setup({ countUsage: true });
+    const { collectUsage } = await import("./usage.js");
+    await pool.query(`INSERT INTO remote_machines(id,owner_user_id,host_id,profile_id,host_key,name,offline_history,room_id,room_slot,last_answered_at)
+      SELECT gen_random_uuid(),$1,gen_random_uuid(),gen_random_uuid(),$2,'computer','allowed',lpad(n::text,22,'0'),lpad(n::text,22,'0'),clock_timestamp()
+      FROM generate_series(1,200) n`, [w.priya,w.host.key]);
+    const seen = new Set<string>();
+    let calls = 0;
+    const read = async (_user: string, room: { roomId: string }) => {
+      calls++;
+      seen.add(room.roomId);
+      if (calls === 1) throw Error("offline");
+      return { counterId: room.roomId, messages: 10, bytes: 200 };
+    };
+    const now = Date.now();
+    await Promise.all([collectUsage(pool, read, now), collectUsage(pool, read, now)]);
+    expect([calls, seen.size]).toEqual([200, 200]);
+    await collectUsage(pool, read, now + 300000);
+    expect(calls).toBe(201);
+    expect((await pool.query("SELECT messages,bytes FROM remote_usage_months")).rows).toEqual([{ messages: "2000", bytes: "40000" }]);
+  }, 30_000);
+  it.each(["organization", "computer"])("removes a room with its %s", async removed => {
+    const w = await setup({ countUsage: true }), machine = await w.enrolled();
+    expect(await w.says(w.room())).toBe(204);
+    const rows = () => pool.query("SELECT machine_id FROM remote_usage_rooms WHERE machine_id=$1", [machine]);
+    expect((await rows()).rowCount).toBe(1);
+    if (removed === "computer") await pool.query("DELETE FROM remote_machines WHERE id=$1", [machine]);
+    else await pool.query("DELETE FROM organizations WHERE id=$1", [w.org]);
+    expect((await rows()).rowCount).toBe(0);
+  });
   const directory = async (w: World, after: number | null = null) => {
     const answer = await w.ask(after);
     if (answer === "unchanged") throw new Error("unchanged");

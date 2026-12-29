@@ -336,7 +336,7 @@ export type Config = {
    * The first one names each account to the Relay for good, so that a new one moves nobody's rooms.
    * `paused`: on, but nobody connects, as if a platform owner had paused it (remote-hosts/pause.ts).
    * `everyone` (REMOTE_MACHINES_FOR): not only staff may use them (remote-hosts/staff.ts). */
-  remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true; manyDevices?: true };
+  remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true; manyDevices?: true; countUsage?: true };
   /** A Zeros Dev preview whose enrolled hosts reach GitHub through Zeros Internal (remote-hosts/preview-github.ts). */
   previewGithub?: { id: string; proof: string; appId: number; clientId: string };
   isProduction: boolean;
@@ -1499,7 +1499,7 @@ function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentC
   if (!configured && previewProof) return { secrets: [{ sequence: 1, secret: Buffer.from(previewProof, "hex") }], ...said };
   const secrets = numberedSecrets(configured ?? "");
   if (!secrets) throw new Error("Invalid environment: REMOTE_DIRECTORY_SECRETS must be <number>:<64 hex characters>, separated by commas");
-  return { secrets, ...(relaySecrets && { relaySecrets }), ...said };
+  return { secrets, ...(relaySecrets && { relaySecrets }), ...(relaySecrets && env.REMOTE_USAGE_ENABLED === "on" && { countUsage: true as const }), ...said };
 }
 
 function loadPreviewGithub(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], development: DevelopmentIdentity | undefined,

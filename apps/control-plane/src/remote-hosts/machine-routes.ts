@@ -111,6 +111,11 @@ export function createRemoteMachineRoutes(machines: Omit<RemoteMachines, "direct
   app.get(ROOT, read, async c => c.json({ machines: await machines.list(me(c), c.req.query("projects") === "1") }));
   app.post(ROOT, change, async c => c.json(await machines.enroll(me(c), await body(c, RemoteMachineEnrollSchema, 4096)), 201));
   app.get(`${ROOT}/:machine`, read, async c => c.json(await machines.detail(me(c), id(c, "machine"), { updates: c.req.query("updates") === "1", elsewhere: c.req.query("elsewhere") === "1" })));
+  app.post(`${ROOT}/:machine/usage`, change, async c => {
+    const value = await body(c, z.strictObject({ organizationId: z.uuid().nullable() }), 256);
+    await machines.usage(me(c), id(c, "machine"), value.organizationId);
+    return c.body(null, 204);
+  });
   app.patch(`${ROOT}/:machine`, change, async c => {
     await machines.settings(me(c), id(c, "machine"), await body(c, RemoteMachineSettingsSchema, 4096));
     return c.body(null, 204);

@@ -92,6 +92,7 @@ export type Me = {
     pro?: boolean;
     /** This person may use other computers. */
     remoteMachines?: boolean;
+    remoteUsage?: boolean;
   };
   organizations?: OrganizationSummary[];
   /** Compatibility mirror returned by the control plane. */
@@ -315,6 +316,8 @@ export const controlPlane = {
     ),
 
   /** Computers people control from another device, and who may use each. */
+  selectUsage: (machine: string, organizationId: string | null) =>
+    request<void>("POST", `${MACHINES}/${encodeURIComponent(machine)}/usage`, { organizationId }),
   listMachines: async () => RemoteMachineListSchema.parse(await request<unknown>("GET", MACHINES)).machines,
   machine: async (machineId: string) => RemoteMachineDetailSchema.parse(await request<unknown>("GET", `${MACHINES}/${machineId}?updates=1&elsewhere=1`)),
   remoteAccessPause: async () => RemoteAccessPauseSchema.parse(await request<unknown>("GET", "/v1/remote-hosts/pause")),
