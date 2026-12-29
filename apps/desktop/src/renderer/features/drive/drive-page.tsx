@@ -10,7 +10,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { useInternalFeatureActive } from "../settings/internal-features";
 
-import { DriveList, PathHeader, type Actions } from "./drive-list";
+import { RetryRow, DriveList, PathHeader, type Actions } from "./drive-list";
 import { folderKey, refreshDrive, useDrives } from "./drive-data";
 import { answeredUploads, driveFileFolder, driveFileName, refusalText, uploadFailureText } from "./drive-model";
 import { readTree, remember, type Selection } from "./drive-navigation";
@@ -253,17 +253,13 @@ function LocalDrives({
     refreshDrive();
   }
   const parts: { label: string; onOpen?: () => void }[] = [{ label: "Drive", onOpen: () => go(null) }];
-  if (error && !data)
-    return (
-      <div className="text-fg2 p-2 text-xs">
-        Couldn’t load drives. <Button onClick={refresh}>Retry</Button>
-      </div>
-    );
   if (!selection || !entry)
     return (
       <>
         <PathHeader parts={parts} />
-        {data && !entries.length ? (
+        {error && !data ? (
+          <RetryRow retry={refresh}>Couldn’t load drives.</RetryRow>
+        ) : data && !entries.length ? (
           <div className="flex flex-1 items-center justify-center pb-12">
             <EmptyState
               icon={HardDrive}

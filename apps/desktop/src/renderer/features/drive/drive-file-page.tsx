@@ -8,7 +8,6 @@ import { cn } from "../../shared/ui/cn";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { Button, IconButton, Tooltip } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
-import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { SegmentedControl } from "../../shared/ui/primitives/segmented-control";
 
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
@@ -24,7 +23,7 @@ import { DiffHoverPreview } from "../agent/renderers/diff-hover-preview";
 import { buildUnifiedDiffPatch } from "../agent/renderers/tool-edit";
 import { loadOlderDriveVersions, refreshDrive, useDriveHistory, useDrivePreview } from "./drive-data";
 import { driveFileName, driveSize, writerName } from "./drive-model";
-import { ItemMenu, PathHeader, itemActions, type Actions, type Item } from "./drive-list";
+import { RetryRow, ItemMenu, PathHeader, itemActions, type Actions, type Item } from "./drive-list";
 import { useDriveEditor } from "./drive-editor";
 export function DriveHistory({
   listRef,
@@ -79,18 +78,7 @@ export function DriveHistory({
             </IconButton>
           ) : null}
         </div>
-        {failed ? (
-          <MessageRow
-            tone="error"
-            actions={
-              <Button variant="ghost" size="compact" onClick={onRetry}>
-                Retry
-              </Button>
-            }
-          >
-            Couldn’t load versions.
-          </MessageRow>
-        ) : null}
+        {failed ? <RetryRow retry={onRetry}>Couldn’t load versions.</RetryRow> : null}
         {versions.map((version, index) => {
           const chosen = version.versionId === shown;
           return (
@@ -364,7 +352,7 @@ export function FilePanel({
                     patch={buildUnifiedDiffPatch(file.path, previous.data.content ?? "", shown.content ?? "")}
                   />
                 ) : previous.error ? (
-                  <Button onClick={previous.refresh}>Retry</Button>
+                  <RetryRow retry={previous.refresh}>Couldn’t load the changes.</RetryRow>
                 ) : (
                   <PreviewSkeleton />
                 )
@@ -372,16 +360,9 @@ export function FilePanel({
                 <DrivePreviewBody key={versionId} preview={shown} active actions={media} />
               )
             ) : preview.error ? (
-              <MessageRow
-                tone="error"
-                actions={
-                  <Button variant="ghost" size="compact" onClick={preview.refresh}>
-                    Retry
-                  </Button>
-                }
-              >
-                Couldn’t open this version.
-              </MessageRow>
+              <RetryRow retry={preview.refresh}>
+                {index > 0 ? "Couldn’t open this version." : "Couldn’t open this file."}
+              </RetryRow>
             ) : (
               <PreviewSkeleton />
             ))}
@@ -392,7 +373,7 @@ export function FilePanel({
             fileId={file.fileId}
             versions={versions}
             more={history.data?.before != null}
-            failed={!!history.error}
+            failed={!!history.error && !history.data}
             onRetry={history.refresh}
             shown={versionId}
             titles={new Map(chats.map((c) => [c.id, c.title]))}

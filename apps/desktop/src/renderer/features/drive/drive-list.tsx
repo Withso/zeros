@@ -25,6 +25,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
+import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { PanelHeader } from "../../shared/ui/primitives/panel-header";
 import { ProgressBar } from "../../shared/ui/primitives/progress-bar";
 import type { Project } from "../../state/projects-store";
@@ -128,6 +129,22 @@ export function ItemMenu({
 }
 
 // ── The path on top ─────────────────────────────────────────────────
+
+export function RetryRow({ children, retry }: { children: string; retry: () => void }) {
+  return (
+    <MessageRow
+      tone="error"
+      role="alert"
+      actions={
+        <Button variant="ghost" size="compact" onClick={retry}>
+          Retry
+        </Button>
+      }
+    >
+      {children}
+    </MessageRow>
+  );
+}
 
 export function PathHeader({
   parts,

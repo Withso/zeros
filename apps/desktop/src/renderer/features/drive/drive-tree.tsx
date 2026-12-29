@@ -34,7 +34,7 @@ import { SIDEBAR_GROUP_HEADER_CLS } from "../../shell/sidebar-group-header";
 import { SIDEBAR_ROW_ACTION_CLS } from "../../shell/sidebar-repository-header";
 import { cn } from "../../shared/ui/cn";
 import { toast } from "../../shared/ui/primitives/elements";
-import { ItemMenu, itemActions, DriveIcon, type DriveEntry, type Item, type Actions } from "./drive-list";
+import { RetryRow, ItemMenu, itemActions, DriveIcon, type DriveEntry, type Item, type Actions } from "./drive-list";
 import { DriveRows, type ListItem } from "./drive-rows";
 import { peekFolder, retryFolder, folderKey, moreFiles, resolveFile, useFolder, useMatches } from "./drive-data";
 import { driveFileName } from "./drive-model";
@@ -187,16 +187,19 @@ function outline(tree: TreeProps, matches: ReturnType<typeof useMatches>["data"]
       });
     data?.folders.forEach(({ path }) => add(path, "folder"));
     data?.files.forEach((file) => add(file.path, "file", file));
-    if (error || data?.after)
+    const { selection } = tree;
+    const onRight = !selection.file && selection.id === id && selection.folder === folder;
+    const failed = error && !data && !onRight;
+    if (failed || data?.after)
       rows.push({
         id,
         path: folder,
         key: key + "more",
         depth,
-        label: error ? "Retry" : "Show more",
+        label: failed ? "Retry" : "Show more",
         position: 0,
         siblings: 0,
-        command: error
+        command: failed
           ? () => retryFolder(key)
           : () => void moreFiles(id, folder).catch(() => toast.error("Couldn’t load files.")),
       });
@@ -220,6 +223,14 @@ function outline(tree: TreeProps, matches: ReturnType<typeof useMatches>["data"]
     if (expanded) visit(id, "", 1);
   });
   return { rows, branches };
+}
+
+function Guides({ depth }: { depth: number }) {
+  return Array.from({ length: depth }, (_, level) => (
+    <span key={level} className="flex w-4 shrink-0 justify-center self-stretch" aria-hidden>
+      <span className="bg-border2 w-px" />
+    </span>
+  ));
 }
 
 const TreeRow = memo(function TreeRow({
@@ -285,11 +296,7 @@ const TreeRow = memo(function TreeRow({
         event.stopPropagation();
       }}
     >
-      {Array.from({ length: depth }, (_, level) => (
-        <span key={level} className="flex w-4 shrink-0 justify-center self-stretch" aria-hidden>
-          <span className="bg-border2 w-px" />
-        </span>
-      ))}
+      <Guides depth={depth} />
       <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden>
         {entry ? (
           <DriveIcon entry={entry} />
@@ -329,12 +336,7 @@ function Outline({ tree, scroll }: { tree: TreeProps; scroll: RefObject<HTMLDivE
   const [, update] = useReducer((n) => n + 1, 0);
   const latest = useRef(tree);
   latest.current = tree;
-  if (error)
-    return (
-      <div className="text-fg2 text-xs">
-        Couldn’t find files. <Button onClick={refresh}>Retry</Button>
-      </div>
-    );
+  if (error && !data) return <RetryRow retry={refresh}>Couldn’t load names.</RetryRow>;
   if (query && data && !data.hits.length)
     return (
       <p role="status" className="text-fg3 m-0 px-2 pt-1 text-xs">
@@ -350,8 +352,9 @@ function Outline({ tree, scroll }: { tree: TreeProps; scroll: RefObject<HTMLDivE
       <DriveRows scroll={scroll} rows={rows} size={28} actions={tree.actions} search={!!query}>
         {({ key, command, ...row }, index) =>
           command ? (
-            <div className="text-fg2 flex h-7 items-center text-xs">
-              {row.label === "Retry" ? "Couldn’t load folder." : null}
+            <div className="text-fg2 flex h-7 items-center pr-1 pl-2 text-xs">
+              <Guides depth={row.depth} />
+              {row.label === "Retry" ? <span className="text-fg3 flex-1 truncate pl-2">Couldn’t load</span> : null}
               <Button size="compact" variant="ghost" onClick={command}>
                 {row.label}
               </Button>

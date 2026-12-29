@@ -15,7 +15,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { FileTypeIcon } from "../agent/composer-editor/file-type-icon";
 import { formatCompactAge } from "../agent/format-age";
 import { folderKey, loadMoreDriveBin, moreFiles, refreshDrive, useDriveBin, useFolder, warmFolder } from "./drive-data";
-import { ROW, ItemMenu, itemActions, belongsTo, type DriveEntry, type Actions } from "./drive-list";
+import { RetryRow, ROW, ItemMenu, itemActions, belongsTo, type DriveEntry, type Actions } from "./drive-list";
 import { deletionTitle, driveFileName, driveFileFolder, driveSize, fileCount, groupDriveBin } from "./drive-model";
 import { DriveRows } from "./drive-rows";
 import { useDriveScroll } from "./drive-navigation";
@@ -114,11 +114,7 @@ export function FolderContents({
       aria-busy={!data && !error}
     >
       <div>
-        {error ? (
-          <div className="text-fg2 text-xs">
-            Couldn’t load this folder. <Button onClick={refresh}>Retry</Button>
-          </div>
-        ) : null}
+        {error && !data ? <RetryRow retry={refresh}>Couldn’t load this folder.</RetryRow> : null}
         <div role="list" aria-label="Files">
           <DriveRows scroll={ref} rows={rows} size={36} actions={actions}>
             {({ id, path, detail, file, key }, index) => (
@@ -189,11 +185,7 @@ export function DriveBin({ entry, onClose }: { entry: DriveEntry; onClose: () =>
         </DialogHeader>
         <DialogBody>
           <div className="-mx-2 flex flex-col">
-            {error ? (
-              <div className="text-fg2 text-xs">
-                Couldn’t load deleted files. <Button onClick={refresh}>Retry</Button>
-              </div>
-            ) : null}
+            {error && !data ? <RetryRow retry={refresh}>Couldn’t load deleted files.</RetryRow> : null}
             {data && !data.files.length ? <span className="text-fg3 px-2 text-xs">No deleted files</span> : null}
             {groupDriveBin(data?.files ?? []).map((group) => {
               const file = group.files[0]!;
