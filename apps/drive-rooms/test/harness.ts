@@ -33,6 +33,7 @@ export function entry(path: string, text: string, base: string | null = null, sa
   return { path, operation: "save", saveId, text, base, sha256: createHash("sha256").update(text).digest("hex") };
 }
 export type Inspector = {
+  remaining(): Promise<{ tables: string[]; keys: string[]; alarm: number | null }>;
   crash(): Promise<void>;
   inject(kind: string): Promise<void>;
   waiting(): Promise<boolean>;
@@ -62,6 +63,7 @@ export type Inspector = {
   setTime: (when: number) => Promise<void>;
   revoke: (machine: string, revision: number) => Promise<void>;
   trim: (bytes?: number) => Promise<{ phase: string; more: boolean; reads: number }>;
+  fireAlarm: (when: number) => Promise<void>;
   trigger: (when: number) => Promise<void>;
   cleanup: (when: number) => Promise<void>;
   rotate: () => Promise<void>;
@@ -121,6 +123,7 @@ export async function start(configured = true) {
   let groups = await mf.getDurableObjectNamespace("ORGANIZATIONS");
   let ns = await mf.getDurableObjectNamespace("ROOMS");
   return {
+    root,
     bucket: () => mf.getR2Bucket("FILES"),
     url: async () => (await mf.ready).href,
     replace: async () => {
