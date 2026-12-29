@@ -42,9 +42,7 @@ const linux: PortSystem = {
     return listeners;
   },
   async owner({ id, ...listener }) {
-    const me = process.getuid!(), { uid } = listener as { uid?: number };
-    // Zeros listens as this account only.
-    if (uid !== me) return "theirs";
+    const { uid } = listener as { uid?: number };
     const link = `socket:[${id}]`, holders: string[] = [], hidden: string[] = [];
     let looked = 0;
     for (const pid of readdirSync("/proc")) {
@@ -54,13 +52,14 @@ const linux: PortSystem = {
         // One may close while it is read.
         if (readdirSync(`/proc/${pid}/fd`).some(fd => { try { return readlinkSync(`/proc/${pid}/fd/${fd}`) === link; } catch { return false; } })) holders.push(pid);
       } catch {
-        // One of this account's that shows nobody what it holds, such as a Node that may use port 80.
-        if (Number(/^Uid:\s+(\d+)/m.exec(readable(`/proc/${pid}/status`))?.[1] ?? -1) === me) hidden.push(pid);
+        // One that shows nobody what it holds, such as a Node that may use port 80, or anything of another account.
+        if (Number(/^Uid:\s+(\d+)/m.exec(readable(`/proc/${pid}/status`))?.[1] ?? -1) === uid) hidden.push(pid);
       }
     }
     const those = holders.length ? holders : hidden;
     if (those.some(pid => Number(pid) === process.pid || isZeros(readable(`/proc/${pid}/cmdline`).replace(/\0/g, " ")))) return "zeros";
-    return those.length ? "theirs" : "unknown";
+    // A system that hides other accounts' programs says nothing of theirs.
+    return those.length || uid !== process.getuid!() ? "theirs" : "unknown";
   },
 };
 

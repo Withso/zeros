@@ -1,7 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { deflateRawSync } from "node:zlib";
-import { afterEach, expect, it, vi } from "vitest";
+import { spawn } from "node:child_process";
+import { readdirSync, readlinkSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PREVIEW_LIMITS, PreviewHostFrameSchema, type PreviewAppPart, type PreviewHostPart, type PreviewUnreadable } from "@zeros/protocol/remote-previews";
 import type { LoopbackFamily, PortLook } from "../port-listeners";
 import { HostPreviews, PREVIEW_HOST_LIMITS, type PreviewLine, type PreviewWord } from "../previews";
@@ -56,7 +58,8 @@ it("hands bytes both ways, those too that came before the server was there, unti
   await vi.waitFor(() => expect(a.got(id).toString()).toBe("<GET /><more>"));
   a.take({ kind: "end", id });
   await vi.waitFor(() => expect(a.kinds(id).at(-1)).toBe("end"));
-  expect([a.got(id).toString(), a.kinds(id), previews.connections.size]).toEqual(["<GET /><more>bye", ["opened", "data", "end"], 0]);
+  expect([a.got(id).toString(), a.kinds(id)]).toEqual(["<GET /><more>bye", ["opened", "data", "end"]]);
+  await vi.waitFor(() => expect(previews.connections.size).toBe(0));
   expect(server.from).toEqual(["127.0.0.1"]);
 });
 
@@ -67,7 +70,7 @@ it("keeps the app's direction open after the server said everything", async () =
   await vi.waitFor(() => expect(server.text()).toBe("still here"));
   expect(previews.connections.size).toBe(1);
   a.take({ kind: "end", id });
-  expect(previews.connections.size).toBe(0);
+  await vi.waitFor(() => expect(previews.connections.size).toBe(0));
   await vi.waitFor(() => expect(server.sockets[0]!.destroyed).toBe(true));
 });
 
@@ -363,4 +366,76 @@ it("writes nothing down", async () => {
   a.data(id, "GET /?code=secret");
   await a.over(id);
   expect([...spies, write].flatMap(spy => spy.mock.calls)).toEqual([]);
+});
+
+/** This process' own sockets. Each server here is a program apart, so that only this side's count. */
+const sockets = () => readdirSync("/proc/self/fd").filter(fd => { try { return readlinkSync(`/proc/self/fd/${fd}`).startsWith("socket:"); } catch { return false; } }).length;
+async function apart(on: string, listen = "{port:0,host:'127.0.0.1'}") {
+  const child = spawn(process.execPath, ["-e", `const s=require('net').createServer({allowHalfOpen:true},c=>{c.on('error',()=>{});${on}}).listen(${listen},()=>console.log(s.address().port))`], { stdio: ["ignore", "pipe", "inherit"] });
+  cleanups.push(() => { child.kill("SIGCONT"); child.kill("SIGKILL"); });
+  return { child, port: await new Promise<number>(resolve => child.stdout.once("data", (line: Buffer) => resolve(Number(line)))) };
+}
+
+describe.runIf(process.platform === "linux")("every socket counts for as long as it is there", () => {
+  it("closes one that is still connecting when it is given up, at once", async () => {
+    // Stopped, as at a breakpoint: its queue fills, and what comes after that hangs while it connects.
+    const hung = await apart("", "{port:0,host:'127.0.0.1',backlog:2}"), { app, previews } = world(), a = app(), before = sockets();
+    hung.child.kill("SIGSTOP");
+    for (let round = 0; round < 20; round++) {
+      const ids = Array.from({ length: 40 }, () => a.open(hung.port, { family: 4 }));
+      await pause(10);
+      a.take(...ids.map(id => ({ kind: "cut" as const, id })));
+      // Gone in the same moment, and not only out of the count.
+      expect([sockets() - before, previews.connections.size]).toEqual([0, 0]);
+    }
+    const kept = Array.from({ length: 200 }, () => a.open(hung.port, { family: 4 }));
+    await pause(50);
+    expect([sockets() - before <= PREVIEW_HOST_LIMITS.person, previews.connections.size]).toEqual([true, PREVIEW_HOST_LIMITS.person]);
+    expect(kept.filter(id => a.kinds(id)[0] === "refused")).toHaveLength(200 - PREVIEW_HOST_LIMITS.person);
+    // Nor does one stay when the line drops, or while it is only being looked at.
+    a.channel.close();
+    expect([sockets() - before, previews.connections.size]).toEqual([0, 0]);
+  });
+
+  it("closes one that stands and is still being looked at when it is given up", async () => {
+    const server = await apart(""), before = sockets();
+    let looks = 0, seen!: () => void;
+    const second = new Promise<void>(resolve => { seen = resolve; }), { app } = world({ ports: { known: vi.fn(() => null), look: vi.fn(async port => { if (++looks > 1) { seen(); await new Promise(() => {}); } return { id: String(port), owner: "theirs" as const }; }) } }), a = app();
+    const id = a.open(server.port, { family: 4 });
+    await second;
+    expect(sockets() - before).toBe(1);
+    a.take({ kind: "cut", id });
+    expect(sockets() - before).toBe(0);
+  });
+
+  it("counts one whose server is slow with the rest until that closes, and lets it make room", async () => {
+    const slow = await apart("c.pause();c.end('bye')"), { app, previews } = world({ limits: { person: 3, idleMs: 800, lingerMs: 60_000 } }), a = app(), before = sockets();
+    const ends = async () => {
+      const id = a.open(slow.port, { family: 4 });
+      await vi.waitFor(() => expect(a.kinds(id).at(-1)).toBe("end"));
+      // More than the system itself keeps for a server that doesn't read.
+      for (let sent = 0, quiet = 0; quiet < 20;) {
+        const took = a.said.reduce((sum, part) => sum + (part.id === id && part.kind === "took" ? part.bytes : 0), 0);
+        if (sent - took + 60_000 > PREVIEW_LIMITS.window) { quiet++; await pause(2); continue; }
+        a.data(id, Buffer.alloc(60_000));
+        sent += 60_000; quiet = 0;
+      }
+      a.take({ kind: "end", id });
+    };
+    for (let count = 0; count < 3; count++) await ends();
+    expect([sockets() - before, previews.connections.size]).toEqual([3, 3]);
+    expect(await a.over(a.open(slow.port, { family: 4 }))).toEqual({ kind: "refused", reason: "too-many" });
+    await pause(850);
+    await ends();
+    expect([sockets() - before, previews.connections.size]).toEqual([3, 3]);
+    previews.close();
+    expect([sockets() - before, previews.connections.size]).toEqual([0, 0]);
+  });
+});
+
+it("looks anew at a port that wasn't somebody's own when it was looked at last", async () => {
+  const server = await serve(socket => socket.end("mine")), known = vi.fn((): PortLook | null => ({ id: "gone", owner: "zeros" })), ports = { ...portsOf(), known };
+  const { app } = world({ ports }), a = app(), id = a.open(server.port, { family: 4 });
+  await vi.waitFor(() => expect(a.got(id).toString()).toBe("mine"));
+  expect(ports.look).toHaveBeenCalledTimes(2);
 });

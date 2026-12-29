@@ -40,23 +40,28 @@ const NOBODY = new Set(["ECONNREFUSED", "EADDRNOTAVAIL", "ENETUNREACH", "EHOSTUN
 /** The only two addresses that anything here ever connects to. */
 const LOOPBACK: Readonly<Record<LoopbackFamily, string>> = { 4: "127.0.0.1", 6: "::1" };
 
-const connect = (port: number, family: LoopbackFamily, waitMs: number) => new Promise<Socket | "closed" | "failed">(resolve => {
+/** `made` gets the socket before it has gone anywhere, since whoever gives this up has to close it. */
+const connect = (port: number, family: LoopbackFamily, waitMs: number, made: (socket: Socket) => void) => new Promise<Socket | "closed" | "failed">(resolve => {
   // It reads one chunk ahead and no more, so that what waits here is what was counted.
   const options = { host: LOOPBACK[family], port, family, allowHalfOpen: true, noDelay: true, highWaterMark: 1 };
   const socket = connectTo(options);
+  made(socket);
   const done = (result: Socket | "closed" | "failed") => { clearTimeout(timer); socket.removeAllListeners("connect"); if (result !== socket) socket.destroy(); resolve(result); };
   const timer = setTimeout(() => done("failed"), waitMs);
   // From here on an error only comes before its `close`, and never ends the program.
   socket.on("error", (error: NodeJS.ErrnoException) => done(NOBODY.has(error.code ?? "") ? "closed" : "failed"));
+  socket.once("close", () => done("failed"));
   socket.once("connect", () => done(socket.remoteAddress === LOOPBACK[family] && socket.remotePort === port ? socket : "failed"));
 });
 
 /**
  * Pages of this computer, opened in the apps of the people who may press Run here (remote-previews.ts of the protocol).
- * Each connection goes to a port of this computer's own loopback and to nothing else, and none to Zeros itself. Nothing
- * of a page is kept here or written down.
+ * Each connection goes to a port of this computer's own loopback and to nothing else, and none to Zeros itself. Any other
+ * port can be reached, also one that has nothing to do with the workspace: Run takes a full terminal here, and that
+ * reaches the same ports. Nothing of a page is kept here or written down.
  */
 export class HostPreviews {
+  /** Each one until its socket is closed, whatever its app still knows of it. */
   readonly connections = new Set<Connection>();
   private waiting = 0;
   private readonly channels = new Set<Channel>();
@@ -85,6 +90,7 @@ export class HostPreviews {
   close(): void {
     clearInterval(this.timer);
     for (const channel of [...this.channels]) channel.close();
+    for (const connection of [...this.connections]) connection.drop();
   }
 
   /** Bytes that began to wait here, or stopped to. With too many, whoever has the most waiting gives up what most of them wait for. */
@@ -209,6 +215,8 @@ class Connection {
   used = Date.now();
   right: PreviewRight | null = null;
   private socket: Socket | null = null;
+  /** The one that is still connecting, or whose server is still looked at. */
+  private trying: Socket | null = null;
   /** What the app sent before the server was there. */
   private held: Buffer[] = [];
   /** Of the app's bytes: on their way into the server, and taken by it without the app knowing yet. */
@@ -253,10 +261,12 @@ class Connection {
   private async reach(): Promise<Socket | PreviewWord> {
     const { ports, limits } = this.channel.previews;
     for (const family of this.families) {
-      let before = ports.known(this.port, family) ?? await ports.look(this.port, family);
+      // Zeros' own port may be somebody's a moment later, so only somebody's own is taken as it was.
+      const known = ports.known(this.port, family);
+      let before = known?.owner === "theirs" ? known : await ports.look(this.port, family);
       for (let tries = 1; !this.over; tries++) {
         if (before && before.owner !== "theirs") return "not-allowed";
-        const socket = await connect(this.port, family, limits.connectMs);
+        const socket = await connect(this.port, family, limits.connectMs, made => { this.trying = made; });
         if (socket === "closed") break;
         if (socket === "failed") return "failed";
         const after = await ports.look(this.port, family).catch(error => { socket.destroy(); throw error; });
@@ -273,6 +283,7 @@ class Connection {
   }
 
   private stand(socket: Socket): void {
+    this.trying = null;
     this.socket = socket;
     this.channel.line.send({ kind: "opened", id: this.id });
     socket.on("readable", () => this.pump());
@@ -356,23 +367,24 @@ class Connection {
     if (!this.ended.app || !this.ended.server) return;
     this.forget();
     const { socket } = this;
-    const timer = setTimeout(() => socket?.destroy(), this.channel.previews.limits.lingerMs);
+    if (!socket || socket.destroyed) return this.drop();
+    const timer = setTimeout(() => this.drop(), this.channel.previews.limits.lingerMs);
     timer.unref();
-    socket?.once("close", () => clearTimeout(timer));
+    socket.once("close", () => { clearTimeout(timer); this.drop(); });
   }
 
-  /** The app gave it up, or its line is gone. */
+  /** The app gave it up, its line is gone, or it was over and its place is needed. The system has the socket back once this returns. */
   drop(): void {
-    if (this.over) return;
     this.forget();
+    this.trying?.destroy();
     this.socket?.destroy();
+    this.channel.previews.connections.delete(this);
   }
 
   end(reason: PreviewWord): void {
-    if (this.over) return;
-    const { socket } = this;
+    const { socket, over } = this;
     this.drop();
-    this.channel.line.send({ kind: socket ? "cut" : "refused", id: this.id, reason });
+    if (!over) this.channel.line.send({ kind: socket ? "cut" : "refused", id: this.id, reason });
   }
 
   private forget(): void {
@@ -380,7 +392,6 @@ class Connection {
     this.held = [];
     this.rest = NOTHING;
     this.channel.open.delete(this.id);
-    this.channel.previews.connections.delete(this);
     this.count();
   }
 }

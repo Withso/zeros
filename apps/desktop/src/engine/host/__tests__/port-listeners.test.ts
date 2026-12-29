@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -70,6 +70,32 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("w
     // Somebody's own server that only has such a name in what it is given.
     const theirs = await serve("127.0.0.1", { args: ["-e", SERVER, join(dir, "Zeros.app", "Contents", "notes"), "zeros-engine"] });
     expect((await ports.look(theirs.port, 4))?.owner).toBe("theirs");
+  }, 30_000);
+
+  it("doesn't take somebody's own cli.ts for Zeros' own, which runs from its repository", async () => {
+    const dir = folder(), ports = new PortListeners();
+    for (const [script, owner] of [["shop/src/cli.ts", "theirs"], ["desktop/src/cli.ts", "theirs"], ["zeros/apps/desktop/src/cli.ts", "zeros"]] as const) {
+      const at = join(dir, script);
+      mkdirSync(dirname(at), { recursive: true }); writeFileSync(at, SERVER);
+      const { port } = await serve("127.0.0.1", { args: ["--no-warnings", "--experimental-strip-types", at, "serve", "--port", "3000"] });
+      expect((await ports.look(port, 4))?.owner, script).toBe(owner);
+    }
+  }, 30_000);
+
+  // A listener of another account takes a computer where a test may become one, as GitHub's Linux is.
+  it.runIf(process.platform === "linux" && process.getuid!() !== 0 && spawnSync("sudo", ["-n", "true"]).status === 0)("knows Zeros of another account, and that account's own server", async () => {
+    const dir = folder(), ports = new PortListeners(), script = join(dir, "zeros.cjs"), mine = `process.stdin.resume().on('end',()=>process.exit());${SERVER}`;
+    writeFileSync(script, mine);
+    /** Ends with its input, since nobody else may end it. */
+    const root = async (args: string[]) => {
+      const child = spawn("sudo", ["-n", "env", "ON=127.0.0.1", process.execPath, ...args], { stdio: ["pipe", "pipe", "inherit"] }), over = new Promise<void>(resolve => child.once("exit", () => resolve()));
+      cleanups.push(() => { child.stdin.end(); return over; });
+      return new Promise<number>(resolve => child.stdout.once("data", (line: Buffer) => resolve(Number(line))));
+    };
+    const alone = await root(["-e", mine]);
+    expect((await ports.look(alone, 4))?.owner).toBe("theirs");
+    const zeros = await root([script, "host", "run"]);
+    expect((await ports.look(zeros, 4))?.owner).toBe("zeros");
   }, 30_000);
 });
 
