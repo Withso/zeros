@@ -485,6 +485,7 @@ describe("github", () => {
       setRunFileForTesting(async () => {
         throw Object.assign(new Error("missing"), { code: "ENOENT" });
       });
+      await expect(readGhCliCredential({ requireAnswer: true })).resolves.toBeNull();
       await expect(detectGhCli()).resolves.toEqual({
         available: false,
         authenticated: false,
@@ -495,12 +496,28 @@ describe("github", () => {
       setRunFileForTesting(async () => {
         throw Object.assign(new Error("not logged in"), { code: 1 });
       });
+      await expect(readGhCliCredential({ requireAnswer: true })).resolves.toBeNull();
       await expect(detectGhCli()).resolves.toEqual({
         available: true,
         authenticated: false,
         configured: false,
         health: "not-connected",
       });
+    });
+
+    it("does not treat an empty successful CLI reply as proof of a signed-out login", async () => {
+      setRunFileForTesting(async () => ({ stdout: "  ", stderr: "" }));
+      await expect(readGhCliCredential({ requireAnswer: true })).rejects.toThrow("could not be checked");
+      await expect(readGhCliCredential()).resolves.toBeNull();
+    });
+
+    it("distinguishes an unreadable login from a first install without prompting or checking GitHub", async () => {
+      const run = vi.fn(async () => { throw new Error("temporarily unavailable"); });
+      setRunFileForTesting(run);
+      await expect(readGhCliCredential()).resolves.toBeNull();
+      await expect(readGhCliCredential({ requireAnswer: true })).rejects.toThrow("could not be checked");
+      expect(run).toHaveBeenCalledWith("gh", ["auth", "token", "--hostname", "github.com"],
+        expect.objectContaining({ env: expect.objectContaining({ GH_PROMPT_DISABLED: "1" }) }));
     });
 
     it("retains a CLI-owned token when its GitHub health probe is transient", async () => {
