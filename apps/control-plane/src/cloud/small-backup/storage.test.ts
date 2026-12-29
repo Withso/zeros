@@ -10,9 +10,9 @@ import { backupService, removeRetired, type Row, type Storage } from "./storage.
 
 function setup() {
   const f = fixture();
-  const workspace = randomUUID(), access = { workspace, revision: 1 };
-  const stop = { machine: "fixture", generation: 1, attempt: randomUUID() };
-  const row: Row = { workspace, authorized: true, revision: 1, lastUse: Date.now(), stop };
+  const workspace = randomUUID(), access = { workspace, accessEpoch: "1" };
+  const stop = { machine: "fixture", generation: "1", attempt: randomUUID() };
+  const row: Row = { workspace, authorized: true, accessEpoch: "1", lastUse: Date.now(), stop };
   const objects = new Map<string, Buffer>();
   const storage: Storage = {
     async atomic(id, signal, use) {
@@ -32,7 +32,7 @@ function setup() {
   };
   const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
   const service = backupService(storage, keys);
-  const next = () => { row.stop = { ...stop, generation: row.stop!.generation + 1, attempt: randomUUID() }; };
+  const next = () => { row.stop = { ...stop, generation: String(BigInt(row.stop!.generation) + 1n), attempt: randomUUID() }; };
   const write = (wake?: AbortSignal) => writeSmallBackup(service, { enabled: true, supported: true, access, stop: row.stop!, sources: [f.source], wake });
   const read = () => readSmallBackup(service, access);
   return { ...f, workspace, access, row, storage, objects, next, write, read, service };
@@ -128,7 +128,7 @@ it.each(["newer save", "workspace deleted", "access revoked", "machine replaced"
       delete f.row.pending;
     } else if (change === "access revoked") {
       f.row.authorized = false;
-      f.row.revision++;
+      f.row.accessEpoch = "2";
     } else if (change === "machine replaced") f.row.stop = { ...f.row.stop!, machine: "other" };
     else f.row.stop = { ...f.row.stop!, attempt: randomUUID() };
     const before = JSON.stringify(f.row);
@@ -166,7 +166,7 @@ it("checks access again before returning an in-flight read", async () => {
   const get = f.storage.get;
   vi.spyOn(f.storage, "get").mockImplementationOnce(async (...args) => {
     const bytes = await get(...args);
-    f.row.revision++;
+    f.row.accessEpoch = "2";
     return bytes;
   });
   await expect(f.read()).rejects.toThrow(/^backup_inconsistent$/);
@@ -281,7 +281,17 @@ it("captures the stop identity at admission even if the same row object is updat
   const f = setup(), pause = pausePut(f);
   const writing = f.write();
   await pause.entered;
-  f.row.stop!.generation++;
+  f.row.stop!.generation = "2";
+  pause.resume();
+  await expect(writing).rejects.toThrow(/^backup_inconsistent$/);
+  expect(f.row.slots).toBeUndefined();
+});
+
+it("refuses to publish when another server recorded a waiting wake before cancellation arrived", async () => {
+  const f = setup(), pause = pausePut(f);
+  const writing = f.write();
+  await pause.entered;
+  f.row.wakeWaiting = true;
   pause.resume();
   await expect(writing).rejects.toThrow(/^backup_inconsistent$/);
   expect(f.row.slots).toBeUndefined();

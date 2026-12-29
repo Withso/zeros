@@ -7,12 +7,12 @@ import { issueKey, unlockKey, type Envelope } from "./keys.js";
 import { binding, objectFor, ownsObject, type Address } from "./object.js";
 import { expiresAfterUse } from "./retention.js";
 
-export type Access = { workspace: string; revision: number };
-export type Stop = { machine: string; generation: number; attempt: string };
+export type Access = { workspace: string; accessEpoch: string };
+export type Stop = { machine: string; generation: string; attempt: string };
 type Pointer = Address & { envelope: Envelope; size: number; digest: string };
 type Snapshot = { latest: string | undefined; older: string | undefined; lastUse: number };
 export type Row = Access & {
-  authorized: boolean; deleted?: boolean; lastUse: number; stop?: Stop;
+  authorized: boolean; deleted?: boolean; wakeWaiting?: boolean; lastUse: number; stop?: Stop;
   pending?: Address; publishedAttempt?: string;
   slots?: { latest: Pointer; older?: Pointer; expiresAt: number };
 };
@@ -53,15 +53,15 @@ function addressOf({ workspace, object, version, madeAt }: Address): Address {
 export function backupService(storage: Storage, keys: CloudAgentCredentialKeys) {
   function session(access: Access, budget: Budget, claim?: Stop) {
     const stop = claim && { ...claim };
-    const { workspace, revision } = access;
+    const { workspace, accessEpoch } = access;
     const { signal } = budget;
     function atomic<T>(use: (row: Row) => T) {
       budget.check();
       return storage.atomic(workspace, signal, row => {
         budget.check();
-        check(row && row.workspace === workspace && row.authorized && !row.deleted && row.revision === revision &&
+        check(row && row.workspace === workspace && row.authorized && !row.deleted && row.accessEpoch === accessEpoch &&
           Date.now() < expiresAfterUse(row.lastUse));
-        if (stop) check(row.stop && row.stop.generation === stop.generation && row.stop.attempt === stop.attempt &&
+        if (stop) check(!row.wakeWaiting && row.stop && row.stop.generation === stop.generation && row.stop.attempt === stop.attempt &&
           row.stop.machine === stop.machine && row.publishedAttempt !== stop.attempt);
         return use(row);
       });
