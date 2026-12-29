@@ -101,6 +101,7 @@ final class SessionNoticesTests: SessionCase {
         XCTAssertTrue(app.buttons[wake].firstMatch.waitForExistence(timeout: 8) && reason.exists)
         let words = reason.label
         XCTAssertFalse(app.buttons[again].exists)
+        XCTAssertGreaterThanOrEqual(app.buttons[wake].firstMatch.frame.minY - reason.frame.maxY, 7)
         shoot(app, "session-wake-reason", settled: reason)
 
         let sent = launch("asleep-failed-message")

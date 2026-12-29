@@ -24,7 +24,7 @@ struct SessionWakeLine: SessionDockCard {
             case .asleep: button
             case .waiting: words(waiting, ZerosColor.secondary)
             case .failed:
-                SessionLargeWords { words(failure, ZerosColor.deletionText) }
+                SessionLargeWords { words(failure, ZerosColor.deletionText) }.padding(.bottom, 8)
                 button
             case .closed: SessionLargeWords { words(failure, ZerosColor.deletionText) }
             case nil: EmptyView()
