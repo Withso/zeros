@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { readPrivateFile, writePrivateFile } from "../../src/engine/host/private-file";
+import { readPrivateFile, removePrivateFile, writePrivateFile } from "../../src/engine/host/private-file";
 import { PAIRING_ALIAS } from "./controller-identity";
 import { PAIRED_HOSTS_LIMIT } from "./paired-hosts";
 
@@ -86,6 +86,10 @@ export class ListedPairings {
   }
 }
 
+const LIMITS = "host-limits.json";
+const Limit = z.tuple([z.string().regex(PAIRING_ALIAS), z.number().int().positive()]);
+const Limits = z.array(Limit.optional().catch(undefined)).max(PAIRED_HOSTS_LIMIT);
+
 /**
  * Computers that couldn't confirm access or reached their limit while offline.
  * What this device keeps of one stays closed until it answers, also after a
@@ -95,7 +99,37 @@ export class OverdueList {
   private readonly file: PairingFile;
   /** Holds also when it could not be written. */
   private held: readonly string[] | null | undefined;
-  constructor(root: string) { this.file = new PairingFile(root, "overdue.json"); }
+  private readonly limits: Map<string, number>;
+  constructor(private readonly root: string) {
+    this.file = new PairingFile(root, "overdue.json");
+    try {
+      const rows = Limits.parse(JSON.parse(readPrivateFile(root, LIMITS, 16 * 1024) ?? "[]"));
+      this.limits = new Map(rows.filter(row => row !== undefined));
+    } catch {
+      this.limits = new Map();
+    }
+  }
+
+  /** Only after sign-out removed the saved pages and names. Keep unrelated refusals. */
+  static forgetLimits(root: string): void {
+    const saved = new OverdueList(root), overdue = saved.file.read();
+    if (overdue?.some(alias => saved.limits.has(alias)))
+      saved.file.write(overdue.filter(alias => !saved.limits.has(alias)));
+    removePrivateFile(root, LIMITS);
+  }
+
+  /** Only for explaining expiry. Each saved page still checks its own limit. */
+  until(alias: string): number | undefined { return this.limits.get(alias); }
+
+  answered(alias: string, until: number | undefined): void {
+    if (this.until(alias) === until) return;
+    if (until === undefined) this.limits.delete(alias);
+    else this.limits.set(alias, until);
+    try {
+      if (!this.limits.size) removePrivateFile(this.root, LIMITS);
+      else writePrivateFile(this.root, LIMITS, JSON.stringify([...this.limits]), { exclusive: false });
+    } catch { /* The answer still holds in this window. */ }
+  }
 
   /** On a list that can't be read, every computer has to answer first. */
   has(alias: string): boolean {

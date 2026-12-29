@@ -821,11 +821,14 @@ export class RemoteHostsService {
     void this.accessMoved(hostId, { changed: [], removed: [...new Set([...opened, ...this.names.known(hostId)])] });
   }
 
+  /** A saved page can predate the last answer. Zeros can extend the names alone. */
+  private hostLimit({ hostId, pairingAlias }: PairedHost): number | undefined {
+    return this.current()?.overdue.until(pairingAlias) ?? this.history.openUntil(hostId);
+  }
+
   private expired(hostId: string): boolean {
-    const until = this.history.openUntil(hostId), controller = this.current();
-    if (until !== undefined && until <= this.now()) return true;
-    const host = controller?.paired().find(entry => entry.hostId === hostId);
-    return !!controller && !!host && controller.overdue.has(host.pairingAlias);
+    const controller = this.current(), host = controller?.paired().find(entry => entry.hostId === hostId);
+    return !!controller && !!host && (controller.overdue.has(host.pairingAlias) || (this.hostLimit(host) ?? Infinity) <= this.now());
   }
 
   private expiries(hosts: readonly string[]): string {
@@ -844,8 +847,8 @@ export class RemoteHostsService {
     const controller = this.current(), paired = controller?.paired() ?? [], now = this.now();
     // An offline computer can't announce expiry. After a restart the expired chats
     // no longer supply their deadline, so keep the reason until it answers.
-    for (const { hostId, pairingAlias } of paired) {
-      const until = this.history.openUntil(hostId);
+    for (const host of paired) {
+      const { hostId, pairingAlias } = host, until = this.hostLimit(host);
       if (until !== undefined && until <= now && !this.sessions.has(hostId) && !controller?.overdue.has(pairingAlias))
         this.setOverdue(hostId, true);
     }
@@ -853,7 +856,7 @@ export class RemoteHostsService {
     if (this.expiries(hosts) !== this.toldExpiries) return this.publish();
     const away = hosts.filter(hostId => !this.sessions.has(hostId) && !this.unconfirmed(hostId));
     if (this.zerosAskedAt + ZEROS_ASK_MS <= now && away.some(hostId => (this.names.askFrom(hostId) ?? Infinity) <= now)) void this.askZeros();
-    const next = Math.min(...hosts.flatMap(hostId => [this.history.openUntil(hostId), this.names.openUntil(hostId)]).map(until => until ?? Infinity).filter(until => until > now));
+    const next = Math.min(...paired.flatMap(host => [this.hostLimit(host), this.names.openUntil(host.hostId)]).map(until => until ?? Infinity).filter(until => until > now));
     if (!Number.isFinite(next)) return;
     this.expiry = setTimeout(() => this.watchExpiry(), Math.min(next - now, EXPIRY_CHECK_MS));
     this.expiry.unref?.();
@@ -1863,7 +1866,9 @@ export class RemoteHostsService {
             kind: "sync", hostId, stream, seq: 0, mode: sync.mode, snapshot: sync.snapshot ? snapshotView(sync.snapshot) : null, requests: sync.requests,
           })) this.deps.notices?.sync(hostId, this.reader(hostId), this.nameOf(host), sync.snapshot, sync.requests);
         },
-        onAccess: access => { if (this.generation === generation) void this.accessMoved(hostId, access); },
+        onAccess: access => {
+          if (this.generation === generation) void this.accessMoved(hostId, { ...access, pairingAlias: host.pairingAlias });
+        },
         onHandout: frame => { if (this.generation === generation && this.sessions.has(hostId)) this.deps.handouts?.frame(hostId, frame); },
         onAnswered: requestId => {
           if (this.generation !== generation) return;
@@ -1918,6 +1923,7 @@ export class RemoteHostsService {
       if (!session.enrolled) {
         this.organizations.set(hostId, null);
         this.history.unenrolled(hostId);
+        controller.overdue.answered(host.pairingAlias, undefined);
         void this.names.answered(hostId, this.now(), null).catch(() => {});
       } else this.registerSignIn(hostId);
       this.draftStreams.set(hostId, stream);
@@ -1973,10 +1979,11 @@ export class RemoteHostsService {
     return !changed.length && rows.every(row => known.get(row.workspaceId) === row.repository.repositoryId);
   }
 
-  private async accessMoved(hostId: string, access: Pick<RemoteAccessFrame, "changed" | "removed"> | RemoteAccessFrame): Promise<void> {
+  private async accessMoved(hostId: string, access: Pick<RemoteAccessFrame, "changed" | "removed"> | (RemoteAccessFrame & { pairingAlias: string })): Promise<void> {
     if ("machine" in access) {
       const before = [this.history.prohibits(hostId), this.organizations.get(hostId)];
       this.history.access(hostId, access);
+      this.current()?.overdue.answered(access.pairingAlias, this.history.openUntil(hostId));
       void this.names.answered(hostId, this.now(), access.machine?.kind === "organization" ? access.expiresInMs : null).catch(() => {});
       // A computer nobody enrolled answers for no organization.
       void this.learnOrganization(hostId, access.machine?.kind ?? "personal");
@@ -2627,6 +2634,7 @@ export class RemoteHostsService {
     this.draftStreams.delete(hostId);
     if (this.owner) this.deps.registrations?.forget(forgotten, { account: this.owner.account, session: this.owner.session });
     controller.forget(hostId);
+    this.history.forgot(hostId);
     this.deps.notices?.lost(hostId);
     this.publish();
     return { ok: true };

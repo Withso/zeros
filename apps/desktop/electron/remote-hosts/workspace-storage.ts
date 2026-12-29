@@ -14,6 +14,7 @@ import {
   changeDirectory, CONTROLLER_FILE_LIMIT, ensurePrivateDirectory, readPrivateFile,
   writeNewPrivateFile, type DeviceKeySealing,
 } from "./controller-identity";
+import { OverdueList } from "./reconnect-list";
 
 const HISTORY_LIMIT = 32;
 const HISTORY_BYTES = 8 * 1024 * 1024;
@@ -302,6 +303,7 @@ export function forgetSaved(dir: string, accountId: string): void {
   const { cache, names } = createWorkspaceStorage(dir, UNSEALED);
   cache.clear({ accountId });
   names.clear({ accountId });
+  OverdueList.forgetLimits(dir);
 }
 
 export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, now: () => number = Date.now): {

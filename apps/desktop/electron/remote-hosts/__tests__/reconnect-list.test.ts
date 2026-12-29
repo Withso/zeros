@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,6 +61,35 @@ describe("the computers that have to answer first", () => {
   let root: string;
   beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), "zeros-overdue-")); });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("writes a repeated deadline once and keeps it apart from another pairing and another account", () => {
+    const list = new OverdueList(root), until = 1_800_000_000_000;
+    list.answered(alias(1), until);
+    const file = path.join(root, "host-limits.json");
+    utimesSync(file, 1, 1);
+    for (let i = 0; i < 100; i++) list.answered(alias(1), until);
+    expect(statSync(file).mtimeMs).toBe(1_000);
+    const restarted = new OverdueList(root);
+    expect(restarted.until(alias(1))).toBe(until);
+    expect(restarted.until(alias(2))).toBeUndefined();
+    expect(new OverdueList(mkdtempSync(path.join(root, "account-"))).until(alias(1))).toBeUndefined();
+  });
+
+  it("keeps the other deadlines when one entry is damaged", () => {
+    writeFileSync(path.join(root, "host-limits.json"), JSON.stringify([[alias(1), "yesterday"], [alias(2), 1234]]), { mode: 0o600 });
+    const list = new OverdueList(root);
+    expect(list.until(alias(1))).toBeUndefined();
+    expect(list.until(alias(2))).toBe(1234);
+  });
+
+  it("leaves unrelated refusals alone when the account's saved limits go", () => {
+    const list = new OverdueList(root), paired = [alias(1), alias(2)];
+    list.answered(alias(1), 1234);
+    for (const key of paired) list.set(key, true, paired);
+    OverdueList.forgetLimits(root);
+    const restarted = new OverdueList(root);
+    expect(paired.map(key => restarted.has(key))).toEqual([false, true]);
+  });
 
   it("are remembered until each answers", () => {
     const list = new OverdueList(root), paired = [alias(1), alias(2)];

@@ -55,6 +55,7 @@ async function app({ paired = true, allowed = true, project = true }: Options = 
       access: { accessRevision: "r1", owner: { accountId: ME, name: "Me" }, visibility: null } });
     const hosts = paired ? [{ hostId: HOST, name: "studio-linux", hostKeyFingerprint: "aa", carrier: "relay", sshKeyFingerprint: null, lastSeen: 1, repositoryLabels: {}, connected: true, state: null,
       grant: { repositories: { web: ["read", "edit", "run-agent"], tools: ["read"] } }, pairing: "first", organizationId: null }] : [];
+    if (hosts[0] && sessionStorage.getItem("expired")) Object.assign(hosts[0], { connected: false, expired: true, unconfirmed: true });
     const github: Record<string, string | null> = { web: "acme/web", tools: null };
     const archived = new Map<string, number>(), priya = { kind: "people", people: [{ person: { accountId: ids[8], name: "Priya" }, agent: true }], confirm: "a".repeat(64) };
     const rows = [workspace(1, "web", "boston"), workspace(2, "tools", "lisbon")];
@@ -454,5 +455,20 @@ it("takes the content of a computer past its limit off the screen, and its names
     const left = await page.locator("body").innerText();
     expect(left).not.toContain("boston");
     expect(left).toContain("atlanta");
+  } finally { await page.close(); }
+}, 60_000);
+
+it("restores the hidden workspace page when the limit passed while the app was closed", async () => {
+  const page = await app();
+  try {
+    await page.getByRole("button", { name: "Open workspace boston, studio-linux" }).click();
+    await page.getByText("Fix the menu").first().waitFor({ timeout: 10_000 });
+    await page.evaluate(() => sessionStorage.setItem("expired", "yes"));
+    await page.reload();
+    await page.getByText("Work on studio-linux is hidden").waitFor({ timeout: 10_000 });
+    const shown = await page.locator("body").innerText();
+    expect(shown).toContain("offline too long");
+    expect(shown).not.toContain("Fix the menu");
+    expect(shown).not.toContain("boston");
   } finally { await page.close(); }
 }, 60_000);

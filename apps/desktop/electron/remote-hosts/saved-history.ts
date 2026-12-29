@@ -89,6 +89,11 @@ export class SavedHistory {
     return this.opensFor(hostId) && this.hosts.get(hostId)?.kind !== undefined;
   }
 
+  forgot(hostId: string): void {
+    this.hosts.delete(hostId);
+    this.confirmed.delete(hostId);
+  }
+
   /** Before the host says anything on a new connection. */
   connecting(hostId: string): void {
     this.confirmed.set(hostId, new Map());
@@ -166,7 +171,7 @@ export class SavedHistory {
     const chats: { scope: RemoteScope; names: SavedNames; savedAt: number }[] = [];
     for (const { scope, names, savedAt, openUntil } of await cache.named({ accountId })) {
       if (scope.placement !== "remote" || !this.opensFor(scope.hostId) || !fits(scope)) continue;
-      // After a restart the computer's own word on this is only in what was saved.
+      // Older versions saved the deadline only with the page.
       if (openUntil !== undefined && !this.hosts.has(scope.hostId)) this.hosts.set(scope.hostId, { prohibited: false, openUntil });
       chats.push({ scope, names, savedAt });
     }
