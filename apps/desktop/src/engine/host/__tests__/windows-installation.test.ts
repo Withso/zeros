@@ -189,7 +189,8 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       const run = way === "cmd"
         ? spawnSync("cmd.exe", ["/d", "/v:on", "/s", "/c", `""${start}" ${args.map(arg => `"${arg}"`).join(" ")} & echo code !errorlevel!"`], { cwd: home, env, encoding: "utf8", timeout: 200_000, windowsVerbatimArguments: true })
         : spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Restricted", "-Command", `& '${start}' ${args.map(arg => `'${arg}'`).join(" ")}; "code $LASTEXITCODE"`], { cwd: home, env, encoding: "utf8", timeout: 200_000 });
-      return (run.stdout + run.stderr).trim().split(/\s*\r?\n/);
+      // Its last line is the exit code, on the way that isn't for errors.
+      return (run.stderr + run.stdout).trim().split(/\s*\r?\n/);
     };
     /** Holds the installed Node open, as a command in another window does. */
     const windows: ChildProcess[] = [];
