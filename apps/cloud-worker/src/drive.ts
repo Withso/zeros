@@ -1,5 +1,8 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { lstatSync, renameSync } from "node:fs";
+import { openBoundedDirectorySync } from "@zeros/drive-machine/directory";
+import { absent, readMark } from "@zeros/drive-machine/folder-io";
 import { z } from "zod";
 import { DriveMachine } from "@zeros/drive-machine";
 import { driveGuide } from "@zeros/drive-machine/instructions";
@@ -39,12 +42,44 @@ async function exclude(scope: WorkspaceScope, names: string[]) {
   if (!(await hidden())) throw Error("Drive folders must be ignored");
 }
 
+// Never adopt the previous Drive's files as new edits. Keep that directory
+// beside its journal and put it back if the original grant returns.
+async function switchFolder(state: string, root: string, previous: string | undefined, drive: string) {
+  const old = await readMark(root).catch((e) => {
+    if (!absent(e)) throw e;
+    return undefined;
+  });
+  if (old?.id === drive) return;
+  if (old && old.id !== previous) throw new DriveError("Another Drive owns this folder.");
+  const storage = openBoundedDirectorySync(state, true, 0o700);
+  try {
+    const parked = join(storage.path, "inactive-" + drive);
+    if (!old && !lstatSync(parked, { throwIfNoEntry: false })) return;
+    const parent = openBoundedDirectorySync(dirname(root), true, 0o700);
+    try {
+      const target = join(parent.path, basename(root));
+      if (old) {
+        const aside = join(storage.path, "inactive-" + previous);
+        if (lstatSync(aside, { throwIfNoEntry: false })) throw new DriveError("Previous Drive folder already stored.");
+        renameSync(target, aside);
+      }
+      if (lstatSync(parked, { throwIfNoEntry: false })?.isDirectory() && !lstatSync(target, { throwIfNoEntry: false }))
+        renameSync(parked, target);
+    } finally {
+      parent.close();
+    }
+  } finally {
+    storage.close();
+  }
+}
+
 const privateUnavailable = "The Private Drive is available only in your own private workspace of a personal project.";
 
 export class CloudDrive {
   private machine?: DriveMachine;
   private primary?: string;
   private personal?: string;
+  private previousPrivate?: string;
   private identity?: string;
   private timer?: NodeJS.Timeout;
   private controller = new AbortController();
@@ -52,7 +87,10 @@ export class CloudDrive {
   private refreshing?: Promise<void>;
   private ended = false;
   private since?: number;
-  private retry = 1000;
+  private refusals = 0;
+  private nextRequest = 0;
+  private refreshNeeded = false;
+  private primaryRemoved = false;
   constructor(
     readonly binding: DriveBinding,
     private scope: WorkspaceScope,
@@ -63,29 +101,45 @@ export class CloudDrive {
   ) {}
   private schedule(ms: number) {
     clearTimeout(this.timer);
-    if (!this.ended) this.timer = setTimeout(() => this.start(), ms).unref();
+    if (!this.ended)
+      this.timer = setTimeout(() => this.start(), Math.max(ms, this.nextRequest - performance.now())).unref();
   }
   start() {
     if (this.ended || this.refreshing) return;
+    if (performance.now() < this.nextRequest) return this.schedule(0);
+    clearTimeout(this.timer);
+    this.nextRequest = performance.now() + 30000;
+    this.refreshNeeded = false;
     this.refreshing = this.open()
-      .catch(() => {
-        if (this.ended) return;
-        this.schedule(this.retry);
-        this.retry = Math.min(60000, this.retry * 2);
-      })
+      .catch(() => this.schedule(30000))
       .finally(() => {
         this.refreshing = undefined;
+        if (this.refreshNeeded) this.schedule(0);
       });
+  }
+  private async disconnect() {
+    const old = this.machine;
+    this.machine = undefined;
+    this.opening = undefined;
+    await old?.stop();
   }
   private async open() {
     const { binding, scope } = this;
     const raw = await this.issue(binding, this.controller.signal);
     if (this.ended) return;
-    if (raw === null) {
-      this.revoke();
+    const refused =
+      raw === null
+        ? 403
+        : z.object({ refused: z.union([z.literal(401), z.literal(403), z.literal(404)]) }).safeParse(raw).data?.refused;
+    if (refused) {
+      if (!this.refusals) this.log?.("[drive] ticket refused (" + refused + ")");
+      this.nextRequest = performance.now() + ([2000, 5000, 15000, 60000][this.refusals++] ?? 600000);
+      await this.disconnect();
+      this.schedule(0);
       return;
     }
-    const { origin, ticket, drives, expires } = reply.parse(raw);
+    const { origin, ticket, drives } = reply.parse(raw);
+    const received = performance.now();
     const project = drives.find((d) => d.kind === "project");
     if (
       !project ||
@@ -99,41 +153,62 @@ export class CloudDrive {
         drive: d.id,
         root: join(scope.workspaceRoot, ".context", d.kind === "project" ? "drive" : "drive-private"),
       }));
-    const identity = JSON.stringify([origin, ...folders.map((f) => f.drive).sort()]);
+    const identity = JSON.stringify([
+      origin,
+      project.id,
+      binding.private && drives.find((d) => d.kind === "private")?.id,
+    ]);
     if (this.machine && identity !== this.identity) {
-      this.revoke();
-      return;
+      await this.disconnect();
+      if (this.ended) return;
     }
     if (this.machine) await this.machine.renew(ticket);
     else {
       await exclude(scope, binding.private ? [".context/drive", ".context/drive-private"] : [".context/drive"]);
       if (this.ended) return;
+      const directory = join(dirname(this.directory), "drive", scope.workspace.id);
+      for (const folder of folders)
+        await switchFolder(
+          directory,
+          folder.root,
+          folder.drive === project.id ? this.primary : this.previousPrivate,
+          folder.drive,
+        );
+      if (this.ended) return;
       this.identity = identity;
+      this.primaryRemoved = false;
       this.primary = project.id;
       this.personal = binding.private ? drives.find((d) => d.kind === "private")?.id : undefined;
-      this.machine = new DriveMachine({
-        directory: join(dirname(this.directory), "drive", scope.workspace.id),
+      if (this.personal) this.previousPrivate = this.personal;
+      const machine: DriveMachine = new DriveMachine({
+        directory,
         origin,
         ticket,
         folders,
-        report: (_, reason) => {
-          if (reason === "removed" || reason === "replaced") this.revoke();
-          else if (reason === "expired") this.schedule(0);
-          else this.log?.("[drive] " + reason);
+        report: (id, reason) => {
+          if (this.ended || this.machine !== machine) return;
+          if (reason === "replaced") {
+            this.ended = true;
+            clearTimeout(this.timer);
+            void this.disconnect();
+          } else if (reason === "removed" || reason === "expired") {
+            // The room has already stopped that replica. Other grants on
+            // this ticket can still be live until the next issuance.
+            if (id === this.primary) this.primaryRemoved = true;
+            if (id === this.personal) this.personal = undefined;
+            this.identity = undefined;
+            this.refreshNeeded = true;
+            this.schedule(0);
+          } else this.log?.("[drive] " + reason);
         },
       });
       // Network retries belong to the machine. Configuration and startup
       // must not wait for the inventory or an unavailable room.
-      this.opening = this.machine.start().catch(() => {});
+      this.machine = machine;
+      this.opening = machine.start().catch(() => {});
     }
-    this.retry = 1000;
-    this.schedule(Math.max(1000, Math.min(3590000, expires - Date.now() - 10000)));
-  }
-  private revoke() {
-    this.ended = true;
-    clearTimeout(this.timer);
-    this.controller.abort();
-    void this.machine?.renew(null);
+    this.refusals = 0;
+    this.schedule(received + 3590000 - performance.now());
   }
   async waitForOpening() {
     if (this.ended) return;
@@ -154,7 +229,7 @@ export class CloudDrive {
     }
   }
   get available() {
-    return !!this.machine && !this.ended;
+    return !!this.machine && !this.ended && !this.primaryRemoved;
   }
   get busy() {
     if (!this.machine?.pending || this.ended) {
@@ -165,9 +240,10 @@ export class CloudDrive {
     return this.now() - this.since < 60000;
   }
   guide() {
-    if (!this.available) return "";
+    if (this.ended || this.refusals || this.primaryRemoved) return "";
     const has = (name: string) => this.machine!.has(this.primary!, name);
-    const intro = driveGuide(has("memory.md"), has("agents.md"), true).replaceAll(
+    const known = this.machine?.openingKnown(this.primary!);
+    const intro = driveGuide(known ? has("memory.md") : undefined, !!known && has("agents.md"), true).replaceAll(
       "{WORKSPACE_DIR}",
       this.scope.workspaceRoot,
     );

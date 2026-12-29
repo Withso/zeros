@@ -1124,13 +1124,13 @@ export class CloudWorker {
       await this.drive.stop();
       this.drive = undefined;
     }
+    await measureStartup("worker_reconfigure_ready", async () => { await this.options.transport.readyRuntime?.(); }, initial ? undefined : timing);
+    if (this.disposed || this.stopping) return;
     if (driveBinding && !this.drive && this.options.transport.driveTicket) {
       this.drive = new CloudDrive(driveBinding, scope, this.options.directory, this.options.transport.driveTicket,
         this.options.log, this.options.runtimeClock);
       this.drive.start();
     }
-    await measureStartup("worker_reconfigure_ready", async () => { await this.options.transport.readyRuntime?.(); }, initial ? undefined : timing);
-    if (this.disposed || this.stopping) return;
     this.pollEnvironment();
     this.options.runtimeResume?.ready?.();
     this.runtimePublished = true;

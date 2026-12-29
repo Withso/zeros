@@ -1429,5 +1429,5 @@ it.each([false, true])("requests a single boot-bound Drive ticket with private=%
   });
   expect(await f.transport.driveTicket({ project, private: privateDrive }, signal)).toEqual({ ticket: "fixture" });
   vi.mocked(f.fetcher).mockResolvedValueOnce(new Response(null, { status: 403 }));
-  expect(await f.transport.driveTicket({ project, private: privateDrive }, signal)).toBeNull();
+  expect(await f.transport.driveTicket({ project, private: privateDrive }, signal)).toEqual({ refused: 403 });
 });

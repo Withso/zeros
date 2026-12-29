@@ -211,6 +211,89 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
     );
     return { id, creatorUserId: me, projectId: owner ? mine : project, organizationId: org };
   };
+  it("retries the real worker ticket route when a shared boot moves from starting to running", async () => {
+    const harness = await import(new URL("../../../drive-rooms/test/harness.ts", import.meta.url).href);
+    const { CloudDrive } = await import(new URL("../../../cloud-worker/src/drive.ts", import.meta.url).href);
+    const { HybridTransport } = await import(
+      new URL("../../../cloud-worker/src/hybrid-transport.ts", import.meta.url).href
+    );
+    const { CloudV2Store } = await import("../cloud/store.js");
+    const { createCloudV2WorkerRoutes } = await import("../cloud/worker-routes.js");
+    const { newCloudV2Token } = await import("../cloud/tokens.js");
+    const { Hono } = await import("hono");
+    const { HttpError } = await import("../authz.js");
+    const { mkdtempSync, writeFileSync, existsSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = mkdtempSync(join(tmpdir(), "drive-boot-"));
+    const h = await harness.start();
+    const w = await workspace("active");
+    const tokenFile = join(root, "worker"),
+      token = newCloudV2Token("worker");
+    writeFileSync(tokenFile, token.token, { mode: 0o600 });
+    const api = new Hono();
+    api.onError((error, c) => {
+      if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
+      throw error;
+    });
+    const tickets = new DriveTickets(pool, {
+      key: Buffer.from(harness.key.secretKey),
+      origin: (await h.url()).replace(/\/$/, ""),
+    });
+    api.route(
+      "/",
+      createCloudV2WorkerRoutes(
+        {
+          store: new CloudV2Store(pool),
+          runtimeSha256: "a".repeat(64),
+          config: async () => {
+            throw Error("unexpected config");
+          },
+          githubToken: async () => {
+            throw Error("unexpected GitHub request");
+          },
+        },
+        tickets,
+      ),
+    );
+    const statuses: number[] = [],
+      lines: string[] = [];
+    const worker = new HybridTransport({
+      apiUrl: "https://local.invalid",
+      workspaceId: w.id,
+      tokenFile,
+      runtimeSha256: "a".repeat(64),
+      fetch: async (url: string, init: RequestInit) => {
+        const response = await api.request(url, init);
+        statuses.push(response.status);
+        return response;
+      },
+    });
+    const d = new CloudDrive(
+      { project, private: false },
+      { workspace: w, workspaceRoot: root, root: join(root, "repo") },
+      join(root, "state"),
+      worker.driveTicket,
+      (line: string) => lines.push(line),
+    );
+    try {
+      await pool.query(
+        "UPDATE cloud_v2_workspaces SET state='starting',worker_boot_id=$2,worker_token_hash=$3 WHERE id=$1",
+        [w.id, worker.bootId, token.hash],
+      );
+      d.start();
+      await expect.poll(() => statuses).toEqual([403]);
+      await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [w.id]);
+      await expect.poll(() => existsSync(join(root, ".context/drive/.zeros-drive")), { timeout: 6000 }).toBe(true);
+      expect(statuses).toEqual([403, 200]);
+      expect(lines).toEqual(["[drive] ticket refused (403)"]);
+    } finally {
+      await d.stop();
+      await h.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20000);
+
   const pending = async () => (await pool.query("SELECT * FROM drive_grants WHERE due_at IS NOT NULL")).rowCount;
   // Confirm the issuer is waiting for our first row before changing the second.
   // A bounded lock wait fails even if a retry would hide a deadlock from the caller.

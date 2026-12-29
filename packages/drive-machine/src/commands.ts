@@ -124,7 +124,7 @@ export async function command(
     }
     return { hits };
   }
-  if (command !== "drive.history") caller.assertWrite?.();
+  if (command !== "drive.history" && command !== "drive.get") caller.assertWrite?.();
   const path = location(
     command === "drive.save" ? String(args.as ?? basename(String(args.file))) : String(args.file),
     workspace,

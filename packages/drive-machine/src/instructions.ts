@@ -10,12 +10,14 @@ export function lengthWarning(entries: Entry[]) {
   );
 }
 
-export function driveGuide(memory: boolean, rules: boolean, cloud = false) {
+export function driveGuide(memory: boolean | undefined, rules: boolean, cloud = false) {
   return [
     "Project memory shared by all chats lives in .context/drive/.",
-    memory
-      ? "Read .context/drive/MEMORY.md first."
-      : "There is no .context/drive/MEMORY.md yet. Create it only for lasting facts.",
+    memory === undefined
+      ? "Read .context/drive/MEMORY.md if it is there. Check for .context/drive/AGENTS.md too. Wait for the Drive before creating opening files."
+      : memory
+        ? "Read .context/drive/MEMORY.md first."
+        : "There is no .context/drive/MEMORY.md yet. Create it only for lasting facts.",
     "When the user tells you a project decision or a change such as a new internal name, save it before replying, even for a simple acknowledgment, when you may write files. Use your normal file tools on this exact file at {WORKSPACE_DIR}/.context/drive/MEMORY.md. Read it first. Replace the outdated line in place or add one plain text line containing the fact itself, without a link. Provider auto-memory is separate and does not reach other agents.",
     rules
       ? "Also read .context/drive/AGENTS.md for project rules. Change it only at the user's request. Repository AGENTS.md takes precedence."

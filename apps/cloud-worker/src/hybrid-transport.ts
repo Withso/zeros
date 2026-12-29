@@ -542,7 +542,7 @@ export class HybridTransport implements Transport {
     try {
       return await this.request("drive/ticket", { projects: [{ project: binding.project, kind: binding.private ? "both" : "project" }] }, signal);
     } catch (error) {
-      if (error instanceof HttpFailure && [401, 403, 404].includes(error.status)) return null;
+      if (error instanceof HttpFailure && [401, 403, 404].includes(error.status)) return { refused: error.status };
       throw error;
     }
   };
