@@ -291,7 +291,8 @@ export async function runRepoSettingsSmoke({ page, check }) {
   // Live updates for visible chats only: staff opt into it.
   await expect(page.getByRole("switch", { name: "Stream visible remote chats", exact: true })).not.toBeChecked();
   await expect(page.getByRole("switch", { name: "Remote update details", exact: true })).not.toBeChecked();
-  await expect(page.getByRole("switch")).toHaveCount(7);
+  await expect(page.getByRole("switch", { name: "Enable Drive", exact: true })).not.toBeChecked();
+  await expect(page.getByRole("switch")).toHaveCount(8);
   await resourceSummary.click();
   await expect(resourceSummary).not.toBeChecked();
   await page.getByRole("tab", { name: "General", exact: true }).click();
