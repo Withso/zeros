@@ -19,7 +19,7 @@ import { DriveBin, FolderContents, undo } from "./drive-folder";
 import { DriveNameDialog } from "./drive-name-dialog";
 import { FilePanel } from "./drive-file-page";
 
-export function useDriveTab(active: boolean, remote: boolean, personal: boolean) {
+export function useDriveTab(active: boolean, remote: boolean, personal: boolean | undefined) {
   const enabled = useInternalFeatureActive("drive");
 
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
@@ -29,15 +29,21 @@ export function useDriveTab(active: boolean, remote: boolean, personal: boolean)
     : !personal
       ? "Drives for organizations come later."
       : null;
-  const open = active && enabled && !note && !!selection;
+  const known = remote || personal !== undefined;
+  const open = active && enabled && known && !note && !!selection;
   return {
     open,
     sidebar: open ? <div ref={setSlot} className="absolute inset-0 flex min-w-0" /> : null,
     page:
-      active && enabled ? (
+      active && enabled && known ? (
         <div className="bg-bg1 @container/drive-file flex min-h-0 min-w-0 flex-1 flex-col">
           {note ? (
-            <div className="text-fg3 flex flex-1 items-center justify-center text-sm">{note}</div>
+            <>
+              <PathHeader parts={[{ label: "Drive" }]} />
+              <div className="flex flex-1 items-center justify-center pb-12">
+                <EmptyState icon={HardDrive}>{note}</EmptyState>
+              </div>
+            </>
           ) : (
             <LocalDrives selection={selection} select={select} slot={slot} />
           )}

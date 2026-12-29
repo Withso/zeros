@@ -1025,7 +1025,7 @@ function MainShellBody({
   const driveTab = useDriveTab(
     activeHomePageId === "drive",
     isRemoteDestinationValue(activeWorkspaceFolder),
-    useActiveOrganization()?.isPersonal === true,
+    useActiveOrganization()?.isPersonal,
   );
   // Home and Customize have no sidebar (Shell-Icon-Rail, 16 Dec): the island
   // takes the width from the rail.
