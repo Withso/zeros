@@ -59,6 +59,7 @@ const vmCommand = (f: { compute: CloudV2Compute }, marker: string) => vi.mocked(
 function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { fastWake?: boolean; starts?: CloudV2LifecycleDeps["starts"]; portKeyVersion?: number; assertExecution?: CloudV2LifecycleDeps["assertExecution"]; sleep?: (ms: number) => Promise<void>; snapshot?: string | null; prune?: string[]; stock?: true; checkout?: true; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
   checkpoints?: ReturnType<typeof checkpointsFake>; remoteHead?: CloudV2LifecycleDeps["remoteHead"]; githubToken?: CloudV2LifecycleDeps["githubToken"]; uploadHorizon?: string;
   retention?: boolean; checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
+  installedRuntime?: CloudV2LifecycleDeps["installedRuntime"];
   runtimeForWorkspace?: CloudV2LifecycleDeps["runtimeForWorkspace"]; bootEnv?: CloudV2LifecycleDeps["bootEnv"]; builds?: CloudV2LifecycleDeps["builds"]; recovery?: CloudV2LifecycleDeps["recovery"];
   authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; commandWaits?: CloudV2LifecycleDeps["commandWaits"]; logs?: true;
   machineSizes?: CloudV2LifecycleDeps["machineSizes"]; readyCopies?: CloudV2LifecycleDeps["readyCopies"]; repositories?: CloudV2LifecycleDeps["repositories"];
@@ -161,6 +162,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
     runtime: { sha256: "b".repeat(64), url: async () => "https://r2.example.test/runtime.tar.gz?sig=1" },
     bootEnv: options.bootEnv ?? (ws => ({ CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: ws.id })),
     ...(options.runtimeForWorkspace ? { runtimeForWorkspace: options.runtimeForWorkspace } : {}),
+    ...(options.installedRuntime ? { installedRuntime: options.installedRuntime } : {}),
     ...(options.previousRuntimeSha256 ? { previousRuntimeSha256: options.previousRuntimeSha256 } : {}),
     ...(options.commandWaits ? { commandWaits: options.commandWaits } : {}),
     sandboxName: options.sandboxName ?? (ws => `zeros-alpha-${ws.id.slice(0, 8)}`),
@@ -324,6 +326,57 @@ describe("a first create Boat answers with an error", () => {
 describe("ready copies at create", () => {
   const copies = (outcome: Awaited<ReturnType<NonNullable<CloudV2LifecycleDeps["readyCopies"]>["prepare"]>>) =>
     ({ prepare: vi.fn(async () => outcome), fetchBase: vi.fn(async () => true) });
+
+  it.each(["copy", "computer"])("checks the installed version in the first command on a %s and stages only after sign-in", async source => {
+    const older = "d".repeat(64), installedRuntime = vi.fn(async () => older);
+    const w = workspace("creating");
+    const readyCopies = {
+      prepare: vi.fn(async (_workspace, ready) => { ready?.(); return { sandboxId: "bx_copyfork1" }; }),
+      needs: vi.fn(async () => ({ copy: null, recorded: [], bases: [], tokens: Promise.resolve() })),
+      look: vi.fn(() => "echo zeros-checkouts-read"), bring: vi.fn(async () => ({ intact: true })), fetchBase: vi.fn(),
+    };
+    const f = setup([w], { fastWake: true, installedRuntime, ...(source === "copy" ? { readyCopies } : {}),
+      bootEnv: (_, pin) => ({ CLOUD_V2_RUNTIME_SHA256: pin!.sha256 }) });
+    const calls = vi.mocked(f.compute.exec);
+    calls.mockResolvedValueOnce({ exitCode: 0, stdout: `runtime-selected ${older}\nzeros-fork-folder-ready\n`, timedOut: false });
+    await f.lifecycle.tick();
+    expect(calls).toHaveBeenCalledTimes(2);
+    expect(calls.mock.calls[0]![1]).toContain("runtime-selected");
+    if (source === "copy") {
+      expect(calls.mock.calls[0]![1]).toContain("zeros-checkouts-read");
+      expect(readyCopies.bring).toHaveBeenCalledOnce();
+    }
+    expect(installedRuntime).toHaveBeenCalledWith(w.id, false, { installed: older });
+    expect(f.store.rotateWorkerToken).toHaveBeenCalledWith(w.id, expect.objectContaining({ creationRuntimeSha256: older }));
+    expect(calls.mock.calls[1]![1]).toContain(Buffer.from(`CLOUD_V2_RUNTIME_SHA256=${older}\n`).toString("base64"));
+    await vi.waitFor(() => expect(f.compute.execLong).toHaveBeenCalled());
+    expect(vi.mocked(f.compute.execLong).mock.invocationCallOrder[0]).toBeGreaterThan(calls.mock.invocationCallOrder[1]!);
+  });
+
+  it.each(["", "runtime-selected bad", "runtime-selected " + "d".repeat(64),
+    "runtime-selected " + "d".repeat(64) + "\nruntime-selected " + "a".repeat(64)])("installs the current version on an unclear or refused result %s", async stdout => {
+    const installedRuntime = vi.fn(async () => undefined);
+    const f = setup([workspace("creating")], { installedRuntime });
+    vi.mocked(f.compute.exec).mockResolvedValueOnce({ exitCode: 0, stdout, timedOut: false });
+    await f.lifecycle.tick();
+    const calls = vi.mocked(f.compute.exec).mock.calls;
+    expect(calls).toHaveLength(3);
+    expect(calls[1]![1]).not.toContain("runtime-selected");
+    expect(calls[1]![1]).toContain("/opt/zeros/runtime/" + "b".repeat(64));
+    expect(f.compute.execLong).not.toHaveBeenCalled();
+    expect(installedRuntime).toHaveBeenCalledTimes(stdout === "runtime-selected " + "d".repeat(64) ? 1 : 0);
+  });
+
+  it.each(["pinned", "refused", "stock"])("keeps the ordinary install for a %s creation", async why => {
+    const installedRuntime = vi.fn(async () => "d".repeat(64));
+    const f = setup([workspace("creating", { errorCode: why === "refused" ? "worker_runtime_mismatch" : null })],
+      { installedRuntime, stock: why === "stock", ...(why === "pinned" ? {
+        runtimeForWorkspace: async () => ({ sha256: "b".repeat(64), url: async () => "https://r2.example.test/runtime.tar.gz" }),
+      } : {}) });
+    await f.lifecycle.tick();
+    expect(vi.mocked(f.compute.exec).mock.calls[0]![1]).not.toContain("runtime-selected");
+    expect(installedRuntime).not.toHaveBeenCalled();
+  });
 
   it("forks the ready copy instead of creating, keeps its checkout and fetches the base branch", async () => {
     const w = workspace("creating"), readyCopies = copies({ sandboxId: "bx_copyfork1" }), prepareRepository = vi.fn(async () => {});
@@ -1068,6 +1121,29 @@ describe("cloud v2 lifecycle", () => {
       CLOUD_V2_RUNTIME_SHA256: selected?.sha256 ?? PIN, ZEROS_WORKSPACE_ID: ws.id });
     const command = (f: ReturnType<typeof setup>, index: number) => String(vi.mocked(f.compute.exec).mock.calls[index]![1]);
     const decoded = (text: string) => [...text.matchAll(/'([A-Za-z0-9+/=]{8,})'/g)].map(([, value]) => Buffer.from(value!, "base64").toString("utf8")).join("\n");
+
+    it("uses the verified installed release even several versions back, then stages the channel pin", async () => {
+      const older = "d".repeat(64), installedRuntime = vi.fn(async () => older);
+      const row = workspace("starting", { boatSandboxId: "bx_test" });
+      const f = setup([row], { previousRuntimeSha256: PREVIOUS, installedRuntime, bootEnv });
+      vi.mocked(f.compute.exec).mockResolvedValueOnce({ exitCode: 0, stdout: "runtime-kept\n", timedOut: false });
+      await f.lifecycle.tick();
+      expect(installedRuntime).toHaveBeenCalledWith(row.id, false);
+      expect(command(f, 0)).toContain(`/opt/zeros/runtime/${older}/.complete`);
+      expect(decoded(command(f, 1))).toContain(`CLOUD_V2_RUNTIME_SHA256=${older}`);
+      await vi.waitFor(() => expect(f.compute.execLong).toHaveBeenCalledWith("bx_test", expect.stringContaining(`/opt/zeros/runtime/${PIN}`), 300));
+    });
+
+    it.each(["blocked", "command", "refused"])("uses the current pin without a previous-pin fallback when %s", async why => {
+      const older = "d".repeat(64), installedRuntime = vi.fn(async () => why === "blocked" ? undefined : older);
+      const row = workspace("starting", { boatSandboxId: "bx_test", errorCode: why === "refused" ? "worker_runtime_mismatch" : null });
+      const f = setup([row], { previousRuntimeSha256: PREVIOUS, installedRuntime, bootEnv, commandWaits: async () => why === "command" });
+      await f.lifecycle.tick();
+      if (why === "refused") expect(installedRuntime).not.toHaveBeenCalled();
+      expect(command(f, 0)).not.toContain(older);
+      expect(command(f, 0)).not.toContain(PREVIOUS);
+      expect(decoded(command(f, 1))).toContain(`CLOUD_V2_RUNTIME_SHA256=${PIN}`);
+    });
 
     it("starts the previous release's runtime from disk, delivers its digest, then stages the pin in the background", async () => {
       const timing = vi.fn();
