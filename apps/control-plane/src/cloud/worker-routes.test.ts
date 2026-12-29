@@ -56,6 +56,20 @@ function fixture(prompts = false) {
   return { bootId, token, deps, request, post, notify, cancelWait, pull, outcome,
     revoke: () => { allowed = false; }, revise: (value: string) => { revision = value; } };
 }
+it("accepts only a live delivery reference for first words, with the server's arrival time", async () => {
+  const f = fixture(), firstWords = vi.fn(), deliveryId = randomUUID();
+  Object.assign(f.deps, { starts: { firstWords } });
+  const ready = await f.deps.store.workerSession(f.token, f.bootId);
+  vi.mocked(f.deps.store.acceptWorkerHello).mockResolvedValue({ ...ready!, startRequestedAt: 1000 });
+  const hello = await f.request("hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) });
+  expect(await hello.json()).toMatchObject({ firstWordsUntil: 61_000 });
+  expect((await f.request("first-words", { deliveryId, text: "private" })).status).toBe(400);
+  expect((await f.request("first-words", { deliveryId })).status).toBe(200);
+  f.revoke();
+  expect((await f.request("first-words", { deliveryId })).status).toBe(401);
+  expect(firstWords).toHaveBeenCalledExactlyOnceWith(ready!.id, f.bootId, deliveryId, expect.any(Number));
+});
+
 it("accepts outbound hello and returns configuration, refusing stale runtimes", async () => {
   const f = fixture();
   const body = { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) };
