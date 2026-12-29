@@ -50,6 +50,10 @@ const EnvSchema = z.object({
   /** Graceful drain window on SIGTERM; 0 keeps the immediate close. */
   CONTROL_PLANE_DRAIN_SECONDS: z.coerce.number().int().min(0).max(120).default(0),
   SLOW_REQUEST_LOG_MS: z.coerce.number().int().min(50).max(60_000).default(DEFAULT_SLOW_REQUEST_LOG_MS),
+  SIGN_IN_NOTICES: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "on"]).default("off"),
+  ),
   /** In-memory sign-in verdicts per access token (sign-in-verdicts.ts). shadow keeps every check live and counts
    * refusals a kept verdict would have hidden. */
   AUTH_SIGN_IN_CACHE: z.preprocess(
@@ -325,6 +329,7 @@ export type Config = {
   development?: DevelopmentIdentity;
   /** A Zeros Dev preview's secret router proof; never published. */
   previewRouterProof?: string;
+  signInNotices?: boolean;
   /** REMOTE_MACHINES_ENABLED: enrolled hosts and their signed directories (remote-hosts/machines.ts). Off unless set.
    * The secrets sign directories, newest last; an earlier one stays to vouch for the next (REMOTE_DIRECTORY_SECRETS).
    * `relaySecrets` (REMOTE_RELAY_SECRET): Alpha's or Production's Relay issuer; a preview derives its own. The last one signs.
@@ -1635,6 +1640,7 @@ export function loadConfig(
     ...(e.HOST ? { host: e.HOST } : {}),
     ...(development ? { development } : {}),
     ...(routerProof ? { previewRouterProof: routerProof } : {}),
+    signInNotices: e.SIGN_IN_NOTICES === "on",
     ...(remoteMachines ? { remoteMachines } : {}),
     ...(previewGithub ? { previewGithub } : {}),
     isProduction: e.NODE_ENV === "production",
