@@ -23,9 +23,15 @@ export interface PlanRightsLine {
 }
 
 // Read-only reporting needs visibility of all tenants without binding a session user.
-// $1 is the Personal Cloud switch. Stored periods use the same transaction time as Pro.
-export const PLAN_RIGHTS_SQL = `
-WITH accounts AS (
+// The report takes the Personal Cloud switch as $1. In Ops, $1 and $2 identify
+// the caller, $3 scopes the organization and the transaction supplies the switch.
+export const PLAN_RIGHTS_SQL = rightsSql(false);
+export const ORGANIZATION_RIGHTS_SQL = rightsSql(true);
+
+function rightsSql(scoped: boolean) {
+  const personalCloud = scoped ? "coalesce(current_setting('app.cloud_personal',true),'0')='1'" : "$1::boolean";
+  return `
+WITH accounts AS NOT MATERIALIZED (
   SELECT u.id, u.auth_status = 'active' AND u.deleted_at IS NULL AS active,
     coalesce(account_entitlement_pro_at(e, now()), false) AS given_pro, staff_pro_live(b, u) AS staff_pro,
     EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id AND i.provider = 'workos'
@@ -35,16 +41,16 @@ WITH accounts AS (
   LEFT JOIN staff_pro_benefits b ON b.user_id = u.id
 ), pending AS (
   SELECT org_id, count(*)::int AS invitations
-  FROM invitations WHERE accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now()
+  FROM invitations WHERE ${scoped ? "org_id=$3 AND" : ""} accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now()
   GROUP BY org_id
 )
 SELECT m.org_id AS "orgId", m.user_id AS "userId", m.role, o.is_personal AS personal,
-  o.is_personal AND o.created_by = m.user_id AS "ownPersonal", $1::boolean AS "personalCloud",
+  o.is_personal AND o.created_by = m.user_id AS "ownPersonal", ${personalCloud} AS "personalCloud",
   a.active, a.verified AS "verifiedLogin", a.given_pro AS "givenPro", a.staff_pro AS "staffPro",
   a.given_pro OR a.staff_pro AS pro,
   CASE WHEN s.user_id IS NULL OR s.hold_periods @> now() THEN 'hold'
        WHEN s.pro_periods @> now() THEN 'pro' ELSE 'free' END AS seat,
-  CASE WHEN o.is_personal THEN $1::boolean AND coalesce(creator.given_pro OR creator.staff_pro, false)
+  CASE WHEN o.is_personal THEN ${personalCloud} AND coalesce(creator.given_pro OR creator.staff_pro, false)
        ELSE o.cloud_workspaces_allowed END AS cloud,
   (row_number() OVER (PARTITION BY m.org_id ORDER BY (m.role = 'owner') DESC, m.created_at, m.user_id))::int AS position,
   (count(*) OVER (PARTITION BY m.org_id))::int AS members,
@@ -54,8 +60,9 @@ JOIN accounts a ON a.id = m.user_id
 LEFT JOIN accounts creator ON creator.id = o.created_by
 LEFT JOIN organization_member_seat_periods s ON s.org_id = m.org_id AND s.user_id = m.user_id
 LEFT JOIN pending p ON p.org_id = o.id
-WHERE o.deleted_at IS NULL AND o.lifecycle_status = 'active'
+WHERE o.deleted_at IS NULL AND o.lifecycle_status = 'active' ${scoped ? "AND o.id=$3" : ""}
 ORDER BY m.org_id, position`;
+}
 
 function invitationRights(line: PlanRightsLine, limit: number | null) {
   if (!line.active || line.personal || !roleAtLeast(line.role, "admin")) {
@@ -86,7 +93,7 @@ type Rights = ReturnType<typeof rightsToday>;
 export function rightsByPlan(line: PlanRightsLine, plan: PlanId): Rights {
   const limits = ORGANIZATION_PLANS[plan];
   const admitted = line.active && (limits.members === null || line.position <= limits.members);
-  const cloud = admitted && limits.cloudMinutesPerMonth !== 0 && (!line.personal || line.personalCloud);
+  const cloud = admitted && limits.cloudMinutesPerMonth !== 0 && (line.personal ? line.personalCloud : line.cloud);
   return {
     openWorkspace: cloud,
     writeWorkspace: cloud,
@@ -103,12 +110,17 @@ type Change = Pick<PlanRightsLine, "orgId" | "userId"> & (
   | { right: "remainingInvites"; before: number | null; after: number | null }
 );
 
-export function compareRights(lines: readonly PlanRightsLine[], planFor: (line: PlanRightsLine) => PlanId | null) {
+export function compareRights(
+  lines: readonly PlanRightsLine[],
+  planFor: (line: PlanRightsLine) => PlanId | null,
+  current: PlanId | null = null,
+) {
   const losses: Change[] = [], gains: Change[] = [];
   for (const line of lines) {
     const plan = planFor(line);
-    if (plan === null) continue;
-    const today = rightsToday(line), proposed = rightsByPlan(line, plan);
+    if (plan === current) continue;
+    const today = current === null ? rightsToday(line) : rightsByPlan(line, current);
+    const proposed = plan === null ? rightsToday(line) : rightsByPlan(line, plan);
     for (const right of Object.keys(today) as (keyof Rights)[]) {
       if (today[right] === proposed[right]) continue;
       if (right === "remainingInvites") {

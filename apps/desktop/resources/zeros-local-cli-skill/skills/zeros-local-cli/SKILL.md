@@ -1,6 +1,6 @@
 ---
 name: zeros-local-cli
-description: Start, message, steer, follow and coordinate other agents in Zeros Local workspaces with the `zeros local` CLI — new chat tabs, new workspaces, any model, transcripts, chat search, workspace rename/status/archive, question/permission cards and links. Use only when the user asks for sub-agents, parallel work, delegation, or work in another chat or workspace.
+description: Start, message, steer, follow and coordinate other agents in Zeros Local workspaces with the `zeros local` CLI — new chat tabs, new workspaces, any model, transcripts, chat search, workspace rename/status/archive, question/permission cards and links. Use Drive for shared project files when available. Only coordinate agents when the user asks for sub-agents, parallel work, delegation, or work in another chat or workspace.
 license: MIT
 compatibility: Zeros desktop on macOS, Local (Personal) workspaces only. Not available in organization or cloud workspaces.
 ---
@@ -13,6 +13,21 @@ each other. Every chat you start is an ordinary chat tab the user can open, read
 
 This file covers the facts that are easy to get wrong. Run `["--help"]` or
 `["<command>","--help"]` for every flag. Read the JSON envelope every command returns.
+
+## Project Drive
+
+When `drive` appears in help, use it without a delegation request. Run
+`zeros local drive list [folder] [--page N]` or pass `["drive", "list"]` to
+`zeros_local`. Use `search <words>`, `history <file>` and `status` to read.
+Use `save <workspace-file> [--as name]`, `get <file>`, `delete <file>` and
+`restore <file> <version>` outside Plan mode. Paths in the Drive are relative
+to `.context/drive/`. Fetching can replace a local copy after saving its edits.
+For shared logs use `drive add <file> "one line"` or `drive add <file> --file PATH`.
+The destination must stay within 1 MB of text. For a retry, reuse the original
+random UUID v4 with `--request-id`. Use `drive undo` to inspect the latest
+group of more than 20 deletions and `drive undo --yes` to restore it. These
+commands require write access.
+Only change the Drive's AGENTS.md at the user's request.
 
 ## Shared workspace operations
 

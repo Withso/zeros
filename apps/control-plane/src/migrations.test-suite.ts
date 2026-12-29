@@ -44,6 +44,7 @@ import { parseCodexNativeCache, sealCodexNativeCache } from "./agent-credentials
 import { rememberCodexRefreshSeed } from "./agent-credentials/codex-auth-renewal.js";
 import { seedCredentialOwner } from "./agent-credentials/test-fixtures.js";
 import { migrationPhase } from "./migration-phase.js";
+import { withPlanOperator } from "./test-organization-plan.js";
 import { sealMcpMaterial, openMcpMaterial } from "./mcp/envelope.js";
 import {
   migrationChecksum,
@@ -2868,6 +2869,8 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
           periods: (await client.query("SELECT * FROM organization_member_seat_periods ORDER BY org_id,user_id")).rows,
           seats: (await client.query(`SELECT o.id,s.user_id,s.seat FROM organizations o
             CROSS JOIN LATERAL organization_member_seats(o.id,10,5) s ORDER BY o.id,s.user_id`)).rows,
+          holds: (await client.query(`SELECT org_id,user_id,organization_member_on_hold(org_id,user_id,10,5) AS held
+            FROM organization_members ORDER BY org_id,user_id`)).rows,
         };
       } finally {
         await client.query("ROLLBACK");
@@ -2883,6 +2886,14 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     expect(before.organizations.filter(row => row.cloud).map(row => row.data.created_by)).toEqual([owner, owner]);
     await applyAndRecord(LADDER[index]!);
     expect((await pool.query("SELECT * FROM organization_plans")).rows).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+
+    // A server from before the plan setting keeps running beside a new one. It gets the same answers, even with plans assigned.
+    const access = LADDER.findIndex(file => file.endsWith("_organization_plan_access.sql"));
+    expect(access).toBeGreaterThan(index);
+    for (const file of LADDER.slice(index + 1, access + 1)) await applyAndRecord(file);
+    await withPlanOperator(pool, owner, client => client.query(
+      "INSERT INTO organization_plans(org_id,plan) SELECT id,CASE WHEN is_personal THEN 'max' ELSE 'free' END::organization_plan_id FROM organizations"));
     expect(await snapshot()).toEqual(before);
   });
 });

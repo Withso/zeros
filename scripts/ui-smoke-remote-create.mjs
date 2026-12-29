@@ -115,6 +115,20 @@ export async function runRemoteCreateSmoke({ page, check, harnessBase }) {
     check(`It goes on with a pull request of GitHub's and merges where the person picked${theme && ", also in light"}`, begins === 'begins: {"continues":{"branch":"faster-start","target":"release/2.4","pullRequest":12}}', begins);
   }
 
+  for (const theme of ["", "&light"]) {
+    await open(theme);
+    await box.fill("Fix the login redirect");
+    await page.evaluate(() => { globalThis.remoteDock.updates(); globalThis.remoteDock.connect(false); });
+    const line = page.getByRole("status").filter({ hasText: "studio-linux" });
+    await expect(line).toHaveText("studio-linux is updating. You can create here again in a moment.");
+    await expect(create).toHaveAttribute("aria-disabled", "true");
+    await shot(`updating${theme && "-light"}`);
+    await page.evaluate(() => globalThis.remoteDock.connect(true));
+    await expect(line).toHaveCount(0);
+    await expect(create).not.toHaveAttribute("aria-disabled", "true");
+    check(`A computer that updates says so, and Create goes on with what was typed once it is back${theme && ", also in light"}`, await box.innerText() === "Fix the login redirect");
+  }
+
   await open();
   await box.fill("");
   const menu = page.getByRole("dialog", { name: "Create from source" });

@@ -89,7 +89,7 @@ import { DevChatWriteProbe } from "./dev-chat-write-probe.js";
 import { CLOUD_V2_LIFECYCLE_NEXT_DUE_MS, CloudV2Store, cloudV2SandboxUnclaimed, cloudV2WorkspaceFromRow, setCloudV2RetentionDocuments, setCloudV2SleepRuleDocuments, type CloudV2LifecycleWorkspace, type CloudV2WorkerSession, type CloudV2Workspace } from "./store.js";
 import { CloudV2WorkerSigner } from "./worker-auth.js";
 import { openPortToken, sealPortToken } from "./worker-port-token.js";
-import { workerReroute } from "./worker-reroute.js";
+import { workerReroute, workerRouteQuestion } from "./worker-reroute.js";
 import type { CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { cloudV2PreviewResourceScope, cloudV2ResourceOwner, cloudV2SandboxName } from "./resource-names.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
@@ -798,14 +798,17 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     return { ...route, bootId: handoff.blocked ? null : route.bootId, ...(handoff.stopBootIds ? { stopBootIds: handoff.stopBootIds } : {}),
       token: route.portToken ? openPortToken(route.portToken, id, keys) : null };
   };
+  const askRoute = { compute, store, sealPortToken: (token: string, id: string) => sealPortToken(token, id, keys) };
+  // A plain wake trusts the stored address (CLOUD_V2_FAST_WAKE_ENABLED): what refuses there is asked about first.
+  const confirmRoute = v2.fastWake === true ? workerRouteQuestion(askRoute) : undefined;
   const fileLinkPasses = fileLinks && roles.lifecycle ? new CloudFileLinkPasses({ store: fileLinks, route: workerRoute,
-    dial: fileLinkDialer((id, boot) => signer.mint(id, boot)), mintLink: (id, boot, claims) => signer.mintLink(id, boot, claims), logger: console }) : undefined;
+    dial: fileLinkDialer((id, boot) => signer.mint(id, boot)), ...(confirmRoute ? { confirm: route => confirmRoute(route) } : {}), mintLink: (id, boot, claims) => signer.mintLink(id, boot, claims), logger: console }) : undefined;
   const liveSignals = new LiveRecoverySignals(pool, listenerPool);
   const liveStore = new LiveRecoveryStore(pool);
   const liveRecovery = roles.relay ? new CloudLiveRecovery({ route: workerRoute,
     witness: (binding, until) => liveSignals.watch(binding, until),
     condition: (route, failed) => liveStore.condition(route, failed),
-    rebuild: async route => !!await recoveryStore.begin(route),
+    rebuild: async route => !!await recoveryStore.begin(route), ...(confirmRoute ? { confirm: confirmRoute } : {}),
     recovered: route => recoveryStore.cancel(route.recoveryAttemptId!, route),
     mint: (id, boot) => signer.mint(id, boot), ready: id => connections?.hintReady(id), logger: console }) : null;
   void liveSignals.start().catch(() => {});
@@ -837,7 +840,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(appAccessCache ? { appAccess: appAccessReader(pool, store, appAccessCache.cache) } : {}),
     runtimeAdmission: runtimeHandoffs,
     ...(liveRecovery ? { liveRecovery } : {}),
-    reroute: workerReroute({ compute, store, sealPortToken: (token, id) => sealPortToken(token, id, keys) }),
+    rerouteStored: v2.fastWake === true,
+    reroute: confirmRoute ? async route => await confirmRoute(route) !== "unknown" : workerReroute(askRoute),
     config: workerConfig,
     workerRoute,
     waitReady: (workspace, signal, ms) => readySignals.wait(workspace.id, Date.parse(workspace.updatedAt), workspace.state !== "running", signal, ms),
@@ -1207,7 +1211,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   if (roles.lifecycle) void prepareProjects(pool, v2.readyCopies === true, console);
   const lifecycle = roles.lifecycle ? new CloudV2Lifecycle({
-    fastWake: v2.fastWake === true,
+    fastWake: v2.fastWake === true, portKeyVersion: keys.currentKeyVersion,
     starts,
     ...(providerStop ? { providerStop } : {}),
     ...(recovery ? { recovery } : {}),
@@ -1288,7 +1292,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     healFailed: v2.failedHeal !== false,
     wakeBreaker: v2.wakeBreaker !== false,
     ...(v2.silentWorkerStop === true ? { silentWorkerStop: true,
-      silentWorkerAbsent: silentWorkerProbe({ route: workerRoute, mint: (id, boot) => signer.mint(id, boot) }) } : {}),
+      silentWorkerAbsent: silentWorkerProbe({ route: workerRoute, mint: (id, boot) => signer.mint(id, boot),
+        ...(confirmRoute ? { confirm: route => confirmRoute(route) } : {}) }) } : {}),
     // Retention (CLOUD_V2_RETENTION_ENABLED): absent while off, so stops checkpoint and restores create as before.
     ...(v2.retention === true ? { retention: true, ...(v2.backupForksPerHour ? { backupForksPerHour: v2.backupForksPerHour } : {}),
       ...(v2.maintenancePerHour ? { maintenancePerHour: v2.maintenancePerHour } : {}), ...(v2.maintenancePerDay ? { maintenancePerDay: v2.maintenancePerDay } : {}),
@@ -1340,7 +1345,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
   return { store, execution, authorityBarrier, compute, routes, proxy, authorityRevisions, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
-    processLease, deployDrain,
+    processLease, deployDrain, fileLinkPasses,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),
     startLocalCommands: (wakes?: WorkerWakes) => {

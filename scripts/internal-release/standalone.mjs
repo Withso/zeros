@@ -83,12 +83,38 @@ export function windowsLauncher(nodeHash, managerHash, releaseHash, next) {
 export const startFile = (platform, nodeHash, managerHash, releaseHash) =>
   platform === "win32" ? windowsLauncher(nodeHash, managerHash, releaseHash) : unixLauncher(platform, nodeHash, managerHash, releaseHash);
 
+/**
+ * Before the typed command runs, private copies of the new Node and program finish the exchange, since the installed Node can't be
+ * running then. If they can't, because a host still runs from it, the command runs from the pair verified above. Only the lines
+ * before `:clean` differ and all keep their length: cmd reads on at the same byte, by then maybe in the finished start file.
+ */
+function finishFirst(script, after, target) {
+  const lines = script.split("\r\n"), clean = lines.indexOf(":clean");
+  const copy = name => "%~dp0" + waitingFile(name);
+  const first = [
+    "rem zeros-exchange " + target,
+    'set "NODE_COMPILE_CACHE="',
+    'set "NODE_OPTIONS="&set "NODE_PATH="',
+    // PowerShell, since cmd starts no program whose name ends in .tmp. It must not read what is piped into the command.
+    `set "zn=${copy("worker-node")}"&set zp="${copy("worker-program")}"&call :verify "%%zn%%" ${after.node}&&call :verify %%zp%% ${after.program}&&` +
+      `"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoP -NonI -C "saps $env:zn ('--no-global-search-paths '+$env:zp+' --finish') -NoN -Wait" <nul >nul 2>&1`,
+  ];
+  for (const [i, line] of first.entries()) {
+    const at = clean - first.length + i, room = lines[at].length;
+    if (line.length > room) throw Error("The recovery command does not fit.");
+    lines[at] = line.padEnd(room);
+  }
+  return lines.join("\r\n");
+}
+
 /** Installed only for the duration of an exchange. No new line in the Windows file. */
 export function transitionFile(platform, before, after, target = 0) {
   if (![before.node, before.program, after.node, after.program].every(value => /^[a-f0-9]{64}$/.test(value)))
     throw new Error("Invalid launcher fingerprint.");
-  return platform === "win32" ? windowsLauncher(before.node, before.program, undefined, after)
-    : unixLauncher(platform, before.node, before.program, undefined, after, target);
+  if (!Number.isSafeInteger(target) || target < 0) throw Error("Invalid installation version.");
+  if (platform !== "win32") return unixLauncher(platform, before.node, before.program, undefined, after, target);
+  const script = windowsLauncher(before.node, before.program, undefined, after);
+  return target ? finishFirst(script, after, target) : script;
 }
 
 export function standaloneFiles(folder, releaseHash, managerHash, digest) {

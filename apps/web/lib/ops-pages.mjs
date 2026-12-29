@@ -7,7 +7,7 @@ import { escapeHtml as esc, initials } from "../public/dashboard.js";
 import { OPS_CSP } from "./hosts.ts";
 import { BRAND_LOGO, shell } from "./page.ts";
 
-export const OPS_ASSET_REVISION = "2026-11-05.1";
+export const OPS_ASSET_REVISION = "2026-12-28.1";
 
 /** OPS_CSP, admitting one inline stylesheet or script by nonce. */
 export function opsPolicy({ styleNonce = null, scriptNonce = null } = {}) {
@@ -123,6 +123,38 @@ function deletionSection() {
         </div>`;
 }
 
+function planSection({ enabled, ids }) {
+  const options = ids.map(id => `<option value="${esc(id)}">${esc(id[0].toUpperCase() + id.slice(1))}</option>`).join("");
+  return `<section class="group">
+          <h2 class="group-title">Organization plans</h2>
+          ${enabled ? "" : "<p class=group-desc>Plans don't decide yet in this environment.</p>"}
+          <form id="plan-find" class="card">
+            ${field({ name: "Find an organization", hint: "Exact ID or an owner’s email address.",
+              control: '<input class="input" name="query" required maxlength="320" autocomplete="off" spellcheck="false" />' })}
+            <div class="row"><button type="button" class="button secondary" id="plan-internal">List Internal</button>
+              <button type="submit" class="button primary">Find</button></div>
+          </form>
+          <div id="plan-results" class="card" hidden></div>
+        </section>
+        <form id="plan-change" class="contents" hidden>
+          <section class="group">
+            <h2 class="group-title" id="plan-name"></h2>
+            <p class="group-desc row-hint" id="plan-current"></p>
+            <div class="card">
+              ${field({ name: "New plan", control: `<select class="select" name="plan"><option value="">No plan of its own</option>${options}</select>` })}
+              ${field({ name: "End date", hint: "Optional, in your local time.", control: '<input class="input" name="until" type="datetime-local" />' })}
+              ${field({ name: "Reason", hint: "Saved in the change history.", control: '<input class="input" name="reason" required maxlength="512" autocomplete="off" />' })}
+            </div>
+            <p class="group-line" id="plan-losses" role="status"></p>
+            <label class="row" id="plan-approval" hidden><span class="row-name">I accept these losses</span>
+              <input type="checkbox" class="check" name="accept" /></label>
+          </section>
+          <div class="form-acts"><button type="button" class="button secondary" id="plan-look">Look</button>
+            <button type="submit" class="button primary" id="plan-give" disabled>Give</button></div>
+        </form>
+        <p class="form-msg" id="plan-status" role="status"></p>`;
+}
+
 function identitySection() {
   return `<header class="page-head"><div><h1>Identity recovery</h1><p>Approve a reviewed ZR-XXXX-XXXX link after a WorkOS identity deletion.</p></div></header>
         <form id="identity-recovery-form" class="contents">
@@ -167,6 +199,7 @@ export function opsConsolePage({ session, section, signOutHref, nonce }) {
     <main class="main-content layout" data-role="${esc(role)}">
       <div class="content-scroll"><div class="content-column">
         ${current === "identity" ? identitySection() : deletionSection()}
+        ${current === "deletion" && owner && session.organizationPlans ? planSection(session.organizationPlans) : ""}
       </div></div>
     </main>
   </div>

@@ -701,3 +701,148 @@ it("distinguishes a missing target and invalid program input", async () => {
   });
   expect(await store.restore(drive, "missing", agent, randomUUID())).toMatchObject({ result: "refused", code: "gone" });
 });
+
+it("groups 50 simultaneous additions, keeps each prefix addressable and retries once even after restart", async () => {
+  const { store, drive, save, db } = await setup();
+  const base = await save("start");
+  const ids = Array.from({ length: 50 }, () => randomUUID());
+  const add = (index: number) =>
+    openDriveStore()!
+      .add(drive, "notes.md", Buffer.from("line " + index), { ...agent, chatId: "chat" + index }, ids[index])
+      .then(accepted);
+  const all = await Promise.all(ids.map((_, index) => add(index)));
+  const last = all.at(-1)!;
+  expect(store.history(base.file_id)).toHaveLength(2);
+  expect(last.number).toBe(2);
+  expect(last.chat_id).toBe("chat49");
+  expect(store.contributors(last)).toHaveLength(50);
+  expect(store.contributors(last)[0]).toMatchObject({ chat: "chat0", additions: [{ offset: 5, bytes: 8 }] });
+  expect(String(await store.read(all[0].id))).toBe("start\nline 0\n");
+  expect(db.prepare("SELECT sum(length(fragment)) FROM drive_additions").pluck().get()).toBe(last.bytes - base.bytes);
+  expect(existsSync(blobPath(last.sha256))).toBe(false);
+  const expected = "start\n" + ids.map((_, i) => "line " + i + "\n").join("");
+  expect(String(await store.read(last.id))).toBe(expected);
+  expect((await add(0)).saved.id).toBe(all[0].id);
+  const filename = db.name;
+  setZerosDbPathForTesting(null);
+  setZerosDbPathForTesting(filename);
+  expect((await add(0)).saved.id).toBe(all[0].id);
+  expect(String(await openDriveStore()!.read(last.id))).toBe(expected);
+  expect(openDriveStore()!.details(drive)!.counter).toBe(51);
+});
+it("combines a mid-file edit from a pinned prefix with later appends", async () => {
+  const { store, drive, save } = await setup();
+  await save("first\nmiddle\nlast\n");
+  const add = (s: string) => store.add(drive, "notes.md", Buffer.from(s), agent, randomUUID()).then(accepted);
+  const a = await add("A");
+  store.recordCopy("p", a.id, 0);
+  await add("B");
+  const merged = await save("first\nchanged\nlast\nA\n", a.id);
+  expect(String(await store.read(merged.id))).toBe("first\nchanged\nlast\nA\nB\n");
+  const old = await store.restore(drive, a.id, person, randomUUID());
+  expect(String(await store.read(accepted(old).id))).toBe("first\nmiddle\nlast\nA\n");
+});
+it("starts a new group after a minute or 256 KB and refuses binary and oversized text", async () => {
+  const { store, drive, save } = await setup();
+  const add = (s: string) => store.add(drive, "log", Buffer.from(s), agent, randomUUID());
+  const first = accepted(await add("a"));
+  const now = vi.spyOn(Date, "now").mockReturnValue(first.created_at + 60000);
+  expect(accepted(await add("b")).number).toBe(2);
+  expect(accepted(await add("c".repeat(256 * 1024 - 3))).number).toBe(2);
+  expect(accepted(await add("d")).number).toBe(3);
+  expect(await add("e".repeat(800000))).toMatchObject({ result: "refused", code: "size" });
+  expect(await add("a\0b")).toMatchObject({ result: "refused" });
+  await save("a\0b", null, "binary");
+  expect(await store.add(drive, "binary", Buffer.from("x"), agent, randomUUID())).toMatchObject({ result: "refused" });
+  now.mockReturnValue(first.created_at + 31 * 86400000);
+  await store.cleanup();
+  expect(String(await store.read(store.byPath(drive, "log")!.id))).toMatch(/c\nd\n$/);
+});
+it.each([21, 200, 5000])(
+  "recovers a batch of %i after cleanup without displacing recreated paths",
+  async (count) => {
+    const { store, drive, save, db } = await setup();
+    const first = await save("old", null, "file0");
+    db.transaction(() => {
+      for (let i = 1; i < count; i++) {
+        db.prepare("INSERT INTO drive_files SELECT ?,drive_id,?, ?,?,?,deleted_at FROM drive_files WHERE id=?").run(
+          "f" + i,
+          "file" + i,
+          "file" + i,
+          "v" + i,
+          i + 1,
+          first.file_id,
+        );
+        db.prepare(
+          "INSERT INTO drive_versions SELECT ?,?,number,sha256,bytes,parent_id,second_parent_id,kind,who,author,chat_id,workspace_id,created_at,replaced_at,?, ?, machine_id FROM drive_versions WHERE id=?",
+        ).run("v" + i, "f" + i, i + 1, randomUUID(), first.id);
+      }
+      db.prepare("UPDATE drives SET counter=? WHERE id=?").run(count, drive);
+    })();
+    const before = store.list(drive);
+    const start = performance.now();
+    await store.deleteMany(
+      drive,
+      before.map((v) => ({ file: v.file_id, base: v.id })),
+      agent,
+    );
+    const elapsed = performance.now() - start;
+    const batch = store.lastDeletion(drive)!;
+    expect(batch).toMatchObject({ from: count + 1, to: 2 * count, count });
+    const now = vi.spyOn(Date, "now").mockReturnValue(batch.when + 29 * 86400000);
+    await store.cleanup();
+    expect(store.history(first.file_id)).toHaveLength(2);
+    if (count === 200) for (let i = 0; i < 100; i++) await save("new", null, "file" + i);
+    const undoStart = performance.now();
+    expect(await store.undo(drive, batch.from, batch.to, person)).toBe(count);
+    const undo = performance.now() - undoStart;
+    process.stdout.write(`Drive ${count} files, delete ${elapsed.toFixed(1)} ms, undo ${undo.toFixed(1)} ms\n`);
+    expect(store.list(drive).filter((row) => row.sha256 === first.sha256)).toHaveLength(count);
+    if (count === 200) expect(String(await store.read(store.byPath(drive, "file0")!.id))).toBe("new");
+    expect(await store.undo(drive, batch.from, batch.to, person)).toBe(0);
+    now.mockRestore();
+  },
+  60000,
+);
+
+it("protects a whole deleted group under history pressure for 30 days and only groups more than 20", async () => {
+  const { store, drive, save, db } = await setup();
+  const remove = () =>
+    store.deleteMany(
+      drive,
+      store.list(drive).map((v) => ({ file: v.file_id, base: v.id })),
+      person,
+    );
+  for (let i = 0; i < 20; i++) await save("x", null, "small" + i);
+  await remove();
+  expect(store.lastDeletion(drive)).toBeUndefined();
+  for (let i = 0; i < 21; i++) await save("one", null, "bulk" + i);
+  const target = store.byPath(drive, "bulk1")!;
+  await save("two", target.id, target.path);
+  await remove();
+  const batch = store.lastDeletion(drive)!;
+  db.prepare("UPDATE drive_versions SET bytes=6000000000 WHERE id=?").run(target.id);
+  await store.cleanup();
+  expect(store.history(target.file_id)).toHaveLength(3);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(batch.when + 30 * 86400000);
+  await store.cleanup();
+  expect(store.history(target.file_id)).toHaveLength(0);
+  expect(store.lastDeletion(drive)).toBeUndefined();
+  clock.mockRestore();
+});
+
+it("keeps a pinned prefix across receipt expiry and releases fragments with the last reference", async () => {
+  const { store, drive, save, db } = await setup();
+  await save("root");
+  const add = (text: string) => store.add(drive, "notes.md", Buffer.from(text), agent, randomUUID()).then(accepted);
+  const early = await add("one");
+  const late = await add("two");
+  store.recordCopy("here", early.id, 0);
+  await save("other", late.id);
+  vi.spyOn(Date, "now").mockReturnValue(late.created_at + 100 * 86400000);
+  await store.cleanup();
+  expect(String(await store.read(early.id))).toBe("root\none\n");
+  store.forgetCopy("here", early.file_id);
+  await store.cleanup();
+  expect(db.prepare("SELECT count(*) FROM drive_additions").pluck().get()).toBe(0);
+});

@@ -33,7 +33,7 @@ import { DesignAgentMcpServer } from "../design/design-agent-mcp";
 import { randomBytes } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import * as path from "node:path";
-import { localCliHelp, parseLocalCliArgs } from "./cli-parse";
+import { localCliHelp, localDriveEnabled, parseLocalCliArgs } from "./cli-parse";
 import { LocalOwnerIndex, requireLocalOwner } from "./owners";
 import { openLocalFile, readLocalText } from "./filesystem";
 import type { LocalDropbox } from "./dropbox";
@@ -191,7 +191,9 @@ export class LocalOrchestrationAdmissions {
     const skill = this.options.skillFile();
     const family = localAgentFamily(agentId) ?? "agent";
     return (
-      `Zeros Local CLI is available in this chat (${chatId}). Only when the user asks for sub-agents, parallel work or other chats: ` +
+      `Zeros Local CLI is available in this chat (${chatId}). ` +
+      (localDriveEnabled() ? 'For a shared project Drive, zeros_local run ["drive", "list"] works without delegation. ' : "") +
+      "Only when the user asks for sub-agents, parallel work or other chats: " +
       'call the zeros_local tool\'s "run" with the CLI arguments, starting with ["whoami"], then follow ' +
       (skill ? `the zeros-local-cli skill at ${skill}` : 'its ["guide"]') +
       ". The tool needs no approval and works in any sandbox; for a long brief write a file in your workspace and pass --message-file. The `zeros local …` shell command takes the same arguments" +
@@ -282,6 +284,7 @@ export class LocalOrchestrationAdmissions {
       [LOCAL_ORCHESTRATION_ENV.toolsCapability]: `Bearer ${toolToken}`,
       [LOCAL_ORCHESTRATION_ENV.waitMs]: String(LOCAL_WAIT_SUGGESTION_MS[localAgentFamily(input.agentId) ?? ""] ?? 5_000),
     };
+    if (localDriveEnabled()) env[LOCAL_ORCHESTRATION_ENV.drive] = "1";
     if (binDir) env[LOCAL_ORCHESTRATION_ENV.cli] = `${binDir}/zeros`;
     if (box) env[LOCAL_ORCHESTRATION_ENV.dropbox] = box.dir;
     const skill = this.options.skillFile();

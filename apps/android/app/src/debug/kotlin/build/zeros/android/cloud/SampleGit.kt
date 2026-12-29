@@ -122,7 +122,7 @@ internal class SampleGit(
             // It goes on after the answer.
             CoroutineScope(currentCoroutineContext().minusKey(Job)).launch {
                 delay(startTime)
-                cloud.wake(workspace)
+                if (workspace.state == WorkspaceState.Starting) cloud.wake(workspace)
             }
         }
         return answer

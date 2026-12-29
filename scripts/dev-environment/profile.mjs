@@ -57,10 +57,10 @@ export function publicDevProfile(workspace, profile) {
   };
 }
 
-/** The cloud v2 switches a Dev stack takes from the launching process when it sets them (unset: the control plane's own
- * default, off). Values are passed as given; the control plane validates each. */
+/** The cloud v2 switches, and the one for organization plans, that a Dev stack takes from the launching process when it sets
+ * them (unset: the control plane's own default, off). Values are passed as given; the control plane validates each. */
 export const CLOUD_V2_SWITCHES = Object.freeze(["CLOUD_V2_CHECKPOINT_RETRY_ENABLED", "CLOUD_V2_READY_COPIES_ENABLED", "CLOUD_V2_PERSONAL_CLOUD_ENABLED",
-  "CLOUD_V2_RETENTION_ENABLED", "CLOUD_V2_SHARED_BASE_SNAPSHOT", "CLOUD_V2_READY_COPY_VERIFY_FORK"]);
+  "CLOUD_V2_RETENTION_ENABLED", "CLOUD_V2_SHARED_BASE_SNAPSHOT", "CLOUD_V2_READY_COPY_VERIFY_FORK", "ORGANIZATION_PLANS_ENABLED"]);
 /** The switches `env` sets, by name; none set is `{}`. */
 export function cloudV2Switches(env) {
   return Object.fromEntries(CLOUD_V2_SWITCHES.filter(name => typeof env[name] === "string" && env[name].trim() !== "").map(name => [name, env[name].trim()]));
@@ -80,7 +80,7 @@ function cloudV2Environment(workspace, profile, apiOrigin, env) {
     CLOUD_V2_PROMPT_OUTBOX_ENABLED: env.CLOUD_V2_PROMPT_OUTBOX_ENABLED ?? "true",
     ...(env.ZEROS_CLOUD_ACTING_USER_DEFAULT === undefined ? {} : { ZEROS_CLOUD_ACTING_USER_DEFAULT: env.ZEROS_CLOUD_ACTING_USER_DEFAULT }),
     // Off unless asked for: checkpoint retry (qualifies forking a stopped VM on this Boat account), ready copies, Personal
-    // cloud, retention, the shared base and the copy's fork read-back, each as the launching process sets it.
+    // cloud, retention, the shared base, the copy's fork read-back and organization plans, each as the launching process sets it.
     ...cloudV2Switches(env),
     CLOUD_V2_RUNTIME_SHA256: runtime, CLOUD_V2_RUNTIME_STORE_ENDPOINT: s.endpoint, CLOUD_V2_RUNTIME_STORE_BUCKET: s.bucket,
     CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: s.accessKeyId, CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY: s.secretAccessKey,

@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import build.zeros.composer.above.LocalWorkspaceSleep
 import build.zeros.core.home.PullRequestState
 import build.zeros.core.rooms.Details
 import build.zeros.core.rooms.DetailsChange
@@ -195,11 +196,12 @@ private fun StateRow(
         kind.takeIf { state != null },
     )
     val failure = details.failure ?: return
+    val hasRules = LocalWorkspaceSleep.current?.hasRules == true
     Column(Modifier.padding(start = 48.dp, end = 16.dp, bottom = 8.dp)) {
-        Text(stringResource(failure.sentence), color = ZerosColors.fg2, style = ZerosType.small)
+        Text(stringResource(failure.sentence).withWake(hasRules), color = ZerosColors.fg2, style = ZerosType.small)
         if (details.rights.mayStart) {
             ZerosSmallButton(
-                stringResource(R.string.workspace_start),
+                stringResource(if (hasRules) R.string.workspace_wake else R.string.workspace_start),
                 onStart,
                 Modifier.padding(top = 4.dp),
                 isEnabled = progress.running == null,

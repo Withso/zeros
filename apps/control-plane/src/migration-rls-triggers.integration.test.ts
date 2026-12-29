@@ -12,6 +12,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withSystemTx, withUserTx, type Tx } from "./db.js";
 import { configureCloudTeamOwnership } from "./db-context.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
+import { withPlanOperator } from "./test-organization-plan.js";
 import { grantTestPro } from "./test-pro.js";
 import { seedCredentialOwner } from "./agent-credentials/test-fixtures.js";
 import { CloudV2Store } from "./cloud/store.js";
@@ -30,7 +31,7 @@ const COVERED_TRIGGERS: Record<string, readonly string[]> = {
   // cloud_v2_private_member_*: definer functions that archive a departed member's private workspaces and restore
   // them to that member on return, skipping held rows and never failing the membership write (0263).
   organization_members: ["a1_organization_seat_refresh", "execution_member_delete", "execution_member_update", "execution_member_insert", "cloud_creator_member_loss",
-    "authority_recheck_seats", "cloud_v2_private_member_left", "cloud_v2_private_member_returned",
+    "authority_recheck_seats", "authority_recheck_order", "cloud_v2_private_member_left", "cloud_v2_private_member_returned",
     "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete", "zz_cloud_v2_authorization",
     "zz_cloud_v2_authorization_join", "zz_cloud_v2_authorization_places", "zz_cloud_v2_worker_session"],
   // sign_in_verdict_*: invoker functions that only pg_notify the person whose sign-in verdicts drop (0293).
@@ -186,6 +187,26 @@ d("triggers on user-writable tables with PostgreSQL", () => {
         await tells("UPDATE organization_members SET role='admin' WHERE org_id=$1 AND user_id=$2", [fixture.organizationId, joiner]);
         await tells("UPDATE organization_members SET created_at=created_at-interval '1 day' WHERE org_id=$1 AND user_id=$2", [fixture.organizationId, joiner]);
       } finally { await listener.end(); }
+    });
+
+    it("organization_members: a changed role or join time asks running work of a planned organization again, without the server's rights", async () => {
+      const workspace = randomUUID(), boot = randomUUID();
+      await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state,worker_boot_id,execution_mode)
+        VALUES($1,$2,$3,'Fixture','example/project','work','main','running',$4,'active')`, [workspace, fixture.organizationId, fixture.userId, boot]);
+      await pool.query(`INSERT INTO cloud_v2_execution_boots(workspace_id,org_id,boot_id,access_epoch,stop_generation,worker_token_hash,authority_mode)
+        VALUES($1,$2,$3,0,0,decode(repeat('00',32),'hex'),'message-authority-v1')`, [workspace, fixture.organizationId, boot]);
+      const rechecked = (statement: string) => withUserTx(pool, fixture.userId, async tx => {
+        expect((await tx.query(statement, [fixture.organizationId, member])).rowCount).toBe(1);
+        expect((await tx.query("SELECT app_is_system() AS system")).rows).toEqual([{ system: false }]);
+      }).then(async () => (await pool.query("DELETE FROM cloud_v2_authority_rechecks WHERE workspace_id=$1", [workspace])).rowCount);
+      await pool.query("DELETE FROM cloud_v2_authority_rechecks");
+      expect(await rechecked("UPDATE organization_members SET role='admin' WHERE org_id=$1 AND user_id=$2")).toBe(0);
+      await withPlanOperator(pool, fixture.userId, client => client.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'lite')", [fixture.organizationId]));
+      await pool.query("DELETE FROM cloud_v2_authority_rechecks");
+      expect(await rechecked("UPDATE organization_members SET role='member' WHERE org_id=$1 AND user_id=$2")).toBe(1);
+      expect(await rechecked("UPDATE organization_members SET created_at=created_at-interval '1 day' WHERE org_id=$1 AND user_id=$2")).toBe(1);
+      // The plan row and its own recheck trigger must not stop the organization's hard delete.
+      expect((await asUser(fixture.userId, "DELETE FROM organizations WHERE id=$1", [fixture.organizationId])).rowCount).toBe(1);
     });
 
     it("organizations: local-command settings succeed when invoker RLS filters workspace cleanup", async () => {

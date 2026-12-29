@@ -59,6 +59,8 @@ internal class WordsTouches(
     val onHold: (PlacedPill) -> Unit,
     /** A tap on a pill, which doesn't bring the cursor by itself. */
     val onTap: () -> Unit,
+    /** The person changes the words. */
+    val onEdit: () -> Unit,
     /** A key of a real keyboard. True if it did something. */
     val onKey: (KeyEvent) -> Boolean,
     val onReceive: (Received) -> Unit,
@@ -121,7 +123,7 @@ internal fun WordsField(
                                 },
                             )
                         },
-                inputTransformation = remember(words) { WholePills(words) },
+                inputTransformation = remember(words) { WholePills(words) { now.onEdit() } },
                 textStyle = ZerosType.body.copy(color = ZerosColors.fg1),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 lineLimits =
@@ -196,8 +198,10 @@ private suspend fun PointerInputScope.pillTouches(
 /** The first press of delete behind a pill selects it, the second takes it away. */
 private class WholePills(
     private val words: WrittenWords,
+    private val onEdit: () -> Unit,
 ) : InputTransformation {
     override fun TextFieldBuffer.transformInput() {
+        if (changes.changeCount > 0) onEdit()
         val before = originalText
         val cursor = originalSelection.min
         val isDelete =

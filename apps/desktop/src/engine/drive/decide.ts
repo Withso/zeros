@@ -13,7 +13,7 @@ export interface Version extends Content {
   id: string;
   file_id: string;
   number: number;
-  kind: "saved" | "merged" | "beside" | "deleted" | "restored";
+  kind: "added" | "saved" | "merged" | "beside" | "deleted" | "restored";
   parent_id: string | null;
   second_parent_id: string | null;
   who: Writer["who"];
@@ -38,6 +38,7 @@ export interface Decision {
 }
 export type Edit =
   | { operation: "save"; content: Content; start?: Version; prior?: Version; merged?: Content }
+  | { operation: "add"; content: Content; group?: { started: number; baseBytes: number } }
   | { operation: "delete"; head: Entry }
   | { operation: "restore"; original: Version };
 interface Input {
@@ -49,6 +50,15 @@ interface Input {
   now: number;
   counter: number;
   ids: { file: string; first: string; second: string };
+}
+
+export function extendsGroup(edit: Extract<Edit, { operation: "add" }>, now: number) {
+  return (
+    !!edit.group &&
+    now >= edit.group.started &&
+    now - edit.group.started < 60000 &&
+    edit.content.bytes - edit.group.baseBytes <= 256 * 1024
+  );
 }
 
 // The caller supplies all external inputs, including the order and identities.
@@ -78,6 +88,14 @@ export function decide({ edit, head, writer, base, saveId, now, counter, ids }: 
     rows.push(row);
     return row;
   };
+  if (edit.operation === "add") {
+    const saved = append("added", edit.content, head?.id ?? null);
+    if (head && extendsGroup(edit, now)) {
+      saved.number = head.number;
+      saved.parent_id = head.parent_id;
+    }
+    return { result: "saved", rows, saved };
+  }
   if (edit.operation === "delete") {
     if (edit.head.deleted_at !== null || edit.head.id !== base) return { result: "kept", rows, saved: null };
     return { result: "deleted", rows, saved: append("deleted", edit.head, base) };
