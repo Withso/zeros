@@ -420,6 +420,7 @@ export function composeHostServices(
   const spaces = port instanceof RealHostEnginePort ? port.spaces : undefined, scripts = detector && new HostScripts(detector, spaces);
   // Not on Windows yet.
   const previews = scripts && portSystem() ? new HostPreviews(new PreviewShare(profile.layout.root, now)) : undefined;
+  if (previews) previews.spaces = spaces ?? null;
   const fromServer = directory && signer && options.handovers ? { directory, signer, options: options.handovers } : null;
   const archives: HostArchives | undefined = port instanceof RealHostEnginePort ? new HostArchives({
     identity: { hostId: options.hostId, profileId: options.profileId }, bindings, checkouts: port.checkouts,

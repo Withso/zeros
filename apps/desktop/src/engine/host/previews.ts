@@ -4,11 +4,19 @@ import { PREVIEW_LIMITS, type PREVIEW_CUTS, type PreviewAppPart, type PreviewHos
 import { PortListeners, portSystem, type LoopbackFamily, type PortSystem } from "./port-listeners";
 import { PreviewServers } from "./preview-servers";
 import type { PreviewShare } from "./preview-share";
+import { PORT } from "./space/space";
+import type { HostSpaces } from "./spaces";
 
 /** Why not, in a word: one of the protocol's, or the one with which this computer refuses the device everything. */
 export type PreviewWord = (typeof PREVIEW_CUTS)[number] | (string & {});
+/** Whose closed space of which workspace. It has a network of its own. */
+export interface PreviewSpace { native: string; account: string }
 /** What somebody may do in one workspace, asked again for as long as anything is open. Null: they may. */
-export interface PreviewRight { refused(): PreviewWord | null }
+export interface PreviewRight {
+  refused(): PreviewWord | null;
+  /** What they run there runs in this. Then a page leads into it, and never to this computer. */
+  space?: PreviewSpace;
+}
 /** One app's line to this computer. */
 export interface PreviewLine {
   /** Who asks for a page there, before anything is done for them. */
@@ -21,6 +29,13 @@ export interface PreviewLine {
   relayed?: boolean;
   /** Whether anybody but this person can use this computer now. */
   others?(account: string): boolean;
+}
+/** Whoever waits for a connection, and closes what is tried for it when they give it up. */
+interface Asker {
+  readonly over: boolean;
+  trying?: { destroy(): unknown } | null;
+  /** A program inside a closed space tries it, which takes a moment to stop. */
+  inside?: boolean;
 }
 export interface PreviewChannel { take(parts: readonly (PreviewAppPart | PreviewUnreadable)[]): void; close(): void }
 
@@ -90,9 +105,11 @@ export class HostPreviews {
   private readonly saving = setInterval(() => this.share?.save(), 60_000);
   private turn: { at: number; timer: ReturnType<typeof setTimeout> } | null = null;
   private readonly found: PreviewServers;
+  /** Without them, nobody whose terminal is closed off has pages. */
+  spaces: Pick<HostSpaces, "openFor"> | null = null;
 
   constructor(readonly share: PreviewShare | null = null, readonly ports: Pick<PortListeners, "known" | "look"> = new PortListeners(), readonly limits: { readonly [name in keyof typeof PREVIEW_HOST_LIMITS]: number } = PREVIEW_HOST_LIMITS, system: PortSystem = portSystem()!) {
-    this.found = new PreviewServers(system, (port, waitMs) => this.reach(port, BOTH, { over: false }, waitMs));
+    this.found = new PreviewServers(system, (port, waitMs, space) => this.reach(port, BOTH, { over: false }, waitMs, space));
     this.timer.unref();
     this.saving.unref();
   }
@@ -103,14 +120,19 @@ export class HostPreviews {
     return channel;
   }
 
-  /** What a person can open of the workspace in this folder. */
-  servers(folder: string): Promise<PreviewServer[]> { return this.found.list(folder); }
+  /** What a person can open of the workspace in this folder, or in their closed space of it. */
+  async servers(folder: string, space?: PreviewSpace): Promise<PreviewServer[]> {
+    if (!space) return this.found.list(folder);
+    const open = this.spaces?.openFor(space.native, space.account);
+    return open ? this.found.list("/workspace", { ...space, pid: open.pid }) : [];
+  }
 
   /**
    * A server that was there before the connection and still is after it took that connection, so whose it is counts for
    * exactly this one. The server sees no byte before that. `asker` closes the one it is trying when it gives this up.
    */
-  async reach(port: number, families: readonly LoopbackFamily[], asker: { readonly over: boolean; trying?: Socket | null }, waitMs = this.limits.connectMs): Promise<{ socket: Socket; takers: readonly string[] } | PreviewWord> {
+  async reach(port: number, families: readonly LoopbackFamily[], asker: Asker, waitMs = this.limits.connectMs, space?: PreviewSpace): Promise<{ socket: Socket; takers?: readonly string[] } | PreviewWord> {
+    if (space) return this.reachInside(space, port, families, asker, waitMs);
     const { ports } = this;
     for (const family of families) {
       // Zeros' own port may be somebody's a moment later, so only somebody's own is taken as it was.
@@ -130,6 +152,20 @@ export class HostPreviews {
         // It started anew just now.
         before = after;
       }
+    }
+    return "closed";
+  }
+
+  /** The program inside connects, so nothing outside can answer. Of Zeros there is only the space's own way out. */
+  private async reachInside({ native, account }: PreviewSpace, port: number, families: readonly LoopbackFamily[], asker: Asker, waitMs: number): Promise<{ socket: Socket } | PreviewWord> {
+    if (port === PORT) return "not-allowed";
+    for (const family of families) {
+      if (asker.over) break;
+      const space = this.spaces?.openFor(native, account);
+      if (!space) continue;
+      asker.inside = true;
+      const there = await space.connect(port, family, waitMs, asked => { asker.trying = asked; }).finally(() => { asker.inside = false; });
+      if (there !== "closed") return typeof there === "string" ? there : { socket: there };
     }
     return "closed";
   }
@@ -235,7 +271,7 @@ export class HostPreviews {
     const goes = oldest(theirs ? most : mine);
     if (!theirs && Date.now() - goes.used < this.limits.idleMs) return false;
     goes.end("made-room");
-    return true;
+    return !this.connections.has(goes);
   }
 }
 
@@ -389,7 +425,8 @@ class Connection {
   right: PreviewRight | null = null;
   private socket: Socket | null = null;
   /** The one that is still connecting, or whose server is still looked at. */
-  trying: Socket | null = null;
+  trying: Asker["trying"] = null;
+  inside = false;
   /** What the app sent before the server was there. */
   private held: Buffer[] = [];
   /** Of the app's bytes: on their way into the server, and taken by it without the app knowing yet. */
@@ -422,7 +459,7 @@ class Connection {
     const before = refusal(right);
     if (before) return this.end(before);
     this.right = right;
-    const there = await this.channel.previews.reach(this.port, this.families, this);
+    const there = await this.channel.previews.reach(this.port, this.families, this, undefined, right.space);
     // It ended meanwhile, or the right did.
     const after = this.over ? null : refusal(right);
     if (this.over || after || typeof there === "string") {
@@ -535,7 +572,8 @@ class Connection {
     this.forget();
     this.trying?.destroy();
     this.socket?.destroy();
-    this.channel.previews.connections.delete(this);
+    // What a closed space still tries counts until that says it is over (`start`).
+    if (!this.inside) this.channel.previews.connections.delete(this);
   }
 
   end(reason: PreviewWord, resetIn?: number): void {

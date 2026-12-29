@@ -10,7 +10,7 @@ import { PREVIEW_LIMITS, PreviewHostFrameSchema, type PreviewAppPart, type Previ
 import type { LoopbackFamily, PortLook } from "../port-listeners";
 import { encodeRemoteFrame } from "../../transport/remote-frames";
 import { PREVIEW_SHARE, PreviewShare } from "../preview-share";
-import { HostPreviews, PREVIEW_HOST_LIMITS, type PreviewLine, type PreviewWord } from "../previews";
+import { HostPreviews, PREVIEW_HOST_LIMITS, type PreviewLine, type PreviewSpace, type PreviewWord } from "../previews";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); vi.restoreAllMocks(); });
@@ -564,6 +564,28 @@ describe.runIf(process.platform === "linux")("every socket counts for as long as
     previews.close();
     expect([sockets() - before, previews.connections.size]).toEqual([0, 0]);
   });
+});
+
+it("counts what a closed space still tries for somebody until that says it is over", async () => {
+  const tries: Array<{ stopped: boolean; end(): void }> = [], { app, previews } = world({ limits: { person: 3, idleMs: 0 } }), space = { native: "ws", account: "ada" } as PreviewSpace;
+  previews.spaces = { openFor: () => ({ pid: 1, connect: (_port: number, _family: number, _waitMs: number, asked: (attempt: { destroy(): void }) => void) => new Promise(resolve => {
+    const one = { stopped: false, end: () => resolve("failed") };
+    asked({ destroy: () => { one.stopped = true; } });
+    tries.push(one);
+  }) }) as never };
+  const a = app("ada", { right: async () => ({ refused: () => null, space }) }), open = () => a.open(5173, { family: 4 });
+  const ids = [open(), open(), open()];
+  await vi.waitFor(() => expect(tries).toHaveLength(3));
+  a.take(...ids.map(id => ({ kind: "cut" as const, id })));
+  expect([tries.map(({ stopped }) => stopped), previews.connections.size]).toEqual([[true, true, true], 3]);
+  for (let more = 0; more < 5; more++) expect(await a.over(open())).toEqual({ kind: "refused", reason: "too-many" });
+  tries[0]!.end();
+  await vi.waitFor(() => expect(previews.connections.size).toBe(2));
+  open();
+  await vi.waitFor(() => expect(tries).toHaveLength(4));
+  a.channel.close();
+  for (const one of tries) one.end();
+  await vi.waitFor(() => expect(previews.connections.size).toBe(0));
 });
 
 it("looks anew at a port that wasn't somebody's own when it was looked at last", async () => {

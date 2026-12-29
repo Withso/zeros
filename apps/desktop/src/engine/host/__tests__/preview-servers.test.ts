@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
+import { connect, createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -127,6 +127,24 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("w
     expect(servers).toEqual([{ port: half.port, program: "node" }]);
     expect(servers.some(server => server.port === slow.port)).toBe(false);
   }, 30_000);
+});
+
+it("looks into each person's closed space by itself, and never at what has the same port outside", async () => {
+  const root = folder(), asked: unknown[] = [], outside: string[] = [];
+  const other = createServer(socket => { outside.push("called"); socket.destroy(); }).listen(0, "127.0.0.1");
+  cleanups.push(() => other.close());
+  await new Promise(resolve => other.once("listening", resolve));
+  const { port } = other.address() as AddressInfo, row = (families: LocalServer["families"], folder: string): LocalServer => ({ id: "1", port, families, program: "node", folder });
+  const previews = world({ look: async () => { throw new Error("outside"); }, owner: async () => "theirs", inside: async (...where) => { asked.push(where); return [row([4], "/workspace/four"), row([6], "/workspace/six")]; } });
+  const servers = { one: await serve(root, page("Hers")), two: await serve(root, page("His")) };
+  previews.spaces = { openFor: (_, account) => account === "none" ? null : { pid: account === "one" ? 11 : 22, connect: async (to, family) => {
+    expect(to).toBe(port);
+    return family === 6 && account === "one" ? "closed" : connect({ port: servers[account as "one"].port, host: "127.0.0.1" });
+  } } };
+  const list = (account: string) => previews.servers(root, { native: "blue-fox", account });
+  // On ::1 as `localhost` takes it, so its row is the one of that server.
+  expect(await Promise.all([list("one"), list("two"), list("none")])).toEqual([[{ port, title: "Hers", folder: "six", program: "node" }], [{ port, title: "His", folder: "six", program: "node" }], []]);
+  expect([asked, outside]).toEqual([[["/workspace", 11], ["/workspace", 22]], []]);
 });
 
 it("fails when it can't look, and tries again the next time", async () => {

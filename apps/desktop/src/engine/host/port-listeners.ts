@@ -19,8 +19,11 @@ export interface PortSystem {
   look(): Promise<readonly Listener[]>;
   /** `guess`: most likely somebody's own, but it can't be seen. */
   owner(listener: Listener): Promise<PortOwner | "guess">;
-  /** What this account's programs listen on that were started in this folder, or in one inside it. */
-  inside(folder: string): Promise<LocalServer[]>;
+  /**
+   * What this account's programs listen on that were started in this folder, or in one inside it. `space`: a program in the
+   * closed space that is meant, and the folder is one of that space's.
+   */
+  inside(folder: string, space?: number): Promise<LocalServer[]>;
 }
 
 /** Zeros' app or its engine as the program itself, not as a word in what it was given. */
@@ -49,17 +52,20 @@ async function* programs() {
   }
 }
 
+/** In this computer's network, or in that of a program which has another. */
+function listens(program: number | "self" = "self") {
+  const listeners: Array<Listener & { uid: number }> = [];
+  // A computer without IPv6 has no second table.
+  for (const line of ["tcp", "tcp6"].flatMap(name => readable(`/proc/${program}/net/${name}`).split("\n"))) {
+    const [, local = "", , state, , , , uid, , inode] = line.trim().split(/\s+/), [address = "", port = ""] = local.split(":");
+    const reached = state === LISTENS && inode ? REACHED.get(address) : undefined;
+    if (reached) listeners.push({ id: inode!, port: Number.parseInt(port, 16), ...reached, uid: Number(uid) });
+  }
+  return listeners;
+}
+
 const linux: PortSystem = {
-  async look() {
-    const listeners: Array<Listener & { uid: number }> = [];
-    // A computer without IPv6 has no second table.
-    for (const line of ["/proc/net/tcp", "/proc/net/tcp6"].flatMap(file => readable(file).split("\n"))) {
-      const [, local = "", , state, , , , uid, , inode] = line.trim().split(/\s+/), [address = "", port = ""] = local.split(":");
-      const reached = state === LISTENS && inode ? REACHED.get(address) : undefined;
-      if (reached) listeners.push({ id: inode!, port: Number.parseInt(port, 16), ...reached, uid: Number(uid) });
-    }
-    return listeners;
-  },
+  look: async () => listens(),
   async owner({ id, ...listener }) {
     const { uid } = listener as { uid?: number };
     const link = `socket:[${id}]`, holders: string[] = [], hidden: string[] = [];
@@ -78,8 +84,9 @@ const linux: PortSystem = {
     // Zeros of its own. Or the system shows none of them. Only this account's own Zeros is worth a refusal then.
     return uid === process.getuid!() ? "unknown" : "guess";
   },
-  async inside(folder) {
-    const listening = new Map((await linux.look()).map(row => [`socket:[${row.id}]`, row])), found: LocalServer[] = [];
+  async inside(folder, space) {
+    // A socket's number is its own on the whole computer, so a program outside the space holds none of these.
+    const listening = new Map(listens(space).map(row => [`socket:[${row.id}]`, row])), found: LocalServer[] = [];
     for await (const pid of programs()) {
       const from = linked(`/proc/${pid}/cwd`);
       if (!from || !isPathWithinFolder(from, folder)) continue;
