@@ -66,6 +66,11 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "shadow", "on"]).default("off"),
   ),
+  /** note counts Cloud minutes and notes where a plan's limit would stop work (organization-limits.ts). Nothing is refused. */
+  ORGANIZATION_LIMITS: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "note"]).default("off"),
+  ),
   /** MCP resolve v2 (mcp/store.ts): a member's own server and an organization server of the same name both run.
    * Cloud turns follow this alone; a desktop also has to ask with both-run-v1. Default off. */
   MCP_BOTH_RUN: z.preprocess(
@@ -280,6 +285,7 @@ export type Config = {
   databasePoolMax?: number;
   organizationPlans?: boolean;
   organizationPlanOps?: boolean;
+  organizationLimits?: "off" | "note";
   /** Combined preserves existing deployments; dedicated workers and realtime
    * replicas scale independently. */
   processRole?: "api" | "worker" | "realtime" | "combined";
@@ -487,6 +493,8 @@ export type CloudV2Config = {
    * found work or could not tell. Every retention clock starts when it first
    * applies to a workspace, never from history. */
   retention?: boolean;
+  /** CLOUD_V2_SMALL_BACKUP_ENABLED. Reserved for the isolated v2 writer. No lifecycle caller yet. */
+  smallBackup?: boolean;
   /** CLOUD_V2_SLEEP_RULES_ENABLED. Keep off until the shorter idle timeout and wake controls ship together. */
   sleepRules?: boolean;
   /** CLOUD_V2_FAST_WAKE_ENABLED. Shorter retries, a wake that starts its worker before it switches services
@@ -707,6 +715,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (fastWake && !["true", "false"].includes(fastWake)) throw new Error("Invalid environment: CLOUD_V2_FAST_WAKE_ENABLED must be true or false");
   const sleepRules = env.CLOUD_V2_SLEEP_RULES_ENABLED?.trim().toLowerCase();
   if (sleepRules && !["true", "false"].includes(sleepRules)) throw new Error("Invalid environment: CLOUD_V2_SLEEP_RULES_ENABLED must be true or false");
+  const smallBackup = env.CLOUD_V2_SMALL_BACKUP_ENABLED?.trim().toLowerCase();
+  if (smallBackup && !["true", "false"].includes(smallBackup)) throw new Error("Invalid environment: CLOUD_V2_SMALL_BACKUP_ENABLED must be true or false");
   const retention = env.CLOUD_V2_RETENTION_ENABLED?.trim().toLowerCase();
   if (retention && !["true", "false"].includes(retention)) throw new Error("Invalid environment: CLOUD_V2_RETENTION_ENABLED must be true or false");
   const maintenanceLimit = (name: string, max: number): number | undefined => {
@@ -852,6 +862,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     botsEnabled: bots === "true" && (readyCopies === "true" || !!preview),
     ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
     retention: retention === "true",
+    smallBackup: smallBackup === "true",
     fastWake: fastWake === "true",
     installedRuntimes: installedRuntimes === "true",
     sleepRules: sleepRules === "true",
@@ -1635,6 +1646,7 @@ export function loadConfig(
     organizationPlanOps: e.ORGANIZATION_PLAN_OPS_ENABLED === undefined
       ? deploymentChannel !== "production" : e.ORGANIZATION_PLAN_OPS_ENABLED === "true",
     organizationPlans: readOrganizationPlans(env.ORGANIZATION_PLANS_ENABLED),
+    organizationLimits: e.ORGANIZATION_LIMITS,
     processRole: e.CONTROL_PLANE_PROCESS_ROLE,
     shutdownDrainMs: e.CONTROL_PLANE_DRAIN_SECONDS * 1_000,
     workerPollIntervalsMs: loadWorkerPollIntervals(env),

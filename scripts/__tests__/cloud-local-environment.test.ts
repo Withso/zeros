@@ -52,7 +52,7 @@ describe("electron:cloud control plane", () => {
     for (const name of CLOUD_V2_SWITCHES) expect(off).not.toHaveProperty(name);
     const on = { CLOUD_V2_READY_COPIES_ENABLED: "true", CLOUD_V2_PERSONAL_CLOUD_ENABLED: "true", CLOUD_V2_RETENTION_ENABLED: "true",
       CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto", CLOUD_V2_READY_COPY_VERIFY_FORK: "false", CLOUD_V2_CHECKPOINT_RETRY_ENABLED: "true",
-      ORGANIZATION_PLANS_ENABLED: "true", ORGANIZATION_PLAN_OPS_ENABLED: "false" };
+      ORGANIZATION_PLANS_ENABLED: "true", ORGANIZATION_PLAN_OPS_ENABLED: "false", ORGANIZATION_LIMITS: "note" };
     expect(backendEnvironment(w, p, ports, run, { ...runtime, ...on })).toMatchObject(on);
     // A blank value is unset, and nothing else is taken from the launching process.
     const { CLOUD_V2_RETENTION_ENABLED: _blank, ...rest } = on;

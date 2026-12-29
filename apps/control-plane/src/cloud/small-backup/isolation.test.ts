@@ -135,7 +135,7 @@ it("finishes with the verified main tree when the collection budget runs out on 
   writeFileSync(join(second, "file"), "too late");
   const files = await import("./files.js");
   const original = files.readFile, budget = new AbortController();
-  const timer = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms < 15_000 ? budget.signal : new AbortController().signal);
+  const timer = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => ms < 5_000 ? budget.signal : new AbortController().signal);
   const read = vi.spyOn(files, "readFile").mockImplementation((root, path, info) => {
     if (root === second) budget.abort();
     return original(root, path, info);
