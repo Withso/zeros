@@ -920,6 +920,13 @@ describe("Railway deployment environment isolation", () => {
 describe("enrolled hosts", () => {
   const secret = "ab".repeat(32), dev = { ...baseEnv(), REMOTE_MACHINES_ENABLED: "on", REMOTE_DIRECTORY_SECRETS: `1:${secret}, 2:${"cd".repeat(32)}` };
 
+  it("keeps personal enrollment at its original limit until many devices are enabled", () => {
+    expect(loadConfig(dev).remoteMachines).not.toHaveProperty("manyDevices");
+    expect(loadConfig({ ...dev, MANY_DEVICES: "1" }).remoteMachines).not.toHaveProperty("manyDevices");
+    expect(loadConfig({ ...dev, REMOTE_MANY_DEVICES: "1" }).remoteMachines).toHaveProperty("manyDevices", true);
+    expect(loadConfig({ ...dev, REMOTE_MANY_DEVICES: "0" }).remoteMachines).not.toHaveProperty("manyDevices");
+  });
+
   it("are off unless turned on, with a signing secret", () => {
     expect(loadConfig(baseEnv()).remoteMachines).toBeUndefined();
     expect(loadConfig({ ...baseEnv(), REMOTE_DIRECTORY_SECRETS: `1:${secret}` }).remoteMachines).toBeUndefined();

@@ -152,6 +152,21 @@ export const rateLimits = {
   bulk: { messages: 50, burst: 200, bytes: 2 ** 21, capacity: 2 ** 23 },
   control: { messages: 20, burst: 40, bytes: 65536, capacity: 65536 },
 };
+/** What a computer may send to this many devices: five messages a second for each, and never less than the usual. */
+export function hostBulk(devices: number) {
+  const messages = Math.max(rateLimits.bulk.messages, 5 * devices);
+  return { ...rateLimits.bulk, messages, burst: 4 * messages };
+}
+const half = 30_000;
+/** The most devices in this half minute, and in the one before it. */
+export type Devices = { since: number; most: number; before: number };
+export const elapsed = (d: Devices, now: number) => now - d.since >= half;
+/**
+ * A device that left counts for half a minute more. The computer hears of it a moment later, and what it sent
+ * until then must not end the others' streams.
+ */
+export const counted = (d: Devices, count: number, now: number): Devices =>
+  elapsed(d, now) ? { since: now, most: count, before: d.most } : { ...d, most: Math.max(d.most, count) };
 export type Bucket = { at: number; messages: number; bytes: number };
 export type Lane = keyof typeof rateLimits;
 export function buckets(now: number, cold = false) {
@@ -165,9 +180,8 @@ export function buckets(now: number, cold = false) {
   }
   return { control: make("control"), bulk: make("bulk") };
 }
-export function spend(bucket: Bucket, lane: Lane, now: number, size: number) {
+export function spend(bucket: Bucket, lane: Lane, now: number, size: number, limit = rateLimits[lane]) {
   const dt = Math.max(0, now - bucket.at) / 1000;
-  const limit = rateLimits[lane];
   bucket.at = Math.max(now, bucket.at);
   bucket.bytes = Math.min(limit.capacity, bucket.bytes + dt * limit.bytes);
   bucket.messages = Math.min(
