@@ -3,7 +3,7 @@ import { createHash, createPublicKey, generateKeyPairSync, sign, type KeyObject 
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import { addExchangeList, exchangeList, waitingFile } from "../../../../../../scripts/internal-release/exchange-files.mjs";
-import { startFile } from "../../../../../../scripts/internal-release/standalone.mjs";
+import { startFile, transitionFile } from "../../../../../../scripts/internal-release/standalone.mjs";
 import { exchangeInstallation, tryInstallation } from "../installation-exchange";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -512,6 +512,12 @@ unix.each([1, 2] as const)("changes nothing with a newer package that can't be c
   fs.appendFileSync(join(pc.root, "zeros.cjs"), "x");
   const foreign = all();
   expect([pc.install(9, { form, prepare: good }), all()]).toEqual([REFUSED, foreign]);
+  // A start file that waits for files which that version doesn't have.
+  pc.restore("step-1");
+  const [node, program] = pc.now();
+  fs.writeFileSync(join(pc.root, "zeros"), transitionFile(process.platform, { node: node!, program: program! }, { node: "1".repeat(64), program: "2".repeat(64) }, 8));
+  const strange = all();
+  for (const version of [8, 9]) expect([version, pc.install(version, { form, prepare: pc.prepare(version) }), all()]).toEqual([version, REFUSED, strange]);
   pc.restore("step-2");
   fs.writeFileSync(pc.slot("manager.cjs"), "damaged");
   // Its files are genuine, but its Node doesn't start.
@@ -537,6 +543,10 @@ unix("repairs it as well once newer versions came at night and the one that bega
   fs.rmSync(pc.slot("zeros"));
   expect(pc.install(9, { form: 2, prepare: pc.prepare(9), automatic: true })).toMatchObject({ status: 0 });
   pc.keep("night");
+  // The version that began is still kept, and its own package helps as well.
+  expect(pc.install(8, { form: 2, prepare: pc.prepare(8) })).toEqual({ status: 0, said: expect.stringMatching(/^Reused /) });
+  expect([pc.now(), pc.typed("build-version").said]).toEqual([pc.packaged(8), "Zeros Alpha 0.4.1-alpha.9"]);
+  pc.restore("night");
   expect(pc.install(9, { form: 2, prepare: pc.prepare(9) })).toEqual({ status: 0, said: expect.stringMatching(/^Reused /) });
   expect([pc.now(), pc.typed("build-version").said]).toEqual([pc.packaged(9), "Zeros Alpha 0.4.1-alpha.9"]);
   pc.restore("night");
