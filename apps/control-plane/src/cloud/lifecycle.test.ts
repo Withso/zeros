@@ -1134,6 +1134,17 @@ describe("cloud v2 lifecycle", () => {
       await vi.waitFor(() => expect(f.compute.execLong).toHaveBeenCalledWith("bx_test", expect.stringContaining(`/opt/zeros/runtime/${PIN}`), 300));
     });
 
+    it("starts a project Bot on the current worker when its installed release lacks a required feature", async () => {
+      const installedRuntime = vi.fn(async () => undefined);
+      const row = workspace("starting", { boatSandboxId: "bx_test", projectId: WS,
+        botParent: { id: WS, chatId: PENDING, agent: "claude", fast: false } });
+      const f = setup([row], { previousRuntimeSha256: PREVIOUS, installedRuntime, bootEnv });
+      await f.lifecycle.tick();
+      expect(installedRuntime).toHaveBeenCalledWith(row.id, true);
+      expect(command(f, 0)).not.toContain(PREVIOUS);
+      expect(decoded(command(f, 1))).toContain(`CLOUD_V2_RUNTIME_SHA256=${PIN}`);
+    });
+
     it.each(["blocked", "command", "refused"])("uses the current pin without a previous-pin fallback when %s", async why => {
       const older = "d".repeat(64), installedRuntime = vi.fn(async () => why === "blocked" ? undefined : older);
       const row = workspace("starting", { boatSandboxId: "bx_test", errorCode: why === "refused" ? "worker_runtime_mismatch" : null });

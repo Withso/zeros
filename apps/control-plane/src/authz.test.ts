@@ -19,11 +19,12 @@ describe("staff capability boundaries", () => {
     }
   });
 
-  it("allows organization creation only with an active Pro entitlement", () => {
-    expect(canCreateOrganization(true)).toBe(true);
-    expect(canCreateOrganization(false)).toBe(false);
-    expect(() => requireOrganizationCreationCapability(true)).not.toThrow();
-    expect(() => requireOrganizationCreationCapability(false)).toThrow(
+  it("allows organization creation with account Pro or an eligible Internal membership", () => {
+    expect(canCreateOrganization({ pro: false, internal: true })).toBe(true);
+    expect(canCreateOrganization({ pro: true, internal: false })).toBe(true);
+    expect(canCreateOrganization({ pro: false, internal: false })).toBe(false);
+    expect(() => requireOrganizationCreationCapability({ pro: true, internal: false })).not.toThrow();
+    expect(() => requireOrganizationCreationCapability({ pro: false, internal: false })).toThrow(
       expect.objectContaining({ status: 403, code: "pro_required" }),
     );
   });

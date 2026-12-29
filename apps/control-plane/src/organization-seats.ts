@@ -53,6 +53,20 @@ export async function accountProActive(tx: Tx, userId: string): Promise<boolean>
   return rows[0]?.pro === true;
 }
 
+/** Read both rights at the same instant. An Internal membership never changes the account's Pro flag. */
+export async function organizationCreationRights(tx: Tx, userId: string) {
+  const { rows } = await tx.query<{ pro: boolean; internal: boolean }>(`
+    SELECT account_pro_active($1) AS pro,
+      CASE WHEN nullif(current_setting('app.organization_plans',true),'') IS NULL THEN false
+      ELSE EXISTS (
+        SELECT 1 FROM organization_members m JOIN organizations o ON o.id=m.org_id
+        WHERE m.user_id=$1 AND o.deleted_at IS NULL AND o.lifecycle_status='active'
+          AND organization_plan_rules(o.id)->>'id'='internal'
+          AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}
+      ) END AS internal`, [userId]);
+  return rows[0]!;
+}
+
 export async function organizationMemberSeats(
   tx: Tx,
   organizationId: string,
