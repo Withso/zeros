@@ -1,10 +1,36 @@
+import { NeedObject, Objects } from "../src/objects";
+import { Quota } from "../src/quota";
 import { Uploads } from "../src/uploads";
 import { encodeReceipt } from "../src/receipts";
 import { Room as Real } from "../src/index";
 import { Storage, content, type Sweep } from "../src/storage";
 import { example } from "./examples";
 import type { Version } from "@zeros/protocol/drive/decide";
-export { default } from "../src/index";
+import worker from "../src/index";
+
+// Local-only timing and fault injection at the Worker boundary.
+export default {
+  async fetch(request: Request, env: Parameters<typeof worker.fetch>[1]) {
+    if (!new URL(request.url).pathname.endsWith("/texts")) return worker.fetch(request, env);
+    let gets = 0;
+    const mode = request.headers.get("X-Test-Get");
+    const bucket = env.FILES!;
+    const files = new Proxy(bucket, {
+      get(target, key) {
+        if (key !== "get") return Reflect.get(target, key);
+        return async (...args: Parameters<R2Bucket["get"]>) => {
+          gets++;
+          if (mode === "fail") throw Error("offline");
+          if (mode === "delay") await new Promise((resolve) => setTimeout(resolve, 20));
+          return Reflect.apply(target.get, target, args);
+        };
+      },
+    });
+    const response = await worker.fetch(request, { ...env, FILES: files });
+    response.headers.set("X-Test-Gets", String(gets));
+    return response;
+  },
+};
 import { Organization as RealOrganization } from "../src/organization";
 
 // Fixture-only counters include the quota keys, which don't pass through Storage.run.
@@ -141,6 +167,100 @@ export class Room extends Real {
     ).cursor;
     return { phase, more: !!this.cursor, reads: this.store.reads - start };
   }
+  private fail = "";
+  private high = false;
+  private barrier?: () => void;
+  private gets = 0;
+  async remaining() {
+    const s = this.ctx.storage;
+    return {
+      tables: s.sql
+        .exec(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '_cf%' AND name!='__miniflare_do_name'",
+        )
+        .toArray()
+        .map((row) => row.name),
+      keys: Array.from(s.kv.list(), ([k]) => k),
+      alarm: await s.getAlarm(),
+    };
+  }
+  crash() {
+    this.ctx.abort("Simulated room restart");
+  }
+  inject(kind: string) {
+    this.fail = kind;
+  }
+  waiting() {
+    return !!this.barrier;
+  }
+  unblock() {
+    this.fail = "";
+    this.barrier?.();
+    this.barrier = undefined;
+  }
+  getCount() {
+    return this.gets;
+  }
+  protected get bucket() {
+    const bucket = super.bucket!;
+    return new Proxy(bucket, {
+      get:
+        (target, method) =>
+        async (...args: unknown[]) => {
+          if (method === "get") this.gets++;
+          if (method === this.fail) throw Error("storage unavailable");
+          if ("pause-" + String(method) === this.fail)
+            await new Promise<void>((resolve) => {
+              this.barrier = resolve;
+            });
+          const result = await Reflect.apply(Reflect.get(target, method), target, args);
+          if (this.fail === "corrupt" && method === "get" && result) {
+            const data = new Uint8Array(await (result as R2ObjectBody).arrayBuffer());
+            data[0] ^= 1;
+            return { size: data.length, body: true, arrayBuffer: async () => data.buffer };
+          }
+          return result;
+        },
+    });
+  }
+  setPressure(value: boolean) {
+    this.high = value;
+  }
+  protected get pressure() {
+    return this.high || super.pressure;
+  }
+  async checkAll() {
+    const all = this.ctx.storage.sql.exec<{ meta: string }>("SELECT meta FROM versions").toArray();
+    for (const row of all) {
+      const v = JSON.parse(row.meta) as Version;
+      const objects = new Objects();
+      let data;
+      try {
+        data = v.bytes > 65536 ? objects.read(v) : this.store.read(v.id);
+      } catch (request) {
+        if (!(request instanceof NeedObject)) throw request;
+        await objects.fetch(this.bucket, this.quota.drive!, request);
+        data = objects.read(v);
+      }
+      if (data.length !== v.bytes || content(data).sha256 !== v.sha256) throw Error("wrong bytes");
+    }
+    return all.length;
+  }
+  nextPage(now: number) {
+    return this.cleaning.step(this.store, this.uploads, this.bucket, this.quota.drive!, now, this.pressure);
+  }
+  packed() {
+    return Number(this.ctx.storage.sql.exec("SELECT count(*) n FROM versions WHERE typeof(data)='text'").one().n);
+  }
+  async night(now: number) {
+    while ((await this.nextPage(now)) === null) {
+      // The next alarm would resume at the saved cursor.
+    }
+  }
+  async fireAlarm(now: number) {
+    await this.ctx.storage.deleteAlarm();
+    await this.runAlarm(now);
+  }
   trigger(now: number) {
     return this.runAlarm(now);
   }
@@ -165,13 +285,16 @@ export class Room extends Real {
     this.resetAfterRestore();
   }
   // Generate an existing Drive without charging setup to the measured workload.
-  seed(count: number) {
+  seed(count: number, distinct = false) {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
-    const bytes = new TextEncoder().encode("initial\n");
-    const digest = content(bytes);
+    const encode = new TextEncoder();
+    const initial = encode.encode("initial\n");
+    const first = content(initial);
     this.ctx.storage.transactionSync(() => {
       for (let n = 1; n <= count; n++) {
+        const bytes = distinct ? encode.encode("initial " + n + "\n") : initial;
+        const digest = distinct ? content(bytes) : first;
         const file = crypto.randomUUID();
         const path = n === 1 ? "MEMORY.md" : n === 2 ? "AGENTS.md" : "note" + n;
         const v: Version = {
@@ -289,17 +412,27 @@ export class Room extends Real {
     }
     return ids;
   }
+  private snapshotAccount?: unknown;
   snapshot(restore: boolean) {
     const sql = this.ctx.storage.sql;
     this.ctx.storage.transactionSync(() => {
-      for (const table of ["versions", "files", "receipts", "state"]) {
-        if (!restore) sql.exec("CREATE TABLE previous_" + table + " AS SELECT * FROM " + table);
-        else {
+      if (!restore) this.snapshotAccount = this.ctx.storage.kv.get("account");
+      else this.ctx.storage.kv.put("account", this.snapshotAccount);
+      for (const table of ["versions", "files", "receipts", "state", "uploads", "unused"]) {
+        if (!restore) {
+          sql.exec("CREATE TABLE IF NOT EXISTS previous_" + table + " AS SELECT * FROM " + table + " LIMIT 0");
+          sql.exec("DELETE FROM previous_" + table);
+          sql.exec("INSERT INTO previous_" + table + " SELECT * FROM " + table);
+        } else {
           sql.exec("DELETE FROM " + table);
           sql.exec("INSERT INTO " + table + " SELECT * FROM previous_" + table);
         }
       }
     });
-    if (restore) this.rotate();
+    if (restore) {
+      this.quota = new Quota(this.ctx.storage, this.env.ORGANIZATIONS);
+      this.reloadUploads();
+      this.rotate();
+    }
   }
 }

@@ -83,7 +83,7 @@ in bytes (100,000,000), text merge limit (1,000,000) and inline limit
    same saveId and original inputs. Back off on 503 or `unavailable`.
    Expiry releases space even after a restart. A complete but unreferenced
    object stays private until reuse or collection.
-4. A live entry without text in changes, list or read needs
+4. A live entry above the inline limit in changes, list or read needs
    `GET /<drive>/content/<versionId>`. Use a single bytes range for a
    partial read. The room checks the retained version and revocation.
    Responses are downloads with no sniffing, caching or active content.
@@ -98,7 +98,7 @@ reads at most three distinct large inputs per attempt and writes one new
 large output if needed. A changed head can require another read and write.
 An append over the threshold reads its large base and writes the new
 snapshot. Copying a retained object into history or restoring it reuses
-its reference. This upload path runs zero nightly bucket operations.
+its reference. The room inventories uploaded objects during cleanup.
 
 Run `pnpm exec tsx apps/drive-rooms/load/large.ts` for the exact boundary
 and the 50-machine burst. A local run verified the 100 MB digest, then
@@ -112,6 +112,115 @@ Delivery took 1.285 s at p95 and 2.112 s at p99. The run counted 4,020
 Drive SQL writes including reservation inserts and deletes, 21 Drive key
 writes and 61 organization writes, or 4.102 per version. These local counts
 exclude seeding and the final audit. Hosted limits and latency remain untested.
+
+## Packing and cleanup
+
+The room first applies the ordinary history and bin rules. It packs surviving
+inline texts at least a day old. Above 5 GB in SQLite, writes can bring the
+next pass forward, at most once in six hours. This avoids repeated scans
+even when SQLite keeps freed pages for reuse. A pass visits 128 live heads
+at a time in list order, then walks older versions by file. Each immutable
+object at `<drive>/packs/<sha256>` contains up to 128 complete texts and
+2 MiB including a format byte. The room reads the whole pack back and checks
+its length and SHA-256 before replacing local bytes in one transaction.
+Unpacked additions retain a local base. A single unchanged text can keep
+a whole pack alive for years. Repacking sparse packs is future work.
+
+The room returns `packed: true` in place of `text` on a packed file in
+`list` and `changes`, or alongside `version` in a `read` reply. These
+requests make no bucket calls. While R2 is down, keep the pending reads
+and continue with local texts and unrelated saves. Merges and additions
+that need a packed base can return `unavailable`.
+
+To read these texts, POST a JSON array of up to 256 version IDs with a
+known Content-Length to `/<drive>/texts`, using the same Bearer ticket.
+Limit the sum of version sizes to 2 MiB. The front Worker asks the room
+once to authorize the entire batch and locate its slices, then fetches
+up to four packs at a time. A successful response is an attachment with
+the exact file bytes concatenated in request order. Split at the sizes
+from the list and check each digest. An empty text uses zero bytes. On
+413 split the batch, on 503 retry later, and on 404 recheck the grant and
+refresh the list. No pack address or unrequested bytes go to a machine.
+
+| Operation | Local R2 request count on success |
+| --- | --- |
+| New inline version, before packing | None |
+| Pack of N texts | One conditional PUT and one verification GET, or 1/N of each per text. An existing pack adds a HEAD. |
+| Read one packed text or use it in a merge | One range GET per nonempty input |
+| List, changes or read metadata | None |
+| POST to read packed texts | At most one GET per distinct pack in the request |
+| Copy a retained range on delete or restore | None |
+| Nightly inventory | One LIST per page of up to 128 objects, including an initial LIST for an empty prefix. No per-object HEAD or GET. |
+| Collection | One bulk DELETE per group of up to 128 selected keys |
+
+Retries add the operations they repeat. At R2 Standard request prices,
+a million PUTs or LISTs cost $4.50, a million GETs or HEADs cost $0.36,
+and deletes are free. For example, 1,000 small texts in eight new packs
+and a single inventory page use nine class A and eight class B requests.
+These are request counts, excluding storage and the free allowance.
+
+An inventory checks the whole Drive prefix against **all** retained versions
+and pending uploads. It marks unreferenced contents, including abandoned
+uploads and packs whose last version expired. Reuse cancels a mark. Only a
+later complete inventory more than seven days and one hour after marking
+can delete an object. The extra hour allows for recovery time uncertainty.
+Each night the room can remove up to 5% of all recognized objects
+(rounded down), or 20 if that is more. If more than a quarter become
+**newly** unused in one inventory of at least 20 objects, the room logs
+the counts and pauses deletion for seven days. Waiting objects do not
+retrigger the pause. Each candidate is checked again before deletion.
+The room durably reserves the names before sending DELETE. A competing
+save gets `unavailable` until success, or for ten minutes after an
+uncertain result. Bucket failures log once and retry after one minute,
+doubling to one hour. Ordinary local history expiry continues independently.
+
+**After restoring SQLite, wait ten minutes before reopening the room**
+to allow any outstanding deletes to finish. Call `resetAfterRestore` before admission.
+It discards the old marks, inventory cursor and outstanding grants, rotates
+the comparison sign and schedules a fresh pass. R2 stays in place. The
+local rollback test restores the room tables and accounting snapshot
+while retaining the same bucket. Hosted point-in-time recovery is untested.
+
+Run `pnpm exec tsx apps/drive-rooms/load/packed.ts` on Linux for a cold
+local read of 100,000 distinct short texts. With a 20 ms delay on every
+bucket GET and up to six batches in flight, 391 pages and 782 GETs took
+7.38 seconds including byte comparisons. After a fresh restart, 64 peers
+connecting and requesting their first changes and list pages together
+added 48.34 MiB at peak. This is the increase in local workerd process
+RSS, including runtime overhead. It does not measure a hosted isolate.
+
+## Permanent removal
+
+Once per UTC day, one server worker checks the bin. It claims a project's
+Drive and current members' private Drives after 30 days. Private Drives of
+former members stay in the bin. Both paths that permanently delete an
+organization leave its Drive addresses in the same durable queue.
+
+The worker remembers which addresses were due last night, including
+those whose organization is gone. When more than a quarter of all Drives
+are newly due and there are at least 20 Drives, it logs the counts once
+and pauses for seven nights. Arrivals during the pause join the queue
+without extending it. The nightly limit is the larger of 20 and five
+percent rounded down, including retries. Each attempt goes to the back
+of the queue. A restore that wins the row lock cancels removal. After the
+claim commits, a restore is refused.
+
+The server signs each step separately for `POST /empty`. First the room
+persists a permanent closure marker and disconnects its machines. Then the
+front Worker clears only `<drive>/`. After checking the prefix again, it
+releases the organization's reservation. The room calls `deleteAll()` and
+writes the marker back before yielding. The server removes the Drive row
+and job together. Lost replies repeat the same step next night. If the
+worker finds an open room it goes back to closing it. A closed address
+rejects tickets even after restart.
+
+No bucket requests are added per version or for Drives outside that night's
+batch. Each selected Drive needs one LIST per page of up to 500 objects
+(at least one), one batch DELETE per nonempty page, and one final LIST.
+Retries start listing at the beginning of the remaining prefix. One day
+later every emptied Drive costs one more LIST for late uploads, merges or
+packs. A nonempty page needs a batch DELETE and any further pages need
+another pass. No content GET or PUT is needed.
 
 ## Storage limits
 

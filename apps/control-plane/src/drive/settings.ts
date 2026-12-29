@@ -22,7 +22,7 @@ export function signer(settings: DriveSettings) {
     type: "pkcs8",
     key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), settings.key]),
   });
-  return (domain: "drive-v1." | "drive-remove-v1." | "drive-space-v1.", value: object) => {
+  return (domain: "drive-v1." | "drive-remove-v1." | "drive-space-v1." | "drive-empty-v1.", value: object) => {
     const body = Buffer.from(JSON.stringify(value)).toString("base64url");
     return body + "." + sign(null, Buffer.from(domain + body), key).toString("base64url");
   };

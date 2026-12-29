@@ -465,7 +465,7 @@ export function AgentChat(props: AgentChatProps) {
   const chat = useChatById(props.chatId);
   const cwd = chat?.folder ?? props.session.cwd;
   return <LocalLinksProvider cwd={cwd} active={props.surfaceActive ?? true}>
-    <ActivityScope.Provider value={cwd && !isCloudWorkspace(cwd) ? props.surfaceActive ?? true : undefined}>
+    <ActivityScope.Provider value={props.surfaceActive ?? true}>
       <WorkspaceLinkFolder.Provider value={chat?.folder || undefined}>
         <AgentChatBody {...props} />
       </WorkspaceLinkFolder.Provider>

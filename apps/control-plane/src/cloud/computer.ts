@@ -139,6 +139,7 @@ export const CLOUD_V2_INSTALL_SCRIPT_MAX_BYTES = 16_000;
 export const CloudV2InstallScriptSchema = z.string().max(CLOUD_V2_INSTALL_SCRIPT_MAX_BYTES)
   .refine(value => Buffer.byteLength(value) <= CLOUD_V2_INSTALL_SCRIPT_MAX_BYTES, "Install script is too long");
 export type CloudV2ComputerOptions = {
+  weeklyRefresh?: boolean;
   /** CloudV2Config.readyCopies: builds make the base only. */
   readyCopies?: boolean;
   /** Leased Dev only. A projectless parent may request a clean base on first send. */
@@ -321,6 +322,12 @@ function notFound(error: unknown): boolean {
   const value = error as { code?: unknown; httpStatus?: unknown } | null;
   return typeof value === "object" && value !== null && (value.httpStatus === 404 || value.code === "provider_not_found");
 }
+
+/** Only a known, unblocked pin can defer a version change. Use the original
+ * successful build time, never the last release or the last use of the base. */
+export const reusableBaseRuntime = (digest: SqlFragment, built: SqlFragment, now: SqlFragment) => sql`(
+  ${digest} IS NOT NULL AND ${built} IS NOT NULL AND date_trunc('milliseconds', ${built}) > ${now} - interval '168 hours'
+  AND NOT EXISTS (SELECT 1 FROM cloud_v2_released_runtimes pin WHERE pin.sha256=${digest} AND pin.blocked_at IS NOT NULL))`;
 
 export class CloudV2Computers {
   /** `lockPool` holds the build locks, each for a whole build or cleanup;
@@ -900,9 +907,11 @@ export class CloudV2Computers {
    * one that is; a deferred computer waits until its next check. A build from
    * before builds recorded their runtime counts as having another runtime. */
   async refreshCandidates(runtimeSha256: string, limit = 25): Promise<CloudV2RefreshCandidate[]> {
+    const defer = this.options.weeklyRefresh ? sql`AND NOT (b.install_script IS NOT DISTINCT FROM c.install_script
+      AND ${reusableBaseRuntime(sql`b.runtime_sha256`, sql`b.finished_at`, sql`statement_timestamp()`)})` : sql``;
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ org_id: string; active_build_id: string; created_by: string | null; recipe: CloudV2Recipe; base_only: boolean; runtime_stale: boolean; refresh_due: boolean }>(
       `SELECT * FROM (SELECT c.org_id, c.active_build_id, b.created_by, b.recipe, b.base_only, b.finished_at, c.refresh_next_at,
-         (NOT b.base_shared AND (b.runtime_sha256 IS DISTINCT FROM $1 OR (b.source_policy_version <> 3 AND NOT b.base_only))
+         (NOT b.base_shared AND ((b.runtime_sha256 IS DISTINCT FROM $1 ${defer.text}) OR (b.source_policy_version <> 3 AND NOT b.base_only))
            AND NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds f WHERE f.org_id = c.org_id AND f.reason = 'runtime'
              AND f.runtime_sha256 = $1 AND f.state IN ('failed','cancelled') AND f.created_at > clock_timestamp() - interval '6 hours'
              AND coalesce(f.error_code,'') NOT IN ('computer_build_interrupted','computer_refresh_superseded'))

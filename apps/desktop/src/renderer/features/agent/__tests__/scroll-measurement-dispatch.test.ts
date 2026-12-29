@@ -5,12 +5,11 @@ import { isValidElement } from "react";
 // retain their updater closure until the otherwise quiet parent renders again.
 const hooks = vi.hoisted(() => ({
   effects: [] as Array<() => void | (() => void)>,
-  writes: vi.fn(), scope: undefined as boolean | undefined,
+  writes: vi.fn(),
 }));
 vi.mock("react", async original => ({
   ...(await original<typeof import("react")>()),
   memo: (component: unknown) => component,
-  useContext: () => hooks.scope,
   useRef: (initial: unknown) => ({ current: initial }),
   useState: (initial: unknown) => [initial, (next: unknown) => hooks.writes(next)],
   useCallback: (callback: unknown) => callback,
@@ -26,7 +25,6 @@ const cleanups: Array<() => void> = [];
 const resizes = new Set<() => void>();
 beforeEach(() => {
   vi.useFakeTimers(); hooks.effects.length = 0; hooks.writes.mockClear();
-  hooks.scope = true;
   vi.stubGlobal("window", Object.assign(new EventTarget(), { setTimeout, clearTimeout, matchMedia: () => ({ matches: true }) }));
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(0), 16));
   vi.stubGlobal("cancelAnimationFrame", clearTimeout);
@@ -86,10 +84,7 @@ function findJump(node: unknown, label: string): (() => void) | undefined {
 }
 
 describe("scroll measurements with an idle React parent", () => {
-  it.each([
-    ["Personal Local", true], ["organization-local", true], ["cloud", undefined],
-  ] as const)("%s panel boundaries cancel latest motion and control following without user checkpoints", (_placement, scope) => {
-    hooks.scope = scope;
+  it("panel boundaries cancel latest motion and control following without user checkpoints", () => {
     window.matchMedia = () => ({ matches: false }) as MediaQueryList;
     const el = scroller(900);
     const { jumpToBottom } = useStickyBottom(el as unknown as HTMLElement, []);
@@ -109,8 +104,7 @@ describe("scroll measurements with an idle React parent", () => {
     expect(el.scrollTop).toBe(el.scrollHeight - el.clientHeight);
   });
 
-  it.each([true, undefined])("keyboard navigation follows user checkpoints and their pinned selection (local=%s)", local => {
-    hooks.scope = local;
+  it("keyboard navigation follows user checkpoints and their pinned selection", () => {
     const el = scroller(1800);
     const navigateRef = { current: null as ((direction: "previous" | "next" | "first" | "last") => boolean) | null };
     const props = {
@@ -137,8 +131,7 @@ describe("scroll measurements with an idle React parent", () => {
     expect(el.scrollTop).toBe(0);
   });
 
-  it.each([true, undefined])("Previous leads to the prompt of the answer being read, and Next stays below the last one (local=%s)", local => {
-    hooks.scope = local;
+  it("Previous leads to the prompt of the answer being read, and Next stays below the last one", () => {
     const el = scroller();
     el.scrollHeight = 5000;
     const navigateRef = { current: null as ((direction: "previous" | "next" | "first" | "last") => boolean) | null };
@@ -163,8 +156,7 @@ describe("scroll measurements with an idle React parent", () => {
     expect(el.scrollTop).toBe(1988);
   });
 
-  it.each([true, undefined])("a page key leaves a growing answer and sticks again at its end (local=%s)", local => {
-    hooks.scope = local;
+  it("a page key leaves a growing answer and sticks again at its end", () => {
     const el = scroller(1800), page = (direction: -1 | 1) => scrollChatByPage(el as unknown as HTMLElement, direction);
     useStickyBottom(el as unknown as HTMLElement, []); commit();
     page(-1);
@@ -189,7 +181,7 @@ describe("scroll measurements with an idle React parent", () => {
     expect(el.scrollTop).toBe(60);
   });
 
-  it.each(["Personal Local", "organization-local"])("%s follows 100 growth rounds without retaining no-op updaters", () => {
+  it("follows 100 growth rounds without retaining no-op updaters", () => {
     const el = scroller(1800);
     useStickyBottom(el as unknown as HTMLElement, []); commit();
     grow(el);
@@ -219,8 +211,7 @@ describe("scroll measurements with an idle React parent", () => {
   });
 
   describe("a button down on the text", () => {
-    const usePressed = (local: true | undefined, top = 1800) => {
-      hooks.scope = local;
+    const usePressed = (top = 1800) => {
       const el = scroller(top);
       useStickyBottom(el as unknown as HTMLElement, []); commit();
       const bottom = () => el.scrollHeight - el.clientHeight;
@@ -233,9 +224,9 @@ describe("scroll measurements with an idle React parent", () => {
 
     it.each([
       ["the button goes up", "pointerup"], ["the press is cancelled", "pointercancel"], ["the window loses focus", "blur"],
-    ].flatMap(([name, type]) => [[name, "Local", type, true], [name, "Cloud", type, undefined]] as const))(
-      "keeps the chat still while the answer grows, and catches up when %s (%s)", (_name, _place, type, local) => {
-        const { el, bottom, press, release } = usePressed(local);
+    ])(
+      "keeps the chat still while the answer grows, and catches up when %s", (_name, type) => {
+        const { el, bottom, press, release } = usePressed();
         press();
         grow(el, 80);
         expect(el.scrollTop).toBe(1800);
@@ -246,7 +237,7 @@ describe("scroll measurements with an idle React parent", () => {
       });
 
     it("stands still until the last finger is up, and follows on then", () => {
-      const { el, bottom } = usePressed(true);
+      const { el, bottom } = usePressed();
       const touch = (target: EventTarget, type: string, pointerId: number) =>
         target.dispatchEvent(Object.defineProperties(new Event(type), { target: { value: {} }, pointerId: { value: pointerId } }));
       touch(el, "pointerdown", 7);
@@ -261,7 +252,7 @@ describe("scroll measurements with an idle React parent", () => {
     });
 
     it("keeps following after a click", () => {
-      const { el, bottom, press, release, click } = usePressed(true);
+      const { el, bottom, press, release, click } = usePressed();
       press();
       grow(el, 5);
       release(); click();
@@ -271,7 +262,7 @@ describe("scroll measurements with an idle React parent", () => {
     });
 
     it("does not scroll for what the click itself opened", () => {
-      const { el, press, release, click } = usePressed(true);
+      const { el, press, release, click } = usePressed();
       press(); release(); click();
       el.scrollHeight += 400;
       for (const resize of resizes) resize();
@@ -281,7 +272,7 @@ describe("scroll measurements with an idle React parent", () => {
     });
 
     it("stays where the reader went when the drag scrolled up", () => {
-      const { el, press, release } = usePressed(true);
+      const { el, press, release } = usePressed();
       press();
       grow(el, 2);
       el.scrollTop = 900; el.dispatchEvent(new Event("scroll"));
@@ -291,7 +282,7 @@ describe("scroll measurements with an idle React parent", () => {
     });
 
     it("does not bring back a reader who was not at the end, nor a jump they stopped", () => {
-      const away = usePressed(true, 500);
+      const away = usePressed(500);
       away.el.dispatchEvent(new Event("scroll"));
       away.press(); grow(away.el, 3); away.release(); grow(away.el, 3);
       expect(away.el.scrollTop).toBe(500);
@@ -309,7 +300,7 @@ describe("scroll measurements with an idle React parent", () => {
     });
 
     it("follows on after a press on the scroll bar, whose release is never told", () => {
-      const { el, bottom, press } = usePressed(true);
+      const { el, bottom, press } = usePressed();
       press(el);
       vi.advanceTimersByTime(16);
       grow(el, 3);
@@ -317,7 +308,7 @@ describe("scroll measurements with an idle React parent", () => {
     });
 
     it("notices a release it was not told of, and leaves nothing behind", () => {
-      const { el, bottom, press } = usePressed(true);
+      const { el, bottom, press } = usePressed();
       press();
       grow(el, 3);
       window.dispatchEvent(Object.assign(new Event("pointermove"), { buttons: 1 }));
@@ -334,7 +325,7 @@ describe("scroll measurements with an idle React parent", () => {
     });
   });
 
-  it.each(["Personal Local", "organization-local"])("%s checkpoint measurements dispatch only a changed region", () => {
+  it("checkpoint measurements dispatch only a changed region", () => {
     const el = scroller();
     const recomputeRef = { current: null as (() => void) | null };
     CheckpointRail({ scrollEl: el as unknown as HTMLElement,
@@ -348,13 +339,6 @@ describe("scroll measurements with an idle React parent", () => {
     expect(hooks.writes.mock.calls.map(([value]) => typeof value === "function" ? value(0) : value)).toEqual([1, 0]);
   });
 
-  it("preserves default/cloud measurement dispatches", () => {
-    hooks.scope = undefined;
-    const el = scroller(1800);
-    useStickyBottom(el as unknown as HTMLElement, []); commit(); grow(el);
-    expect(hooks.writes).toHaveBeenCalledTimes(100);
-  });
-
   it("remembers a clicked checkpoint while measurements run before another render", () => {
     const el = scroller();
     const tree = CheckpointRail({ scrollEl: el as unknown as HTMLElement,
@@ -365,15 +349,5 @@ describe("scroll measurements with an idle React parent", () => {
     expect(hooks.writes).toHaveBeenLastCalledWith(1);
     el.dispatchEvent(new Event("wheel")); el.scrollTop = 0; grow(el);
     expect(hooks.writes.mock.calls.map(([value]) => typeof value === "function" ? value(0) : value)).toEqual([1, 0]);
-  });
-
-  it("preserves default/cloud checkpoint dispatches", () => {
-    hooks.scope = undefined;
-    const el = scroller();
-    CheckpointRail({ scrollEl: el as unknown as HTMLElement,
-      checkpoints: [0, 1].map(index => ({ id: `prompt-${index}`, text: `Prompt ${index}` })),
-      bottomSpacerPx: 0, onBottomSpacerChange: vi.fn() });
-    commit(); grow(el);
-    expect(hooks.writes).toHaveBeenCalledTimes(100);
   });
 });

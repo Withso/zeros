@@ -46,7 +46,9 @@ const agents = [
     description: "",
   },
 ];
-const folder = "/fixture/stream/local";
+/** `?place=cloud`: the same chat in a cloud workspace. */
+const folder = new URLSearchParams(location.search).get("place") === "cloud"
+  ? "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" : "/fixture/stream/local";
 const chats = ["A", "B"].map((name) => ({
   id: `stream-${name}`,
   folder,
