@@ -5,11 +5,12 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { addExchangeList, exchangeList, waitingFile, type ExchangeFile } from "../../../../../../scripts/internal-release/exchange-files.mjs";
 import { issuerList, signRelease, signStandalone } from "../../../../../../scripts/internal-release/sign.mjs";
 import { startFile } from "../../../../../../scripts/internal-release/standalone.mjs";
 import { windowsProgram } from "../../../../../../scripts/internal-release/windows-program.mjs";
+import { startExchanges } from "../exchange-schedule";
 import { prepareWindowsWorker, tryInstallation } from "../installation-exchange";
 import { hostProfileLayout } from "../profile";
 import { acquireHostProfileLock } from "../profile-lock";
@@ -226,6 +227,31 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
   };
   afterEach(() => { for (const { end } of computers) end(); });
   afterAll(() => { for (const { home } of computers) fs.rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); });
+
+  it("brings the files, starts its worker from copies of its own, and clears those away once all is done", async () => {
+    const pc = ready(), launch = vi.fn(), asked: string[] = [];
+    for (const name of left(pc.root)) fs.rmSync(join(pc.root, name));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const look = async () => {
+      const load = async () => async (name: string) => { asked.push(name); return fs.readFileSync(join(pc.second, name)); };
+      const stop = startExchanges({ installation: { root: pc.root, version: 8 } as never, idle: () => true, quiet: async () => true, managed: () => true }, load, launch, { run: () => ({ status: 0, stdout: "" }) as never });
+      await vi.advanceTimersByTimeAsync(60_000);
+      return stop;
+    };
+    let stop = await look();
+    await vi.waitFor(() => { expect(launch).toHaveBeenCalled(); }, { timeout: 30_000 });
+    stop?.();
+    expect(launch.mock.calls).toEqual([[pc.slot("worker-node"), pc.slot("worker-program"), "--exchange-installation"]]);
+    expect(asked).toEqual(["release.json", "node.exe", "manager.cjs", "zeros-start.exe", "NODE-LICENSE", "zeros.cmd", "bootstrap.json"]);
+    expect([pc.digests(), hash(pc.slot("worker-node"))]).toEqual([pc.old, pc.next[0]]);
+    expect(pc.worker("--exchange-installation", "--supervise")).toMatchObject({ status: 0 });
+    expect(pc.digests()).toEqual(pc.next);
+    stop = await look();
+    await vi.waitFor(() => { expect(left(pc.root)).toEqual([]); }, { timeout: 30_000 });
+    stop?.();
+    expect([launch.mock.calls.length, asked.length]).toEqual([1, 7]);
+  });
 
   const SAY = ["say", "3", "x y&z", "100%"];
   it.each(["stopped", "1", "2", "3", "4", "5", "6", "7", "before start"].map((point, i) => [point, (["cmd", "powershell"] as const)[i % 2]!, (["cmd", "powershell"] as const)[(i + 1) % 2]!] as const))(
