@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { GithubTemporaryError } from "../github-availability.js";
 import { BoatCloudV2Compute, type CloudV2Compute } from "./boat.js";
 import { cloudV2SandboxName } from "./resource-names.js";
-import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle, checkoutWarmupCommand, deliverWorkerTokenCommand, type CloudV2LifecycleDeps } from "./lifecycle.js";
+import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle, checkoutWarmupCommand, deliverWorkerTokenCommand, wakeWorkerCommand, type CloudV2LifecycleDeps } from "./lifecycle.js";
 import { installRuntimeCommand } from "./runtime.js";
 import type { CloudV2CheckpointFork, CloudV2CheckpointRetry, CloudV2Workspace, CloudV2LifecycleWorkspace } from "./store.js";
 import { generateKeyPairSync } from "node:crypto";
@@ -55,7 +55,7 @@ function vmCommands(f: { compute: CloudV2Compute }, overrides: { checkpoint?: st
 }
 const vmCommand = (f: { compute: CloudV2Compute }, marker: string) => vi.mocked(f.compute.exec).mock.calls.find(([, command]) => command.includes(marker));
 
-function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { fastWake?: boolean; sleep?: (ms: number) => Promise<void>; snapshot?: string | null; prune?: string[]; stock?: true; checkout?: true; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
+function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { fastWake?: boolean; portKeyVersion?: number; assertExecution?: CloudV2LifecycleDeps["assertExecution"]; sleep?: (ms: number) => Promise<void>; snapshot?: string | null; prune?: string[]; stock?: true; checkout?: true; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
   checkpoints?: ReturnType<typeof checkpointsFake>; remoteHead?: CloudV2LifecycleDeps["remoteHead"]; githubToken?: CloudV2LifecycleDeps["githubToken"]; uploadHorizon?: string;
   retention?: boolean; checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
   runtimeForWorkspace?: CloudV2LifecycleDeps["runtimeForWorkspace"]; bootEnv?: CloudV2LifecycleDeps["bootEnv"]; builds?: CloudV2LifecycleDeps["builds"]; recovery?: CloudV2LifecycleDeps["recovery"];
@@ -147,6 +147,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
   const lifecycle = new CloudV2Lifecycle({
     ...(options.recovery ? { recovery: options.recovery } : {}),
     store, compute, now: options.now ?? (() => NOW), sleep: options.sleep ?? (async () => {}), fastWake: options.fastWake === true,
+    ...(options.portKeyVersion ? { portKeyVersion: options.portKeyVersion } : {}), ...(options.assertExecution ? { assertExecution: options.assertExecution } : {}),
     ...(options.retention ? { retention: true } : {}),
     ...(options.checkpointRetry ? { checkpointRetry: true } : {}),
     ...(options.checkpointRetry || options.logs ? { logger: { warn: (line: string) => logs.warn.push(line), error: (line: string) => logs.error.push(line) } } : {}),
@@ -1134,7 +1135,7 @@ describe("cloud v2 lifecycle", () => {
       expect(await sent("creating", {}, true)).toEqual(today);
       expect((await sent("starting", restoring, true)).signIn).toBe(today.signIn);
       expect(await sent("starting", woken, true)).toEqual({ install: installRuntimeCommand(runtime, { restart: false, watchdog: "later" }),
-        signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }, { watchdog: true }) });
+        signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }, { watchdog: true, number: "5" }) });
     });
 
     it("logs that an earlier start did not finish switching its services on", async () => {
@@ -1159,6 +1160,141 @@ describe("cloud v2 lifecycle", () => {
       await f.lifecycle.tick();
       expect(command(f, 0)).not.toContain(`/opt/zeros/runtime/${PREVIOUS}`);
       expect(f.compute.execLong).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("a wake's one command", () => {
+    const PIN = "b".repeat(64), PREVIOUS = "c".repeat(64);
+    const on = { fastWake: true, portKeyVersion: 3 } as const;
+    const kind = (text: string) => text.includes("zeros-wake-") ? "one command" : text.includes("restart zeros-worker.service") ? "sign-in"
+      : text.includes("worker-auth.json") ? "install" : text.includes("zeros-submodules-held") ? "submodules" : "other";
+    const kinds = (f: ReturnType<typeof setup>) => vi.mocked(f.compute.exec).mock.calls.map(([, text]) => kind(text));
+    /** A machine that answers the one command with `answer`. */
+    const answering = (f: ReturnType<typeof setup>, answer: Partial<{ exitCode: number; stdout: string; timedOut: boolean }> = {}) =>
+      vi.mocked(f.compute.exec).mockImplementation(async (_id, text) => ({ exitCode: 0, timedOut: false, stdout: "",
+        ...(kind(text) === "one command" ? { stdout: "zeros-wake-started-pin\n", ...answer } : {}) }));
+    const woken = { boatSandboxId: "bx_test", stopGeneration: "7" };
+
+    it("checks the right to start, then makes the sign-in, then sends it, and leaves the address alone", async () => {
+      const order: string[] = [], note = <T>(name: string, value: T) => async () => { order.push(name); return value; };
+      const f = setup([workspace("starting", woken)], { ...on, previousRuntimeSha256: PREVIOUS, commandWaits: note("command waits", false),
+        authorizeWorkspace: note("authorize", undefined), assertExecution: note("assert", undefined) });
+      vi.mocked(f.compute.resume).mockImplementation(note("resume", undefined));
+      vi.mocked(f.store.rotateWorkerToken).mockImplementation(note("sign-in", token) as never);
+      vi.mocked(f.compute.exec).mockImplementation(async (_id, text) => { order.push(kind(text)); return { exitCode: 0, stdout: "zeros-wake-started-pin\n", timedOut: false }; });
+      await f.lifecycle.tick();
+      expect(order).toEqual(["resume", "command waits", "authorize", "sign-in", "assert", "one command", "assert"]);
+      expect(f.store.rotateWorkerToken).toHaveBeenCalledExactlyOnceWith(WS, { state: "starting", sandboxId: "bx_test", stopGeneration: "7", first: { portKeyVersion: 3 } });
+      expect(f.compute.exec).toHaveBeenCalledExactlyOnceWith("bx_test", wakeWorkerCommand({ token, number: "14", sha256: PIN, publicKeys, watchdog: false,
+        bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS },
+        kept: { sha256: PREVIOUS, bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } } }), 120);
+      expect(f.compute.hostPort).not.toHaveBeenCalled();
+      expect(f.store.setWorkerRoute).not.toHaveBeenCalled();
+      expect(f.store.defer).toHaveBeenLastCalledWith(WS, "starting", 30_000);
+    });
+
+    it("stages the release after a start of the one before, and records which one runs", async () => {
+      const timing = vi.fn(), f = setup([workspace("starting", woken)], { ...on, previousRuntimeSha256: PREVIOUS, timing });
+      answering(f, { stdout: "zeros-wake-started-kept\n" });
+      await f.lifecycle.tick();
+      expect(kinds(f)).toEqual(["one command"]);
+      await vi.waitFor(() => expect(f.compute.execLong).toHaveBeenCalledWith("bx_test", expect.stringContaining(`/opt/zeros/runtime/${PIN}`), 300));
+      expect(timing.mock.calls.map(([record]) => record)).toContainEqual(expect.objectContaining({ phase: "token_delivery", runtimeKept: true }));
+      expect(timing.mock.calls.map(([record]) => record.phase)).not.toContain("runtime_install");
+    });
+
+    it.each([
+      ["the runtime is not in place", { stdout: "zeros-wake-install\n" }],
+      ["a later sign-in is there", { stdout: "zeros-wake-late\n" }],
+      ["the command fails", { exitCode: 1, stdout: "" }],
+      ["the command runs out of time", { exitCode: -1, stdout: "", timedOut: true }],
+    ])("takes the two commands in the same step when %s, with a new check and a new sign-in", async (_name, answer) => {
+      const authorizeWorkspace = vi.fn(async () => {}), timing = vi.fn();
+      const f = setup([workspace("starting", woken)], { ...on, authorizeWorkspace, timing });
+      answering(f, answer);
+      await f.lifecycle.tick();
+      expect(kinds(f)).toEqual(["one command", "install", "sign-in"]);
+      expect(authorizeWorkspace).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(f.store.rotateWorkerToken).mock.calls.map(([, delivery]) => "first" in delivery!)).toEqual([true, false]);
+      expect(f.compute.hostPort).toHaveBeenCalledOnce();
+      const [, , signIn] = vi.mocked(f.compute.exec).mock.calls;
+      // Always the higher number, so the first command can never follow it.
+      expect(signIn![1]).toContain("printf '%s\\n' 15 >");
+      // Only the sign-in that was delivered counts as one.
+      expect(timing.mock.calls.map(([record]) => record.phase)).toEqual(["boat_resume", "runtime_install", "runtime_install", "protected_route", "token_delivery", "total"]);
+    });
+
+    it("leaves a step whose answers were all lost to the next one, which takes the two commands", async () => {
+      const f = setup([workspace("starting", woken)], on);
+      vi.mocked(f.compute.exec).mockRejectedValue(new Error("the answer got lost"));
+      await f.lifecycle.tick();
+      expect(kinds(f)).toEqual(Array(6).fill("one command"));
+      expect(new Set(vi.mocked(f.compute.exec).mock.calls.map(([, text]) => text)).size).toBe(1);
+      expect(f.store.rotateWorkerToken).toHaveBeenCalledOnce();
+      expect(f.store.defer).toHaveBeenLastCalledWith(WS, "starting", 10_000, { failure: true });
+      const next = setup([workspace("starting", { ...woken, attempts: 2 })], on);
+      await next.lifecycle.tick();
+      expect(kinds(next)).toEqual(["install", "sign-in"]);
+    });
+
+    it("takes the two commands when this start has a sign-in already, or its machine no address", async () => {
+      const f = setup([workspace("starting", woken)], on);
+      vi.mocked(f.store.rotateWorkerToken).mockResolvedValueOnce(null);
+      await f.lifecycle.tick();
+      expect(kinds(f)).toEqual(["install", "sign-in"]);
+      expect(f.compute.hostPort).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ["the switch is off", { portKeyVersion: 3 }, {}],
+      ["no key for addresses is set", { fastWake: true }, {}],
+      ["an archive removed its environment files", { ...on, checkpoints: true }, { archiveScrub: "backup", checkpoint: SAVED }],
+      ["an archive found nothing to remove", on, { archiveScrub: "clean" }],
+      ["parts of a submodule are held back", { ...on, checkouts: true }, { submodulesUnrestored: [{ position: 0, path: "lib", held: [], reason: "checkout_failed" }] }],
+      ["a restore is under way", { ...on, checkpoints: true }, { restorePending: true, restoreAttempt: PENDING, restoreCreate: RECORDED, checkpoint: SAVED }],
+      ["it moves to another way of working", on, { executionTransitionId: "77777777-7777-4777-8777-777777777777" }],
+      ["a recovery owns the start", on, { recoveryAttemptId: "88888888-8888-4888-8888-888888888888" }],
+      ["an earlier try of this start failed", on, { attempts: 2 }],
+    ] as [string, Record<string, unknown>, Record<string, unknown>][])("keeps the two commands and the question for the address when %s", async (_name, options, extra) => {
+      const f = setup([workspace("starting", { ...woken, ...extra } as never)], { ...options, ...(options.checkpoints ? { checkpoints: checkpointsFake() } : {}),
+        ...(options.checkouts ? { checkouts: async () => ({ repositories: [], submodules: [] }) } : {}) } as never);
+      vmCommands(f);
+      await f.lifecycle.tick();
+      expect(kinds(f)).not.toContain("one command");
+      expect(kinds(f)).toEqual(expect.arrayContaining(["install", "sign-in"]));
+      expect(f.compute.hostPort).toHaveBeenCalled();
+      expect(vi.mocked(f.store.rotateWorkerToken).mock.calls.every(([, delivery]) => !("first" in delivery!))).toBe(true);
+    });
+
+    it("keeps today's commands for a new workspace, and for one whose machine is gone", async () => {
+      const created = setup([workspace("creating")], on);
+      await created.lifecycle.tick();
+      expect(kinds(created)).not.toContain("one command");
+      const lost = setup([workspace("starting", { ...woken, checkpoint: SAVED })], { ...on, checkpoints: checkpointsFake() });
+      vi.mocked(lost.compute.resume).mockRejectedValue(new BoatSnapshotExpiredError());
+      vmCommands(lost);
+      await lost.lifecycle.tick(); await lost.lifecycle.tick();
+      expect(kinds(lost)).not.toContain("one command");
+    });
+
+    it("asks the provider two things in a plain wake, and four without the switch, beside the label", async () => {
+      const wake = async (options: Parameters<typeof setup>[1]) => {
+        const asked: string[] = [], f = setup([workspace("starting", woken)], options);
+        const request = async (path: string, init: { method?: string; body?: { command?: string } } = {}) => {
+          asked.push(`${init.method} ${path.replace("/sandboxes/bx_test", "") || "/"}`);
+          if (path.endsWith("/commands")) return { exitCode: 0, stdout: init.body!.command!.includes("zeros-wake-") ? "zeros-wake-started-pin\n" : "" };
+          if (path.endsWith("/host")) return { url: "https://fixture-41783.on.boat.dev/?_token=synthetic-port-token", access: "private", isProtected: true, localhost: true };
+          return { sandbox: { id: "bx_test", labels: { "zeros-kind": "workspace" } } };
+        };
+        const boat = new BoatCloudV2Compute({ request } as never, undefined, undefined, { channel: "alpha" });
+        const lifecycle = new CloudV2Lifecycle({ ...(f.lifecycle as unknown as { deps: CloudV2LifecycleDeps }).deps, compute: boat });
+        await lifecycle.tick();
+        expect(f.store.defer).toHaveBeenLastCalledWith(WS, "starting", 30_000);
+        return asked.sort();
+      };
+      const label = "GET /";
+      expect(await wake({})).toEqual([label, "POST /commands", "POST /commands", "POST /host", "POST /resume"]);
+      expect(await wake(on)).toEqual([label, "POST /commands", "POST /resume"]);
     });
   });
 
