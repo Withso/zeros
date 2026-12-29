@@ -157,8 +157,7 @@ database("start records", () => {
     expect(await read()).toMatchObject([{ result: "replaced", unknown_steps: true }]);
   });
 
-  it.each(["token_delivery", "runtime_install"])("keeps samples on the first %s and the right boot across an early reply", async phase => {
-    const boot = randomUUID();
+  async function startWake() {
     await create(); await deliver();
     await store.transition(id, ["creating"], "running");
     await store.transition(id, ["running"], "stopping");
@@ -167,6 +166,25 @@ database("start records", () => {
     await deliver();
     const w = (await store.claimPending(1, 0))[0]!;
     records.begin(w);
+    return w;
+  }
+
+  it.each([300_000, 300_001, 10_800_000])("accepts a loaded sample only through five minutes after asking (%i ms)", async ms => {
+    const w = await startWake();
+    const boot = randomUUID(), token = await store.rotateWorkerToken(id);
+    await store.acceptWorkerHello(token, boot);
+    await deliver();
+    records.workerLoaded(id, boot, { loadedMs: 320 }, w.startRequestedAt! + ms);
+    await records.drain();
+    const row = (await read()).at(-1);
+    expect(warn).not.toHaveBeenCalled();
+    expect(row.result).toBe("ready");
+    expect(row.steps.worker_hello?.loaded).toEqual(ms <= 300_000 ? { loadedMs: 320 } : undefined);
+  });
+
+  it.each(["token_delivery", "runtime_install"])("keeps samples on the first %s and the right boot across an early reply", async phase => {
+    const boot = randomUUID();
+    const w = await startWake();
     records.phase(w, "token_delivery");
     records.commandPressure(w, "zeros-psi-before-io-full-2\nzeros-psi-after-io-full-44\nnot saved");
     if (phase === "runtime_install") {

@@ -88,14 +88,15 @@ export class CloudStartRecords {
     if (s?.delivering) s.pressure = commandPressure(stdout);
   }
   /** The boot can report before the command returns, or after a different server closed the record. */
-  workerLoaded(id: string, boot: string, sample: z.infer<typeof WorkerLoaded>) {
+  workerLoaded(id: string, boot: string, sample: z.infer<typeof WorkerLoaded>, at = Date.now()) {
     this.queue(id, () => withSystemTx(this.pool, tx => tx.query(
       `UPDATE cloud_v2_start_records r SET steps=jsonb_set(r.steps,'{worker_hello}',
          coalesce(r.steps->'worker_hello','{}') || jsonb_build_object('loaded',$3::jsonb))
        FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.worker_boot_id=$2 AND w.state='running'
          AND w.id=r.workspace_id AND w.start_requested_at=r.asked_at AND r.kind IN ('wake','warm_wake')
+         AND $4::timestamptz BETWEEN r.asked_at AND r.asked_at + interval '5 minutes'
          AND r.maintenance_attempt IS NULL AND r.steps#>'{worker_hello,loaded}' IS NULL`,
-      [id, boot, JSON.stringify(sample)])));
+      [id, boot, JSON.stringify(sample), new Date(at)])));
   }
   runtime(w: Workspace, sha: string | undefined) {
     const s = this.find(w);
