@@ -61,7 +61,29 @@ public data class DetailsFailure(
     /** It can still run, so it only has to be started again, whatever the usual advice for [code] is. */
     val isRecoverable: Boolean,
     val isTeamWorkspace: Boolean = false,
-)
+) {
+    internal companion object {
+        fun of(workspace: Workspace): DetailsFailure {
+            val canStart = workspace.recoverable == true || workspace.state.known == WorkspaceState.Stopped
+            return DetailsFailure(
+                code = workspace.errorCode,
+                isRecoverable = canStart && workspace.errorCode !in RETRIED,
+                // Shared execution carries canExecute even for a read-only viewer.
+                isTeamWorkspace = workspace.canExecute != null && workspace.privateOwnerUserId == null,
+            )
+        }
+
+        /** Why the last start of a workspace that sleeps or failed didn't work. Null where the server doesn't say. */
+        fun ofStart(workspace: Workspace): DetailsFailure? {
+            val state = workspace.state.known
+            // An ordinary stop keeps an older code, and trouble with the connection from while it ran is no failed start.
+            val isStart =
+                state == WorkspaceState.Failed ||
+                    (state == WorkspaceState.Stopped && workspace.errorCode != "live_connection_unavailable")
+            return if (isStart && workspace.errorCode != null) of(workspace) else null
+        }
+    }
+}
 
 /** What the details of a workspace say. All of it stands in its document, so they open while it sleeps too. */
 public data class Details(
@@ -90,13 +112,7 @@ public data class Details(
                 name = workspace.title ?: workspace.name,
                 repositories = repositories(workspace),
                 state = state,
-                failure =
-                    DetailsFailure(
-                        code = workspace.errorCode,
-                        isRecoverable = workspace.recoverable == true && workspace.errorCode !in RETRIED,
-                        // Shared execution carries canExecute even for a read-only viewer.
-                        isTeamWorkspace = workspace.canExecute != null && workspace.privateOwnerUserId == null,
-                    ).takeIf { state == DetailsState.Failed },
+                failure = DetailsFailure.of(workspace).takeIf { state == DetailsState.Failed },
                 makerId = makerId,
                 isMine = makerId == viewerId,
                 madeAt = instant(workspace.createdAt),

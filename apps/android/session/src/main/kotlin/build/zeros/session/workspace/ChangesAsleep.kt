@@ -65,8 +65,9 @@ public fun WorkspaceAsleep(
             wakefulness == Wakefulness.Failed -> R.string.chat_try_again
             else -> R.string.workspace_start
         }
+    val reason = if (wakefulness == Wakefulness.Asleep || wakefulness == Wakefulness.Failed) startFailure() else null
     PageQuiet(
-        text = stringResource(line),
+        text = reason ?: stringResource(line),
         modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
         action = action?.let { stringResource(it) },
         busy = isComing,

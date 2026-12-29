@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ProvidableCompositionLocal
@@ -15,12 +17,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.R
 import build.zeros.core.changes.Wakefulness
@@ -76,11 +80,16 @@ public fun SleepingLine(
     }
 }
 
-/** Right above the message field: the button that wakes the workspace, and that it wakes. */
+/**
+ * Right above the message field: the button that wakes the workspace, that it wakes, and why it didn't. [state] is the
+ * [WorkspaceSleep.button].
+ */
 @Composable
-public fun WakeRow() {
-    val sleep = LocalWorkspaceSleep.current ?: return
-    val state = sleep.button.collectAsState().value ?: return
+public fun WakeRow(
+    state: Wakefulness,
+    reason: String?,
+    onWake: () -> Unit,
+) {
     Column(
         // One height for the button and the words, so nothing moves from the tap until the workspace runs.
         Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(bottom = 8.dp),
@@ -88,20 +97,37 @@ public fun WakeRow() {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         when (state) {
-            Wakefulness.Starting -> WakeWords(R.string.composer_wake_waiting)
-            Wakefulness.Failed -> WakeWords(R.string.composer_start_failed)
-            else -> Unit
+            Wakefulness.Starting -> {
+                WakeWords(stringResource(R.string.composer_wake_waiting), ZerosColors.fg2)
+            }
+
+            Wakefulness.Failed, Wakefulness.Closed -> {
+                WakeWords(reason ?: stringResource(R.string.composer_start_failed), ZerosColors.redText)
+            }
+
+            else -> {}
         }
-        if (state != Wakefulness.Starting) ZerosSmallButton(stringResource(R.string.composer_wake), sleep::start)
+        if (state == Wakefulness.Asleep || state == Wakefulness.Failed) {
+            ZerosSmallButton(stringResource(R.string.composer_wake), onWake)
+        }
     }
 }
 
+/** With large type a long reason scrolls, so the button and the message field stay in sight. */
 @Composable
-private fun WakeWords(words: Int) {
+private fun WakeWords(
+    words: String,
+    color: Color,
+) {
     Text(
-        stringResource(words),
-        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        ZerosColors.fg2,
+        words,
+        Modifier
+            .padding(horizontal = 16.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .heightIn(max = 150.dp)
+            .verticalScroll(rememberScrollState()),
+        color,
+        textAlign = TextAlign.Center,
         style = ZerosType.text,
     )
 }
