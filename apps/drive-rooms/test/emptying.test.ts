@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, it, expect } from "vitest";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { request } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import { ed25519 } from "@noble/curves/ed25519.js";
@@ -57,7 +59,7 @@ it("requires the separate signed command and a closed room before touching conte
   const files = await h.bucket();
   expect(await files.head(object)).toBeNull();
   expect(await (await files.get(neighbor))!.text()).toBe("other");
-  expect(await h.inspect(drive).remaining()).toEqual({ tables: [], keys: ["closed"], alarm: null });
+  expect(await h.inspect(drive).remaining()).toEqual({ tables: [], keys: ["closed"], alarm: expect.any(Number) });
 }, 30000);
 it("does not publish or leave behind an upload that finishes after emptying", async () => {
   const drive = "uploading",
@@ -117,4 +119,48 @@ it("walks every page of an expired prefix, even after a lost page reply", async 
   expect(await command(drive, "objects")).toBe(204);
   expect(await command(drive, "room")).toBe(204);
   expect((await (await h.bucket()).list()).objects).toHaveLength(0);
+}, 30000);
+
+it("removes text bytes from SQLite and keeps the room closed across restart", async () => {
+  const drive = "trace",
+    c = await connect(h, drive, "mac");
+  const texts = Array.from({ length: 20 }, () => randomUUID());
+  c.send("save", { entries: texts.map((text, i) => entry("file" + i, text + " " + "x".repeat(3000))) });
+  expect((await c.next("answers")).answers).toHaveLength(20);
+  function retained() {
+    const files = readdirSync(h.root, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith(".sqlite") || file.endsWith(".sqlite-wal"))
+      .map((file) => readFileSync(join(h.root, file)));
+    return texts.filter((text) => files.some((file) => file.includes(text))).length;
+  }
+  await h.replace();
+  expect(retained()).toBe(texts.length);
+  for (const step of ["close", "objects", "room"]) expect(await command(drive, step)).toBe(204);
+  await h.replace();
+  expect((await h.upgrade(drive, c.token)).status).toBe(403);
+  expect(retained()).toBe(0);
+}, 30000);
+it("rechecks after a pack lands late and reschedules an early alarm", async () => {
+  const drive = "packing",
+    c = await connect(h, drive, "mac"),
+    room = h.inspect(drive);
+  c.send("save", { entries: [entry("a", "still packing")] });
+  await c.next("answers");
+  await room.inject("pause-put");
+  const night = room.night(Date.now() + 2 * 86400000).catch(() => {});
+  await expect.poll(() => room.waiting()).toBe(true);
+  for (const step of ["close", "objects", "room"]) expect(await command(drive, step)).toBe(204);
+  await night;
+  const pack = drive + "/packs/late";
+  await (await h.bucket()).put(pack, "still packing");
+  await h.replace();
+  const after = h.inspect(drive);
+  const alarm = (await after.remaining()).alarm;
+  expect(alarm).not.toBeNull();
+  await after.fireAlarm(alarm! - 1);
+  expect((await after.remaining()).alarm).toBe(alarm);
+  expect(await (await h.bucket()).head(pack)).not.toBeNull();
+  await after.fireAlarm(alarm!);
+  expect(await (await h.bucket()).head(pack)).toBeNull();
+  expect(await after.remaining()).toEqual({ tables: [], keys: ["closed"], alarm: null });
 }, 30000);

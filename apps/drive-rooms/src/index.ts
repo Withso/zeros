@@ -5,7 +5,7 @@ import type { Operation } from "@zeros/protocol/drive/rules";
 import { Storage, limits, content, type Sweep, type Start } from "./storage";
 import { maxTicket, removal, spaceChange, verify, type Ticket } from "./ticket";
 
-import { deletePage, empty, wipeRoom } from "./emptying";
+import { deletePage, empty } from "./emptying";
 import { Cleaning } from "./cleaning";
 import { Organization } from "./organization";
 import { inline, NeedObject, Objects, type Slice, transfer } from "./objects";
@@ -117,13 +117,11 @@ export class Room extends DurableObject<Env> {
   isClosed(org?: string) {
     return !!this.closed && (!org || this.closed.org === org);
   }
-  async seal(org: string, drive: string) {
+  async seal(org: string) {
     if (this.closed) return this.isClosed(org);
     const state = this.ctx.storage.kv.get<{ account: { org: string } }>("account");
     if (state && state.account.org !== org) return false;
-    // PUTs in the front Worker can outlive the room. Keep an address
-    // for one last pass if a writer might still have been in flight.
-    this.closed = { org, late: this.uploads.next !== Infinity || this.fetching > 0 ? drive : undefined };
+    this.closed = { org };
     this.ctx.storage.kv.put("closed", this.closed);
     clearTimeout(this.wake);
     for (const ws of this.ctx.getWebSockets()) ws.close(4003, "removed");
@@ -131,15 +129,17 @@ export class Room extends DurableObject<Env> {
     this.ctx.abort("Drive permanently closed");
     return true;
   }
-  async wipe() {
+  async wipe(drive: string) {
     if (!this.closed) throw Error("Drive open");
-    await this.ctx.storage.deleteAlarm();
-    wipeRoom(this.ctx.storage);
-    if (this.closed.late) {
-      this.closed.checkAt = Date.now() + 86400000;
-      this.ctx.storage.kv.put("closed", this.closed);
-      await this.ctx.storage.setAlarm(this.closed.checkAt);
-    }
+    const storage = this.ctx.storage;
+    // A pack, merge or upload can still reach R2 after the last LIST.
+    const checkAt = this.closed.checkAt ?? Date.now() + 86400000;
+    this.closed = { org: this.closed.org, late: drive, checkAt };
+    // Keep both writes in the same storage turn. Never yield between
+    // removing all SQLite pages and restoring the permanent fence.
+    const wiped = storage.deleteAll();
+    storage.kv.put("closed", this.closed);
+    await Promise.all([wiped, storage.setAlarm(checkAt)]);
   }
   protected wake?: ReturnType<typeof setTimeout>;
   private total = 0;
@@ -310,8 +310,9 @@ export class Room extends DurableObject<Env> {
   protected async runAlarm(now: number) {
     if (this.closed) {
       const { late, checkAt, org } = this.closed;
-      if (!late || !checkAt || checkAt > now) return;
+      if (!late || !checkAt) return;
       const storage = this.ctx.storage;
+      if (checkAt > now) return storage.setAlarm(checkAt);
       await storage.setAlarm(now + 86400000);
       if (this.bucket && (await deletePage(this.bucket, late))) {
         this.closed = { org };

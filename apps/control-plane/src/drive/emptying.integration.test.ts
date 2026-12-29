@@ -166,7 +166,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("permanent Drive removal", () =>
         const files = await h.bucket();
         expect((await files.list()).objects).toHaveLength(1);
         expect(Buffer.from(await (await files.get(neighbor + "/packs/two")).arrayBuffer())).toEqual(value);
-        expect(await h.inspect(id).remaining()).toEqual({ tables: [], keys: ["closed"], alarm: null });
+        expect(await h.inspect(id).remaining()).toEqual({ tables: [], keys: ["closed"], alarm: expect.any(Number) });
       } finally {
         await h.close();
       }
@@ -187,6 +187,87 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("permanent Drive removal", () =>
     } finally {
       log.mockRestore();
     }
+  });
+  async function expired(count: number) {
+    return (
+      await pool.query<{ id: string }>(
+        `INSERT INTO drives(org_id,kind,deleted_at,purge_after)
+      SELECT $1,'project',now()-interval '31 days',now()-interval '1 day' FROM generate_series(1,$2::int) RETURNING id`,
+        [org, count],
+      )
+    ).rows.map((d) => d.id);
+  }
+  it.each([0, 10])(
+    "lets the brake expire after seven nights even with %i more due during the pause",
+    async (second) => {
+      await pool.query("INSERT INTO drives(org_id,kind) SELECT $1,'bot' FROM generate_series(1,14)", [org]);
+      const ids = await expired(6);
+      const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        for (let day = 0; day < 7; day++) {
+          if (day === 3) ids.push(...(await expired(second)));
+          expect(await claimNight(pool)).toHaveLength(0);
+          // Move each saved night back one day, oldest first, without
+          // removing the pause or advancing the real database clock.
+          await pool.query(`DO $$ DECLARE n date; BEGIN
+          FOR n IN SELECT night FROM drive_emptying_nights ORDER BY night LOOP
+            UPDATE drive_emptying_nights SET night=n-1 WHERE night=n;
+          END LOOP; END $$`);
+        }
+        const worker = new DriveEmptying(
+          pool,
+          { key: Buffer.alloc(32), origin: "http://127.0.0.1" },
+          async () => new Response(null, { status: 204 }),
+        );
+        await worker.night();
+        expect((await pool.query("SELECT 1 FROM drives WHERE id=ANY($1::uuid[])", [ids])).rowCount).toBe(0);
+        expect((await pool.query("SELECT 1 FROM drives")).rowCount).toBe(14);
+        expect((await pool.query("SELECT 1 FROM drive_emptying_due")).rowCount).toBe(0);
+        expect(log).toHaveBeenCalledExactlyOnceWith("[drive] emptying paused", { due: 6, total: 20 });
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+  it("gives new jobs a turn past twenty failures", async () => {
+    await pool.query("INSERT INTO drives(org_id,kind) SELECT $1,'bot' FROM generate_series(1,180)", [org]);
+    await expired(20);
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const bad = new DriveEmptying(
+        pool,
+        { key: Buffer.alloc(32), origin: "http://127.0.0.1" },
+        async () => new Response(null, { status: 503 }),
+      );
+      await bad.night();
+      const fresh = await expired(10);
+      await tomorrow();
+      const jobs = await claimNight(pool);
+      expect(jobs).toHaveLength(20);
+      expect(jobs.map((j) => j.drive_id)).toEqual(expect.arrayContaining(fresh));
+    } finally {
+      log.mockRestore();
+    }
+  });
+  it("rechecks a duplicate job and claims its neighbours too", async () => {
+    const ids = await expired(2);
+    await pool.query("INSERT INTO drive_emptyings(drive_id,org_id) VALUES($1,$2)", [ids[0], org]);
+    expect((await claimNight(pool)).map((j) => j.drive_id).sort()).toEqual(ids.sort());
+    expect((await pool.query("SELECT 1 FROM drives WHERE emptying_at IS NOT NULL")).rowCount).toBe(2);
+  });
+  it.each(["objects", "room"])("closes a room found open during %s before continuing", async (step) => {
+    await expired(1);
+    await claimNight(pool);
+    await pool.query("UPDATE drive_emptyings SET step=$1", [step]);
+    await tomorrow();
+    const seen: string[] = [];
+    await new DriveEmptying(pool, { key: Buffer.alloc(32), origin: "http://127.0.0.1" }, async (_url, init) => {
+      const token = new Headers(init?.headers).get("Authorization")!.slice(7);
+      seen.push(JSON.parse(Buffer.from(token.split(".")[0]!, "base64url").toString()).step);
+      return new Response(null, { status: seen.includes("close") ? 204 : 409 });
+    }).night();
+    expect(seen).toEqual([step, "close", "objects", "room"]);
+    expect((await pool.query("SELECT 1 FROM drives")).rowCount).toBe(0);
   });
   it("resumes a night lost immediately after claiming before admitting more work", async () => {
     await pool.query("INSERT INTO drives(org_id,kind) SELECT $1,'bot' FROM generate_series(1,79)", [org]);

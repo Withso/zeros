@@ -257,6 +257,10 @@ export class Room extends Real {
       // The next alarm would resume at the saved cursor.
     }
   }
+  async fireAlarm(now: number) {
+    await this.ctx.storage.deleteAlarm();
+    await this.runAlarm(now);
+  }
   trigger(now: number) {
     return this.runAlarm(now);
   }

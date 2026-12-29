@@ -23,7 +23,7 @@ export async function empty(
   const room = env.ROOMS.getByName(drive);
   if (step === "close") {
     try {
-      return reply((await room.seal(org, drive)) ? 204 : 409);
+      return reply((await room.seal(org)) ? 204 : 409);
     } catch {
       // Sealing aborts all outstanding work. Only acknowledge a durable
       // marker read through a new stub, never the disconnect itself.
@@ -36,7 +36,7 @@ export async function empty(
   if (step === "objects") return reply((await deletePage(bucket, drive)) ? 204 : 202);
   if ((await bucket.list({ prefix: drive + "/", limit: 1 })).objects.length) return reply(409);
   await env.ORGANIZATIONS.getByName(org).empty(drive);
-  await room.wipe();
+  await room.wipe(drive);
   return reply(204);
 }
 
@@ -44,14 +44,4 @@ export async function deletePage(bucket: R2Bucket, drive: string) {
   const page = await bucket.list({ prefix: drive + "/", limit: 500 });
   if (page.objects.length) await bucket.delete(page.objects.map((o) => o.key));
   return !page.truncated;
-}
-
-export function wipeRoom(storage: DurableObjectStorage) {
-  // Never delete the marker, even transiently. A crash may restart
-  // cleanup but must never enable admission to the same address.
-  storage.transactionSync(() => {
-    for (const table of ["uploads", "unused", "candidates", "receipts", "versions", "files", "state"])
-      storage.sql.exec("DROP TABLE IF EXISTS " + table);
-    for (const [key] of Array.from(storage.kv.list())) if (key !== "closed") storage.kv.delete(key);
-  });
 }
