@@ -10,6 +10,7 @@ const maintenance = vi.hoisted(() => ({
   branchRefs: vi.fn(),
   cleanup: vi.fn(),
   cleanupDue: vi.fn((_path: string) => true),
+  indexLocks: vi.fn(),
   transition: vi.fn(),
   workspaces: [] as Workspace[],
 }));
@@ -39,6 +40,7 @@ vi.mock("../git/worktree", async original => ({ ...await original<object>(),
   migrateWorktreesToNewRoot: vi.fn(), pruneOrphanArchiveSnapshots: maintenance.archiveRefs, pruneOrphanWorkspaceBranchOwnershipRefs: maintenance.branchRefs,
 }));
 vi.mock("../git/cleanup", async original => ({ ...await original<object>(), pruneStaleHeavyDirTrash: async () => 0 }));
+vi.mock("../git/index-refresh", async original => ({ ...await original<object>(), clearLeftIndexLocks: maintenance.indexLocks }));
 vi.mock("../git/turn-recovery", () => ({ settleOrphanRunningTurns: async () => 0, repairUnattributedFinishedTurns: async () => 0 }));
 vi.mock("../git/design-mode", async original => ({ ...await original<object>(), reconcileDesignModeTransition: maintenance.transition }));
 vi.mock("../design/workspace-lock", async original => ({ ...await original<object>(), cleanupLegacyDesignFilesystemGuards: maintenance.cleanup,
@@ -90,6 +92,7 @@ beforeEach(() => {
   maintenance.cleanup.mockReset().mockResolvedValue(undefined);
   maintenance.cleanupDue.mockReset().mockImplementation(() => true);
   maintenance.transition.mockReset().mockResolvedValue(undefined);
+  maintenance.indexLocks.mockReset().mockResolvedValue(undefined);
   maintenance.workspaces = [];
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -404,6 +407,26 @@ describe("engine startup readiness", () => {
       await vi.waitFor(() => expect(maintenance.archiveRefs).toHaveBeenCalledOnce());
       expect(engine.local.start).toHaveBeenCalledOnce();
       expect(engine.running).toBe(true);
+    } finally {
+      release();
+      await started;
+      await engine.stop();
+    }
+  });
+
+  it("looks for locks that a killed engine left before other maintenance, without holding readiness", async () => {
+    const engine = fixture();
+    let release!: () => void;
+    maintenance.workspaces = [storedWorkspace("/unused/one")];
+    maintenance.indexLocks.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+    const started = engine.start();
+    try {
+      await vi.waitFor(() => expect(maintenance.indexLocks).toHaveBeenCalledOnce());
+      expect([...maintenance.indexLocks.mock.calls[0]![0]]).toContain("/unused/one");
+      expect(engine.running).toBe(true);
+      expect(maintenance.archiveRefs).not.toHaveBeenCalled();
+      release();
+      await vi.waitFor(() => expect(maintenance.archiveRefs).toHaveBeenCalledOnce());
     } finally {
       release();
       await started;

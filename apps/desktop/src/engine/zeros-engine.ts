@@ -230,6 +230,7 @@ import {
 import { RunManager } from "./run/run-manager";
 import { getLocalWorkspaceOwnerForPath, getWorkspaceById, getWorkspaceByPath, listWorkspaces } from "./git/state";
 import { stopGitTransfers } from "./git/git-transfer";
+import { clearLeftIndexLocks, stopIndexRefreshes } from "./git/index-refresh";
 import { listKnownRepoRoots } from "./db/projects";
 import { exclusiveWorkspaceRuns, resolveRunActions } from "./settings/repo-scripts";
 import { configureSettingsOwnerLookup, getLocalChatMcpOrganizationId } from "./settings/team-context";
@@ -3391,6 +3392,8 @@ export class ZerosEngine {
     // Recovery above owns readiness. Retention scans scale with every saved
     // repository and must not hold chat/history/Git reads behind old archives.
     this.startupMaintenance = startStartupMaintenance([
+      // First: while such a lock is there, every Git command in that workspace fails.
+      { name: "index-locks", run: () => clearLeftIndexLocks([...listKnownRepoRoots(), ...listWorkspaces().map((workspace) => workspace.repoRoot)]) },
       { name: "chat-erasures", run: () => this.workspace.chatErasures.start() },
       { name: "drive", run: async (signal) => {
         const { openDriveStore } = await import("./drive/store");
@@ -3456,7 +3459,7 @@ export class ZerosEngine {
   }
 
   private async stopEngine(): Promise<void> {
-    const transfers = stopGitTransfers();
+    const transfers = stopGitTransfers(), refreshes = stopIndexRefreshes();
     this.snapshotWarmStopped = true;
     this.stopSettingsNotices?.();
     this.stopSettingsNotices = null;
@@ -3587,6 +3590,7 @@ export class ZerosEngine {
     if (maintenanceStopped) await settle(() => maintenanceStopped);
     if (erasuresStopped) await settle(() => erasuresStopped);
     await settle(() => transfers);
+    await settle(() => refreshes);
     await settle(() => closeGitCredentialBroker());
     for (const transport of this.transports) {
       await settle(() => transport.stop());

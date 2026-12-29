@@ -1,7 +1,7 @@
 import { AsyncResource } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, renameSync, rmSync } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, renameSync } from "node:fs";
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { LfsFileState } from "../../../shared/lfs-file-state";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
@@ -10,6 +10,7 @@ import { LOCAL_READ_FLAGS, openLocalDirectory, openLocalFile } from "../local-or
 import { mapBounded } from "./bounded-parallel";
 import { configuredPullRemote, engineLfsBinary, findWorktreeTerritory, runGit, runGitRead } from "./git-exec";
 import { copyGitTemporaryFile } from "./git-temporary";
+import { clearLeftIndexFolders, createIndexFolder, readIndex, removeIndexFolder, swapIndex } from "./index-swap";
 import { withWorkspaceGitMutation } from "./mutation-lock";
 
 /* Zeros' Git runs no filters, so what it writes for a file that Git LFS keeps elsewhere is a stand-in: a few lines that name
@@ -25,7 +26,6 @@ interface StandIn extends Written { bytes: Buffer }
 
 const HEADER = "version https://git-lfs.github.com/spec/v1\n";
 const MAX_STAND_IN = 1_024;
-const FOLDER = "zeros-lfs-";
 /** The files that couldn't be had yet, so that the next Pull tries them again, also after a restart. */
 const LEFT = "zeros-lfs-files";
 /** Other Git operations of Zeros wait while the files are put in place and compared, so that happens in parts. */
@@ -165,7 +165,7 @@ async function findWritten(root: string, request: LfsRequest, left: string[]): P
 
 // ── Getting the real files ───────────────────────────────
 
-async function lfsProgram(root: string): Promise<string | null> {
+export async function lfsProgram(root: string): Promise<string | null> {
   return engineLfsBinary(root) ?? engineLfsBinary(root, sanitizeProbedPath(await getLoginShellPath().catch(() => "")));
 }
 
@@ -262,38 +262,23 @@ async function untilUnlocked(index: string): Promise<void> {
   }
 }
 
-/** Puts `renewed` in place of Git's list under Git's own lock, unless the list has changed or another Git command has the lock.
- * All at once, so that a quit can't leave the lock behind. */
-function swapIndex(index: string, before: Buffer, renewed: string): boolean {
-  const lock = `${index}.lock`;
-  try { closeSync(openSync(lock, "wx")); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
-    throw error;
-  }
-  try {
-    if (!readFileSync(index).equals(before)) return false;
-    renameSync(renewed, index);
-    return true;
-  } finally { rmSync(lock, { force: true }); }
-}
-
 /** Git's list still says how big the stand-ins were, so without this every picture would look changed. Only the times and
  * sizes in it are renewed: Git compares the content itself and never stages an edit. That happens in a copy, so that nobody's
  * Git has to wait for it, and starts again when someone stages something meanwhile. */
 async function settle(root: string, index: string, folder: string, program: string, placed: Written[]): Promise<void> {
   const copy = path.join(folder, "settled"), env = { GIT_INDEX_FILE: copy };
   for (let tries = 0; tries < 5; tries++) {
-    const { atimeMs, mtimeMs } = await stat(index), before = await readFile(index);
-    await writeFile(copy, before);
+    const before = await readIndex(index);
+    await writeFile(copy, before.bytes);
     // Git compares a file again that changed after its list was written, so the copy must not look newer than the list.
-    await utimes(copy, atimeMs / 1_000, (Math.floor(mtimeMs) - 1) / 1_000);
+    await utimes(copy, Number(before.stat.atimeMs) / 1_000, (Number(before.stat.mtimeMs) - 1) / 1_000);
     const entries = await lfsEntries(root, env);
     const same = placed.filter(file => entries.get(file.path)?.every(entry => entry.stage === "0" && entry.oid === file.oid && entry.mode === file.mode));
     if (!same.length) return;
     await runGit(root, ["update-index", "-z", "--index-info"], { env, input: same.map(file => `${file.mode} ${file.oid} 0\t${file.path}\0`).join("") });
     await runGit(root, ["update-index", "-q", "--unmerged", "--refresh"], { env, lfs: { program } });
     await untilUnlocked(index);
-    if (swapIndex(index, before, copy)) return;
+    if (swapIndex(index, before, copy, { withoutLinks: true })) return;
   }
   throw new Error("the list of files kept changing");
 }
@@ -313,11 +298,8 @@ async function run(checkout: Checkout, request: LfsRequest): Promise<void> {
   if (written.length || left.length) await remember();
   const program = written.length ? await lfsProgram(root) : null;
   if (!program) return;
-  for (const name of await readdir(common)) {
-    const pid = name.startsWith(FOLDER) ? Number.parseInt(name.slice(FOLDER.length), 10) : 0;
-    if (pid > 0 && pid !== process.pid && !isRunning(pid)) await rm(path.join(common, name), { recursive: true, force: true });
-  }
-  const index = await realpath(path.join(gitDir, "index")), folder = await mkdtemp(path.join(common, `${FOLDER}${process.pid}-`));
+  await clearLeftIndexFolders(common);
+  const index = await realpath(path.join(gitDir, "index")), folder = await createIndexFolder(common, "zeros-lfs-");
   try {
     const real: Written[] = [...files.length ? await download(checkout, folder, program, files) : [], ...written.filter(file => !file.bytes)];
     // Git can't tell by the time whether a file changed in the second in which its list was written.
@@ -339,13 +321,9 @@ async function run(checkout: Checkout, request: LfsRequest): Promise<void> {
       }, { scope: "worktree" });
     }
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    await removeIndexFolder(folder);
     await remember();
   }
-}
-
-function isRunning(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
 // ── One step at a time in a checkout ─────────────────────

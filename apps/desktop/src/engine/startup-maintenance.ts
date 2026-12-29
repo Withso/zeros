@@ -1,6 +1,6 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 
-type MaintenanceName = "chat-erasures" | "archive-refs" | "branch-refs" | "design-acls" | "chat-leftovers" | "drive";
+type MaintenanceName = "index-locks" | "chat-erasures" | "archive-refs" | "branch-refs" | "design-acls" | "chat-leftovers" | "drive";
 
 interface MaintenanceTask {
   name: MaintenanceName;

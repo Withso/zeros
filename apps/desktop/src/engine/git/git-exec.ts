@@ -838,6 +838,8 @@ const ENGINE_GIT_BUILTINS = new Set([
 
 const SAFE_CALLER_CONFIG_KEYS = new Set([
   "core.quotepath",
+  "core.splitindex",
+  "core.untrackedcache",
   "user.email",
   "user.name",
   "user.useconfigonly",
@@ -2060,7 +2062,7 @@ export async function userGitIdentityConfigured(cwd: string): Promise<boolean> {
 
 /** One setting as this account's own Git reads it, also inside a host profile, which leaves ~/.gitconfig
  * out because it can name programs to run. Reading runs none. */
-export function accountGitSetting(cwd: string, key: "user.name" | "user.email"): Promise<string> {
+export function accountGitSetting(cwd: string, key: "user.name" | "user.email" | "core.fsmonitor"): Promise<string> {
   return runFile("git", ["config", "--includes", "--get", key], {
     cwd, env: gitChildEnv(), accountGitConfig: true, timeoutMs: 5_000, maxBufferBytes: 64 * 1024,
   }).then(result => result.stdout.trim(), () => "");
