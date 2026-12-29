@@ -39,8 +39,8 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
       define: { __ZEROS_INTERNAL_ISSUER__: JSON.stringify(issuerList([createPublicKey(privateKey)])), __ZEROS_INTERNAL_STANDALONE__: "true", __ZEROS_CLI_PLACE__: place, "import.meta.url": "entryUrl" } } as const;
     const program = (await build({ ...common, entryPoints: ["apps/desktop/electron/remote-hosts/internal-installer.ts"] })).outputFiles[0]!.text;
-    // The program doesn't say why it refuses. Here it does, or a failure of this test would say nothing.
-    manager = program.replace(/console\.error\((\w+) instanceof \w+ \? \1\.message : fallback\)/, (line, error: string) => `${line}, process.env.TRACE && console.error(${error})`);
+    // The program doesn't say why it refuses. Here it writes that down, or a failure of this test would say nothing.
+    manager = program.replace(/console\.error\((\w+) instanceof \w+ \? \1\.message : fallback\)/, (line, error: string) => `${line}, process.env.TRACE && require("node:fs").appendFileSync(process.env.TRACE, (${error}.stack ?? ${error}) + "\\n")`);
     expect(manager).not.toBe(program);
     // A host whose supervisor waits, as ours does, until nobody can write to its output any more.
     launch = (await build({ ...common, stdin: { resolveDir: process.cwd(), contents: `
@@ -68,7 +68,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
   function computer(tried: keyof typeof TRIED) {
     const home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "a b & c "))), at = (name: string) => join(home, name);
     const base = at(".local-zeros-alpha"), root = join(base, "install"), slot = (name: string) => join(root, waitingFile(name));
-    const env: NodeJS.ProcessEnv = { ...process.env, USERPROFILE: home, HOME: home };
+    const env: NodeJS.ProcessEnv = { ...process.env, USERPROFILE: home, HOME: home, TRACE: at("why") };
     delete env.NODE_OPTIONS;
     const packaged = (version: number) => {
       const from = at(`.install-zeros.${version}`), later = version > 7, files = ["host.cjs", "sqlite.node", "terminal.exe", "zeros.cjs"], kept = ["node.exe", "NODE-LICENSE", "zeros.cmd", "zeros-start.exe"];
@@ -134,7 +134,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
           copy(from, to);
         }
       }
-      for (const file of ["said", "tried", "log", "point"]) fs.rmSync(at(file), { force: true });
+      for (const file of ["said", "tried", "log", "point", "why"]) fs.rmSync(at(file), { force: true });
     };
     keep("ready");
 
@@ -176,7 +176,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
         }
         return { status: 0, stderr: "", stdout: pid(id) ? "enabled, running (supervisor process " + pid(id) + ")." : "enabled, not running." };
       };`);
-    const simulated = { ...env, NODE_OPTIONS: `--require "${slashes(at("services.cjs"))}"`, TRACE: "1" };
+    const simulated = { ...env, NODE_OPTIONS: `--require "${slashes(at("services.cjs"))}"` };
     const programFile = join(root, "zeros.cjs");
     const service = (verb: "start" | "stop", id: string) => {
       const run = spawnSync(process.execPath, ["-e", `require("node:child_process").spawnSync(${JSON.stringify(join(root, "node.exe"))}, ["", ${JSON.stringify(programFile)}, "host", "service", "${verb}", ${JSON.stringify(at(id))}])`], { env: simulated, encoding: "utf8" });
@@ -185,7 +185,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     const running = () => ["a", "b", "c"].filter(id => fs.existsSync(at("service-" + id)) && alive(Number(fs.readFileSync(at("service-" + id), "utf8")))).join("");
     const worker = (...args: string[]) => {
       const run = spawnSync(slot("worker-node"), ["--no-global-search-paths", slot("worker-program"), ...args], { cwd: home, env: simulated, encoding: "utf8", timeout: 200_000, windowsHide: true });
-      return { status: run.status, said: run.stdout + run.stderr };
+      return { status: run.status, said: run.stdout + run.stderr + read("why") };
     };
     /** As a person types it, in either window. */
     const typed = (way: "cmd" | "powershell", ...args: string[]) => {
@@ -273,7 +273,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       pc.restore("cut");
       expect(pc.typed(one, ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
       expect(pc.read("said")).toBe(JSON.stringify(SAY));
-      expect(pc.digests()).toEqual(point === "stopped" ? pc.old : pc.next);
+      expect(pc.digests(), pc.read("why")).toEqual(point === "stopped" ? pc.old : pc.next);
       expect(pc.typed(one, "build-version")).toEqual(["Zeros Alpha 0.4.1-alpha.8", "code 0"]);
       if (point !== "stopped") expect(left(pc.root)).toEqual([waitingFile("restart")]);
       pc.restore("cut");
@@ -394,7 +394,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     expect(pc.install(pc.newer(), pc.simulated).status).not.toBe(0);
     expect([pc.read("point"), served(pc)]).toEqual(["", "serving"]);
     expect(pc.typed("cmd", ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
-    expect([pc.digests(), left(pc.root).filter(file => file !== waitingFile("restart"))]).toEqual([pc.own(pc.newer()), []]);
+    expect([pc.digests(), left(pc.root).filter(file => file !== waitingFile("restart"))], pc.read("why")).toEqual([pc.own(pc.newer()), []]);
     expect(pc.install(pc.newer())).toEqual(NINE);
   });
 
