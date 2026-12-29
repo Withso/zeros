@@ -1,3 +1,4 @@
+import type { ChatShare } from "./chat-slots";
 import { REMOTE_AUTHORITY_REFUSALS } from "@zeros/protocol/remote-authority";
 import { REMOTE_DIRECTORY_MAX_BYTES, type RemoteSignedText } from "@zeros/protocol/remote-directory";
 import type { DirectoryRefusal } from "./directory-trust";
@@ -5,7 +6,7 @@ import type { HostDirectory } from "./host-directory";
 import { RelayRetry } from "./relay-retry";
 
 /** Sends one signed question. It rejects with {@link DirectoryNotAnswered} when the control plane says no. */
-export type AskDirectory = (question: RemoteSignedText, signal: AbortSignal) => Promise<unknown>;
+export type AskDirectory = (question: RemoteSignedText, signal: AbortSignal, showing?: boolean) => Promise<unknown>;
 
 /** `paused`: it said that connections between computers are paused for everyone. */
 export class DirectoryNotAnswered extends Error {
@@ -52,18 +53,20 @@ export function askDirectoryAt(origin: string, options: { headers?: Record<strin
   const url = new URL(origin + "/v1/remote-hosts/directory");
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))
     throw new Error("A directory is only asked for over HTTPS");
-  return async (question, signal) => {
+  return async (question, signal, showing) => {
     const response = await (options.fetcher ?? fetch)(url, {
-      method: "POST", redirect: "error", signal, headers: { ...options.headers, "content-type": "application/json" }, body: JSON.stringify(question),
+      method: "POST", redirect: "error", signal, headers: {
+        ...options.headers, "content-type": "application/json", ...(showing !== undefined && { "X-Zeros-Chat-View": showing ? "1" : "0" }),
+      }, body: JSON.stringify(question),
     });
     if (response.status === 503) throw new DirectoryNotAnswered(503, await saysPaused(response));
     if (response.status !== 200 || !response.body) {
       await response.body?.cancel().catch(() => undefined);
       throw new DirectoryNotAnswered(response.status);
     }
-    const reply = await bodyOf(response, REPLY_LIMIT);
+    const answer = await bodyOf(response, REPLY_LIMIT);
     if (response.headers.get("X-Zeros-Report-Room") === "1") options.reportRoom?.();
-    return reply;
+    return showing === undefined ? answer : { answer, pace: response.headers.get("X-Zeros-Chat-Pace") };
   };
 }
 
@@ -83,6 +86,11 @@ async function saysPaused(response: Response): Promise<boolean> {
 }
 
 export interface DirectoryRequestOptions {
+  chat?: {
+    showingChat(): boolean;
+    chatShare(share?: ChatShare): void;
+    onChatView?: () => void;
+  };
   /** Once for each new problem, not for every attempt. */
   problem?: (reason: DirectoryProblem) => void;
   clock?: { wall(): number };
@@ -110,6 +118,48 @@ export class DirectoryRequests {
   private reported: DirectoryProblem | null = null;
   /** Until this run was answered once, nobody knows whether what was saved still holds. */
   private first = true;
+  private supported = false;
+  private showing?: boolean;
+  private nextChange = 0;
+  private changeTimer?: ReturnType<typeof setTimeout>;
+  private shareExpiry?: ReturnType<typeof setTimeout>;
+
+  private clearShare = () => {
+    clearTimeout(this.shareExpiry);
+    this.shareExpiry = undefined;
+    this.options.chat?.chatShare(undefined);
+  };
+
+  private viewChanged = () => {
+    const chat = this.options.chat;
+    if (!chat || !this.supported || this.stopped || this.showing === chat.showingChat() || this.changeTimer) return;
+    const delay = this.nextChange - performance.now();
+    if (delay > 0) {
+      this.changeTimer = setTimeout(() => { this.changeTimer = undefined; this.viewChanged(); }, Math.ceil(delay));
+      return;
+    }
+    this.nextChange = performance.now() + 1000;
+    this.first = true;
+    this.askNow();
+  };
+
+  private pace(header: unknown) {
+    const chat = this.options.chat;
+    if (!chat) return;
+    this.supported = typeof header === "string";
+    if (header === null || header === "normal") this.clearShare();
+    else if (typeof header === "string") {
+      const parsed = /^(\d{1,9})\/(\d{1,9})@(\d{1,15})$/.exec(header);
+      if (parsed && Number(parsed[1]) < Number(parsed[2])) {
+        // An unavailable answer cannot extend the fallback. Use elapsed time, including when no answer arrives.
+        clearTimeout(this.shareExpiry);
+        this.shareExpiry = setTimeout(this.clearShare, 60 * 60_000);
+        this.shareExpiry.unref?.();
+        chat.chatShare({ position: Number(parsed[1]), count: Number(parsed[2]), server: Number(parsed[3]) });
+      }
+    }
+    this.viewChanged();
+  }
 
   constructor(private readonly directory: Pick<HostDirectory, "question" | "take" | "pause" | "look" | "save">, private readonly send: AskDirectory,
     private readonly options: DirectoryRequestOptions = {}) {
@@ -122,11 +172,15 @@ export class DirectoryRequests {
     this.lastLook = this.lastSave = this.now();
     this.looking = setInterval(() => this.look(), this.timing.look);
     this.looking.unref?.();
+    if (this.options.chat) this.options.chat.onChatView = this.viewChanged;
     this.running = this.run();
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
+    if (this.options.chat) this.options.chat.onChatView = undefined;
+    clearTimeout(this.changeTimer);
+    if (this.shareExpiry) this.clearShare();
     if (this.looking) clearInterval(this.looking);
     this.askNow();
     await this.running;
@@ -178,15 +232,20 @@ export class DirectoryRequests {
     const timeout = setTimeout(() => asking.abort(), this.timing.timeout);
     let reply: unknown;
     try {
-      reply = await this.send(question.signed, asking.signal);
+      this.showing = this.options.chat?.showingChat();
+      reply = await this.send(question.signed, asking.signal, this.showing);
+      asking.signal.throwIfAborted();
     } finally {
       clearTimeout(timeout);
       this.asking = null;
     }
+    const wrapped = reply && typeof reply === "object" && "answer" in reply && "pace" in reply ? reply : null;
+    if (wrapped) reply = wrapped.answer;
     let taken: ReturnType<HostDirectory["take"]>;
     try { taken = this.directory.take(reply, question); } catch { throw new Unusable("not-saved"); }
     if (!taken.ok) throw new Unusable(taken.reason);
     this.first = false;
+    if (wrapped) this.pace(wrapped.pace);
     return taken.changed;
   }
 

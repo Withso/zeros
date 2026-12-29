@@ -1,3 +1,4 @@
+import { screenShare } from "./screen-share.js";
 import { organizationRoom, selectUsage } from "./usage.js";
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
@@ -148,7 +149,13 @@ const documentOf = (machine: MachineRow, format: RemoteDirectory["format"], fact
 /** Computers people control from another device, who may use each, and the signed directory each one asks for. */
 export class RemoteMachines {
   constructor(readonly pool: pg.Pool, private readonly signer: DirectorySigner, private readonly signals: Pick<RemoteMachineSignals, "open">,
-    private readonly options: { now?: () => number; holdMs?: number; manyDevices?: boolean; countUsage?: boolean } = {}) {}
+    private readonly options: { now?: () => number; holdMs?: number; manyDevices?: boolean; countUsage?: boolean; slowUsage?: boolean } = {}) {}
+
+  async chatPace(id: string, visible: boolean) {
+    if (!this.options.countUsage || !this.options.slowUsage) return;
+    const share = await screenShare(this.pool, id, visible, this.now());
+    return share ? `${share.position}/${share.count}@${this.now()}` : "normal";
+  }
 
   async usage(owner: string, machines: string[], selected: string | null) {
     if (!this.options.countUsage) throw new HttpError(404, "not_found", "Not found");
