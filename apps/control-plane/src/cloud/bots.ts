@@ -5,7 +5,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { memberNotOnHoldSql } from "../organization-seats.js";
-import { BOT_STAFF } from "./workspace-access.js";
+import { botStaff } from "./bot-access.js";
 import { CloudV2AgentSchema } from "./agent-providers.js";
 import { PROJECT_REPOSITORY_LIMIT, type CloudProject, type CloudProjectRepository } from "./projects.js";
 
@@ -144,11 +144,11 @@ function bot(row: Row): CloudBot {
 
 // Project ACLs and seat checks need a system transaction. Bind the actor too so Bot RLS
 // still enforces private ownership, including across successive uses of the same connection.
-export async function authorizeCloudBotOwner(tx: Tx, org: string, user: string, write: boolean, access: "active" | "history" | "stop" = "active") {
+export async function authorizeCloudBotOwner(tx: Tx, org: string, user: string, write: boolean, access: "active" | "history" | "stop" = "active", previewBotHomes = false) {
   if (!uuid.safeParse(org).success || !uuid.safeParse(user).success) throw notFound();
   const result = await tx.query<{ enabled: boolean }>(`SELECT cloud_organization_enabled(o) AS enabled, set_config('app.user_id',u.id::text,true),set_config('app.bot_org_id',o.id::text,true)
     FROM organization_members m JOIN users u ON u.id=m.user_id JOIN organizations o ON o.id=m.org_id
-    WHERE m.org_id=$1 AND m.user_id=$2 AND ${BOT_STAFF.text} AND u.auth_status='active' AND u.deleted_at IS NULL
+    WHERE m.org_id=$1 AND m.user_id=$2 AND ${botStaff(previewBotHomes).text} AND u.auth_status='active' AND u.deleted_at IS NULL
       AND o.deleted_at IS NULL AND o.lifecycle_status='active' AND CASE WHEN o.is_personal THEN o.created_by=m.user_id AND current_setting('app.cloud_personal',true)='1'
                ELSE cloud_organization_enabled(o) END
       AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}
@@ -191,14 +191,14 @@ export async function saveBotModel(tx: Tx, current: CloudBot, change: BotChoice)
 }
 
 export class CloudBots {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly pool: pg.Pool, private readonly previewBotHomes = false) {}
 
   async create(organizationId: string, userId: string, requestId: string, input: CloudBotCreate, project?: CloudProject): Promise<CloudBot> {
     const parsed = CloudBotCreateSchema.safeParse(input);
     if (!parsed.success || !cloudBotRequestKey.safeParse(requestId).success) throw invalid();
     const settings = parsed.data;
     return withSystemTx(this.pool, async tx => {
-      await authorizeCloudBotOwner(tx, organizationId, userId, true);
+      await authorizeCloudBotOwner(tx, organizationId, userId, true, "active", this.previewBotHomes);
       if (settings.projectId !== project?.id) throw invalid();
       // A legacy project binding cannot separate private replies from ordinary
       // history after Pro ends. Personal Bots always record reads per turn.
@@ -226,7 +226,7 @@ export class CloudBots {
 
   async list(organizationId: string, userId: string): Promise<CloudBotSummary[]> {
     return withSystemTx(this.pool, async tx => {
-      await authorizeCloudBotOwner(tx, organizationId, userId, false, "history");
+      await authorizeCloudBotOwner(tx, organizationId, userId, false, "history", this.previewBotHomes);
       const result = await tx.query<Pick<Row, "id" | "name" | "avatar" | "revision" | "updated_at" | "lifecycle" | "activity" | "hasRun" | "failureReason">>(
         `SELECT id,name,avatar,revision,updated_at,lifecycle,${botActivitySql} FROM cloud_v2_bots b
         WHERE org_id=$1 AND owner_user_id=$2 ORDER BY created_at DESC,id`, [organizationId, userId]);
@@ -237,7 +237,7 @@ export class CloudBots {
   async get(organizationId: string, userId: string, botId: string): Promise<CloudBot> {
     if (!uuid.safeParse(botId).success) throw notFound();
     return withSystemTx(this.pool, async tx => {
-      await authorizeCloudBotOwner(tx, organizationId, userId, false, "history");
+      await authorizeCloudBotOwner(tx, organizationId, userId, false, "history", this.previewBotHomes);
       const row = (await tx.query<Row>(`SELECT ${columns} FROM cloud_v2_bots b
         WHERE org_id=$1 AND owner_user_id=$2 AND id=$3`, [organizationId, userId, botId])).rows[0];
       if (!row) throw notFound();
@@ -251,7 +251,7 @@ export class CloudBots {
     if (!parsed.success) throw invalid();
     const edit = parsed.data;
     return withSystemTx(this.pool, async tx => {
-      await authorizeCloudBotOwner(tx, organizationId, userId, true);
+      await authorizeCloudBotOwner(tx, organizationId, userId, true, "active", this.previewBotHomes);
       await authorize?.(tx);
       const scope = [organizationId, userId, botId];
       const row = (await tx.query<Row>(`UPDATE cloud_v2_bots AS b SET name=coalesce($5,name),avatar=coalesce($6,avatar),

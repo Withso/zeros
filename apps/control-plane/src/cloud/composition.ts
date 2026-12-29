@@ -216,13 +216,15 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   setCloudV2SleepRuleDocuments(v2.sleepRules === true);
   const owner = cloudV2ResourceOwner(config.development);
   const preview = typeof owner === "object" ? owner : undefined;
+  const verifiedPreview = preview && config.deploymentChannel === "development" && v2.boat.preview?.id === preview.id ? preview : undefined;
+  const previewBotHomes = !!verifiedPreview && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
   const previewScope = preview ? cloudV2PreviewResourceScope(preview) : undefined;
   const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
   const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
   const starts = new CloudStartRecords(pool);
   const organizationLimits = config.organizationLimits === "note" ? new OrganizationLimits(pool, console) : undefined;
-  const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits, v2.agentProgress);
+  const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits, v2.agentProgress, previewBotHomes);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
   const installed = v2.installedRuntimes && !preview && (config.deploymentChannel === "alpha" || config.deploymentChannel === "production")
@@ -358,8 +360,6 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     sharedBaseSeen.set(name, { at: Date.now(), present });
     return present;
   };
-  const verifiedPreview = preview && config.deploymentChannel === "development" && v2.boat.preview?.id === preview.id ? preview : undefined;
-  const previewBotHomes = !!verifiedPreview && v2.botsEnabled === true && !v2.readyCopies && v2.sharedBaseOverride?.kind === "off";
   const computers = new CloudV2Computers(pool, lockPool, github.resolveRepository, github.resolveRecentRepository,
     { readyCopies: v2.readyCopies === true, previewBotHomes, sharedBase, weeklyRefresh,
       ...(v2.readyCopies === true ? { sharedBaseAvailable, runtimeSha256: runtime.sha256 } : {}),
@@ -714,7 +714,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // same flag folds a send's two checks into one statement (routes.ts promptGate).
   const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
-  const botEvents = (projects && v2.botsEnabled) || previewBotHomes ? new CloudBotEvents(pool) : undefined;
+  const botEvents = (projects && v2.botsEnabled) || previewBotHomes ? new CloudBotEvents(pool, previewBotHomes) : undefined;
   const runtimeFeatures = async (pin: string) =>
     (await readRuntimeCapabilities(pin, v2.runtime.store, undefined, AbortSignal.timeout(3000), verifiedPreview))?.features;
   const claude56Ready = botClaude56Ready(v2.runtime, runtimeFeatures);
@@ -737,8 +737,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     installedRepositories: organizationId => store.installedRepositories(organizationId),
     ...(projects && projectRoutes ? { projects, resolveMemberRepository, projectRoutes, projectAccess: github.projectAccess } : {}),
     ...(botEvents ? { bots: {
-      store: new CloudBots(pool),
-      // Development skips the staff check, so only verified previews may hand over a conversation there.
+      previewBotHomes,
+      store: new CloudBots(pool, previewBotHomes),
       agentChange: v2.promptOutbox === true && (config.deploymentChannel !== "development" || !!verifiedPreview),
       listProjects: (org, user) => projects ? projects.list(org, user) : Promise.resolve([]),
       readSource: async (bot, target, query, revision, check) => {
@@ -761,7 +761,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       getProject: (org: string, user: string, id: string) => projects ? projects.get(org, user, id) : noBotProject(),
       authorize: (org: string, user: string, targets: readonly CloudSourceTarget[]) =>
         projects ? github.source.targets(org, user, targets, true, { nameDenied: true, parallel: true }) : noBotProject(),
-      options: (org, user, existing) => readBotAgents(pool, org, user, claude56Ready, existing),
+      options: (org, user, existing) => readBotAgents(pool, org, user, claude56Ready, existing, previewBotHomes),
       // Synthetic Dev preview owners hold no staff role.
     } } : {}),
     ...(projects && readyCopies ? { projectSubmodules } : {}),
@@ -1255,7 +1255,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(readyCopyForks ? { readyCopies: readyCopyForks } : {}),
     ...(readyCopyBuilder ? { readyCopyBuilds: readyCopyBuilder } : {}),
     ...(config.workerEventScheduling ? { probeClaims: true } : {}),
-    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: now => cloudV2LifecycleDue(now, v2.agentProgress), leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
+    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: now => cloudV2LifecycleDue(now, v2.agentProgress, previewBotHomes), leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
       providerStop: cloudV2ProviderStopDueTerm, checkpointRetry: () => cloudV2CheckpointRetryDueTerm(v2.retention === true),
       maintenanceWake: cloudV2MaintenanceWakeDueTerm,
       ...(builder ? { computers: () => builder.due(), bases: () => builder.basesDue(), sharedBase: now => builder.sharedBaseDue(now) } : {}),

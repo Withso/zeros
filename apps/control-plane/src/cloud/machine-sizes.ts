@@ -33,14 +33,16 @@ export class CloudMachineSizes {
     private readonly organizations: "internal" | ReadonlySet<string>, private readonly warn: (message: string) => void = console.warn) {}
 
   async resumeType(id: string, organizationId: string, machine: string): Promise<"large" | "default" | undefined> {
-    if (this.organizations === "internal")
-      return await internalMachinePlan(this.pool, this.warn).has(organizationId) ? "large" : "default";
-    if (this.organizations.has(organizationId.toLowerCase())) return "large";
+    const byPlan = this.organizations === "internal";
+    if (!byPlan && this.organizations.has(organizationId.toLowerCase())) return "large";
     try {
-      const result = await withSystemTx(this.pool, tx => tx.query(
-        `SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.boat_sandbox_id=$2 AND ${previouslyLarge}`, [id, machine]));
-      if (result.rowCount) return "default";
-    } catch { this.warn("[cloud-v2] could not read the prior machine size, keeping the disk unchanged"); }
+      const result = await withSystemTx(this.pool, tx => tx.query<{ large: boolean; shrink: boolean }>(
+        `SELECT ${byPlan ? "organization_plan_at(w.org_id, now()) = 'internal'" : "false"} AS large,
+            ${previouslyLarge} AS shrink
+          FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.boat_sandbox_id=$2 AND w.org_id=$3`, [id, machine, organizationId]));
+      if (result.rows[0]?.large) return "large";
+      if (result.rows[0]?.shrink) return "default";
+    } catch { this.warn("[cloud-v2] could not decide the machine size, keeping the disk unchanged"); }
     return undefined;
   }
 

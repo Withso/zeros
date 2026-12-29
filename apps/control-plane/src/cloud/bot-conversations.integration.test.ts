@@ -797,6 +797,7 @@ database("private Bot conversations", () => {
     expect(advance).toHaveBeenCalledOnce();
     await pool.query("UPDATE users SET staff_role=$1 WHERE id=$2", [role, f.creator.id]);
     await real(advance.mock.calls[0]![0]);
+    expect((await send("new")).status).toBe(404);
     expect((await queue(queued, "send")).status).toBe(404);
     expect((await pool.query("SELECT id FROM cloud_v2_bot_queue WHERE message IS NOT NULL")).rows).toEqual([{ id: queued.id }]);
   });

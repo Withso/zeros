@@ -1329,6 +1329,24 @@ d("cloud v2 retention", () => {
     const catalog = async () => Number((await pool.query("SELECT count(*) AS n FROM security_events WHERE payload->>'workspaceId'=$1", [id])).rows[0].n);
     const resumes = (machine = vm) => boat.calls.filter(call => call.op === "resume" && call.args[0] === machine);
 
+    it.each([null, "support_admin"])("still protects a Bot's unsaved work after its owner becomes %s", async role => {
+      await pool.query("UPDATE users SET staff_role='developer' WHERE id=$1", [user]);
+      await pool.query("UPDATE cloud_v2_workspaces SET bot_parent=$2 WHERE id=$1",
+        [id, { id: randomUUID(), chatId: randomUUID(), agent: "cursor", fast: false }]);
+      const file = `${path("api")}/UNPUSHED`;
+      boat.write(vm, file, "bot work");
+      await stop();
+      await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [user, role]);
+      await earlier(CLOUD_V2_BACKUP_DELAY_MS + 60_000);
+      await lifecycle({ ageRemoval: false }).tick();
+      expect(forks()).toHaveLength(1);
+      expect(archives.get((await row()).checkpoint_object)?.get(file)).toBe("bot work");
+      await earlier(10.6 * DAY); // Include the per-workspace spread of up to 12 hours.
+      await lifecycle({ ageRemoval: false }).tick();
+      expect(resumes()).toHaveLength(1);
+      expect(await wakes()).toMatchObject([{ kind: "backup_fork" }, { kind: "wake", outcome: "stopped" }]);
+    });
+
     it("free starts waits without a wake attempt until day twelve, then logs and resumes", async () => {
       await sleeping(10.6);
       boat.freeStarts = { allow: async () => false };

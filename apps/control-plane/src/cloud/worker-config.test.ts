@@ -87,7 +87,7 @@ it.each(["alpha", "production"])("ignores all retired settings in %s, including 
       devicePresenceRenew: true, deviceSyncHints: true, deviceTokenHandoff: true, deviceTopic: true, deviceTopicHeartbeat: true,
       personalCloud: true, asyncCreate: true, checkoutUpstream: true, relayClientLease: true, environmentReloadQuiet: true,
       deployDrain: true, historyCadence: "conductor", historyGzip: true, historyTailRange: true, actorCommits: false,
-      workspaceCommands: false, syncRepositories: false, weeklyBaseRefresh: true,
+      workspaceCommands: false, syncRepositories: false, weeklyBaseRefresh: false,
     },
   });
   expect(loadConfig({ ...base, ...previousSettings })).toEqual(config);

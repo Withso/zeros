@@ -137,6 +137,24 @@ describe("account workers and cloud v2 boot composition", () => {
     expect(f.createApp.mock.calls[0]?.[3] ?? {}).not.toHaveProperty("sessionVerdicts");
   });
 
+  it("starts after at most twenty seconds when project preparation is blocked", async () => {
+    f.cloudEnabled = true;
+    const compose = f.cloud.getMockImplementation()!;
+    const preparing = Promise.withResolvers<void>();
+    f.cloud.mockImplementationOnce((...args) => {
+      preparing.resolve();
+      return { ...compose(...args), projectsPrepared: new Promise<void>(() => {}) };
+    });
+    const started = import("./index.js");
+    await preparing.promise;
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(f.serve).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.serve).toHaveBeenCalledOnce();
+    await started;
+    expect(vi.mocked(console.warn).mock.calls.filter(([line]) => String(line).includes("project preparation"))).toHaveLength(1);
+  });
+
   it("uses the worker pool and keeps account work enabled without cloud", async () => {
     f.role = "worker";
     await import("./index.js");

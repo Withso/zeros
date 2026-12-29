@@ -82,7 +82,7 @@ export async function executionFixture(pool: pg.Pool, options: { releaseDefaults
       runtime: { sha256: "b".repeat(64), store: { endpoint: "https://store.example.test", bucket: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture" } } },
   } as Config;
   const cp = createCloudV2(config, pool, { relay: options.relay ?? false, lifecycle: options.lifecycle ?? false }, undefined, options.listenerPool ?? pool)!;
-  if (options.botsEnabled) {
+  if (options.botsEnabled && !preview) {
     const { rows } = await pool.query("UPDATE users SET staff_role='developer' WHERE id=ANY($1::uuid[]) RETURNING id,auth_revision", [[...seed.actors.keys()]]);
     for (const row of rows) Object.assign(seed.actors.get(row.id)!, { staffRole: "developer", accountRevision: Number(row.auth_revision) });
   }

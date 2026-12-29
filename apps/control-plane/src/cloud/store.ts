@@ -28,7 +28,7 @@ import { HttpError } from "../authz.js";
 import { type CloudPlanObservation, CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
 import { freshAgentProgress } from "./agent-progress.js";
-import { BOT_OWNER_ALLOWED, CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
+import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
 import type { OrganizationLimits } from "../organization-limits.js";
 import { memberOnHoldSql, organizationMemberOnHold } from "../organization-seats.js";
 import { CloudV2PromptOutbox, type CloudApiPrompt } from "./prompt-outbox.js";
@@ -574,7 +574,7 @@ export const cloudV2CheckpointRetryDue = (input: { firstDelayMs: SqlFragment; wi
   budgets: SqlFragment }) => sql`FROM cloud_v2_workspaces w WHERE (
            (checkpoint_retry_fork IS NOT NULL AND state NOT IN ('deleting','deleted')
              AND coalesce(checkpoint_retry_at, '-infinity') <= clock_timestamp())
-           OR (state = 'stopped' AND boat_sandbox_id IS NOT NULL AND NOT restore_pending AND ${BOT_OWNER_ALLOWED}
+           OR (state = 'stopped' AND boat_sandbox_id IS NOT NULL AND NOT restore_pending
              AND (w.bot_parent @> '{"projectless":true}') IS NOT TRUE
              AND checkpoint_stop_generation IS DISTINCT FROM stop_generation
              -- Retention S3: an archive's final backup counts its 12 days from the archive, and goes first.
@@ -592,7 +592,7 @@ export const cloudV2CheckpointRetryDue = (input: { firstDelayMs: SqlFragment; wi
              AND ${input.budgets}))`;
 /** A sleeping workspace due a maintenance wake (CloudV2Store.claimMaintenanceWake), before its exclusions and budget. */
 export const cloudV2MaintenanceWakeDue = (staleMs: SqlFragment) => sql`FROM cloud_v2_workspaces w
-         WHERE w.state='stopped' AND w.boat_sandbox_id IS NOT NULL AND NOT w.restore_pending AND w.checkpoint_retry_fork IS NULL AND ${BOT_OWNER_ALLOWED}
+         WHERE w.state='stopped' AND w.boat_sandbox_id IS NOT NULL AND NOT w.restore_pending AND w.checkpoint_retry_fork IS NULL
            AND (w.maintenance_attempt IS NULL OR w.maintenance_started_at < clock_timestamp() - make_interval(secs => ${staleMs}::double precision / 1000))
            AND greatest(w.machine_stopped_at, w.stopped_at) IS NOT NULL
            -- A failed wake backs off an hour, and one that found the machine gone is not repeated for this stop.
@@ -966,9 +966,9 @@ export class CloudV2Store {
   readonly chatEdits: CloudV2ChatEdits;
   constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
     private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">, private readonly organizationLimits?: OrganizationLimits,
-    private readonly agentProgress = false) {
+    private readonly agentProgress = false, previewBotHomes = false) {
     this.planUsage = new CloudPlanUsage(environmentKeys);
-    this.prompts = new CloudV2PromptOutbox(pool, undefined, organizationLimits);
+    this.prompts = new CloudV2PromptOutbox(pool, undefined, organizationLimits, previewBotHomes);
     this.api = new CloudApiReads(pool);
     this.chatEdits = new CloudV2ChatEdits(pool);
   }

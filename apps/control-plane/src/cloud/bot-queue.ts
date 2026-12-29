@@ -3,7 +3,7 @@ import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
 import type { Tx } from "../db.js";
 import { securityStreamAuthority } from "../security-events.js";
-import { BOT_STAFF } from "./workspace-access.js";
+import { botStaff } from "./bot-access.js";
 import { botChoice, type BotChoice, type CloudBot } from "./bots.js";
 import { CLOUD_V2_PROMPT_LIMITS } from "./prompt-outbox.js";
 
@@ -66,12 +66,12 @@ export async function append(tx: Tx, bot: CloudBot, user: AuthedUser, key: strin
 
 // No bearer or provider token is retained. A new membership, a fresh login or
 // an expired original request cannot silently authorize an old follow-up.
-export async function queuedOwner(tx: Tx, bot: CloudBot, item: Pending): Promise<AuthedUser> {
+export async function queuedOwner(tx: Tx, bot: CloudBot, item: Pending, previewBotHomes = false): Promise<AuthedUser> {
   const row = (await tx.query<{ provider_session_id: string; provider_sub: string; client_kind: AuthedUser["authentication"]["clientKind"];
-    staff_role: "developer" | "platform_owner"; account_revision: string; token_expires_at: string | null; email: string }>(`
+    staff_role: AuthedUser["staffRole"]; account_revision: string; token_expires_at: string | null; email: string }>(`
     SELECT s.provider_session_id,s.provider_sub,s.client_kind,u.email,u.staff_role,q.account_revision,q.token_expires_at
     FROM cloud_v2_bot_queue q JOIN auth_sessions s ON s.id=q.session_id AND s.provider='workos'
-    JOIN users u ON u.id=s.user_id AND u.auth_revision=q.account_revision AND ${BOT_STAFF.text}
+    JOIN users u ON u.id=s.user_id AND u.auth_revision=q.account_revision AND ${botStaff(previewBotHomes).text}
     JOIN organization_members m ON m.user_id=u.id AND m.org_id=$3 AND m.created_at=q.member_created_at
       AND m.authorization_revision=q.member_revision
     WHERE q.id=$1 AND q.bot_id=$2 AND u.id=$4 AND q.message IS NOT NULL AND s.status='active' AND s.revoked_at IS NULL

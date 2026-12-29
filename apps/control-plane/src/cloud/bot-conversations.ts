@@ -185,7 +185,7 @@ export class CloudBotConversations {
   // workspace, subsequent sends and edits, including calls from another replica.
   private async authorize(tx: Tx, selection: Selection, write: boolean, access: "active" | "history" | "stop" = "active") {
     const { bot, project } = selection;
-    const proRequired = await authorizeCloudBotOwner(tx, bot.organizationId, bot.ownerUserId, write, access);
+    const proRequired = await authorizeCloudBotOwner(tx, bot.organizationId, bot.ownerUserId, write, access, this.profiles.previewBotHomes);
     const current = (await tx.query<BotState & BotChoice & { personal: boolean }>(
       `SELECT (SELECT is_personal FROM organizations WHERE id=$2) AS personal,revision,agent,model,effort,fast,lifecycle,restore_paused,parent_workspace_id,parent_chat_id,advance_after FROM cloud_v2_bots WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 ${write ? "FOR UPDATE" : "FOR SHARE"}`,
       [bot.id, bot.organizationId, bot.ownerUserId])).rows[0];
@@ -338,7 +338,7 @@ export class CloudBotConversations {
     const { org, user, id, messageId } = completion;
     try {
       const armed = await withSystemTx(this.pool, async tx => {
-        await authorizeCloudBotOwner(tx, org, user, false);
+        await authorizeCloudBotOwner(tx, org, user, false, "active", this.profiles.previewBotHomes);
         if ((await tx.query("SELECT 1 FROM cloud_v2_bots WHERE id=$1 AND lifecycle='active' AND advance_after=$2", [id, messageId])).rowCount)
           return (await pending(tx, id))[0];
       });
@@ -363,7 +363,7 @@ export class CloudBotConversations {
           await tx.query("UPDATE cloud_v2_bots SET advance_after=NULL WHERE id=$1", [id]);
           return;
         }
-        const actor = await queuedOwner(tx, bot, first);
+        const actor = await queuedOwner(tx, bot, first, this.profiles.previewBotHomes);
         if (first.id !== armed.id || !isDeepStrictEqual(first.choice, armed.choice)) throw conflict();
         if (missingModel) return this.holdModel(tx, id, first.id);
         await this.dispatchQueued(tx, bot, actor, parent, first, true);
@@ -373,7 +373,7 @@ export class CloudBotConversations {
       // for an explicit Send. Never use another client's session as a substitute.
       if (!(error instanceof HttpError) || error.status >= 500) throw error;
       await withSystemTx(this.pool, async tx => {
-        const expired = await authorizeCloudBotOwner(tx, org, user, false, "stop").catch(reason => {
+        const expired = await authorizeCloudBotOwner(tx, org, user, false, "stop", this.profiles.previewBotHomes).catch(reason => {
           // A removed owner can no longer acknowledge or advance the queue.
           if (reason instanceof HttpError && reason.status === 404) return null;
           throw reason;

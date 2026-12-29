@@ -46,9 +46,9 @@ export function botAgentChoices({ agentLogins, agentModels }: Presentation, read
 }
 
 export async function readBotAgents(pool: pg.Pool, org: string, user: string, ready: () => Promise<boolean | undefined>,
-  existing?: Pick<CloudBotCreate, "agent" | "model">): Promise<BotAgent[]> {
+  existing?: Pick<CloudBotCreate, "agent" | "model">, previewBotHomes = false): Promise<BotAgent[]> {
   const presentation = await withSystemTx(pool, async tx => {
-    await authorizeCloudBotOwner(tx, org, user, false);
+    await authorizeCloudBotOwner(tx, org, user, false, "active", previewBotHomes);
     const selection = await selectedAgentPresentation(tx, org, user);
     const current = await withoutExpired(tx, { mode: "active", ...selection }, org, user);
     return { ...selection, agentLogins: current.agentLogins };

@@ -33,7 +33,7 @@ import { ALL_SWEEP_DUE, anyRow, type CloudV2SweepDue, type CloudV2SweepProbe } f
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { CLOUD_EXECUTION_ACTIVATIONS_DUE } from "./execution/activation.js";
 import { CLOUD_RUNTIME_HANDOFFS_PENDING } from "./runtime-handoff-store.js";
-import { CLOUD_V2_PROMPT_WAKE_PENDING } from "./prompt-outbox.js";
+import { cloudV2PromptWakePending } from "./prompt-outbox.js";
 import { CLOUD_V2_PROVIDER_STOP_SUSPECTS, cloudV2CheckpointRetryDue, cloudV2ClaimableWorkspaces, cloudV2HealCandidates, cloudV2IdleWorkspaces, cloudV2LeasesDue,
   cloudV2MaintenanceWakeDue } from "./store.js";
 import { checkpointSubmodules, restoreSubmodules, submoduleOutcome, unrestoredPlace } from "./submodule-checkpoints.js";
@@ -552,9 +552,9 @@ export const cloudV2MaintenanceWakeDueTerm = (): SqlFragment =>
 
 /** Whether lifecycle admission has anything to do at `now`: an activation step, a runtime handoff, a wake, an idle
  * stop or a claim. The sweep probe's expression, from the same sources those statements use. */
-export function cloudV2LifecycleDue(now: Date, agentProgress = false): SqlFragment {
+export function cloudV2LifecycleDue(now: Date, agentProgress = false, previewBotHomes = false): SqlFragment {
   return anyRow([CLOUD_EXECUTION_ACTIVATIONS_DUE, CLOUD_RUNTIME_HANDOFFS_PENDING,
-    sql`FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_PROMPT_WAKE_PENDING}`,
+    sql`FROM cloud_v2_workspaces w WHERE ${cloudV2PromptWakePending(previewBotHomes)}`,
     cloudV2IdleWorkspaces(SqlFragment.timestamp(new Date(now.getTime() - CLOUD_V2_IDLE_STOP_MS)), agentProgress),
     cloudV2ClaimableWorkspaces(sql`ARRAY['creating','starting','stopping','deleting']::text[]`, sql`ARRAY[]::uuid[]`)]);
 }

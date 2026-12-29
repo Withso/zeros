@@ -12,6 +12,7 @@ import type { CloudProject } from "./projects.js";
 
 type Target = { repository: string; repositoryId: string };
 export type BotRouteDeps = {
+  previewBotHomes?: boolean;
   conversations?: CloudBotConversations;
   agentChange?: boolean;
   store: Pick<CloudBots, "create" | "list" | "get" | "update">;

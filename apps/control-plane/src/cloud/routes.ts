@@ -300,7 +300,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const root = "/v1/cloud-v2/organizations/:org/bots";
     for (const path of [root, `${root}/*`]) app.use(path, async (c, next) => {
       const role = c.get("user").staffRole;
-      if (role !== "developer" && role !== "platform_owner") throw new HttpError(404, "not_found", "Not found");
+      if (!deps.bots?.previewBotHomes && role !== "developer" && role !== "platform_owner") throw new HttpError(404, "not_found", "Not found");
       await next();
     });
     app.route("/", createBotRoutes(deps.bots));

@@ -499,7 +499,10 @@ export type CloudV2Config = {
 const cloudFeatures = {
   // Fixed off
   smallBackup: false, // Saving on stop still needs qualification.
-  ageRemoval: false, // Arun's 14 days aren't finished.
+  // Arun's 14 days aren't finished. The clocks keep running without showing dates.
+  // Restart them before enabling removal so nobody is archived without notice.
+  ageRemoval: false,
+  weeklyBaseRefresh: false, // Wait for missing-image recovery before reusing older bases.
   runtimeLiveUpdates: false, // Never replace the worker while an agent works.
   executionAuthCache: "off", // Only compared so far. Check rights live.
   providerStopRecovery: "observe", // Record the event without intervening.
@@ -520,7 +523,7 @@ const cloudFeatures = {
   checkoutUpstream: true, messageAuthority: true, cleanMachines: true, failedHeal: true, wakeBreaker: true,
   silentWorkerStop: true, workerWatchdog: true, retention: true, fastWake: true, installedRuntimes: true,
   sleepRules: true, asyncCreate: true, workerSessionCache: "on", authorityRevisionCache: "on",
-  appAccessCache: "on", relayClientLease: true, botsEnabled: true, weeklyBaseRefresh: true,
+  appAccessCache: "on", relayClientLease: true, botsEnabled: true,
   largeMachines: "internal", readyCopies: true, freeStartsOnly: true,
 } as const satisfies Partial<CloudV2Config>;
 

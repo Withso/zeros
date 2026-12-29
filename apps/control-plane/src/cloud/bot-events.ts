@@ -20,7 +20,7 @@ const waitMs = 12_000;
 export class CloudBotEvents {
   readonly channels = [changeChannel, CLOUD_V2_PROMPT_RECEIPTS_CHANNEL];
   private readonly signals = new CloudV2PromptSignals();
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly pool: pg.Pool, private readonly previewBotHomes = false) {}
 
   get hasWaiters() { return this.signals.hasWaiters; }
   wakeAll() { this.signals.wakeAll(); }
@@ -37,7 +37,7 @@ export class CloudBotEvents {
   // and neither a stale notification nor a dropped listener can grant a read.
   private async snapshot(org: string, user: AuthedUser, id: string) {
     return withSystemTx(this.pool, async tx => {
-      const proRequired = await authorizeCloudBotOwner(tx, org, user.id, false, "history");
+      const proRequired = await authorizeCloudBotOwner(tx, org, user.id, false, "history", this.previewBotHomes);
       await checkUser(tx, user);
       // A failed request and a lost machine both read as failed. Include the
       // recovery inputs so an open conversation can switch actions immediately.
