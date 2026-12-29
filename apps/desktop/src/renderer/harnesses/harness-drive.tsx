@@ -412,14 +412,14 @@ const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
 };
 const { RuntimeClient: Client } = await import("../platform/bridge/ws-client");
 const { setActiveBridge } = await import("../platform/bridge/active-bridge");
-const requests: { op: string; params: unknown }[] = [];
+const requests: { op: string; params: unknown; placement: string }[] = [];
 const failures = new Set<string>();
 const { refreshDrive } = await import("../features/drive/drive-data");
 Object.assign(window, { __drive: { requests: () => requests, failures, refreshDrive } });
 const failOnce = new Set(params.getAll("fail"));
 if (params.has("fail-save")) failOnce.add("drive.save");
-const request = async (message: { op: string; params?: Record<string, unknown> }) => {
-  if (message.op?.startsWith("drive.")) requests.push({ op: message.op, params: message.params });
+const request = async function (this: RuntimeClient, message: { op: string; params?: Record<string, unknown> }) {
+  if (message.op?.startsWith("drive.")) requests.push({ op: message.op, params: message.params, placement: this.executionIdentity.kind });
   if (failures.has(message.op) || failOnce.delete(message.op)) {
     return { type: "WORKSPACE_RESPONSE", result: { available: false, reason: "io", message: "Drive unavailable." } };
   }
