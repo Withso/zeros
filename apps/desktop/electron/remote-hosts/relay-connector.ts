@@ -11,7 +11,7 @@ import { PassPublisher, type Pass } from "@zeros/protocol/relay/passes";
 import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
 import {
   engineCommand, keyOf, localFrames, MAX_PACKET, MAX_QUEUED, openPrivateLink, packetRoute, records,
-  HOST_RELAY_FEATURES, roomNotice, sendLocal, sendPacket, type StreamInfo,
+  HOST_RELAY_FEATURES, relayStreams, roomNotice, sendLocal, sendPacket, type StreamInfo,
 } from "../../src/engine/transport/relay-link";
 
 export interface DevConnectorOptions extends TestRelayTarget {
@@ -91,6 +91,7 @@ const maxBuffered = 9 * MAX_QUEUED;
 /** One connector run. Closing either side ends every associated stream.
  * The supervisor must explicitly authorize a fresh run after any failure. */
 export class RelayConnector {
+  private many = false;
   private readonly links = new Map<string, Link>();
   private readonly replies = new Map<string, { command: string; waiting: Reply[] }>();
   private control?: Duplex;
@@ -199,6 +200,7 @@ export class RelayConnector {
       if (notice.kind !== "ready") throw unavailable();
       const { roomKey, roomId, token } = this.options;
       const ready = notice;
+      this.many = ready.features?.includes("many") ?? false;
       this.publisher = new PassPublisher(roomKey, roomId, notice.epoch, notice.challenge);
       const control = this.open("relay-control.sock", s =>
         sendLocal(s, { kind: "connect", token, roomId, epoch: notice.epoch, ...(notice.rates ? { rates: notice.rates } : {}),
@@ -312,7 +314,7 @@ export class RelayConnector {
   private attach(info: StreamInfo, token: string) {
     const key = keyOf(info);
     if (this.links.has(key)) throw unavailable();
-    if (this.links.size >= 9) {
+    if (this.links.size >= relayStreams(this.many)) {
       this.send(JSON.stringify({ kind: "ended", stream: info.stream, generation: info.generation }));
       return;
     }
