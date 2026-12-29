@@ -97,3 +97,20 @@ export function removal(key: string | undefined, value: string | null, now: numb
   )
     return r;
 }
+
+type Space = Omit<Removal, "machine"> & { org: string; binned: boolean };
+export function spaceChange(key: string | undefined, value: string | null, now: number) {
+  const r = signed<Space>(key, value, "drive-space-v1.");
+  if (
+    r &&
+    name(r.drive) &&
+    name(r.org) &&
+    typeof r.binned === "boolean" &&
+    Number.isSafeInteger(r.revision) &&
+    r.revision > 0 &&
+    Number.isSafeInteger(r.expires) &&
+    r.expires > now &&
+    r.expires <= now + 300000
+  )
+    return r;
+}

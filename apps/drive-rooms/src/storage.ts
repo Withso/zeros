@@ -44,6 +44,7 @@ export interface Sweep {
   hours: Record<number, number>;
   total: number;
   border?: number;
+  retained?: number;
 }
 
 export class Storage implements DriveView {
@@ -83,6 +84,13 @@ export class Storage implements DriveView {
   rotate() {
     this.sign = crypto.randomUUID();
     this.run("UPDATE state SET sign=?", this.sign);
+  }
+  liveBytes() {
+    return Number(
+      this.run(
+        "SELECT coalesce(sum(json_extract(v.meta,'$.bytes')),0) total FROM files f CROSS JOIN versions v ON v.file=f.file AND v.seq=f.seq WHERE f.k IS NOT NULL",
+      )[0].total,
+    );
   }
   count() {
     return this.live;
@@ -203,7 +211,14 @@ export class Storage implements DriveView {
       limit,
     ).map((r) => JSON.parse(String(r.meta)) as Version);
   }
-  apply(op: Operation, bytes: Uint8Array, now: number, start?: Start, bulk = false): Answer {
+  apply(
+    op: Operation,
+    bytes: Uint8Array,
+    now: number,
+    start?: Start,
+    bulk = false,
+    charge?: (delta: number, create: boolean, text: boolean) => void,
+  ): Answer {
     this.supplied = start;
     try {
       if (bytes.length > limits.bytes) throw new Refusal("size", "Large file.");
@@ -224,6 +239,26 @@ export class Storage implements DriveView {
         fragment: combined?.fragment,
       });
       const { rows, paths, result, saved, receipt } = plan;
+      // The decision can leave two heads, or store a merge parent that
+      // never becomes a head. Charge just the live changes before any write.
+      if (charge && rows.length) {
+        let delta = 0,
+          create = false,
+          text = true;
+        for (const v of rows) {
+          if (v.replaced_at !== null) continue;
+          if (current && v.file_id === current.file_id && current.deleted_at === null) delta -= current.bytes;
+          else create = true;
+          if (v.kind !== "deleted") delta += v.bytes;
+          if (v.bytes > 1_000_000) text = false;
+        }
+        const conflictEdit =
+          op.operation === "save" &&
+          prepared.start &&
+          prepared.start.kind !== "deleted" &&
+          current?.deleted_at === null;
+        charge(delta, create && !conflictEdit, text);
+      }
       // Include the lookup key in each opaque version id. No secondary index
       // on versions is needed, even for an immutable prefix of an append.
       const ids = new Map(rows.map((v) => [v.id, v.file_id + ":" + v.change + ":" + v.sha256]));
@@ -367,6 +402,7 @@ export class Storage implements DriveView {
             s.total += v.bytes;
           } else if (hour < s.border || (hour === s.border && s.total > 0)) {
             remove = true;
+            if (s.retained !== undefined) s.retained -= v.bytes;
             if (hour === s.border) s.total -= v.bytes;
           }
           if (!remove)
@@ -400,6 +436,9 @@ export class Storage implements DriveView {
     }
     if (rows.length === 80) return { cursor: s, next };
     finish();
+    return { cursor: this.trimPlan(s, limit), next, measured: s };
+  }
+  trimPlan(s: Sweep, limit: number) {
     // Only one second pass if necessary. The hourly histogram is bounded
     // by the thirty-day retention window, independent of version count.
     if (s.border === undefined && overBudget(s.total, limit)) {
@@ -408,13 +447,13 @@ export class Storage implements DriveView {
         .map(Number)
         .sort((a, b) => a - b)) {
         if (excess <= s.hours[hour]) {
-          const trim: Sweep = { file: "~", seq: 0, hours: {}, total: excess, border: hour };
-          return { cursor: trim, next };
+          const trim: Sweep = { file: "~", seq: 0, hours: {}, total: excess, border: hour, retained: s.total };
+          return trim;
         }
         excess -= s.hours[hour];
       }
     }
-    return { cursor: undefined, next };
+    return undefined;
   }
   collectReceipts(now: number, offset = "") {
     const page = this.run<{ lower: string; items: ArrayBuffer }>(
