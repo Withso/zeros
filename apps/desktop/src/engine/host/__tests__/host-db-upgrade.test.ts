@@ -170,6 +170,7 @@ describe("host.db upgrades from every schema version", () => {
     for (const name of [...now.keys()].filter(name => / host_(?:prompt_)?attachments/.test(name))) now.delete(name);
     // A later step widens this list.
     was.whole.set("table host_relay_generations", now.get("table host_relay_generations")!);
+    was.whole.set("table host_turn_interruptions", "CREATE TABLE host_turn_interruptions(turn_id TEXT PRIMARY KEY,reason TEXT NOT NULL)");
     expect(Object.fromEntries(now)).toEqual(Object.fromEntries(was.whole));
     const say = (prompt: string) => () => {
       db.prepare("DELETE FROM host_prompt_queue WHERE operation_id = ?").run(waits);
@@ -186,6 +187,7 @@ describe("host.db upgrades from every schema version", () => {
     const db = openSqlite(target, { readonly: true });
     handles.push(db);
     expect(latestHostSchemaVersion()).toBe(41);
+    expect(classifyDatabaseSchema(db, 41)).toEqual({ kind: "versioned", version: 41 });
     for (const older of [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]) expect(classifyDatabaseSchema(db, older)).toMatchObject({ kind: "unrecognized", reason: "newer", version: 41 });
   });
 

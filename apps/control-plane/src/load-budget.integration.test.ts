@@ -232,6 +232,7 @@ database("control-plane load budgets through the router and PostgreSQL", () => {
   });
 
   it("counts writing transactions and hidden CTE/trigger mutations without charging its census queries", async () => {
+    const { OrganizationLimits } = await import("./organization-limits.js");
     const schema = `load_writes_${randomUUID().replaceAll("-", "")}`;
     await pool.query(`CREATE SCHEMA ${schema};
       CREATE TABLE ${schema}.items (id integer PRIMARY KEY, value integer NOT NULL);
@@ -249,6 +250,7 @@ database("control-plane load budgets through the router and PostgreSQL", () => {
         await withSystemTx(pool, async tx => {
           if (c.req.param("id") === "write") {
             await new Promise<void>((resolve, reject) => tx.query(`INSERT INTO ${schema}.items VALUES (1, 0)`, error => error ? reject(error) : resolve()));
+            await new OrganizationLimits(pool, console).ask(tx, randomUUID(), "send");
             await tx.query(`WITH changed AS (UPDATE ${schema}.items SET value=1 WHERE id=1 RETURNING id) SELECT id FROM changed`);
           }
           await tx.query(`SELECT count(*) FROM ${schema}.items`);
@@ -261,7 +263,10 @@ database("control-plane load budgets through the router and PostgreSQL", () => {
           await probe.request(request, () => app.fetch(request));
         }
       }, { writes: true });
-      expect(cost.requests[0]).toMatchObject({ writeTransactions: 1, writeStatements: 2, rowMutations: 3, maxWriteStatementsPerTransaction: 2 });
+      // Two writes and the five statements of one limit check, all in the same committed transaction.
+      expect(cost.requests[0]!.statements - cost.requests[1]!.statements).toBe(7);
+      expect(cost.requests[0]).toMatchObject({ transactions: 1, commits: 1, rollbacks: 0, observer: { rollbacks: 0 },
+        writeTransactions: 1, writeStatements: 2, rowMutations: 3, maxWriteStatementsPerTransaction: 2 });
       expect(cost.requests[1]).toMatchObject({ writeTransactions: 0, writeStatements: 0, rowMutations: 0 });
       for (const request of cost.requests) expect(request.observer).toMatchObject({ sqlStatements: request.statements, transactions: request.transactions });
       expect(scenarioTotals(cost)).toMatchObject({ writeTransactions: 1, writeStatements: 2, rowMutations: 3, maxWriteStatementsPerTransaction: 2 });
@@ -287,6 +292,7 @@ database("control-plane load budgets through the router and PostgreSQL", () => {
         for (const statements of [
           [`BEGIN; UPDATE ${schema}.items SET value=5 WHERE id=1`],
           ["BEGIN", `UPDATE ${schema}.items SET value=5 WHERE id=1; ROLLBACK`],
+          ["BEGIN", "SAVEPOINT limit_check; SET LOCAL statement_timeout='250ms'; SELECT 1; ROLLBACK TO SAVEPOINT limit_check; RELEASE SAVEPOINT limit_check"],
           ["BEGIN", `TRUNCATE ${schema}.items`],
         ]) {
           await expect(probe.measure("unsupported-write-shape", async () => {

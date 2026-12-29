@@ -72,7 +72,7 @@ import {
   RemoteAgentUpdateSchema,
   RemoteDeferredEventSchema, type RemoteChatFocus, RemoteSessionCapabilitiesResultSchema,
   REMOTE_SESSION_CAPABILITIES_AT_ONCE,
-  RemoteStopReasonSchema,
+  RemoteInterruptionSchema, RemoteStopReasonSchema,
   RemoteOptionAnswerSchema, RemotePermissionOptionsSchema,
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
@@ -422,7 +422,7 @@ const entry = { seq: count, turnId: uuid, recordedAt: time };
 const TranscriptEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...entry, kind: z.literal("user"), text: z.string(), sender: RemoteSenderSchema.nullable().optional() }).strict(),
   z.object({ ...entry, kind: z.literal("text"), text: z.string() }).strict(),
-  z.object({ ...entry, kind: z.literal("done"), stopReason: z.string().max(64) }).strict(),
+  z.object({ ...entry, kind: z.literal("done"), stopReason: z.string().max(64), interruption: RemoteInterruptionSchema }).strict(),
   z.object({ ...entry, kind: z.literal("gap"), missing: count }).strict(),
   z.object({ ...entry, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict(),
 ]);
@@ -467,7 +467,7 @@ export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
 export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
   RemoteDeferredEventSchema, textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema, RemoteRewoundEventSchema,
   ...PromptSchema.options,
-  z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
+  z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema, interruption: RemoteInterruptionSchema }).strict(),
   refusedEvent,
   z.object({ ...eventBase, kind: z.literal("update"), update: RemoteAgentUpdateSchema }).strict(),
 ]);

@@ -98,12 +98,11 @@ function preview(data: Snapshot, input: z.infer<typeof proposal>) {
     expiryLosses: validUntil ? losses(data, plan, null).counts : null };
 }
 
-export function createOpsPlanRoutes(pool: pg.Pool, enabled: boolean) {
+export function createOpsPlanRoutes(pool: pg.Pool) {
   const app = new Hono();
   const base = "/v1/ops/organizations";
   app.use(`${base}/*`, async (c, next) => {
     c.header("Cache-Control", "no-store");
-    if (enabled !== true) throw missing();
     const user = c.get("user");
     requireFreshOpsUser(user);
     if (user.staffRole !== "platform_owner") throw denied();

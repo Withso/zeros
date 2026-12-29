@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  REMOTE_AGENT_TODOS_MAX, REMOTE_HISTORY_REPLY_BYTES, REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES,
+  REMOTE_AGENT_TODOS_MAX, REMOTE_HISTORY_REPLY_BYTES, REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES, RemoteInterruptionSchema,
   RemoteTodoSchema, RemoteToolContentSchema, RemoteToolLocationSchema, RemoteToolKindSchema, RemoteToolStatusSchema, RemoteTranscriptTextSchema,
 } from './remote-agents';
 import { RemoteSenderSchema } from './remote-people';
@@ -42,7 +42,7 @@ export const RemoteHistoryMessageSchema = z.discriminatedUnion('kind', [
     ...base, kind: z.literal('text'), role: z.enum(['user', 'agent', 'thought', 'system']), text: RemoteTranscriptTextSchema,
     attachments: z.array(attachment).max(64).optional(), steeredTurnId: id.optional(), phase: z.enum(['commentary', 'partial_answer', 'final_answer']).optional(),
     updatedAt: time.optional(), durationMs: time.optional(), display: z.literal('quiet').optional(),
-    redacted: z.boolean().optional(), retracted: z.literal(true).optional(), sender: RemoteSenderSchema.optional(),
+    redacted: z.boolean().optional(), retracted: z.literal(true).optional(), sender: RemoteSenderSchema.optional(), interruption: RemoteInterruptionSchema,
   }),
   z.strictObject({
     ...base, kind: z.literal('thinking'), text: RemoteTranscriptTextSchema, redacted: z.boolean().optional(), durationMs: time.optional(),

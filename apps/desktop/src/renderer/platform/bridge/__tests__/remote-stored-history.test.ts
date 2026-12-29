@@ -52,11 +52,13 @@ function setup(change: Partial<RemoteHostView> = {}) {
     sent += 1;
     bridge.apply({ kind: "event", hostId: HOST, stream, seq: sent, order, event } as never);
   };
+  const interruptions = new Map<string, "restart" | "recovered">();
   const connect = () => {
     const history = new StoredChatHistory({
       resolve: (_workspace, id) => ({ localId: id, checkout: "/Users/dev/notes", home: "/Users/dev" }),
       tripwire: new CredentialTripwire(), notify: event => { if (history === store) deliver(event); },
     });
+    history.interruption = id => interruptions.get(id);
     ends.push(() => history.close());
     return history;
   };
@@ -110,7 +112,7 @@ function setup(change: Partial<RemoteHostView> = {}) {
     return { messages: decoded(messages), opening: turnOpening && decoded([turnOpening])[0] };
   };
   return {
-    CHAT, chatKey, bridge, client, read, history, sync, write, open, told, deliver,
+    CHAT, chatKey, bridge, client, read, history, sync, write, open, told, deliver, interruptions,
     notices: () => sent,
     focus: (ids: string[] | null) => {
       store.focus(ids ? new Set(ids.map(id => target.workspaceId + "/" + id)) : undefined);
@@ -136,6 +138,20 @@ function setup(change: Partial<RemoteHostView> = {}) {
 }
 const ids = (messages: AgentMessage[]) => messages.map(({ id }) => id);
 const texts = (messages: AgentMessage[]) => messages.map(message => (message as { text?: string }).text);
+
+it.each(["restart", "recovered"] as const)("reads a paired Mac interruption %s on a live ending and reconnect", async interruption => {
+  const host = setup();
+  host.write("p1", { role: "user" });
+  host.write("a1", { text: "Saved", turnId: "p1" });
+  expect((await host.show())[0]).not.toHaveProperty("turnSummary");
+  host.interruptions.set("p1", interruption);
+  host.deliver({ kind: "done", workspaceId: target.workspaceId, chatId: host.CHAT, turnId: randomUUID(), stopReason: "interrupted", interruption });
+  const expected = { id: "p1", turnSummary: { remoteInterruption: interruption === "restart" ? "restart-saved" : "restart" } };
+  expect.soft((await host.show())[0]).toMatchObject(expected);
+  host.reconnect();
+  host.sync();
+  expect((await host.show())[0]).toMatchObject(expected);
+});
 
 it("opens what the other computer stored, and follows it by reading only what changed", async () => {
   const host = setup();
@@ -230,7 +246,9 @@ it("pages back from any message, and keeps the prompt of the turn the window beg
   for (let n = 1; n <= 250; n += 1) host.write(`old${n}`);
   host.write("p1", { role: "user", text: "Go" });
   for (let n = 1; n <= 300; n += 1) host.write(`a${n}`, { turnId: "p1" });
+  host.interruptions.set("p1", "recovered");
   const { messages, opening } = await host.open();
+  expect(opening).toMatchObject({ turnSummary: { remoteInterruption: "restart" } });
   expect([messages.length, messages[0]!.id, opening]).toMatchObject([200, "a101", { id: "p1", text: "Go" }]);
 
   expect(ids(await host.older("a101", 1))).toEqual(["a100"]);

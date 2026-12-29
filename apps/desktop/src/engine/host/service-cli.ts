@@ -13,8 +13,9 @@ import { acquireHostProfileLock, HostProfileBusyError, type HostProfileOwnership
 import { HostUpdatingError } from "./update-gate";
 import { assertServiceSpec, hostServiceLabel, hostServiceSpec } from "./service-definition";
 import { SERVICE_EXIT } from "./service-exit";
+import { enterServiceGroup } from "./linux-groups";
 import {
-  hostMemoryPolicy, installService, linuxWords, opensWindow, serviceState, startService, uninstallService, withoutSystemd, type ServiceInstallDeps,
+  dividesMemory, hostMemoryPolicy, installService, linuxWords, opensWindow, serviceState, startService, uninstallService, withoutSystemd, type ServiceInstallDeps,
 } from "./service-install";
 import { clearServiceMarker, readServiceMarker, serviceStopReason, SERVICE_CONFIG_FILE } from "./service-marker";
 import {
@@ -329,7 +330,9 @@ export function runHostService(root: string, deps: RunDeps = {}): Promise<number
       // The manager can start the service at boot without a CLI start.
       if (config && !checkedPolicy) {
         checkedPolicy = true;
-        hostMemoryPolicy(hostServiceLabel(config.profileId), "start");
+        const label = hostServiceLabel(config.profileId);
+        hostMemoryPolicy(label, "start");
+        enterServiceGroup(label, () => dividesMemory(label));
       }
       return config && { id: config.profileId, node: config.node, args: hostServiceChildArgs(root, config), cwd: root };
     },

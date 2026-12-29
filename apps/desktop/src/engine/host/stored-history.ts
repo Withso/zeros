@@ -37,6 +37,7 @@ const fields = "SELECT msg_id AS msgId, ord, kind, payload, created_at AS create
 
 /** One per connection. Only an opened chat retains ids, never payloads or database-wide revision numbers. */
 export class StoredChatHistory {
+  interruption?: (operation: string) => string | undefined;
   private readonly watches = new Map<string, Watch>();
   private focused?: ReadonlySet<string>;
   private slots?: ChatSlots;
@@ -133,7 +134,7 @@ export class StoredChatHistory {
       const ords = db.prepare("SELECT ord FROM chat_messages WHERE chat_id = ? AND ord < ? ORDER BY ord DESC LIMIT ?")
         .all(localId, before?.ord ?? Number.MAX_SAFE_INTEGER, limit + 1) as { ord: number }[];
       const byOrd = db.prepare(fields + "ord = ?");
-      const read = (ord: number) => projectHistoryRow(byOrd.get(localId, ord) as PersistedMessageRow, source, this.deps.tripwire);
+      const read = (ord: number) => projectHistoryRow(byOrd.get(localId, ord) as PersistedMessageRow, source, this.deps.tripwire, this.interruption);
       const rows: RemoteHistoryRow[] = [];
       // Reserve space for a turn opening even when the contiguous page is cut by bytes.
       let left = budget - (beforeMsgId ? 0 : REMOTE_TRANSCRIPT_ENTRY_MAX_BYTES);
@@ -181,7 +182,7 @@ export class StoredChatHistory {
         if (last.get(msgId) !== i) continue;
         const value = get.get(source.localId, msgId) as PersistedMessageRow | undefined;
         if (!value) return { chatId, reset: true };
-        const row = projectHistoryRow(value, source, this.deps.tripwire);
+        const row = projectHistoryRow(value, source, this.deps.tripwire, this.interruption);
         if (rows.length === REMOTE_HISTORY_MAX_ROWS || (left -= size(row)) < 0) {
           cursor = before;
           break;

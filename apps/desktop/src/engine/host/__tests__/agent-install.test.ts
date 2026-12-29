@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { agentExecutable, agentFolder, installAgent, installedReleases, runningPrograms, type InstallOptions } from "../agent-install";
@@ -104,8 +104,9 @@ describe.skipIf(process.platform === "win32")("installing an agent on a host", (
     const room = (...bytes: number[]) => ({ freeBytes: async () => bytes.length > 1 ? bytes.shift()! : bytes[0]! }), plenty = 1e12;
     expect([await failure(install(at, [packed], room(plenty))), await failure(install(at, [packed], room(plenty, 5_000)))]).toEqual(["failed", "no-space"]);
     expect([await failure(install(at, [broken], room(plenty))), await failure(install(at, [broken], room(plenty, 5_000)))]).toEqual(["not-started", "no-space"]);
-    // An account with a limit of its own.
-    expect(await failure(install(at, [good], { check: async () => { throw Object.assign(new Error("full"), { code: "EDQUOT" }); } }))).toBe("no-space");
+    // An account with a limit of its own, by its name and as Node says it.
+    for (const says of [{ code: "EDQUOT" }, { code: `Unknown system error -${constants.errno.EDQUOT}`, errno: -constants.errno.EDQUOT }])
+      expect(await failure(install(at, [good], { check: async () => { throw Object.assign(new Error("full"), says); } }))).toBe("no-space");
     expect(left(at)).toBe("");
   });
 

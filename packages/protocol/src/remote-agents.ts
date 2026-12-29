@@ -68,10 +68,11 @@ export const REMOTE_RELAY_RECOVERY_RENEW_MS = 30 * 24 * 60 * 60_000;
  * `permission-options`: a permission request may carry the choices it takes, and an answer then names one of them.
  * `chat-rewinds`: pages of a chat come without what somebody took back, and say so (remote-rewinds.ts).
  *
+ * `interruptions`: an interrupted reply can carry a short reason on its done event and history entry.
  * One announcement names at most eight. A session may send a second one before it resumes; a host from before
  * `questions` refuses that one alone, so what such a host needs stands in the first.
  */
-export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests', 'questions', 'agent-modes', 'permission-options', 'chat-rewinds', 'chat-focus', 'question-notes']);
+export const RemoteSessionCapabilitySchema = z.enum(['agent-sessions', 'relay-recovery', 'transcript-binding', 'repository-preparation', 'grant-updates', 'authority', 'operation-catalog', 'publish-requests', 'questions', 'agent-modes', 'permission-options', 'chat-rewinds', 'chat-focus', 'question-notes', 'interruptions']);
 /** One connection's complete selection. Null restores unrestricted delivery, [] leaves only status and decisions live. */
 const chatAddress = z.strictObject({ workspaceId: z.uuid(), chatId: z.uuid() });
 export const RemoteChatFocusSchema = z.array(chatAddress).max(64).nullable();
@@ -359,6 +360,8 @@ export const REMOTE_TERMINAL_REFUSAL_FALLBACK_TEXT = 'Terminal was not granted f
 
 /** `failed`: the provider could not complete the turn. `interrupted`: the host stopped or restarted during it. */
 export const RemoteStopReasonSchema = z.enum(['end_turn', 'cancelled', 'failed', 'interrupted']);
+/** A later host may know more reasons. The app supplies all display text. */
+export const RemoteInterruptionSchema = z.string().min(1).max(32).optional();
 export type RemoteStopReason = z.infer<typeof RemoteStopReasonSchema>;
 
 /** A session without agent sessions knows only `end_turn` and `cancelled`: any other ending reads as cancelled. */

@@ -35,6 +35,7 @@ export interface RequestForms {
   publishRequests?: boolean; questions?: boolean;
   /** It leaves out what somebody took back, once it hears of it. */
   chatRewinds?: boolean;
+  interruptions?: boolean;
   /** Whether this app knows the choices of a request, and its person may take more than once here. */
   permissionOptions?: (workspaceId: string) => boolean;
 }
@@ -72,6 +73,10 @@ function earlierText(turnId: string, update: RemoteAgentUpdate) {
 }
 
 export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions: boolean, authority = false, forms: RequestForms = {}): RemoteHostEvent | null {
+  if (event.kind === "done" && (!agentSessions || !forms.interruptions)) {
+    const { interruption: _, ...earlier } = event;
+    return agentSessions ? earlier : { ...earlier, stopReason: earlierStopReason(event.stopReason) };
+  }
   if (event.kind === "permission" || event.kind === "question") return requestForSession(event, forms);
   if (!authority && (event.kind === "message" || event.kind === "queue")) return null;
   if (event.kind === "rewound" && !forms.chatRewinds) return null;
@@ -80,13 +85,16 @@ export function eventForSession(event: RemoteHostEvent, structured: boolean, age
       const text = earlierText(event.turnId, event.update);
       return text === null ? null : { kind: "text", workspaceId: event.workspaceId, chatId: event.chatId, turnId: event.turnId, text };
     }
-    if (event.kind === "done") return { ...event, stopReason: earlierStopReason(event.stopReason) };
   }
   if (structured || event.kind !== "refused") return event;
   return { kind: "text", workspaceId: event.workspaceId, chatId: event.chatId, turnId: event.turnId, text: REMOTE_REFUSAL_FALLBACK_TEXT };
 }
 
-export function entryForSession(entry: HostTranscriptEntry, structured: boolean, agentSessions: boolean, authority = false): HostTranscriptEntry | null {
+export function entryForSession(entry: HostTranscriptEntry, structured: boolean, agentSessions: boolean, authority = false, interruptions = false): HostTranscriptEntry | null {
+  if (entry.kind === "done" && (!agentSessions || !interruptions)) {
+    const { interruption: _, ...earlier } = entry;
+    entry = earlier;
+  }
   if (!authority && entry.kind === "user") {
     const { sender: _sender, ...earlier } = entry;
     return earlier;
@@ -105,20 +113,20 @@ export function entryForSession(entry: HostTranscriptEntry, structured: boolean,
 }
 
 type WithEntries = { entries: HostTranscriptEntry[] };
-const entriesFor = <T extends WithEntries>(window: T, structured: boolean, agentSessions: boolean, authority: boolean): T =>
-  ({ ...window, entries: window.entries.flatMap(entry => entryForSession(entry, structured, agentSessions, authority) ?? []) });
+const entriesFor = <T extends WithEntries>(window: T, structured: boolean, agentSessions: boolean, authority: boolean, interruptions: boolean): T =>
+  ({ ...window, entries: window.entries.flatMap(entry => entryForSession(entry, structured, agentSessions, authority, interruptions) ?? []) });
 
-export function snapshotForSession(result: object, structured: boolean, agentSessions: boolean, authority = false, focused?: ReadonlySet<string>): object {
+export function snapshotForSession(result: object, structured: boolean, agentSessions: boolean, authority = false, focused?: ReadonlySet<string>, interruptions = false): object {
   const transcripts = (result as { transcripts?: unknown }).transcripts;
   if (!Array.isArray(transcripts)) return result;
   return { ...result, transcripts: transcripts.map((window: WithEntries & { workspaceId: string; chatId: string }) => {
-    if (!focused || focused.has(window.workspaceId + "/" + window.chatId)) return entriesFor(window, structured, agentSessions, authority);
+    if (!focused || focused.has(window.workspaceId + "/" + window.chatId)) return entriesFor(window, structured, agentSessions, authority, interruptions);
     // Keep prompts, completions and the identity of a still-running turn for notices and sidebar activity.
     const entries: HostTranscriptEntry[] = window.entries.filter(e => e.kind !== "text" && e.kind !== "update");
     const last = window.entries.at(-1);
     if (last && (last.kind === "text" || last.kind === "update") && entries.at(-1)?.turnId !== last.turnId)
       entries.push({ kind: "text", seq: last.seq, turnId: last.turnId, recordedAt: last.recordedAt, text: "" });
-    return entriesFor({ ...window, entries }, structured, agentSessions, authority);
+    return entriesFor({ ...window, entries }, structured, agentSessions, authority, interruptions);
   }) };
 }
 
@@ -154,7 +162,7 @@ function rowForSession(row: Record<string, unknown>, agentSessions: boolean, age
 }
 
 /** `messages.window` carries transcript entries, and `agents.list` rows may carry agent-session fields. */
-export function readForSession(request: unknown, result: HostResult, structured: boolean, agentSessions: boolean, authority = false, agentModes = false): HostResult {
+export function readForSession(request: unknown, result: HostResult, structured: boolean, agentSessions: boolean, authority = false, agentModes = false, interruptions = false): HostResult {
   if (!result.ok) return result;
   const operation = operationOf(request);
   if (operation === "agents.list") {
@@ -167,7 +175,7 @@ export function readForSession(request: unknown, result: HostResult, structured:
     return { ...result, result: { ...search, hits: search.hits.map(({ sender: _sender, ...hit }) => hit) } };
   }
   if (operation !== "messages.window") return result;
-  return { ...result, result: entriesFor(result.result as WithEntries, structured, agentSessions, authority) };
+  return { ...result, result: entriesFor(result.result as WithEntries, structured, agentSessions, authority, interruptions) };
 }
 
 /** An earlier app may encounter a receipt made by a newer session on the same pairing. */

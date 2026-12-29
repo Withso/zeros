@@ -82,7 +82,7 @@ export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
  * What a session may negotiate with `session.capabilities` on this host: `relay-recovery` only with a Relay that issues
  * recovery passes, `repository-preparation` only for a controller that may bring repositories to it.
  */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus", "question-notes"]);
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus", "question-notes", "interruptions"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -396,6 +396,7 @@ type Session = {
   permissionOptions?: boolean;
   /** Negotiated `chat-rewinds`. */
   chatRewinds?: boolean;
+  interruptions?: boolean;
   chatFocus?: boolean;
   focused?: Set<string>;
   deferred?: Map<string, string>;
@@ -1058,7 +1059,7 @@ export class RemoteHostTransport {
             const principal = session.principal;
             const stream = this.stream(principal.controllerId, principal.grantEpoch);
             this.send(session, { type: "event", cursor: this.cursor(principal, stream.next++), event });
-          });
+          }, session.agentSessions && session.interruptions);
           session.history?.focus(session.focused);
           if (this.monthly) session.history?.pace(this.monthly);
         }
@@ -1082,7 +1083,7 @@ export class RemoteHostTransport {
               if (!this.admitting || session.ended || session.socket.destroyed || !this.standing(session)) return { ok: false, reason: "not-available" };
             }
           }
-          return readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority, session.agentModes);
+          return readForSession(request.request, result, session.structuredRefusals, session.agentSessions, session.authority, session.agentModes, session.interruptions);
         } finally { sent?.(); }
       }
       case "answer":
@@ -1145,7 +1146,7 @@ export class RemoteHostTransport {
             ok: true,
             result: {
               bootId: this.deps.bootId, cursor: this.cursor(principal, last),
-              ...snapshotForSession((requestsForSession(captured, this.requestForms(session)) as { result: object }).result, session.structuredRefusals, session.agentSessions, session.authority, session.focused),
+              ...snapshotForSession((requestsForSession(captured, this.requestForms(session)) as { result: object }).result, session.structuredRefusals, session.agentSessions, session.authority, session.focused, session.interruptions),
             },
           },
         });
@@ -1198,6 +1199,7 @@ export class RemoteHostTransport {
     session.agentModes ||= accepted.includes("agent-modes");
     session.permissionOptions ||= accepted.includes("permission-options");
     session.chatFocus ||= accepted.includes("chat-focus");
+    session.interruptions ||= accepted.includes("interruptions");
     session.chatRewinds ||= accepted.includes("chat-rewinds");
     return { ok: true, result: { accepted } };
   }
@@ -1338,6 +1340,7 @@ export class RemoteHostTransport {
     if (isPrompt(entry.scope) && "writeControl" in session.socket &&
       !this.send(session, { type: "prompt-pending" }, true)) return false;
     // An event this session's version has no form for is skipped like one it can't see.
+    if (entry.routing.interruptionOnly && !(session.agentSessions && session.interruptions)) return false;
     const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority, this.requestForms(session));
     if (!event) return false;
     // On a slow line the host records the whole batch before its final marker.
@@ -1389,8 +1392,8 @@ export class RemoteHostTransport {
     return open.length ? open.some(session => session.questions) : null;
   }
 
-  private requestForms({ principal, publishRequests, questions, permissionOptions, chatRewinds }: Session): RequestForms {
-    return { publishRequests, questions, chatRewinds, permissionOptions: workspaceId => !!permissionOptions && this.deps.adapter.keepsApprovals?.(principal, workspaceId) === true };
+  private requestForms({ principal, publishRequests, questions, permissionOptions, chatRewinds, interruptions }: Session): RequestForms {
+    return { publishRequests, questions, chatRewinds, interruptions, permissionOptions: workspaceId => !!permissionOptions && this.deps.adapter.keepsApprovals?.(principal, workspaceId) === true };
   }
 
   private prepares(session: Session): boolean {

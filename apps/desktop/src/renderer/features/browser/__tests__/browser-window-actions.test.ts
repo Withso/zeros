@@ -15,6 +15,9 @@ import {
 const cloudScope =
   "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 
+const remoteScope =
+  "remote://aaaaaaaa-1111-4111-8111-111111111111/bbbbbbbb-2222-4222-8222-222222222222";
+
 beforeEach(() => {
   nativeInvoke.mockReset();
 });
@@ -28,6 +31,20 @@ describe("browserWindowUnavailableReason", () => {
     expect(
       browserWindowUnavailableReason({ url: "https://www.apple.com/in/", scope: cloudScope }),
     ).toBeNull();
+  });
+
+  it("disables localhost of a workspace on another computer, and keeps its public pages", () => {
+    expect(
+      browserWindowUnavailableReason({ url: "http://localhost:3000/", scope: remoteScope }),
+    ).toBe(BROWSER_WINDOW_PREVIEW_UNSUPPORTED);
+    expect(
+      browserWindowUnavailableReason({ url: "https://www.apple.com/in/", scope: remoteScope }),
+    ).toBeNull();
+  });
+
+  it.each(["http://[::]:3000/", "http://[::ffff:127.0.0.1]:3000/"])("disables %s only where the workspace runs elsewhere", (url) => {
+    for (const scope of [cloudScope, remoteScope]) expect(browserWindowUnavailableReason({ url, scope })).toBe(BROWSER_WINDOW_PREVIEW_UNSUPPORTED);
+    expect(browserWindowUnavailableReason({ url, scope: "/Users/me/app" })).toBeNull();
   });
 
   it("disables cloud loopback and volatile workspace previews", () => {
@@ -67,12 +84,12 @@ describe("openBrowserWindow", () => {
     });
   });
 
-  it("does not call native for unsupported previews", async () => {
+  it.each([cloudScope, remoteScope])("does not call native for unsupported previews in %s", async (scope) => {
     await expect(
       openBrowserWindow({
         frameName: "zeros-browser-tab-1",
         url: "http://localhost:3000/",
-        scope: cloudScope,
+        scope,
       }),
     ).resolves.toMatchObject({ ok: false, reason: "cloud-preview-unsupported" });
     expect(nativeInvoke).not.toHaveBeenCalled();

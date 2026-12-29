@@ -23,3 +23,16 @@ export function isLoopbackUrl(url: string): boolean {
     return false;
   }
 }
+
+/** Also the other ways to write an address that ends up on this computer: `::`, and IPv4 inside IPv6. For workspaces
+ *  that run elsewhere, whose pages must never be this computer's. Local goes by the names above alone. */
+export function leadsToThisComputer(url: string): boolean {
+  if (isLoopbackUrl(url)) return true;
+  try {
+    const { protocol, hostname } = new URL(url);
+    // A URL writes ::ffff:127.0.0.1 and ::ffff:0.0.0.0 like this.
+    return /^https?:$/.test(protocol) && /^\[::(?:ffff:(?:7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0))?\]$/.test(hostname);
+  } catch {
+    return false;
+  }
+}

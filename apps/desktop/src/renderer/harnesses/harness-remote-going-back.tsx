@@ -49,11 +49,25 @@ const turn = (words: string, answer: string, who = ME, files: MessageFile[] = []
   withMessage.set(sender.operationId, files);
   record(turns, { kind: "user", text: words, sender }); record(turns, { kind: "text", text: answer }); record(turns, { kind: "done", stopReason: "end_turn" });
 };
-turn("Add a retry to the upload.", "The upload tries three times now, with a longer wait each time.");
-if (query.has("links")) turn("Start the development server.", "Open http://localhost:5173/ to see the changes.");
-if (query.has("hers")) turn("Please also log each try.", "Each try writes one line to the log.", PRIYA);
-turn("Cover it with a test.", "The test fails the first two tries and expects the third to pass.", ME, takesFiles ? [PICTURE] : []);
-turn("Rename the helper to withRetry.", "It's called withRetry everywhere now.");
+const interruption = query.get("interruption");
+if (interruption) {
+  turns = 1;
+  record(turns, { kind: "user", text: "Move the billing tables to the new schema. Check every table after it moved.", sender: person(ME) });
+  if (interruption !== "empty") {
+    record(turns, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "move", title: "Move tables", kind: "execute", status: "completed" } });
+    record(turns, { kind: "text", text: "112 of 200 tables are moved and checked. I am going on with the next group." });
+  }
+  if (interruption === "recovered" || interruption === "legacy") record(turns, { kind: "gap", missing: 1 });
+  record(turns, { kind: "done", stopReason: "interrupted", recordedAt: began + 3_600_000,
+    ...(interruption !== "legacy" && { interruption: interruption === "empty" ? "restart" : interruption }) });
+  if (query.has("later")) turn("Check the rest.", "All tables are checked.");
+} else {
+  turn("Add a retry to the upload.", "The upload tries three times now, with a longer wait each time.");
+  if (query.has("links")) turn("Start the development server.", "Open http://localhost:5173/ to see the changes.");
+  if (query.has("hers")) turn("Please also log each try.", "Each try writes one line to the log.", PRIYA);
+  turn("Cover it with a test.", "The test fails the first two tries and expects the third to pass.", ME, takesFiles ? [PICTURE] : []);
+  turn("Rename the helper to withRetry.", "It's called withRetry everywhere now.");
+}
 if (query.has("plan")) {
   turns += 1;
   record(turns, { kind: "user", text: "Plan how to stop after a minute.", sender: person(ME) });
@@ -117,6 +131,9 @@ const read = async (_host: string, operation: string, _to: unknown, { before = I
   }
   if (operation === "chats.attachments") return ok({ messages: operationIds.flatMap(operationId => withMessage.get(operationId)?.length ? [{ operationId, files: withMessage.get(operationId) }] : []) });
   if (operation === "chats.attachment" && arrived.has(attachmentId)) return ok({ attachmentId, digest: "d".repeat(64), size: PICTURE.size, offset: 0, encoding: "base64", base64: pictureBytes });
+  if (interruption && operation === "workspace.list") return ok({ workspaces: [
+    { workspaceId: WORKSPACE, title: "lisbon", status: "active", branch: "main", repository: { repositoryId: "web", name: "web" } },
+  ] });
   if (operation === "workspace.access") {
     const whose = { accountId: owner, name: owner === ME ? "Arun" : "Priya" };
     return ok({ workspaceId: WORKSPACE, accessRevision: "r1", github: null, may: { capabilities: ["read", "run-agent"], share: owner === ME, agents: true, terminal: "none", untrackedFiles: false },
@@ -126,17 +143,26 @@ const read = async (_host: string, operation: string, _to: unknown, { before = I
     commands: [{ name: "init", description: "Write a CLAUDE.md for this repository" }, { name: "deploy", description: "Ship a branch to a place", hint: "[place]" }, { name: "house-style", description: "How we write", kind: "skill" }, { name: "mcp", description: "Manage servers" }],
     context: { used: compaction === "done" ? 21_000 : 131_000, size: 200_000, autoCompactAt: null, categories: [{ name: "Messages", tokens: 118_000 }, { name: "System prompt", tokens: 13_000 }] },
     compact: compaction ? null : { turnId: id(1_000 + turns) }, compacting: compaction === "running", compaction });
-  if (operation === "chats.queue") return ok({ chatId: CHAT, paused: null, waiting: [], ...(query.has("plan") && { choice: { modeId: "plan", modelId: null } }) });
+  if (operation === "chats.queue") return ok({ chatId: CHAT, paused: null, waiting: query.has("queued") ? [{ sender: person(PRIYA), text: "Check the rest.", cut: false }] : [], ...(query.has("plan") && { choice: { modeId: "plan", modelId: null } }) });
   if (operation !== "messages.window") return { ok: false, reason: "not-available" };
   const left = entries.filter(entry => entry.seq < before && !taken.some(({ from, to }) => entry.seq >= from && entry.seq <= to)), page = left.slice(-limit);
   return ok({ chatId: CHAT, entries: structuredClone(page), hasOlder: left.length > page.length, ...(taken.length && { rewound: { ranges: taken.map(({ rewindId: _, ...range }) => range) } }) });
 };
 const hosts = (): RemoteHostView[] => [{ hostId: HOST, name: "studio-linux", hostKeyFingerprint: "SHA256:host", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {},
-  connected: true, reconnects: true, state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "a".repeat(32) }];
+  connected: true, reconnects: true, state: null, grant: { repositories: { web: query.has("reader") ? ["read"] : ["read", "run-agent"] } }, pairing: "a".repeat(32) }];
 const refused = async () => ({ ok: false, reason: "not-available" });
 const commands = {
   list: async () => ({ enabled: true, hosts: hosts() }), operate, read, connect: refused, answer: async (_host: string, _request: unknown, response: object) => { calls.push(`answer ${JSON.stringify(response)}`); return ok(); }, resync: refused, pending: refused, uncertain: refused, checkStatus: refused, retry: refused, dismiss: refused, history: refused,
-  prompts: async (_chat: unknown, action: { do: string; text?: string; modeId?: string }) => {
+  prompts: async (_chat: unknown, action: { do: string; text?: string; modeId?: string; operationId?: string }) => {
+    if (interruption && action.do === "save") {
+      calls.push(JSON.stringify(action));
+      if (query.has("slow")) await new Promise<void>(resolve => window.addEventListener("release-save", () => resolve(), { once: true }));
+      if (query.has("fail")) return { ok: false, reason: "storage-locked" };
+      const sender = { ...person(ME), operationId: action.operationId }, turnId = id(1_000 + ++turns);
+      record(turns, { kind: "user", text: action.text, sender });
+      deliver({ kind: "message", operationId: action.operationId, turnId, sender, text: action.text, state: "running" });
+      return ok({ prompts: [], failed: [], deviceId: DEVICE });
+    }
     if (action.do === "save") calls.push(`save ${JSON.stringify({ text: action.text, modeId: action.modeId })}`);
     return ok({ prompts: [], failed: [], deviceId: DEVICE });
   },
@@ -163,7 +189,7 @@ const client = new WorkspaceRuntimeClient({ open: async () => { throw new Error(
 setActiveBridge(client);
 
 const store = useSessionsStore.getState;
-useWorkspaceStore.setState({ chats: [{ id: chatId, folder, agentId: "claude", agentName: "Claude", title: "Retry the upload", model: null, effort: "medium", permissionMode: "auto", createdAt: began, updatedAt: began }],
+useWorkspaceStore.setState({ chats: [{ id: chatId, folder, agentId: "claude", agentName: "Claude", title: interruption ? "Move the billing tables" : "Retry the upload", model: null, effort: "medium", permissionMode: "auto", createdAt: began, updatedAt: began }],
   activeChatId: chatId, activePage: "workspace" });
 store().setSession(chatId, { ...BLANK, agentId: "claude", agentName: "Claude", cwd: folder, status: "ready", sessionId: chatId, transcriptState: "resident" });
 const show = async () => {
@@ -190,5 +216,5 @@ function Chat() {
 }
 document.documentElement.dataset.theme = query.has("light") ? "light" : "dark";
 createRoot(document.getElementById("root")!).render(<ActionsCtx.Provider value={actions as unknown as SessionsActions}><TooltipProvider>
-  <Toaster /><main className="bg-bg1 text-fg1 flex h-screen flex-col"><Chat /></main>
+  <Toaster /><main className={interruption ? "bg-bg1 text-fg1 mx-auto flex h-screen w-full max-w-200 flex-col" : "bg-bg1 text-fg1 flex h-screen flex-col"}><Chat /></main>
 </TooltipProvider></ActionsCtx.Provider>);

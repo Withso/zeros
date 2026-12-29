@@ -68,11 +68,16 @@ function ofTurn(message: RemoteHistoryMessage, msgId: string, running: RunningTu
   return (message.steeredTurnId ?? msgId) === running.operation ? { ...message, turnId: running.turnId } : message;
 }
 
-export function projectHistoryRow(row: PersistedMessageRow, roots: HostPathRoots & { running?: RunningTurn }, wire: HistoryProtection): RemoteHistoryRow {
+export function projectHistoryRow(row: PersistedMessageRow, roots: HostPathRoots & { running?: RunningTurn }, wire: HistoryProtection,
+  interruption?: (operation: string) => string | undefined): RemoteHistoryRow {
   const { msgId, ord, createdAt } = row;
   if (wire.scan(msgId)) throw new Error("Unsafe message id");
   const m = decodeStoredAgentMessage(row, "local");
   const message = ofTurn(display(m, roots), msgId, roots.running);
+  if (message.kind === "text" && message.role === "user" && !message.steeredTurnId) {
+    const reason = interruption?.(msgId);
+    if (reason) message.interruption = reason;
+  }
   if (message.kind === "text" || message.kind === "thinking") {
     // The limit counts encoded bytes, including JSON escaping, while clipped counts UTF-16 units.
     const text = message.text;
