@@ -48,7 +48,7 @@ const reply = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("pair-ended"),
     pairingId: uuid,
-    reason: z.enum(["cancelled", "expired", "refused"]),
+    reason: z.enum(["cancelled", "expired", "refused", "device-limit"]),
   }),
 ]);
 const contexts = {

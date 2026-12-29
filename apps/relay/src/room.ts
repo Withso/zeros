@@ -6,6 +6,7 @@ import {
   elapsed,
   hostBulk,
   initialLedger,
+  lifetime,
   charge,
   reachedDaily,
   openMeter,
@@ -59,6 +60,8 @@ type Host = Base & {
   slow?: boolean;
   nonce: string;
   published: number;
+  manyPasses?: true;
+  unanswered?: number;
   since: number;
   progress: Progress;
   rates: ReturnType<typeof buckets>;
@@ -94,6 +97,8 @@ const minute = 60_000;
 /** Passes a room holds at once. Revoked recovery passes, kept until they expire, have their own limit. */
 const passLimit = 256;
 const revokedLimit = 256;
+const expandedLimit = 4000;
+type PassCount = { live: number; revoked: number; next: number; reentry: number };
 /** Devices connected at once, those still at their handshake, and what all of them try in a minute. */
 const usual = { admitted: 4, pending: 4, attempts: 30 }, many = { admitted: 32, pending: 16, attempts: 120 };
 const recent = (times: number[], now: number, span = minute) =>
@@ -161,14 +166,72 @@ export class Room extends DurableObject<Bindings> {
    * stays until it expires, so its host cannot restore it again; those are kept apart, earliest expiry first.
    */
   private sweep(now: number) {
-    let live = 0;
+    let live = 0, next = Number.MAX_SAFE_INTEGER, reentry = 0;
     const revoked: [string, number][] = [];
     for (const [id, p] of this.allPasses()) {
       if (p.exp <= now || (p.revoked && p.scope !== "recovery")) this.kv.delete(id);
-      else if (p.revoked) revoked.push([id, p.exp]);
-      else live++;
+      else {
+        next = Math.min(next, p.exp);
+        if (p.revoked) revoked.push([id, p.exp]);
+        else {
+          live++;
+          if (p.scope === "reentry") reentry = Math.max(reentry, p.exp);
+        }
+      }
     }
-    return { live, revoked: revoked.sort((a, b) => a[1] - b[1]) };
+    const count = { live, revoked: revoked.length, next, reentry };
+    if (this.env.MANY_PASSES === "1") this.kv.put("pass-count", count);
+    else this.kv.delete("pass-count");
+    return { live, count, revoked: revoked.sort((a, b) => a[1] - b[1]) };
+  }
+
+  /** In the same storage transaction as the pass. Rebuild after a switch, at expiry and before refusing. */
+  private addPass(id: string, pass: PassState, now: number) {
+    return this.ctx.storage.transactionSync(() => {
+      if (this.env.MANY_PASSES === "1") {
+        let count = this.kv.get<PassCount>("pass-count");
+        if (!count || count.next <= now || count.live >= expandedLimit) count = this.sweep(now).count;
+        if (count.live >= expandedLimit) return false;
+        count.live++;
+        count.next = Math.min(count.next, pass.exp);
+        if (pass.scope === "reentry") count.reentry = Math.max(count.reentry, pass.exp);
+        this.kv.put("pass-count", count);
+      } else if (this.sweep(now).live >= passLimit) return false;
+      this.kv.put("pass:" + id, pass);
+      return true;
+    });
+  }
+
+  private removePass(id: string, now: number, revoke: boolean) {
+    this.ctx.storage.transactionSync(() => {
+      const p = this.pass(id);
+      const expanded = this.env.MANY_PASSES === "1";
+      if (expanded && p?.revoked && p.exp > now) return; // a lost acknowledgement
+      const keep = revoke && p?.scope === "recovery" && !p.revoked && p.exp > now;
+      if (keep) {
+        if (!expanded) {
+          const { revoked } = this.sweep(now);
+          for (const [key] of revoked.slice(0, Math.max(0, revoked.length - revokedLimit + 1))) this.kv.delete(key);
+        }
+        this.kv.put("pass:" + id, { scope: p.scope, epoch: p.epoch, exp: p.exp, opens: p.opens, attempts: [], revoked: true });
+      } else this.kv.delete("pass:" + id);
+      if (!expanded) return this.kv.delete("pass-count");
+      if (!p) return;
+      const count = this.kv.get<PassCount>("pass-count");
+      // Marking a recovery pass revoked keeps its expiry. Deleting a boundary needs a new minimum or maximum.
+      if (count && count.next > now && (keep ? count.revoked < expandedLimit
+        : p.exp !== count.next && (p.scope !== "reentry" || p.exp !== count.reentry))) {
+        count.live--;
+        if (keep) count.revoked++;
+        this.kv.put("pass-count", count);
+        return;
+      }
+      const { revoked } = this.sweep(now);
+      if (revoked.length > expandedLimit) {
+        for (const [key] of revoked.slice(0, revoked.length - expandedLimit)) this.kv.delete(key);
+        this.sweep(now);
+      }
+    });
   }
   private lease?: Policy & { until: number };
   private async policy() {
@@ -253,6 +316,21 @@ export class Room extends DurableObject<Bindings> {
       return "removed" as const;
     });
   }
+  /** Bound to the life of this room, including host reconnections and hibernation. */
+  totals(owner: string, slot: string) {
+    const room = this.binding();
+    if (!room || room.retiring || room.owner !== owner || room.slot !== slot) return null;
+    const host = this.host(), row = this.usage();
+    // A closing socket can still settle its reservation. Wait for it rather than report the whole block.
+    if (!host && row.reservedMessages) return null;
+    let counterId = this.kv.get<string>("counterId");
+    if (!counterId) {
+      counterId = encode(crypto.getRandomValues(new Uint8Array(16)));
+      this.kv.put("counterId", counterId);
+    }
+    return { counterId, ...lifetime(row, host ? (meta(host) as Host).progress : undefined) };
+  }
+
   private usage() {
     const ledger = this.kv.get<Ledger>("usage");
     if (!ledger) throw Error("missing ledger");
@@ -277,6 +355,8 @@ export class Room extends DurableObject<Bindings> {
   }
   private retention(r: Binding) {
     let deadline = r.lastUse + 30 * day;
+    const count = this.env.MANY_PASSES === "1" && this.kv.get<PassCount>("pass-count");
+    if (count) return Math.min(Math.max(deadline, count.reentry), r.deadline ?? Infinity);
     for (const [, p] of this.allPasses())
       if (p.scope === "reentry" && !p.revoked)
         deadline = Math.max(deadline, p.exp);
@@ -398,6 +478,7 @@ export class Room extends DurableObject<Bindings> {
           role: "host",
           nonce,
           published: 0,
+          ...(this.env.MANY_PASSES === "1" && asked.has("many-passes") && { manyPasses: true as const }),
           since: Date.now(),
           progress,
           rates,
@@ -459,7 +540,7 @@ export class Room extends DurableObject<Bindings> {
             now,
           ];
           if (p.replacements.length > 3) {
-            this.kv.delete("pass:" + pass.passId);
+            this.removePass(pass.passId, now, false);
             this.closeStream(duplicate, "pass-revoked");
             return empty(403);
           }
@@ -496,7 +577,8 @@ export class Room extends DurableObject<Bindings> {
       const slow = attachment.role === "host" ? attachment.slow : attachment.pace && (meta(this.host()!) as Host).slow;
       const pace = slow ? { slow: true, resetIn: untilReset(now) } : {};
       if (attachment.role === "host") {
-        const granted = [...(attachment.recovery ? ["recovery"] : []), ...(attachment.devices ? ["many"] : [])];
+        const granted = [...(attachment.recovery ? ["recovery"] : []), ...(attachment.devices ? ["many"] : []),
+          ...(attachment.manyPasses ? ["many-passes"] : [])];
         send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce, ...rates, ...pace,
           ...(granted.length ? { features: granted } : {}) });
       } else {
@@ -583,7 +665,13 @@ export class Room extends DurableObject<Bindings> {
         host.devices = counted(host.devices, others + 1, now);
         ws.serializeAttachment(host);
       }
-      send(ws, input);
+      if (pairing && host.manyPasses && this.env.MANY_PASSES === "1") {
+        // Only the computer can distinguish a new device from one it already knows.
+        const count = this.kv.get<PassCount>("pass-count");
+        const livePasses = count && count.next > now ? count.live
+          : this.ctx.storage.transactionSync(() => this.sweep(now).live);
+        send(ws, { ...input, livePasses });
+      } else send(ws, input);
     } else if (input.kind === "publish" && exact(input, ["kind", "sequence", "salt", "pass"])) {
       const pass = input.pass;
       if (!validPass(pass, r.roomId, r.roomKey, now) || pass.epoch !== r.epoch)
@@ -597,13 +685,20 @@ export class Room extends DurableObject<Bindings> {
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(message));
       if (pass.passId !== encode(new Uint8Array(digest, 0, 16)) || this.pass(pass.passId))
         throw new Error("invalid publication");
-      if (this.sweep(now).live >= passLimit) throw new Error("limit");
       host.published = Number(input.sequence);
       ws.serializeAttachment(host);
-      this.kv.put("pass:" + pass.passId, {
+      if (!this.addPass(pass.passId, {
         exp: pass.exp, scope: pass.scope, opens: 0, attempts: [], revoked: false,
         ...(pass.scope === "recovery" ? { epoch: pass.epoch } : {}),
-      });
+      }, now)) {
+        if (this.env.MANY_PASSES !== "1") throw new Error("limit");
+        if (host.manyPasses) return send(ws, { kind: "publish-refused", passId: pass.passId });
+        // Older connectors retain an unanswered publication in one of 32 places until reconnect.
+        host.unanswered = (host.unanswered ?? 0) + 1;
+        ws.serializeAttachment(host);
+        if (host.unanswered >= 16) this.closeAll("paused");
+        return;
+      }
       send(ws, { kind: "published", passId: pass.passId });
     } else if (input.kind === "restore" && exact(input, ["kind", "pass"]) && host.recovery) {
       // After the room was registered again, its host brings back each recovery pass it still honours. Only
@@ -626,10 +721,9 @@ export class Room extends DurableObject<Bindings> {
           return refuse("conflict");
         if (stored.revoked) return refuse("revoked");
       } else {
-        if (this.sweep(now).live >= passLimit) return refuse("limit");
-        this.kv.put("pass:" + pass.passId, {
+        if (!this.addPass(pass.passId, {
           exp: pass.exp, scope: "recovery", epoch: pass.epoch, opens: 0, attempts: [], revoked: false,
-        });
+        }, now)) return refuse("limit");
       }
       send(ws, { kind: "restored", passId: pass.passId });
     } else if (
@@ -638,13 +732,7 @@ export class Room extends DurableObject<Bindings> {
       typeof input.passId === "string" &&
       validId(input.passId, 16)
     ) {
-      const p = this.pass(input.passId);
-      if (p?.scope === "recovery" && !p.revoked && p.exp > now) {
-        // Kept until it expires, so a host restoring from an older list can't bring it back.
-        const { revoked } = this.sweep(now);
-        for (const [id] of revoked.slice(0, Math.max(0, revoked.length - revokedLimit + 1))) this.kv.delete(id);
-        this.kv.put("pass:" + input.passId, { scope: p.scope, epoch: p.epoch, exp: p.exp, opens: p.opens, attempts: [], revoked: true });
-      } else this.kv.delete("pass:" + input.passId);
+      this.removePass(input.passId, now, true);
       for (const client of this.clients())
         if ((meta(client) as Client).passId === input.passId)
           end(client, "pass-revoked");

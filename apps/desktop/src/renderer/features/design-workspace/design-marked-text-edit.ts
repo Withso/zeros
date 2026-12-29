@@ -51,16 +51,29 @@ function lineHeightOf({ styles, authoredStyles }: DesignRuntimeNodeDetails): str
 const lineHeightFor = (lineHeight: string, fontSize: string): string =>
   /^[\d.]+$/.test(lineHeight) ? `${Number(lineHeight) * Number.parseFloat(fontSize)}px` : lineHeight;
 
+/** Values that follow the words around them. */
+const AS_AROUND = /^(?:inherit|unset|currentcolor|1em|100%)$/i;
+
+/** What a word says about itself, also where the words around it say the same:
+ * theirs may change without it. */
+function saysItself({ authoredStyleProperties, authoredStyles }: DesignRuntimeNodeDetails): (property: string) => boolean {
+  return (property) => {
+    const name = property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+    return authoredStyleProperties?.includes(name) === true && !AS_AROUND.test(authoredStyles?.[name]?.value.trim() ?? "");
+  };
+}
+
 /** How a word looks in the frame, as far as it differs from the words around
- * it. Null when it does not stand in the line as words do, such as one that is
+ * it or says so itself. Null when it does not stand in the line as words do, such as one that is
  * hidden or placed freely. */
-export function designMarkStyle(styles: Readonly<Record<string, string>>, around: Readonly<Record<string, string>> = {}, lineHeight?: string): CSSProperties | null {
+export function designMarkStyle(styles: Readonly<Record<string, string>>, around: Readonly<Record<string, string>> = {}, lineHeight?: string,
+  own: (property: string) => boolean = () => false): CSSProperties | null {
   const { display = "", position = "", float = "", visibility = "" } = styles;
   if (!["inline", "inline-block"].includes(display) || !["", "static", "relative"].includes(position) ||
     !["", "none"].includes(float) || !["", "visible"].includes(visibility)) return null;
   const style: Record<string, string> = {};
   for (const property of MARK_STYLES) {
-    if (styles[property] && !(INHERITED.has(property) && styles[property] === around[property])) style[property] = styles[property];
+    if (styles[property] && !(INHERITED.has(property) && styles[property] === around[property] && !own(property))) style[property] = styles[property];
   }
   const inherited = lineHeight && lineHeightFor(lineHeight, styles.fontSize ?? "");
   if (inherited && (inherited === style.lineHeight || Math.abs(Number.parseFloat(inherited) - Number.parseFloat(style.lineHeight ?? "")) < 0.1)) delete style.lineHeight;
@@ -88,14 +101,14 @@ export async function readDesignMarkedTextEdit(input: {
   const text = readDesignMarkedText(document.source, frame.file, details.oid, designTextKeeps(details.styles.whiteSpace));
   if (!text) return null;
   const marks = await Promise.all(Object.keys(text.marks).map((id) => runtime.getNodeDetails(id)));
-  const looks = new Map(marks.map((mark) => [mark.oid, mark.styles]));
+  const layers = new Map(marks.map((mark) => [mark.oid, mark]));
   const styles: Record<string, CSSProperties> = {}, lineHeight = lineHeightOf(details);
   for (const run of text.runs) {
     for (const [depth, id] of run.marks.entries()) {
       if (styles[id]) continue;
-      const around = depth ? looks.get(run.marks[depth - 1]!) : details.styles;
-      const own = depth ? run.marks.slice(0, depth).map((mark) => styles[mark]?.lineHeight).filter(Boolean).at(-1) : undefined;
-      const style = looks.has(id) ? designMarkStyle(looks.get(id)!, around, own === undefined ? lineHeight : String(own)) : null;
+      const layer = layers.get(id), around = depth ? layers.get(run.marks[depth - 1]!)?.styles : details.styles;
+      const height = depth ? run.marks.slice(0, depth).map((mark) => styles[mark]?.lineHeight).filter(Boolean).at(-1) : undefined;
+      const style = layer ? designMarkStyle(layer.styles, around, height === undefined ? lineHeight : String(height), saysItself(layer)) : null;
       if (!style) return null;
       styles[id] = style;
     }

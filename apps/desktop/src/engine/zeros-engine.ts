@@ -8754,7 +8754,9 @@ export class ZerosEngine {
           ? JSON.stringify([client.kind, client.accountUserId ?? this.clientAccount.get(client.id) ?? (client.kind === "local" ? this.ownerAccountSub : undefined), client.authorityEpoch, client.kind === "local" ? this.localCatalogBindingEpoch ?? 0 : undefined]) : "";
         if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
-          configureDrive: enabled => this.driveRuntime.configure(enabled),
+          ...(op === "drive.configure" && client.kind === "local" && !hostRelay
+            ? { configureDrive: (enabled: boolean) => this.driveRuntime.configure(enabled) }
+            : {}),
           ...(metadata ? { transcriptWriter: writer } : {}),
           ...(STOPS_AGENTS_OF_CHATS.has(op)
             ? { withConversationMutation: this.withConversationMutation.bind(this) }

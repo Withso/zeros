@@ -326,6 +326,14 @@ it("only admits older installed releases when explicitly enabled", () => {
   expect(() => loadConfig({ ...base, CLOUD_V2_INSTALLED_RUNTIMES_ENABLED: "1" })).toThrow("CLOUD_V2_INSTALLED_RUNTIMES_ENABLED");
 });
 
+it("only checks for free starts when explicitly enabled", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.freeStartsOnly).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_FREE_STARTS_ONLY_ENABLED: " TRUE " }).cloudV2?.freeStartsOnly).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_FREE_STARTS_ONLY_ENABLED: "yes" })).toThrow("CLOUD_V2_FREE_STARTS_ONLY_ENABLED");
+});
+
 it("leaves the shorter wake off unless enabled explicitly", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
@@ -342,6 +350,15 @@ it("leaves the sleep rules off unless enabled explicitly", () => {
   expect(loadConfig({ ...base, CLOUD_V2_SLEEP_RULES_ENABLED: " TRUE " }).cloudV2).toMatchObject({ sleepRules: true, retention: false });
   expect(loadConfig({ ...base, CLOUD_V2_SLEEP_RULES_ENABLED: "false" }).cloudV2).toMatchObject({ sleepRules: false });
   expect(() => loadConfig({ ...base, CLOUD_V2_SLEEP_RULES_ENABLED: "1" })).toThrow("CLOUD_V2_SLEEP_RULES_ENABLED");
+});
+
+it("requires an explicit opt-in for small backups independently of retention", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.smallBackup).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_SMALL_BACKUP_ENABLED: "false", CLOUD_V2_RETENTION_ENABLED: "true" }).cloudV2?.smallBackup).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_SMALL_BACKUP_ENABLED: " TRUE " }).cloudV2).toMatchObject({ smallBackup: true, retention: false });
+  expect(() => loadConfig({ ...base, CLOUD_V2_SMALL_BACKUP_ENABLED: "1" })).toThrow("CLOUD_V2_SMALL_BACKUP_ENABLED");
 });
 
 it("keeps retention off until a deployment enables it", () => {

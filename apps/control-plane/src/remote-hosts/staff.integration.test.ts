@@ -126,6 +126,14 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
         await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [id, role]);
         return ((await call("GET", "/v1/me")).body as { capabilities?: object }).capabilities;
       };
+      expect(await says(open, "developer")).not.toHaveProperty("remoteUsage");
+      env.REMOTE_USAGE_ENABLED = "on";
+      try {
+        const counting = service(held);
+        expect(await says(counting, "developer")).toHaveProperty("remoteUsage", true);
+      } finally {
+        delete env.REMOTE_USAGE_ENABLED;
+      }
       const may = { remoteMachines: true };
       for (const role of [null, "support_admin", "developer"]) {
         expect((await answering(open, role, "remote_machines_not_available")).found).toEqual([]);

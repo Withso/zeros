@@ -216,6 +216,13 @@ nonisolated struct ComposerPicked: Transferable {
 }
 
 extension ComposerModel {
+    /// A successful pick counts once, when the file joins the field. Reopening a saved tile never comes here.
+    private func holdPicked(_ item: ComposerItem, flies: Bool = false) -> Bool {
+        guard hold(item, flies: flies) else { return false }
+        inserted()
+        return true
+    }
+
     /// Dropped or pasted. The system hands them over only during this call. Answers with one id for each, in order;
     /// an empty one stands for words, which go to the cursor, and for what didn't fit in.
     @discardableResult func add(_ providers: [NSItemProvider], flies: Bool = false) -> [String] {
@@ -229,7 +236,7 @@ extension ComposerModel {
                 return ""
             }
             let id = ComposerIntake.newID(), type = ComposerProvider.type(provider), name = ComposerProvider.name(provider)
-            guard hold(ComposerIntake.waiting(id, name: name, type: type), flies: flies) else {
+            guard holdPicked(ComposerIntake.waiting(id, name: name, type: type), flies: flies) else {
                 left += 1
                 return ""
             }
@@ -248,7 +255,7 @@ extension ComposerModel {
         let left = urls.count - room
         for url in urls.prefix(room) {
             let id = ComposerIntake.newID(), name = url.lastPathComponent
-            guard hold(ComposerIntake.waiting(id, name: name, type: UTType(filenameExtension: url.pathExtension))) else { break }
+            guard holdPicked(ComposerIntake.waiting(id, name: name, type: UTType(filenameExtension: url.pathExtension))) else { break }
             Task { place(await ComposerIntake.read(url, id: id, name: name, into: files, of: key, onFull: keepSource)) }
         }
         if left > 0 { note = .leftOut(left) }
@@ -256,7 +263,7 @@ extension ComposerModel {
 
     func add(camera photo: Data) {
         let id = ComposerIntake.newID()
-        guard hold(ComposerIntake.waiting(id, name: "Photo.jpg", type: .jpeg)) else {
+        guard holdPicked(ComposerIntake.waiting(id, name: "Photo.jpg", type: .jpeg)) else {
             note = .leftOut(1)
             return
         }
@@ -269,7 +276,7 @@ extension ComposerModel {
     #if DEBUG
     func pickLocalPhoto() {
         let id = ComposerIntake.newID()
-        guard hold(ComposerIntake.waiting(id, name: "Photo.jpg", type: .jpeg)) else { return }
+        guard holdPicked(ComposerIntake.waiting(id, name: "Photo.jpg", type: .jpeg)) else { return }
         Task {
             let url = URL.temporaryDirectory.appending(path: "Picked-" + id).appending(path: "Photo.jpg")
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -282,7 +289,7 @@ extension ComposerModel {
     /// The picker completes without a local copy only after Send is tapped.
     func pickMissingPhoto() {
         let id = ComposerIntake.newID()
-        guard hold(ComposerIntake.waiting(id, name: "Photo.jpg", type: .jpeg)) else { return }
+        guard holdPicked(ComposerIntake.waiting(id, name: "Photo.jpg", type: .jpeg)) else { return }
         Task {
             for await _ in FixtureTransport.photoGate.stream {}
             await read(nil, id: id, name: "Photo")
@@ -302,7 +309,7 @@ extension ComposerModel {
             for (index, photo) in new.enumerated() {
                 let id = ComposerIntake.newID(), type = photo.supportedContentTypes.first
                 let isVideo = type?.conforms(to: .movie) == true
-                guard hold(ComposerIntake.waiting(id, name: isVideo ? "Video.mov" : "Photo.jpg", type: type)) else {
+                guard holdPicked(ComposerIntake.waiting(id, name: isVideo ? "Video.mov" : "Photo.jpg", type: type)) else {
                     note = .leftOut(new.count - index)
                     break
                 }
@@ -338,7 +345,8 @@ extension ComposerModel {
 
     /// Words from elsewhere: into the sentence, or as a tile when there are too many.
     func addWords(_ words: String) {
-        if words.utf16.count > AttachmentPolicy.maxPastedCharacters { addPasted(words) } else { insert(ComposerText(words)) }
+        if words.utf16.count > AttachmentPolicy.maxPastedCharacters { addPasted(words) }
+        else if !words.isEmpty { insert(ComposerText(words)); inserted() }
     }
 
     /// More text than fits in the field.
@@ -372,7 +380,7 @@ extension ComposerModel {
         let id = ComposerIntake.newID()
         var tile = ComposerItem(id: id, kind: kind, name: name, label: label, detail: detail, mimeType: mimeType, size: 0)
         tile.quote = quote
-        guard hold(tile) else {
+        guard holdPicked(tile) else {
             note = .leftOut(1)
             return
         }
@@ -418,7 +426,7 @@ extension ComposerModel {
         let label = ChatTranscriptDocument.label(title: title, firstPrompt: firstPrompt)
         let tile = ComposerItem(id: ComposerIntake.newID(), kind: .chat, name: label, label: label,
                                 detail: String(localized: "Chat"), mimeType: "text/plain", size: 0)
-        guard hold(tile) else {
+        guard holdPicked(tile) else {
             note = .leftOut(1)
             return
         }

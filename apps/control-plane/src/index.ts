@@ -27,6 +27,8 @@ import { RemoteMachineSignals } from "./remote-hosts/machine-signals.js";
 import { remoteGithub } from "./remote-hosts/github-access.js";
 import { previewGithub } from "./remote-hosts/preview-github.js";
 import { RemoteMachines } from "./remote-hosts/machines.js";
+import { startUsage, usageReader } from "./remote-hosts/usage.js";
+import { relayIssuer } from "./remote-hosts/relay-issuer.js";
 import { startRemovedPurge } from "./remote-hosts/removed.js";
 import { startSignInVerdicts } from "./sign-in-verdicts.js";
 import { startSessionVerdicts } from "./session-verdicts.js";
@@ -113,6 +115,11 @@ const cloudV2Lifecycle = processRole === "worker" || processRole === "combined";
 const driveRemovals = runtimeReady && workerPool && config.drive ? new DriveRemovals(workerPool, config.drive) : undefined;
 const driveEmptying = runtimeReady && workerPool && config.drive ? new DriveEmptying(workerPool, config.drive) : undefined;
 const stopRemovedMcpPurge = runtimeReady && workerPool ? startRemovedMcpPurge(workerPool) : () => {};
+const usageEnvironment = config.deploymentChannel === "production" ? "production" : "alpha";
+const stopUsage = runtimeReady && workerPool && config.remoteMachines?.countUsage && config.remoteMachines.relaySecrets && !config.remoteMachines.paused
+  ? startUsage(workerPool, usageReader(relayIssuer(config.remoteMachines.relaySecrets.map(({ secret }) => secret), usageEnvironment),
+    usageEnvironment === "production" ? "https://relay.zeros.build" : "https://zeros-relay-alpha.zeros-build.workers.dev"))
+  : null;
 const stopRemovedPurge = runtimeReady && workerPool ? startRemovedPurge(workerPool, !!config.cloudV2?.agentHandovers && !!config.remoteMachines) : async () => {};
 const stopUnlinkedCredentials = runtimeReady && workerPool ? startUnlinkedCredentialCleanup(workerPool) : async () => {};
 // Cloud Computer builds hold an advisory lock for their whole run. Their own
@@ -131,6 +138,7 @@ const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
 const stopCloudV2Lifecycle = cloudV2?.lifecycle?.start() ?? (async () => {});
 const stopLocalCommands = cloudV2?.startLocalCommands(workerWakes) ?? (async () => {});
 const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});
+const stopOrganizationLimits = cloudV2?.startOrganizationLimits() ?? (async () => {});
 const remoteMachineSignals = runtimeReady && servesHttpApi && config.remoteMachines ? new RemoteMachineSignals(listenerPool, [ADDING_CHANNEL]) : null;
 // Without it a host still hears of a change when its question ends, within 25 seconds.
 void remoteMachineSignals?.start().catch(() => console.error("[remote-machines] notifications_unavailable"));
@@ -140,7 +148,7 @@ const githubAccess = !remoteMachineSignals || !githubCredentialKeys ? null
 const stopRevocations = githubAccess?.revocations.start();
 const app = createApp(config, pool, emailConfig, {
   ...(githubAccess ? { remoteGithub: githubAccess } : {}),
-  ...(remoteMachineSignals ? { remoteMachines: new RemoteMachines(pool, directorySigner(config.remoteMachines!.secrets), remoteMachineSignals, { manyDevices: config.remoteMachines?.manyDevices === true }) } : {}),
+  ...(remoteMachineSignals ? { remoteMachines: new RemoteMachines(pool, directorySigner(config.remoteMachines!.secrets), remoteMachineSignals, { manyDevices: config.remoteMachines?.manyDevices === true, countUsage: config.remoteMachines?.countUsage === true, slowUsage: config.remoteMachines?.slowUsage === true }) } : {}),
   ...(remoteMachineSignals ? { remoteAdding: new RemoteMachineAdding(pool, remoteMachineSignals) } : {}),
   ...(cloudV2?.handoverDelivery ? { agentHandovers: cloudV2.handoverDelivery } : {}),
   ...(cloudV2 && servesHttpApi ? { cloudV2: { routes: cloudV2.routes, proxy: cloudV2.proxy, workers: cloudV2.workers }, cloudApi: cloudV2.api } : {}),
@@ -214,9 +222,9 @@ function stop(deadline: ReturnType<typeof setTimeout>): void {
     cloudV2?.stopHandoverSignals() ?? Promise.resolve(),
     cloudV2?.teamSharing.signals.close() ?? Promise.resolve(),
     remoteMachineSignals?.stop() ?? Promise.resolve(),
-    stopRevocations?.() ?? Promise.resolve(), stopRemovedPurge(), stopUnlinkedCredentials(),
+    stopRevocations?.() ?? Promise.resolve(), stopUsage?.() ?? Promise.resolve(), stopRemovedPurge(), stopUnlinkedCredentials(),
     stopLocalCommands(),
-    stopAuthority(),
+    stopAuthority(), stopOrganizationLimits(),
     driveRemovals?.stop(), driveEmptying?.stop(), stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),
     cloudV2?.promptChanges?.stop() ?? Promise.resolve(), cloudV2?.receiptChanges?.stop() ?? Promise.resolve(), cloudV2?.accountStreamChanges?.stop() ?? Promise.resolve(), cloudV2?.lifecycleChanges?.stop() ?? Promise.resolve(),
     workosSync?.stop() ?? Promise.resolve(), securityEventBroker.stop(), stopSecurityEventPublisher(),

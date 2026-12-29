@@ -64,6 +64,8 @@ export function boatLabels(machine: BoatMachine, channel: string, requestKey?: s
 }
 
 export interface CloudV2Compute {
+  /** Present only when unattended starts need a fresh quote. */
+  readonly freeStarts?: { allow(): Promise<boolean> };
   /** Idempotent per key: a retry after a lost reply returns the same sandbox. */
   /** From a named snapshot, or Boat's stock image without `from`. */
   create(input: BoatCreateInput): Promise<{ sandboxId: string }>;
@@ -166,14 +168,62 @@ function notFound(error: unknown): boolean {
   return typeof value === "object" && value !== null && (value.httpStatus === 404 || value.code === "provider_not_found");
 }
 
+/**
+ * GET /limits quotes the next start. Boat has no per-request price ceiling.
+ * Never share a zero between jobs. While one job checks or spends it, others
+ * wait for their next sweep. A lost claim delays another check by at most 30s.
+ * A person's start never waits here and invalidates even an in-flight quote.
+ */
+class FreeStarts {
+  private until = 0;
+  private generation = 0;
+  private starting = 0;
+
+  private reported?: string;
+
+  constructor(private readonly client: Pick<BoatApiClient, "request">, private readonly info: (line: string) => void) {}
+
+  async allow(): Promise<boolean> {
+    const now = Date.now();
+    if (this.starting || now < this.until) return false;
+    this.until = now + 30_000;
+    const generation = ++this.generation;
+    const quote = await this.client.request("/limits", { method: "GET", timeoutMs: 3000 }).catch(() => null);
+    if (generation !== this.generation || Date.now() >= this.until) return false;
+    const price = quote?.nextStartDollars;
+    const kind = price === 0 ? "free" : price === null ? "would fail"
+      : typeof price === "number" && Number.isFinite(price) && price > 0 ? "paid" : "not readable";
+    if (kind !== this.reported) {
+      this.reported = kind;
+      this.info(`[cloud-v2] Boat next start: ${kind === "paid" ? `costs $${price}` : kind}`);
+    }
+    return kind === "free";
+  }
+
+  async start<T>(send: () => Promise<T>): Promise<T> {
+    this.generation++;
+    this.starting++;
+    try { return await send(); }
+    finally { this.starting--; this.until = 0; }
+  }
+}
+
 export class BoatCloudV2Compute implements CloudV2Compute {
+  readonly freeStarts?: FreeStarts;
+
   constructor(
     private readonly client: Pick<BoatApiClient, "request">,
     private readonly machineType = "default",
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
     private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy; largeMachines?: ReadonlySet<string>;
-      recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
-  ) {}
+      freeStartsOnly?: boolean; info?: (line: string) => void; recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
+  ) {
+    if (settings.freeStartsOnly) this.freeStarts = new FreeStarts(client, settings.info ?? console.info);
+  }
+
+  private start<T>(send: () => Promise<T>): Promise<T> {
+    return this.freeStarts ? this.freeStarts.start(send) : send();
+  }
 
   // Boat retries must reuse the same VM without sharing a receipt across preview leases.
   private idempotencyKey(key: string): string {
@@ -196,7 +246,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     try {
       const large = !this.settings.previewScope && (input.kind === "workspace" || input.kind === "recovery") &&
         this.settings.largeMachines?.has(input.organizationId.toLowerCase());
-      return await this.withSizeFallback(large ? "large" : this.machineType, (type, fallback) => this.client.request(path, {
+      return await this.withSizeFallback(large ? "large" : this.machineType, (type, fallback) => this.start(() => this.client.request(path, {
         method: "POST",
         // Boat can retain the refused body for two minutes. Only an explicit size
         // refusal permits this second key. Keep the original request label on both.
@@ -206,7 +256,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
           // Keep files written by an install script when starting from an existing disk.
           ...(cleanMachineEnabled(this.settings.cleanMachines ?? false, input) ? { noEnv: true, ...(copy ? { keepFiles: true } : {}) } : {}),
         },
-      }));
+      })));
     } catch (error) {
       if (!(error instanceof CloudProviderError) || error.code !== "provider_idempotency_conflict" || this.settings.previewScope) throw error;
       // A setting may have changed since a lost reply. A missing list entry never authorizes a new key.
@@ -274,7 +324,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
   async resume(sandboxId: string, ttlSeconds: number = CLOUD_V2_LEASE_SECONDS, size?: "large" | "default"): Promise<void> {
     if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0 || ttlSeconds > CLOUD_V2_LEASE_SECONDS) throw new Error("Invalid Boat lease");
     const path = `/sandboxes/${this.id(sandboxId)}/resume`;
-    const send = (type?: string) => this.client.request(path, { method: "POST", body: { ttlSeconds, ...(type ? { type } : {}) } });
+    const send = (type?: string) => this.start(() => this.client.request(path, { method: "POST", body: { ttlSeconds, ...(type ? { type } : {}) } }));
     if (!size || this.settings.previewScope) { await send(); return; }
     try { await this.withSizeFallback(size, send); }
     catch (error) {

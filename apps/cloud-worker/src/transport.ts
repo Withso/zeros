@@ -43,6 +43,9 @@ export interface Transport {
   setWaiting?(chats: readonly string[], report?: boolean): void;
   /** Durable explicit work has its own typed/idempotent HTTPS channel. */
   promptRequest?: PromptRequest;
+  /** Server time, compared only with the server's receipt, never a VM or app clock. */
+  readonly firstWordsUntil?: number;
+  reportFirstWords?(deliveryId: string): void;
   botSource?(body: BotSource, signal: AbortSignal): Promise<unknown>;
   botReply?(body: BotReply, signal: AbortSignal): Promise<void>;
   mcpAuthorization?: McpAuthorizationRequest;

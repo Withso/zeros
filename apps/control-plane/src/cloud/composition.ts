@@ -25,6 +25,7 @@ import type { PostgresSecurityEventBroker } from "../security-events.js";
 import { startSignInVerdicts } from "../sign-in-verdicts.js";
 import { startSessionVerdicts } from "../session-verdicts.js";
 import type { Config } from "../config.js";
+import { OrganizationLimits } from "../organization-limits.js";
 import { HttpError } from "../authz.js";
 import { recordWorkerPullRequest } from "./github-worker-pr.js";
 import { isGithubAccessRevoked } from "../github-availability.js";
@@ -219,7 +220,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
   const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
   const starts = new CloudStartRecords(pool);
-  const store = new CloudV2Store(pool, keys, devChatWrites?.probe);
+  const organizationLimits = config.organizationLimits === "note" ? new OrganizationLimits(pool, console) : undefined;
+  const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
   const installed = v2.installedRuntimes && !preview && (config.deploymentChannel === "alpha" || config.deploymentChannel === "production")
@@ -246,6 +248,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const compute = new BoatCloudV2Compute(new BoatApiClient({
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, { channel: config.deploymentChannel, ...(previewScope ? { previewScope } : {}), cleanMachines: v2.cleanMachines ?? false,
+    freeStartsOnly: v2.freeStartsOnly === true,
     ...(largeMachines ? { largeMachines } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
     unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
@@ -735,8 +738,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(projects && projectRoutes ? { projects, resolveMemberRepository, projectRoutes, projectAccess: github.projectAccess } : {}),
     ...(botEvents ? { bots: {
       store: new CloudBots(pool),
-      // The menu stays closed. Only an isolated Dev preview can exercise the wire contract.
-      trialHandoff: !!verifiedPreview,
+      // Development skips the staff check, so only verified previews may hand over a conversation there.
+      agentChange: v2.promptOutbox === true && (config.deploymentChannel !== "development" || !!verifiedPreview),
       listProjects: (org, user) => projects ? projects.list(org, user) : Promise.resolve([]),
       readSource: async (bot, target, query, revision, check) => {
         if (!projects) noBotProject();
@@ -889,11 +892,13 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const authorityPull = new AuthorityPull(pool, authorityBarrier);
   const workers: CloudV2WorkerRouteDeps = { compute, ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
     ...(routes.bots?.conversations && v2.promptOutbox ? { botConversations: routes.bots.conversations } : {}),
+    starts,
     helloTransaction: work => withSystemTx(pool, work),
     appliedReady: async (id, boot) => {
       readySignals.applied(id, boot);
       await withSystemTx(pool, tx => notifyCloudV2WorkerBoot(tx, id, boot, "applied"));
     },
+    ...(v2.fastWake === true ? { wakeSamples: starts } : {}),
     recovery: recoveryStore,
     outboundProof: binding => { connections?.workerActive(binding.workspaceId); return liveSignals.worker(binding); },
     ...(providerStop ? { providerStop } : {}),
@@ -1370,6 +1375,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     processLease, deployDrain, fileLinkPasses,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),
+    organizationLimits,
+    startOrganizationLimits: () => organizationLimits?.start({ count: roles.lifecycle }) ?? (async () => {}),
     startLocalCommands: (wakes?: WorkerWakes) => {
       if (!roles.lifecycle) return async () => {};
       const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true,devicePairings);

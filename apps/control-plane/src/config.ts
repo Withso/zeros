@@ -67,6 +67,11 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "shadow", "on"]).default("off"),
   ),
+  /** note counts Cloud minutes and notes where a plan's limit would stop work (organization-limits.ts). Nothing is refused. */
+  ORGANIZATION_LIMITS: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "note"]).default("off"),
+  ),
   /** MCP resolve v2 (mcp/store.ts): a member's own server and an organization server of the same name both run.
    * Cloud turns follow this alone; a desktop also has to ask with both-run-v1. Default off. */
   MCP_BOTH_RUN: z.preprocess(
@@ -282,6 +287,7 @@ export type Config = {
   databasePoolMax?: number;
   organizationPlans?: boolean;
   organizationPlanOps?: boolean;
+  organizationLimits?: "off" | "note";
   /** Combined preserves existing deployments; dedicated workers and realtime
    * replicas scale independently. */
   processRole?: "api" | "worker" | "realtime" | "combined";
@@ -338,7 +344,7 @@ export type Config = {
    * The first one names each account to the Relay for good, so that a new one moves nobody's rooms.
    * `paused`: on, but nobody connects, as if a platform owner had paused it (remote-hosts/pause.ts).
    * `everyone` (REMOTE_MACHINES_FOR): not only staff may use them (remote-hosts/staff.ts). */
-  remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true; manyDevices?: true };
+  remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true; manyDevices?: true; countUsage?: true; slowUsage?: true };
   /** A Zeros Dev preview whose enrolled hosts reach GitHub through Zeros Internal (remote-hosts/preview-github.ts). */
   previewGithub?: { id: string; proof: string; appId: number; clientId: string };
   isProduction: boolean;
@@ -449,6 +455,8 @@ export type CloudV2Config = {
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. Enable
    * only once forking a stopped VM is qualified on the deployment's Boat account. */
   checkpointRetry?: boolean;
+  /** CLOUD_V2_FREE_STARTS_ONLY_ENABLED limits unattended Boat starts. */
+  freeStartsOnly?: boolean;
   /** CLOUD_V2_CLEAN_MACHINES_ENABLED accepts true, false (default), or comma-separated organization UUIDs.
    * The shared base has no organization. Existing machines keep their environment on resume. */
   cleanMachines?: CleanMachinePolicy;
@@ -489,6 +497,8 @@ export type CloudV2Config = {
    * found work or could not tell. Every retention clock starts when it first
    * applies to a workspace, never from history. */
   retention?: boolean;
+  /** CLOUD_V2_SMALL_BACKUP_ENABLED. Reserved for the isolated v2 writer. No lifecycle caller yet. */
+  smallBackup?: boolean;
   /** CLOUD_V2_SLEEP_RULES_ENABLED. Keep off until the shorter idle timeout and wake controls ship together. */
   sleepRules?: boolean;
   /** CLOUD_V2_FAST_WAKE_ENABLED. Shorter retries, a wake that starts its worker before it switches services
@@ -680,6 +690,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
   if (messageAuthority && !["true", "false"].includes(messageAuthority)) throw new Error("Invalid environment: CLOUD_V2_MESSAGE_AUTHORITY_ENABLED must be true or false");
   const cleanMachines = cleanMachinePolicy(env.CLOUD_V2_CLEAN_MACHINES_ENABLED);
+  const freeStartsOnly = env.CLOUD_V2_FREE_STARTS_ONLY_ENABLED?.trim().toLowerCase();
+  if (freeStartsOnly && !["true", "false"].includes(freeStartsOnly)) throw new Error("Invalid environment: CLOUD_V2_FREE_STARTS_ONLY_ENABLED must be true or false");
   const checkpointRetry = env.CLOUD_V2_CHECKPOINT_RETRY_ENABLED?.trim().toLowerCase();
   if (checkpointRetry && !["true", "false"].includes(checkpointRetry)) throw new Error("Invalid environment: CLOUD_V2_CHECKPOINT_RETRY_ENABLED must be true or false");
   const failedHeal = env.CLOUD_V2_FAILED_HEAL_ENABLED?.trim().toLowerCase();
@@ -709,6 +721,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (fastWake && !["true", "false"].includes(fastWake)) throw new Error("Invalid environment: CLOUD_V2_FAST_WAKE_ENABLED must be true or false");
   const sleepRules = env.CLOUD_V2_SLEEP_RULES_ENABLED?.trim().toLowerCase();
   if (sleepRules && !["true", "false"].includes(sleepRules)) throw new Error("Invalid environment: CLOUD_V2_SLEEP_RULES_ENABLED must be true or false");
+  const smallBackup = env.CLOUD_V2_SMALL_BACKUP_ENABLED?.trim().toLowerCase();
+  if (smallBackup && !["true", "false"].includes(smallBackup)) throw new Error("Invalid environment: CLOUD_V2_SMALL_BACKUP_ENABLED must be true or false");
   const retention = env.CLOUD_V2_RETENTION_ENABLED?.trim().toLowerCase();
   if (retention && !["true", "false"].includes(retention)) throw new Error("Invalid environment: CLOUD_V2_RETENTION_ENABLED must be true or false");
   const maintenanceLimit = (name: string, max: number): number | undefined => {
@@ -843,6 +857,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     checkoutUpstream: checkoutUpstream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
+    freeStartsOnly: freeStartsOnly === "true",
     cleanMachines,
     largeMachines: largeMachinePolicy(env.CLOUD_V2_LARGE_MACHINES_ENABLED),
     failedHeal: failedHeal !== "false",
@@ -854,6 +869,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     botsEnabled: bots === "true" && (readyCopies === "true" || !!preview),
     ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
     retention: retention === "true",
+    smallBackup: smallBackup === "true",
     fastWake: fastWake === "true",
     installedRuntimes: installedRuntimes === "true",
     sleepRules: sleepRules === "true",
@@ -1523,7 +1539,7 @@ function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentC
   if (!configured && previewProof) return { secrets: [{ sequence: 1, secret: Buffer.from(previewProof, "hex") }], ...said };
   const secrets = numberedSecrets(configured ?? "");
   if (!secrets) throw new Error("Invalid environment: REMOTE_DIRECTORY_SECRETS must be <number>:<64 hex characters>, separated by commas");
-  return { secrets, ...(relaySecrets && { relaySecrets }), ...said };
+  return { secrets, ...(relaySecrets && { relaySecrets }), ...(relaySecrets && env.REMOTE_USAGE_ENABLED === "on" && { countUsage: true as const, ...(env.REMOTE_USAGE_SLOW === "on" && { slowUsage: true as const }) }), ...said };
 }
 
 function loadPreviewGithub(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], development: DevelopmentIdentity | undefined,
@@ -1638,6 +1654,7 @@ export function loadConfig(
     organizationPlanOps: e.ORGANIZATION_PLAN_OPS_ENABLED === undefined
       ? deploymentChannel !== "production" : e.ORGANIZATION_PLAN_OPS_ENABLED === "true",
     organizationPlans: readOrganizationPlans(env.ORGANIZATION_PLANS_ENABLED),
+    organizationLimits: e.ORGANIZATION_LIMITS,
     processRole: e.CONTROL_PLANE_PROCESS_ROLE,
     shutdownDrainMs: e.CONTROL_PLANE_DRAIN_SECONDS * 1_000,
     workerPollIntervalsMs: loadWorkerPollIntervals(env),

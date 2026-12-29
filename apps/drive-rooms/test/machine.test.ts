@@ -73,6 +73,52 @@ async function seed(d: string, ...paths: string[]) {
   return { c, versions };
 }
 
+it.each([false, true])("cleans only folders vacated by a remote delete (concurrent writer %s)", async (writer) => {
+  const io = await import("@zeros/drive-machine/folder-io");
+  const d = writer ? "writing" : "vacated",
+    folder = root(d, "reader"),
+    reports = join(folder, "reports"),
+    daily = join(reports, "daily"),
+    file = "reports/daily/note";
+  const {
+    c,
+    versions: [old],
+  } = await seed(d, file);
+  const m = await open(d, "reader");
+  await expect.poll(() => read(join(folder, file))).toBe("initial");
+  mkdirSync(join(folder, "unrelated"));
+  writeFileSync(join(daily, ".DS_Store"), "metadata");
+  const publish = io.publish;
+  const race = vi.spyOn(io, "publish").mockImplementation(async (...args) => {
+    const result = await publish(...args);
+    if (writer && args[1] === file && args[2] === null) writeFileSync(join(daily, "new"), "later");
+    return result;
+  });
+  try {
+    c.send("save", {
+      entries: [
+        {
+          operation: "delete",
+          fileId: old.file_id,
+          base: old.id,
+          saveId: crypto.randomUUID(),
+        },
+      ],
+    });
+    await c.next("answers");
+    await expect.poll(() => existsSync(join(folder, file))).toBe(false);
+    if (writer) {
+      await expect.poll(() => m.list(d).map((f) => f.path)).toEqual(["reports/daily/new"]);
+      expect(read(join(daily, "new"))).toBe("later");
+      expect(read(join(daily, ".DS_Store"))).toBe("metadata");
+    } else await expect.poll(() => existsSync(reports), { timeout: 2000 }).toBe(false);
+    expect(existsSync(join(folder, "unrelated"))).toBe(true);
+  } finally {
+    race.mockRestore();
+    c.close();
+  }
+});
+
 it("replays one queue on two machines with the same save id and immutable bytes", async () => {
   const d = "copies",
     a = await open(d, "original");

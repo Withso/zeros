@@ -637,6 +637,20 @@ describe("host agent sessions", () => {
         expect(h.gateway.calls.filter(call => call.startsWith("cancel:"))).toEqual([`cancel:${again}`]);
       });
 
+      it.each(["cursor", "claude"] as const)("does not repeat the prompt after %s reports a fallback and the session expires before text", async provider => {
+        const h = harness({ choices: choiceStore() }), prompt = vi.spyOn(h.gateway, "prompt");
+        const [fromModel, toModel] = provider === "cursor" ? ["grok-4.7", "composer-2.5"] : ["claude-opus", "claude-sonnet"];
+        if (provider === "cursor") expect(await h.sessions.chooseModel("chat-1", provider, fromModel)).toBe("saved");
+        const { turnId } = h.start({ provider }), sessionId = await h.session();
+        h.gateway.events.onSessionUpdate(provider, { sessionId, turnId, update: {
+          sessionUpdate: "model_fallback", noticeId: "notice-1", provider, fromModel, toModel, scope: "local", reason: "unavailable",
+        } });
+        prompt.mockRejectedValue(gone());
+        h.gateway.fail(sessionId, gone());
+        await h.done(turnId);
+        expect(prompt).toHaveBeenCalledTimes(1);
+      });
+
       it.each(["answered", "ran a tool", "was stopped"])("isn't opened again once the agent %s", async how => {
         const h = harness({ bindings: known() }), { turnId } = h.start(), sessionId = await h.session();
         if (how === "answered") h.gateway.text(sessionId, "Half");
@@ -1484,7 +1498,7 @@ describe("host session activity and the credential tripwire", () => {
     const h = harness({ tripwire: wire().tripwire });
     const { turnId } = h.start();
     const sessionId = await h.session();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const statuses = ["pending", "in_progress", "completed"] as const;
     const last = new Map<string, { status: string; text: string }>();
     // Five tools change status, output and to-do list every 2 ms for a second.
@@ -1525,7 +1539,7 @@ describe("host session activity and the credential tripwire", () => {
     const firstSession = await h.session(0);
     const second = h.start({ chatId: "chat-2" });
     const secondSession = await h.session(1);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     // Both flood distinct tools; the first starts a moment earlier and has twice as many.
     const flood = (sessionId: string, count: number, size: number) => {
       for (let index = 0; index < count; index++)
@@ -1576,7 +1590,7 @@ describe("host session activity and the credential tripwire", () => {
       const { turnId } = h.start(index ? { chatId: `chat-${index + 1}` } : undefined);
       turns.push({ turnId, sessionId: await h.session(index) });
     }
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     // Four agents that write a few words every 40 ms, as real ones do. That's more updates than the host may send, and each
     // chat has nothing waiting for a moment after it was served.
     const written = turns.map(() => 0), longest = turns.map(() => 0), last = turns.map(() => ({ at: Date.now(), updates: 0 }));
@@ -1604,7 +1618,7 @@ describe("host session activity and the credential tripwire", () => {
     const h = harness();
     const { turnId } = h.start();
     const sessionId = await h.session();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     const check = () => {
       const accounting = h.sessions.outboxAccountingForTests("chat-1")!;
       expect(accounting.running).toEqual(accounting.recounted);
@@ -1646,7 +1660,7 @@ describe("host session activity and the credential tripwire", () => {
     const h = harness();
     const { turnId } = h.start();
     const sessionId = await h.session();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
     // 48,000 quotes are 96 KB of JSON, near the largest update: two bulk records each.
     const content = [0, 1, 2].map(() => ({ type: "content", content: { type: "text", text: '"'.repeat(16_000) } }));
     for (let index = 0; index < 20; index++)
@@ -2694,6 +2708,65 @@ describe("host session modes and models", () => {
     expect(await h.sessions.models("opencode")).toBeNull();
   });
 
+  it("offers Cursor's catalog before a first chat without starting a provider, including with an unknown version", async () => {
+    for (const version of ["1.0.0", null]) {
+      const h = harness({ runtime: { ...RUNTIME, provider: "cursor", version } });
+      expect((await h.sessions.models("cursor"))?.map(model => model.name)).toEqual(["Auto", "Grok 4.7", "Grok 4.6", "Composer 2.5"]);
+      expect(h.created).not.toHaveBeenCalled();
+    }
+    const missing = harness({ runtime: false });
+    expect(await missing.sessions.models("cursor")).toBeNull();
+    expect(missing.created).not.toHaveBeenCalled();
+  });
+
+  it("uses only Cursor's list once it has answered, even when nothing can be picked", async () => {
+    const choices = choiceStore({ "chat-1": { modelId: "grok-4.6" } });
+    const h = harness({ choices });
+    await turn(h, { provider: "cursor" });
+    h.gateway.advertised = [{ value: "another-model", label: "Another model" }];
+    expect(await h.sessions.models("cursor")).toEqual([{ id: "another-model", name: "Another model" }]);
+    expect(choices.get("chat-1").modelId).toBe("grok-4.6");
+    h.gateway.advertised = [];
+    expect(await h.sessions.models("cursor")).toEqual([]);
+    expect((await h.sessions.models("codex"))?.some(model => model.id === "gpt-6.3-astra")).toBe(true);
+    h.gateway.advertised = [{ value: "grok-4.6", selectable: false }];
+    expect(await h.sessions.models("cursor")).toEqual([]);
+    const next = await turn(h, { provider: "cursor" });
+    expect([h.texts(next.turnId), choices.get("chat-1").modelId]).toEqual([[HOST_MODEL_RESET_TEXT], null]);
+  });
+
+  it("opens the first Cursor chat on the chosen catalog model and reports the model Cursor substituted", async () => {
+    const choices = choiceStore(), h = harness({ choices });
+    expect(await h.sessions.chooseModel("chat-1", "cursor", "grok-4.7")).toBe("saved");
+    const { turnId } = h.start({ provider: "cursor" });
+    const sessionId = await h.session();
+    expect(h.gateway.sessions[0]!.opts.env.CURSOR_MODEL).toBe("grok-4.7");
+    expect(h.gateway.sessions[0]!.opts.env.ZEROS_REQUIRE_EXACT_MODEL).toBeUndefined();
+    h.gateway.advertised = [{ value: "composer-2.5" }];
+    h.gateway.events.onSessionUpdate("cursor", { sessionId, turnId, update: {
+      sessionUpdate: "model_fallback", noticeId: "notice-1", provider: "cursor", fromModel: "grok-4.7", toModel: "composer-2.5", scope: "local", reason: "unavailable",
+    } });
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    expect(h.texts(turnId)).toContain("Model fallback to Composer 2.5 because Grok 4.7 isn't available for this account");
+    expect(choices.get("chat-1").modelId).toBe("composer-2.5");
+    expect(h.events).toContainEqual({ kind: "choice", turnId });
+  });
+
+  it("leaves a newer model choice alone when Cursor substitutes for the current turn", async () => {
+    const choices = choiceStore({ "chat-1": { modelId: "grok-4.7" } }), h = harness({ choices });
+    const { turnId } = h.start({ provider: "cursor" });
+    const sessionId = await h.session();
+    expect(await h.sessions.chooseModel("chat-1", "cursor", "grok-4.6")).toBe("saved");
+    h.gateway.events.onSessionUpdate("cursor", { sessionId, turnId, update: {
+      sessionUpdate: "model_fallback", noticeId: "notice-2", provider: "cursor", fromModel: "grok-4.7", toModel: "composer-2.5", scope: "local", reason: "unavailable",
+    } });
+    h.gateway.finish(sessionId);
+    await h.done(turnId);
+    expect(h.texts(turnId)).toHaveLength(1);
+    expect(choices.get("chat-1").modelId).toBe("grok-4.6");
+  });
+
   it("offers the catalog models their program knows: Claude's also beside its own list, which names only the newest, and Codex's until its account's list is there", async () => {
     const choices = choiceStore();
     const h = harness({ choices });
@@ -2711,7 +2784,7 @@ describe("host session modes and models", () => {
     expect(codex).toContain("gpt-6.3-astra");
     // Offered only once the provider's own list has it.
     expect(codex).not.toContain("gpt-daybreak-blue-latest");
-    expect([await h.sessions.models("cursor"), await h.sessions.models("opencode")]).toEqual([null, null]);
+    expect(await h.sessions.models("opencode")).toBeNull();
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-opus-5-6")).toBe("invalid");
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-fable-5-2[1m]")).toBe("invalid");
     expect(await h.sessions.chooseModel("chat-1", "claude", "claude-haiku-5-5")).toBe("saved");
@@ -3305,4 +3378,52 @@ it.each(["hidden", "visible"] as const)("counts a slow closing notice according 
   await h.done(turnId);
   expect(h.events.at(-2)).toEqual(closingNotice(turnId, HOST_FAILED_TURN_TEXT));
   expect(h.sessions["pace"].messages).toBe(view === "visible" ? 0 : 1);
+});
+
+it("keeps a complete transcript between monthly slots, even after the last answer expires", async () => {
+  const h = harness(), { turnId } = h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true, { position: 100, count: 200, server: 0 });
+  for (let second = 0; second < 71; second++) {
+    h.gateway.text(id, "a");
+    vi.advanceTimersByTime(1000);
+  }
+  expect(h.texts(turnId).map(text => text.length)).toEqual([10, 20, 20, 20]);
+  h.gateway.question(id);
+  expect(h.events.at(-1)?.kind).toBe("question");
+  expect(h.texts(turnId).join("")).toBe("a".repeat(71));
+});
+
+it("keeps the one-second chat limit when the server changes the share", async () => {
+  const h = harness(), { turnId } = h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  for (let i = 0; i < 40; i++) {
+    h.sessions.relaySlow(true, { position: 0, count: i % 2 + 1, server: i * 50 });
+    h.gateway.text(id, "a");
+    vi.advanceTimersByTime(50);
+  }
+  expect(h.texts(turnId).map(text => text.length)).toEqual([20, 20]);
+});
+
+it("charges each receiving connection at delivery across ten chats", async () => {
+  const h = harness();
+  let readers = 1;
+  const turns = Array.from({ length: 10 }, (_, i) => h.start({ chatId: "chat-" + i, streamView: count => {
+    count?.(readers);
+    return "visible";
+  } }));
+  await Promise.all(turns.map(t => t.started));
+  const ids = await Promise.all(turns.map((_, i) => h.session(i)));
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true, { count: 1, position: 0, server: 0 });
+  for (const id of ids) h.gateway.text(id, "hello");
+  vi.advanceTimersByTime(999);
+  readers = 5;
+  for (let i = 1; i <= 5; i++) {
+    vi.advanceTimersByTime(1000);
+    expect(h.events.filter(e => e.kind === "update")).toHaveLength(2 * i);
+  }
+  for (const { turnId } of turns) expect(h.texts(turnId)).toEqual(["hello"]);
 });

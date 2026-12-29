@@ -33,7 +33,7 @@ const ALLOWED_MIGRATIONS: Record<string, { count: number; reason: string }> = {
   "0297_cloud_v2_account_stream_wakes.sql": { count: 3, reason: "the account stream's wake trigger fires when the column changes (UPDATE OF and its WHEN); it decides nothing" },
   "0300_cloud_v2_worker_session_cache.sql": { count: 2, reason: "the worker session cache's triggers notify when the column changes; they decide nothing" },
   "0386_organization_plan_access.sql": { count: 1, reason: "the same function redefined: an organization's own column stays the emergency stop beside its plan, and Personal never reads it" },
-  "0396_drive_cloud_off.sql": { count: 2, reason: "the emergency stop trigger revokes Cloud Drive grants when an organization turns off Cloud, without deciding who can connect" },
+  "0399_drive_cloud_off.sql": { count: 2, reason: "the emergency stop trigger revokes Cloud Drive grants when an organization turns off Cloud, without deciding who can connect" },
 };
 
 it("never tests an organization's cloud with the old expression; every query calls cloud_organization_enabled", () => {

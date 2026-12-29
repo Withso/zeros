@@ -90,6 +90,8 @@ export const CLOUD_WORKER_FEATURES = ["cut-revision-v1", "attachment-resume-v1",
   REVIEW_EFFORT_FEATURE,
   /** Layers config.workspace.behavior.run_actions (the person's repository run actions) under the checkout's own. */
   REPOSITORY_RUN_ACTIONS_FEATURE, "bot-parent-v1", "bot-projects-v1", "bot-claude-56-v1",
+  /** Claude Bot turns read setup tokens and run the Stop hook for a missing reply. */
+  "bot-claude-reply-v1",
   /** A workspace of several repositories syncs each into its own subfolder: a sync grant names one by its `repo` claim. */
   SYNC_REPOSITORIES_FEATURE,
   /** Serves `link-open` clients: a server-side file link's digest and content reads and guarded writes, never activity. */

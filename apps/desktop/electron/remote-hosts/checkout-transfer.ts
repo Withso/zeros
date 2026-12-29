@@ -1,4 +1,4 @@
-import { TransferPacer, RELAY_TRANSFER_PACE, wireBytes } from "../../src/engine/transport/transfer-pace";
+import { TransferPacer, RELAY_TRANSFER_PACE, wireBytes, fullTerminalBytes } from "../../src/engine/transport/transfer-pace";
 import { createHash, randomUUID } from "node:crypto";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { base64Bytes, DEFAULT_BINARY_READ_BYTES, MAX_RESUMABLE_BYTES, MAX_TRANSFER_BYTES } from "../../shared/remote-checkout-contract";
@@ -16,6 +16,26 @@ function pacerFor(session: TransferSession): TransferPacer | null {
   let pacer = pacers.get(session);
   if (!pacer) pacers.set(session, pacer = new TransferPacer(RELAY_TRANSFER_PACE, Date.now, undefined, () => session.slow === true));
   return pacer;
+}
+
+// Pay for the page in parallel with displaying it. Only the next request for
+// this terminal waits, never input, another shell, or a list of terminals.
+const pages = new WeakMap<object, Map<string, Promise<void>>>();
+export async function readTerminal(session: TransferSession, destination: RemoteDestination, params: Record<string, unknown>): Promise<RemoteCallResult> {
+  const id = params.terminalId;
+  const pacer = pacerFor(session);
+  if (!pacer || typeof id !== "string") return session.read("PTY_LIST", destination, params);
+  let pending = pages.get(session);
+  if (!pending) pages.set(session, pending = new Map());
+  await pending.get(id);
+  const result = await session.read("PTY_LIST", destination, params);
+  const bytes = result.ok && fullTerminalBytes(result.result);
+  if (bytes) {
+    const paid = pacer.take(bytes, "read-ahead");
+    pending.set(id, paid);
+    void paid.then(() => { if (pending.get(id) === paid) pending.delete(id); });
+  }
+  return result;
 }
 
 /** Where an interrupted upload stands. Keep it, then call `uploadFile` again with a new session and the same bytes. */

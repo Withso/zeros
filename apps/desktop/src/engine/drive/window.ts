@@ -1,3 +1,5 @@
+import { catalog, findNames } from "./catalog";
+import { foldersIn, createItem, renameItem, deleteFolder, downloadFolder, validPath, bounds, prefixFor } from "./tree";
 import { chatChanges, undoChange } from "./chat";
 import { randomUUID } from "node:crypto";
 import { lstat, readdir } from "node:fs/promises";
@@ -5,7 +7,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { z } from "zod";
 import { FILE_DOWNLOAD_MIME_TYPE, FILE_MEDIA_CHUNK_BYTES, fileMediaType } from "@zeros/protocol/file-media";
-import { readText } from "@zeros/protocol/text-encoding";
+import { readText, encodeText } from "@zeros/protocol/text-encoding";
 import type {
   DriveOperations,
   DriveReply,
@@ -21,10 +23,11 @@ import { MAX_TEXT_BYTES } from "../files/read-file";
 import { readSource } from "./blobs";
 import { isUtf8 } from "node:buffer";
 import { ignored } from "./folder-io";
+import { historyPage } from "@zeros/protocol/drive/rules";
 import { maxTextBytes } from "@zeros/protocol/drive/merge";
 import { searchTerms } from "./commands";
 import { driveFolders } from "./folders";
-import { checkPath, Refusal, maxFiles, pathKey } from "@zeros/protocol/drive/names";
+import { explanation, checkPath, Refusal, maxFiles, pathKey } from "@zeros/protocol/drive/names";
 import type { Entry, Version } from "@zeros/protocol/drive/decide";
 import { openDriveStore, type DriveStore } from "./store";
 
@@ -71,12 +74,18 @@ function pageOf(drive: string, rows: Row[], limit = 200) {
   if (files.some((f) => f.groupId)) {
     const counts = openZerosDb()
       .prepare(
-        `SELECT v.save_id AS id,count(*) AS n FROM drive_files f ${joinVersion}
+        `SELECT v.save_id AS id,count(*) AS n, d.folder FROM drive_files f ${joinVersion}
+    LEFT JOIN drive_deleted_folders d ON d.save_id=v.save_id
     WHERE f.drive_id=? AND f.deleted_at IS NOT NULL GROUP BY v.save_id`,
       )
-      .all(drive) as { id: string; n: number }[];
-    const groups = new Map(counts.map((c) => [c.id, c.n]));
-    for (const f of files) if (f.groupId) f.groupCount = groups.get(f.groupId);
+      .all(drive) as { id: string; n: number; folder: string | null }[];
+    const groups = new Map(counts.map((c) => [c.id, c]));
+    for (const f of files) {
+      const group = f.groupId && groups.get(f.groupId);
+      if (!group) continue;
+      f.groupCount = group.n;
+      if (group.folder) f.groupFolder = group.folder;
+    }
   }
   return { files, more: rows.length > limit };
 }
@@ -245,17 +254,59 @@ async function range(store: DriveStore, v: Version, params: Record<string, unkno
 }
 
 export async function handleDrive(op: string, p: Record<string, unknown>, local: boolean): Promise<Result> {
+  const result = await runDrive(op, p, local);
+  if (!result.available && ["drive.create", "drive.rename", "drive.save"].includes(op)) {
+    const reason = explanation(result.reason);
+    return {
+      ...result,
+      message: reason === result.reason ? "Could not make this change. Check the Drive and try again." : reason,
+    };
+  }
+  return result;
+}
+
+async function runDrive(op: string, p: Record<string, unknown>, local: boolean): Promise<Result> {
   if (!local) return unavailable("remote");
   const store = openDriveStore();
   if (!store) return unavailable("off");
   const db = openZerosDb();
   try {
-    if (op === "drive.chatChanges")
-      return await chatChanges(store, id.parse(p.chatId), id.optional().parse(p.turnId));
+    if (op === "drive.drives") return { available: true, drives: catalog().map((item) => item.entry) };
+    if (op === "drive.find")
+      return {
+        available: true,
+        ...(await findNames(catalog(), z.string().trim().min(1).max(1024).parse(p.search), driveFolders()!)),
+      };
+    if (op === "drive.chatChanges") return await chatChanges(store, id.parse(p.chatId), id.optional().parse(p.turnId));
     let drive: string;
     let selected: Version | undefined;
     let targets: { fileId: string; versionId: string }[] = [];
-    if (["drive.search", "drive.get", "drive.list", "drive.bin", "drive.changes", "drive.upload"].includes(op)) {
+    if (
+      [
+        "drive.folder",
+        "drive.create",
+        "drive.rename",
+        "drive.save",
+        "drive.deleteFolder",
+        "drive.downloadFolder",
+      ].includes(op) ||
+      (p.id !== undefined && ["drive.upload", "drive.bin", "drive.changes", "drive.list"].includes(op))
+    ) {
+      const key = id.parse(p.id);
+      if (key.startsWith("cloud://")) return unavailable("cloud");
+      const localDrive = catalog().find((item) => item.projects.includes(key) || item.drive === key);
+      if (!localDrive) return unavailable("gone");
+      if (localDrive.drive) drive = localDrive.drive;
+      else if (op === "drive.folder") return { available: true, folders: [], files: [], after: null };
+      else if (op === "drive.bin" || op === "drive.list") return { available: true, files: [], more: false };
+      else if (op === "drive.changes") return { available: true, files: [], more: false, next: 0, reset: false };
+      else if (op === "drive.create" || op === "drive.upload") {
+        if (op === "drive.create")
+          validPath(z.string().parse(p.path), z.enum(["file", "folder"]).parse(p.kind) === "folder");
+        else z.array(source).min(1).max(maxFiles).parse(p.sources);
+        drive = await store.project(localDrive.entry.id);
+      } else return unavailable("gone");
+    } else if (["drive.search", "drive.get", "drive.list", "drive.bin", "drive.changes", "drive.upload"].includes(op)) {
       const root = z.string().parse(p.repoRoot);
       if (root.startsWith("cloud://")) return unavailable("cloud");
       if (!isAbsolute(root)) return unavailable("remote");
@@ -313,7 +364,8 @@ export async function handleDrive(op: string, p: Record<string, unknown>, local:
         !drive ||
         !db
           .prepare(
-            "SELECT 1 FROM drive_projects p JOIN repos r ON r.canonical_id=p.canonical_id WHERE p.drive_id=? AND r.hidden=0",
+            `SELECT 1 FROM drive_projects p JOIN repos r ON r.canonical_id=p.canonical_id WHERE p.drive_id=? AND r.hidden=0 AND r.root_path GLOB '/*'
+             AND NOT EXISTS(SELECT 1 FROM workspaces w WHERE w.path=r.root_path AND (w.placement='cloud' OR w.organization_id IS NOT NULL))`,
           )
           .get(drive)
       )
@@ -395,10 +447,26 @@ export async function handleDrive(op: string, p: Record<string, unknown>, local:
         };
       }
       case "drive.history": {
-        const rows = db
-          .prepare("SELECT * FROM drive_versions WHERE file_id=? AND number<? ORDER BY number DESC LIMIT 51")
-          .all(id.parse(p.fileId), index.parse(p.before ?? Number.MAX_SAFE_INTEGER)) as Version[];
-        const versions = rows.slice(0, 50).map((v) => ({
+        const page = historyPage(50);
+        const fileId = id.parse(p.fileId);
+        const query = db.prepare(
+          "SELECT * FROM drive_versions WHERE file_id=? AND number<? ORDER BY number DESC LIMIT 128",
+        );
+        let cursor = index.parse(p.before ?? Number.MAX_SAFE_INTEGER);
+        let before = null;
+        while (true) {
+          const batch = query.all(fileId, cursor) as Version[];
+          for (const v of batch) {
+            if (!page.accept(v)) {
+              before = cursor;
+              break;
+            }
+            cursor = v.number;
+          }
+          if (before !== null || batch.length < 128) break;
+          await setImmediate();
+        }
+        const versions = page.rows.map((v) => ({
           ...change(v),
           kind: v.kind,
           number: v.number,
@@ -413,7 +481,7 @@ export async function handleDrive(op: string, p: Record<string, unknown>, local:
         return {
           available: true,
           versions,
-          before: rows.length > 50 ? rows[49].number : null,
+          before,
         };
       }
       case "drive.readRange":
@@ -446,6 +514,105 @@ export async function handleDrive(op: string, p: Record<string, unknown>, local:
     }
     try {
       switch (op) {
+        case "drive.folder": {
+          const folder = z.string().parse(p.folder);
+          const prefix = prefixFor(folder);
+          const after = z
+            .string()
+            .max(4096)
+            .parse(p.after ?? "");
+          const dirs = after.startsWith("f:")
+            ? []
+            : (await foldersIn(folders.finder(drive), folder)).filter((row) => pathKey(row.path) > after.slice(2));
+          const page = dirs.slice(0, 500);
+          const limit = 500 - page.length;
+          const rows =
+            dirs.length > 500
+              ? []
+              : (db
+                  .prepare(
+                    selectHead +
+                      ` AND f.deleted_at IS NULL AND f.path_key>=? AND f.path_key<? AND f.path_key>?
+            AND instr(substr(f.path_key,?),'/')=0 ORDER BY f.path_key LIMIT ?`,
+                  )
+                  .all(
+                    drive,
+                    ...bounds(prefix),
+                    after.startsWith("f:") ? after.slice(2) : "",
+                    Array.from(prefix).length + 1,
+                    limit + 1,
+                  ) as Row[]);
+          const files = rows.slice(0, limit).map(file);
+          const next =
+            dirs.length > 500 || rows.length > limit
+              ? files.length
+                ? "f:" + rows[limit - 1].path_key
+                : "d:" + pathKey(page.at(-1)!.path)
+              : null;
+          return { available: true, folders: page, files, after: next };
+        }
+        case "drive.create":
+        case "drive.rename": {
+          const folder = z.enum(["file", "folder"]).parse(p.kind) === "folder";
+          const path = validPath(z.string().parse(p.path), folder);
+          if (op === "drive.rename") {
+            const name = validPath(z.string().parse(p.name), folder);
+            if (name.includes("/")) return unavailable("name");
+            return {
+              available: true,
+              ...(await folders.withFinder(drive, (place) =>
+                renameItem(store, place, path, name, folder, id.optional().parse(p.fileId)),
+              )),
+            };
+          }
+          const created = await folders.withFinder(drive, (place) => createItem(store, place, path, folder));
+          return {
+            available: true,
+            path,
+            ...(created && { file: file(db.prepare(selectHead + " AND f.id=?").get(drive, created.file_id) as Row) }),
+          };
+        }
+        case "drive.save": {
+          const base = store.lookup(id.parse(p.base));
+          if (!base && !p.path) return unavailable("gone");
+          const text = z.string().max(MAX_TEXT_BYTES).parse(p.text);
+          const encoding = z.string().optional().parse(p.encoding);
+          if (text.includes("\0") || encoding === "unknown") return unavailable("text");
+          const encoded = encoding && encoding !== "utf-8" ? encodeText(text, encoding) : { bytes: Buffer.from(text) };
+          if ("missing" in encoded) return unavailable("text");
+          // An edit based on a tombstoned file revives its identity. Only
+          // after retention has dropped the base do we need a fresh file.
+          const answer = base
+            ? await store.save(
+                drive,
+                store.head(base.file_id, drive).path,
+                encoded.bytes,
+                base.id,
+                person,
+                randomUUID(),
+                undefined,
+                "explicit",
+              )
+            : await store.upload(drive, validPath(z.string().parse(p.path), false), encoded.bytes, undefined, true);
+          if (answer.result === "refused") return unavailable(answer.code);
+          if (!answer.newest) return unavailable("gone");
+          return {
+            available: true,
+            file: file(db.prepare(selectHead + " AND f.id=?").get(drive, answer.newest.file_id) as Row),
+            beside: answer.beside?.path,
+          };
+        }
+        case "drive.deleteFolder": {
+          const folder = validPath(z.string().parse(p.folder), true);
+          return {
+            available: true,
+            ...(await folders.withFinder(drive, (place, sync) => deleteFolder(store, place, folder, sync))),
+          };
+        }
+        case "drive.downloadFolder": {
+          const folder = validPath(z.string().parse(p.folder), true);
+          return { available: true, ...(await downloadFolder(store, folders.finder(drive), folder)) };
+        }
         case "drive.upload":
           return {
             available: true,
@@ -492,6 +659,7 @@ export async function handleDrive(op: string, p: Record<string, unknown>, local:
       if (store.details(drive)?.counter !== info.counter) folders.publishWindowChanges(drive);
     }
   } catch (error) {
-    return unavailable(error instanceof Refusal ? error.code : error instanceof z.ZodError ? "invalid" : "io");
+    if (error instanceof Refusal) return unavailable(error.code);
+    return unavailable(error instanceof z.ZodError ? "invalid" : "io");
   }
 }

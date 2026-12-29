@@ -2770,6 +2770,28 @@ describe("cloud v2 relay", () => {
     expect(await reply).toEqual({ type: "WORKSPACE_RESPONSE", requestId: "r1" });
   });
 
+  it.each(["file.tree", "file.read", "file.readRange"])("only the first file answer counts (%s)", async op => {
+    const firstFile = vi.fn(() => { throw new Error("timings unavailable"); });
+    Object.assign(deps, { starts: { waiting: vi.fn(), firstFile } });
+    vi.mocked(deps.workerRoute).mockResolvedValue({ workspace: workspace("running"), accessEpoch, url: workerUrl,
+      token: "synthetic-port-token", bootId: workspaceId, workerTokenHash: "a".repeat(64) });
+    const w = await worker(), openFrame = nextMessage(w), a = await app(), open = await openFrame;
+    const result = op === "file.tree" ? { files: ["private"] } : op === "file.read" ? { kind: "text" } : { base64: "" };
+    for (const [type, operation, body, counts] of [
+      ["WORKSPACE_ERROR", op, {}, false], ["WORKSPACE_RESPONSE", "file.write", {}, false],
+      ["WORKSPACE_RESPONSE", "file.read", { kind: "error" }, false],
+      ["WORKSPACE_RESPONSE", "file.read", { kind: "too-large" }, false],
+      ["WORKSPACE_RESPONSE", op, result, true], ["WORKSPACE_RESPONSE", "file.tree", { files: [] }, true],
+    ] as const) {
+      const reply = nextMessage(a);
+      const frame = { type, requestId: "f", op: operation, result: body };
+      w.send(JSON.stringify({ t: "frame", clientId: open.clientId, frame }));
+      expect(await reply).toEqual(frame);
+      if (!counts) expect(firstFile).not.toHaveBeenCalled();
+    }
+    expect(firstFile).toHaveBeenCalledExactlyOnceWith(workspaceId, workspaceId, expect.any(Number));
+  });
+
   it.each([false, true])("invalidates ready copies only for an identifiable first publication (several=%s)", async several => {
     if (several) {
       const multi = { ...workspace("running"), folder: "project", checkoutFolder: "project/primary" };

@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { createElement, useEffect, useSyncExternalStore } from "react";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { activeRemoteHostBridge, watchRemoteActivity } from "../../platform/bridge/remote-host-bridge";
 import { isElectron, nativeInvoke } from "../../platform/runtime";
@@ -9,6 +9,7 @@ import { useInternalFeatureActive } from "../settings/internal-features";
 import { visibleRemoteChats, type VisibleRemoteChat } from "./remote-chat-focus";
 import { useComputersActive } from "./computers-gate";
 import { useRemoteMachines } from "./remote-workspaces-sync";
+import { RemoteUsage } from "./remote-usage";
 
 const subscribeVisibility = (changed: () => void) => {
   document.addEventListener("visibilitychange", changed);
@@ -42,5 +43,5 @@ export function RemoteAttention({ watch = watchHosts }: { watch?: (hostIds: stri
     });
     // Said again with each connection: main may have started afresh.
   }, [active, watch, watched, connections, focus, visible]);
-  return null;
+  return active && watched ? createElement(RemoteUsage, { hosts: watched, online }) : null;
 }
