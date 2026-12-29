@@ -33,3 +33,12 @@ it("passes on that Zeros paused connections, and its other refusals as they were
   const question = { payload: "{}", keyId: randomBytes(12).toString("base64url"), signature: randomBytes(64).toString("base64url") };
   for (const paused of [true, false]) await expect(ask(question, new AbortController().signal)).rejects.toMatchObject({ status: 503, paused });
 });
+
+it("carries the view and the pace beside the signed question through the Mac connector", async () => {
+  const engine = new EventEmitter(), worker = new EventEmitter();
+  const ask = askThroughConnector(engine, value => { worker.emit("message", value); });
+  serveDirectory(worker, value => { engine.emit("message", value); }, async (_, __, visible) =>
+    ({ answer: { state: "unchanged" }, pace: visible ? "0/21@100" : "normal" }));
+  const signed = { payload: "{}", keyId: randomBytes(12).toString("base64url"), signature: randomBytes(64).toString("base64url") };
+  expect(await ask(signed, new AbortController().signal, true)).toEqual({ answer: { state: "unchanged" }, pace: "0/21@100" });
+});

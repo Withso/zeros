@@ -318,10 +318,17 @@ export async function runDesignDragRoomSmoke({ page, check }) {
       await page.evaluate(() => window.__zerosHarnessWriteHome(source => source.replace("left:16px", "left:24px")));
       await expect(layer("heading")).toHaveCSS("left", "24px");
     } else {
+      if (timing === "during drag") await beginDesignSourceRefresh(page);
       await page.evaluate(() => window.__zerosHarnessWriteHome(source => source.replace(">Action<", ">Agent<")));
       await expect(layer("action")).toHaveText("Agent");
     }
-    if (timing === "during drag") await page.mouse.move(x, y + 30, { steps: 5 });
+    if (timing === "during drag") {
+      for (const id of ["heading", "copy"]) {
+        await inHand(id, start, { x: 0, y: 15 });
+        await expect.poll(async () => near(await outline(id).boundingBox(), await layer(id).boundingBox())).toBe(true);
+      }
+      await page.mouse.move(x, y + 30, { steps: 5 });
+    }
     await page.mouse.up();
     await page.keyboard.up("Control");
     if (timing === "conflict") {

@@ -2,6 +2,7 @@ import { closeSync, constants, fsyncSync, mkdirSync, openSync, realpathSync, ren
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CloudWorker } from "./worker";
+import { captureWake } from "./wake-sample";
 import { HybridTransport } from "./hybrid-transport";
 import { WORKER_TOKEN_FILE } from "./worker-token";
 import { runtimePermit } from "./runtime-permit";
@@ -14,6 +15,7 @@ import { LOCAL_LINK_SCHEMES, type LocalLinkScheme } from "@zeros/protocol/local-
 
 export const WORKER_STATE_DIRECTORY = "/home/user/.local/share/zeros/cloud-worker";
 interface BootOptions { apiUrl: string; workspaceId: string; runtimeSha256: string; linkScheme?: LocalLinkScheme; tokenFile?: string; directory?: string; publicKeys?: readonly string[]; port?: number;
+  fastWake?: true;
   runtimeHandoff?: { id: string; bootId: string; instanceId: string } }
 
 /** The service receives only non-secret boot configuration. Model configuration
@@ -30,7 +32,8 @@ export function readBootEnvironment(environment: NodeJS.ProcessEnv = process.env
   if ([id, bootId, instanceId].some(Boolean) && ![id, bootId, instanceId].every(value => value && uuid.test(value))) throw new Error("Invalid runtime handoff.");
   // Optional: a control plane that predates it, or an unknown value, leaves terminals without a link.
   const linkScheme = LOCAL_LINK_SCHEMES.find(scheme => scheme === environment.CLOUD_V2_LINK_SCHEME);
-  return { apiUrl, workspaceId, runtimeSha256, ...(linkScheme ? { linkScheme } : {}), ...(id && bootId && instanceId ? { runtimeHandoff: { id, bootId, instanceId } } : {}) };
+  return { apiUrl, workspaceId, runtimeSha256, ...(environment.CLOUD_V2_FAST_WAKE_ENABLED === "true" && { fastWake: true }),
+    ...(linkScheme ? { linkScheme } : {}), ...(id && bootId && instanceId ? { runtimeHandoff: { id, bootId, instanceId } } : {}) };
 }
 
 export function startWorker(options: BootOptions): { worker: CloudWorker; stop: (code?: number) => Promise<void> } {
@@ -40,8 +43,11 @@ export function startWorker(options: BootOptions): { worker: CloudWorker; stop: 
   const log = (event: string) => { process.stdout.write(`cloud-worker ${event}\n`); };
   // Process uptime splits a resume's wait before hello into module loading and the rest.
   const uptime = () => Math.round(process.uptime() * 1000);
-  log(`boot loaded ${uptime()}`);
+  const loaded = uptime();
+  const wakeSample = options.fastWake && !runtimeHandoff ? captureWake(loaded) : undefined;
+  log(`boot loaded ${loaded}`);
   const transport = new HybridTransport({ apiUrl: options.apiUrl, workspaceId: options.workspaceId, runtimeSha256: options.runtimeSha256,
+    ...(wakeSample && { wakeSample }),
     ...(runtimeHandoff ? { runtimeHandoff } : {}),
     ...(options.publicKeys ? { publicKeys: options.publicKeys } : {}), ...(options.port === undefined ? {} : { port: options.port }),
     tokenFile: options.tokenFile ?? WORKER_TOKEN_FILE, log,

@@ -334,8 +334,8 @@ describe("opening a host profile", () => {
     expect(table(host.hostDb, "remote_workspace_bindings")).toBeTruthy();
     expect(table(host.db, "remote_receipts")).toBeUndefined();
     expect(table(host.db, "remote_workspace_bindings")).toBeUndefined();
-    // The desktop migration chain does not move for host state. 60 is for files on this Mac.
-    expect(latestSchemaVersion()).toBe(60);
+    // The desktop migration chain does not move for host state. 61 is for Drive changes per turn on this Mac.
+    expect(latestSchemaVersion()).toBe(61);
     expect(table(host.db, "session_records")).toBeTruthy();
     expect(table(host.hostDb, "session_records")).toBeUndefined();
     host.release();

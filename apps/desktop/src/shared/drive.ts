@@ -1,6 +1,17 @@
 import type { FileMediaDescriptor, FileMediaRangeResult } from "@zeros/protocol/file-media";
 
-export type DriveCode = "name" | "key" | "size" | "taken" | "reused" | "gone" | "full" | "text" | "io" | "invalid";
+export type DriveCode =
+  | "conflict"
+  | "name"
+  | "key"
+  | "size"
+  | "taken"
+  | "reused"
+  | "gone"
+  | "full"
+  | "text"
+  | "io"
+  | "invalid";
 export type DriveUnavailable = {
   available: false;
   reason: DriveCode | "cloud" | "organization" | "remote" | "off";
@@ -29,6 +40,7 @@ export interface DriveFile extends Change {
   versions: number;
   /** Present on deleted files. Group by groupId across pages. Times are Unix milliseconds. */
   groupId?: string;
+  groupCount?: number;
   until?: number;
   line?: number;
   text?: string;
@@ -64,9 +76,18 @@ export type DriveTarget = { fileId: string; versionId: string };
 type Project = { repoRoot: string };
 type Page = Project & { page?: number };
 type Files = { files: DriveFile[]; more: boolean };
+export interface DriveChatChange {
+  fileId: string;
+  path: string;
+  before: string | null;
+  after: string;
+  kind: "added" | "changed" | "deleted";
+}
 export interface DriveOperations {
+  chatChanges: [{ chatId: string; turnId?: string }, { changes: (DriveChatChange & { turnId: string })[] }];
+  undoChange: [Pick<DriveChatChange, "fileId" | "before" | "after">, { change: DriveChatChange }];
   get: [Project, DriveInfo];
-  list: [Page & { search?: string }, Files];
+  list: [Page & { search?: string }, Files & { pinned?: DriveFile[] }];
   search: [Project & { search: string; after?: string }, { files: DriveFile[]; after: string | null }];
   bin: [Page, Files];
   changes: [Project & { since: number }, Files & { next: number; reset: boolean }];
