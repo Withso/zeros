@@ -62,14 +62,14 @@ async function writeSourceStyle(page, styles) {
 
 export async function runDesignColorGestureCancellationSmoke({ page, check }) {
   await openStyleDesign(page);
-  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  await page.getByRole("button", { name: "Edit color", exact: true }).click();
   const panel = page.locator("[data-design-color-panel]");
   const opacity = panel.getByRole("slider", {
-    name: "Fill opacity",
+    name: "Color opacity",
     exact: true,
   });
   const value = panel.getByRole("textbox", {
-    name: "Fill opacity value",
+    name: "Color opacity value",
     exact: true,
   });
   await expect(value).toHaveValue("100");
@@ -139,9 +139,9 @@ export async function runDesignColorSamplingOwnerSmoke({ page, check }) {
       }
     };
   });
-  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  await page.getByRole("button", { name: "Edit color", exact: true }).click();
   await page
-    .getByRole("button", { name: "Pick fill from screen", exact: true })
+    .getByRole("button", { name: "Pick color from screen", exact: true })
     .click();
   const initialCopyColor = await runtimeStyle(page, "home-copy", "color");
   await editLayer(page, page.locator('[data-design-layer-id="home-copy"]'));
@@ -173,9 +173,9 @@ export async function runDesignColorSamplingSelectionRaceSmoke({
       }
     };
   });
-  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  await page.getByRole("button", { name: "Edit color", exact: true }).click();
   await page
-    .getByRole("button", { name: "Pick fill from screen", exact: true })
+    .getByRole("button", { name: "Pick color from screen", exact: true })
     .click();
   await page.evaluate(async () => {
     const { useDesignWorkspaceUiStore } =
@@ -197,18 +197,18 @@ export async function runDesignColorSamplingSelectionRaceSmoke({
 
 export async function runDesignColorFocusedRefreshSmoke({ page, check }) {
   await openStyleDesign(page);
-  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  await page.getByRole("button", { name: "Edit color", exact: true }).click();
   const panel = page.locator("[data-design-color-panel]");
-  const field = panel.getByRole("textbox", { name: "Fill value", exact: true });
+  const field = panel.getByRole("textbox", { name: "Color value", exact: true });
   await field.focus();
   await writeSourceStyle(page, { color: "rgb(34 102 170 / 0.5)" });
   await expect(
-    page.getByRole("textbox", { name: "Fill", exact: true }),
+    page.getByRole("textbox", { name: "Color", exact: true }),
   ).toHaveValue("2266AA");
   await field.evaluate((element) => element.blur());
   await expect(field).toHaveValue("2266AA");
   await expect(
-    panel.getByRole("textbox", { name: "Fill opacity value", exact: true }),
+    panel.getByRole("textbox", { name: "Color opacity value", exact: true }),
   ).toHaveValue("50");
   expect(await styleWrites(page)).toBe(1);
   check(
@@ -219,16 +219,16 @@ export async function runDesignColorFocusedRefreshSmoke({ page, check }) {
 
 export async function runDesignColorChannelRefreshSmoke({ page, check }) {
   await openStyleDesign(page);
-  await page.getByRole("button", { name: "Edit fill", exact: true }).click();
+  await page.getByRole("button", { name: "Edit color", exact: true }).click();
   const panel = page.locator("[data-design-color-panel]");
   const alpha = panel.getByRole("textbox", {
-    name: "Fill opacity value",
+    name: "Color opacity value",
     exact: true,
   });
   await alpha.fill("60");
   await writeSourceStyle(page, { color: "rgb(34 102 170 / 0.5)" });
   await expect(
-    page.getByRole("textbox", { name: "Fill", exact: true }),
+    page.getByRole("textbox", { name: "Color", exact: true }),
   ).toHaveValue("2266AA");
   await expect(alpha).toHaveValue("60");
   await alpha.press("Enter");
@@ -236,11 +236,11 @@ export async function runDesignColorChannelRefreshSmoke({ page, check }) {
   await expect
     .poll(() => runtimeStyle(page, "home-heading", "color"))
     .toBe("rgba(34, 102, 170, 0.6)");
-  const hex = panel.getByRole("textbox", { name: "Fill value", exact: true });
+  const hex = panel.getByRole("textbox", { name: "Color value", exact: true });
   await hex.fill("FF00FF");
   await writeSourceStyle(page, { color: "rgb(34 102 170 / 0.25)" });
   await expect(
-    page.getByRole("textbox", { name: "Fill opacity", exact: true }),
+    page.getByRole("textbox", { name: "Color opacity", exact: true }),
   ).toHaveValue("25");
   await expect(hex).toHaveValue("FF00FF");
   await hex.press("Enter");
@@ -381,9 +381,9 @@ export async function runDesignInspectorPreviewOwnerSmoke({ page, check }) {
     } else if (area === "color") {
       property = "color";
       await page
-        .getByRole("button", { name: "Edit fill", exact: true })
+        .getByRole("button", { name: "Edit color", exact: true })
         .click();
-      control = page.getByRole("slider", { name: "Fill opacity", exact: true });
+      control = page.getByRole("slider", { name: "Color opacity", exact: true });
     } else {
       property = "textShadow";
       await addDesignSection(page, "Shadow");

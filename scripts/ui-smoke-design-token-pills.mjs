@@ -34,20 +34,22 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
 
   await editLayer(page, layer("home-card"));
   await pillOf("background-color").waitFor();
+  const pills = await inspector.locator("[data-design-style-token]").evaluateAll((fields) =>
+    fields.map((pill) => pill.getAttribute("aria-label")),
+  );
   check(
     "a layer's colour, radius, padding, gap and stroke tokens read as pills",
-    (await inspector.locator("[data-design-style-token]").evaluateAll((pills) =>
-      pills.map((pill) => pill.getAttribute("aria-label")),
-    )).join("|") ===
+    pills.join("|") ===
       [
-        "Min W: token space-4",
         "Gap: token space-2",
-        "Horizontal: token space-4",
-        "Vertical: token space-4",
-        "Radius: token radius-md",
+        "Horizontal padding: token space-4",
+        "Vertical padding: token space-4",
+        "Smallest width: token space-4",
         "Fill: token bg2",
+        "Radius: token radius-md",
         "Stroke: token border2",
       ].join("|"),
+    pills.join("|"),
   );
   check(
     "pills are never monospace",
@@ -101,9 +103,9 @@ export async function runDesignTokenPillsSmoke({ page, check }) {
     });
   });
   const pricingFill = page.locator('[data-design-inspector] [data-design-style-property="color"]').first();
-  await pricingFill.locator('button[aria-label="Edit fill"]').click();
-  // A plain colour opens on Custom; its Theme tab lists the tokens.
-  await page.getByRole("button", { name: "Theme", exact: true }).click();
+  await pricingFill.locator('button[aria-label="Edit color"]').click();
+  // A plain colour opens on Custom; its Tokens tab lists the tokens.
+  await page.getByRole("button", { name: "Tokens", exact: true }).click();
   const pricingRows = page.locator("[data-design-token-rows]");
   await pricingRows.waitFor();
   const pricingOffers = await pricingRows.locator("[data-design-token-option]").evaluateAll((list) => list.map((row) => row.getAttribute("data-design-token-option")));

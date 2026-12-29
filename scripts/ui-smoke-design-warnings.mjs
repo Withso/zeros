@@ -117,7 +117,7 @@ export async function runDesignWarningsSmoke({ page, check }) {
   check("an open style card makes way for the list and comes back", true, String(alone));
   check("asked again, they are away", true);
 
-  await page.goto(`${origin}/${HARNESS}?panelClosed&warnings`, { waitUntil: "networkidle" });
+  await page.goto(`${origin}/${HARNESS}?panelClosed&palette&warnings`, { waitUntil: "networkidle" });
   await page.locator("[data-design-canvas-viewport]").waitFor();
   await expect(page.locator("[data-design-page-findings]")).toHaveCount(0);
   await ask("Show the warnings");

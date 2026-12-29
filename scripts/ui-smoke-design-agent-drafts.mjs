@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 // A Local agent's in-flight Write streams onto the canvas: a scriptless draft
 // covers the frame while it writes, a file the canvas does not list yet shows
 // as a ghost, and the saved generation replaces the draft without a flash.
@@ -7,7 +8,7 @@ export async function runDesignAgentDraftsSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(
-    `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html`,
+    `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?palette`,
     { waitUntil: "networkidle" },
   );
   const frame = page.locator('[data-design-frame="home.html"]');
@@ -77,9 +78,7 @@ export async function runDesignAgentDraftsSmoke({ page, check }) {
     (await frame.locator("[data-design-agent-draft]").count()) === 1 &&
       (await shownTitle('[data-design-frame="home.html"]').textContent()) === "Drafting one" &&
       (await frame.locator("iframe[data-design-agent-draft-buffer]").first().getAttribute("sandbox")) === "" &&
-      /^Writing$/.test(
-        await frame.locator("[data-design-agent-draft-status]").innerText(),
-      ),
+      (await frame.locator('[data-design-agent-mark="working"]').isVisible()),
   );
 
   // Every later revision loads beneath the shown one; the draft never blanks.
@@ -167,18 +166,22 @@ export async function runDesignAgentDraftsSmoke({ page, check }) {
   await runDesignAgentStylesheetSmoke({ page, check });
 }
 
-/** The chip names what the agent writes, places new frames where the canvas
- * document puts them, shows them on request and can follow the agent. */
+/** The page lists ongoing work outside the viewport. A command can follow
+ * the agent as the next draft arrives. */
 async function runDesignAgentActivitySmoke({ page, check, send }) {
-  const chip = page.locator("[data-design-agent-activity]");
-  const label = chip.locator("[data-design-agent-activity-label]");
+  const mark = page.locator('[data-design-agent-activity] [data-design-agent-mark="working"]');
+  const command = async (words) => {
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("Control+k");
+    const search = page.getByRole("combobox").filter({ visible: true });
+    await search.fill(words);
+    await page.getByRole("option", { name: words, exact: true }).click();
+  };
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState()
+    .setViewport("ws_design_harness", { zoom: 1, panX: 64, panY: 96 }));
   await send({ id: "draftList", file: "list.html", revision: 1, text: "List draft", width: 390, height: 844, title: "List" });
-  await chip.waitFor({ timeout: 5_000 });
-  check(
-    "the activity chip names the file the agent is writing",
-    (await label.innerText()) === "Writing List" &&
-      (await chip.locator("[data-design-agent-activity-show]").isEnabled()),
-  );
+  await expect(mark).toHaveAccessibleName("The agent writes List. Show it");
+  check("the mark names the file the agent is writing", await mark.isEnabled());
   const listGhost = page.locator('[data-design-agent-draft-ghost="list.html"]');
   await listGhost.waitFor({ state: "attached", timeout: 5_000 });
   // The canvas document streams in after the HTML: the ghost moves to where
@@ -199,11 +202,12 @@ async function runDesignAgentActivitySmoke({ page, check, send }) {
     (await listGhost.evaluate((element) => element.style.width)) === "400px" &&
       (await listGhost.innerText()).includes("Checkout list"),
   );
-  check(
-    "several drafts list in the chip's menu",
-    (await label.innerText()) === "Writing Canvas layout" &&
-      (await chip.locator("[data-design-agent-activity-more]").count()) === 1,
-  );
+  await expect(mark).toHaveAccessibleName("The agent writes 2 files");
+  await mark.click();
+  const list = page.getByRole("menuitem", { name: "Checkout list" });
+  await expect(list).toBeVisible();
+  check("both drafts list in the mark's menu",
+    await page.getByRole("menuitem", { name: "Canvas layout" }).isVisible());
   const inView = (selector) =>
     page.evaluate((target) => {
       const element = document.querySelector(target);
@@ -215,7 +219,7 @@ async function runDesignAgentActivitySmoke({ page, check, send }) {
     }, selector);
   const ghostSelector = '[data-design-agent-draft-ghost="list.html"]';
   const before = await inView(ghostSelector);
-  await chip.locator("[data-design-agent-activity-show]").click();
+  await list.click();
   await page.waitForFunction((target) => {
     const element = document.querySelector(target);
     const viewport = document.querySelector("[data-design-canvas-viewport]");
@@ -227,16 +231,8 @@ async function runDesignAgentActivitySmoke({ page, check, send }) {
   check("Show brings the placed ghost into view", before === false && (await inView(ghostSelector)));
 
   // Following: each new draft is revealed once, without selecting it.
-  await chip.locator("[data-design-agent-activity-follow]").click();
-  check(
-    "Follow is a pressed toggle",
-    (await chip.locator("[data-design-agent-activity-follow]").getAttribute("aria-pressed")) === "true",
-  );
+  await command("Follow the agent");
   const pricingSelector = '[data-design-frame="pricing.html"]';
-  if (await inView(pricingSelector)) {
-    // Park the camera on the ghost so the pricing frame starts out of view.
-    await chip.locator("[data-design-agent-activity-show]").click();
-  }
   const pricingBefore = await inView(pricingSelector);
   await send({ id: "draftPricing", file: "pricing.html", revision: 1, text: "Pricing draft", width: 1440, height: 900, title: "Pricing" });
   await page.waitForFunction((target) => {
@@ -248,11 +244,12 @@ async function runDesignAgentActivitySmoke({ page, check, send }) {
     return a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom;
   }, pricingSelector, { timeout: 5_000 });
   check("Following reveals the frame the agent starts writing", pricingBefore === false);
-  await chip.locator("[data-design-agent-activity-follow]").click();
+  await command("Stop following the agent");
   for (const [id, file] of [["draftList", "list.html"], ["draftCanvas", "meta/canvas.json"], ["draftPricing", "pricing.html"]])
     await send({ id, file, revision: 9, phase: "discarded" });
-  await chip.waitFor({ state: "detached", timeout: 5_000 });
-  check("the chip leaves with the agent's last draft", (await chip.count()) === 0);
+  await expect(mark).toHaveCount(0);
+  await expect(page.locator('[data-design-agent-mark="working"]')).toHaveCount(0);
+  check("working marks leave with the last draft", true);
 }
 
 /** An in-flight linked stylesheet restyles the live frames that link it in
@@ -301,6 +298,13 @@ async function runDesignAgentStylesheetSmoke({ page, check }) {
     );
     cache.invalidateDesignWorkspacesForStyleBuild([harness.workspaceId]);
   }, { color, version });
+  const retained = (id) => page.evaluate(async (id) => {
+    const { useDesignAgentDraftStore } = await import(
+      "/apps/desktop/src/renderer/features/design-workspace/state/design-agent-drafts.ts"
+    );
+    const entries = useDesignAgentDraftStore.getState().byWorkspace[window.__zerosHarnessAgentDrafts.workspaceId];
+    return Object.values(entries ?? {}).some(({ draft }) => draft.id === id);
+  }, id);
   const retire = (id) => page.evaluate(async (id) => {
     const drafts = await import(
       "/apps/desktop/src/renderer/features/design-workspace/state/design-agent-drafts.ts"
@@ -330,7 +334,7 @@ async function runDesignAgentStylesheetSmoke({ page, check }) {
     saved !== previewed &&
       previewed === "rgb(0, 128, 0)" &&
       (await frame.locator("iframe[data-design-document-buffer]").count()) === 1 &&
-      (await page.locator("[data-design-agent-activity-label]").innerText()) === "Writing tokens.css",
+      await page.getByRole("button", { name: "The agent writes tokens.css. Show it" }).isVisible(),
   );
   await send({ phase: "discarded", revision: 2 });
   let restored = "";
@@ -349,7 +353,7 @@ async function runDesignAgentStylesheetSmoke({ page, check }) {
   });
   check("the next stylesheet draft previews before saving", await waitForColor("rgb(0, 128, 0)"));
   // Hold retirement explicitly across the new generation; no race against
-  // the activity chip's 1.5-second linger is needed to reproduce this handoff.
+  // the draft's retirement timer is needed to reproduce this handoff.
   await send({ id: "savedTokens", phase: "saved", revision: 2 }, true);
   check("a saved stylesheet stays on the old document during handoff", await titleColor() === "rgb(0, 128, 0)");
   const newerVersion = "bbbbbbbbbbbbbbbbbbbbbbbb";
@@ -357,10 +361,10 @@ async function runDesignAgentStylesheetSmoke({ page, check }) {
   await frame.locator(`iframe[data-design-document-buffer="displayed"][data-design-document-ready][data-design-document-source-version="${newerVersion}"]`).waitFor({ timeout: 10_000 });
   check(
     "a newer saved generation keeps its own CSS while an older saved draft lingers",
-    await titleColor() === "rgb(0, 0, 255)" && await page.locator("[data-design-agent-activity]").count() === 1,
+    await titleColor() === "rgb(0, 0, 255)" && await retained("savedTokens"),
   );
   await retire("savedTokens");
-  await page.locator("[data-design-agent-activity]").waitFor({ state: "detached", timeout: 5_000 });
+  await expect.poll(() => retained("savedTokens")).toBe(false);
   check("retiring the older saved draft preserves the newer saved styles", await titleColor() === "rgb(0, 0, 255)");
 
   // The file watcher can publish a generation before the tool's success event.
@@ -373,6 +377,6 @@ async function runDesignAgentStylesheetSmoke({ page, check }) {
   await send({ id: "lateSave", phase: "saved", revision: 2 }, true);
   check("a delayed save event releases an inherited preview to the document's own CSS", await waitForColor("rgb(255, 0, 0)"));
   await retire("lateSave");
-  await page.locator("[data-design-agent-activity]").waitFor({ state: "detached", timeout: 5_000 });
+  await expect.poll(() => retained("lateSave")).toBe(false);
   check("retirement after a delayed save preserves the authoritative generation", await titleColor() === "rgb(255, 0, 0)");
 }

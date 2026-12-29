@@ -170,6 +170,8 @@ export async function runDesignCameraSmoke({ page, waitFor, check }) {
     JSON.stringify(await visibleFrames()),
   );
 
+  // Reload closed the transient Layers card. Open it before choosing a frame.
+  await openLayersDrawer(page);
   // After opening, the camera belongs to the user.
   await setCamera({ zoom: 0.5, panX: -8_000, panY: 0 });
   await page.waitForTimeout(300);

@@ -673,8 +673,8 @@ export async function runDesignNoopCanvasResizeSmoke({ page, check }) {
   await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
   // W shows the measured number live; its sizing word carries Fill.
   const width = page.getByRole("textbox", { name: "W", exact: true });
-  const sizing = page.getByRole("button", { name: /^Width sizing: / });
-  await expect(sizing).toHaveAccessibleName("Width sizing: Fill");
+  const sizing = page.getByRole("combobox", { name: "Width sizing", exact: true });
+  await expect(sizing).toHaveText("Fill");
   const restingWidth = await width.inputValue();
   const handle = page.locator(
     '[data-design-element-overlay="home-heading"] [data-design-resize-edge="e"]',
@@ -692,7 +692,7 @@ export async function runDesignNoopCanvasResizeSmoke({ page, check }) {
   await page.mouse.move(start.x, start.y, { steps: 4 });
   await page.mouse.up();
   await expect(width).toHaveValue(restingWidth);
-  await expect(sizing).toHaveAccessibleName("Width sizing: Fill");
+  await expect(sizing).toHaveText("Fill");
   await page.waitForTimeout(150);
   expect(await styleWrites(page)).toBe(writesBefore);
   check(

@@ -548,6 +548,7 @@ export function DesignTypographyRows({
   const panel = useContext(DesignCardContext) === "panel";
   const textStyle = useDesignTextStyle(details, selection, selectionCount);
   const colorToken = useDesignStyleToken(details, "color");
+  const weightOrigin = useDesignFieldOrigin("font-weight");
   const read = (property: string, fallback = "") => readDesignComputedStyle(details.styles, property) || fallback;
   const mixed = (property: string) => designStyleMixed(selection ?? [details], selectionCount, property);
   const choose = (property: string, label: string) => (value: string) => {
@@ -583,6 +584,9 @@ export function DesignTypographyRows({
       <DesignCardRow label="Size">
         <InspectorSelect
           label="Weight"
+          dimmed={weightOrigin.mark === "dimmed"}
+          filterProperty="font-weight"
+          filteredOut={weightOrigin.hidden}
           {...designMixedSelect(mixed("font-weight"), read("font-weight", "400"), DESIGN_FONT_WEIGHTS)}
           disabled={disabled}
           onChange={choose("font-weight", "font weight")}

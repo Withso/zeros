@@ -1,3 +1,4 @@
+import { openThemeEditor } from "./ui-smoke-design-helpers.mjs";
 import { expect } from "@playwright/test";
 
 // The theme editor's source rail, driven with real pointer and keyboard input
@@ -8,7 +9,7 @@ import { expect } from "@playwright/test";
 export async function runDesignThemeSourcesSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
   await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?styleSources`);
-  await page.getByRole("button", { name: "Open theme editor", exact: true }).click();
+  await openThemeEditor(page);
   const dialog = page.getByRole("dialog", { name: "Theme editor" });
   const rail = dialog.getByRole("group", { name: "Theme sources" });
   await expect(rail).toBeVisible();

@@ -1,3 +1,4 @@
+import { chooseMoreTool } from "./ui-smoke-design-helpers.mjs";
 /* global document, localStorage, requestAnimationFrame */
 import { expect } from "@playwright/test";
 
@@ -16,16 +17,16 @@ export async function runDesignAskAgentSmoke({ page, check }) {
     const viewport = canvas.locator("[data-design-canvas-viewport]");
     await viewport.waitFor({ state: "visible" });
     await canvas.locator('iframe[data-design-document-buffer="displayed"]').first().waitFor();
-    const ask = canvas.locator("[data-design-ask-agent]");
+    const tools = canvas.locator("[data-design-canvas-tools-rail]");
     const column = page.getByRole("region", { name: "Agent Workspace", exact: true });
     const columnComposer = column.locator('[data-composer-ask="composer"]');
     await expect(columnComposer).toBeVisible();
-    await expect(ask).toBeEnabled();
+    await expect(tools).not.toHaveAttribute("inert");
     const editor = columnComposer.locator('[contenteditable="true"]').first();
     await editor.click();
     await page.keyboard.type("Make the hero shorter");
 
-    await ask.click();
+    await chooseMoreTool(page, "Ask agent");
     const slot = canvas.locator("[data-design-canvas-ask]");
     const slotComposer = slot.locator('[data-composer-ask="composer"]');
     await expect(slotComposer).toBeVisible();
@@ -35,7 +36,7 @@ export async function runDesignAskAgentSmoke({ page, check }) {
       "the caret lands in it",
       await page.evaluate(() => Boolean(document.activeElement?.closest("[data-design-canvas-ask]"))),
     );
-    check("the button shows it is open", (await ask.getAttribute("aria-pressed")) === "true");
+    check("the toolbar is inert while the composer is open", (await tools.getAttribute("inert")) !== null);
     const placeholder = column.locator("[data-canvas-composer-placeholder]");
     check("the chat column says where it went", await placeholder.isVisible());
     if (process.env.DESIGN_ASK_SHOTS) await page.screenshot({ path: `${process.env.DESIGN_ASK_SHOTS}/ask-agent-open.png` });
@@ -53,7 +54,7 @@ export async function runDesignAskAgentSmoke({ page, check }) {
     // Key handlers run synchronously; two painted frames let any state they set render.
     await paintedFrames(page);
     check("keys in the composer never edit the canvas", (await heading.count()) === 1);
-    check("nor switch its tool", (await canvas.getByRole("button", { name: "Select", exact: true }).getAttribute("aria-pressed")) === "true");
+    check("nor switch its tool", (await viewport.getAttribute("data-design-active-tool")) === "select");
     const world = canvas.locator("[data-design-canvas-world]");
     const camera = await world.getAttribute("style");
     await slotComposer.hover();
@@ -77,13 +78,13 @@ export async function runDesignAskAgentSmoke({ page, check }) {
     await expect(slotComposer).toBeVisible();
     check(
       "⌘L on the canvas opens Ask agent",
-      (await ask.getAttribute("aria-pressed")) === "true" &&
+      (await tools.getAttribute("inert")) !== null &&
         (await page.evaluate(() => Boolean(document.activeElement?.closest("[data-design-canvas-ask]")))),
     );
     await placeholder.getByRole("button", { name: "Bring back" }).click();
     await expect(slot).toHaveCount(0);
     await expect(columnComposer).toBeVisible();
-    check("Bring back returns the composer and closes Ask agent", (await ask.getAttribute("aria-pressed")) === "false");
+    check("Bring back returns the composer and closes Ask agent", (await tools.getAttribute("inert")) === null);
     await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('[data-composer-ask="composer"]')))).toBe(true);
     check("and puts the caret back in it", true);
   } finally {

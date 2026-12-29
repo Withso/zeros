@@ -122,12 +122,12 @@ export async function runDesignInspectorScrubIntegritySmoke({ page, check }) {
   await openDesign(page);
   // W shows the measured number; its sizing word keeps the mode.
   const width = page.getByRole("textbox", { name: "W", exact: true });
-  const widthSizing = page.getByRole("button", { name: /^Width sizing: / });
+  const widthSizing = page.getByRole("combobox", { name: "Width sizing", exact: true });
   await expect(width).toHaveValue("900");
-  await expect(widthSizing).toHaveAccessibleName("Width sizing: Fill");
+  await expect(widthSizing).toHaveText("Fill");
   await page.getByRole("button", { name: "Scrub W", exact: true }).click();
   await expect(width).toHaveValue("900");
-  await expect(widthSizing).toHaveAccessibleName("Width sizing: Fill");
+  await expect(widthSizing).toHaveText("Fill");
   expect(await styleWrites(page)).toBe(0);
 
   const size = page.getByRole("textbox", { name: "Size", exact: true });

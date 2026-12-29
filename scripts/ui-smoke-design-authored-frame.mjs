@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 import {
   designLayoutMenuState,
   editLayer, openLayersDrawer, showPropertiesTab,
@@ -13,7 +14,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
   const layers = page.locator("[data-design-sidebar-panel]");
   const frame = page.locator('[data-design-frame="home.html"]');
   const label = frame.locator("[data-design-frame-label]");
-  const layout = page.locator("[data-design-layout-section]");
+  const layout = page.locator("[data-design-floating-panel][aria-label=Properties]");
   const position = page.locator("[data-design-position-section]");
   const runtime = page.frameLocator(
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
@@ -75,8 +76,11 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
     designWorkspaceSnapshotCache.setData("ws_design_harness", { ...snapshot, lint: { ...snapshot.lint, violations: [] } });
   });
   await blocking.waitFor({ state: "detached" });
-  await openLayersDrawer(page);
-  await row.press("ArrowRight");
+  // Tab back into the tree. A pointer-focused row gives arrows to the canvas.
+  await row.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(row).toBeFocused();
+  await page.keyboard.press("ArrowRight");
   await childRow.waitFor({ state: "visible" });
   check(
     "expanding the authored frame reveals its own child layer",
@@ -119,7 +123,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
   await label.click();
   const redBefore = await red.evaluate((el) => el.style.cssText);
   await committed(() =>
-    layout.getByText("Clip content", { exact: true }).click(),
+    layout.getByRole("switch", { name: "Clip content", exact: true }).click(),
   );
   await openLayersDrawer(page);
   check(

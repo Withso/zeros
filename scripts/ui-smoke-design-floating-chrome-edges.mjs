@@ -1,4 +1,5 @@
-import { designCanvasPoint, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { expect } from "@playwright/test";
+import { chooseMoreTool, designCanvasPoint, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 // Floating-chrome edge cases found in review: wheel ownership inside the
 // viewport, live width sharing while a seam
@@ -18,7 +19,6 @@ export async function runDesignFloatingChromeEdgesSmoke({
   const open = async (width, height) => {
     await page.setViewportSize({ width, height });
     await page.goto(url, { waitUntil: "networkidle" });
-    await openLayersDrawer(page);
     await page
       .locator(
         '[data-design-frame="home.html"] iframe[data-design-document-ready]',
@@ -86,7 +86,7 @@ export async function runDesignFloatingChromeEdgesSmoke({
     check(
       "while the width seam is held the tools stay centred beside the panel",
       Math.abs((held.canvas + held.panel) / 2 - held.tools) < 1 &&
-        held.toolbarWidth === held.surfaceWidth,
+        held.toolbarWidth === held.surfaceWidth - 16,
       JSON.stringify(held),
     );
     await page.mouse.up();
@@ -122,6 +122,7 @@ export async function runDesignFloatingChromeEdgesSmoke({
 
     // Clicking a frame again brings its row back after Layers scrolled away.
     await open(1440, 900);
+    await openLayersDrawer(page);
     const layers = page.locator("[data-design-sidebar-panel]");
     const layersViewport = layers.locator("[data-radix-scroll-area-viewport]");
     const homeRow = layers.locator('[data-design-frame-row="home.html"]');
@@ -196,6 +197,7 @@ export async function runDesignFloatingChromeEdgesSmoke({
     // A post-adoption runtime refresh can reorder containers without moving
     // selected layers between them. Neither folds nor the reveal nonce move.
     await open(1440, 900);
+    await openLayersDrawer(page);
     await page.waitForFunction(async () => {
       const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
       const tree = useDesignRuntimeStore.getState().byWorkspace.ws_design_harness?.frames["home.html"]?.snapshot?.tree ?? [];
@@ -328,7 +330,7 @@ export async function runDesignFloatingChromeEdgesSmoke({
     await page.evaluate(() => localStorage.removeItem("zeros:design-workspace-ui-v1"));
     await page.goto(url, { waitUntil: "networkidle" });
     await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').waitFor();
-    await page.locator("[data-design-floating-panel]").getByRole("tab", { name: "Design", exact: true }).click();
+    await page.locator('[data-design-floating-panel][data-design-panel-view="properties"]').waitFor();
     const viewport = page.locator("[data-design-canvas-viewport]");
     const activeTool = () => viewport.getAttribute("data-design-active-tool");
     const selected = () => page.evaluate(() =>
@@ -365,7 +367,8 @@ export async function runDesignFloatingChromeEdgesSmoke({
     check("Space presses a tool reached by keyboard", await waitFor(async () => (await activeTool()) === "text"));
     await page.keyboard.press("Escape");
     await viewport.focus();
-    await canvasTool("Hand tool").click();
+    await chooseMoreTool(page, "Hand");
+    await expect(viewport).toHaveAttribute("data-design-active-tool", "hand");
     await page.keyboard.press("v");
     const layer = await selected();
     await page.keyboard.press("Shift+Enter");

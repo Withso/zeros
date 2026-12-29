@@ -190,19 +190,20 @@ export async function runDesignDescentHoverSmoke({ page, check }) {
     JSON.stringify(overParent),
   );
 
-  // Each corner has a radius dot inside the selected layer, over its content;
-  // a double-click on one still enters the layer.
+  // The corner control owns this gesture. Its editor leaves the selected
+  // parent intact, unlike the double click on the parent's own area above.
   await page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-hero"]').click();
   const dot = page.locator('[data-design-radius-handle="top-left"]');
-  await dot.waitFor();
-  const dotBox = await dot.boundingBox();
-  await page.mouse.dblclick(dotBox.x + dotBox.width / 2, dotBox.y + dotBox.height / 2);
-  await expect.poll(selection).toEqual(["home-heading"]);
-  check(
-    "double-clicking through the radius dot enters the selected layer",
-    JSON.stringify(await selection()) === JSON.stringify(["home-heading"]),
-    JSON.stringify(await selection()),
-  );
+  await page.mouse.move(gap.x, gap.y);
+  await expect(dot).toHaveCSS("pointer-events", "auto");
+  await dot.dblclick();
+  const radius = page.getByRole("textbox", { name: "Corner radius", exact: true });
+  await expect(radius).toBeFocused();
+  await expect.poll(selection).toEqual(["home-hero"]);
+  await page.keyboard.press("Escape");
+  await expect(radius).toHaveCount(0);
+  check("the corner editor takes a double click without descending into the layer", true);
+  await page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-heading"]').click();
 
   // Scrolling moves the layers under a pointer at rest.
   const start = await box("home-copy"), target = await box("home-action"), frame = await page.locator('[data-design-frame="home.html"]').boundingBox();
@@ -431,10 +432,10 @@ export async function runDesignSelectionSmoke({ page, waitFor, check }) {
   await showPropertiesTab(page);
   check(
     "clicking an empty frame body selects the frame and opens Layout",
-    bodySelected && (await page.locator("[data-design-layout-section]").isVisible()),
+    bodySelected && (await page.locator("[data-design-size-section]").isVisible()),
   );
   await page
-    .locator("[data-design-layout-section]")
+    .locator("[data-design-floating-panel][aria-label=Properties]")
     .getByLabel("W", { exact: true })
     .focus();
   await clickBody();
@@ -567,12 +568,13 @@ export async function runDesignSelectionSmoke({ page, waitFor, check }) {
   await page.keyboard.press("Escape");
   check("Escape clears the outer frame selection", !(await frameSelected()));
   await clickBody({ button: "right" });
-  const menu = page.getByRole("menu", { name: "Layers under pointer" });
+  const menu = page.getByRole("menu", { name: "Design", exact: true });
   await waitFor(() => menu.isVisible(), "empty-frame-selection-menu");
-  const menuItems = menu.getByRole("menuitem");
+  const menuItems = menu.locator("[data-design-menu-layer]");
   check(
     "an empty frame's selection menu offers the frame once without document wrappers",
-    (await menuItems.filter({ hasNotText: "Duplicate as independent frame" }).count()) === 1,
+    (await menuItems.count()) === 1 &&
+      (await menuItems.getAttribute("data-design-menu-layer")) === "",
   );
   check(
     "the empty-frame selection menu exposes the independent-copy command separately",

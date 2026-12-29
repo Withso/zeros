@@ -1,7 +1,7 @@
 /* global window, document, MutationObserver, getComputedStyle */
 import { expect } from "@playwright/test";
 
-import { editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openHomeLayers, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 // How a field behaves in the awkward cases: a value CSS rejects is refused
 // and says why, an emptied field restores, Clear removes a value set on the
@@ -15,7 +15,7 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
     `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?styleOrigins&layoutGestures`,
     { waitUntil: "networkidle" },
   );
-  await openLayersDrawer(page);
+  await openHomeLayers(page);
   const runtime = page.frameLocator(
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
   );
@@ -76,7 +76,8 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
     // Read during its entry animation, so it is measured loosely.
     messageBox.y > fieldBox.y + fieldBox.height / 2 &&
       messageBox.y - (fieldBox.y + fieldBox.height) < 16 &&
-      Math.abs(messageBox.x - fieldBox.x) < 24,
+      messageBox.x <= fieldBox.x + fieldBox.width / 2 &&
+      messageBox.x + messageBox.width >= fieldBox.x + fieldBox.width / 2,
     `${JSON.stringify(fieldBox)} ${JSON.stringify(messageBox)}`,
   );
   await page.clock.runFor(2_900);
@@ -135,6 +136,7 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
   await editLayer(page, layer("home-note"));
   const size = field("font-size");
   await expect(size.locator("input")).toHaveValue("16");
+  await size.locator("input").focus();
   await size.getByLabel("Unit for Size").click();
   const units = await page.getByRole("option").allTextContents();
   check("the unit menu offers px and rem, not a unit with no basis", units.join(",") === "px,rem", units.join(","));
@@ -147,7 +149,7 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
 
   // Mixed: two layers with different corner radii move by the same step,
   // the field keeps reading Mixed, and one undo restores both.
-  await openLayersDrawer(page);
+  await openHomeLayers(page);
   await layer("home-cancel").click();
   await layer("home-drawn").click({ modifiers: ["Shift"] });
   await showPropertiesTab(page);
@@ -256,7 +258,8 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
   await editable("border-radius");
   const single = async () => Number.parseFloat(await computed("home-cancel", "border-top-left-radius"));
   const singleStart = await single();
-  const singleScrub = await field("border-radius").locator("button.zd-field-scrub").boundingBox();
+  await scrub.hover();
+  const singleScrub = await scrub.boundingBox();
   await page.mouse.move(singleScrub.x + singleScrub.width / 2, singleScrub.y + singleScrub.height / 2);
   await page.mouse.down();
   await page.mouse.move(singleScrub.x + singleScrub.width / 2 + 8, singleScrub.y + singleScrub.height / 2, { steps: 4 });
@@ -271,7 +274,7 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
   check("a single layer's scrub keeps its preview across a new generation and saves it", true);
 
   // A Mixed size scrub previews through layout, which keeps it too.
-  await openLayersDrawer(page);
+  await openHomeLayers(page);
   await layer("home-drawn").click({ modifiers: ["Shift"] });
   await showPropertiesTab(page);
   await expect(input("width")).toHaveAttribute("placeholder", "Mixed");
@@ -282,6 +285,7 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
     Number.parseFloat(await computed("home-drawn", "width")),
   ];
   const widthStart = await widths();
+  await widthScrub.hover();
   const widthBox = await widthScrub.boundingBox();
   await page.mouse.move(widthBox.x + widthBox.width / 2, widthBox.y + widthBox.height / 2);
   await page.mouse.down();
