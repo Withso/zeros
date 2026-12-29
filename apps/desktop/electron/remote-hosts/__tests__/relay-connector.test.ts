@@ -349,11 +349,12 @@ it("keeps the nine-stream buffer limit when the room did not grant more devices"
 it("routes 32 admissions and leaves all of them up when the room refuses the next", async () => {
   await mf.dispose();
   await start("1", "dev", { MANY_DEVICES: "1" });
-  const { options, server, roomTicket, connect, peers, packets } = await fixture();
+  const { options, server, roomTicket, connect, peers, packets, closed } = await fixture();
   await registerDevRoom(options, roomTicket);
   await connect();
   const room = { environment: "dev" as const, roomId: options.roomId };
   await server.publish(issueCertificate(generateDeviceKey().signer, room, 1, randomToken(32), Date.now()));
+  const admitted: string[] = [];
   for (let number = 1; number <= 33; number++) {
     await (await inspect(options.roomId)).later(200);
     const pass = await server.issue("session");
@@ -365,14 +366,18 @@ it("routes 32 admissions and leaves all of them up when the room refuses the nex
     const peer = peers.find(p => p.info.passId === pass.passId)!;
     peer.send(packet);
     await client.receive();
-    if (number < 33) await peer.promote("admitted");
-    else {
+    if (number < 33) {
+      await peer.promote("admitted");
+      admitted.push(pass.passId);
+    } else {
       await expect(peer.promote("admitted")).rejects.toThrow();
       expect(await client.json()).toMatchObject({ kind: "relay-notice", code: "full" });
+      // The refusal and the peer closing arrive on different sockets.
+      await expect.poll(() => closed.includes(peer), { timeout: 10_000 }).toBe(true);
     }
   }
   expect(server.connected).toBe(true);
-  expect(peers.filter(peer => !peer.closed)).toHaveLength(32);
+  expect(peers.filter(peer => !peer.closed).map(peer => peer.info.passId)).toEqual(admitted);
 }, 30_000);
 
 it("discards waiting records and commands when their peer goes away", async () => {
