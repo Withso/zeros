@@ -77,7 +77,7 @@ const status = (row: Row): CloudV2PromptStatus => ({ receipt: row.receipt, state
   ...(row.stopped_by_user_id !== undefined ? { stoppedByUserId: row.stopped_by_user_id } : {}),
   ...(row.begun ? { begun: true as const } : {}), ...(row.model_overloaded ? { modelOverloaded: true as const } : {}) });
 export type CloudV2PromptOutcomeInput = { userMessageId: string; dispatchId?: string | undefined; deliveryId?: string | undefined;
-  state: "accepted" | "completed" | "failed" | "cancelled" | "interrupted"; modelOverloaded?: true };
+  state: "accepted" | "completed" | "failed" | "cancelled" | "interrupted"; modelOverloaded?: true; botFailureReason?: "auth-required" };
 const notify = (tx: Tx, id: string) => tx.query("SELECT pg_notify('zeros_cloud_v2_prompts', $1)", [id]);
 
 /** No VM or provider I/O under these transactions. Workspace-row locking gives
@@ -681,8 +681,10 @@ export class CloudV2PromptOutbox {
       if (row.state === "accepted" && input.state === "accepted" || terminal(row.state) && row.state !== "interrupted") return { state: row.state };
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET state=$3,updated_at=clock_timestamp(),
         terminal_at=CASE WHEN $3='accepted' THEN NULL ELSE clock_timestamp() END,
-        model_overloaded=CASE WHEN $3='failed' AND $4 AND begun_at IS NOT NULL AND NOT cancel_requested THEN true END
-        WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId, input.state, input.modelOverloaded === true]);
+        model_overloaded=CASE WHEN $3='failed' AND $4 AND begun_at IS NOT NULL AND NOT cancel_requested THEN true END,
+        bot_failure_reason=CASE WHEN $3='failed' AND $5 AND begun_at IS NOT NULL AND NOT cancel_requested THEN 'auth-required' END
+        WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId, input.state, input.modelOverloaded === true,
+        workspace.bot_parent?.chatId === row.chat_id && !!row.dispatch_id && input.botFailureReason === "auth-required"]);
       // A capable worker retires the lease when the driver and any remaining background work actually stop.
       if (input.state !== "accepted" && !(retiresBackground && row.worker_boot_id === bootId && input.state === "completed"))
         await this.execution?.ended(tx, workspace.id, row.chat_id, row.user_message_id);

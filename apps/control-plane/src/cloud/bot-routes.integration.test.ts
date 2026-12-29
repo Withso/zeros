@@ -164,6 +164,7 @@ database("Cloud Bot identity before compute", () => {
     const requests: [string, string, unknown?][] = [[base, "GET"], [base + "/options", "GET"], [base, "POST", settings], [own, "GET"],
       [own, "PATCH", { expectedRevision: 1, name: "Atlas" }], [own + "/messages", "GET"], [own + "/messages", "POST", { text: "Hello" }],
       [own + "/messages", "POST", { text: "Hello", choice }],
+      [own + "/messages/" + randomUUID() + "/retry", "POST", {}],
       [own + "/recover", "POST", { expectedRevision: 1, retryMessageId: randomUUID(), choice }],
       [own + "/queue/" + randomUUID() + "/send", "POST", { expectedRevision: 1, choice }],
       [own + "/events", "GET"], [`${own}/results/${randomUUID()}`, "GET"], [own + "/pause", "POST", { expectedRevision: 1 }],

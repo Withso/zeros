@@ -51,7 +51,8 @@ export class PromptInbox {
 
   constructor(private readonly store: SessionStore, private readonly agents: Agents, private readonly request: PromptRequest,
     /** chat-edit-v1: acknowledged in history with the chat's row, never on the pull. */
-    private readonly acknowledgeChatEdit?: (chatId: string, version: string) => void) {
+    private readonly acknowledgeChatEdit?: (chatId: string, version: string) => void,
+    private readonly botChatId?: string) {
     const stop = async (chatId: string, throughEpoch: string, byPerson: boolean, expectedSequence?: string, checkOnly = false) => {
       const result = await this.call("stop", { chatId, throughEpoch, ...(byPerson ? { byPerson } : {}),
         ...(expectedSequence !== undefined ? { expectedSequence } : {}), ...(checkOnly ? { checkOnly: true } : {}) });
@@ -178,6 +179,9 @@ export class PromptInbox {
         // dispatch on the control plane, which settles it by this boot's delivery instead (a begun one, by its dispatch).
         await this.call("outcome", { userMessageId: entry.userMessageId,
           ...(outbox.dispatchId ? { dispatchId: outbox.dispatchId } : {}), deliveryId: outbox.deliveryId, state,
+          ...(chatId === this.botChatId && state === "failed" && outbox.dispatchId &&
+            entry.failure?.cloud?.source === "provider" && entry.failure.cloud.reason === "auth-required"
+            ? { botFailureReason: "auth-required" } : {}),
           ...(state === "failed" && entry.modelOverloaded === true ? { modelOverloaded: true } : {}) });
       } catch (error) {
         // Chat erasure and already-fenced receipts need no further repair. A
