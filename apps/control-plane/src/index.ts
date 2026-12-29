@@ -1,3 +1,4 @@
+import { DriveEmptying } from "./drive/emptying.js";
 import { DriveRemovals } from "./drive/removals.js";
 // Config → pools → migrations → HTTP and the v2 relay. Account background
 // queues and cloud VM lifecycle run only in worker/combined processes.
@@ -110,6 +111,7 @@ if (workosSync) {
 const runtimeReady = !config.databaseMaintenanceMode && migrationResult.status.state === "current";
 const cloudV2Lifecycle = processRole === "worker" || processRole === "combined";
 const driveRemovals = runtimeReady && workerPool && config.drive ? new DriveRemovals(workerPool, config.drive) : undefined;
+const driveEmptying = runtimeReady && workerPool && config.drive ? new DriveEmptying(workerPool, config.drive) : undefined;
 const stopRemovedMcpPurge = runtimeReady && workerPool ? startRemovedMcpPurge(workerPool) : () => {};
 const stopRemovedPurge = runtimeReady && workerPool ? startRemovedPurge(workerPool, !!config.cloudV2?.agentHandovers && !!config.remoteMachines) : async () => {};
 const stopUnlinkedCredentials = runtimeReady && workerPool ? startUnlinkedCredentialCleanup(workerPool) : async () => {};
@@ -159,6 +161,7 @@ const server = serve({ fetch: app.fetch, port: config.port, ...(config.host ? { 
       ...(workerWakes ? { wakes: workerWakes } : {}) });
     stopSecurityEventPublisher = publisher.start();
     driveRemovals?.notify();
+    driveEmptying?.start();
     // deliveryProof: one query pool per listener, and the cloud consumers already beat on cloudPool (the worker pool here).
     stopWorkerNotifications = startWorkerNotifications(listenerPool, {
       security: () => publisher.notify(),
@@ -214,7 +217,7 @@ function stop(deadline: ReturnType<typeof setTimeout>): void {
     stopRevocations?.() ?? Promise.resolve(), stopRemovedPurge(), stopUnlinkedCredentials(),
     stopLocalCommands(),
     stopAuthority(),
-    driveRemovals?.stop(), stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),
+    driveRemovals?.stop(), driveEmptying?.stop(), stopCloudV2Lifecycle(), stopWorkerNotifications(), cloudV2?.loginChanges?.stop() ?? Promise.resolve(),
     cloudV2?.promptChanges?.stop() ?? Promise.resolve(), cloudV2?.receiptChanges?.stop() ?? Promise.resolve(), cloudV2?.accountStreamChanges?.stop() ?? Promise.resolve(), cloudV2?.lifecycleChanges?.stop() ?? Promise.resolve(),
     workosSync?.stop() ?? Promise.resolve(), securityEventBroker.stop(), stopSecurityEventPublisher(),
     signInVerdicts?.stop() ?? Promise.resolve(),
