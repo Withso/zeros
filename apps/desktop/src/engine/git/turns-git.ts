@@ -46,7 +46,7 @@ import { GitError } from "./errors";
 import { runFile, runGit, assertSafeGitRef, saysNoRepository } from "./git-exec";
 import { storedPaths, type ArchivedDrive } from "../drive/archive";
 import { isLfsStandIn, lfsContent, lfsContentId, usesLfs } from "./lfs-files";
-import { folderChoice, prepareSnapshotIndex } from "./snapshot-index";
+import { folderChoice, FullRead, prepareSnapshotIndex, snapshotLimits } from "./snapshot-index";
 
 // ── Identity for snapshot commits (commit-tree needs an author/committer; we
 //    don't want to depend on, or pollute, the user's git config). ──
@@ -219,20 +219,21 @@ export async function snapshotWorkingTree(
   const { largeFiles, beforeUntracked } = opts;
   const skipped = largeFiles.length, untracked = beforeUntracked?.length;
   const first = await takeSnapshot(cwd, ref, opts);
-  if (!(first instanceof FoldersChanged)) return first;
+  if (!(first instanceof StartAgain)) return first;
   // Once more, without anything remembered, when Git is done with the folders.
-  for (let waited = 0; waited < 3_000 && !opts.signal?.aborted && (await folderChoice(first.gitDir).catch(() => null))?.changing; waited += 50)
+  for (let waited = 0; waited < snapshotLimits.lockWaitMs && !opts.signal?.aborted && (await folderChoice(first.gitDir).catch(() => null))?.changing; waited += 50)
     await new Promise((resolve) => setTimeout(resolve, 50));
   if (largeFiles !== "keep") largeFiles.length = skipped;
   if (beforeUntracked) beforeUntracked.length = untracked!;
   const second = await takeSnapshot(cwd, ref, opts, first);
-  if (!(second instanceof FoldersChanged)) return second;
+  if (!(second instanceof StartAgain)) return second;
   opts.onError?.(new Error("The choice of folders kept changing during the copy."));
   return null;
 }
 
-/** Files are missing that may only be hidden, because the choice of Working folders changed during the copy. */
-class FoldersChanged {
+/** The copy has to start again. Mostly because files are missing that may only be hidden: the choice of Working folders
+ * changed meanwhile. */
+class StartAgain {
   constructor(readonly gitDir: string, readonly missing: string | null) {}
 }
 
@@ -240,8 +241,8 @@ async function takeSnapshot(
   cwd: string,
   ref: string,
   opts: Parameters<typeof snapshotWorkingTree>[2],
-  earlier?: FoldersChanged,
-): Promise<string | null | FoldersChanged> {
+  earlier?: StartAgain,
+): Promise<string | null | StartAgain> {
   const timings: SnapshotTimings = {
     seedMs: 0,
     stageMs: 0,
@@ -454,13 +455,19 @@ async function takeSnapshot(
       const now = await folderChoice(dir);
       if (folders.changing || now.changing || folders.choice !== now.choice) {
         // Git removes the files before it writes the choice, so one that is gone may only be hidden. Without such a file the
-        // copy is right all the same, and so it is when nothing more went away since the first try.
+        // copy is right all the same. So it is when nothing more went away since the first try, unless Git isn't done.
         const missing = await runGit(cwd, ["write-tree"], { env, signal: opts.signal }).then(({ stdout }) => runGit(cwd,
           ["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=D", indexCache.head, stdout.trim()], { signal: opts.signal, maxBufferBytes: 256 * 1024 * 1024 }))
           .then(({ stdout }) => stdout, () => null);
-        if ((indexCache.reused && folders.choice !== now.choice) || (missing !== "" && (missing === null || missing !== earlier?.missing))) return new FoldersChanged(dir, missing);
+        if ((indexCache.reused && folders.choice !== now.choice) || (missing !== "" && (missing === null || folders.changing || now.changing || missing !== earlier?.missing))) return new StartAgain(dir, missing);
       }
-      await indexCache.validate();
+      try {
+        await indexCache.validate();
+      } catch (error) {
+        const later = await folderChoice(dir);
+        if (!earlier && (error instanceof FullRead || later.changing || later.choice !== folders.choice)) return new StartAgain(dir, null);
+        throw error;
+      }
       const { stdout: treeOut } = await runGit(cwd, ["write-tree"], { env, signal: opts.signal });
       const tree = treeOut.trim();
       if (!tree) return null;

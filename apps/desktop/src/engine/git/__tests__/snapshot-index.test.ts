@@ -22,6 +22,8 @@ describe("snapshot index reuse", () => {
     (await exec("git", args, { cwd: root })).stdout;
   const capture = (name: string, forceAddPaths?: string[]) =>
     snapshotWorkingTree(root, `refs/zeros/test/${name}`, { largeFiles: "keep", forceAddPaths });
+  /** What changed in the second of a copy is read once more by the next one. */
+  const nextSecond = () => new Promise((resolve) => setTimeout(resolve, 1_050 - Date.now() % 1_000));
   const contents = (commit: string | null, file: string) => {
     expect(commit).toMatch(/^[0-9a-f]{40,64}$/);
     return git("show", `${commit}:${file}`);
@@ -44,6 +46,7 @@ describe("snapshot index reuse", () => {
   });
 
   it("retains validated file metadata so a warm snapshot does not reread unchanged tracked contents", async () => {
+    await nextSecond();
     expect(await capture("first")).toBeTruthy();
     const runGit = gitCommands.runGit;
     let cachedSize: number | undefined;
@@ -133,6 +136,7 @@ describe("snapshot index reuse", () => {
     await writeFile(path.join(root, "drafts/new.txt"), "untracked draft\n");
     await writeFile(path.join(root, ".private"), "private fixture\n");
     await writeFile(path.join(root, ".gitignore"), ".private\n");
+    await nextSecond();
     await capture("before", [".private"]);
     const runGit = gitCommands.runGit;
     let cachedSize: number | undefined;
@@ -181,6 +185,7 @@ describe("snapshot index reuse", () => {
     await writeFile(path.join(root, "kept.txt"), "uncommitted work\n");
     await writeFile(path.join(root, ".gitignore"), ".private\n");
     await writeFile(path.join(root, ".private"), "archive companion\n");
+    await nextSecond();
     await capture("turn");
     const runGit = gitCommands.runGit;
     let cachedSize: number | undefined;

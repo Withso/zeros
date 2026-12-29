@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -176,19 +176,42 @@ describe("other folders are chosen during a copy", () => {
     expect(errors).toEqual([]);
   });
 
+  it("takes no copy without the files while Git still holds its lock", async () => {
+    await choose("cone", "a", "b");
+    const lock = path.join(root, ".git/info/sparse-checkout.lock");
+    // As when Git is slow: the files are gone, and the choice isn't written yet.
+    await writeFile(lock, "");
+    await rm(path.join(root, "b"), { recursive: true });
+    expect(await copy()).toMatchObject({ made: null });
+    expect(errors).toEqual(["The choice of folders kept changing during the copy."]);
+    // It ends just after the second try has looked at the files.
+    const runGit = gitCommands.runGit;
+    let tries = 0;
+    vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, opts) => {
+      const result = await runGit(cwd, args, opts);
+      if (args[0] === "add" && args[1] === "-A" && opts?.env?.GIT_INDEX_FILE?.includes("zeros-turns-index") && ++tries === 2) { await rm(lock); await choose("cone", "a"); }
+      return result;
+    });
+    expect(await copy()).toMatchObject({ made: null });
+    vi.mocked(gitCommands.runGit).mockImplementation(runGit);
+    expect(await copy()).toMatchObject({ files: committed });
+  }, 20_000);
+
   it("isn't held up by a lock that was left behind", async () => {
     await choose("cone", "a");
-    await writeFile(path.join(root, ".git/info/sparse-checkout.lock"), "");
+    const lock = path.join(root, ".git/info/sparse-checkout.lock");
+    await writeFile(lock, "");
     const start = Date.now();
     expect(await copy()).toMatchObject({ files: committed });
     expect(await copy()).toMatchObject({ reused: true, files: committed });
-    expect(Date.now() - start).toBeLessThan(2_500);
-    // A file that is gone may be one that Git is hiding, until that turns out not to change any more.
     await rm(path.join(root, "a/f"));
+    const before = new Date(Date.now() - 11 * 60_000);
+    await utimes(lock, before, before);
     const { "a/f": _, ...left } = committed;
-    expect((await copy()).files).toEqual(left);
+    expect(await copy()).toMatchObject({ reused: true, files: left });
+    expect(Date.now() - start).toBeLessThan(2_500);
     expect(errors).toEqual([]);
-  }, 15_000);
+  });
 });
 
 describe("Undo in a hidden folder", () => {

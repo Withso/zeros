@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -40,6 +40,9 @@ const repository = async (folder: string) => {
   root = folder;
   await mkdir(root, { recursive: true });
   await git("init", "-q", "-b", "main");
+  await identify();
+};
+const identify = async () => {
   for (const [key, value] of [["user.name", "Test"], ["user.email", "test@example.test"], ["core.attributesFile", path.join(base, "personal-attributes")], ["core.excludesFile", path.join(base, "personal-ignore")]])
     await git("config", key!, value!);
 };
@@ -94,6 +97,31 @@ describe("after a commit", () => {
       expect(reused).toBe(true);
       expect(await show(made, "a.txt")).toBe(`EDIT ${round}`);
     }
+  });
+
+  it.each([["and a commit", true], ["without a commit", false], ["in a list of version 4", true, "index.version=4"], ["in a SHA-256 repository", true, "sha256"]])(
+    "sees an edit in the second of a copy that puts the old time back, %s", async (_name, commits, kind = "") => {
+    if (kind === "sha256") {
+      await rm(path.join(root, ".git"), { recursive: true });
+      await git("init", "-q", "-b", "main", "--object-format=sha256");
+      await identify();
+      await commit();
+    } else if (kind) await git("config", ...kind.split("="));
+    const old = async (content: string) => { await put("a.txt", content); await utimes(path.join(root, "a.txt"), 1_600_000_000, 1_600_000_000); };
+    for (let round = 0; round < (kind ? 1 : 2); round++) {
+      // Early in a second, so that both edits and the copy fit into it.
+      await new Promise((resolve) => setTimeout(resolve, 1_020 - Date.now() % 1_000));
+      await old(`edit ${round}\n`);
+      await copy();
+      if (commits) await git("commit", "-qam", "work");
+      await old(`EDIT ${round}\n`);
+      const { made, reused } = await copy();
+      expect(reused).toBe(true);
+      expect(await show(made, "a.txt")).toBe(`EDIT ${round}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    await copy();
+    expect(await reused()).toBe(true);
   });
 
   it.each([
@@ -176,7 +204,7 @@ describe("Git settings", () => {
     expect(await reused()).toBe(false);
   });
 
-  it.each([["core.trustctime", "false"], ["core.checkStat", "minimal"], ["core.ignoreStat", "true"], ["core.splitIndex", "true"], ["index.sparse", "true"], ["attr.tree", "HEAD"], ["core.attributesFile", ":(optional)~/rules"]])(
+  it.each([["core.trustctime", "false"], ["core.trustctime", ""], ["core.trustctime", "00"], ["core.checkStat", "minimal"], ["core.ignoreStat", "true"], ["core.splitIndex", "true"], ["index.sparse", "true"], ["attr.tree", "HEAD"], ["core.attributesFile", ":(optional)~/rules"]])(
     "always reads everything with %s=%s", async (key, value) => {
       await git("config", key, value);
       const made = async () => {
@@ -192,6 +220,18 @@ describe("Git settings", () => {
 });
 
 describe("rule files", () => {
+  it.skipIf(process.platform === "darwin")("reads everything when the name of a committed folder isn't valid text", async () => {
+    const folder = Buffer.concat([Buffer.from(`${root}/src/`), Buffer.from([0xe9, 0x74, 0xe9])]), inside = (file: string) => Buffer.concat([folder, Buffer.from(`/${file}`)]);
+    await writeFile(path.join(root, ".git/info/exclude"), ".gitattributes\n");
+    await mkdir(folder);
+    await writeFile(inside("c.txt"), "c\r\n");
+    await commit();
+    await copy();
+    await writeFile(inside(".gitattributes"), "*.txt text\n");
+    expect(await reused()).toBe(false);
+    expect(lines).toEqual(["[git] project: read every file for the Undo copy, because the name of a folder isn't valid text"]);
+  });
+
   it("follows a link to a person's own rules and counts where it leads", async () => {
     const own = path.join(base, "personal-ignore");
     await writeFile(path.join(base, "first"), "*.log\n");
@@ -229,6 +269,21 @@ describe("what starting from the last copy must not hide", () => {
     const { made, reused } = await copy();
     expect(reused).toBe(true);
     expect((await exec("git", ["show", `${made}:src/b.txt`], { cwd: root })).stdout).toBe("changed again\r\n");
+  });
+
+  it.each([["core.symlinks", "a link"], ["core.fileMode", "a link in place of a program"]])("looks again at the kind of a file with %s=false that was %s", async (key) => {
+    await put("tool.sh", "#!\n");
+    await chmod(path.join(root, "tool.sh"), 0o755);
+    await commit();
+    await git("config", key, "false");
+    for (const file of ["tool.sh", "fresh"]) {
+      await rm(path.join(root, file), { force: true });
+      await symlink("a.txt", path.join(root, file));
+      await copy();
+      await rm(path.join(root, file));
+      await put(file, "an ordinary file\n");
+      expect(await reused()).toBe(true);
+    }
   });
 
   it("looks again at a folder that becomes a repository and at one that no longer is", async () => {
@@ -274,6 +329,20 @@ describe("what is remembered", () => {
     expect(await reused()).toBe(false);
     expect(lines).toEqual(["[git] project: read every file for the Undo copy, because the project has too many folders"]);
   }, 60_000);
+
+  it("counts only the folders that still exist, and still copies when new ones pass the limit", async () => {
+    for (let index = 0; index < 10; index++) await put(`many/${index}/file.txt`, `${index}\n`);
+    await commit();
+    snapshotLimits.folders = 20;
+    await copy();
+    await git("mv", "many", "other");
+    await commit();
+    await copy();
+    expect(await reused()).toBe(true);
+    for (let index = 0; index < 10; index++) await put(`more/${index}/file.txt`, `${index}\n`);
+    expect(await reused()).toBe(false);
+    expect(lines).toEqual(["[git] project: read every file for the Undo copy, because the project has too many folders"]);
+  });
 
   it("reads everything when the list is over its limit", async () => {
     snapshotLimits.indexBytes = 100;

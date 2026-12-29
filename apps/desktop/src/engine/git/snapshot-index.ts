@@ -1,7 +1,7 @@
 // Disposable file-stat cache for snapshots. Commits/refs remain the durable
 // recovery record; this cache can be lost or evicted without losing any work.
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import {
   lstat,
   open,
@@ -21,8 +21,9 @@ function gitHome(): string {
   return hostGitEnvironment()?.home ?? homedir();
 }
 
-/** For one checkout, for all of them together, and the folders to look for rule files in. */
-export const snapshotLimits = { indexBytes: 32 * 1024 * 1024, cacheBytes: 64 * 1024 * 1024, folders: 16_384 };
+/** For one checkout, for all of them together, and the folders to look for rule files in. Then how long a copy waits for
+ * Git to change the folders, and when a lock was left behind by a Git that ended early. */
+export const snapshotLimits = { indexBytes: 32 * 1024 * 1024, cacheBytes: 64 * 1024 * 1024, folders: 16_384, lockWaitMs: 3_000, lockForgottenMs: 10 * 60_000 };
 const MAX_CACHE_ENTRIES = 32;
 const MAX_LISTING_BYTES = 256 * 1024 * 1024;
 /** Where a branch is pushed to and who commits. No other setting is known not to matter for a copy. */
@@ -64,7 +65,7 @@ interface IndexContext {
 }
 
 /** Why a copy reads every file, in words for the log. */
-class FullRead extends Error {}
+export class FullRead extends Error {}
 
 const indices = new Map<string, CachedIndex>();
 const evicted = new Set<string>();
@@ -107,12 +108,12 @@ const isMissing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as N
 /** A changed value means a changed choice of Working folders. Git holds the lock while it changes them: it removes the
  * files first and writes the choice last. */
 export async function folderChoice(gitDir: string): Promise<{ choice: string; changing: boolean }> {
-  const stamp = (file: string) => lstat(file).then((info) => `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`,
-    (error) => { if (isMissing(error)) return ""; throw error; });
+  const look = (file: string) => lstat(file).catch((error) => { if (isMissing(error)) return null; throw error; });
   const file = path.join(gitDir, "info/sparse-checkout");
   // Turning Working folders on or off is a setting of this checkout alone.
-  const [choice, setting, lock] = await Promise.all([stamp(file), stamp(path.join(gitDir, "config.worktree")), stamp(`${file}.lock`)]);
-  return { choice: `${choice} ${setting}`, changing: lock !== "" };
+  const [choice, setting, lock] = await Promise.all([look(file), look(path.join(gitDir, "config.worktree")), look(`${file}.lock`)]);
+  return { choice: [choice, setting].map((info) => info && `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`).join(" "),
+    changing: !!lock && Math.abs(Date.now() - lock.mtimeMs) < snapshotLimits.lockForgottenMs };
 }
 
 async function readSettings(cwd: string) {
@@ -154,7 +155,8 @@ async function context(
   // These settings intentionally weaken stat verification or change index
   // representation. Keep the established fresh-index path for them.
   if (
-    booleanFalse(config.get("core.trustctime")) ||
+    // Git has more ways to write no than yes, so only a plain yes counts.
+    !/^(true|yes|on|1)$/i.test(config.get("core.trustctime") ?? "true") ||
     (config.has("core.checkstat") &&
       config.get("core.checkstat") !== "default") ||
     ["core.ignorestat", "core.splitindex", "index.sparse"].some(
@@ -165,8 +167,7 @@ async function context(
   if (config.has("attr.tree"))
     throw new FullRead("a Git setting takes the line-ending rules from a commit");
 
-  const paths = new Set(previousPaths);
-  paths.add(path.join(cwd, ".gitattributes"));
+  const paths = new Set([path.join(cwd, ".gitattributes")]);
   if (!tracked) throw new FullRead("the files couldn't be listed");
   let lastDirectory: string | undefined;
   for (const file of tracked) {
@@ -176,6 +177,8 @@ async function context(
     let directory = path.posix.dirname(file);
     if (lastDirectory === directory) continue;
     lastDirectory = directory;
+    // The real name was lost on the way here, so a rule file in there would never be seen.
+    if (directory.includes("\uFFFD")) throw new FullRead("the name of a folder isn't valid text");
     while (directory !== ".") {
       paths.add(path.join(cwd, directory, ".gitattributes"));
       if (paths.size > snapshotLimits.folders)
@@ -183,6 +186,7 @@ async function context(
       directory = path.posix.dirname(directory);
     }
   }
+  for (const file of previousPaths) if (!paths.has(file) && existsSync(path.dirname(file))) paths.add(file);
   const personalFile = (configured: string | undefined, name: string) => {
     if (configured && ((configured.startsWith("~") && !configured.startsWith("~/")) || configured.startsWith(":(") || configured.includes("%(")))
       throw new FullRead("a Git setting names a rule file in a way that can't be followed");
@@ -321,10 +325,29 @@ async function compareWithCommit(cwd: string, { head, automaticLineEndings }: In
     if (status === "A") added.push(file);
     // A cached deletion must not make a recreated HEAD-tracked file look
     // untracked (and therefore disappear if it also matches .gitignore).
-    // Git also keeps a listed repository without looking whether it still is one.
-    if (status === "D" || from === "160000" || to === "160000" || (status !== "A" && automaticLineEndings)) whole = false;
+    // Git also keeps a listed repository without looking whether it still is one, and with core.symlinks or
+    // core.fileMode off it takes the kind of a file from the list.
+    if (status === "D" || [from, to].some((mode) => mode === "160000" || mode === "120000") || (status !== "A" && automaticLineEndings)) whole = false;
   }
   return { added, whole };
+}
+
+/** Git compares whole seconds. A file that changed in the second of a copy can so change again unseen, if something puts
+ * its old modification time back. Without its size, which is how Git marks an entry in doubt, it is read once more. */
+function distrustSince(bytes: Buffer, second: number, oidLength: number): void {
+  const version = bytes.readUInt32BE(4);
+  for (let left = bytes.readUInt32BE(8), at = 12; left > 0; left--) {
+    const start = at, flags = bytes.readUInt16BE(start + 40 + oidLength), length = flags & 0xfff;
+    if (bytes.readUInt32BE(start) >= second) bytes.writeUInt32BE(0, start + 36);
+    at += 42 + oidLength + (flags & 0x4000 ? 2 : 0);
+    // Version 4 has a number and the rest of the name here, the others the whole name and up to eight zero bytes.
+    if (version === 4) {
+      while (bytes[at++]! & 0x80);
+      at = bytes.indexOf(0, at) + 1;
+    } else at = start + (((length < 0xfff ? at + length : bytes.indexOf(0, at)) - start + 8) & ~7);
+  }
+  const end = bytes.length - oidLength;
+  createHash(oidLength === 20 ? "sha1" : "sha256").update(bytes.subarray(0, end)).digest().copy(bytes, end);
 }
 
 export interface SnapshotIndexCache {
@@ -398,6 +421,9 @@ export async function prepareSnapshotIndex(
     // Git keeps a listed file that it wouldn't find by itself any more: in a folder that became a repository, or
     // renamed only in case on a disk that ignores case.
     const others = new Set(previous?.added.length ? (await listing)?.others : []);
+    // Git looks at the files after this. The clock of their disk counts, and that one can be some milliseconds late.
+    const clock = await open(`${scratch}.clock`, "wx");
+    const second = await clock.stat().then(({ mtimeMs }) => Math.floor((mtimeMs - 10) / 1_000)).finally(() => Promise.all([clock.close(), rm(`${scratch}.clock`)]));
     let validated = false;
     let verified = before;
     return {
@@ -425,7 +451,13 @@ export async function prepareSnapshotIndex(
           now,
           runGit(root, ["ls-files", "--cached", "-z"], { env: { GIT_INDEX_FILE: scratch }, maxBufferBytes: MAX_LISTING_BYTES })
             .then(({ stdout }) => stdout.split("\0")),
-        )).catch(() => null);
+        )).catch((error) => {
+          if (!(error instanceof FullRead)) return null;
+          tell(key, error.message);
+          // What was reused can't be checked any more, but a full read is still right.
+          if (reused) { forget(key); throw error; }
+          return null;
+        });
         const priorValid =
           after?.settings === before.settings &&
           after?.folders === before.folders &&
@@ -440,7 +472,7 @@ export async function prepareSnapshotIndex(
         if (validated && after) verified = { ...after, head: before.head };
         if (!validated) {
           forget(key);
-          tell(key, "the settings or rules changed during the last copy");
+          if (after) tell(key, "the settings or rules changed during the last copy");
           // Newly included ignored scopes can introduce additional rule files.
           // They did not govern any reused entry: finish their fresh capture,
           // but don't cache bytes whose complete rule set wasn't known upfront.
@@ -466,6 +498,7 @@ export async function prepareSnapshotIndex(
           if (info.size > snapshotLimits.indexBytes) return tell(key, "the project has too many files");
           const bytes = await handle.readFile();
           if (bytes.length !== info.size) return;
+          distrustSince(bytes, second, verified.head.length / 2);
           remember(key, {
             bytes,
             timestamp: (Math.floor(info.mtimeMs) - 1) / 1000,
