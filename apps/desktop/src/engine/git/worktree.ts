@@ -76,6 +76,7 @@ import {
   getWorkspaceByPath,
   getWorkspaceLifecycle,
   getWorkspaceMeta,
+  SETUP_RESTORE_KEY,
   listWorkspaceIdsWithMeta,
   setWorkspaceMeta,
   insertWorkspaceWithLifecycle,
@@ -160,6 +161,7 @@ import {
   type SnapshotTimings,
 } from "./turns-git";
 import { listTurnsForWorkspace } from "../db/turns";
+import { workspaceViewMode } from "./types";
 import type {
   ArchiveOptions,
   WorkspaceCleanupMode,
@@ -5064,7 +5066,15 @@ async function restoreWorkspaceInner(
           // A replacement name keeps publishing where the original did.
           await copyWorkspacePushTarget(ws.repoRoot, journal.sourceBranch, targetBranch);
           updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
+          journal = { ...journal, phase: "branch-created" };
         }
+      }
+      // Journal before Git adds the checkout. A crash after add can leave a
+      // registered target that the next attempt will reuse without adding it.
+      if (!recoverMissing && ws.placement !== "cloud" && workspaceViewMode(ws) === "code" && !journal.payload.setupRestoreId) {
+        const payload = { ...journal.payload, setupRestoreId: randomUUID() };
+        updateWorkspaceLifecycleDetails(workspaceId, { phase: journal.phase, adaptations, payload });
+        journal = { ...journal, payload };
       }
       if (!targetBranchExists && createFrom === UNBORN_RESTORE_BASE) await addUnbornWorktree(ws.repoRoot, targetBranch, targetPath);
       else await runWorktreeRegistryMutation(ws.repoRoot, ["worktree", "add", targetPath, targetBranch]);
@@ -5171,6 +5181,7 @@ async function restoreWorkspaceInner(
   // 5. Persist the (possibly adapted) state and refresh the recovery seed.
   restoreWorkspaceSettings(workspaceId, targetPath);
   const restoredAt = Date.now();
+  const setupRestoreId = typeof journal.payload.setupRestoreId === "string" ? journal.payload.setupRestoreId : undefined;
   // The restored checkout is FULL (a pre-mode archive loses its cone here by
   // design, becoming an ordinary full checkout) and nothing whole-tree locks
   // under the concurrent model. Reinstate only the permanent design-dir
@@ -5197,10 +5208,12 @@ async function restoreWorkspaceInner(
       archivedHead: journal.archivedHead ?? ws.archivedHead ?? null,
       archiveSnapshot: journal.archiveSnapshot ?? ws.archiveSnapshot ?? null,
       lastActiveAt: restoredAt,
+      ...(setupRestoreId && { setupState: null }),
       ...(targetPath !== ws.path ? { path: targetPath } : {}),
       ...(targetBranch !== ws.branch ? { branch: targetBranch } : {}),
     },
     () => {
+      if (setupRestoreId) setWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY, setupRestoreId);
       forgetArchiveScript(workspaceId);
       if (targetPath !== journal.sourcePath) {
         rebindChatsFolder(journal.sourcePath, targetPath, workspaceId);
@@ -5248,6 +5261,7 @@ async function restoreWorkspaceInner(
   endPhase("finish");
   return {
     restoredAt,
+    ...(setupRestoreId && { setupRestoreId }),
     conflicts,
     path: targetPath,
     branch: targetBranch,

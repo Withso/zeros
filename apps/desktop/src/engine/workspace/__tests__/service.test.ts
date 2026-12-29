@@ -35,7 +35,7 @@ import {
   getWorkspaceLifecycleStatus,
   listRemoteRestrictedWorkspaceIds,
 } from "../../git";
-import { insertWorkspace } from "../../git/state";
+import { insertWorkspace, updateWorkspace } from "../../git/state";
 import type { Workspace } from "../../git/types";
 import { getDesignRuntimeAudit } from "../../design/runtime-audits";
 import {
@@ -6765,10 +6765,7 @@ describe("WorkspaceService", () => {
     for (const entry of created) expect(fs.existsSync(entry.path)).toBe(true);
   });
 
-  it("does not run the repo setup script after restoring a workspace", async () => {
-    // createWorkspace needs a base commit; repoSlug is passed explicitly since
-    // the test repo has no origin. Configure a setup script via repo settings.
-    fs.writeFileSync(path.join(dir, "README.md"), "# x\n");
+  function commitSetupFixture() {
     execFileSync("git", ["add", "."], { cwd: dir });
     execFileSync(
       "git",
@@ -6784,6 +6781,13 @@ describe("WorkspaceService", () => {
       ],
       { cwd: dir },
     );
+  }
+
+  it("does not run the repo setup script after restoring a workspace", async () => {
+    // createWorkspace needs a base commit; repoSlug is passed explicitly since
+    // the test repo has no origin. Configure a setup script via repo settings.
+    fs.writeFileSync(path.join(dir, "README.md"), "# x\n");
+    commitSetupFixture();
     await svc.handle("settings.write", {
       layer: "repo",
       repoRoot: dir,
@@ -6802,6 +6806,7 @@ describe("WorkspaceService", () => {
       repoSlug: "svcrepo",
     });
 
+    updateWorkspace(created.workspaceId, { setupState: "passed" });
     // Neither archive nor restore should run setup. Restoring a workspace must
     // not execute repository-configured commands implicitly.
     await svc.handle("workspace.archive", {
@@ -6812,9 +6817,33 @@ describe("WorkspaceService", () => {
 
     const result = (await svc.handle("workspace.restore", {
       workspaceId: created.workspaceId,
-    })) as { restoredAt: number };
+    })) as { restoredAt: number; setupRestoreId?: string };
     expect(result.restoredAt).toBeGreaterThan(0);
     expect(calls).toHaveLength(0);
+    const workspaceId = created.workspaceId;
+    expect(await svc.handle("workspace.setupInfo", { workspaceId })).toMatchObject({
+      state: null, hasCommand: true, setupRestoreId: expect.any(String), log: "",
+    });
+    expect(result.setupRestoreId).toEqual(expect.any(String));
+    const run = () => svc.handle("workspace.rerunSetup", { workspaceId, setupRestoreId: result.setupRestoreId });
+    await Promise.all([run(), run()]);
+    expect(calls).toEqual([{ id: workspaceId, command: "echo deps" }]);
+    await svc.handle("settings.write", { layer: "repo", repoRoot: dir, patch: { scripts: { setup: "" } } });
+    await run();
+    updateWorkspace(workspaceId, { setupState: "running" });
+    await run();
+    updateWorkspace(workspaceId, { archivedAt: Date.now(), setupState: null });
+    await run();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("does not offer setup for a restored repository with only the built-in LFS step", async () => {
+    fs.writeFileSync(path.join(dir, ".gitattributes"), "*.psd filter=lfs diff=lfs merge=lfs -text\n");
+    commitSetupFixture();
+    const { workspaceId } = await createWorkspace({ repoRoot: dir, repoSlug: "svcrepo" });
+    await svc.handle("workspace.archive", { workspaceId, stashUncommitted: true });
+    expect(await svc.handle("workspace.restore", { workspaceId })).not.toHaveProperty("setupRestoreId");
+    expect(await svc.handle("workspace.setupInfo", { workspaceId })).not.toHaveProperty("setupRestoreId");
   });
 
   it("lets a cloud client control contained setup/run tasks for a managed workspace", async () => {

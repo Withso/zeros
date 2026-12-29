@@ -1,3 +1,5 @@
+import { getWorkspaceMeta, SETUP_RESTORE_KEY } from "../git/state";
+import { resolveRepositorySetupCommand } from "../git/setup-hooks";
 import { handleDrive } from "../drive/window";
 import { driveFolders } from "../drive/folders";
 import { TranscriptPage, readRowPart } from "./transcript-page";
@@ -1885,6 +1887,7 @@ export class WorkspaceService {
         workspaceId: string,
         command: string,
         target?: SetupTarget,
+        setupRestoreId?: string,
       ) => void | Promise<void>)
     | null = null;
   setSetupRunner(
@@ -1892,6 +1895,7 @@ export class WorkspaceService {
       workspaceId: string,
       command: string,
       target?: SetupTarget,
+      setupRestoreId?: string,
     ) => void | Promise<void>,
   ): void {
     this.setupRunner = fn;
@@ -2069,19 +2073,28 @@ export class WorkspaceService {
     });
   }
 
-  private async triggerWorkspaceSetup(ws: Workspace): Promise<boolean> {
+  private readonly restoreSetupStarts = new Set<string>();
+
+  private async triggerWorkspaceSetup(ws: Workspace, setupRestoreId?: string): Promise<boolean> {
     this.assertWorkspaceProcessStartAllowed(ws);
-    const command = await resolveSetupCommand({
+    const options = {
       repoRoot: ws.repoRoot,
       inlineCommand: resolveRepoScript(ws.path, "setup") || undefined,
       allowAutoSetup: true,
-    });
+    };
+    if (setupRestoreId && !await resolveRepositorySetupCommand(options)) return false;
+    const command = await resolveSetupCommand(options);
     if (!command) return false;
     // Command resolution may stat files and build a login-shell environment.
     // Re-check after that await, immediately before the engine registers the
     // tracked SetupManager start.
     this.assertWorkspaceProcessStartAllowed(ws);
-    await this.setupRunner?.(ws.id, command);
+    if (setupRestoreId) {
+      const current = getWorkspaceById(ws.id);
+      if (!current || current.archivedAt != null || current.setupState != null ||
+          current.path !== ws.path || getWorkspaceMeta(ws.id, SETUP_RESTORE_KEY) !== setupRestoreId) return false;
+      await this.setupRunner?.(ws.id, command, undefined, setupRestoreId);
+    } else await this.setupRunner?.(ws.id, command);
     return true;
   }
   /** Same, for the trunk / "main" — the renderer's synthetic `local:<repoSlug>`
@@ -3339,12 +3352,14 @@ export class WorkspaceService {
             truncated: false,
           };
         }
-        const command = await resolveSetupCommand({
+        const options = {
           repoRoot,
-          inlineCommand:
-            resolveRepoScript(ws?.path ?? repoRoot, "setup") || undefined,
+          inlineCommand: resolveRepoScript(ws?.path ?? repoRoot, "setup") || undefined,
           allowAutoSetup: true,
-        });
+        };
+        const command = await resolveSetupCommand(options);
+        const pending = ws && state == null && getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY);
+        const setupRestoreId = pending && await resolveRepositorySetupCommand(options) ? pending : undefined;
         // omitLog: the chat's provenance row needs `hasCommand` (to tell
         // "Configure setup script" from "Completed setup script") but never
         // renders the output — and it re-pulls on every workspaces broadcast
@@ -3355,6 +3370,7 @@ export class WorkspaceService {
         if (optBool(params, "omitLog")) {
           return {
             hasCommand: !!command,
+            ...(setupRestoreId && { setupRestoreId }),
             command: live?.command ?? command,
             state,
             log: "",
@@ -3363,6 +3379,7 @@ export class WorkspaceService {
         }
         return {
           hasCommand: !!command,
+          ...(setupRestoreId && { setupRestoreId }),
           command: live?.command ?? command,
           state,
           log: live?.log ?? "",
@@ -3379,6 +3396,18 @@ export class WorkspaceService {
         const workspaceId = reqStr(params, "workspaceId");
         const ws = getWorkspaceById(workspaceId);
         const localRepoRoot = optStr(params, "repoRoot");
+        if (params.setupRestoreId !== undefined) {
+          const id = reqStr(params, "setupRestoreId");
+          if (!ws || ws.archivedAt != null || ws.setupState != null || this.restoreSetupStarts.has(workspaceId) ||
+              getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY) !== id) return { ok: false, hasCommand: false };
+          this.restoreSetupStarts.add(workspaceId);
+          try {
+            const started = await this.triggerWorkspaceSetup(ws, id);
+            return { ok: started, hasCommand: started };
+          } finally {
+            this.restoreSetupStarts.delete(workspaceId);
+          }
+        }
         if (remote && !ws) {
           throw new GitError({
             code: "REMOTE_RESTRICTED",
@@ -6069,7 +6098,19 @@ export class WorkspaceService {
         const workspaceId = reqStr(params, "workspaceId"), since = Date.now();
         const restored = await (op === "workspace.restore" ? restoreWorkspace : recoverMissingWorkspace)(workspaceId);
         fetchLfsFiles(restored.path, { since });
-        return restored;
+        if (!restored.setupRestoreId) return restored;
+        const { setupRestoreId, ...plain } = restored;
+        const ws = restored.workspace;
+        if (!ws) return plain;
+        try {
+          const command = await resolveRepositorySetupCommand({
+            repoRoot: ws.repoRoot, inlineCommand: resolveRepoScript(ws.path, "setup") || undefined, allowAutoSetup: true,
+          });
+          return command && getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY) === setupRestoreId ? restored : plain;
+        } catch {
+          // An unreadable setting cannot undo a committed restore.
+          return plain;
+        }
       }
       case "workspace.recoveryInfo":
         return getWorkspaceRecoveryInfo(reqStr(params, "workspaceId"));

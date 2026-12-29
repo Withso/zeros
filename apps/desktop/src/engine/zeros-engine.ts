@@ -1548,7 +1548,7 @@ export class ZerosEngine {
     // this.setup — through injected accessors, mirroring the gateway-accessor
     // pattern above. Managed-workspace controls are available to qualified
     // cloud clients; a raw-path rowless trunk remains desktop-only.
-    this.workspace.setSetupRunner(async (workspaceId, command, target) => {
+    this.workspace.setSetupRunner(async (workspaceId, command, target, setupRestoreId) => {
       // Creation-from-branch can request Setup from inside the registry
       // mutation that first publishes its owner. Wait behind the complete
       // queued transition (including any turn that joins while parked), then
@@ -1557,7 +1557,7 @@ export class ZerosEngine {
       this.assertWorkspaceProcessStartAllowed(workspaceId);
       await this.trackRepositoryCodeAuthorityStart(
         workspaceId,
-        this.setup.start({ workspaceId, command, target }),
+        this.setup.start({ workspaceId, command, target, setupRestoreId }),
       );
     });
     this.workspace.setSubmoduleFetcher((workspaceId) =>
