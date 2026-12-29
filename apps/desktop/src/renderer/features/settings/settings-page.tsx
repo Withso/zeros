@@ -1955,6 +1955,8 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const [newDesignTab, setNewDesignTab] = useInternalFeature("newDesignTab");
   const [releaseCandidates, setReleaseCandidates] = useInternalFeature("releaseCandidates");
   const [bots, setBots] = useInternalFeature("bots");
+  const [remoteChatFocus, setRemoteChatFocus] = useInternalFeature("remoteChatFocus");
+  const [remoteUpdateDetails, setRemoteUpdateDetails] = useInternalFeature("remoteUpdateDetails");
   const [remoteWorkspaces, setRemoteWorkspaces] = useInternalFeature("remoteWorkspaces");
   const agentControlFeatures = agentControlFeaturesAt("internal");
   return (
@@ -2012,6 +2014,26 @@ function InternalPanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
             />
           </SettingsRow>
         )}
+        <SettingsRow
+          label="Stream visible remote chats"
+          hint="Load other chats when you open them. Questions and notifications still arrive."
+        >
+          <Switch
+            checked={remoteChatFocus}
+            onCheckedChange={setRemoteChatFocus}
+            aria-label="Stream visible remote chats"
+          />
+        </SettingsRow>
+        <SettingsRow
+          label="Remote update details"
+          hint="Show what an update on another computer is waiting for."
+        >
+          <Switch
+            checked={remoteUpdateDetails}
+            onCheckedChange={setRemoteUpdateDetails}
+            aria-label="Remote update details"
+          />
+        </SettingsRow>
         <RemoteAccessPauseRow surfaceActive={surfaceActive} />
         <SettingsRow
           label="Bots"

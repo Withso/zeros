@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   controlBrowserIframe,
   parseBrowserIframeControl,
+  type BrowserIframeControl,
 } from "../iframe-frame-control";
 
 describe("ordinary Browser iframe controls", () => {
@@ -10,7 +11,7 @@ describe("ordinary Browser iframe controls", () => {
     const request = parseBrowserIframeControl({ frameName: "zeros-browser-native", action: "replace", url: "https://preview.example.test/assets" });
     expect(request).toEqual({ frameName: "zeros-browser-native", action: "replace", url: "https://preview.example.test/assets" });
     const executeJavaScript = vi.fn(async () => undefined);
-    expect(await controlBrowserIframe({ isDestroyed: () => false, executeJavaScript, reload: () => true }, request!)).toBe(true);
+    expect(await controlBrowserIframe({ isDestroyed: () => false, executeJavaScript, reload: () => true }, request as BrowserIframeControl)).toBe(true);
     expect(executeJavaScript).toHaveBeenCalledWith('location.replace("https://preview.example.test/assets")', true);
     expect(parseBrowserIframeControl({ frameName: "zeros-browser-native", action: "replace", url: "file:///tmp/unsafe" })).toBeNull();
   });
@@ -32,6 +33,20 @@ describe("ordinary Browser iframe controls", () => {
     expect(
       parseBrowserIframeControl({ frameName: "main", action: "reload" }),
     ).toBeNull();
+  });
+
+  it("passes Leave on only for actions a page can hold back", () => {
+    const frameName = "zeros-browser-tab-123";
+    const url = "https://example.com/";
+    for (const action of ["back", "forward", "reload"])
+      expect(parseBrowserIframeControl({ frameName, action, leave: true })).toEqual({ frameName, action, leave: true });
+    expect(parseBrowserIframeControl({ frameName, action: "navigate", url, leave: true }))
+      .toEqual({ frameName, action: "navigate", url, leave: true });
+    expect(parseBrowserIframeControl({ frameName, action: "reload", leave: "yes" })).toEqual({ frameName, action: "reload" });
+    for (const action of ["stop", "close", "form"])
+      expect(parseBrowserIframeControl({ frameName, action, leave: true })).toEqual({ frameName, action });
+    expect(parseBrowserIframeControl({ frameName, action: "replace", url, leave: true }))
+      .toEqual({ frameName, action: "replace", url });
   });
 
   it("canonicalizes only HTTP(S) address navigation without credentials", () => {

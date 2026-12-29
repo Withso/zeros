@@ -12,18 +12,18 @@ import { browserFrame, config, FakeDriver } from "./worker-fixtures";
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const task of cleanup.splice(0)) await task(); });
 function gate() { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve; }); return { release, promise }; }
-async function setup() {
+async function setup(provider: "codex" | "claude" = "codex") {
   const f = await repositoryFixture(), store = await SessionStore.open(f.state, f.scope.key), drivers: FakeDriver[] = [];
   const frames: BridgeMessage[] = [], client = { id: "app", send: async (frame: BridgeMessage) => { frames.push(frame); } };
-  const agents = new Agents(store, f.scope, { codex: () => { const driver = new FakeDriver(); drivers.push(driver); return driver; } },
-    { ...config, workspace: f.scope.workspace }, client.send, () => {});
+  const agents = new Agents(store, f.scope, { [provider]: () => { const driver = new FakeDriver(); drivers.push(driver); return driver; } },
+    { ...config, agents: { ...config.agents, claude: { oauthToken: "offline-review-placeholder" } }, workspace: f.scope.workspace }, client.send, () => {});
   const chats = new ChatService(store, f.scope, id => agents.closeChat(id), agents.turns,
     { historyReplacement: () => true, mutate: agents.mutateChat.bind(agents) });
   cleanup.push(async () => { await agents.dispose(); await store.flush(); });
-  await agents.handle(client, browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "chat", cwd: f.root }) as BridgeMessage);
+  await agents.handle(client, browserFrame("AGENT_NEW_SESSION", { agentId: provider, chatId: "chat", cwd: f.root }) as BridgeMessage);
   const opened = frames.find(frame => frame.type === "AGENT_SESSION_CREATED");
   if (opened?.type !== "AGENT_SESSION_CREATED") throw new Error("Missing session");
-  await agents.handle(client, browserFrame("AGENT_PROMPT", { agentId: "codex", sessionId: opened.session.sessionId,
+  await agents.handle(client, browserFrame("AGENT_PROMPT", { agentId: provider, sessionId: opened.session.sessionId,
     userMessageId: "first", prompt: [{ type: "text", text: "first" }] }) as BridgeMessage);
   await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
   return { ...f, store, agents, chats, drivers, frames, client, executionId: opened.session.sessionId };
@@ -32,6 +32,148 @@ function delivery(workspaceId: string, id: string, epoch = "1"): CloudV2PromptDe
   return { deliveryId: randomUUID(), payload: { chatId: "chat", userMessageId: id, agentId: "codex", startedAt: Date.now(), prompt: [{ type: "text", text: id }] },
     receipt: { chatId: "chat", userMessageId: id, workspaceId, epoch, sequence: "2", acceptedAt: new Date().toISOString(), workspaceState: "running" } };
 }
+
+it.each(["claude", "codex"] as const)("sends only retained text to the %s driver after Reset and restored text after Undo", async provider => {
+  const f = await setup(provider);
+  const send = async (id: string, index: number) => {
+    await f.agents.handle(f.client, browserFrame("AGENT_NEW_SESSION", { agentId: provider, chatId: "chat", cwd: f.root }) as BridgeMessage);
+    const opened = f.frames.filter(frame => frame.type === "AGENT_SESSION_CREATED").at(-1)!;
+    await f.agents.handle(f.client, browserFrame("AGENT_PROMPT", { agentId: provider, sessionId: opened.session.sessionId,
+      userMessageId: id, prompt: [{ type: "text", text: id }] }) as BridgeMessage);
+    await expect.poll(() => f.drivers[index]?.prompts.length).toBe(index ? 1 : 2);
+    return f.drivers[index].prompts[0];
+  };
+  f.drivers[0].complete();
+  await expect.poll(() => !!f.store.running("chat")).toBe(false);
+  await send("discard", 0);
+  await expect.poll(() => f.drivers[0].prompts.length).toBe(2);
+  const result = await f.chats.handle("turns.reset", { chatId: "chat", turnId: "discard", edit: true, mode: "transcriptOnly" }) as { resetId: string; replacementId: string };
+  const content = await send(result.replacementId, 1);
+  expect(JSON.stringify(content)).toContain("<user>first</user>");
+  expect(JSON.stringify(content)).not.toContain("discard");
+  await f.chats.handle("turns.undoReset", { resetId: result.resetId });
+  expect(JSON.stringify(await send("next", 2))).toContain("<user>discard</user>");
+});
+
+it.each(["timeout", "restart", "no receipt"] as const)("refuses a late edit on %s without retiring the current turn", async reason => {
+  const f = await setup();
+  const request = { chatId: "chat", turnId: "first", lastMsgId: "first", files: true };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { replacementId } = await f.chats.handle("turns.reset", { ...request, mode: "prepareEdit" }) as { replacementId: string };
+    let worker = f.chats;
+    if (reason === "restart") {
+      const store = await SessionStore.open(f.state, f.scope.key);
+      worker = new ChatService(store, f.scope, async () => {}, undefined, { historyReplacement: () => true });
+    } else {
+      const result = reason === "timeout" && f.chats.handle("turns.reset", { ...request, mode: "editResult", replacementId });
+      await vi.advanceTimersByTimeAsync(16_000);
+      if (result) expect(await result).toEqual({});
+    }
+    vi.useRealTimers();
+    await expect(worker.acceptEdit(delivery(f.scope.workspace.id, replacementId))).rejects.toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
+    expect(f.store.history("chat").map(row => row.msgId)).toEqual(["first"]);
+    expect(f.drivers[0].disposed).toBe(false);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(["rejection", "refusal"])("replays retained context after a driver %s of the first prompt", async kind => {
+  const f = await setup();
+  f.drivers[0].complete();
+  await expect.poll(() => !!f.store.running("chat")).toBe(false);
+  await f.agents.flush();
+  const send = async (id: string, sessionId: string) => {
+    await f.agents.handle(f.client, browserFrame("AGENT_PROMPT", { agentId: "codex", sessionId, userMessageId: id,
+      prompt: [{ type: "text", text: id }] }) as BridgeMessage);
+  };
+  await send("discard", f.executionId);
+  await expect.poll(() => f.drivers[0].prompts.length).toBe(2);
+  await f.chats.handle("turns.reset", { chatId: "chat", turnId: "discard", mode: "transcriptOnly" });
+  await f.agents.handle(f.client, browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "chat", cwd: f.root }) as BridgeMessage);
+  const id = f.frames.filter(frame => frame.type === "AGENT_SESSION_CREATED").at(-1)!.session.sessionId;
+  await send("refused", id);
+  await expect.poll(() => f.drivers[1]?.prompts.length).toBe(1);
+  if (kind === "rejection") f.drivers[1].fail();
+  else f.drivers[1].complete({ stopReason: "refusal" });
+  await expect.poll(() => !!f.store.running("chat")).toBe(false);
+  await f.agents.flush();
+  await send("retry", id);
+  await expect.poll(() => f.drivers[1]?.prompts.length).toBe(2);
+  expect(JSON.stringify(f.drivers[1].prompts[1])).toContain("<user>first</user>");
+  expect(JSON.stringify(f.drivers[1].prompts[1])).not.toContain("refused");
+  expect(JSON.stringify(f.drivers[1].prompts[1])).not.toContain("discard");
+});
+
+it("reports the worker decision when the HTTP receipt arrives before the edit", async () => {
+  const f = await setup();
+  const params = { chatId: "chat", turnId: "first", lastMsgId: "first" };
+  const { replacementId } = await f.chats.handle("turns.reset", { ...params, mode: "prepareEdit" }) as { replacementId: string };
+  const result = f.chats.handle("turns.reset", { ...params, mode: "editResult", replacementId });
+  f.agents.acceptEdit = item => f.chats.acceptEdit(item);
+  await f.agents.receiveOutbox(delivery(f.scope.workspace.id, replacementId));
+  expect(await result).toMatchObject({ replacementId, resetId: expect.stringMatching(/^reset-/) });
+});
+
+it.each([true, false])("dispatches an accepted edit once with a saved turn = %s", async saved => {
+  const f = await setup();
+  f.drivers[0].complete();
+  await expect.poll(() => !!f.store.running("chat")).toBe(false);
+  // running() clears before the terminal Git capture writes its turn back.
+  await f.agents.flush();
+  if (!saved) await f.store.update("chat", draft => { draft.turns = []; });
+  expect(!!f.store.turnRecord("chat", "first")).toBe(saved);
+  const check = vi.fn(async () => "0"), commit = vi.fn(async () => "1");
+  f.agents.setOutboxDispatch(async () => true, check, commit);
+  f.agents.acceptEdit = item => f.chats.acceptEdit(item);
+  const request = { chatId: "chat", turnId: "first", lastMsgId: "first" };
+  const { replacementId } = await f.chats.handle("turns.reset", { ...request, mode: "prepareEdit" }) as { replacementId: string };
+  const incoming = f.agents.receiveOutbox(delivery(f.scope.workspace.id, replacementId));
+  await Promise.resolve();
+  expect(f.store.history("chat").map(row => row.msgId)).toEqual(["first"]);
+  const decision = f.chats.handle("turns.reset", { ...request, mode: "editResult", replacementId });
+  const entry = await incoming;
+  await f.store.acknowledgeOutbox("chat", entry.requestId, "inboxed");
+  f.agents.resumeOutbox("chat");
+  await expect.poll(() => f.drivers[1]?.prompts.length).toBe(1);
+  expect(f.store.history("chat").map(row => row.msgId)).toEqual([replacementId]);
+  expect(check).toHaveBeenCalledWith("chat", "0", false, "2");
+  const { resetId } = await decision as { resetId: string };
+  if (saved) {
+    expect(await f.chats.handle("turns.undoReset", { resetId, sequence: "2" })).toMatchObject({ transcriptRestored: true });
+    expect(f.store.history("chat").map(row => row.msgId)).toEqual(["first"]);
+  } else expect(resetId).toBe("");
+  expect(commit).not.toHaveBeenCalled();
+});
+
+it("rejects a prepared edit if a second window sent meanwhile", async () => {
+  const f = await setup();
+  const { replacementId } = await f.chats.handle("turns.reset", { chatId: "chat", turnId: "first", mode: "prepareEdit", lastMsgId: "first" }) as { replacementId: string };
+  await f.store.update("chat", draft => recordUser(draft, { requestId: "next", userMessageId: "next", prompt: [{ type: "text", text: "newer" }], startedAt: 1 }));
+  f.agents.acceptEdit = item => f.chats.acceptEdit(item);
+  const decision = expect(f.chats.handle("turns.reset", { chatId: "chat", turnId: "first", mode: "editResult", replacementId }))
+    .rejects.toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
+  await expect(f.agents.receiveOutbox(delivery(f.scope.workspace.id, replacementId))).rejects.toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
+  await decision;
+  expect(f.store.history("chat").map(row => row.msgId)).toEqual(["first", "next"]);
+  expect(f.drivers[0].disposed).toBe(false);
+});
+
+it("keeps waiting prompts across an edit and Undo and cuts only on delivery", async () => {
+  const f = await setup();
+  await f.store.enqueue("chat", { requestId: "waiting", userMessageId: "waiting", prompt: [{ type: "text", text: "later" }], startedAt: 1 });
+  const edit = await f.chats.handle("turns.reset", { chatId: "chat", turnId: "first", mode: "prepareEdit", lastMsgId: "first" }) as { replacementId: string };
+  expect(f.store.history("chat").map(row => row.msgId)).toEqual(["first"]);
+  expect(f.drivers[0].disposed).toBe(false);
+  f.agents.acceptEdit = item => f.chats.acceptEdit(item);
+  const decision = f.chats.handle("turns.reset", { chatId: "chat", turnId: "first", mode: "editResult", replacementId: edit.replacementId });
+  const entry = await f.agents.receiveOutbox(delivery(f.scope.workspace.id, edit.replacementId));
+  expect(entry.userMessageId).toBe(edit.replacementId);
+  expect(f.store.history("chat").map(row => row.msgId)).toEqual([edit.replacementId]);
+  const { resetId } = await decision as { resetId: string };
+  expect(await f.chats.handle("turns.undoReset", { resetId, sequence: "2" })).toMatchObject({ transcriptRestored: true });
+  expect(f.store.receipt("chat", "waiting")?.state).toBe("queued");
+  expect(f.store.history("chat").map(row => row.msgId)).toEqual(["first"]);
+});
 
 it.each(["messages.truncateFrom", "turns.reset"])("checks accepted sends before retiring the turn for %s", async op => {
   const f = await setup();
@@ -46,6 +188,22 @@ it.each(["messages.truncateFrom", "turns.reset"])("checks accepted sends before 
   expect(f.store.history("chat").map(row => row.msgId)).toEqual(["first"]);
   expect(stops).toEqual([{ chatId: "chat", throughEpoch: "0", expectedSequence: "0", checkOnly: true }]);
   expect(result).toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
+});
+
+it("undoes a resubmission before delivery with a conditional Stop for its receipt", async () => {
+  const f = await setup(), stops: unknown[] = [];
+  const { resetId } = await f.chats.handle("turns.reset", {
+    chatId: "chat", turnId: "first", mode: "transcriptOnly", edit: true,
+  }) as { resetId: string };
+  expect(f.drivers[0].disposed).toBe(true);
+  new PromptInbox(f.store, f.agents, async (_op, body) => {
+    stops.push(body);
+    return { chatId: "chat", epoch: stops.length === 1 ? "0" : "1" };
+  });
+  await expect(f.chats.handle("turns.undoReset", { resetId, sequence: "2" })).resolves.toMatchObject({ transcriptRestored: true });
+  expect(f.store.history("chat").map(row => row.msgId)).toEqual(["first"]);
+  expect(stops).toEqual([{ chatId: "chat", throughEpoch: "0", expectedSequence: "2", checkOnly: true },
+    { chatId: "chat", throughEpoch: "0", expectedSequence: "2" }]);
 });
 
 it("passes the last observed sequence to Stop and lets a later delivery survive a guarded cut", async () => {

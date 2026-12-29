@@ -41,10 +41,12 @@ export function useCloudSearchObstacle(folder: string): { away: TextSearchObstac
       void manageCloudWorkspace(target, operation).catch((failure) => toastCloudLifecycleFailure(operation, failure));
     },
   });
-  const start = allowed && capabilities.canStart ? change("Start workspace", "primary", cloudStartOperation(workspace)) : undefined;
+  const sleepRules = workspace.wakesOnUseUntil !== undefined;
+  const start = allowed && capabilities.canStart ? change(sleepRules ? "Wake workspace" : "Start workspace", "primary", cloudStartOperation(workspace)) : undefined;
   const whenReady = "Your search runs when it is ready.";
 
   if (workspace.sharing?.readOnly) return { away: { title: "This workspace’s files aren’t shared with you.", detail: "Only its chats are.", denied: true } };
+  if (sleepRules && !restarting && (starting || status === "waking")) return { away: { title: "Waiting for workspace", detail: whenReady, pending: true } };
   if (starting || (restarting && stopping)) return { away: { title: "Starting the cloud workspace…", detail: whenReady, pending: true } };
   if (status === "ready" || status === "busy") {
     return {
@@ -59,8 +61,8 @@ export function useCloudSearchObstacle(folder: string): { away: TextSearchObstac
   if (status === "stopped" || status === "sleeping") {
     return {
       away: {
-        title: "This cloud workspace is sleeping.",
-        detail: error?.message ?? (start ? `Start it to search its files. ${whenReady}` : "You can’t start it with this account."),
+        title: sleepRules ? "The workspace is asleep" : "This cloud workspace is sleeping.",
+        detail: error?.message ?? (start ? `${sleepRules ? "Wake" : "Start"} it to search its files. ${whenReady}` : "You can’t start it with this account."),
         action: start,
       },
     };

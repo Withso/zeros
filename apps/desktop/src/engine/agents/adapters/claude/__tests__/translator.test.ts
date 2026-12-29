@@ -2811,7 +2811,7 @@ describe("ClaudeStreamTranslator distinct stop reasons", () => {
       api_error: "refusal",
       malformed_tool_use_exhausted: "refusal",
       aborted_streaming: "refusal",
-      aborted_tools: "refusal",
+      aborted_tools: "cancelled",
       stop_hook_prevented: "refusal",
       hook_stopped: "refusal",
       tool_deferred: "end_turn",
@@ -3128,5 +3128,95 @@ describe("Claude background result acknowledgements", () => {
     expect(t.terminalFailure).toEqual({ message: "Native startup explanation", code: reason });
     t.feed({ type: "result", subtype: "success", result: "Recovered" });
     expect(t.terminalFailure).toBeNull();
+  });
+});
+
+describe("Stop during Claude commands", () => {
+  it("settles only this turn's running commands and ignores late results for those exact calls", () => {
+    const { t, updates } = collect();
+    const run = (id: string, name = "Bash") => ({ type: "tool_use", id, name, input: { command: id } });
+    const error = (tool_use_id: string) => ({ type: "tool_result", tool_use_id, is_error: true, content: "Permission denied" });
+    t.beginTurn();
+    t.feed({ type: "assistant", message: { content: [run("older")] } });
+    t.beginTurn();
+    t.feed({ type: "assistant", message: { content: [run("failed"), run("finished"), run("one"), run("two"), run("read", "Read")] } });
+    t.feed({ type: "user", message: { content: [error("failed"), { type: "tool_result", tool_use_id: "finished", content: "done" }] } });
+    t.feed({ type: "assistant", parent_tool_use_id: "parent", message: { content: [run("one")] } });
+    t.feed({ type: "user", parent_tool_use_id: "parent", message: { content: [error("one")] } });
+    t.endActivity();
+    t.endActivity();
+    t.beginTurn();
+    t.feed({ type: "user", message: { content: [error("one"), error("two"), error("read")] } });
+    const rows = updates.reduce<AgentMessage[]>((list, event) => applyUpdate(list, event), [])
+      .filter((row): row is AgentToolMessage => row.kind === "tool");
+    const stopped = { status: "completed", rawOutput: { _zerosToolCompletion: "stopped" }, content: [] };
+    expect(rows).toMatchObject([
+      { status: "in_progress" }, { status: "failed", rawOutput: "Permission denied" },
+      { status: "completed", rawOutput: "done" }, stopped, stopped,
+      { status: "failed" }, { status: "failed", rawOutput: "Permission denied" },
+    ]);
+    expect(updates.filter(({ update }) => update.sessionUpdate === "tool_call_update" &&
+      (update.rawOutput as { _zerosToolCompletion?: string })?._zerosToolCompletion === "stopped")).toHaveLength(2);
+  });
+});
+
+describe("Claude interruption ordering", () => {
+  const run = { type: "assistant", message: { content: [
+    { type: "tool_use", id: "cmd", name: "Bash", input: { command: "sleep 60" } },
+  ] } };
+  const result = (is_error: boolean) => ({ type: "user", message: { content: [
+    { type: "tool_result", tool_use_id: "cmd", is_error, content: is_error ? "refused" : "done" },
+  ] } });
+  const rows = (updates: SessionNotification[]) => updates.reduce<AgentMessage[]>((a, u) => applyUpdate(a, u), []);
+  const stopped = { status: "completed", rawOutput: { _zerosToolCompletion: "stopped" } };
+
+  it("lets a successful result in flight replace provisional Stop", () => {
+    const { t, updates } = collect();
+    t.beginTurn(); t.feed(run); t.endActivity(); t.feed(result(false));
+    expect(rows(updates)).toMatchObject([{ status: "completed", rawOutput: "done" }]);
+  });
+
+  it("settles a command announced across Stop before its late refusal", () => {
+    const { t, updates } = collect();
+    t.beginTurn(); t.endActivity(); t.feed(run); t.feed(result(true));
+    expect(rows(updates)).toMatchObject([stopped]);
+  });
+
+  it("keeps a streamed command header stopped as the arguments and refusal arrive", () => {
+    const { t, updates } = collectPartials();
+    t.beginTurn();
+    t.feed({ type: "stream_event", event: { type: "content_block_start", index: 0,
+      content_block: { type: "tool_use", name: "Bash", id: "cmd", input: {} } } });
+    t.endActivity();
+    t.feed(run); t.feed(result(true));
+    expect(rows(updates)).toMatchObject([{ ...stopped, rawInput: { command: "sleep 60" } }]);
+  });
+
+  it("does not revive a stopped group on a late launch acknowledgement", () => {
+    const { t, updates } = collect();
+    t.beginTurn();
+    t.feed({ type: "assistant", message: { content: [{ type: "tool_use", id: "parent", name: "Agent", input: { description: "Test" } }] } });
+    t.endActivity();
+    t.feed({ type: "user", tool_use_result: { status: "async_launched", agentId: "child" },
+      message: { content: [{ type: "tool_result", tool_use_id: "parent", content: "Launched" }] } });
+    expect(rows(updates)[0]).toMatchObject(stopped);
+  });
+
+  it("settles commands on native aborted_tools", () => {
+    const { t, updates } = collect();
+    t.beginTurn(); t.feed(run);
+    t.feed({ type: "result", terminal_reason: "aborted_tools", subtype: "error_during_execution", is_error: true });
+    expect(rows(updates)[0]).toMatchObject(stopped);
+    expect(t.stopReason).toBe("cancelled");
+  });
+
+  it("stops the foreground agent group together with its command", () => {
+    const { t, updates } = collect();
+    t.beginTurn();
+    t.feed({ type: "assistant", message: { content: [{ type: "tool_use", id: "parent", name: "Agent", input: { description: "Test" } }] } });
+    t.feed({ ...run, parent_tool_use_id: "parent" });
+    t.endActivity();
+    t.feed({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "parent", is_error: true, content: "Interrupted" }] } });
+    expect(rows(updates)).toMatchObject([stopped, stopped]);
   });
 });

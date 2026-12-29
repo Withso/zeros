@@ -2,6 +2,7 @@ import { workerSupportsDevFixtureGit, workerSupportsHistoryCadence, workerSuppor
 // The app keeps its ordinary bridge and one-use connect ticket. Each control-
 // plane replica dials the worker's private Boat route; no worker rendezvous or
 // cross-replica app affinity is needed. Only app sockets are retained here.
+import type { CloudStartRecords } from "./start-records.js";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { randomUUID } from "node:crypto";
@@ -19,6 +20,7 @@ import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
 import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsAgentHandovers, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsMcpFormFields, workerSupportsContextCompact, workerSupportsSetupRerun, workerSupportsCutRevision, workerSupportsMergePreview, workerSupportsInteractionResults, workerSupportsFileSizes, workerSupportsAttachmentResume, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
+import { addressForgotten } from "./worker-reroute.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { WorkerDialBackoff } from "./worker-dial-backoff.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
@@ -78,6 +80,7 @@ const REFUSED_BOOT_REREAD_MS = 5_000;
 const GRANT_REFUSED = new Set([401, 403, 429]);
 
 export type CloudV2RelayDeps = {
+  starts?: Pick<CloudStartRecords, "waiting">;
   execution?: CloudExecutionContexts;
   store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision"> &
     Partial<Pick<CloudV2Store, "markMachinePersonActivity">>;
@@ -121,6 +124,8 @@ export type CloudV2RelayDeps = {
   /** Asks for a running workspace's route again and keeps what comes back; resolves whether the route is now current.
    * A route that answers the gateway's errors can need only that (one asked for while its machine was starting). */
   reroute?(route: WorkerRoute): Promise<boolean>;
+  /** CLOUD_V2_FAST_WAKE_ENABLED: a wake kept the stored route without asking, so a refused or hanging dial asks again too. */
+  rerouteStored?: boolean;
   /** A refused dial of a running route may mean Boat archived the VM (cloud/provider-stop.ts). */
   providerStop?: (route: WorkerRoute) => void;
   workerActivity?(binding: CloudV2WorkerBinding, idle: boolean, waiting?: { seq: number; chats: readonly string[] }): Promise<ActivityReply | null>;
@@ -140,7 +145,7 @@ export type CloudV2RelayDeps = {
    * drain's window, as account-stream sockets and device streams do, instead of all at once when the drain ends. */
   drain?: Pick<DeployDrain, "enroll">;
   /** Tests shorten the route refresh after failed dials, and how long a stopping workspace's route may fail its Stop. */
-  routeRefreshMs?: number; stopUnreachableMs?: number;
+  routeRefreshMs?: number; stopUnreachableMs?: number; dialTimeoutMs?: number; refusedRereadMs?: number;
 };
 type ConfigFlight = { worker: WebSocket; requested: boolean; force: boolean; promise: Promise<boolean> };
 type DeliveredPrompt = { worker: WebSocket; agentId?: string };
@@ -672,6 +677,26 @@ export class CloudV2Relay implements PromptReceiptSink {
   }
   /** Resolves true when its window ran out while opens or Stops it does not close still have time left. */
   private async connect(room: Room): Promise<boolean | undefined> {
+    const finish = room.clients.size && ["creating", "starting", "stopped"].includes(room.workspace.state)
+      ? this.deps.starts?.waiting(room.workspace.id, Date.now()) : undefined;
+    if (!finish) return this.connectWindow(room);
+    let attempts = 0, ready = false;
+    try {
+      // The room's dial flight owns this wait across windows, even after the workspace says running.
+      let carry: boolean | undefined;
+      do {
+        const prior = attempts;
+        carry = await this.connectWindow(room, (count, accepted) => {
+          attempts = prior + count;
+          if (accepted) { ready = true; finish("ready", Date.now(), attempts); }
+        });
+      } while (carry && room.clients.size && this.wanted(room));
+      return carry;
+    } finally {
+      if (!ready) finish(room.clients.size && this.wanted(room) ? "failed" : "left", Date.now(), attempts);
+    }
+  }
+  private async connectWindow(room: Room, progress?: (attempts: number, ready: boolean) => void): Promise<boolean | undefined> {
     const started = this.deps.now?.() ?? Date.now();
     // Opens and Stops bring their own deadlines; a redial for attached clients gets one window. The window is fixed
     // here so opens that keep arriving cannot stretch it: each ends, records its outcome and reads the route again.
@@ -685,6 +710,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     let snapshot: WorkerRoute | undefined;
     let routeReads = 0, gatewayFailures = 0, gatewayStarted: number | undefined, reroutes = 0, reread = false, routeReadAt = Date.now();
     let refreshMs = this.deps.routeRefreshMs ?? ROUTE_REFRESH_MS;
+    const refusedRereadMs = this.deps.refusedRereadMs ?? REFUSED_BOOT_REREAD_MS;
     const refreshMaxMs = refreshMs * (ROUTE_REFRESH_MAX_MS / ROUTE_REFRESH_MS);
     /** When each stopping route first failed its Stop in this window. */
     const stopFailingSince = new Map<string, number>();
@@ -702,6 +728,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     let lastFailure: { route: WorkerRoute; error: WorkerConnectionFailure; mark: number } | undefined, windowDialed = false, heldBack = false;
     for (let attempt = 0, attempts = 0; this.wanted(room) && Date.now() < deadline(); attempt++, attempts++) {
       if (await this.current(room) !== "allowed") return;
+      progress?.(attempts + 1, false);
       // A reread keeps the route it replaces until it succeeds: a read that throws (a transient database error) is no
       // evidence the workspace stopped or its boot was replaced, so the connect retries that route on its backoff.
       let replaced: WorkerRoute | undefined;
@@ -749,7 +776,7 @@ export class CloudV2Relay implements PromptReceiptSink {
           if (room.bootHinted) delete room.bootHinted;
           else {
             room.awaitingBoot = true;
-            try { if (await this.retryWait(room, Math.min(REFUSED_BOOT_REREAD_MS, Math.max(0, deadline() - Date.now())))) attempt = -1; }
+            try { if (await this.retryWait(room, Math.min(refusedRereadMs, Math.max(0, deadline() - Date.now())))) attempt = -1; }
             finally { delete room.awaitingBoot; delete room.bootHinted; }
           }
           continue;
@@ -789,7 +816,7 @@ export class CloudV2Relay implements PromptReceiptSink {
           const dialStarted = this.deps.now?.() ?? Date.now();
           try {
             ws = await dialWorker(route, this.deps.mintWorkerToken(room.workspace.id, bootId),
-              { timeoutMs, signal: room.abort.signal });
+              { timeoutMs: Math.min(timeoutMs, this.deps.dialTimeoutMs ?? timeoutMs), signal: room.abort.signal });
           } catch (error) {
             if (error instanceof WorkerConnectionFailure) {
               lastFailure = { route, error, mark };
@@ -801,8 +828,10 @@ export class CloudV2Relay implements PromptReceiptSink {
               if (room.clients.size && route.workspace.state === "running") this.deps.liveRecovery?.failed(route, error);
               if (error.reason === "refused" && route.workspace.state === "running") this.deps.providerStop?.(route);
               // Once per connect window, after a few gateway refusals (about a second), well inside live recovery's
-              // first window: the route is asked for again, and the next attempt reads and dials what came back.
-              if (error.reason === "gateway" && !reroutes && gatewayFailures >= REROUTE_AFTER_GATEWAY_FAILURES && this.deps.reroute
+              // first window: the route is asked for again, and the next attempt reads and dials what came back. A stored
+              // route that is refused or hangs is asked for at once, in the same once.
+              const forgotten = this.deps.rerouteStored === true && !room.stops.size && addressForgotten(error);
+              if ((forgotten || error.reason === "gateway" && gatewayFailures >= REROUTE_AFTER_GATEWAY_FAILURES) && !reroutes && this.deps.reroute
                   && route.workspace.state === "running") {
                 reroutes++;
                 reread = await this.deps.reroute(route).catch(() => false);
@@ -815,7 +844,7 @@ export class CloudV2Relay implements PromptReceiptSink {
                 stopFailingSince.set(key, since);
                 if ((this.deps.now?.() ?? Date.now()) - since >= (this.deps.stopUnreachableMs ?? STOP_UNREACHABLE_MS))
                   (room.spentRoutes ??= new Map()).set(key, Infinity);
-              } else if (refused) (room.spentRoutes ??= new Map()).set(key, Date.now() + REFUSED_BOOT_REREAD_MS);
+              } else if (refused) (room.spentRoutes ??= new Map()).set(key, Date.now() + refusedRereadMs);
               if (refused) reread = true;
               else if (Date.now() - routeReadAt >= refreshMs) { reread = true; refreshMs = Math.min(refreshMs * 2, refreshMaxMs); }
             }
@@ -849,6 +878,7 @@ export class CloudV2Relay implements PromptReceiptSink {
             for (const client of room.clients.values()) { clearTimeout(client.connectTimer); delete client.connectTimer; delete client.connectBy; }
             if (!controlOnly) this.offerPush(room);
             const at = this.deps.now?.() ?? Date.now();
+            if (room.clients.size) progress?.(attempts + 1, true);
             emitCloudV2Timing(this.deps.timing, { workspaceId: room.workspace.id.slice(0, 8), phase: "relay_ready",
               durationMs: Math.max(0, Math.round(at - started)), dialMs: Math.max(0, Math.round(dialed - dialStarted)), configMs: Math.max(0, Math.round(at - dialed)),
               ...(boundedRoute ? { readyWaitMs: Math.round(readyWaitMs), routeReads, gatewayFailures, ...(reroutes ? { reroutes } : {}),

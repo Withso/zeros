@@ -47,6 +47,12 @@ export function cloneErrorGuidance(
   if (placement !== "local" || !isGitErrorShape(error)) return null;
 
   switch (error.code) {
+    case "CLONE_TIMEOUT":
+      return { description: "No data for 60 seconds." };
+    case "CLONE_DISK_FULL":
+      return { description: "The disk is full." };
+    case "CLONE_PERMISSION":
+      return { description: "Zeros can’t write to this folder." };
     case "NOT_AUTHENTICATED":
       return signInGuidance(url);
     case "NETWORK_ERROR":

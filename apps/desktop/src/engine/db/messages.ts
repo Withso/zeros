@@ -17,7 +17,7 @@ import { searchableMessageText as extractContent, literalMessageSearch } from "@
 // ──────────────────────────────────────────────────────────
 
 import { openZerosDb } from "./index";
-import { nextRev, recordTombstone } from "./sync";
+import { isChatErased, nextRev, recordTombstone } from "./sync";
 
 export interface PersistedMessage {
   msgId: string;
@@ -139,6 +139,7 @@ export function upsertChatMessage(chatId: string, m: PersistedMessage): void {
   if (!chatId || !m?.msgId) return;
   // Buffered streaming rows are older than this write: keep their order.
   flushStreamingChatMessages(chatId);
+  if (isChatErased(chatId)) return;
   writeChatMessage(chatId, m);
   if (observers) notifyStored(chatId, [m]);
 }
@@ -192,6 +193,7 @@ export function upsertChatMessagesBulk(
 }
 
 function writeChatMessages(chatId: string, messages: PersistedMessage[], skipUnchanged = false): void {
+  if (isChatErased(chatId)) return;
   const db = openZerosDb();
   const tx = db.transaction((items: PersistedMessage[]) => {
     for (const m of items) if (m?.msgId) writeChatMessage(chatId, m, skipUnchanged);
@@ -590,6 +592,12 @@ export function clearChatMessages(chatId: string): number {
   return changes;
 }
 
+/** After a chat is deleted for good: drop what is still buffered for it and tell who follows it. */
+export function forgetChatMessages(chatId: string): void {
+  flushStreamingChatMessages(chatId);
+  if (observers) notifyStored(chatId, null);
+}
+
 /** Delete a message and every later one in the chat (click-to-edit). Keyed by
  *  ord so it's stable regardless of msg_id ordering. Returns rows removed. */
 /** From when on an operation takes back what is in a chat: the start of the turn that it names, or of that message. Null: it takes nothing back. */
@@ -730,7 +738,7 @@ export function reinsertChatMessages(
   chatId: string,
   rows: PersistedMessageRow[],
 ): void {
-  if (!chatId || rows.length === 0) return;
+  if (!chatId || rows.length === 0 || isChatErased(chatId)) return;
   flushStreamingChatMessages(chatId);
   const db = openZerosDb();
   const stmt = db.prepare(
@@ -803,6 +811,34 @@ export function searchMessages(
   sql += ` ORDER BY rank LIMIT ?`;
   params.push(limit);
   return db.prepare(sql).all(...params) as MessageSearchHit[];
+}
+
+/** The chats among `chatIds` that match, best first, each with its best
+ *  message. Every chat takes one place, so a long one can't use up `limit`.
+ *  The list goes in as one JSON value, however long it is. CROSS JOIN keeps
+ *  the full-text index first; payloads are read only for the rows returned. */
+export function searchChats(
+  query: string,
+  limit: number,
+  chatIds: readonly string[],
+): MessageSearchHit[] {
+  flushStreamingChatMessages();
+  const match = literalMessageSearch(query);
+  if (!match || chatIds.length === 0) return [];
+  return openZerosDb()
+    .prepare(
+      `WITH best AS (
+         SELECT m.rowid AS id, min(f.rank) AS score
+           FROM chat_messages_fts f
+           CROSS JOIN chat_messages m ON m.rowid = f.rowid
+          WHERE chat_messages_fts MATCH ? AND m.chat_id IN (SELECT value FROM json_each(?))
+          GROUP BY m.chat_id
+          ORDER BY score, id LIMIT ?)
+       SELECT m.chat_id AS chatId, m.msg_id AS msgId, m.payload AS payload, m.created_at AS createdAt
+         FROM best JOIN chat_messages m ON m.rowid = best.id
+        ORDER BY best.score, best.id`,
+    )
+    .all(match, JSON.stringify(chatIds), limit) as MessageSearchHit[];
 }
 
 // ── Delta sync ──────────────────────────────────────────────

@@ -1,4 +1,5 @@
 import type { BackgroundTasksUpdate } from "@zeros/protocol/agent-events";
+import { isBackgroundCommand } from "../../../../shared/background-command";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { cloudWorkspaceDocument } from "../../state/cloud-workspace-catalog";
 import type { AgentSessionState } from "./use-agent-session";
@@ -11,6 +12,13 @@ function hasActiveBackgroundAgent(slot?: BackgroundSlot): boolean {
   return slot?.backgroundActivity?.state === "running" ||
     slot?.backgroundActivity?.state === "requires_action" ||
     slot?.workflows?.some(workflow => workflow.status === "running") === true;
+}
+
+/** Only live shell commands in this chat's current execution count. A waiting
+ * reply, subagent, workflow, scheduled wake-up or transcript row is not evidence
+ * that a command is still running. */
+export function hasRunningBackgroundCommand(slot?: BackgroundSlot): boolean {
+  return slot?.backgroundTasks?.some(isBackgroundCommand) ?? false;
 }
 
 /** Process ownership remains active for Stop even after the foreground reply. */

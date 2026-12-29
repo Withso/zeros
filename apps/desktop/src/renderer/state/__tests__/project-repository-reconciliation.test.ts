@@ -1,16 +1,17 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
+  remove: vi.fn(async (..._args: unknown[]) => {}),
   bridge: { status: "connected" } as { status: string } | null,
   inspect: vi.fn(), reconcile: vi.fn(), upsert: vi.fn<() => Promise<{ repoRoot: string; originUrl: string | null; originRevision: number } | undefined>>(),
 }));
 vi.mock("../../platform/git", () => ({ workspaceInspectFolder: mocks.inspect }));
 vi.mock("../../platform/bridge/active-bridge", () => ({ getActiveBridge: () => mocks.bridge }));
 vi.mock("../../platform/bridge/workspace-bridge", () => ({
-  bridgeProjectUpsert: mocks.upsert, bridgeProjectRemove: vi.fn(async () => {}),
+  bridgeProjectUpsert: mocks.upsert, bridgeProjectRemove: mocks.remove,
   bridgeReconcileGithubRemote: mocks.reconcile,
 }));
 vi.mock("../cloud-workspace-catalog", () => ({ getCloudProjects: () => [] }));
-import { loadProjects, removeProject, upsertProject } from "../projects-store";
+import { loadProjects, removeProject, removeProjectFromEngine, upsertProject } from "../projects-store";
 import { refreshProjectCapabilities } from "../project-capabilities";
 
 beforeEach(() => {
@@ -83,4 +84,18 @@ describe("repository transfer refresh", () => {
     expect(mocks.inspect).not.toHaveBeenCalled();
     expect(mocks.reconcile).not.toHaveBeenCalled();
   });
+});
+
+it("tells who removes a repository when the engine could not, and asks it only once", async () => {
+  const project = upsertProject({ repoRoot: "/repo/refused" });
+  mocks.remove.mockClear();
+  mocks.remove.mockRejectedValueOnce(new Error("database is locked"));
+  await expect(removeProjectFromEngine(project, ["shown"])).rejects.toThrow("database is locked");
+  mocks.bridge = null;
+  await expect(removeProjectFromEngine(project)).rejects.toThrow();
+  mocks.bridge = { status: "connected" };
+  await removeProjectFromEngine(project, ["shown"]);
+  removeProject(project.id, true);
+  expect(mocks.remove.mock.calls).toEqual(Array(2).fill([mocks.bridge, "/repo/refused", { folder: "/repo/refused", keep: ["shown"] }]));
+  expect(loadProjects().some(row => row.id === project.id)).toBe(false);
 });

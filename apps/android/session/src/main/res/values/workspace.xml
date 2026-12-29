@@ -15,5 +15,7 @@
     <string name="workspace_refreshing">Refreshing</string>
     <string name="workspace_start">Start</string>
     <string name="workspace_unarchive">Unarchive</string>
+    <string name="workspace_waiting">Waiting for workspace</string>
+    <string name="workspace_wake">Wake workspace</string>
     <string name="workspace_your_messages">Your messages</string>
 </resources>

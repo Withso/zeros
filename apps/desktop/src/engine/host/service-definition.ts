@@ -93,7 +93,7 @@ ${spec.nightly ? `  <key>StartCalendarInterval</key>
 
 /** One systemd value: `%` and `$` are specifiers and variables there, so both are doubled. */
 const systemdText = (value: string) => value.replaceAll("%", "%%").replaceAll("$", "$$$$");
-const systemdArg = (value: string) => `"${systemdText(value).replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"`;
+export const systemdArg = (value: string) => `"${systemdText(value).replaceAll("\\", "\\\\").replaceAll("\"", "\\\"")}"`;
 /** A path setting (WorkingDirectory=, RequiresMountsFor=) expands specifiers but no variables, so only `%` is doubled. */
 const systemdPath = (value: string) => value.replaceAll("%", "%%");
 /** One path of a space-separated list setting, quoted. */

@@ -43,6 +43,15 @@ describe("a v2 reply becomes the popup's document", () => {
     for (const unknown of [{}, { personStoppedAt: "yesterday" }]) expect(parse(unknown)).not.toHaveProperty("personStoppedAt", expect.anything());
     expect(parse({}).personStoppedAt).toBeUndefined(); expect(parse({ personStoppedAt: 5 }).personStoppedAt).toBeUndefined();
   });
+  it("carries until when use wakes it, and an older server or a malformed time leaves it as it was", () => {
+    const parse = (extra: object) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, ...extra })));
+    expect(parse({ wakesOnUseUntil: "2026-12-28T10:10:00.000Z" }).wakesOnUseUntil).toBe("2026-12-28T10:10:00.000Z");
+    expect(parse({ wakesOnUseUntil: null }).wakesOnUseUntil).toBeNull();
+    for (const without of [{}, { wakesOnUseUntil: "soon" }, { wakesOnUseUntil: 5 }]) expect(parse(without).wakesOnUseUntil).toBeUndefined();
+    // A desktop from before the field: the same document still parses, the field dropped, so it goes on as it was.
+    const older = CloudWorkspaceDocumentSchema.omit({ wakesOnUseUntil: true });
+    expect(older.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, wakesOnUseUntil: null })))).not.toHaveProperty("wakesOnUseUntil");
+  });
   it("carries the submodules a restore could not put back, drops a malformed list, and an older desktop ignores it", () => {
     const unrestored = [{ path: "/home/user/proj/app/lib", reason: "repository_unavailable", since: "2026-11-23T08:00:00.000Z" }];
     const parse = (value: unknown) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, unrestoredSubmodules: value })));
@@ -78,6 +87,28 @@ describe("default activation: a refused first boot", () => {
       expect(document.error).toEqual({ code: "execution_first_boot_failed",
         message: "This cloud workspace couldn't start cleanly. Start it again; if it happens again, ask an organization owner." });
       expect(document.capabilities).toMatchObject({ canStart: true, startUnavailableReason: null });
+    }
+  });
+  it("says the same for one that went back to sleep after a failed start, and never to delete it", () => {
+    const said = (state: string, errorCode: string, more: Record<string, unknown>) =>
+      cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, state, errorCode, ...more })).error?.message;
+    for (const code of ["worker_boot_timeout", "cloud_source_checkout_failed", "cloud_source_review_required", "cloud_environment_not_found", "mcp_limit",
+      "member_access_revoked", "checkpoint_restore_failed", "unknown_code"]) {
+      for (const rules of [{}, { wakesOnUseUntil: null }]) {
+        const asleep = said("stopped", code, rules);
+        expect(asleep).toBe(said("failed", code, { recoverable: true, ...rules }));
+        expect(asleep).not.toMatch(/delete|new workspace|unavailable/i);
+      }
+    }
+  });
+
+  it("asks to wake it in every such sentence once the server runs the sleep rules", () => {
+    const said = (errorCode: string, more: Record<string, unknown> = {}) =>
+      cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, state: "failed", errorCode, recoverable: true, ...more })).error?.message;
+    for (const code of ["execution_first_boot_failed", "checkpoint_restore_failed", "worker_boot_timeout", "mcp_limit", "member_access_revoked", "unknown_code"]) {
+      const today = said(code)!;
+      expect(today).toMatch(/\bstart it\b/i);
+      expect(said(code, { wakesOnUseUntil: null })).toBe(today.replace("Start it", "Wake it").replace("start it", "wake it"));
     }
   });
   it("carries retention only from a server that runs it, each field dropped alone when malformed", () => {

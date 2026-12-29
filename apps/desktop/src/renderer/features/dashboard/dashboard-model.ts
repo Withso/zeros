@@ -1,6 +1,7 @@
 import type { Workspace, WorkspaceStatus } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
 import type { MachineWorkspace } from "../../shell/sidebar-machine-workspace";
+import { workspaceProjectKey } from "../../state/workspace-resolution";
 import { projectDisplayName } from "../../state/project-identity";
 import type { PendingWorkspaceCreate } from "../../state/pending-workspaces";
 import type { ChatThread } from "../../state/store";
@@ -39,11 +40,11 @@ const timestamp = (value: number | null | undefined): number =>
 
 /** A pending create's repository, named and drawn as its row will be once it lands. */
 export function dashboardPendingRepository(
-  pending: Pick<PendingWorkspaceCreate, "repoSlug" | "repository">,
-  projectBySlug: ReadonlyMap<string, Project>,
+  pending: Pick<PendingWorkspaceCreate, "repoRoot" | "repoSlug" | "repository">,
+  projectByOwner: ReadonlyMap<string, Project>,
   projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
 ): { project: Project | null; repoName: string } {
-  const own = projectBySlug.get(pending.repoSlug);
+  const own = projectByOwner.get(workspaceProjectKey(pending));
   const project = own ? (projectGroupOf?.(own.id)?.[0] ?? own) : null;
   return {
     project,
@@ -74,13 +75,11 @@ export function dashboardRowBuilder(
   /** unified-workspaces: a repository's sides read as its default folder. */
   projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
 ): (workspace: Workspace) => DashboardRow {
-  const projectBySlug = new Map(
-    projects.map((project) => [project.repoSlug, project]),
-  );
+  const projectByOwner = new Map(projects.map(project => [workspaceProjectKey(project), project]));
   const titleOf = workspaceTitles(chats);
   return (workspace) => {
     const branch = branchDisplayName(workspace.branch);
-    const own = projectBySlug.get(workspace.repoSlug) ?? null;
+    const own = projectByOwner.get(workspaceProjectKey(workspace));
     const project = own ? (projectGroupOf?.(own.id)?.[0] ?? own) : null;
     return {
       workspace,
@@ -255,7 +254,7 @@ export function filterDashboardPending(
           dashboardPendingLabel(row),
           row.branch,
           row.repoSlug,
-          projects.get(row.repoSlug)?.name,
+          projects.get(workspaceProjectKey(row))?.name,
           row.repository?.name,
         ]),
     )

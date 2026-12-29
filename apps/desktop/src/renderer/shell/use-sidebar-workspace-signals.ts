@@ -5,11 +5,13 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { cloudSendInFlight, combinedAgentActivity, workingActivity } from "../features/agent/agent-activity";
 import { chatUnread, subscribeChatUnread } from "../features/agent/chat-unread";
+import { readStatusNotes, statusNoteOf, useStatusNotes } from "../features/agent/chat-status-note";
 import { isSideChat } from "../features/agent/side-chat-seeds";
 import { awaitingKindOfChat, useSessionsStore, type ChatAwaitingKind } from "../features/agent/sessions-store";
 import { useComposerDraftPresence } from "../state/composer-draft-presence";
 import type { Workspace } from "../platform/git";
 import { NO_SIGNAL, type SidebarWorkspaceSignal } from "./sidebar-view-model";
+import { useWorkspaceStore } from "../state/workspace-store";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { setupFailureShown, useSetupFailureAcknowledgements } from "../state/setup-failure-acknowledgements";
 import { useCloudAsleepWorkspaceIds, useCloudErrorWorkspaceIds } from "./sidebar-cloud-mark";
@@ -45,6 +47,13 @@ export function useSidebarWorkspaceSignals(
     for (const [id, chats] of draftIdsByWorkspace) if (chats.some((chat) => ids.has(chat))) out += `${id}\u0001`;
     return out;
   });
+  const edits = useWorkspaceStore((state) => {
+    if (!enabled) return "";
+    let out = "";
+    for (const [id, chats] of unreadIdsByWorkspace) if (chats.some((chat) => state.queuedEdits[chat])) out += `${id}\u0001`;
+    return out;
+  });
+  const notes = useStatusNotes(enabled);
   return useMemo(() => {
     const signals = new Map<string, SidebarWorkspaceSignal>();
     const get = (id: string) => signals.get(id) ?? { ...NO_SIGNAL };
@@ -56,8 +65,13 @@ export function useSidebarWorkspaceSignals(
     }
     for (const id of unread.split("\u0001")) if (id) signals.set(id, { ...get(id), unread: true });
     for (const id of drafts.split("\u0001")) if (id) signals.set(id, { ...get(id), draft: true });
+    for (const id of edits.split("\u0001")) if (id) signals.set(id, { ...get(id), editing: true });
+    if (notes.size) for (const [id, chats] of unreadIdsByWorkspace) {
+      const note = statusNoteOf(notes, chats);
+      if (note) signals.set(id, { ...get(id), note });
+    }
     return (id: string) => signals.get(id) ?? NO_SIGNAL;
-  }, [agents, unread, drafts]);
+  }, [agents, unread, drafts, edits, notes, unreadIdsByWorkspace]);
 }
 
 export const NO_CHAT_IDS = EMPTY;
@@ -114,15 +128,18 @@ export function readSidebarWorkspaceSignals(
 ): (workspaceId: string) => SidebarWorkspaceSignal {
   const sessions = useSessionsStore.getState();
   const drafts = useComposerDraftPresence.getState();
+  const notes = readStatusNotes();
   return (id) => {
     const chats = activityIdsByWorkspace.get(id) ?? EMPTY;
     const { awaiting, working } = agentSignalOfChats(chats, sessions);
+    const note = statusNoteOf(notes, unreadIdsByWorkspace.get(id) ?? EMPTY);
     return {
       ...NO_SIGNAL,
       awaiting,
       working,
       unread: (unreadIdsByWorkspace.get(id) ?? EMPTY).some(chatUnread),
       draft: (draftIdsByWorkspace.get(id) ?? EMPTY).some((chat) => drafts.has(chat)),
+      ...(note ? { note } : {}),
     };
   };
 }

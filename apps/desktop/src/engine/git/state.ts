@@ -14,6 +14,7 @@
 // still carry an in-tree `.zeros/workspace.json` are migrated out, and also
 // recovered by the legacy scan for back-compat.
 
+import { canonicalRepoRoot, projectForRoot } from "../db/projects";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import {
@@ -345,6 +346,18 @@ export function getWorkspaceByPath(p: string): Workspace | null {
   return row ? rowToWorkspace(row) : null;
 }
 
+/** Older adoptions stored the picked path, which can be a link. Only the
+ * final adoption check needs to resolve the other saved checkout paths. */
+export function adoptedPathOwner(folder: string): Workspace | null {
+  const exact = getWorkspaceByPath(folder);
+  if (exact) return exact;
+  const root = canonicalRepoRoot(folder);
+  const rows = open().prepare("SELECT id, path FROM workspaces WHERE placement = 'local' ORDER BY archived_at IS NOT NULL")
+    .all() as { id: string; path: string }[];
+  const match = rows.find(row => canonicalRepoRoot(row.path) === root);
+  return match ? getWorkspaceById(match.id) : null;
+}
+
 /** The owner of the most specific registered Local workspace containing `p`,
  *  or null when `p` is not inside one (a main checkout or an unregistered folder). */
 export function getLocalWorkspaceOwnerForPath(
@@ -371,19 +384,23 @@ export function getLocalWorkspaceOwnerForPath(
   return best ? { organizationId: best.organization_id?.trim() || null } : null;
 }
 
-export function getWorkspaceByBranch(
-  repoRoot: string,
-  branch: string,
-): Workspace | null {
-  const handle = open();
-  // Use both columns of the unique index, then match the Git ref exactly.
-  const row = handle
-    .prepare<{ repoRoot: string; branch: string }, WorkspaceRow>(
-      `SELECT * FROM workspaces
-       WHERE repo_root = @repoRoot AND lower(branch) = lower(@branch) AND branch = @branch`,
-    )
-    .get({ repoRoot, branch });
-  return row ? rowToWorkspace(row) : null;
+/** A moved project can contain an older archive of the same branch.
+ * SQLite NOCASE follows the existing ASCII-only reservation rule. */
+export function repositoryBranches(repoRoot: string, branch?: string, exceptId?: string): Workspace[] {
+  const root = canonicalRepoRoot(repoRoot);
+  const rows = open().prepare(`SELECT * FROM workspaces WHERE placement = 'local'
+    ${branch === undefined ? "" : "AND branch = ? COLLATE NOCASE"}
+    ORDER BY archived_at IS NOT NULL, created_at, id`)
+    .all(...(branch === undefined ? [] : [branch])) as WorkspaceRow[];
+  const matches = new Map<string, boolean>();
+  return rows.filter(row => {
+    if (!matches.has(row.repo_root)) matches.set(row.repo_root, canonicalRepoRoot(row.repo_root) === root);
+    return row.id !== exceptId && matches.get(row.repo_root);
+  }).map(rowToWorkspace);
+}
+
+export function getWorkspaceByBranch(repoRoot: string, branch: string, exceptId?: string): Workspace | null {
+  return repositoryBranches(repoRoot, branch, exceptId)[0] ?? null;
 }
 
 /** Every branch name claimed in a repo, archived rows included.
@@ -397,13 +414,7 @@ export function getWorkspaceByBranch(
  *  One query rather than 350 point lookups: the name allocator tests the whole
  *  dictionary at once. */
 export function listWorkspaceBranches(repoRoot: string): string[] {
-  const handle = open();
-  return handle
-    .prepare<[string], { branch: string }>(
-      `SELECT branch FROM workspaces WHERE repo_root = ?`,
-    )
-    .all(repoRoot)
-    .map((r) => r.branch);
+  return repositoryBranches(repoRoot).map(row => row.branch);
 }
 
 export function listWorkspaces(filter?: {
@@ -415,7 +426,12 @@ export function listWorkspaces(filter?: {
   archived?: boolean;
 }): Workspace[] {
   const handle = open();
-  let sql = `SELECT * FROM workspaces`;
+  // A colliding archive keeps a private index reservation. List it with its
+  // project, including in the unfiltered snapshot used by the renderer.
+  const listSlug = filter?.archived === false ? "repo_slug" : `CASE WHEN archived_at IS NOT NULL AND placement = 'local'
+    THEN COALESCE((SELECT NULLIF(repos.repo_slug, '') FROM repos WHERE root_path = workspaces.repo_root AND hidden = 0), repo_slug)
+    ELSE repo_slug END`;
+  let sql = `SELECT *, ${listSlug} AS list_slug FROM workspaces`;
   // A create journal is a durable reservation, not a usable workspace yet.
   // Keep it out of every renderer/remote list until the checkout and required
   // provisioning have completed and the journal commits. Recovery still reads
@@ -429,7 +445,7 @@ export function listWorkspaces(filter?: {
   ];
   const params: Array<string> = [];
   if (filter?.repoSlug) {
-    wheres.push(`repo_slug = ?`);
+    wheres.push(`list_slug = ?`);
     params.push(filter.repoSlug);
   }
   if (filter?.status) {
@@ -445,11 +461,12 @@ export function listWorkspaces(filter?: {
     sql += ` WHERE ${wheres.join(" AND ")}`;
   }
   sql += ` ORDER BY created_at DESC`;
-  const rows = handle.prepare<typeof params, WorkspaceRow>(sql).all(...params);
-  return rows.map(rowToWorkspace);
+  const rows = handle.prepare<typeof params, WorkspaceRow & { list_slug: string }>(sql).all(...params);
+  return rows.map(row => rowToWorkspace({ ...row, repo_slug: row.list_slug }));
 }
 
 export type WorkspacePatch = Partial<{
+  repoSlug: string;
   title: string;
   kind: WorkspaceKind;
   viewMode: WorkspaceViewMode;
@@ -471,6 +488,7 @@ export type WorkspacePatch = Partial<{
 }>;
 
 const PATCH_COLUMN_MAP: Record<keyof WorkspacePatch, string> = {
+  repoSlug: "repo_slug",
   title: "title",
   kind: "kind",
   viewMode: "view_mode",
@@ -1211,7 +1229,7 @@ function seedFromAppData(): { inserted: number; skipped: number } {
       kind: seed.kind === "design" ? "design" : "code",
       ...ownership,
       ...recoveredNumbering(seed, ownership.organizationId),
-      repoSlug,
+      repoSlug: ownership.placement === "local" ? projectForRoot(seed.repoRoot)?.repoSlug || repoSlug : repoSlug,
       repoRoot: seed.repoRoot,
       branch: seed.branch,
       baseBranch: seed.baseBranch ?? "main",
@@ -1286,7 +1304,7 @@ function seedFromRoot(root: string): { inserted: number; skipped: number } {
         kind: seed.kind === "design" ? "design" : "code",
         ...ownership,
         ...recoveredNumbering(seed, ownership.organizationId),
-        repoSlug: recoveredSlug,
+        repoSlug: ownership.placement === "local" ? projectForRoot(seed.repoRoot)?.repoSlug || recoveredSlug : recoveredSlug,
         repoRoot: seed.repoRoot,
         branch: seed.branch,
         baseBranch: seed.baseBranch ?? "main",

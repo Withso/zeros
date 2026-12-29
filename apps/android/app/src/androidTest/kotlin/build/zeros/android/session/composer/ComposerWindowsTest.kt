@@ -21,6 +21,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEqualTo
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -37,9 +38,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.core.net.toUri
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.endSwipe
 import build.zeros.android.session.composer.ComposerSamples.Companion.MATCH
 import build.zeros.android.session.composer.ComposerSamples.Companion.PARITY
 import build.zeros.android.session.composer.ComposerSamples.Companion.words
+import build.zeros.android.swipeBack
 import build.zeros.composer.SendLook
 import build.zeros.composer.StopLook
 import build.zeros.core.composer.Words
@@ -229,6 +232,48 @@ class ComposerWindowsTest {
         rule.onNodeWithText("Reads and plans, changes nothing", useUnmergedTree = true).performScrollTo().performClick()
         rule.waitForIdle()
         assertEquals(listOf("plan true"), done)
+    }
+
+    private fun openPhotos(): FakePhotoWindow {
+        assumeTrue(screen.photoWindow != null)
+        screen.write(keyboard = 0.dp)
+        openPlus()
+        tap("Photos")
+        return checkNotNull(screen.photoWindow).also { assertTrue(it.isOpen) }
+    }
+
+    @Test
+    fun tappingTheFieldLeavesPhotosEvenWithoutAKeyboardInset() {
+        val photos = openPhotos()
+        field().performTouchInput { click() }
+        rule.waitForIdle()
+        assertFalse(photos.isOpen)
+        assertTrue(screen.state.isFocused)
+    }
+
+    @Test
+    fun activatingTheFieldWithTalkBackLeavesPhotos() {
+        val photos = openPhotos()
+        act(SemanticsActions.OnClick)
+        assertFalse(photos.isOpen)
+        assertTrue(screen.state.isFocused)
+    }
+
+    @Test
+    fun backClosesPhotosBeforeTheField() {
+        val photos = openPhotos()
+        rule.swipeBack(.8f)
+        rule.endSwipe()
+        assertFalse(photos.isOpen)
+        assertTrue(screen.state.isFocused)
+    }
+
+    @Test
+    fun pressingAddAgainClosesPhotos() {
+        val photos = openPhotos()
+        openPlus()
+        assertFalse(photos.isOpen)
+        button("Close").assertDoesNotExist()
     }
 
     @Test

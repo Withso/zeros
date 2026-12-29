@@ -14,6 +14,17 @@ import type { AgentToolMessage } from "../use-agent-session";
 import { BackgroundTasksCard } from "../background-task-activity";
 
 describe("background task transcript routing", () => {
+  it("leaves an unverified OpenCode shell visible without unsafe actions", () => {
+    const task = { taskId: "sh_one", taskType: "opencode_shell", command: "watch", name: "watch",
+      canOpen: false, canStop: false, startedAt: 1, updatedAt: 1 };
+    const html = renderToStaticMarkup(createElement(BackgroundTasksCard, {
+      tasks: [task], onStop: vi.fn(), onOpen: vi.fn(), active: false,
+    }));
+    expect(html).toContain("watch");
+    expect(html).not.toContain("Stop watch");
+    expect(html).not.toContain("View watch output");
+  });
+
   it.each([undefined, 1, 2, 3, "2", -1, 2.5])("shows only a resumed native run ordinal (%s)", runOrdinal => {
     const message = { id: "tool-task", kind: "tool", toolCallId: "stable-task", title: "Background Task",
       toolKind: "background_task", status: "in_progress", createdAt: 1, updatedAt: 1,

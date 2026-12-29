@@ -70,10 +70,12 @@ import { MarkdownCodeBlock } from "./markdown-code-block";
 import { useAttachmentImageSource } from "../attachment-image-source";
 import { SENT_IMAGE_THUMBNAILS, sentMessageImages, type ImagePreviewItem } from "../image-preview-gallery";
 import { tailClosed } from "./text-reveal";
+import { KeepSelection } from "./keep-selection";
+import { usePressHold } from "./use-press-hold";
 import { RevealHeldContext, useTextReveal } from "./use-text-reveal";
 import { fallbackDisplayText } from "../model-fallback";
 import { wakeupDisplayText } from "../wakeup-notice";
-import type { RemoteWentBack } from "../../../platform/bridge/remote-transcripts";
+import type { RemoteHostNotice, RemoteWentBack } from "../../../platform/bridge/remote-transcripts";
 import { LocalLinkHtml, LocalLinkText } from "../local-links/text";
 import { LocalNoteRow } from "../local-links/note-row";
 import { formulaSourceCopy, parseReply, previewText } from "../chat-selection";
@@ -240,13 +242,15 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     const role = mapRole(message.role);
     const onOpenPreview = ctx.attachmentImagesActive === false ? undefined : ctx.openPreviewUrl;
     const useMarkdown = message.role === "agent" && !message.modelFallback && !message.wakeupNotice;
-    const text = message.modelFallback ? fallbackDisplayText(message.modelFallback) : message.text;
-    const proseRef = useRef<HTMLDivElement>(null);
-    const fileMenu = useChatFileLinkMenu(ctx.attachmentCwd, ctx.attachmentImagesActive !== false);
-    const reportHeld = useContext(RevealHeldContext);
     // The live tail message renders everything received and is revealed unit
     // by unit (render first, then reveal); an in-between one appears whole.
     const live = useMarkdown && ctx.isStreaming && ctx.lastMessageId === message.id;
+    const press = usePressHold(message.modelFallback ? fallbackDisplayText(message.modelFallback) : message.text,
+      live && ctx.attachmentImagesActive !== false);
+    const text = press.shown;
+    const proseRef = useRef<HTMLDivElement>(null);
+    const fileMenu = useChatFileLinkMenu(ctx.attachmentCwd, ctx.attachmentImagesActive !== false);
+    const reportHeld = useContext(RevealHeldContext);
     const liveLocal = !!ctx.liveTextSource && live && ctx.attachmentImagesActive !== false;
     // Chat keeps the answer's single line breaks.
     const parse = useMemo(() => liveLocal ? createStreamingMarkdownRenderer({ breaks: true, formulas: true })
@@ -260,6 +264,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     useTextReveal(proseRef, { source: text, live, turnLive: ctx.isStreaming,
       endedNaturally: !ctx.isStreaming && ctx.turnEndedNaturally === true,
       active: ctx.attachmentImagesActive !== false, createdAt: message.createdAt, phase: message.phase,
+      paused: press.holding,
       onHeld: reportHeld ? (held: boolean | null) => reportHeld(message.id, held) : undefined });
 
     // Drop trailing whitespace from the sent user bubble so a message ending in
@@ -292,6 +297,8 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     // this renderer; this guard covers any other dispatch path.
     if (message.resumeBoundary || message.retracted) return null;
     if (message.moderation && message.moderation.mode !== "show") return <AgentNotice message={moderationNotice(message.moderation)} />;
+    if (message.role === "system" && (message as RemoteHostNotice).hostNotice)
+      return <AgentNotice tone="neutral" data-find-row={message.id} message={message.text} />;
     if (message.localNote) return <LocalNoteRow note={message.localNote} />;
     const Sign = message.wakeupNotice ? AlarmClock : (message as RemoteWentBack).wentBack ? RotateCcw : null;
     if (Sign) return (
@@ -389,6 +396,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                     ref={proseRef}
                     className="zeros-agent-md"
                     data-opens-images=""
+                    onPointerDownCapture={press.onPointerDownCapture}
                     onPointerOver={(event) => warmMarkdownTarget(event, ctx)}
                     onFocus={(event) => warmMarkdownTarget(event, ctx)}
                     onClick={(e) => handleMarkdownActivate(e, ctx)}
@@ -406,25 +414,28 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                       handleMarkdownActivate(e, ctx);
                     }}
                   >
-                    {segments.map((seg, i) =>
-                      seg.type === "code" ? (
-                        <MarkdownCodeBlock
-                          key={i}
-                          code={seg.code}
-                          lang={seg.lang}
-                        />
-                      ) : (
-                        <LocalLinkHtml
-                          key={i}
-                          className="zeros-md-prose"
-                          html={seg.html}
-                          workspaceCwd={ctx.attachmentCwd ?? null}
-                          workspaceActive={ctx.attachmentImagesActive !== false}
-                          openImages
-                          writing={live && i === segments.length - 1 && !tailClosed(text)}
-                        />
-                      ),
-                    )}
+                    <KeepSelection within={proseRef} live={live}>
+                      {segments.map((seg, i) =>
+                        seg.type === "code" ? (
+                          <MarkdownCodeBlock
+                            key={i}
+                            code={seg.code}
+                            lang={seg.lang}
+                          />
+                        ) : (
+                          <LocalLinkHtml
+                            key={i}
+                            className="zeros-md-prose"
+                            html={seg.html}
+                            workspaceCwd={ctx.attachmentCwd ?? null}
+                            workspaceActive={ctx.attachmentImagesActive !== false}
+                            openImages
+                            live={live}
+                            writing={live && i === segments.length - 1 && !tailClosed(text)}
+                          />
+                        ),
+                      )}
+                    </KeepSelection>
                   </div>
                 ) : (
                   // Plain text (user / system). The reading size and

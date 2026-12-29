@@ -1,8 +1,9 @@
+import { waitingFile } from "./exchange-files.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { windowsProgram } from "./windows-program.mjs";
 
-function unixLauncher(platform, nodeHash, managerHash, releaseHash) {
+function unixLauncher(platform, nodeHash, managerHash, releaseHash, next, target = 0) {
   const installing = !!releaseHash;
   const hash = platform === "darwin" ? "/usr/bin/shasum -a 256" : "/usr/bin/sha256sum";
   const script = installing ? "manager.cjs" : "zeros.cjs";
@@ -13,14 +14,20 @@ base=$(CDPATH= cd -P "\${0%/*}" && pwd -P)
 verify() {
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
   sum=$(${hash} < "$1") || return 1
-  [ "\${sum%% *}" = "$2" ]
+  [ "\${sum%% *}" = "$2" ]${next ? ' || [ "\${sum%% *}" = "$3" ]' : ""}
 }
-verify "$base/node" "${nodeHash}" && verify "$base/${script}" "${managerHash}"${installing ? ` && verify "$base/release.json" "${releaseHash}"` : ""} || {
+verify "$base/node" "${nodeHash}"${next ? " " + next.node : ""} && verify "$base/${script}" "${managerHash}"${next ? " " + next.program : ""}${installing ? ` && verify "$base/release.json" "${releaseHash}"` : ""} || {
   echo "Cannot verify the Zeros launcher." >&2
   exit 1
 }
 unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE
-exec "$base/node" --no-global-search-paths "$base/${script}" ${installing ? 'install "$1" "$base"' : '"$@"'}
+${target ? `# zeros-exchange ${target} ${nodeHash} ${managerHash}
+manager="$base/${waitingFile("manager.cjs")}"
+if [ ! -f "$manager" ]; then manager="$base/zeros.cjs"; fi
+verify "$manager" "${next.program}" "${next.program}" || { echo "Cannot verify the Zeros launcher." >&2; exit 1; }
+"$base/node" --no-global-search-paths "$manager" --finish-installation
+verify "$base/node" "${next.node}" "${next.node}" && verify "$base/zeros.cjs" "${next.program}" "${next.program}" || { echo "Cannot verify the Zeros launcher." >&2; exit 1; }
+` : ""}exec "$base/node" --no-global-search-paths "$base/${script}" ${installing ? 'install "$1" "$base"' : '"$@"'}
 `;
 }
 
@@ -29,7 +36,7 @@ exec "$base/node" --no-global-search-paths "$base/${script}" ${installing ? 'ins
  * while its line goes on: Ctrl+C asks no "Terminate batch job", and the file can remove itself. The variables come back with
  * that, so whoever has one that changes Node takes the way below it.
  */
-export function windowsLauncher(nodeHash, managerHash, releaseHash) {
+export function windowsLauncher(nodeHash, managerHash, releaseHash, next) {
   const script = releaseHash ? "manager.cjs" : "zeros.cjs", at = name => `"%zeros_here%\\${name}"`;
   const run = `${at("node.exe")} --no-global-search-paths ${at(script)} ${releaseHash ? 'install "%~1" "%zeros_here%"' : "%*"}`;
   // Uninstall leaves the two files that still run, and the folders with them.
@@ -43,7 +50,7 @@ export function windowsLauncher(nodeHash, managerHash, releaseHash) {
     ...(releaseHash ? ['if "%~1"=="" goto :usage', 'if not "%~2"=="" goto :usage'] : []),
     'for %%d in ("%~dp0.") do set "zeros_here=%%~fd"',
     ...(releaseHash ? [] : ['for %%d in ("%~dp0..") do (set "zeros_base=%%~fd" & set "zeros_name=%%~nxd")']),
-    ...[["node.exe", nodeHash], [script, managerHash], ...(releaseHash ? [["release.json", releaseHash]] : [])].map(([name, hash]) => `call :verify ${at(name)} ${hash} ${hash} || goto :damaged`),
+    ...[["node.exe", nodeHash], [script, managerHash], ...(releaseHash ? [["release.json", releaseHash]] : [])].map(([name, hash]) => `call :verify ${at(name)} ${hash} ${next ? (name === script ? next.program : next.node) : hash} || goto :damaged`),
     ...names.map(name => `if defined ${name} goto :clean`),
     `goto :ended 2>nul || ${run}${releaseHash ? "" : ` && ((if not exist ${at(script)} ${last}) 2>nul)`}`,
     // This way ends on the line that started the command, too: the file may be another one by then. `call` puts in the number that
@@ -75,6 +82,40 @@ export function windowsLauncher(nodeHash, managerHash, releaseHash) {
 /** What a person calls. It starts only this Node and this program. */
 export const startFile = (platform, nodeHash, managerHash, releaseHash) =>
   platform === "win32" ? windowsLauncher(nodeHash, managerHash, releaseHash) : unixLauncher(platform, nodeHash, managerHash, releaseHash);
+
+/**
+ * Before the typed command runs, private copies of the new Node and program finish the exchange, since the installed Node can't be
+ * running then. If they can't, because a host still runs from it, the command runs from the pair verified above. Only the lines
+ * before `:clean` differ and all keep their length: cmd reads on at the same byte, by then maybe in the finished start file.
+ */
+function finishFirst(script, after, target) {
+  const lines = script.split("\r\n"), clean = lines.indexOf(":clean");
+  const copy = name => "%~dp0" + waitingFile(name);
+  const first = [
+    "rem zeros-exchange " + target,
+    'set "NODE_COMPILE_CACHE="',
+    'set "NODE_OPTIONS="&set "NODE_PATH="',
+    // PowerShell, since cmd starts no program whose name ends in .tmp. It must not read what is piped into the command.
+    `set "zn=${copy("worker-node")}"&set zp="${copy("worker-program")}"&call :verify "%%zn%%" ${after.node}&&call :verify %%zp%% ${after.program}&&` +
+      `"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoP -NonI -C "saps $env:zn ('--no-global-search-paths '+$env:zp+' --finish') -NoN -Wait" <nul >nul 2>&1`,
+  ];
+  for (const [i, line] of first.entries()) {
+    const at = clean - first.length + i, room = lines[at].length;
+    if (line.length > room) throw Error("The recovery command does not fit.");
+    lines[at] = line.padEnd(room);
+  }
+  return lines.join("\r\n");
+}
+
+/** Installed only for the duration of an exchange. No new line in the Windows file. */
+export function transitionFile(platform, before, after, target = 0) {
+  if (![before.node, before.program, after.node, after.program].every(value => /^[a-f0-9]{64}$/.test(value)))
+    throw new Error("Invalid launcher fingerprint.");
+  if (!Number.isSafeInteger(target) || target < 0) throw Error("Invalid installation version.");
+  if (platform !== "win32") return unixLauncher(platform, before.node, before.program, undefined, after, target);
+  const script = windowsLauncher(before.node, before.program, undefined, after);
+  return target ? finishFirst(script, after, target) : script;
+}
 
 export function standaloneFiles(folder, releaseHash, managerHash, digest) {
   const windows = process.platform === "win32";

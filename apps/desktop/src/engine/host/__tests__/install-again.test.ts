@@ -1,10 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
+import { addExchangeList, exchangeList, waitingFile } from "../../../../../../scripts/internal-release/exchange-files.mjs";
+import { startFile } from "../../../../../../scripts/internal-release/standalone.mjs";
+import { exchangeInstallation, tryInstallation } from "../installation-exchange";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { beforeAll, expect, it, onTestFinished } from "vitest";
+import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { issuerList, signRelease, signStandalone } from "../../../../../../scripts/internal-release/sign.mjs";
 import { acquireHostProfileLock } from "../profile-lock";
 import { hostProfileLayout } from "../profile";
@@ -19,28 +23,45 @@ beforeAll(async () => {
     banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' } })).outputFiles[0]!.contents;
 });
 
-interface Package { form?: 1 | 2; /** Files that this program has never heard of, which can be started. */ more?: string[]; without?: string[]; protocol?: number; keys?: KeyObject[]; change?: (folder: string, keys: KeyObject[]) => void }
+interface Package { automatic?: boolean; prepare?: (folder: string) => void; form?: 1 | 2; /** Files that this program has never heard of, which can be started. */ more?: string[]; without?: string[]; protocol?: number; keys?: KeyObject[]; change?: (folder: string, keys: KeyObject[]) => void }
 /** What install.sh leaves for `install-user`: a whole, signed package. Its Node is the one that runs this test. */
 function computer() {
   const home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "install-again-"))), root = join(home, ".local-zeros-alpha", "install");
   onTestFinished(() => fs.rmSync(home, { recursive: true, force: true }));
   const run = (...command: [string, ...string[]]) => { const done = spawnSync(process.execPath, command, { cwd: home, encoding: "utf8", timeout: 30_000, env: { HOME: home, PATH: "/usr/bin:/bin" } }); return { status: done.status, said: (done.stdout + done.stderr).trim() }; };
-  const install = (version: number, { form = 1, more = [], without = [], protocol = 22, keys = [privateKey], change = () => {} }: Package = {}) => {
+  const install = (version: number, { automatic, prepare, form = 1, more = [], without = [], protocol = 22, keys = [privateKey], change = () => {} }: Package = {}) => {
     const from = join(home, `.install-zeros.${version}`), files = ["host.cjs", "pty.node", "sqlite.node", "zeros.cjs", ...more].filter(name => !without.includes(name)).sort(), kept = ["node", "NODE-LICENSE", "zeros"];
     fs.rmSync(from, { recursive: true, force: true });
     fs.mkdirSync(from, { mode: 0o700 });
     for (const name of files) fs.writeFileSync(join(from, name), `// ${name} of ${version}`);
     // Of the program itself, only what an uninstall asks it. Its service ends unless a file says otherwise.
-    fs.appendFileSync(join(from, "zeros.cjs"), `\nif (process.argv[3] === "service") { const fs = require("node:fs"), at = process.argv[7]; if (fs.existsSync(at + "/stuck")) { console.error("It is busy."); process.exitCode = 1; } else { fs.writeFileSync(at + "/ended", process.argv.slice(2, 7).join(" ")); fs.rmSync(at + "/service.json"); } }`);
+    fs.appendFileSync(join(from, "zeros.cjs"), `\nif (process.argv[3] === "service" && process.argv[4] === "disable") { const fs = require("node:fs"), at = process.argv[7]; if (fs.existsSync(at + "/stuck")) { console.error("It is busy."); process.exitCode = 1; } else { fs.writeFileSync(at + "/ended", process.argv.slice(2, 7).join(" ")); fs.rmSync(at + "/service.json"); } }`);
     fs.appendFileSync(join(from, "zeros.cjs"), `\nif (process.argv[3] === "enrollment") console.log(JSON.stringify({ enrollment: require("node:fs").existsSync(process.argv[5] + "/added") ? { machineId: "m" } : null }));`);
     for (const name of kept) fs.writeFileSync(join(from, name), name === "node" ? `#!/bin/sh\nexec "${process.execPath}" "$@"\n` : name, { mode: 0o700 });
     fs.writeFileSync(join(from, "manager.cjs"), manager, { mode: 0o700 });
+    prepare?.(from);
     const { platform, arch } = process, release = signRelease(from, { platform, arch, version, files, start: more, form, name: `0.4.1-alpha.${version}`, compatibility: { node: 24, protocol, remote: [3], schema: 56, hostSchema: 18 } }, ...keys);
     signStandalone(from, { platform, arch, release, files: kept, form }, ...keys);
     change(from, keys);
+    if (automatic) {
+      const feed = join(home, "feed.cjs");
+      fs.writeFileSync(feed, `
+        const fs = require("node:fs"), path = require("node:path"), dir = ${JSON.stringify(from)};
+        const index = fs.readFileSync(path.join(dir, "index"), "utf8");
+        require("node:https").get = (url, _, done) => {
+          const key = path.basename(url.pathname);
+          const name = key.startsWith("zeros-") ? "index" : index.split("\\n").find(line => line.startsWith(key + " ")).split(" ")[2];
+          const reply = require("node:stream").Readable.from([fs.readFileSync(path.join(dir, name))]);
+          done(Object.assign(reply, {statusCode: 200, headers: {}}));
+          return reply;
+        };
+      `);
+      fs.rmSync(join(root, "update-ended"), { force: true });
+      return run("--require", feed, join(root, "zeros.cjs"), "update", "--automatic");
+    }
     return run(join(from, "manager.cjs"), "install-user");
   };
-  return { root, install, version: () => run(join(root, "zeros.cjs"), "build-version").said, uninstall: () => run(join(root, "zeros.cjs"), "uninstall") };
+  return { root, install, run, version: () => run(join(root, "zeros.cjs"), "build-version").said, uninstall: () => run(join(root, "zeros.cjs"), "uninstall") };
 }
 
 unix("brings the newer version when somebody runs the install command again, and never an older one", () => {
@@ -212,3 +233,299 @@ unix("takes no file name that leads elsewhere, that a system keeps for itself, o
   for (const name of ["../x", "a/b", ".hidden", "con", "LPT1.txt", "HOST.cjs", "release.json", "Update.json", "ends.", "x".repeat(65), ""])
     expect([name, install(7, { form: 2, change: named(name) }).status]).toEqual([name, 1]);
 }, 90_000);
+
+/** The same native libraries used by the standalone build. */
+function nativeParts(folder: string) {
+  const load = createRequire(import.meta.url);
+  new (load("better-sqlite3"))(":memory:").close();
+  load("node-pty");
+  fs.appendFileSync(join(folder, "zeros.cjs"), `
+    if (process.argv.slice(2).join(" ") === "agents --help") {
+      const fs = require("node:fs"), home = require("node:os").homedir();
+      if (fs.readdirSync(home).length || process.cwd() !== home) process.exit(1);
+      fs.writeFileSync(home + "/scratch", "test");
+      console.log("Usage: zeros agents list [--json]");
+    }`);
+  for (const [library, target] of [["better-sqlite3", "sqlite.node"], ["node-pty", "pty.node"]] as const) {
+    const path = Object.keys(load.cache).find(file => file.includes(library) && file.endsWith(".node"))!;
+    fs.copyFileSync(path, join(folder, target));
+  }
+}
+
+unix.each([1, 2] as const)("tries both installed versions and their native files before changing the first installation (form %i)", form => {
+  const { root, install, uninstall, version, run: cli } = computer();
+  expect(install(7, { form, prepare: nativeParts }).status).toBe(0);
+  let source = "";
+  expect(install(8, { form, prepare(folder) {
+    source = folder;
+    nativeParts(folder);
+    fs.appendFileSync(join(folder, "manager.cjs"), "\n// next program");
+    fs.appendFileSync(join(folder, "node"), "# next runtime\n");
+    addExchangeList(folder, process.platform, true);
+  } }).status).toBe(0);
+  const files = exchangeList(fs.readFileSync(join(root, "build-8", "zeros.cjs")), process.platform)!;
+  const waiting = (name: string) => join(root, waitingFile(name));
+  for (const name of [...files.map(file => file.name), "bootstrap.json"]) fs.copyFileSync(join(source, name), waiting(name));
+  const run = () => tryInstallation(root, files, [7, 8]);
+  expect(run()).toBeUndefined();
+  for (const path of [waiting("bootstrap.json"), waiting("node"), waiting("manager.cjs"), join(root, "build-7", "release.json")]) {
+    const original = fs.readFileSync(path);
+    fs.writeFileSync(path, "broken");
+    expect(run).toThrow();
+    fs.writeFileSync(path, original);
+  }
+  expect(() => tryInstallation(root, files, [6, 8])).toThrow();
+  fs.writeFileSync(waiting("attempt"), String(Date.now()), { mode: 0o600 });
+  const exchange = () => cli(waiting("manager.cjs"), "--exchange-installation");
+  const lock = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, "update.lock") });
+  try {
+    expect(exchange().status).not.toBe(0);
+    expect(cli(join(root, "zeros.cjs"), "update", "--automatic").status).not.toBe(0);
+    expect(uninstall().status).not.toBe(0);
+    expect(fs.existsSync(waiting("manager.cjs"))).toBe(true);
+  } finally { lock.release(); }
+  expect(exchange()).toMatchObject({ status: 0 });
+  expect(fs.readdirSync(root).filter(f => f.endsWith(".tmp"))).toEqual([]);
+  expect(version()).toBe("Zeros Alpha 0.4.1-alpha.8");
+  expect(install(8, { form }).said).toMatch(/^Reused/);
+  for (const n of [9, 10]) expect(install(n, { form, automatic: true })).toMatchObject({ status: 0, said: expect.stringContaining("Installed") });
+  expect(builds(root).sort()).toEqual(["build-10", "build-9"]);
+  expect(uninstall().status).toBe(0);
+}, 60_000);
+
+unix("refuses a signed version whose native library cannot load", () => {
+  const { root, install } = computer();
+  let source = "";
+  expect(install(7, { prepare(folder) {
+    source = folder;
+    addExchangeList(folder, process.platform, true);
+  } }).status).toBe(0);
+  const files = exchangeList(fs.readFileSync(join(root, "build-7", "zeros.cjs")), process.platform)!;
+  for (const name of [...files.map(file => file.name), "bootstrap.json"]) fs.copyFileSync(join(source, name), join(root, waitingFile(name)));
+  expect(() => tryInstallation(root, files, [7])).toThrow(/trial/);
+}, 30_000);
+
+unix.each([1, 2] as const)("replaces the start file first and last, resuming after each rename (form %i)", async form => {
+  const { root, install, version, uninstall } = computer();
+  const hash = (file: string) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  const prepare = (folder: string) => {
+    nativeParts(folder);
+    fs.appendFileSync(join(folder, "zeros.cjs"), '\nif (process.argv.slice(2).join(" ") === "host relay") console.log("serving");');
+    fs.writeFileSync(join(folder, "zeros"), startFile(process.platform, hash(join(folder, "node")), hash(join(folder, "manager.cjs"))));
+  };
+  expect(install(7, { form, prepare }).status).toBe(0);
+  let source = "";
+  const replacement = (folder: string) => {
+    source = folder;
+    fs.appendFileSync(join(folder, "manager.cjs"), "\n// next program");
+    fs.appendFileSync(join(folder, "node"), "# next runtime\n");
+    fs.writeFileSync(join(folder, "NODE-LICENSE"), "next license");
+    prepare(folder);
+    addExchangeList(folder, process.platform, true);
+  };
+  expect(install(8, { form, prepare: replacement }).status).toBe(0);
+  const files = exchangeList(fs.readFileSync(join(root, "build-8", "zeros.cjs")), process.platform)!;
+  for (const name of [...files.map(file => file.name), "bootstrap.json"]) fs.copyFileSync(join(source, name), join(root, waitingFile(name)));
+  const steps = ["zeros", "node", "zeros.cjs", "NODE-LICENSE", "bootstrap.json", "zeros"];
+  const before = { node: hash(join(root, "node")), program: hash(join(root, "zeros.cjs")) };
+  const child = await build({
+    bundle: true, write: false, platform: "node", target: "node24", format: "cjs",
+    stdin: { resolveDir: process.cwd(), contents: `
+      import { exchangeInstallation } from "./apps/desktop/src/engine/host/installation-exchange";
+      import { renameSync } from "node:fs";
+      const { root, files, before, next } = JSON.parse(process.argv[1]);
+      exchangeInstallation({ root, files, before, versions: [7, 8], owned() {}, replace(from, to) {
+        if (to !== next) throw Error("Wrong order");
+        renameSync(from, to);
+        process.kill(process.pid, "SIGKILL");
+      } });
+    ` },
+  });
+  for (const [i, next] of steps.entries()) {
+    const killed = spawnSync(process.execPath, ["-e", child.outputFiles[0]!.text,
+      JSON.stringify({ root, files, before, next: join(root, next) })], { timeout: 10_000 });
+    expect(killed.signal, killed.stderr?.toString()).toBe("SIGKILL");
+    expect(version()).toBe("Zeros Alpha 0.4.1-alpha.8");
+    const snapshot = join(root, "..", "..", "interrupted");
+    fs.cpSync(root, snapshot, { recursive: true });
+    const restore = () => {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.mkdirSync(join(root, ".."), { recursive: true, mode: 0o700 });
+      fs.cpSync(snapshot, root, { recursive: true });
+    };
+    const command = (...args: string[]) => spawnSync(join(root, "zeros"), args, { encoding: "utf8" });
+    const served = spawnSync(join(root, "node"), ["--no-global-search-paths", join(root, "zeros.cjs"), "host", "relay"], { encoding: "utf8" });
+    expect([i, served.status, served.stdout.trim()]).toEqual([i, 0, "serving"]);
+    restore();
+    if (i === 0 || i === 1) {
+      const staged = join(root, waitingFile("manager.cjs"));
+      if (i) fs.unlinkSync(staged);
+      else fs.writeFileSync(staged, "damaged");
+      expect(command("build-version").stderr.trim()).toBe("Cannot verify the Zeros launcher.");
+      expect(install(8, { form, prepare: replacement }).said).toMatch(/^Reused/);
+      expect(command("build-version").stdout.trim()).toBe("Zeros Alpha 0.4.1-alpha.8");
+      restore();
+    }
+    if (i === 1) {
+      // Another updater has already put a newer signed build beside the interrupted pair.
+      expect(install(9, { form, prepare(folder) {
+        nativeParts(folder);
+        fs.appendFileSync(join(folder, "manager.cjs"), "\n// third program");
+        addExchangeList(folder, process.platform, true);
+      } }).status).toBe(0);
+      const newer = join(root, "..", "..", "newer");
+      fs.renameSync(join(root, "build-9"), newer);
+      restore();
+      fs.renameSync(newer, join(root, "build-9"));
+      expect(command("build-version").stdout.trim()).toBe("Zeros Alpha 0.4.1-alpha.9");
+      expect(fs.readdirSync(root).filter(f => f.endsWith(".tmp"))).toEqual([]);
+      restore();
+    }
+    expect(command("build-version").stdout.trim()).toBe("Zeros Alpha 0.4.1-alpha.8");
+    expect(hash(join(root, "zeros"))).toBe(files.find(file => file.name === "zeros")!.digest);
+    restore();
+    expect(install(8, { form }).said).toMatch(/^Reused/);
+    expect(fs.readdirSync(root).filter(f => f.endsWith(".tmp"))).toEqual([]);
+    restore();
+    expect(command("uninstall").status).toBe(0);
+    expect(fs.existsSync(join(root, "zeros.cjs"))).toBe(false);
+    restore();
+    fs.rmSync(snapshot, { recursive: true });
+  }
+  exchangeInstallation({ root, files, versions: [7, 8], before, owned() {} });
+  expect(fs.readdirSync(root).filter(f => f.endsWith(".tmp"))).toEqual([]);
+  expect(uninstall().status).toBe(0);
+}, 120_000);
+
+unix.each([7, 8])("leaves the original pair alone when version %i cannot start", broken => {
+  const { root, install, uninstall } = computer();
+  let source = "";
+  for (const version of [7, 8]) {
+    expect(install(version, { prepare(folder) {
+      nativeParts(folder);
+      if (version === broken) fs.appendFileSync(join(folder, "zeros.cjs"), '\nthrow Error("startup failed");');
+      if (version === 8) {
+        source = folder;
+        fs.appendFileSync(join(folder, "manager.cjs"), "\n// replacement");
+        addExchangeList(folder, process.platform, true);
+      }
+    } }).status).toBe(0);
+  }
+  const files = exchangeList(fs.readFileSync(join(root, "build-8", "zeros.cjs")), process.platform)!;
+  for (const name of [...files.map(file => file.name), "bootstrap.json"]) fs.copyFileSync(join(source, name), join(root, waitingFile(name)));
+  const hash = (file: string) => createHash("sha256").update(fs.readFileSync(join(root, file))).digest("hex");
+  const originals = () => ["node", "zeros.cjs", "NODE-LICENSE", "bootstrap.json", "zeros"].map(hash);
+  const before = originals();
+  expect(() => exchangeInstallation({ root, files, versions: [7, 8], before: { node: before[0]!, program: before[1]! }, owned() {} })).toThrow(/trial/);
+  expect(originals()).toEqual(before);
+  expect(uninstall().status).toBe(0);
+}, 60_000);
+
+unix("the exit hook restarts only the services this worker stopped, at every interruption", () => {
+  const { root, install, run } = computer();
+  const home = join(root, "..", ".."), preload = join(home, "test.cjs");
+  const hash = (file: string) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  const prepare = (folder: string) => {
+    nativeParts(folder);
+    fs.writeFileSync(join(folder, "zeros"), startFile(process.platform, hash(join(folder, "node")), hash(join(folder, "manager.cjs"))));
+  };
+  expect(install(7, { prepare }).status).toBe(0);
+  let source = "";
+  expect(install(8, { prepare(folder) {
+    source = folder;
+    fs.appendFileSync(join(folder, "manager.cjs"), "\n// replacement");
+    fs.appendFileSync(join(folder, "node"), "# changed\n");
+    fs.writeFileSync(join(folder, "NODE-LICENSE"), "changed");
+    prepare(folder);
+    addExchangeList(folder, process.platform, true);
+  } }).status).toBe(0);
+  const slot = (name: string) => join(root, waitingFile(name));
+  for (const name of ["zeros", "node", "manager.cjs", "NODE-LICENSE", "bootstrap.json"])
+    fs.copyFileSync(join(source, name), slot(name));
+  const recovery = slot("restart-program");
+  fs.copyFileSync(slot("manager.cjs"), recovery);
+  const snapshot = join(home, "snapshot");
+  fs.cpSync(root, snapshot, { recursive: true });
+  const units = join(home, process.platform === "linux" ? ".config/systemd/user" : "Library/LaunchAgents");
+  fs.mkdirSync(units, { recursive: true });
+  for (const name of ["a", "b", "c"]) {
+    const profile = join(home, name);
+    fs.mkdirSync(join(profile, "data"), { recursive: true, mode: 0o700 });
+    for (const file of ["host.db", "zeros.db"]) fs.writeFileSync(join(profile, "data", file), "");
+    const args = [join(root, "node"), "--no-global-search-paths", join(root, "zeros.cjs"), "host", "service", "run", "--profile", profile];
+    const label = join(units, "build.zeros.host." + name);
+    if (process.platform === "linux") fs.writeFileSync(label + ".service", "ExecStart=" + args.map(a => JSON.stringify(a)).join(" "));
+    else fs.writeFileSync(label + ".plist", "<key>ProgramArguments</key><array>" + args.map(a => "<string>" + a + "</string>").join("") + "</array>");
+  }
+  const state = join(home, "services");
+  // The manager, locking, trial, renames and process death are real. Simulate only the service commands.
+  fs.writeFileSync(preload, `
+    const fs = require("node:fs"), cp = require("node:child_process");
+    const at = fs.readFileSync("point", "utf8"), die = point => { if (point === at) process.kill(process.pid, "SIGKILL"); };
+    const spawn = cp.spawnSync, rename = fs.renameSync;
+    let count = 0;
+    fs.renameSync = (a, b) => {
+      rename(a, b);
+      if (["zeros", "node", "zeros.cjs", "NODE-LICENSE", "bootstrap.json"].includes(require("node:path").basename(b))) die(String(++count));
+    };
+    cp.spawnSync = (file, args, options) => {
+      if (args[2] === "--exchange-installation") return spawn(file, ["--require", __filename, ...args], options);
+      if (args[2] !== "host") return spawn(file, args, options);
+      const running = new Set(fs.readFileSync("services", "utf8")), id = args.at(-1).slice(-1);
+      if (args[4] === "stop") running.delete(id);
+      if (args[4] === "start") { die("before start"); running.add(id); }
+      fs.writeFileSync("services", [...running].sort().join(""));
+      if (args[4] === "stop" && !running.size) die("stopped");
+      return {status: 0, stdout: running.has(id) ? "enabled, running (supervisor process 9)." : "enabled, not running."};
+    };
+  `);
+  for (const point of ["stopped", "1", "2", "3", "4", "5", "6", "before start", "manual", "nightly"]) {
+    fs.writeFileSync(join(home, "point"), point === "manual" || point === "nightly" ? "6" : point);
+    fs.writeFileSync(state, "ac");
+    const worker = run("--require", preload, slot("manager.cjs"), "--exchange-installation");
+    expect(worker.status, worker.said).toBeNull();
+    expect(fs.readFileSync(state, "utf8")).toBe("");
+    fs.writeFileSync(join(home, "point"), "");
+    if (point === "nightly") fs.writeFileSync(join(root, "update-policy.json"), JSON.stringify({ enabled: false }), { mode: 0o600 });
+    if (point === "manual") expect(run("--require", preload, join(root, "zeros.cjs"), "host", "service", "stop", "--profile", join(home, "a")).status).toBe(0);
+    const recovered = point === "nightly" ? run("--require", preload, join(root, "zeros.cjs"), "update", "--automatic")
+      : run("--require", preload, recovery, "--restore-installation");
+    expect(recovered.status, point + " " + recovered.said).toBe(0);
+    expect(fs.readFileSync(state, "utf8")).toBe(point === "manual" ? "c" : "ac");
+    expect(fs.existsSync(slot("restart"))).toBe(false);
+    fs.rmSync(root, { recursive: true });
+    fs.cpSync(snapshot, root, { recursive: true });
+  }
+  // The Mac parent starts a real child and waits for its exit instead of using ExecStopPost.
+  fs.writeFileSync(state, "ac");
+  fs.writeFileSync(join(home, "point"), "3");
+  const supervised = run("--require", preload, slot("manager.cjs"), "--exchange-installation", "--supervise");
+  expect(supervised.status).toBe(1);
+  expect(fs.existsSync(slot("manager.cjs"))).toBe(false);
+  expect(fs.readFileSync(state, "utf8")).toBe("ac");
+  expect(fs.existsSync(slot("restart"))).toBe(false);
+}, 60_000);
+
+unix("leaves no temporary home behind when the trial is stopped at its time limit", () => {
+  const { root, install } = computer(), temp = join(root, "..", "..", "temp"), started = join(root, "..", "..", "started");
+  fs.mkdirSync(temp);
+  let source = "";
+  expect(install(7, { prepare(folder) {
+    source = folder;
+    nativeParts(folder);
+    // It ends by itself after a while, so that nothing of this test keeps running.
+    fs.appendFileSync(join(folder, "zeros.cjs"), `
+      if (process.argv[2] === "agents") {
+        require("node:fs").writeFileSync(${JSON.stringify(started)}, process.cwd());
+        setTimeout(() => process.exit(1), 20_000);
+      }`);
+    addExchangeList(folder, process.platform, true);
+  } }).status).toBe(0);
+  const files = exchangeList(fs.readFileSync(join(root, "build-7", "zeros.cjs")), process.platform)!;
+  for (const name of [...files.map(file => file.name), "bootstrap.json"]) fs.copyFileSync(join(source, name), join(root, waitingFile(name)));
+  vi.stubEnv("TMPDIR", temp);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  expect(() => tryInstallation(root, files, [7], 8000)).toThrow(/trial/);
+  expect(fs.readFileSync(started, "utf8").startsWith(temp + "/")).toBe(true);
+  expect(fs.readdirSync(temp)).toEqual([]);
+}, 60_000);

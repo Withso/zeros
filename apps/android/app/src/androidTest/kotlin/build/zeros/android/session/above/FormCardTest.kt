@@ -1,9 +1,14 @@
 package build.zeros.android.session.above
 
+import android.content.res.Configuration
+import android.text.format.DateFormat
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -51,6 +56,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.Instant
+import java.time.OffsetTime
+import java.util.Locale
 
 /** The form of a connected tool, Session 50, and every kind of field. */
 @RunWith(AndroidJUnit4::class)
@@ -90,6 +97,47 @@ class FormCardTest {
 
     private fun field(name: String) =
         compose.onNode(hasSetTextAction() and SemanticsMatcher.expectValue(SemanticsProperties.HintText, name))
+
+    @Test
+    fun datesAndLocalTimesFollowThePhonesLanguage() {
+        val time = "09:15:00" + OffsetTime.now().offset.id
+        val fields =
+            listOf(
+                Field("day", "Day", null, true, Input.Text("2028-02-28", false, true, "date")),
+                Field("at", "Time", null, true, Input.Text(time, false, true, "time")),
+            )
+        val form = ISSUE.copy(fields = fields)
+        val draft = FormDraft(form)
+        val menu = AboveMenu()
+        for ((locale, day) in listOf(Locale.US to "Feb 28, 2028", Locale.FRANCE to "28 févr. 2028")) {
+            val config = Configuration(compose.activity.resources.configuration).apply { setLocale(locale) }
+            val context = compose.activity.createConfigurationContext(config)
+            stage.show(menu = menu) {
+                CompositionLocalProvider(LocalConfiguration provides config, LocalContext provides context) {
+                    FormCard(WaitingAsk(form, delivery, NOW), 1, draft, { answers += it }, {}, menu)
+                }
+            }
+            stage.screenshot("session-050-${locale.language}")
+            val clock = if (DateFormat.is24HourFormat(context)) "09:15" else "9:15 AM"
+            compose.onNodeWithText(day).assertIsDisplayed()
+            compose.onNodeWithContentDescription("Day, $day").assertIsDisplayed()
+            compose.onNodeWithText(clock).assertIsDisplayed()
+            compose.onNodeWithContentDescription("Time, $clock").assertIsDisplayed()
+        }
+        send("day" to Words("2028-02-28"), "at" to Words(time))
+    }
+
+    @Test
+    fun unreadableValuesStayAsTheyCame() {
+        val fields =
+            listOf(
+                Field("day", "Day", null, true, Input.Text("2027-02-29", false, true, "date")),
+                Field("at", "Time", null, true, Input.Text("09:15:99Z", false, true, "time")),
+            )
+        show(ISSUE.copy(fields = fields))
+        compose.onNodeWithText("2027-02-29").assertIsDisplayed()
+        compose.onNodeWithText("09:15:99Z").assertIsDisplayed()
+    }
 
     @Test
     fun aForm() {

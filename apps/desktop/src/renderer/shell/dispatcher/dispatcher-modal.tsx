@@ -79,6 +79,7 @@ import { forgetSectionWorkspaces } from "../../state/sidebar-sections";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { prepareProjectFolder } from "../project-folder-setup";
+import { createPreparedWorkspace } from "../create-prepared-workspace";
 import type { AddProjectOptions } from "../add-project-provider";
 import {
   hasConfirmedAgents,
@@ -86,11 +87,10 @@ import {
   useAgentsSnapshot,
 } from "../../features/agent/agents-cache";
 import { useBridgeStatus } from "../../platform/bridge/use-bridge";
-import { dbDeleteChat } from "../../features/agent/agent-history-client";
+import { dbDeleteUnusedChat } from "../../features/agent/agent-history-client";
 import { discardQueuedContextGraphWrites } from "../../features/agent/composer-editor/context-graph-staging";
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import {
-  workspaceCreate,
   workspacePrepareCreate,
   isGitErrorShape,
   isWorkspaceOpStillRunning,
@@ -885,11 +885,10 @@ function ActiveDispatcherPage({
       if (chatId) {
         dispatch({ type: "CONSUME_AUTO_SEND", chatId });
         dispatch({ type: "DELETE_CHAT", id: chatId });
-        // ChatsPersistence intentionally does not infer deletes when the live
-        // list becomes empty. Tombstone this exact optimistic row explicitly so
-        // an only-chat failed create cannot return after restart. Engine-side
-        // lifecycle recovery carries the same id as a crash-safe backstop.
-        void dbDeleteChat(chatId).catch(() => {});
+        // Leaving the list deletes nothing. Name this exact optimistic row, so
+        // a failed create cannot return after restart. Engine-side lifecycle
+        // recovery carries the same id as a crash-safe backstop.
+        void dbDeleteUnusedChat(chatId).catch(() => {});
       }
       // An interrupted create can still finish after a restart, in its section.
       if (reason !== "interrupted") forgetSectionWorkspaces([prepared.workspaceId]);
@@ -906,7 +905,7 @@ function ActiveDispatcherPage({
     };
 
     try {
-      await workspaceCreate({
+      await createPreparedWorkspace({
         repoRoot: project.repoRoot,
         repoSlug: project.repoSlug,
         ...owner,

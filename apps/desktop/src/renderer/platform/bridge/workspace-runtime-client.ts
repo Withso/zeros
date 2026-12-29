@@ -1232,6 +1232,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return entry && !entry.retired ? entry.client.status : "disconnected";
   }
 
+  /** Somebody asked this app for the workspace's machine and it isn't connected yet; a passive attach doesn't count. */
+  isWakingWorkspace(folder: string): boolean {
+    const target = parseCloudWorkspaceKey(folder);
+    return !!target && this.opening.get(cloudWorkspaceKey(target))?.wake === true;
+  }
+
   private passivePeer(target: CloudWorkspaceTarget): PeerEntry | null {
     const entry = this.peers.get(cloudWorkspaceKey(target));
     if (this.closed || !entry || entry.retired || entry.epoch !== this.accountEpoch ||
@@ -2226,15 +2232,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return { ...response, result };
   }
 
-  override send(message: Message): void {
+  override send(message: Message): boolean | void {
     // Fire-and-forget has no remote form yet: a remote message is refused, never sent Local or Cloud.
     if (remoteRouter()?.claims(message as unknown as WireRecord)) throw remoteUnavailableError();
     assertNoRemoteIdentity(message as unknown as WireRecord);
     const target = cloudRequestTarget(message as unknown as WireRecord);
-    if (!target) {
-      super.send(message);
-      return;
-    }
+    if (!target) return super.send(message);
     const entry = this.peers.get(cloudWorkspaceKey(target));
     if (this.routing.canAccess && !this.routing.canAccess(target))
       throw new Error("Cloud workspace access changed");
@@ -2245,7 +2248,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       );
     this.assertCurrent(entry);
     if (message.type === "AGENT_CANCEL") throw new Error("Cloud Stop requires an acknowledged request");
-    entry.client.send(cloudOutgoing(entry.scope, message as unknown as WireRecord) as Message);
+    return entry.client.send(cloudOutgoing(entry.scope, message as unknown as WireRecord) as Message);
   }
 
   override on(

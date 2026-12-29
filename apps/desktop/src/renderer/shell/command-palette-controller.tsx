@@ -134,6 +134,7 @@ import {
   designActionEntries,
   filePaletteEntries,
   messagePaletteEntries,
+  openableLocalChatIds,
   openInPaletteEntries,
   sectionPaletteEntries,
   paletteCapabilities,
@@ -473,11 +474,13 @@ function CommandPaletteSession({
     () => chatPaletteEntries([...chats, ...elsewhere.chats], [...visible, ...elsewhere.rows], [...allWorkspaces, ...elsewhere.rows], openedAt),
     [chats, elsewhere, visible, allWorkspaces, openedAt],
   );
+  const localChatIds = useMemo(() => openableLocalChatIds(chatEntries), [chatEntries]);
   const messages = useCommandPaletteMessages(
     query,
     category === "all" || category === "chats",
     visible,
     answering,
+    localChatIds,
   );
   const messageEntries = useMemo(
     () => messagePaletteEntries(messages.hits, chats, [...visible, ...elsewhere.rows], [...allWorkspaces, ...elsewhere.rows]),
@@ -593,7 +596,7 @@ function CommandPaletteSession({
       case "new-chat":
         return folder && spawnNewChatTab({ folder, sessions, dispatch });
       case "new-terminal-agent":
-        return folder && spawnTerminalTab({ folder, dispatch });
+        return folder && !isRemoteDestinationValue(folder) && spawnTerminalTab({ folder, dispatch });
       case "new-terminal": {
         if (!folder) return;
         addWorkbenchTerminal(folder, "tab", scope);

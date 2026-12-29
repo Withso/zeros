@@ -76,7 +76,7 @@ class ComposerSheetsTest {
         sheets.tools()
 
         rule.onNodeWithText("Figma").assert(hasRole(Role.Button))
-        tap("Sign in again")
+        tap("Needs you to sign in")
         rule
             .onNodeWithContentDescription("Figma")
             .assert(hasRole(Role.Switch))
@@ -85,7 +85,7 @@ class ComposerSheetsTest {
         assertEquals(listOf("sign in figma", "switch figma false"), sheets.done)
 
         sheets.tools(canSignIn = false)
-        rule.onNodeWithText("Sign in again").assert(hasRole(Role.Switch))
+        rule.onNodeWithText("Needs you to sign in").assert(hasRole(Role.Switch))
     }
 
     @Test
@@ -104,7 +104,14 @@ class ComposerSheetsTest {
         sheets.tools(ChatTools.State(states.map { ConnectedTool(it.name, "Tool ${it.ordinal}", it) }))
 
         val words =
-            listOf("Connected", "Built in", "Connecting", "Starts on first use", "Sign in again", "Couldn’t connect") +
+            listOf(
+                "Connected",
+                "Built in",
+                "Connecting",
+                "Starts on first use",
+                "Needs you to sign in",
+                "Couldn’t connect",
+            ) +
                 listOf("Not verified", "Off", "Off for this repository")
         words.forEach { rule.onNodeWithText(it).assertExists() }
         rule.onNodeWithText("Tool ${states.lastIndex}").assertExists()
@@ -119,6 +126,7 @@ class ComposerSheetsTest {
 
         sheets.tools(ChatTools.State(waitsForAgent = true))
         rule.onNodeWithText("Send a message to see the tools").assertIsDisplayed()
+        sheets.screen.save("composer-073-waiting")
 
         sheets.tools(ChatTools.State(emptyList()))
         rule.onNodeWithText("No tools yet. Add them in Zeros on the Mac.").assertIsDisplayed()

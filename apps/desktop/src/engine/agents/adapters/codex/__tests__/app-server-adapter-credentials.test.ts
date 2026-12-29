@@ -4,6 +4,8 @@
 // before the next turn — never interrupt a running turn, never require the
 // user to reconnect the chat.
 
+import { addresses } from "../../shared/__tests__/network-fixture";
+import { JsonRpcRequestError } from "../../shared/jsonrpc";
 import * as sessionPaths from "../../../session-paths";
 import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -15,6 +17,7 @@ import type { AgentAdapterContext, ContentBlock, ProviderCredentialUpdate } from
 
 const rt = vi.hoisted(() => ({
   compact: vi.fn(async () => ({})),
+  calls: vi.fn(),
   replies: new Map<string, unknown>(),
   stop: null as null | (() => Promise<void>),
   boots: [] as Array<{
@@ -56,8 +59,12 @@ vi.mock("../app-server", () => ({
       };
       rt.boots.push(record);
       const request = vi.fn(async (method: string, params?: { threadId?: string }) => {
+        rt.calls(method, params);
         if (method === "thread/compact/start") return rt.compact();
-        if (rt.replies.has(method)) return rt.replies.get(method);
+        if (rt.replies.has(method)) {
+          const reply = rt.replies.get(method);
+          return typeof reply === "function" ? reply() : reply;
+        }
         if (method === "thread/turns/list") return { data: [{ id: "saved-turn", status: "completed" }] };
         if (method === "thread/read") return { thread: { id: params?.threadId ?? rt.startedThread(boot), path: "/fixture/thread", ephemeral: false, status: { type: "idle" } } };
         if (method === "thread/queue/list") return { data: [], nextCursor: null };
@@ -75,11 +82,14 @@ vi.mock("../app-server", () => ({
         binarySource: { source: "path", path: "codex" },
         child: { pid: 1000 + boot, killed: false },
         startThread: async () => ({ threadId: rt.startedThread(boot), model: "gpt-5", raw: {} }),
-        resumeThread: async (params: { threadId: string }) => {
+        resumeThread: async (params: { threadId: string; initialTurnsPage?: unknown }) => {
           record.nativeResume = { ...params };
           record.resumed.push({ threadId: params.threadId });
           if (rt.resumeFailure) throw rt.resumeFailure;
-          return { threadId: params.threadId, raw: {} };
+          const initialTurnsPage = params.initialTurnsPage
+            ? rt.replies.has("initialTurnsPage") ? rt.replies.get("initialTurnsPage") : { data: [{ id: "saved-turn", status: "completed" }] }
+            : null;
+          return { threadId: params.threadId, raw: { initialTurnsPage } };
         },
         runTurn: async (
           params: { threadId?: string },
@@ -131,6 +141,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   rt.boots = [];
   rt.compact.mockReset();
+  rt.calls.mockClear();
   rt.replies.clear();
   rt.stop = null;
   vi.useRealTimers();
@@ -139,7 +150,7 @@ afterEach(async () => {
   rt.requirements = null;
 });
 
-function makeAdapter(localRuntimeIdle?: () => boolean) {
+function makeAdapter(localRuntimeIdle?: () => boolean, onHost = false) {
   const emit = {
     onSessionUpdate: vi.fn(),
     onPermissionRequest: vi.fn(),
@@ -148,6 +159,7 @@ function makeAdapter(localRuntimeIdle?: () => boolean) {
     onAgentExit: vi.fn(),
   };
   const ctx: AgentAdapterContext = {
+    ...(onHost ? { onHost: true } : {}),
     localRuntimeIdle, localRuntimeClocks: new LocalRuntimeClocks(),
     projectRoot: "/tmp/proj",
     mcpServers: [],
@@ -166,6 +178,122 @@ function makeAdapter(localRuntimeIdle?: () => boolean) {
     } satisfies ProviderCredentialUpdate);
   return { adapter, emit, update, clocks: ctx.localRuntimeClocks! };
 }
+
+describe("resuming a saved Codex chat", () => {
+  const load = { cwd: "/tmp/proj", sessionId: "thread-1", executionId: "execution" };
+  const archived = (id = load.sessionId, code = -32600) => new JsonRpcRequestError("thread/resume", {
+    code, message: `session ${id} is archived. Run \`codex unarchive ${id}\` to unarchive it first.`,
+  });
+
+  it("resumes on a remote host without fetching turns or arming Local retirement", async () => {
+    const { adapter } = makeAdapter(() => true, true);
+    await adapter.loadSession(load);
+    expect(rt.boots[0].nativeResume).toMatchObject({ threadId: load.sessionId, excludeTurns: true });
+    expect(rt.calls).not.toHaveBeenCalledWith("thread/turns/list", expect.anything());
+  });
+
+  it("lets the first send finish before the last-turn lookup and ignores its late result", async () => {
+    const { adapter } = makeAdapter(() => true);
+    let finish!: (value: unknown) => void;
+    rt.replies.set("thread/turns/list", new Promise(resolve => { finish = resolve; }));
+    await adapter.loadSession(load);
+    expect(rt.calls).toHaveBeenCalledWith("thread/turns/list", {
+      threadId: load.sessionId, limit: 1, sortDirection: "desc", itemsView: "notLoaded",
+    });
+    await adapter.prompt({ sessionId: load.executionId, prompt: TEXT("continue") });
+    expect(rt.boots[0].turns).toEqual([{ threadId: load.sessionId }]);
+    finish({ data: [{ id: "older", status: "interrupted" }] });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(adapter["sessions"].get(load.executionId)?.idleTurn).toEqual({ id: "saved-turn", status: "completed" });
+  });
+
+  it.each(["completed", "interrupted", "failed", "inProgress", "unsupported"])(
+    "only arms a restored chat with confirmed terminal metadata (%s)", async status => {
+      const { adapter, clocks } = makeAdapter(() => true);
+      const arm = vi.spyOn(clocks, "arm");
+      rt.replies.set("thread/turns/list", status === "unsupported" ? () => { throw new Error("unsupported"); }
+        : { data: [{ id: "last", status }] });
+      await adapter.loadSession(load);
+      await new Promise(resolve => setImmediate(resolve));
+      const safe = status === "completed" || status === "interrupted";
+      expect(arm).toHaveBeenCalledTimes(safe ? 1 : 0);
+      expect(adapter["sessions"].get(load.executionId)?.idleTurn).toEqual(safe ? { id: "last", status } : undefined);
+    },
+  );
+
+  it("rests after a manual compaction supersedes the pending load lookup", async () => {
+    vi.useFakeTimers();
+    const { adapter, clocks } = makeAdapter(() => true);
+    const arm = vi.spyOn(clocks, "arm");
+    let finish!: (value: unknown) => void;
+    rt.replies.set("thread/turns/list", new Promise(resolve => { finish = resolve; }));
+    await adapter.loadSession(load);
+    await adapter.compactContext({ sessionId: load.executionId });
+    const child = rt.boots[0];
+    const turn = { id: "compact", status: "completed" };
+    child.notify("turn/started", { threadId: load.sessionId, turn: { ...turn, status: "inProgress" } });
+    const item = { threadId: load.sessionId, turnId: turn.id, item: { id: "summary", type: "contextCompaction" } };
+    child.notify("item/started", item);
+    child.notify("item/completed", item);
+    child.notify("turn/completed", { threadId: load.sessionId, turn });
+    finish({ data: [{ id: "older", status: "completed" }] });
+    rt.replies.set("thread/turns/list", { data: [turn] });
+    expect(arm).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(adapter["sessions"].get(load.executionId)?.idleTurn).toEqual(turn);
+    expect(child.disposed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.disposed).toBe(true);
+  });
+
+  it("does not arm a replacement execution from a previous load", async () => {
+    const { adapter, clocks } = makeAdapter(() => true);
+    const arm = vi.spyOn(clocks, "arm");
+    let finish!: (value: unknown) => void;
+    rt.replies.set("thread/turns/list", new Promise(resolve => { finish = resolve; }));
+    await adapter.loadSession(load);
+    rt.replies.set("thread/turns/list", { data: [] });
+    await adapter.loadSession({ ...load, sessionId: "thread-2" });
+    finish({ data: [{ id: "old", status: "completed" }] });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(arm).not.toHaveBeenCalled();
+  });
+
+  it.each(["success", "still archived", "missing on retry", "wrong thread", "refused"])(
+    "only unarchives once and never replaces an archived chat (%s)", async outcome => {
+      const { adapter } = makeAdapter();
+      rt.resumeFailure = archived();
+      rt.replies.set("thread/unarchive", () => {
+        if (outcome === "refused") throw new Error("no rollout found");
+        if (outcome === "missing on retry") rt.resumeFailure = new Error("no rollout found");
+        if (outcome === "success") rt.resumeFailure = null;
+        return { thread: { id: outcome === "wrong thread" ? "other" : load.sessionId } };
+      });
+      const loading = adapter.loadSession(load);
+      if (outcome === "success") {
+        await expect(loading).resolves.toMatchObject({ resumedFresh: false, providerBinding: { resumeId: load.sessionId } });
+        expect(rt.boots[0].nativeResume).toMatchObject({ excludeTurns: true, cwd: load.cwd });
+      } else {
+        await expect(loading).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+        expect(rt.boots[0].disposed).toBe(true);
+      }
+      expect(rt.calls.mock.calls.filter(([method]) => method === "thread/unarchive")).toEqual([
+        ["thread/unarchive", { threadId: load.sessionId }],
+      ]);
+      expect(rt.boots[0].resumed).toHaveLength(["refused", "wrong thread"].includes(outcome) ? 1 : 2);
+    },
+  );
+
+  it.each([archived("other"), archived("thread-1", -32000), new Error("session thread-1 is archived"),
+    new JsonRpcRequestError("thread/resume", { code: -32600, message: "session thread-1 is archived elsewhere" })])(
+    "does not unarchive on a different error (%s)", async error => {
+      const { adapter } = makeAdapter();
+      rt.resumeFailure = error;
+      await expect(adapter.loadSession(load)).rejects.toThrow();
+      expect(rt.calls).not.toHaveBeenCalledWith("thread/unarchive", expect.anything());
+    },
+  );
+});
 
 describe("Codex Local connection changes", () => {
   it("resumes the same thread in a new app-server under the new connection", async () => {
@@ -186,6 +314,7 @@ describe("Codex Local connection changes", () => {
       // Composer configuration survives; only connection variables change.
       ZEROS_THINKING_EFFORT: "high",
     });
+    expect(rt.boots[1]!.nativeResume).toMatchObject({ excludeTurns: true });
     expect(rt.boots[1]!.resumed).toEqual([{ threadId: "thread-1" }]);
 
     await expect(
@@ -217,7 +346,7 @@ describe("Codex Local connection changes", () => {
   });
 
   it("lets a running turn finish on its process and switches at the next turn", async () => {
-    const { adapter, update } = makeAdapter();
+    const { adapter, update } = makeAdapter(() => true);
     const { session } = await adapter.newSession({
       cwd: "/tmp/proj",
       env: { OPENAI_API_KEY: "old-fixture-key" },
@@ -242,6 +371,7 @@ describe("Codex Local connection changes", () => {
     expect(rt.boots).toHaveLength(2);
     expect(rt.boots[1]!.env?.OPENAI_API_KEY).toBe("new-fixture-key");
     expect(rt.boots[1]!.resumed).toEqual([{ threadId: "thread-1" }]);
+    expect(rt.calls).not.toHaveBeenCalledWith("thread/turns/list", expect.anything());
     expect(rt.boots[1]!.turns).toEqual([{ threadId: "thread-1" }]);
   });
 
@@ -359,6 +489,238 @@ describe("Codex Local connection changes", () => {
   });
 });
 
+describe("network changes between Codex answers", () => {
+  const wifi = { en0: ["192.0.2.1"] };
+  const mobile = { en0: ["198.51.100.2"] };
+  const vpn = { ...wifi, utun3: ["10.0.0.5"] };
+
+  async function changedNetwork() {
+    const network = addresses(wifi);
+    const { adapter } = makeAdapter(undefined, true);
+    const { session: { sessionId } } = await adapter.newSession({
+      cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5", ZEROS_PERMISSION_MODE: "ask" },
+    });
+    const send = () => adapter.prompt({ sessionId, prompt: TEXT("continue") });
+    await send();
+    network.set(mobile);
+    return { adapter, sessionId, send, network };
+  }
+
+  it.each(["thread/queue/changed", "thread/goal/updated"])("keeps work announced by %s during the last read", async method => {
+    const { send } = await changedNetwork();
+    rt.replies.set("thread/turns/list", () => {
+      rt.boots[0].notify(method, { threadId: "thread-1", goal: { status: "active" } });
+      return { data: [{ id: "saved-turn", status: "completed" }] };
+    });
+    await send();
+    expect(rt.boots[0].disposed).toBe(false);
+    expect(rt.boots[0].turns).toHaveLength(2);
+  });
+
+  it.each(["stop", "timeout"])("bounds the entire check and ignores late replies after %s", async reason => {
+    vi.useFakeTimers();
+    const { adapter, sessionId, send } = await changedNetwork();
+    rt.replies.set("thread/queue/list", () => new Promise(resolve =>
+      setTimeout(() => resolve({ data: [], nextCursor: null }), 1_500)));
+    let release!: () => void;
+    rt.replies.set("thread/goal/get", () => new Promise(resolve => { release = () => resolve({ goal: null }); }));
+    let settled: string | undefined;
+    const pending = send().then(result => { settled = result.stopReason; });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(release).toBeDefined();
+    try {
+      if (reason === "stop") await adapter.cancel({ sessionId });
+      await vi.advanceTimersByTimeAsync(reason === "stop" ? 0 : 500);
+      expect(settled).toBe(reason === "stop" ? "cancelled" : "end_turn");
+      expect(rt.boots[0].turns).toHaveLength(reason === "stop" ? 1 : 2);
+    } finally {
+      release();
+      rt.replies.clear();
+      await pending;
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rt.boots[0].disposed).toBe(false);
+    if (reason === "timeout") {
+      await send();
+      expect(rt.boots[0].disposed).toBe(true);
+    }
+  });
+
+  it("resumes a host chat at the summary the parent wrote after its child", async () => {
+    const { send } = await changedNetwork();
+    const notify = (threadId: string, id: string, status: string) =>
+      rt.boots[0].notify(status === "completed" ? "turn/completed" : "turn/started", { threadId, turn: { id, status } });
+    notify("child", "task", "inProgress");
+    notify("child", "task", "completed");
+    notify("thread-1", "summary", "inProgress");
+    notify("thread-1", "summary", "completed");
+    const saved = { data: [{ id: "summary", status: "completed" }] };
+    rt.replies.set("thread/turns/list", saved);
+    rt.replies.set("initialTurnsPage", saved);
+    await send();
+    expect(rt.boots[0].disposed).toBe(true);
+    expect(rt.boots[1].turns).toEqual([{ threadId: "thread-1" }]);
+  });
+
+  it.each(["model", "mode"])("uses the %s accepted while resume was pending", async change => {
+    const { adapter, sessionId, send } = await changedNetwork();
+    let release!: () => void;
+    rt.replies.set("configRequirements/read", () => new Promise(resolve => {
+      release = () => resolve({ requirements: null });
+    }));
+    const pending = send();
+    await vi.waitFor(() => expect(release).toBeDefined());
+    try {
+      if (change === "model") {
+        await adapter.setModel({ sessionId, model: "gpt-5.4" });
+        await adapter.updateConfig({ sessionId, env: { ZEROS_THINKING_EFFORT: "high" } });
+      } else await adapter.setMode({ sessionId, modeId: "read-only" });
+    } finally { release(); }
+    expect(await pending).toMatchObject({ stopReason: "end_turn" });
+    expect(rt.boots[1].nativeTurn).toMatchObject(change === "model"
+      ? { model: "gpt-5.4", effort: "high" } : { sandboxPolicy: { type: "readOnly" } });
+  });
+
+  it("ignores an empty address list and compares the next real network to the last real one", async () => {
+    const { send, network } = await changedNetwork();
+    network.set({});
+    await send();
+    expect(rt.boots[0].disposed).toBe(false);
+    network.set(mobile);
+    await send();
+    expect(rt.boots[0].disposed).toBe(true);
+  });
+
+  it.each([false, true])("resumes exactly once on the same thread before the next send (host=%s)", async onHost => {
+    const network = addresses(wifi);
+    const { adapter } = makeAdapter(onHost ? undefined : () => false, onHost);
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+    const send = () => adapter.prompt({ sessionId, prompt: TEXT("continue") });
+    expect(network.read).not.toHaveBeenCalled();
+    await send();
+    network.set(mobile);
+    await send();
+    await send();
+    expect(rt.boots).toHaveLength(2);
+    expect(rt.boots[0].disposed).toBe(true);
+    expect(rt.boots[0].turns).toHaveLength(1);
+    expect(rt.boots[1].resumed).toEqual([{ threadId: "thread-1" }]);
+    expect(rt.boots[1].turns).toEqual([{ threadId: "thread-1" }, { threadId: "thread-1" }]);
+    expect(network.read).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ["Mac tunnel added", wifi, vpn, true],
+    ["Mac tunnel removed", vpn, wifi, true],
+    ["Linux tunnel added", wifi, { ...wifi, tun0: ["10.2.0.1"] }, true],
+    ["WireGuard added", wifi, { ...wifi, wg0: ["10.2.0.1"] }, true],
+    ["IPv6 VPN added", wifi, { ...wifi, tailscale0: ["fd00::1"] }, true],
+    ["Ethernet added", wifi, { ...wifi, en1: ["192.0.2.2"] }, false],
+    ["one address lost", { ...wifi, en1: ["192.0.2.2"] }, wifi, true],
+    ["temporary IPv6 rotated", { en0: ["2001:db8:12:1::1"] }, { en0: ["2001:db8:12:1:1234::2"] }, false],
+    ["IPv6 network changed", { en0: ["2001:db8::1"] }, { en0: ["2001:db8:1::1"] }, true],
+    ["link local only", { ...wifi, utun3: ["fe80::1"], en2: ["169.254.1.1"] }, wifi, false],
+    ["virtual interfaces removed", { ...wifi, docker0: ["172.17.0.1"], "br-abc": ["172.18.0.1"],
+      bridge100: ["192.168.64.1"], virbr0: ["192.168.122.1"], veth7: ["10.0.0.2"], vmnet1: ["10.0.0.3"] }, wifi, false],
+  ] as const)("%s", async (_label, before, after, renew) => {
+    const network = addresses(before);
+    const { adapter } = makeAdapter();
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+    const send = () => adapter.prompt({ sessionId, prompt: TEXT("continue") });
+    await send();
+    network.set(after);
+    await send();
+    expect(rt.boots[0].disposed).toBe(renew);
+  });
+
+  it("leaves a failed read alone and keeps each session's last known network", async () => {
+    const network = addresses(wifi);
+    const { adapter } = makeAdapter();
+    const send = (sessionId: string) => adapter.prompt({ sessionId, prompt: TEXT("continue") });
+    const a = (await adapter.newSession({ cwd: "/tmp/proj" })).session.sessionId;
+    await send(a);
+    network.read.mockImplementationOnce(() => { throw new Error("unavailable"); });
+    await send(a);
+    expect(rt.boots[0].disposed).toBe(false);
+    network.set(mobile);
+    const b = (await adapter.newSession({ cwd: "/tmp/proj" })).session.sessionId;
+    await send(b);
+    await send(a);
+    expect(rt.boots[0].disposed).toBe(true);
+    expect(rt.boots[1].disposed).toBe(false);
+  });
+
+  it.each(["terminal", "child turn", "command", "missing history"])("leaves a %s alone", async reason => {
+    const network = addresses(wifi);
+    const { adapter } = makeAdapter();
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+    const send = () => adapter.prompt({ sessionId, prompt: TEXT("continue") });
+    await send();
+    const state = adapter["sessions"].get(sessionId)!;
+    if (reason === "terminal") rt.replies.set("thread/backgroundTerminals/list", { data: [{ processId: "live" }], nextCursor: null });
+    if (reason === "child turn") state.activeTurns.set("child", "running");
+    if (reason === "command") state.backgroundTasks.set("live", {} as never);
+    if (reason === "missing history") rt.replies.set("thread/turns/list", { data: [] });
+    network.set(mobile);
+    await send();
+    expect(rt.boots).toHaveLength(1);
+    expect(rt.boots[0].disposed).toBe(false);
+  });
+
+  it("keeps the runtime when a child finishes during the check and its terminal list is pending", async () => {
+    const network = addresses(wifi);
+    const { adapter } = makeAdapter();
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+    const send = () => adapter.prompt({ sessionId, prompt: TEXT("continue") });
+    await send();
+    network.set(mobile);
+    let release!: () => void;
+    rt.replies.set("thread/turns/list", () => {
+      const child = { threadId: "child", turn: { id: "command", status: "completed" } };
+      rt.replies.set("thread/backgroundTerminals/list", new Promise(resolve => {
+        release = () => resolve({ data: [], nextCursor: null });
+      }));
+      rt.boots[0].notify("turn/started", child);
+      rt.boots[0].notify("turn/completed", child);
+      return { data: [{ id: "saved-turn", status: "completed" }] };
+    });
+    try {
+      await send();
+      expect(rt.boots[0].disposed).toBe(false);
+    } finally { release(); }
+  });
+
+  it("forgets the old network when a restored chat starts fresh", async () => {
+    const network = addresses(wifi);
+    const { adapter } = makeAdapter();
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+    const send = () => adapter.prompt({ sessionId, prompt: TEXT("continue") });
+    await send();
+    rt.resumeFailure = new Error("no rollout found for thread id thread-1");
+    const loaded = await adapter.loadSession({ cwd: "/tmp/proj", sessionId: "thread-1", executionId: sessionId });
+    expect(loaded.resumedFresh).toBe(true);
+    rt.resumeFailure = null;
+    network.set(mobile);
+    await send();
+    expect(rt.boots[1].turns).toEqual([{ threadId: "thread-2" }]);
+    network.set(wifi);
+    await send();
+    expect(rt.boots[2].resumed).toEqual([{ threadId: "thread-2" }]);
+  });
+
+  it("does not send into a fresh thread if the saved one disappears during renewal", async () => {
+    const network = addresses(wifi);
+    const { adapter } = makeAdapter();
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+    const send = () => adapter.prompt({ sessionId, prompt: TEXT("continue") });
+    await send();
+    rt.resumeFailure = new Error("no rollout found for thread id thread-1");
+    network.set(mobile);
+    await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+    expect(rt.boots[1].turns).toHaveLength(0);
+  });
+});
+
 it("retires a finished Local Codex child at thirty minutes and resumes only on send", async () => {
   vi.useFakeTimers();
   try {
@@ -377,7 +739,7 @@ it("retires a finished Local Codex child at thirty minutes and resumes only on s
     await adapter.prompt({ sessionId, prompt: TEXT("next") });
     expect(rt.boots[1].resumed).toEqual([{ threadId: "thread-1" }]);
     expect(rt.boots[1].turns).toEqual([{ threadId: "thread-1" }]);
-    expect(rt.boots[1].nativeResume).toMatchObject({ cwd: "/tmp/proj", threadId: "thread-1" });
+    expect(rt.boots[1].nativeResume).toMatchObject({ excludeTurns: true, cwd: "/tmp/proj", threadId: "thread-1" });
     expect(rt.boots[1].servers).toEqual(rt.boots[0].servers);
     expect(rt.boots[1].nativeTurn).toMatchObject({ model: "gpt-5", effort: "high",
       approvalPolicy: rt.boots[0].nativeTurn!.approvalPolicy, sandboxPolicy: rt.boots[0].nativeTurn!.sandboxPolicy });
@@ -393,6 +755,39 @@ describe("finished Local Codex threads", () => {
     await send();
     return { ...fixture, sessionId, send, child: rt.boots[0]! };
   }
+
+  it.each(["saved-turn", "other"])("checks a rested turn separately when an older server omits the page (%s)", async id => {
+    const { child, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(true);
+    rt.calls.mockClear();
+    rt.replies.set("initialTurnsPage", undefined);
+    rt.replies.set("thread/turns/list", { data: [{ id, status: "completed" }] });
+    if (id === "saved-turn") await send();
+    else await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+    expect(rt.calls).toHaveBeenCalledWith("thread/turns/list", {
+      threadId: "thread-1", limit: 1, sortDirection: "desc", itemsView: "notLoaded",
+    });
+    expect(rt.boots[1].turns).toHaveLength(id === "saved-turn" ? 1 : 0);
+  });
+
+  it("verifies a rested turn on resume without waiting for a second lookup", async () => {
+    const { child, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(true);
+    rt.calls.mockClear();
+    let release!: () => void;
+    rt.replies.set("thread/turns/list", new Promise(resolve => {
+      release = () => resolve({ data: [{ id: "saved-turn", status: "completed" }] });
+    }));
+    const next = send();
+    try {
+      await vi.waitFor(() => expect(rt.boots[1]?.turns).toEqual([{ threadId: "thread-1" }]));
+      expect(rt.boots[1].nativeResume).toMatchObject({ excludeTurns: true,
+        initialTurnsPage: { limit: 1, sortDirection: "desc", itemsView: "notLoaded" } });
+      expect(rt.calls).not.toHaveBeenCalledWith("thread/turns/list", expect.anything());
+    } finally { release(); await next; }
+  });
 
   it.each(["completed", "failed", "interrupted", "child only", "untracked"])(
     "checks the latest parent turn after a child drains (%s)", async ending => {
@@ -428,7 +823,7 @@ describe("finished Local Codex threads", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(child.disposed).toBe(ending === "completed" || ending === "child only");
       if (ending === "completed") {
-        rt.replies.set("thread/turns/list", { data: [{ id: "turn-0", status: "completed" }] });
+        rt.replies.set("initialTurnsPage", { data: [{ id: "turn-0", status: "completed" }] });
         await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
         expect(rt.boots[1].turns).toEqual([]);
       }
@@ -467,7 +862,7 @@ describe("finished Local Codex threads", () => {
     expect(child.disposed).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(child.disposed).toBe(true);
-    rt.replies.set("thread/turns/list", { data: [{ ...turn, status: "failed" }] });
+    rt.replies.set("initialTurnsPage", { data: [{ ...turn, status: "failed" }] });
     await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
     expect(rt.boots[1].turns).toEqual([]);
   });

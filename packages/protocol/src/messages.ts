@@ -220,6 +220,8 @@ export interface WorkspaceResourcesMessage extends BaseMessage {
 export interface DbChangedMessage extends BaseMessage {
   type: "DB_CHANGED";
   kinds: string[];
+  /** A queued edit being undone. Leave all other waiting prompts in place. */
+  undoneEditId?: string;
   reviewDeletion?: import("./code-review-contract").CodeReviewDeletion;
   /** For a "workspaces" change: opaque engine workspace ids whose Git/file
    * state changed. Omitted when the producer cannot identify an exact row
@@ -570,6 +572,8 @@ export interface AgentSteerMessage extends BaseMessage {
   /** Renderer's local user-message id — same contract as
    *  AGENT_PROMPT.userMessageId. */
   userMessageId?: string;
+  /** Local reload only. A missing attempt must never start a new delivery. */
+  receiptOnly?: boolean;
   /** Stable across retries of one steering attempt, new after a queued receipt. */
   attemptId?: string;
 }
@@ -1220,6 +1224,7 @@ export interface WorkspaceErrorMessage extends BaseMessage {
   context?: { archiveInUse: true } | { unpushedHead: string } | {
     /** Submodules with files or commits an archive can't keep. Answer with `confirmedSubmodules`. */
     unsavedSubmodules: string[];
+    archiveLoss?: import("./remote-archive").ArchiveLoss;
   } | {
     /** Local only: GitHub over SSH was blocked and HTTPS can be offered. Answer with `git.githubHttps`. */
     githubHttpsOffer: string;

@@ -734,7 +734,7 @@ public class ChatSender internal constructor(
                         return@here
                     }
                 if (queue[id] != message || stopsBefore != stops) return@here
-                val failed = start(fresh)
+                val failed = start(signs.workspace.value, fresh)
                 if (failed != null) {
                     if (failed.code == "workspace_stopped") {
                         change(mustSave = false) { it.retried(id, false).held() }
@@ -1633,7 +1633,10 @@ public class ChatSender internal constructor(
         if (!saved) return hold(Hold.Busy, SAVE_AGAIN)
         val waking = message.copy(hasWoken = true)
         if (queue.next(isBusy) != waking || sessionDeleted || isHeld || archived) return
-        val failure = start(message.stopCount) ?: return
+        // A failed start can arrive during the save. Only a tap on Retry may ask for recovery.
+        val workspace = signs.workspace.value
+        if (workspace?.state?.known == WorkspaceState.Failed) return look()
+        val failure = start(workspace, message.stopCount) ?: return
         when {
             failure.code == "workspace_stopped" -> {
                 pause()
@@ -1852,8 +1855,10 @@ public class ChatSender internal constructor(
         }
 
     /** Null when it starts. */
-    private suspend fun start(count: String? = null): CloudFailure? {
-        val workspace = signs.workspace.value
+    private suspend fun start(
+        workspace: Workspace?,
+        count: String?,
+    ): CloudFailure? {
         val isRecovery = workspace?.state?.known == WorkspaceState.Failed && workspace.recoverable == true
         isStarting = true
         workspaceBefore = workspace

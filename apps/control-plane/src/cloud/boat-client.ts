@@ -129,6 +129,13 @@ export class BoatBootPendingError extends CloudProviderError {
   }
 }
 
+/** Boat says the machine is stopped or in error, not still booting. */
+export class BoatNotReadyError extends CloudProviderError {
+  constructor(options?: { retryAfterMs?: number }) {
+    super("provider_request_failed", "Boat API request did not succeed", false, { ...options, httpStatus: 409 });
+  }
+}
+
 /** Boat deleted the disk of a sandbox that stayed stopped for 14 days, so it
  * can never be resumed or forked. The public code is unchanged; a caller that
  * knows the allocation decides what the loss means. */
@@ -267,7 +274,23 @@ export class BoatApiClient {
           (!/^\/snapshots\/[A-Za-z0-9_-]{1,160}\/tree$/.test(path) || (input.method ?? "GET") !== "GET")))
       throw new Error("Invalid Boat response limit");
     const preview = this.options.preview;
+    // Only the preview gateway still uses the former snapshot route.
+    const route = preview ? path.replace(/^\/saved-snapshots(?=\/|\?|$)/, "/named-snapshots") : path;
     const base = preview ? "https://internal.zeros.build/dev-boat/v1" : "https://boat.dev/api/v1";
+    // The preview gateway sets the environment and labels itself and rejects those fields.
+    if (preview && input.body && typeof input.body === "object") {
+      const body = { ...input.body } as Record<string, unknown>;
+      if (input.method === "POST" && (path === "/sandboxes" || /^\/sandboxes\/[^/]+\/fork$/.test(path))) {
+        delete body.noEnv;
+        delete body.keepFiles;
+        delete body.labels;
+        input = { ...input, body };
+      } else if (input.method === "PATCH" && /^\/sandboxes\/[^/]+$/.test(path) && "labels" in body) {
+        delete body.labels;
+        if (Object.keys(body).length === 0) return { ok: true };
+        input = { ...input, body };
+      }
+    }
     const headers = new Headers({
       ...(preview && { "x-zeros-preview-id": preview.id }),
       authorization: `Bearer ${preview ? preview.proof : this.options.apiKey}`,
@@ -291,7 +314,7 @@ export class BoatApiClient {
       ...(input.signal ? [input.signal] : []),
     ]);
     try {
-      const response = await this.fetcher(base + path, {
+      const response = await this.fetcher(base + route, {
         method: input.method ?? "GET",
         headers,
         redirect: "error",
@@ -340,10 +363,7 @@ export class BoatApiClient {
           (response.status === 429 && !trialBudgetExhausted) ||
           response.status === 408 ||
           response.status >= 500 ||
-          (response.status === 409 &&
-            ["idempotency_in_progress", "boat_restoring", "boat_starting", "sandbox_starting"].includes(
-              String(value?.code),
-            ));
+          (response.status === 409 && value?.code === "idempotency_in_progress");
         const code =
           response.status === 404
             ? "provider_not_found"
@@ -356,14 +376,28 @@ export class BoatApiClient {
                   : "provider_request_failed";
         const wait = retryAfterMs(response, value);
         const retryOptions = { httpStatus: response.status, ...(wait !== undefined ? { retryAfterMs: wait } : {}) };
+        if (path === "/saved-snapshots" && input.method === "POST") {
+          if (response.status === 402 && value?.code === "credit_required")
+            throw new CloudProviderError("computer_snapshot_credit_required", "Boat snapshot credit required", false, retryOptions);
+          if (response.status === 403 && value?.code === "plan_required")
+            throw new CloudProviderError("computer_snapshot_plan_required", "Boat snapshot plan required", false, retryOptions);
+          if (response.status === 409 && value?.code === "save_in_progress")
+            throw new CloudProviderError("computer_snapshot_save_in_progress", "Boat snapshot save in progress", false, retryOptions);
+        }
         if (response.status === 409 && ["boat_restoring", "boat_starting", "sandbox_starting"].includes(String(value?.code)))
           throw new BoatBootPendingError(retryOptions);
+        // Commands wait for Boat to finish preparing a noEnv machine.
+        if (response.status === 409 && value?.code === "sandbox_securing") throw new BoatBootPendingError(retryOptions);
+        if (response.status === 409 && value?.code === "sandbox_not_ready") throw new BoatNotReadyError(retryOptions);
         if (response.status === 409 && value?.code === "snapshot_data_expired") throw new BoatSnapshotExpiredError();
         if (response.status === 409 && value?.code === "fork_failed" && input.method === "POST" && /^\/sandboxes\/[A-Za-z0-9_-]+\/fork$/.test(path))
           throw new BoatForkRefusedError();
-        const createRefusal = (path === "/sandboxes" || /^\/sandboxes\/[A-Za-z0-9_-]+\/fork$/.test(path)) &&
-          input.method === "POST" && Boolean(input.idempotencyKey) && response.status === 429;
-        const assessment = createRefusal ? assessCreateRefusal(value) : null;
+        const allocation = (path === "/sandboxes" || /^\/sandboxes\/[A-Za-z0-9_-]+\/fork$/.test(path)) &&
+          input.method === "POST" && Boolean(input.idempotencyKey);
+        // A prior request under this key might already have succeeded. Never treat this as a refusal.
+        if (allocation && response.status === 409 && value?.code === "idempotency_key_reused")
+          throw new CloudProviderError("provider_idempotency_conflict", "Boat request differs from an earlier attempt", true, retryOptions);
+        const assessment = allocation && response.status === 429 ? assessCreateRefusal(value) : null;
         if (assessment?.code) throw new BoatCreateRejectedError(code, retryable, assessment.code, retryOptions);
         if (assessment) this.reportUncertifiedRefusal(value, assessment.reasons);
         throw new CloudProviderError(

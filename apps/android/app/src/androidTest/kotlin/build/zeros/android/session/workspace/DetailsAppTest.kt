@@ -34,6 +34,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.runner.intent.IntentStubberRegistry
@@ -211,6 +212,25 @@ class DetailsAppTest {
     }
 
     // The details.
+
+    @Test
+    fun connectedToolsAreForViewersButNotArchivedWorkspaces() {
+        open()
+        openDetails()
+        tap("Archive")
+        waitFor("Archived")
+        openMenu()
+        waitFor("Unarchive")
+        text("Connected tools").assertDoesNotExist()
+        compose.pressBack()
+        waitWithout(MENU_ROW)
+        compose.pressBack()
+
+        enter(app.cloud.viewOnly)
+        waitFor("View only")
+        openMenu()
+        text("Connected tools").assertIsDisplayed()
+    }
 
     @Test
     fun sessionExtrasKeepsKnownToolsWhenTheWorkspaceSleeps() {
@@ -747,6 +767,12 @@ class DetailsAppTest {
         val names = listOf("withso/payments-infrastructure-europe", "withso/payments-infrastructure-asia")
         failures(names)
         save("session-136-similar")
+        val short = line("zeros · pnpm install").fetchSemanticsNode()
+        val long = text(names.first().substringAfter('/')).fetchSemanticsNode()
+        with(short.layoutInfo.density) {
+            assertEquals(58.dp.roundToPx(), short.layoutInfo.parentInfo!!.height)
+            assertEquals(long.boundsInRoot.height.toInt() + 2 * 8.dp.roundToPx(), long.layoutInfo.parentInfo!!.height)
+        }
         for (name in names) {
             text(name.substringAfter('/')).assertIsDisplayed()
             button("Show, $name").assertIsDisplayed()

@@ -14,6 +14,7 @@ import type {
 import { SIDEBAR_AGENT_STATUS_FILTERS, SIDEBAR_PR_FILTERS, SIDEBAR_VIEW_DEFAULTS } from "../state/sidebar-list-preferences";
 import { workspacePrTone } from "./workspace-glyph";
 import { reconcileSetupFailureAcknowledgements } from "../state/setup-failure-acknowledgements";
+import type { StatusNote } from "../state/status-note";
 
 /** What the sidebar knows about a workspace's chats, read once for the list. */
 export interface SidebarWorkspaceSignal {
@@ -21,6 +22,8 @@ export interface SidebarWorkspaceSignal {
   working: boolean;
   unread: boolean;
   draft: boolean;
+  /** A queued message is being changed. Only the row says so; it is no status to filter by. */
+  editing?: boolean;
   /** "Setup failed" still shows (not yet acknowledged). Absent: read the
    *  workspace's own setupState. */
   setupFailed?: boolean;
@@ -28,6 +31,8 @@ export interface SidebarWorkspaceSignal {
   cloudError?: boolean;
   /** A chat has a cloud send this Mac still holds (cloudSendInFlight): a stopped machine stays working for it. */
   sending?: boolean;
+  /** Its agent's own words. Absent: none, or an engine or worker that doesn't send them. */
+  note?: StatusNote;
 }
 
 export const NO_SIGNAL: SidebarWorkspaceSignal = Object.freeze({ awaiting: null, working: false, unread: false, draft: false });
@@ -84,7 +89,7 @@ export function observeSidebarSetupFailures(args: {
  * nothing is working. */
 export function agentStatusOf(workspace: Workspace, signal: SidebarWorkspaceSignal = NO_SIGNAL): SidebarAgentStatusFilter {
   if (signal.setupFailed ?? workspace.setupState === "failed") return "needs-you";
-  if (signal.cloudError || signal.awaiting) return "needs-you";
+  if (signal.cloudError || signal.awaiting || signal.note?.waiting) return "needs-you";
   if (signal.working) return "working";
   if (signal.unread) return "needs-you";
   return "idle";

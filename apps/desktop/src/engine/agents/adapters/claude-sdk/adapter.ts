@@ -71,6 +71,7 @@ import * as path from "node:path";
 import { personalRepoRoot } from "../../../settings/personal-repo";
 import { readClaudeConnectors, readClaudeDiscovery } from "./extensions";
 import { homedir } from "node:os";
+import { networkChanged, readSessionNetwork, type SessionNetwork } from "../shared/session-network";
 
 import {
   query,
@@ -839,6 +840,7 @@ interface SdkSession {
   idleTeardownTimer: ReturnType<typeof setTimeout> | null;
   /** Start of the current uninterrupted eligible-idle interval. */
   idleSince: number | null;
+  lastNetwork?: SessionNetwork;
   /** prompt() calls admitted but not fully unwound, including boundary waits. */
   pendingPromptCalls: number;
   /** Locally queued turnless runs (currently /compact) awaiting a result. */
@@ -1602,7 +1604,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
    * wake-ups, queued input, provider-owned work, and approval/question gates
    * keep the process alive. A conversation needs a resumable SDK id; an empty
    * control connection opened by Tools can be discarded without losing input. */
-  private canDetachIdleQuery(state: SdkSession): boolean {
+  private canDetachIdleQuery(state: SdkSession, reservedPrompts = 0): boolean {
     return Boolean(
       !state.disposed &&
       state.query &&
@@ -1610,7 +1612,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       (state.claudeSessionId || !state.sawFirstTurnOutput) &&
       state.turn === null &&
       state.turnIdle === null &&
-      state.pendingPromptCalls === 0 &&
+      state.pendingPromptCalls === reservedPrompts &&
       state.turnlessRunsPending === 0 &&
       !state.providerRunActive &&
       state.scheduledWakeupStop === null &&
@@ -1793,6 +1795,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           response: { stopReason: "cancelled" } as PromptResponse,
         };
       }
+      const network = readSessionNetwork();
+      if (state.claudeSessionId && networkChanged(state.lastNetwork, network) && this.canDetachIdleQuery(state, 1))
+        this.detachIdleQuery(state);
       this.ensureQuery(state);
 
       const review = opts.prompt.length === 1 && opts.prompt[0]?.type === "text" && opts.prompt[0].text.trim() === "/review"
@@ -1868,6 +1873,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           uuid: userMessageUuid,
         } as SDKUserMessage);
         const { stopReason, usage, apiDurationMs } = await turn.promise;
+        if (network && stopReason === "end_turn") state.lastNetwork = network;
         // Prefer the session's configured model. Claude's perModel list is
         // sorted priciest-first for the usage popover and can lead with an
         // expensive subagent/fallback instead of the foreground turn model.
@@ -1957,6 +1963,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       }
     }
     state.pendingRestart = false;
+    state.lastNetwork = undefined;
     this.finishPendingSteers(state, "interrupted");
     state.queryCapabilities.clear();
     state.turnlessRunsPending = 0;
@@ -2911,7 +2918,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     return true;
   }
 
-  async cancel(opts: { sessionId: string }): Promise<void> {
+  async cancel(opts: { sessionId: string; foregroundPrompt?: boolean }): Promise<void> {
     const state = this.sessions.get(opts.sessionId);
     if (!state) return;
     this.markSessionBusy(state);
@@ -2919,7 +2926,15 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     state.cancelRequested = true;
     state.cancelSeq += 1;
     state.pendingModelControlStop?.();
-    state.translator.endActivity();
+    const supportsQueueCancellation = state.queryCapabilities.has(
+      "interrupt_cancel_queued_v1",
+    );
+    // A successful interrupt keeps the query and its shell processes alive.
+    // If the receipt fails, detachIdleQuery ends the remaining commands too.
+    state.translator.endActivity({
+      keepCommands: !this.ctx.onHost && !!state.query && supportsQueueCancellation &&
+        (!!state.turn || state.pendingPromptCalls > 0 || opts.foregroundPrompt === true),
+    });
     // Release any OPEN permission gate so a turn blocked inside canUseTool
     // unwinds immediately. interrupt() alone does NOT reliably cancel an
     // outstanding can_use_tool control request (the per-tool AbortSignal is
@@ -2948,9 +2963,6 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     }
     const query = state.query;
     const cancelSeq = state.cancelSeq;
-    const supportsQueueCancellation = state.queryCapabilities.has(
-      "interrupt_cancel_queued_v1",
-    );
     const operation = (async () => {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -3727,6 +3739,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         // rule survives across chats/CLI AND the session stops re-prompting.
         // "Allow once"/"Allow for this chat" just allow. Cancelled / unknown /
         // timeout / abort → deny.
+        const unanswered = () => finish({ behavior: "deny", message: "Nobody answered." });
         const settle = (response: RequestPermissionResponse) => {
           const outcome = (
             response as { outcome?: { outcome?: string; optionId?: string } }
@@ -3736,7 +3749,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           // Validate at the adapter too: a stale renderer choice must not
           // restore a broader grant that this particular ask never offered.
           if (!request.options.some((option) => option.optionId === optionId)) {
-            deny();
+            unanswered();
             return;
           }
           if (optionId === "allow_project") {
@@ -3746,26 +3759,20 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             if (toolName === "ExitPlanMode") state.planApprovedAt = Date.now();
             allow();
           } else {
+            if (optionId === "reject_once") state.translator.noteCommandDenied(options.toolUseID, this.ctx.onHost);
             deny();
           }
         };
-
-        // Auto-deny if the user never answers (window closed / dropped UI)
-        // so a tool call can't block the turn forever.
-        const timer = setTimeout(() => {
-          if (!state.pendingPermissions.has(permissionId)) return;
-          state.pendingPermissions.delete(permissionId);
-          deny();
-        }, PERMISSION_RESPONSE_TIMEOUT_MS);
-        timer.unref?.();
 
         // If the whole query aborts (cancel/dispose) while we're waiting,
         // release the gate so the SDK can unwind.
         const onAbort = () => {
           if (!state.pendingPermissions.has(permissionId)) return;
           state.pendingPermissions.delete(permissionId);
-          deny();
+          unanswered();
         };
+        const timer = this.ctx.onHost ? setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS) : undefined;
+        timer?.unref?.();
         options.signal.addEventListener("abort", onAbort, { once: true });
 
         state.pendingPermissions.set(permissionId, Object.assign(settle, { requiresExplicitApproval: requiresExplicitApproval || toolName === "ExitPlanMode" }));
@@ -3866,9 +3873,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           behavior: "deny",
           message: "User denied this browser action.",
         });
+      const unanswered = () => finish({ behavior: "deny", message: "Nobody answered." });
       const settle = (response: RequestPermissionResponse) => {
         const outcome = response.outcome;
-        if (outcome.outcome !== "selected") return deny();
+        if (outcome.outcome !== "selected") return unanswered();
         if (outcome.optionId === "allow_once") {
           return finish({ behavior: "allow", updatedInput: input });
         }
@@ -3881,17 +3889,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         }
         deny();
       };
-      const timer = setTimeout(() => {
-        if (!state.pendingPermissions.has(permissionId)) return;
-        state.pendingPermissions.delete(permissionId);
-        deny();
-      }, PERMISSION_RESPONSE_TIMEOUT_MS);
-      timer.unref?.();
       const onAbort = () => {
         if (!state.pendingPermissions.has(permissionId)) return;
         state.pendingPermissions.delete(permissionId);
-        deny();
+        unanswered();
       };
+      const timer = this.ctx.onHost ? setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS) : undefined;
+      timer?.unref?.();
       options.signal.addEventListener("abort", onAbort, { once: true });
       state.pendingPermissions.set(permissionId, Object.assign(settle, { requiresExplicitApproval }));
       if (options.signal.aborted) {
@@ -4118,18 +4122,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         );
         resolve(result);
       };
-      const timer = setTimeout(() => {
-        if (!state.pendingPermissions.has(permissionId)) return;
-        state.pendingPermissions.delete(permissionId);
-        finish({ behavior: "cancelled" });
-      }, PERMISSION_RESPONSE_TIMEOUT_MS);
-      timer.unref?.();
       const onAbort = () => {
         if (!state.pendingPermissions.has(permissionId)) return;
         state.pendingPermissions.delete(permissionId);
         clearTimeout(timer);
         finish({ behavior: "cancelled" });
       };
+      const timer = this.ctx.onHost ? setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS) : undefined;
+      timer?.unref?.();
       signal?.addEventListener("abort", onAbort, { once: true });
       state.pendingPermissions.set(permissionId, (response) => {
         clearTimeout(timer);

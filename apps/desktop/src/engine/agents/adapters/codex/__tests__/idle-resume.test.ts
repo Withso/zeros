@@ -1,14 +1,15 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { addresses } from "../../shared/__tests__/network-fixture";
 import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { CodexAppServerAdapter } from "../app-server-adapter";
 
 it.skipIf(process.platform === "win32" || process.env.CODEX_TEST === "0").each(
-  ["finished", "loaded", "stop", "stop after answer", "error"],
+  ["finished", "network", "loaded", "archived", "stop", "stop after answer", "error"],
 )(
   "checks durable Local retirement in the bundled Codex (%s)", async ending => {
     const root = await realpath(await mkdtemp(path.join(tmpdir(), "zeros-idle-codex-")));
@@ -46,6 +47,7 @@ it.skipIf(process.platform === "win32" || process.env.CODEX_TEST === "0").each(
         response.end();
       });
     });
+    const network = ending === "network" ? addresses({ en0: ["192.0.2.1"] }) : undefined;
     const clocks = new LocalRuntimeClocks();
     const arm = vi.spyOn(clocks, "arm");
     vi.stubEnv("ZEROS_DATA_DIR", path.join(root, "data"));
@@ -78,11 +80,29 @@ supports_websockets=false
       let before = adapter["sessions"].get(sessionId)!;
       expect(before.runtime.binarySource.source).toBe("bundled");
       if (ending !== "stop") expect(await send("first")).toMatchObject({ stopReason: "end_turn" });
-      if (ending === "loaded") {
+      if (ending === "loaded" || ending === "archived") {
+        if (ending === "archived") {
+          await before.runtime.request("thread/archive", { threadId: before.threadId });
+          await adapter.disposeSession(sessionId);
+        } else {
+          const { thread } = await before.runtime.request<{ thread: { path: string } }>(
+            "thread/read", { threadId: before.threadId, includeTurns: false });
+          await adapter.disposeSession(sessionId);
+          // Enlarge the displayed transcript without changing the model input.
+          const lines = (await readFile(thread.path, "utf8")).split("\n");
+          const index = lines.findIndex(line => line.includes('"item_completed"') && line.includes(marker));
+          expect(index).toBeGreaterThan(-1);
+          const padding = "x".repeat(64 * 1024);
+          lines.splice(index, 0, ...Array.from({ length: 144 }, (_, i) =>
+            lines[index].replace("msg_1", `previous-${i}`).replace(marker, padding)));
+          await writeFile(thread.path, lines.map((line, i) => line.replace(/"ordinal":\d+/, `"ordinal":${i}`)).join("\n"));
+        }
+        const originalId = before.threadId;
         arm.mockClear();
-        await adapter.disposeSession(sessionId);
         await adapter.loadSession({ ...options, sessionId: before.threadId, executionId: sessionId });
         before = adapter["sessions"].get(sessionId)!;
+        expect(before.threadId).toBe(originalId);
+        await vi.waitFor(() => expect(arm).toHaveBeenCalled(), { timeout: 10_000 });
       } else if (ending.startsWith("stop")) {
         arm.mockClear();
         const pending = send(stoppedInput);
@@ -100,17 +120,21 @@ supports_websockets=false
         return;
       }
       expect(arm).toHaveBeenCalled();
-      const [id, eligible, confirm, retire] = arm.mock.calls.at(-1)!;
-      const now = Date.now;
-      const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 1_800_000);
-      try {
-        await vi.waitFor(() => expect(eligible()).toBe(true), { timeout: 10_000 });
-        expect(await confirm()).toBe(true);
-        expect(eligible()).toBe(true);
-      } finally { clock.mockRestore(); }
-      clocks.cancel(id);
-      retire();
-      await before.idleStop;
+      if (network) {
+        network.set({ en0: ["198.51.100.1"] });
+      } else {
+        const [id, eligible, confirm, retire] = arm.mock.calls.at(-1)!;
+        const now = Date.now;
+        const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 1_800_000);
+        try {
+          await vi.waitFor(() => expect(eligible()).toBe(true), { timeout: 10_000 });
+          expect(await confirm()).toBe(true);
+          expect(eligible()).toBe(true);
+        } finally { clock.mockRestore(); }
+        clocks.cancel(id);
+        retire();
+        await before.idleStop;
+      }
       expect(await send("follow-up")).toMatchObject({ stopReason: "end_turn" });
       const after = adapter["sessions"].get(sessionId)!;
       expect(after.runtime).not.toBe(before.runtime);

@@ -22,7 +22,7 @@ import { forgetAdoptedWorktree, recordAdoptedWorktree } from "./adopted-worktree
 import {
   isGitErrorShape,
   isWorkspaceOpStillRunning,
-  workspaceArchive,
+  workspaceArchive, workspaceArchiveCheck,
   workspaceDelete,
   workspaceGet,
   workspaceLifecycleStatus,
@@ -69,8 +69,8 @@ import {
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { openRemoteWorkspace, readRemoteWorkspace } from "../features/remote-hosts/open-remote-workspace";
 import { workingThere } from "../features/remote-hosts/remote-chat-words";
-import type { RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
-import { archiveRemoteWorkspace, ownRemoteAgentWorks, RemoteArchiveAsks, RemoteArchiveOpen, restoreRemoteWorkspace } from "./remote-archive";
+import { ArchiveLossSchema, type ArchiveLoss, type RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
+import { archiveRemoteWorkspace, ownRemoteAgentWorks, RemoteArchiveAsks, RemoteArchiveOpen, RemoteArchiveUnchecked, restoreRemoteWorkspace } from "./remote-archive";
 import { isRemoteDestinationValue } from "./remote-destination";
 import { openRemoteWorkspaceKeys } from "./remote-workspace-catalog";
 import {
@@ -83,6 +83,7 @@ import {
   commitWorkspaceArchived,
   commitWorkspaceDeleted,
   commitWorkspaceRestored,
+  commitReconnectedRepository,
   notifyWorkspacesChanged,
   peekArchivedWorkspaces,
   peekLiveWorkspaceUnion,
@@ -140,6 +141,19 @@ function toastWorkspaceFailure(title: string, err: unknown, workspace: Workspace
     description: failure.summary,
     details: failure.detail,
   });
+}
+
+export function finishRepositoryRepair(original: Workspace, result: import("../platform/git").ReconnectedRepository): void {
+  const from = original.repoRoot;
+  const to = result.project.repoRoot;
+  unstable_batchedUpdates(() => {
+    moveChatPaneFolder(from, to, from);
+    useWorkspaceStore.getState().dispatch({
+      type: "MOVE_WORKSPACE_UI_STATE", fromFolder: from, toFolder: to, repoRoot: from,
+    });
+    commitReconnectedRepository(original, result);
+  });
+  toast.success(result.count === 1 ? "1 workspace works again" : `${result.count} workspaces work again`);
 }
 
 type Dispatch = ReturnType<typeof useWorkspaceDispatch>;
@@ -536,6 +550,8 @@ interface ArchiveFeedbackOptions {
   onDeferred?: () => void;
   confirmedUnpushedHead?: string;
   confirmedSubmodules?: string[];
+  confirmedLoss?: ArchiveLoss;
+  allowUnchecked?: boolean;
   /** What another computer asked, and the person said yes to. */
   confirmed?: string[];
   mergedPullRequest?: { number: number; head: string };
@@ -698,17 +714,15 @@ export async function archiveWorkspaceWithFeedback(
   if (running && workspace.placement === "remote") running.restoreOpts?.onSettled?.();
   Object.assign(flight, { desired: "archived", dispatch, opts });
   archiveFlights.set(workspace.id, flight);
-  if (!opts?.mergedPullRequest) {
-    // Its tab closes first, so the view lands on the neighbouring tab rather
-    // than wherever repointViewIfActive would go. Undo brings both back.
+  const present = opts?.mergedPullRequest ? undefined : () => {
     const wasOpen = workspaceIsOpen(workspace);
     const reopenTabs = closeShellTabsForWorkspace(workspace.path);
     showArchivedToast(workspace, reopenTabs, wasOpen);
     leaveArchiving(workspace, flight, reopenTabs, wasOpen);
-  }
-  // Archived again after an Unarchive the operation has not caught up with:
-  // that operation carries it on.
-  if (!running) await runArchive(workspace, dispatch);
+  };
+  // A running Unarchive already owns the operation.
+  if (running) present?.();
+  else await runArchive(workspace, dispatch, present);
 }
 
 /** The click publishes its complete destination before yielding to I/O. Keep
@@ -784,12 +798,13 @@ function shownArchivedToastId(workspaceId: string): string | undefined {
   return toast.isShown(id) ? id : undefined;
 }
 
+const questions = new Map<string, (replacing?: boolean) => void>();
+
 /** Ask before archiving again, unless the user has undone the archive. */
 function askToArchive(
   workspace: Workspace,
-  name: string,
   title: string,
-  description: string,
+  description: string | undefined,
   actions: (again: (opts: ArchiveFeedbackOptions) => void, cancel: () => void) => ReactNode,
 ): void {
   const flight = archiveFlights.get(workspace.id);
@@ -797,34 +812,47 @@ function askToArchive(
   const shared = undone ? undefined : shownArchivedToastId(workspace.id);
   settleArchiveLive(workspace, null, shared);
   if (undone) return;
-  const id = shared ?? `archive-${name}-${workspace.id}`;
+  const id = shared ?? `archive-question-${workspace.id}`;
+  const dismiss = (replacing = false) => {
+    if (questions.get(workspace.id) !== dismiss) return;
+    questions.delete(workspace.id);
+    if (!shared || !replacing) toast.dismiss(id);
+  };
+  questions.set(workspace.id, dismiss);
   toast.info(title, {
-    id,
-    description,
-    duration: Infinity,
+    id, description, duration: Infinity,
+    onDismiss: () => { if (questions.get(workspace.id) === dismiss) questions.delete(workspace.id); },
     actions: actions((opts) => {
-      // The next Archived toast replaces a shared one; dismissing it first
-      // would take that toast along.
-      if (!shared) toast.dismiss(id);
+      if (questions.get(workspace.id) !== dismiss) return;
+      dismiss(true);
       void archiveWorkspaceWithFeedback(workspace, flight?.dispatch ?? useWorkspaceStore.getState().dispatch, { ...flight?.opts, ...opts });
-    }, () => toast.dismiss(id)),
+    }, () => dismiss()),
   });
 }
 
-function askAboutSubmodules(workspace: Workspace, first: string, more: number, yes: ArchiveFeedbackOptions): void {
-  askToArchive(
-    workspace,
-    "submodules",
-    `Archive workspace with unsaved work in ${first}${more ? ` and ${more} more` : ""}?`,
-    `An archive of "${workspaceDisplayLabel(workspace)}" can't keep files or commits that exist only in a submodule.`,
-    (again) => createElement(Button, { variant: "primary", onClick: () => again(yes) }, "Archive anyway"),
-  );
+function askAboutLoss(workspace: Workspace, first: string | undefined, more: number, yes: ArchiveFeedbackOptions, loss?: ArchiveLoss): void {
+  const { files = 0, commits = 0, unreadable = 0, unchecked = 0 } = loss ?? {};
+  const folders = more + 1 - unreadable;
+  const name = folders > 1 ? `${folders} folders` : first;
+  const count = (n: number, noun: string) => n ? `${n} ${noun}${n === 1 ? "" : "s"}` : "";
+  let title = "Archive without checking for unsaved work?";
+  let description;
+  if (first && !folders) {
+    title = `Archive without ${more ? count(unreadable, "file") : first}?`;
+    description = more ? "Zeros can’t read these files." : "Zeros can’t read this file.";
+  } else if (first) {
+    title = unchecked ? `Archive without checking ${name}?` : `Archive with unsaved work in ${name}?`;
+    const what = [count(files + unreadable, "file"), count(commits, "commit")].filter(Boolean).join(" and ");
+    if (what) description = `${what} would be lost.`;
+    else if (unchecked) description = `Unsaved work in ${more ? "them" : "it"} could be lost.`;
+  }
+  askToArchive(workspace, title, description,
+    (again) => createElement(Button, { variant: "primary", onClick: () => again(yes) }, "Archive anyway"));
 }
 
 function askAboutBranch(workspace: Workspace, kept: string, yes: ArchiveFeedbackOptions): void {
   askToArchive(
     workspace,
-    "branch",
     "Archive workspace with unpushed commits?",
     `"${workspaceDisplayLabel(workspace)}" has unpushed commits. ${kept}`,
     (again) => createElement(Fragment, null,
@@ -836,9 +864,9 @@ function askAboutBranch(workspace: Workspace, kept: string, yes: ArchiveFeedback
 /** A computer takes a yes by the name of its question, and forgets none of them until the workspace is archived. */
 function askAsThatComputer(workspace: Workspace, question: RemoteArchiveQuestion, before: readonly string[] = []): void {
   const yes = { confirmed: [...before, question.confirm].slice(-MOST_CONFIRMED) };
-  if (question.kind === "submodules") askAboutSubmodules(workspace, question.names[0]!, question.names.length - 1 + question.more, yes);
+  if (question.kind === "submodules") askAboutLoss(workspace, question.names[0]!, question.names.length - 1 + question.more, yes, question.loss);
   else if (question.kind === "unpushed") askAboutBranch(workspace, "The archive keeps a recovery snapshot on that computer.", yes);
-  else askToArchive(workspace, "people", `${workingThere(question.people)} Archive anyway?`, `Archiving "${workspaceDisplayLabel(workspace)}" ends that work.`,
+  else askToArchive(workspace, `${workingThere(question.people)} Archive anyway?`, `Archiving "${workspaceDisplayLabel(workspace)}" ends that work.`,
     (again, cancel) => createElement(Fragment, null,
       createElement(Button, { variant: "secondary", onClick: cancel }, "Cancel"),
       createElement(Button, { variant: "primary", onClick: () => again(yes) }, "Archive")));
@@ -859,17 +887,26 @@ function workspaceIsOpen(workspace: Workspace): boolean {
   return !!activeFolder && workspaceOwnsFolder(workspace, activeFolder, loadProjects());
 }
 
-async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<void> {
+async function runArchive(workspace: Workspace, dispatch: Dispatch, present?: () => void): Promise<void> {
   const opts = archiveFlights.get(workspace.id)?.opts;
   try {
-    const result: Awaited<ReturnType<typeof archiveRemoteWorkspace>> = workspace.placement === "remote" ? await archiveRemoteWorkspace(workspace, opts) : await workspaceArchive({
+    questions.get(workspace.id)?.(!!present);
+    const args = {
       ...(opts?.keepBranch ? { keepBranch: true } : {}),
       ...(opts?.confirmedUnpushedHead ? { confirmedUnpushedHead: opts.confirmedUnpushedHead } : {}),
+      ...(opts?.confirmedLoss && { confirmedLoss: opts.confirmedLoss }),
       ...(opts?.confirmedSubmodules ? { confirmedSubmodules: opts.confirmedSubmodules } : {}),
       ...(opts?.mergedPullRequest ? { mergedPullRequest: { ...opts.mergedPullRequest, branch: workspace.branch } } : {}),
       workspaceId: workspace.id,
       stashUncommitted: true,
-    });
+    };
+    if (workspace.placement !== "remote") {
+      const check = present && workspace.placement !== "cloud" && workspaceArchiveCheck(args);
+      if (check) await check;
+      present?.();
+    }
+    const result: Awaited<ReturnType<typeof archiveRemoteWorkspace>> = workspace.placement === "remote"
+      ? await archiveRemoteWorkspace(workspace, opts, present) : await workspaceArchive(args);
     const archivedWorkspace: Workspace = result.workspace ?? {
       ...workspace,
       archivedAt: result.archivedAt,
@@ -890,6 +927,10 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
         result.script === "failed" ? undefined : { description: "You can't run scripts in that workspace." });
     }
   } catch (err) {
+    if (err instanceof RemoteArchiveUnchecked) {
+      askAboutLoss(workspace, undefined, 0, { allowUnchecked: true });
+      return;
+    }
     if (err instanceof RemoteArchiveAsks) {
       askAsThatComputer(workspace, err.question, opts?.confirmed);
       return;
@@ -901,7 +942,8 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
     }
     const submodules = isGitErrorShape(err) ? err.context?.unsavedSubmodules : null;
     if (Array.isArray(submodules) && submodules.length) {
-      askAboutSubmodules(workspace, submodules[0] as string, submodules.length - 1, { confirmedSubmodules: submodules as string[] });
+      const loss = isGitErrorShape(err) ? ArchiveLossSchema.safeParse(err.context?.archiveLoss).data : undefined;
+      askAboutLoss(workspace, submodules[0] as string, submodules.length - 1, { confirmedSubmodules: submodules as string[], confirmedLoss: loss }, loss);
       return;
     }
     const head = isGitErrorShape(err) ? err.context?.unpushedHead : null;

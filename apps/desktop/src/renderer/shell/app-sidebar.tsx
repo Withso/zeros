@@ -69,7 +69,7 @@ import { sidebarGroupingId, sidebarGroupOrderAfterMove, sidebarProjectionArgs } 
 import { SECTIONS_MOVE_LIST, SidebarReorderList, type SidebarMovable, type SidebarPlace } from "./sidebar-reorder-list";
 import { SIDEBAR_ROW_HELD_CLS, SIDEBAR_ROW_OVER_CLS, sidebarRowPlaces, useSidebarRowDrag } from "./sidebar-row-drag";
 import { useSidebarStatusAnnouncement } from "./sidebar-status-announcer";
-import { sidebarRowStatus } from "./sidebar-workspace-row-meta";
+import { sidebarRowStatus, sidebarStatusText } from "./sidebar-workspace-row-meta";
 import { getPrIslandKind, usePrIslandKindsVersion } from "./pr/pr-island-state-store";
 import { CONTROL_PLANE_URL } from "../features/team/control-plane";
 import { useArchiveWorkspace } from "../state/archive-actions";
@@ -762,9 +762,11 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       cloudStatus: signal.cloudError ? "error" : null,
       awaiting: signal.awaiting,
       working: signal.working,
+      editing: signal.editing,
       unread: signal.unread,
+      note: signal.note,
     });
-    return [{ id: workspace.id, label: workspaceLabel(workspace), status: status?.label ?? null }];
+    return [{ id: workspace.id, label: workspaceLabel(workspace), status: status && sidebarStatusText(status) }];
   }), [hidden, navigableWorkspaces, parentIds, signalOfWorkspace]);
   const statusAnnouncement = useSidebarStatusAnnouncement(announcedRows);
   // Repository filtering also bounds Back/Forward destinations; collapse does

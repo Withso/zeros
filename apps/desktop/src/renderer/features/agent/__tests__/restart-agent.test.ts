@@ -7,9 +7,10 @@ import { legacyProviderBinding } from "@zeros/protocol/identities";
 import { isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import type { ChatThread } from "../../../state/store";
 import { useWorkspaceStore } from "../../../state/workspace-store";
-import { backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "../background-task-state";
+import { backgroundBlocksPrompt, hasBackgroundAgentWork, hasRunningBackgroundCommand, loadedBackgroundTaskState } from "../background-task-state";
 import { classifyRpcError } from "../../../platform/bridge/failure";
 import { closeActivityForSession, closeRouteForSession } from "../session-close-lifecycle";
+import { beginQueuedEdit, endQueuedEdit } from "../queued-edits";
 import { QueueHolds, SendQueue } from "../send-queue";
 import * as admission from "../session-admission-policy";
 import * as lifecycle from "../session-reload-lifecycle";
@@ -56,14 +57,14 @@ function harness(slot: Partial<AgentSessionState>, { chat = {}, queued = [] }: {
   const sending = new Map<string, symbol>();
   const map = () => ({ current: new Map() });
   const context: Record<string, unknown> = {
-    ...lifecycle, ...admission, ENSURE_SESSION_ATTEMPTS: 1, ENSURE_SESSION_BACKOFF_MS: [0], BLANK, legacyProviderBinding, isCloudWorkspace, parseCloudScopedId, backgroundBlocksPrompt, hasBackgroundAgentWork,
+    ...lifecycle, ...admission, ENSURE_SESSION_ATTEMPTS: 1, ENSURE_SESSION_BACKOFF_MS: [0], BLANK, legacyProviderBinding, isCloudWorkspace, parseCloudScopedId, backgroundBlocksPrompt, hasBackgroundAgentWork, hasRunningBackgroundCommand,
     loadedBackgroundTaskState, classifyRpcError, closeActivityForSession, closeRouteForSession, useWorkspaceStore,
     getStore: useSessionsStore.getState,
     bridge: {
       executionIdentity: { kind: "local" }, send: vi.fn(),
       request: (message: Record<string, unknown>) => new Promise((resolve, reject) => { requests.push({ message, resolve, reject }); }),
     },
-    sendQueueRef: { current: queue }, queueHeldRef: { current: new QueueHolds() }, sendingChatsRef: { current: sending },
+    sendQueueRef: { current: queue }, queueHeldRef: { current: new QueueHolds(chatId => useWorkspaceStore.getState().queuedEdits[chatId]?.messageId) }, sendingChatsRef: { current: sending },
     agentRestartsRef: map(), capabilityRefreshInFlightRef: map(), ensureInFlightRef: map(), loadFlightKeysRef: map(), loadFlightAdoptOnlyRef: map(),
     cancelGenerationsRef: map(), promptAbortRef: map(), prebindGoalSnapshotsRef: map(), prebindDirtySessionsRef: map(), flushBubbleRef: map(),
     cloudFlushRef: map(), cloudStopsRef: map(), beginCloudSendWaitRef: { current: null }, steerQueuedRef: { current: null }, releaseQueueRef: { current: vi.fn() },
@@ -179,11 +180,13 @@ describe("restarting an idle chat", () => {
   it("waits for an edit of a queued message to end", async () => {
     const h = harness({}, { queued: ["editing"] });
     h.actions.holdQueue!("chat");
+    beginQueuedEdit("chat", { messageId: "editing", said: "editing", from: null, draft: { text: "editing", attachments: [] } });
     const restarting = h.restart();
     await h.closed();
     await h.loaded();
     await restarting;
     expect(h.sent).toEqual([]);
+    endQueuedEdit("chat");
     h.actions.releaseQueue!("chat");
     await vi.waitFor(() => expect(h.sent).toEqual(["editing"]));
   });

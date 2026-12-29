@@ -23,10 +23,10 @@
 
 import { parseGitWorktrees as parseWorktreeList, parseGitBranchRefs } from "@zeros/protocol/git-review-actions";
 import { existsSync } from "node:fs";
-import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
+import { canonicalRepoRoot, projectForRoot, workspaceRepoSlug } from "../db/projects";
 import { GitError } from "./errors";
 import { localWorkspaceCreationError } from "./local-workspace-policy";
 import { generateWorkspaceId } from "./naming";
@@ -34,8 +34,10 @@ import { runGit, assertSafeGitRef } from "./git-exec";
 import { runWorktreeRegistryMutation } from "./worktree-registry";
 import { refExists } from "./default-branch";
 import {
+  adoptedPathOwner,
   finishWorkspaceLifecycle,
   getWorkspaceByBranch,
+  repositoryBranches,
   getWorkspaceById,
   getWorkspaceByPath,
   insertWorkspaceWithMetadata,
@@ -233,13 +235,14 @@ export async function listAllBranches(
     "refs/heads/",
   ]);
 
+  const owners = new Map(repositoryBranches(opts.repoRoot).reverse().map(ws => [ws.branch, ws]));
   const out: Branch[] = [];
   for (const { name, tipSha, lastCommitDate } of parseGitBranchRefs(branchOut)) {
     const knownWt = byBranch.get(name);
 
     // If this branch is checked out in one of our Zeros workspaces,
     // surface the PR URL from the DB row.
-    const zerosWs = getWorkspaceByBranch(opts.repoRoot, name);
+    const zerosWs = owners.get(name);
 
     // A DB row is PROOF this branch is ours, and it outranks the name
     // heuristic below. That matters since Settings → Git made the prefix a
@@ -307,7 +310,7 @@ function createFromBranchFlightKey(
   repoRoot: string,
   branchName: string,
 ): string {
-  return `${path.resolve(repoRoot)}\0${branchName}`;
+  return `${canonicalRepoRoot(repoRoot)}\0${branchName}`;
 }
 
 export interface CreateWorkspaceFromBranchStatus {
@@ -430,6 +433,22 @@ async function createWorkspaceFromBranchInner(
   // `branchName` becomes a positional / `-b` arg + is interpolated into
   // `<remote>/<branch>` below — reject a leading-"-" (flag injection) up front.
   assertSafeGitRef(opts.branchName, "branchName");
+  // Do not create a second workspace row for a branch that already
+  // has one. Without this, adopting a branch that maps to an *archived*
+  // Zeros workspace inserts a duplicate active row pointing at a
+  // different path — divergent state for the same branch.
+  const existing = getWorkspaceByBranch(opts.repoRoot, opts.branchName);
+  if (existing) {
+    throw new GitError({
+      code: "WORKSPACE_ALREADY_EXISTS",
+      message: `A workspace for branch "${opts.branchName}" already exists (status=${existing.status}).`,
+      remediation:
+        existing.archivedAt != null
+          ? "Restore the archived workspace instead of creating a new one."
+          : "Switch to the existing workspace instead of creating a new one.",
+      context: { workspaceId: existing.id, status: existing.status },
+    });
+  }
   // The repo's configured `git.remote` (default "origin") — the same remote
   // the create path fetches/forks from. Settings-sourced → guard it too.
   const { remote } = resolveRepoGit(opts.repoRoot);
@@ -473,7 +492,7 @@ async function createWorkspaceFromBranchInner(
   // local-only repository with no remote, and also keeps path-derived project
   // identity aligned with ordinary workspace creation. Older callers may omit
   // it, in which case derive from origin/configured remote as before.
-  let repoSlug = opts.repoSlug ?? "";
+  let repoSlug = (!host && projectForRoot(opts.repoRoot)?.repoSlug) || opts.repoSlug || "";
   if (repoSlug) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(repoSlug) || repoSlug.includes("..")) {
       throw new GitError({
@@ -496,22 +515,7 @@ async function createWorkspaceFromBranchInner(
     }
     repoSlug = repoSlugFromOriginUrl(originUrl);
   }
-  // Do not create a second workspace row for a branch that already
-  // has one. Without this, adopting a branch that maps to an *archived*
-  // Zeros workspace inserts a duplicate active row pointing at a
-  // different path — divergent state for the same branch.
-  const existing = getWorkspaceByBranch(opts.repoRoot, opts.branchName);
-  if (existing) {
-    throw new GitError({
-      code: "WORKSPACE_ALREADY_EXISTS",
-      message: `A workspace for branch "${opts.branchName}" already exists (status=${existing.status}).`,
-      remediation:
-        existing.archivedAt != null
-          ? "Restore the archived workspace instead of creating a new one."
-          : "Switch to the existing workspace instead of creating a new one.",
-      context: { workspaceId: existing.id, status: existing.status },
-    });
-  }
+  if (!host) repoSlug = workspaceRepoSlug(opts.repoRoot, repoSlug);
   // Derive a base branch for the adopted branch: the repo's configured
   // `git.base_branch` when it resolves (locally or as a remote-tracking ref),
   // else "main" if that exists, else track the branch itself. Adopted branches
@@ -575,7 +579,7 @@ async function createWorkspaceFromBranchInner(
     id: workspaceId,
     organizationId: opts.organizationId?.trim() || null,
     placement: "local",
-    repoSlug,
+    repoSlug: host ? repoSlug : workspaceRepoSlug(opts.repoRoot, repoSlug),
     repoRoot: opts.repoRoot,
     branch: opts.branchName,
     baseBranch,
@@ -729,10 +733,7 @@ export interface AdoptExistingWorktreeOptions {
   worktreePath: string;
   /** The branch checked out in `worktreePath`. */
   branchName: string;
-  /** The slug the caller already assigned to the project. When set, the
-   *  workspace uses it verbatim so the two ALWAYS agree — critical for
-   *  no-origin repos, where the slug is derived from the path, not the remote.
-   *  Falls back to deriving from origin when omitted. */
+  /** Fallback for a repository with neither a registration nor an origin. */
   repoSlug?: string;
   /** Tenant root captured by the renderer when the adoption intent starts. */
   organizationId?: string | null;
@@ -754,7 +755,7 @@ export function adoptExistingWorktree(
 ): Promise<CreateWorkspaceFromBranchResult> {
   const ownershipError = localWorkspaceCreationError(opts);
   if (ownershipError) return Promise.reject(ownershipError);
-  const key = path.resolve(opts.worktreePath);
+  const key = createFromBranchFlightKey(opts.repoRoot, opts.branchName) + "\0" + canonicalRepoRoot(opts.worktreePath);
   const active = adoptWorktreeFlights.get(key);
   if (active) return active;
   const promise = adoptExistingWorktreeInner(opts).finally(() => {
@@ -781,24 +782,11 @@ async function adoptExistingWorktreeInner(
       message: `Worktree path no longer exists: ${opts.worktreePath}`,
     });
   }
-  // Prefer the slug the caller assigned to the project so the workspace always
-  // shares it (no-origin repos derive the slug from the path, not the remote).
-  // Fall back to deriving from origin for older callers.
-  const repoSlug =
-    opts.repoSlug || repoSlugFromOriginUrl(await readOriginUrl(opts.repoRoot));
-
-  // Idempotent: if this exact worktree is already tracked, return it as-is.
-  const existingByPath = getWorkspaceByPath(opts.worktreePath);
-  if (existingByPath) {
-    return {
-      workspaceId: existingByPath.id,
-      branch: existingByPath.branch,
-      path: existingByPath.path,
-    };
-  }
+  const repoSlug = projectForRoot(opts.repoRoot)?.repoSlug || opts.repoSlug || repoSlugFromOriginUrl(await readOriginUrl(opts.repoRoot));
+  const worktree = canonicalRepoRoot(opts.worktreePath);
   // Don't create a second row for a branch that already has a workspace.
   const existingByBranch = getWorkspaceByBranch(opts.repoRoot, opts.branchName);
-  if (existingByBranch) {
+  if (existingByBranch && canonicalRepoRoot(existingByBranch.path) !== worktree) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
       message: `A workspace for branch "${opts.branchName}" already exists (status=${existingByBranch.status}).`,
@@ -838,15 +826,9 @@ async function adoptExistingWorktreeInner(
   }
   const resolveGitPath = (cwd: string, value: string): string =>
     path.resolve(cwd, value.trim());
-  const canonicalPath = async (value: string): Promise<string> =>
-    realpath(value).catch(() => path.resolve(value));
-  const [actualTop, expectedTop, actualCommon, expectedCommon] =
-    await Promise.all([
-      canonicalPath(topLevel.trim()),
-      canonicalPath(opts.worktreePath),
-      canonicalPath(resolveGitPath(opts.worktreePath, targetCommon)),
-      canonicalPath(resolveGitPath(opts.repoRoot, sourceCommon)),
-    ]);
+  const actualTop = canonicalRepoRoot(topLevel.trim()), expectedTop = worktree;
+  const actualCommon = canonicalRepoRoot(resolveGitPath(opts.worktreePath, targetCommon));
+  const expectedCommon = canonicalRepoRoot(resolveGitPath(opts.repoRoot, sourceCommon));
   if (actualTop !== expectedTop || actualCommon !== expectedCommon) {
     throw new GitError({
       code: "VALIDATION_FAILED",
@@ -880,8 +862,11 @@ async function adoptExistingWorktreeInner(
   // The Git identity/base checks above are asynchronous. Recheck exact row
   // ownership immediately before publication so two stale picker actions
   // cannot register the same path/branch under distinct workspace ids.
-  const concurrentPathOwner = getWorkspaceByPath(opts.worktreePath);
+  const concurrentPathOwner = adoptedPathOwner(opts.worktreePath);
   if (concurrentPathOwner) {
+    if (concurrentPathOwner.placement === "cloud" || canonicalRepoRoot(concurrentPathOwner.repoRoot) !== canonicalRepoRoot(opts.repoRoot) ||
+        concurrentPathOwner.branch !== opts.branchName || concurrentPathOwner.archivedAt != null)
+      throw new GitError({ code: "VALIDATION_FAILED", message: `${opts.worktreePath} is not a linked worktree of ${opts.repoRoot}` });
     return {
       workspaceId: concurrentPathOwner.id,
       branch: concurrentPathOwner.branch,
@@ -903,7 +888,7 @@ async function adoptExistingWorktreeInner(
     id: workspaceId,
     organizationId: opts.organizationId?.trim() || null,
     placement: "local",
-    repoSlug,
+    repoSlug: workspaceRepoSlug(opts.repoRoot, repoSlug),
     repoRoot: opts.repoRoot,
     branch: opts.branchName,
     baseBranch,

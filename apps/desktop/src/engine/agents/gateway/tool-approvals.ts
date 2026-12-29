@@ -70,17 +70,28 @@ interface Pending {
 }
 
 /** Tool calls waiting for the person. Each wait ends with an answer, the
- * call's own cancellation, Stop, the chat closing, or the timeout every
- * agent permission uses; only an answer lets the call run. */
+ * call's own cancellation, Stop, or the chat closing. Only an answer lets the call run. */
 export class McpToolApprovals {
   private readonly pending = new Map<string, Pending>();
+  private readonly watchers = new Set<(executionId: string) => void>();
+
+  /** The provider can't see an approval the gateway asks for on its behalf. */
+  watch(executionId: string, listener: (waiting: boolean) => void): () => void {
+    const changed = (id: string) => {
+      if (id === executionId) listener([...this.pending.values()].some(entry => entry.executionId === id));
+    };
+    this.watchers.add(changed);
+    changed(executionId);
+    return () => this.watchers.delete(changed);
+  }
+
   constructor(
     private readonly events: Pick<AgentGatewayEvents, "onPermissionRequest" | "onPermissionSettled">,
     private readonly timeoutMs = PERMISSION_RESPONSE_TIMEOUT_MS,
   ) {}
 
   request(request: McpToolApprovalRequest): Promise<McpToolDecision> {
-    return this.open(request.caller, request.signal, permissionId => mcpToolApprovalRequest(request, permissionId));
+    return this.open(request.caller, request.signal, permissionId => mcpToolApprovalRequest(request, permissionId), null);
   }
 
   async confirm(caller: { agentId: string; executionId: string }, question: HandoverQuestion, signal: AbortSignal): Promise<"once" | "always" | null> {
@@ -103,12 +114,14 @@ export class McpToolApprovals {
       const timer = timeoutMs === null ? undefined : setTimeout(() => settle("expired"), timeoutMs);
       const settle = (decision: McpToolDecision) => {
         if (!this.pending.delete(permissionId)) return;
+        for (const changed of this.watchers) changed(executionId);
         clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
         this.events.onPermissionSettled?.(agentId, permissionId, executionId);
         resolve(decision);
       };
       this.pending.set(permissionId, { agentId, executionId, settle });
+      for (const changed of this.watchers) changed(executionId);
       signal.addEventListener("abort", onAbort, { once: true });
       this.events.onPermissionRequest(agentId, permissionId, card(permissionId));
     });

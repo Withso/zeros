@@ -3,14 +3,17 @@ import {
   createElement,
   memo,
   useMemo,
+  useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
 import { parseFragment, serialize, type DefaultTreeAdapterMap } from "parse5";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { useLocalLinks } from "./context";
+import { createLiveBlocks, tableSource, tailTable, type DrawNode, type HtmlNode } from "./live-blocks";
 import { chipLink, chipLinkInScope, localLinkSpans, mayContainChipLinks } from "./model";
 import { LocalLinkPill } from "./pill";
+import { useWorkspaceLinkRef } from "@/renderer/platform/workspace-link-origin";
 import { canOpenPathLocally } from "@/renderer/platform/app";
 import { chatMarkdownPathTarget } from "../chat-markdown-path";
 import { MarkdownTable } from "../renderers/markdown-table";
@@ -24,16 +27,19 @@ function webLinkSpans(text: string) {
   for (const match of text.matchAll(/(?<![\w/])https?:\/\/[^\s<>"'`]+/gi)) {
     const url = match[0];
     let parentheses = 0;
+    // A closing bracket can be the end of the IPv6 host itself.
+    const hostEnd = /^https?:\/\/\[[\da-f:.]+\]/i.exec(url)?.[0].length ?? 0;
     let end = url.length;
     for (const char of url) {
       if (char === "(") parentheses++;
       if (char === ")") parentheses--;
     }
-    while (end > 0 && (/[.,!?;:\]}]/.test(url[end - 1]) || (url[end - 1] === ")" && parentheses < 0))) {
+    while (end > hostEnd && (/[.,!?;:\]}]/.test(url[end - 1]) || (url[end - 1] === ")" && parentheses < 0))) {
       if (url[--end] === ")") parentheses++;
     }
-    const href = normalizeExternalHttpUrl(url.slice(0, end));
-    if (href) spans.push({ start: match.index, end: match.index + end, href });
+    const written = url.slice(0, end);
+    const href = normalizeExternalHttpUrl(written);
+    if (href) spans.push({ start: match.index, end: match.index + end, href: isLoopbackUrl(href) ? written : href });
   }
   return spans;
 }
@@ -82,7 +88,6 @@ export const LocalLinkText = memo(function LocalLinkText({
   );
 });
 
-type HtmlNode = DefaultTreeAdapterMap["childNode"];
 const VOID = new Set([
   "area",
   "base",
@@ -136,16 +141,6 @@ function reactStyle(value: string): CSSProperties | undefined {
   return result;
 }
 
-const tableSource = (node: HtmlNode) =>
-  "attrs" in node ? node.attrs.find((attr) => attr.name === "data-table-source")?.value : undefined;
-
-/** The table a text ends in: the only one that can still be growing. */
-function tailTable(nodes: readonly HtmlNode[]): HtmlNode | undefined {
-  const last = nodes.filter((node) => !("value" in node) || node.value.trim()).at(-1);
-  if (!last || !("tagName" in last)) return undefined;
-  return tableSource(last) === undefined ? tailTable(last.childNodes) : last;
-}
-
 /** Input is already sanitized by markdown.ts. Transform only the rendered
  * prose; fenced/nested pre blocks and raw tool output keep their exact code.
  * No query or scheme is ever promoted into an executable URL. */
@@ -157,6 +152,7 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
   workspaceActive = true,
   openImages = false,
   links = true,
+  live = false,
   writing = false,
 }: {
   html: string;
@@ -168,30 +164,32 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
   openImages?: boolean;
   /** Links to chats and workspaces become chips. */
   links?: boolean;
+  /** The answer is being written: its finished blocks keep their elements. */
+  live?: boolean;
   /** More of this text may still arrive at its end. */
   writing?: boolean;
 }) {
   const { enabled, cloud: cloudLinks, computers, scheme } = useLocalLinks();
+  const linkSurface = useWorkspaceLinkRef();
   const cloud = isCloudWorkspace(workspaceCwd);
   const cloudConnected = useBridgeStatus(cloud ? workspaceCwd : null) === "connected";
-  const content = useMemo(() => {
+  // Once drawn block by block, it stays so: the end of the answer, a table or
+  // a chip must not replace what a person is reading or has selected.
+  const [apart, setApart] = useState(live);
+  if (live && !apart) setApart(true);
+  const [readBlocks] = useState(createLiveBlocks);
+  const hasLocalLinks = links && mayContainChipLinks(html, scheme, { enabled, cloud: cloudLinks, computers });
+  const hasWorkspaceImages = html.includes("data-workspace-image=");
+  const gateFileLinks = workspaceCwd !== undefined && !canOpenPathLocally(workspaceCwd) &&
+    (html.includes('data-file-path="/') || html.includes('data-file-path="~/'));
+  const transformed = hasLocalLinks || hasWorkspaceImages || gateFileLinks;
+  const draw = useMemo((): DrawNode => {
     const scope = { enabled, cloud: cloudLinks, computers };
-    const hasLocalLinks = links && mayContainChipLinks(html, scheme, scope);
-    const hasWorkspaceImages = html.includes("data-workspace-image=");
-    const gateFileLinks = workspaceCwd !== undefined && !canOpenPathLocally(workspaceCwd) &&
-      (html.includes('data-file-path="/') || html.includes('data-file-path="~/'));
-    const transformed = hasLocalLinks || hasWorkspaceImages || gateFileLinks;
-    if (!transformed && !html.includes("data-table-source=")) return null;
-    const nodes = parseFragment(html).childNodes;
-    const growing = writing ? tailTable(nodes) : undefined;
-    const render = (node: HtmlNode, key: number, verbatim = false): ReactNode => {
-      if (node.nodeName === "#text")
-        return hasLocalLinks && !verbatim ? (
-          <LocalLinkText
-            key={key}
-            text={(node as DefaultTreeAdapterMap["textNode"]).value}
-          />
-        ) : (node as DefaultTreeAdapterMap["textNode"]).value;
+    const render = (node: HtmlNode, key: number, growing?: HtmlNode, verbatim = false): ReactNode => {
+      if (node.nodeName === "#text") {
+        const { value } = node as DefaultTreeAdapterMap["textNode"];
+        return hasLocalLinks && !verbatim && mayContainChipLinks(value, scheme, scope) ? <LocalLinkText key={key} text={value} /> : value;
+      }
       if (!("tagName" in node)) return null;
       const attrs = Object.fromEntries(
         node.attrs.map((attr) => [attr.name, attr.value]),
@@ -229,15 +227,15 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
       }
       const source = tableSource(node);
       if (source !== undefined && !verbatim) {
-        const table = transformed
-          ? { children: node.childNodes.map((child, index) => render(child, index)) }
+        const table = apart || transformed
+          ? { children: node.childNodes.map((child, index) => render(child, index, growing)) }
           : { dangerouslySetInnerHTML: { __html: serialize(node) } };
         return <MarkdownTable key={key} source={source} growing={node === growing} {...table} />;
       }
       if (VOID.has(node.tagName)) return createElement(node.tagName, { ...props, key });
       // Sanitized HTML controls and foreign anchors must not gain a nested button.
       if (
-        (VERBATIM.has(node.tagName) && !hasWorkspaceImages) ||
+        (VERBATIM.has(node.tagName) && !hasWorkspaceImages && !apart) ||
         node.namespaceURI !== "http://www.w3.org/1999/xhtml"
       )
         return createElement(node.tagName, {
@@ -245,18 +243,27 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
           dangerouslySetInnerHTML: { __html: serialize(node) },
         });
       return createElement(node.tagName, { ...props, key },
-        node.childNodes.map((child, index) => render(child, index, verbatim || VERBATIM.has(node.tagName))));
+        node.childNodes.map((child, index) => render(child, index, growing, verbatim || VERBATIM.has(node.tagName))));
     };
-    return nodes.map((node, index) => render(node, index));
-  }, [enabled, cloudLinks, computers, scheme, html, workspaceCwd, workspaceActive, openImages, links, writing, cloud, cloudConnected]);
+    return render;
+  }, [enabled, cloudLinks, computers, scheme, workspaceCwd, workspaceActive, openImages, cloud, cloudConnected,
+    apart, transformed, hasLocalLinks, hasWorkspaceImages, gateFileLinks]);
+  const content = useMemo(() => {
+    if (apart) return readBlocks(html, draw, { live, writing });
+    if (!transformed && !html.includes("data-table-source=")) return null;
+    const nodes = parseFragment(html).childNodes;
+    const growing = writing ? tailTable(nodes) : undefined;
+    return nodes.map((node, index) => draw(node, index, growing));
+  }, [html, draw, apart, readBlocks, live, writing, transformed]);
   return content === null ? (
     <div
+      ref={linkSurface}
       id={id}
       className={className}
       dangerouslySetInnerHTML={{ __html: html }}
     />
   ) : (
-    <div id={id} className={className}>
+    <div ref={linkSurface} id={id} className={className}>
       {content}
     </div>
   );

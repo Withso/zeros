@@ -120,6 +120,11 @@ it("a cloud workspace loads Review through HTTPS independently of its VM and wri
   expect(cloudGithub.request).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: scope.workspaceId }), "gh.prGet", expect.objectContaining({ prNumber: 12 }));
 });
 
+it("accepts a cloud edit without an Undo id when no turn exists", () => {
+  expect(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op: "turns.reset",
+    result: { resetId: "", replacementId: "replacement" } })).toMatchObject({ result: { resetId: "", replacementId: "replacement" } });
+});
+
 it("Undo after a cloud turn reset never dispatches to the Local engine", async () => {
   const local = vi
     .spyOn(RuntimeClient.prototype, "request")

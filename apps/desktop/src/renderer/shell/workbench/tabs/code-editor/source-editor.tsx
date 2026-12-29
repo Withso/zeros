@@ -8,6 +8,8 @@
 // place (merge-conflict-blocks): accepting a block is an ordinary edit, so it
 // shares this draft, its undo history and its saves.
 // Cloud .env files are the exception: saves require explicit confirmation.
+// A file in an older encoding is saved in it. A letter the encoding doesn't
+// have holds the save until the letter is gone or the file becomes UTF-8.
 //
 // Mounted with key={cwd::path} by the file viewer, so a new file = fresh state.
 // The viewer owns the on-disk read (it re-reads on gitRefresh) and passes the
@@ -17,6 +19,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
+import { encodeText, encodingName } from "@zeros/protocol/text-encoding";
 
 import { CodeEditor } from "./index";
 import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
@@ -34,6 +37,7 @@ import { recordWorkspaceActivity } from "@/renderer/state/workspace-store";
 import type { CodeReviewController } from "@/renderer/features/code-review/use-code-review";
 import { useEditorCodeReview } from "@/renderer/features/code-review/use-editor-code-review";
 import { conflictMarkerNotice } from "@/renderer/features/code-review/merge-conflict-rows";
+import { Button } from "@/renderer/shared/ui/primitives";
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import type { EditorView } from "@codemirror/view";
@@ -55,6 +59,12 @@ const DRAFT_JOURNAL_DELAY_MS = 150;
 const DISK_CHANGED = "The file changed on disk. Your edits are kept. ⌘S replaces the file with your draft.";
 const fileName = (path: string) => path.split("/").pop() || path;
 const BLAME_GUTTER = gitBlameGutter();
+const missingCharacter = (text: string, encoding: string) => {
+  const result = encodeText(text, encoding);
+  return "missing" in result ? result.missing : null;
+};
+/** Characters that show nothing between quotation marks: controls, halves, spaces and accents without a letter. */
+const INVISIBLE = /^[\p{C}\p{Z}\p{M}]/u;
 
 interface SourceEditorProps {
   /** Owning File-tab id. Dirty state is registered per tab so this editor can
@@ -64,6 +74,8 @@ interface SourceEditorProps {
   path: string;
   /** The latest on-disk content (the viewer re-reads this on gitRefresh). */
   content: string;
+  /** The encoding of the file on disk, when it isn't UTF-8. */
+  encoding?: string;
   /** True while the viewer shows Diff / Markdown preview instead of this editor
    *  — it stays mounted only to keep its draft, so it skips the synchronous
    *  first-paint highlight it wouldn't be painting anyway. */
@@ -97,6 +109,7 @@ export function SourceEditor({
   cwd,
   path,
   content,
+  encoding: fileEncoding,
   offscreen,
   active = !offscreen,
   autoSave = false,
@@ -115,6 +128,17 @@ export function SourceEditor({
   reveal,
 }: SourceEditorProps) {
   const guardEnvironmentFile = isRemoteDestinationValue(cwd) || (isCloudWorkspace(cwd) && isCloudEnvironmentPath(fileName(path)));
+  // Saved as UTF-8 since the file was last read.
+  const [converted, setConverted] = useState(false);
+  useEffect(() => { setConverted(false); }, [content, fileEncoding]);
+  const encoding = !converted && encodingName(fileEncoding) ? fileEncoding : undefined;
+  const encodingRef = useRef(encoding);
+  encodingRef.current = encoding;
+  // Such a save names the text it replaces, so a file that changed keeps both versions.
+  const guarded = guardEnvironmentFile || encoding !== undefined;
+  const guardedRef = useRef(guarded);
+  guardedRef.current = guarded;
+  const wasGuarded = useRef(guarded);
   const [draft, setDraft] = useState(content);
   const baselineRef = useRef(content); // last on-disk content we're in sync with
   const conflictingDraftBase = useRef<string | null>(null);
@@ -129,6 +153,10 @@ export function SourceEditor({
   const [editRevision, setEditRevision] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The first character of the draft that the encoding doesn't have, once a save met it. */
+  const [missing, setMissing] = useState<string | null>(null);
+  const missingRef = useRef(missing);
+  missingRef.current = missing;
   const dirty = draft !== baselineRef.current;
   const currentDraft = useRef(draft);
   const viewRef = useRef<EditorView | null>(null);
@@ -137,7 +165,8 @@ export function SourceEditor({
   const conflicts = isGitConflict ? conflictStatus : null;
   // Diff view waits until Git no longer lists the file as conflicted, so an
   // accept never swaps editors and drops the undo history behind it.
-  const diffQuery = isGitConflict ? undefined : editableDiffQuery;
+  // Git compares bytes, so it has no readable diff of an older encoding.
+  const diffQuery = isGitConflict || encoding !== undefined ? undefined : editableDiffQuery;
   const [retryAttempt, setRetryAttempt] = useState(0);
   // The baseline is a ref; a confirmed save bumps this so effects that depend
   // on "is the draft saved" re-run even when React batches saving true/false.
@@ -205,6 +234,7 @@ export function SourceEditor({
       setDraft(next);
       if (next === baselineRef.current) conflictingDraftBase.current = null;
       setError(conflictingDraftBase.current === null ? null : DISK_CHANGED);
+      if (missingRef.current !== null) setMissing(encodingRef.current ? missingCharacter(next, encodingRef.current) : null);
       setRetryAttempt(0);
       setWorkbenchEditorDirty(editorId, next !== baselineRef.current);
     },
@@ -215,14 +245,15 @@ export function SourceEditor({
     (text: string, originalBase = baselineRef.current) => {
       if (!mountedRef.current) return;
       currentDraft.current = text;
-      conflictingDraftBase.current = guardEnvironmentFile && originalBase !== baselineRef.current ? originalBase : null;
+      conflictingDraftBase.current = guardedRef.current && originalBase !== baselineRef.current ? originalBase : null;
       setDraft(text);
       setError(conflictingDraftBase.current === null ? null : DISK_CHANGED);
+      setMissing(null);
       setRetryAttempt(0);
       setEditRevision(version => version + 1);
       setWorkbenchEditorDirty(editorId, text !== baselineRef.current);
     },
-    [editorId, guardEnvironmentFile],
+    [editorId],
   );
 
   // Reopening a file brings back what was typed but never saved. It is applied
@@ -242,7 +273,8 @@ export function SourceEditor({
         if (!journaled.current) void journal.remove(journalKey).catch(() => {});
       } else if (!editedSinceOpen.current && entry.base === baselineRef.current) {
         restoreDraft(entry.draft);
-      } else {
+      } else if (!encodingRef.current || !entry.draft.includes("\ufffd")) {
+        // A draft from before the file's encoding was known has � for its letters.
         toast.info(`Unsaved changes to ${fileName(path)} weren't restored because the file changed.`, {
           id: `editor-draft:${journalKey}`,
           duration: 20_000,
@@ -314,7 +346,15 @@ export function SourceEditor({
     return () => setWorkbenchEditorDirty(editorId, false);
   }, [editorId, dirty]);
 
+  // A letter that the file's old encoding didn't have may fit in its new one.
   useEffect(() => {
+    if (missingRef.current !== null) setMissing(encoding ? missingCharacter(currentDraft.current, encoding) : null);
+  }, [encoding]);
+
+  useEffect(() => {
+    // A draft that waited in the file's old encoding is still kept when another program made the file UTF-8.
+    const keepsDraft = guarded || wasGuarded.current || conflictingDraftBase.current !== null;
+    wasGuarded.current = guarded;
     const previousBaseline = baselineRef.current;
     const sync = resolveDiskContentSync({
       incoming: content,
@@ -330,7 +370,7 @@ export function SourceEditor({
     if (sync.kind === "adopt-disk") {
       cancelExplicitRetry();
       saveEchoesRef.current = [];
-      if (guardEnvironmentFile && draft !== previousBaseline && draft !== content) {
+      if (keepsDraft && draft !== previousBaseline && draft !== content) {
         conflictingDraftBase.current ??= previousBaseline;
         setError(DISK_CHANGED);
         setSavedRevision(version => version + 1);
@@ -341,6 +381,7 @@ export function SourceEditor({
       setDraft(sync.draft);
       setEditRevision(version => version + 1);
       setError(null);
+      setMissing(null);
       // Clear synchronously so a dirty inactive File can return to lazy mounting
       // as soon as the authoritative external update has been adopted.
       setWorkbenchEditorDirty(editorId, false);
@@ -350,12 +391,16 @@ export function SourceEditor({
       setSavedRevision(version => version + 1);
     }
     pendingSaveRef.current = sync.pendingSave;
-  }, [content, draft, editorId, guardEnvironmentFile, cancelExplicitRetry]);
+  }, [content, draft, editorId, guarded, cancelExplicitRetry]);
 
   const save = useCallback(
-    async (text: string) => {
+    async (text: string, convert = false) => {
       if (savingRef.current || !activeRef.current) return;
       if (text === baselineRef.current) return;
+      const from = encodingRef.current;
+      const lost = from && !convert ? missingCharacter(text, from) : null;
+      setMissing(lost);
+      if (lost !== null) { setError(null); return; }
       const lastSeenAtSaveStart = lastContentRef.current;
       pendingSaveRef.current = text;
       savingRef.current = true;
@@ -372,12 +417,15 @@ export function SourceEditor({
       // writeWorkspaceFile rejects on transport absence (engine bridge down,
       // still connecting, cloud VM stopped or waking) instead of resolving.
       let unreachable = false;
-      const write = guardEnvironmentFile
+      const write = from
+        ? writeWorkspaceFile(cwd, path, text, { expectedContent: baselineRef.current, encoding: from, ...(convert ? { convert } : {}) })
+        : guardEnvironmentFile
         ? writeWorkspaceFile(cwd, path, text, { expectedContent: baselineRef.current })
         : writeWorkspaceFile(cwd, path, text);
       const res = await write.catch(
         (err: unknown): WriteFileResult => {
-          unreachable = !isRemoteDestinationValue(cwd);
+          // Making a file UTF-8 is asked for once, and isn't repeated later.
+          unreachable = !isRemoteDestinationValue(cwd) && !convert;
           return { kind: "error", path, bytes: 0, error: err instanceof Error ? err.message : String(err) };
         },
       );
@@ -399,6 +447,7 @@ export function SourceEditor({
         }
       } else if (res && res.kind === "success") {
         retry.attempt = 0;
+        if (convert) { encodingRef.current = undefined; setConverted(true); }
         if (mountedRef.current) { setRetryAttempt(0); setSavedRevision(revision => revision + 1); }
         // Advance the baseline only — do NOT reset `draft`. The editor stays
         // editable during the await, so resetting it would silently discard any
@@ -418,10 +467,13 @@ export function SourceEditor({
         saveEchoesRef.current = [...saveEchoesRef.current.filter(value => value !== text), text].slice(-4);
         if (mountedRef.current) setWorkbenchEditorDirty(editorId, currentDraft.current !== baselineRef.current);
         triggerGitRefresh(cwd); // origin-side File / All Files / Changes refresh
+      } else if (res?.missingCharacter) {
+        if (pendingSaveRef.current === text) pendingSaveRef.current = null;
+        setMissing(res.missingCharacter);
       } else {
         if (pendingSaveRef.current === text) pendingSaveRef.current = null;
         setError(conflictingDraftBase.current === null ? res?.error ?? "Couldn't save the file" : DISK_CHANGED);
-        if (guardEnvironmentFile) triggerGitRefresh(cwd);
+        if (guardEnvironmentFile || from) triggerGitRefresh(cwd);
         toast.error("Couldn't save file", { description: res?.error ?? "Try saving again when the workspace is available." });
       }
       setSaving(false);
@@ -435,11 +487,11 @@ export function SourceEditor({
   // stops automatic retries until another edit or an explicit Save file; an
   // unreachable one retries with backoff. Conflicted files save like any other.
   useEffect(() => {
-    if (!autoSave || !active || !dirty || saving || error) return;
+    if (!autoSave || !active || !dirty || saving || error || missing !== null) return;
     const delay = retryAttempt ? saveRetryDelay(retryAttempt) : 500;
     const timer = setTimeout(() => { void save(currentDraft.current); }, delay);
     return () => clearTimeout(timer);
-  }, [autoSave, active, dirty, draft, saving, error, save, retryAttempt]);
+  }, [autoSave, active, dirty, draft, saving, error, missing, save, retryAttempt]);
 
   const discardDraft = useCallback(() => {
     if (!activeRef.current || savingRef.current) return;
@@ -448,6 +500,7 @@ export function SourceEditor({
     currentDraft.current = baselineRef.current;
     setDraft(baselineRef.current);
     setError(null);
+    setMissing(null);
     setEditRevision(version => version + 1);
     setWorkbenchEditorDirty(editorId, false);
   }, [editorId, cancelExplicitRetry]);
@@ -476,7 +529,7 @@ export function SourceEditor({
     <div
       className="bg-bg1 relative flex h-full min-h-0 flex-col"
       onBlur={event => {
-        if (autoSave && !error && !event.currentTarget.contains(event.relatedTarget)) void save(currentDraft.current);
+        if (autoSave && !error && missing === null && !event.currentTarget.contains(event.relatedTarget)) void save(currentDraft.current);
       }}
       {...(offscreen ? { inert: "" } : {})}
     >
@@ -488,6 +541,19 @@ export function SourceEditor({
       {error && (
         <MessageRow tone="error" bar role="alert">
           {error === DISK_CHANGED ? error : `Couldn't save ${path}. Your edits are kept; ⌘S tries again.`}
+        </MessageRow>
+      )}
+      {!error && missing !== null && encoding && (
+        <MessageRow tone="warning" bar role="alert" title={INVISIBLE.test(missing) ? undefined : `${encodingName(encoding)} can’t save “${missing}”.`} actions={
+          <Button variant="ghost" size="compact" disabled={saving} onClick={() => { void save(currentDraft.current, true); }}>Save as UTF-8</Button>
+        }>
+          {INVISIBLE.test(missing) ? `${encodingName(encoding)} can’t save this text.` : (
+            // In a narrow pane the sentence shortens and the letter stays.
+            <span className="flex">
+              <span className="truncate">{`${encodingName(encoding)} can’t save`}</span>
+              <span className="shrink-0 whitespace-pre">{` “${missing}”.`}</span>
+            </span>
+          )}
         </MessageRow>
       )}
       <div className="min-h-0 flex-1">

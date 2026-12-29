@@ -155,9 +155,11 @@ posixOnly.each(["close", "withdraw", "ignored hangup"])("ends an account termina
   await host.must(host.operate("arun", "PTY_WRITE", id, { terminalId, data }));
   const marker = (name: string) => vi.waitFor(() => expect(existsSync(join(host.parent, name)), name).toBe(true), { timeout: 5000 });
   await marker("started");
+  expect(terminals.updateCount).toBe(1);
   if (action !== "withdraw") await host.must(host.operate("arun", "PTY_KILL", id, { terminalId }));
   else host.services.admin.setFullTerminal(controller, false);
   expect((await host.read("arun", "PTY_LIST", id, { terminalId })).ok).toBe(false);
   if (action !== "ignored hangup") await marker("hung-up");
   await vi.waitFor(() => expect(terminals.activeForUpdate).toBe(false), { timeout: 5000 });
+  expect(terminals.updateCount).toBe(0);
 }, 30_000);

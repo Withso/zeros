@@ -1,8 +1,9 @@
 
 import { openZerosDb } from "./index";
 
-/** Persisted kinds: msgreset stores the chat ID so pullers re-window a cleared or truncated transcript. */
-export type TombstoneKind = "chat" | "msgreset";
+/** Persisted kinds: msgreset stores the chat ID so pullers re-window a cleared or truncated transcript.
+ *  erased marks a chat deleted for good. Older versions only read the first two. */
+export type TombstoneKind = "chat" | "msgreset" | "erased";
 
 /** Keep the increment and returned revision in one statement so concurrent writers cannot receive the same revision. */
 export function nextRev(): number {
@@ -48,4 +49,12 @@ export function tombstonesSince(kind: TombstoneKind, since: number): string[] {
     )
     .all(kind, since) as { id: string }[];
   return rows.map((r) => r.id);
+}
+
+/** A chat deleted for good takes nothing more, whoever still sends it. An older version may have saved
+ *  it again since: with a row it is a chat like any other. */
+export function isChatErased(id: string): boolean {
+  return !!openZerosDb().prepare(
+    "SELECT 1 FROM sync_tombstones WHERE kind = 'erased' AND id = ? AND NOT EXISTS (SELECT 1 FROM chats WHERE chats.id = sync_tombstones.id)",
+  ).get(id);
 }

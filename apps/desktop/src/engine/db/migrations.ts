@@ -27,7 +27,7 @@ type BeforeTheRule = UpTo<57>;
 /**
  * Every step since says whether the app that lacks it can go on with a database that has it, so that an older version can take
  * the place of a newer one again. `works` allows a new table, an index on it, and a new column that is empty or has a default:
- * the steps' own test reads `up` for that. The one index replacement in 58 has its own reopening test.
+ * the steps' own test reads `up` for that. Everything else is `refuses`, and the older app then says why it doesn't open.
  */
 export type Migration = Step & ({ version: BeforeTheRule; older?: undefined } | { version: number; older: "works" | "refuses" });
 
@@ -2040,9 +2040,128 @@ MIGRATIONS.push({
 
 MIGRATIONS.push({
   version: 58,
-  name: "reserve workspace branches per repository folder",
+  name: "local project drives, file versions and working copies",
   older: "works",
-  up: "DROP INDEX idx_workspaces_branch_unique; CREATE UNIQUE INDEX idx_workspaces_branch_unique ON workspaces(repo_root, lower(branch));",
+  up: `
+    CREATE TABLE drives (
+      id TEXT PRIMARY KEY NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'project',
+      organization_id TEXT,
+      github_id TEXT,
+      repository TEXT,
+      name TEXT NOT NULL,
+      finder_name TEXT NOT NULL,
+      finder_key TEXT NOT NULL UNIQUE,
+      server_id TEXT,
+      counter INTEGER NOT NULL DEFAULT 0,
+      forgotten INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE drive_projects (
+      canonical_id TEXT PRIMARY KEY NOT NULL,
+      drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE
+    );
+    CREATE TABLE drive_files (
+      id TEXT PRIMARY KEY NOT NULL,
+      drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+      path TEXT NOT NULL,
+      path_key TEXT NOT NULL,
+      newest_id TEXT NOT NULL,
+      change INTEGER NOT NULL,
+      deleted_at INTEGER
+    );
+    CREATE UNIQUE INDEX drive_live_path ON drive_files(drive_id, path_key) WHERE deleted_at IS NULL;
+    CREATE INDEX drive_changes ON drive_files(drive_id, change);
+    CREATE INDEX drive_path_changes ON drive_files(drive_id, path_key, change);
+    CREATE INDEX drive_by_drive ON drive_files(drive_id, deleted_at);
+    CREATE TABLE drive_versions (
+      id TEXT PRIMARY KEY NOT NULL,
+      file_id TEXT NOT NULL REFERENCES drive_files(id) ON DELETE CASCADE,
+      number INTEGER NOT NULL,
+      sha256 TEXT NOT NULL,
+      bytes INTEGER NOT NULL CHECK (bytes >= 0),
+      parent_id TEXT,
+      second_parent_id TEXT,
+      kind TEXT NOT NULL,
+      who TEXT NOT NULL CHECK (who IN ('agent','person','app')),
+      author TEXT,
+      chat_id TEXT,
+      workspace_id TEXT,
+      created_at INTEGER NOT NULL,
+      replaced_at INTEGER,
+      change INTEGER NOT NULL,
+      save_id TEXT NOT NULL,
+      machine_id TEXT,
+      UNIQUE(file_id, number)
+    );
+    CREATE INDEX drive_blob_refs ON drive_versions(sha256);
+    -- Retries must outlive pruning, including saves that wrote no version.
+    CREATE TABLE drive_saves (
+      save_id TEXT PRIMARY KEY NOT NULL,
+      drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+      request TEXT NOT NULL,
+      result TEXT NOT NULL,
+      file_id TEXT NOT NULL,
+      saved_id TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX drive_save_time ON drive_saves(created_at);
+    CREATE INDEX drive_saves_by_drive ON drive_saves(drive_id);
+    CREATE TABLE drive_copies (
+      place TEXT NOT NULL,
+      file_id TEXT NOT NULL REFERENCES drive_files(id) ON DELETE CASCADE,
+      version_id TEXT NOT NULL,
+      bytes INTEGER NOT NULL,
+      mtime_ms REAL NOT NULL,
+      path TEXT,
+      ctime_ms REAL,
+      PRIMARY KEY(place, file_id)
+    );
+    CREATE INDEX drive_copy_file ON drive_copies(file_id,version_id);
+  `,
+});
+
+MIGRATIONS.push({
+  version: 59,
+  name: "local drive folder receipts and project redirects",
+  older: "works",
+  up: `
+    CREATE TABLE drive_redirects (
+      old_id TEXT PRIMARY KEY NOT NULL,
+      drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+      finder_name TEXT,
+      finder_key TEXT UNIQUE
+    );
+    CREATE TABLE drive_refusals (
+      place TEXT NOT NULL,
+      path TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      PRIMARY KEY(place, path)
+    );
+  `,
+});
+
+// A copy can point to any prefix, including one older than the retry window.
+// Keep the small deltas as long as their single history version is readable.
+MIGRATIONS.push({
+  version: 60,
+  name: "local drive append fragments",
+  older: "works",
+  up: `
+    CREATE TABLE drive_additions (
+      id TEXT PRIMARY KEY NOT NULL,
+      file_id TEXT NOT NULL REFERENCES drive_files(id) ON DELETE CASCADE,
+      number INTEGER NOT NULL,
+      bytes INTEGER NOT NULL,
+      sha256 TEXT NOT NULL,
+      base_hash TEXT,
+      base_bytes INTEGER NOT NULL,
+      fragment BLOB NOT NULL,
+      snapshot TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX drive_append_order ON drive_additions(file_id, number, bytes);
+    CREATE INDEX drive_append_base ON drive_additions(base_hash);
+  `,
 });
 
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/
@@ -2308,14 +2427,6 @@ export function runMigrations(db: Database.Database): void {
         skipSql = true;
       }
       if (m.version === 33) repairDraftChatIdentityColumns(db);
-      // Different historical slugs could claim the same branch in one folder.
-      // Leave those databases on the old index without renaming anyone's branch.
-      if (m.version === 58 && db.prepare(
-        "SELECT 1 FROM workspaces GROUP BY repo_root, lower(branch) HAVING count(*) > 1 LIMIT 1",
-      ).get()) {
-        console.warn("Duplicate workspace branches in one folder. Keeping the previous idx_workspaces_branch_unique.");
-        skipSql = true;
-      }
       // Early dev builds applied a draft v21 before payload_json existed.
       // SQLite has no portable ADD COLUMN IF NOT EXISTS, so v22 is an ordinary
       // tracked ALTER for those databases and a recorded no-op for fresh/final

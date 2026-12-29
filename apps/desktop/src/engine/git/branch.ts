@@ -14,7 +14,7 @@ import { assertSafeGitRef, runGit, runGitRead } from "./git-exec";
 import { resolveRepoGit } from "../settings/repo-git";
 import { GitError } from "./errors";
 import { branchDisplayName, isValidBranchName } from "./naming";
-import { getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
+import { getWorkspaceByBranch, getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
 import type { Branch } from "./types";
 import { refExists } from "./default-branch";
 import { prepareDesignSafeIntegration } from "./design-draft-guard";
@@ -147,6 +147,15 @@ function resolveExistingBranchPrefix(branch: string): string {
   return branch.slice(0, branch.lastIndexOf("/") + 1);
 }
 
+function checkBranchOwner(ws: ReturnType<typeof getWorkspace>, branch: string): void {
+  const owner = getWorkspaceByBranch(ws.repoRoot, branch, ws.id);
+  if (owner) throw new GitError({
+    code: "WORKSPACE_ALREADY_EXISTS",
+    message: `A workspace for branch "${branch}" already exists (status=${owner.status}).`,
+    context: { workspaceId: owner.id, status: owner.status },
+  });
+}
+
 export interface RenameBranchOptions {
   workspaceId: string;
   newName: string;
@@ -231,6 +240,7 @@ export async function renameBranch(opts: RenameBranchOptions): Promise<string> {
   if (target === current) {
     return target; // No-op rename.
   }
+  checkBranchOwner(ws, target);
   await moveLocalBranch(ws.path, current, target);
   if (getWorkspaceMeta(ws.id, "owned_branch") === ws.branch) setWorkspaceMeta(ws.id, "owned_branch", target);
   updateWorkspace(opts.workspaceId, { branch: target });
@@ -260,6 +270,7 @@ export async function checkoutBranch(
   // Guard the branch name against flag injection (`git checkout` reads the
   // ref as a bare positional; "--" would mark it a pathspec, not a branch).
   assertSafeGitRef(opts.branchName, "checkout.branchName");
+  if (opts.branchName !== ws.branch) checkBranchOwner(ws, opts.branchName);
   const localBranchExists = await refExists(
     ws.path,
     `refs/heads/${opts.branchName}`,

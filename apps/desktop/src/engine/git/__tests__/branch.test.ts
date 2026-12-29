@@ -154,6 +154,16 @@ describe("branch ops", () => {
     expect(branches.find((b) => b.name === ws.branch)).toBeUndefined();
   });
 
+  it.each(["rename", "checkout"])("rejects a reserved case variant before %s changes Git", async action => {
+    const ws = getWorkspace(workspaceId);
+    const other = await createWorkspace({ repoRoot });
+    updateWorkspace(other.workspaceId, { branch: "zeros/Topic", archivedAt: 1 });
+    await expect(action === "rename" ? renameBranch({ workspaceId, newName: "topic" }) :
+      checkoutBranch({ workspaceId, branchName: "zeros/topic", createIfMissing: true }))
+      .rejects.toMatchObject({ code: "WORKSPACE_ALREADY_EXISTS" });
+    expect((await execFileAsync("git", ["-C", ws.path, "branch", "--show-current"])).stdout.trim()).toBe(ws.branch);
+  });
+
   it("renameBranch updates both ref and DB row", async () => {
     await renameBranch({
       workspaceId,

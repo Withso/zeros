@@ -48,6 +48,9 @@ import { remoteRepositories } from "../use-computer-create";
 import { resetComputerSourcesForTests } from "../../../features/remote-hosts/computer-sources";
 import { githubIssuesCache } from "../../../state/read-caches";
 import { ControlPlaneError } from "../../../features/team/control-plane";
+import type { HostUpdate } from "@zeros/protocol/remote-host-update";
+import { MachineUpdate } from "../../../features/settings/machine-update";
+import { clearTeamStore } from "../../../features/team/team-store";
 
 const EVERYTHING = ["read", "edit", "create-workspace", "commit-local", "run-agent", "terminal"];
 const agent = (provider: string, change = {}) => ({ provider, allowed: true, runtime: { source: "installed", version: "1.0.0", supported: true }, signIn: "signed-in", unavailable: [], ...change });
@@ -77,6 +80,7 @@ function computer() {
       },
       detach: async () => {}, has: async (_target, attachmentId) => files.there.has(attachmentId),
     }),
+    hostUpdate: { show: vi.fn(async (): Promise<HostUpdate | "none"> => "none"), start: vi.fn(async () => {}), cancel: vi.fn(async () => {}) },
     host: () => host, rows: { subscribe: () => () => {}, view: () => rows, refresh: vi.fn(async () => {}) },
     githubProjects: vi.fn(async (): Promise<Record<string, string>> => ({})),
     agentLists: { subscribe: () => () => {}, view: () => list, refresh: async () => {} }, agents: async () => list,
@@ -92,8 +96,9 @@ function computer() {
   };
   const list = { agents, checkedAt: 1 };
   h.bridge = bridge as never;
-  const connect = async (connected: boolean, paused?: true) => { host = { ...host, connected, ...(paused && { paused }) }; await act(async () => { for (const listener of [...h.listeners]) listener(); }); await settle(); };
-  return { files, calls, saved, statuses, agents, rows, host, answers, bridge, connect, sent: () => calls.map(call => call.operation) };
+  const change = async (more: object) => { host = { ...host, ...more }; await act(async () => { for (const listener of [...h.listeners]) listener(); }); await settle(); };
+  const connect = (connected: boolean, paused?: true) => change({ connected, ...(paused && { paused }) });
+  return { files, calls, saved, statuses, agents, rows, host, answers, bridge, change, connect, sent: () => calls.map(call => call.operation) };
 }
 let c: ReturnType<typeof computer>;
 const settle = () => act(async () => { for (let n = 0; n < 12; n++) await Promise.resolve(); await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -109,6 +114,8 @@ beforeEach(() => {
   resetCreateFromSourceRequestForTests();
   createDrafts.clear();
   retainCreates(new Set());
+  // What one test reads in Settings is another account's in the next.
+  clearTeamStore();
   c = computer();
 });
 const machine = { hostId: HOST, pairing: "p", name: "studio", connected: true };
@@ -632,6 +639,140 @@ it("creates nothing while the computer is offline", async () => {
   expect([off(), line()?.includes("Paused by Zeros."), line()?.includes("offline")]).toEqual([true, true, false]);
   expect(c.calls).toEqual([]);
   expect(prompt().value).toBe("Fix the menu");
+});
+
+const UPDATING = "studio is updating. You can create here again in a moment.", OFFLINE = "studio is offline. Connect it in Settings, Machines.";
+const newer: HostUpdate = { version: "0.4.1", available: "0.4.2", state: "updating" };
+/** Somebody reads in Settings what the computer says of its own update, and goes on to Create. */
+async function seenInSettings(state: HostUpdate["state"], { meanwhile, on = machine }: { meanwhile?: () => Promise<void>; on?: typeof machine } = {}) {
+  c.bridge.hostUpdate.show.mockResolvedValue({ ...newer, state });
+  const parent = document.createElement("div"), root = createRoot(parent);
+  document.body.appendChild(parent);
+  await act(async () => root.render(createElement(TooltipProvider, null, createElement(MachineUpdate, { machine: on, computer: on.name, surfaceActive: true }))));
+  await settle();
+  await meanwhile?.();
+  act(() => root.unmount());
+  parent.remove();
+}
+/** An app that was left connected connects again by itself. */
+const left = () => c.change({ reconnects: true });
+/** The clocks of the page go on by themselves, and jump when a test says so. */
+const clocks = () => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true }); onTestFinished(() => { vi.useRealTimers(); }); };
+
+it.each(["waiting", "updating"] as const)("says that a computer last seen %s is updating, and goes on by itself with what was typed", async state => {
+  await left();
+  await seenInSettings(state);
+  await show();
+  await write("Fix the menu");
+  expect(line()).toBe("");
+  await c.connect(false);
+  expect([line(), off()]).toEqual([UPDATING, true]);
+  await press("Enter");
+  expect(c.calls).toEqual([]);
+  await c.connect(true);
+  expect([line(), off(), prompt()]).toEqual(["", false, { value: "Fix the menu", disabled: false }]);
+  // It has come back since, so what it said before says nothing about the next time.
+  await c.connect(false);
+  expect([line(), prompt().value]).toEqual([OFFLINE, "Fix the menu"]);
+});
+
+it("says so too when Create is opened only after the connection ended, and asks that computer nothing", async () => {
+  await left();
+  await seenInSettings("updating");
+  await c.connect(false);
+  c.bridge.hostUpdate.show.mockClear();
+  await show();
+  expect(line()).toBe(UPDATING);
+  expect(c.bridge.hostUpdate.show).not.toHaveBeenCalled();
+});
+
+it("says offline again three minutes after the connection ended", async () => {
+  clocks();
+  await left();
+  await seenInSettings("updating");
+  await c.connect(false);
+  await show();
+  await act(async () => { await vi.advanceTimersByTimeAsync(170_000); });
+  expect(line()).toBe(UPDATING);
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+  expect([line(), off()]).toEqual([OFFLINE, true]);
+});
+
+it("says offline where nothing was being updated when the connection ended", async () => {
+  await left();
+  await seenInSettings("idle");
+  await show();
+  await c.connect(false);
+  expect(line()).toBe(OFFLINE);
+});
+
+it("says offline once an update was taken back, even if its next answer never came", async () => {
+  await left();
+  await seenInSettings("waiting", { meanwhile: async () => {
+    c.bridge.hostUpdate.show.mockRejectedValue(new Error("offline"));
+    await click("Cancel: Zeros");
+  } });
+  expect(c.bridge.hostUpdate.cancel).toHaveBeenCalledOnce();
+  await c.connect(false);
+  await show();
+  expect(line()).toBe(OFFLINE);
+});
+
+it("says offline for a computer that somebody disconnects while its update waits", async () => {
+  await left();
+  await seenInSettings("waiting");
+  await show();
+  await c.change({ connected: false, reconnects: undefined });
+  expect(line()).toBe(OFFLINE);
+});
+
+it("says offline once somebody disconnects a computer that is away for its update", async () => {
+  await left();
+  await seenInSettings("updating");
+  await show();
+  await c.connect(false);
+  expect(line()).toBe(UPDATING);
+  await c.change({ reconnects: undefined });
+  expect(line()).toBe(OFFLINE);
+});
+
+it("names a pause and a removal before an update", async () => {
+  await left();
+  await seenInSettings("updating");
+  await show();
+  await c.connect(false, true);
+  expect(line()).toBe("Paused by Zeros.");
+  await c.change({ paused: undefined, takenOff: true });
+  expect(line()).toBe("studio isn’t added on this Mac any more. Add it again in Settings, Machines.");
+});
+
+it.each<[string, () => unknown]>([
+  ["another account", () => act(async () => clearTeamStore())],
+  ["another pairing of it", () => c.change({ pairing: "other" })],
+])("knows nothing of it any more after %s", async (_, change) => {
+  await left();
+  await seenInSettings("updating");
+  await change();
+  await c.connect(false);
+  await show();
+  expect(line()).toBe(OFFLINE);
+});
+
+it("knows nothing of it for another account that opens Create while it is away", async () => {
+  await left();
+  await seenInSettings("updating");
+  await c.connect(false);
+  clearTeamStore();
+  await show();
+  expect(line()).toBe(OFFLINE);
+});
+
+it("says offline for another organization's computer while this one updates", async () => {
+  await left();
+  await seenInSettings("updating", { on: { ...machine, hostId: OTHER, name: "office" } });
+  await show();
+  await c.connect(false);
+  expect(line()).toBe(OFFLINE);
 });
 
 it("names the chat from its first message as this Mac does when no service can, so its computer names the workspace after it", async () => {

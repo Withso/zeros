@@ -2,6 +2,7 @@ package build.zeros.session
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -12,6 +13,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -31,7 +33,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import build.zeros.composer.Composer
 import build.zeros.composer.above.LocalWorkspaceSleep
 import build.zeros.composer.intake.DropArea
+import build.zeros.composer.over.ToolsSheet
 import build.zeros.composer.over.dropVeil
+import build.zeros.core.CloudFailure
 import build.zeros.core.ServerValue
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
@@ -44,6 +48,8 @@ import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Writer
 import build.zeros.core.composer.AgentChoice
+import build.zeros.core.composer.ChatTools
+import build.zeros.core.composer.ConnectedTool
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Pill
@@ -307,6 +313,16 @@ private fun WorkspaceSession(
             } else {
                 null
             }
+        val signIn: (ConnectedTool) -> Unit = { tool ->
+            scope.launch {
+                try {
+                    val page = rooms.tools.signIn(tool)
+                    if (!live.phone.browse(page)) live.say(R.string.above_notice_not_done)
+                } catch (_: CloudFailure) {
+                    live.say(R.string.above_notice_not_done)
+                }
+            }
+        }
         val archived =
             if (rights?.mayUnarchive == true) {
                 remember(session, live) { SessionQueue(session, live) }
@@ -352,14 +368,16 @@ private fun WorkspaceSession(
                     onBack = onBack,
                     onSessions = around.onSessions?.takeIf { missing == null },
                     onMore = around.onMore?.takeIf { missing == null },
-                    isCovered = field?.isCovered == true || archived?.above?.menu?.isOpen == true || around.isCovered,
+                    isCovered =
+                        front.readsTools || field?.isCovered == true || archived?.above?.menu?.isOpen == true ||
+                            around.isCovered,
                     veil = field?.let { Modifier.dropVeil(it.composer.state.drop) } ?: Modifier,
                     // What passes comes before what lasts, or its Undo is gone before anybody saw it.
                     notice = field?.notice ?: undo ?: noticeOf(live) ?: deskNotice,
                     above = {
                         // It gets what the others and the field leave.
                         around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.cards.isNotEmpty())
-                        ChatBackground(live)
+                        ChatBackground(live, Modifier.padding(bottom = 6.dp))
                         field?.Above()
                         if (archived != null) {
                             QueueCard(
@@ -379,7 +397,10 @@ private fun WorkspaceSession(
                     low = { field?.composer?.state?.photosHeight ?: 0.dp },
                     isWriting = field?.composer?.state?.run { isFocused || hasPhotos } == true,
                     over = {
-                        field?.Over()
+                        field?.Over(signIn)
+                        if (field == null && front.readsTools) {
+                            ViewerTools(rooms, signIn) { front.readsTools = false }
+                        }
                         if (archived != null) AboveMenuLayer(archived.above.menu)
                         around.Over()
                     },
@@ -418,10 +439,27 @@ private fun authors(writers: Map<String, Writer>): Map<String, Author?> {
     }
 }
 
+/** A viewer has no message field or connection to the agent. */
+@Composable
+private fun ViewerTools(
+    rooms: WorkspaceRooms,
+    signIn: (ConnectedTool) -> Unit,
+    close: () -> Unit,
+) {
+    var shown by remember(rooms) { mutableStateOf(ChatTools.State(isLoading = true)) }
+    var attempt by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(rooms, lifecycle, attempt) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { rooms.tools.follow { shown = it } }
+    }
+    ToolsSheet(true, shown, { _, _ -> }, { attempt++ }, close, signIn)
+}
+
 /** The session on screen, for what opens around it. */
 @Stable
 private class SessionInFront {
     private var composer: Composer? by mutableStateOf(null)
+    var readsTools by mutableStateOf(false)
 
     /** A message to go to, with its session, which can still be on its way to the screen. */
     private var goal: Pair<String, String>? by mutableStateOf(null)
@@ -450,7 +488,7 @@ private class SessionInFront {
                 attach = if (restored) fields.composers::attach else null,
                 goTo = { chatId, messageId -> goal = chatId to messageId },
                 openContext = composer?.let { it::showContext },
-                openTools = composer?.let { it::showTools },
+                openTools = composer?.let { it::showTools } ?: { readsTools = true },
             )
         }
     }
@@ -460,7 +498,10 @@ private class SessionInFront {
         chat: OpenedChat,
         composer: Composer?,
     ) {
-        SideEffect { this.composer = composer }
+        SideEffect {
+            this.composer = composer
+            if (composer != null) readsTools = false
+        }
         val goal = goal?.takeIf { (chatId) -> chatId == chat.id } ?: return
         LaunchedEffect(chat, goal) {
             chat.goTo(goal.second)

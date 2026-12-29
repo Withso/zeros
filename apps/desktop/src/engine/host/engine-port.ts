@@ -938,6 +938,12 @@ export class RealHostEnginePort implements HostEnginePort {
     return this.sessions ? this.sessions.steer(chatId, turnId, prompt, authorize) : "queued" as const;
   }
 
+  relaySlow(slow: boolean): void { this.sessions?.relaySlow(slow); }
+
+  viewsChanged(): void {
+    this.sessions?.viewsChanged();
+  }
+
   async startTurn(input: Parameters<HostEnginePort["startTurn"]>[0]): Promise<boolean> {
     if (this.sessions) return this.startSessionTurn(this.sessions, input);
     if (this.textTurns === null) return false;
@@ -989,7 +995,7 @@ export class RealHostEnginePort implements HostEnginePort {
     return sessions.start({
       chatId: input.chatId, turnId: input.turnId, provider, cwd: proof.path, nativeWorkspaceId: input.nativeWorkspaceId,
       prompt: input.prompt, sender: input.sender, gitActor: input.gitActor, gitAuthor, choice: input.choice, exactModel: input.exactModel, controllerId: input.scope?.controllerId,
-      authorize, dispatch: input.dispatch, room: input.room, mayActFreely: input.mayActFreely, approvals: input.approvals, said: input.said,
+      streamView: input.streamView, authorize, dispatch: input.dispatch, room: input.room, mayActFreely: input.mayActFreely, approvals: input.approvals, said: input.said,
     });
   }
 
@@ -998,6 +1004,15 @@ export class RealHostEnginePort implements HostEnginePort {
     if (this.sessions) return { cancelled: this.sessions.cancel(input.chatId, input.turnId) };
     if (this.textTurns) return { cancelled: this.textTurns.cancel(input.chatId, input.turnId) };
     return { cancelled: this.provider.cancel(input.chatId, input.turnId) };
+  }
+
+  updateBlockers() {
+    return {
+      terminals: this.terminals.updateCount,
+      agents: (this.sessions?.updateCount ?? 0) + (this.textTurns?.updateCount ?? 0),
+      signIns: this.signIns?.updateCount ?? 0,
+      installations: this.installs?.updateCount ?? 0,
+    };
   }
 
   busyForUpdate(): boolean {

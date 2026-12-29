@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { configureOrganizationPlans } from "../../db-context.js";
+import { crossBoundary, withPlanOperator } from "../../test-organization-plan.js";
 import { withSystemTx } from "../../db.js";
 import { AUTHORITY_BARRIER_MS, AuthorityBarrier } from "./authority-barrier.js";
 import { AuthorityPull } from "./authority-pull.js";
@@ -22,7 +24,7 @@ database("pull-driven authority barrier", () => {
     pull = new AuthorityPull(pool, barrier);
     scans = vi.spyOn(barrier, "tick");
   });
-  afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); await barrier?.close(); await f?.close(); });
+  afterEach(async () => { configureOrganizationPlans(pool, false); vi.useRealTimers(); vi.restoreAllMocks(); await barrier?.close(); await f?.close(); });
   afterAll(() => pool.end());
 
   const ask = (boot = f.boot, contextIds: string[] = []) => pull.reply(f.token, boot, { acked: "0", contextIds });
@@ -40,6 +42,98 @@ database("pull-driven authority barrier", () => {
   const within = async (untilMs: number, contextId: string, sent: number) =>
     expect(untilMs).toBeLessThanOrEqual(await persisted(contextId) + (Date.now() - sent));
   const head = async () => (await withSystemTx(pool, tx => tx.query("SELECT coalesce(max(id),0)::text AS n FROM cloud_v2_authority_events WHERE workspace_id=$1", [f.workspace.id]))).rows[0].n as string;
+
+  const assign = (plan: string) => withPlanOperator(pool, f.creator.id, client => client.query(
+    `INSERT INTO organization_plans(org_id,plan) VALUES($1,$2) ON CONFLICT(org_id) DO UPDATE SET plan=excluded.plan`, [f.organizationId, plan]));
+  const recheck = () => f.cp.execution.maintenance.workspace(f.workspace.id);
+  const due = async () => (await pool.query(
+    "SELECT 1 FROM cloud_v2_authority_rechecks WHERE workspace_id=$1 AND at<=clock_timestamp()", [f.workspace.id])).rowCount;
+
+  it("keeps the single existing join check and adds no ordering checks without an assignment", async () => {
+    configureOrganizationPlans(pool, true);
+    await recheck();
+    expect(await due()).toBe(0);
+    await withSystemTx(pool, tx => tx.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [f.organizationId, f.outsider.id]));
+    // 0253 already checks a new member. Neither role nor join time should add another check.
+    expect(await due()).toBe(1);
+    await recheck();
+    await withSystemTx(pool, tx => tx.query("UPDATE organization_members SET role='admin',created_at=now() WHERE org_id=$1 AND user_id=$2",
+      [f.organizationId, f.outsider.id]));
+    expect(await due()).toBe(0);
+  });
+
+  it("only adds ordering rechecks with a plan and lets a turn finish through an upgrade and a join", async () => {
+    configureOrganizationPlans(pool, true);
+    const role = (role: string) => withSystemTx(pool, tx => tx.query(
+      "UPDATE organization_members SET role=$3 WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.admin.id, role]));
+    await recheck();
+    await role("member");
+    expect(await due()).toBe(0);
+    await assign("pro");
+    await recheck();
+    await role("admin");
+    expect(await due()).toBe(1);
+    await recheck();
+    const started = await f.dispatch();
+    expect((await f.worker("turn-lease", started.lease, { features: r2() })).status).toBe(200);
+    const before = await head();
+    await assign("max");
+    expect(await due()).toBe(1);
+    expect(await recheck()).toEqual([]);
+    await withSystemTx(pool, tx => tx.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [f.organizationId, f.outsider.id]));
+    expect(await due()).toBe(1);
+    expect(await recheck()).toEqual([]);
+    expect(await head()).toBe(before);
+    expect(await persisted(started.lease.contextId)).toBeGreaterThan(0);
+    expect((await f.worker("prompts/outcome", { userMessageId: started.input.userMessageId,
+      dispatchId: started.begin.dispatchId, state: "completed" }, { features: r2() })).status).toBe(200);
+  });
+
+  it("records both plan boundaries at issuance and maintenance, then uses the normal revocation path", async () => {
+    configureOrganizationPlans(pool, true);
+    const change = (sql: string) => withPlanOperator(pool, f.creator.id, client => client.query(sql, [f.organizationId]));
+    await change(`INSERT INTO organization_plans(org_id,plan,valid_from,valid_until)
+      VALUES($1,'pro',now()+interval '1 minute',now()+interval '2 minutes')`);
+    await recheck();
+    const id = await turn();
+    const boundary = async (column: "valid_from" | "valid_until") => (await pool.query(
+      `SELECT 1 FROM cloud_v2_authority_rechecks r JOIN organization_plans p ON p.org_id=$2
+       WHERE r.workspace_id=$1 AND r.at=p.${column}`, [f.workspace.id, f.organizationId])).rowCount;
+    expect(await boundary("valid_from")).toBeGreaterThan(0);
+    await change("UPDATE organization_plans SET valid_from=now() WHERE org_id=$1");
+    expect(await recheck()).toEqual([]);
+    expect(await boundary("valid_until")).toBe(1);
+    await assign("free");
+    expect(await due()).toBe(1);
+    expect(await recheck()).toContainEqual(expect.objectContaining({ contextId: id, reason: "access_revoked" }));
+  });
+
+  it.each(["downgrade", "expiry"])("ends the creator's own turn through the existing Hold check on %s", async cause => {
+    configureOrganizationPlans(pool, true);
+    await assign("pro");
+    await f.login(f.viewer);
+    await withSystemTx(pool, async tx => {
+      await tx.query("UPDATE cloud_v2_workspaces SET creator_user_id=$2 WHERE id=$1", [f.workspace.id, f.viewer.id]);
+      await tx.query("INSERT INTO organization_members(org_id,user_id,role,created_at) VALUES($1,$2,'member',now()-interval '1 day')",
+        [f.organizationId, f.outsider.id]);
+      await tx.query("UPDATE organization_members SET created_at=now() WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.viewer.id]);
+    });
+    const id = await turn();
+    if (cause === "downgrade") {
+      await assign("lite");
+    } else {
+      // The underlying account seat is held, but the given plan still covers it until the clock edge.
+      await pool.query(`UPDATE organization_member_seat_periods SET pro_periods='{}',
+        hold_periods=tstzmultirange(tstzrange(now()-interval '1 day',NULL)) WHERE org_id=$1 AND user_id=$2`, [f.organizationId, f.viewer.id]);
+      const { rows: [row] } = await withPlanOperator(pool, f.creator.id, client => client.query(
+        "UPDATE organization_plans SET valid_until=now()+interval '4 seconds' WHERE org_id=$1 RETURNING valid_until", [f.organizationId]));
+      expect(await recheck()).toEqual([]);
+      expect(await due()).toBe(0);
+      await crossBoundary(row.valid_until);
+    }
+    expect(await due()).toBeGreaterThan(0);
+    expect(await recheck()).toContainEqual(expect.objectContaining({ contextId: id, reason: "access_revoked" }));
+  }, 30_000);
 
   it("ten minutes with no pull run no scan", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });

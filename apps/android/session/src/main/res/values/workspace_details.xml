@@ -74,8 +74,14 @@
     <string name="workspace_share_full">Copy full transcript</string>
 
     <string name="workspace_details_failed_again_checkout">The checkout couldn’t be prepared and your files were kept. Start it to try again.</string>
-    <string name="workspace_details_failed_again_other">This workspace couldn’t start. Start it to try again.</string>
-    <string name="workspace_details_failed_again_worker_boot">The workspace computer did not start in time. Start it to try again.</string>
+    <string name="workspace_details_failed_again_creator">This workspace’s Creator no longer has cloud access. The work is kept. Start it when they have access again.</string>
+    <string name="workspace_details_failed_again_creator_team">This workspace’s Creator no longer has cloud access. The work is kept. An admin can reassign it, then start it again.</string>
+    <string name="workspace_details_failed_again_environment">This workspace’s saved environment is missing. The work is kept. Start it to try again.</string>
+    <string name="workspace_details_failed_again_mcp_limit">More than 128 MCP servers are set up. The work is kept. Remove some in Customize → MCP, then start it again.</string>
+    <string name="workspace_details_failed_again_other">This workspace couldn’t start right now. The work is kept. Start it to try again.</string>
+    <string name="workspace_details_failed_again_repository">Zeros can’t confirm that this is still the same GitHub repository. The work is kept. Start it to try again.</string>
+    <string name="workspace_details_failed_again_setup">Zeros can’t tell which setup script belongs to this workspace. The work is kept. Start it to try again.</string>
+    <string name="workspace_details_failed_again_worker_boot">The workspace computer did not start in time. The work is kept. Start it to try again.</string>
     <string name="workspace_details_failed_other">This cloud workspace is unavailable.</string>
     <string name="workspace_details_failed_checkpoint_corrupt">This workspace’s last checkpoint is damaged and cannot be restored.</string>
     <string name="workspace_details_failed_checkpoint_download_failed">This workspace’s last checkpoint could not be downloaded. Start it to try again.</string>

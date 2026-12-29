@@ -39,6 +39,7 @@ export interface EngineProject {
 
 /** Minimal slice of a workspace needed to seed a repo row. */
 interface WorkspaceSeed {
+  placement?: string;
   repoSlug: string;
   repoRoot: string;
 }
@@ -49,12 +50,12 @@ interface WorkspaceSeed {
  *  `realpathSync.native` folds symlinks when the folder exists. Missing paths
  *  are tolerated for tests and stale DB rows, which still need stable handling.
  */
-export function canonicalRepoRoot(repoRoot: string): string {
+export function canonicalRepoRoot(repoRoot: string, requirePresent = false): string {
   const resolved = path.resolve(repoRoot);
   try {
     return realpathSync.native(resolved);
   } catch {
-    return resolved;
+    return requirePresent ? "" : resolved;
   }
 }
 
@@ -113,10 +114,12 @@ export function ensureReposFromWorkspaces(workspaces: WorkspaceSeed[]): void {
   const now = Date.now();
   const tx = db.transaction((rows: WorkspaceSeed[]) => {
     for (const w of rows) {
+      if ((w.placement && w.placement !== "local") || !path.isAbsolute(w.repoRoot)) continue;
       const root = canonicalRepoRoot(w.repoRoot);
       if (!root || seen.has(root)) continue;
       seen.add(root);
       if (exists.get(root)) continue;
+      checkedSlugs.delete(db);
       insert.run({
         id: projectIdForRoot(root),
         canonical_id: randomUUID(),
@@ -126,8 +129,85 @@ export function ensureReposFromWorkspaces(workspaces: WorkspaceSeed[]): void {
         added_at: now,
       });
     }
+    separateRepoSlugs();
   });
   tx(workspaces);
+}
+
+const checkedSlugs = new WeakSet<ReturnType<typeof openZerosDb>>();
+
+function slugTaken(slug: string): boolean {
+  return !!openZerosDb().prepare(`SELECT 1 FROM repos WHERE repo_slug = ?
+    UNION ALL SELECT 1 FROM workspaces WHERE repo_slug = ? LIMIT 1`).get(slug, slug);
+}
+
+export function freeRepoSlug(base: string): string {
+  for (let i = 2; ; i++) {
+    const slug = base.slice(0, 254 - String(i).length) + "-" + i;
+    if (!slugTaken(slug)) return slug;
+  }
+}
+
+// Older windows can send the original slug again. Resolve collisions in
+// registration order, keeping the existing index readable by those windows.
+function separateRepoSlugs(): void {
+  const db = openZerosDb();
+  if (checkedSlugs.has(db)) return;
+  try {
+    const complete = db.transaction(() => {
+      const projects = db.prepare(`SELECT id, root_path, repo_slug FROM repos
+        WHERE hidden = 0 AND root_path LIKE '/%' AND repo_slug IN
+          (SELECT repo_slug FROM repos WHERE hidden = 0 AND repo_slug <> '' GROUP BY repo_slug HAVING count(*) > 1)
+        ORDER BY added_at, id`).all() as RepoRow[];
+      if (!projects.length) return true;
+      const workspaces = db.prepare("SELECT DISTINCT repo_root, repo_slug, placement FROM workspaces")
+        .all() as { repo_root: string; repo_slug: string; placement: string }[];
+      const registered = new Set(db.prepare("SELECT repo_slug FROM repos").pluck().all());
+      // A separate archive reservation cannot absorb a live row on the same branch.
+      const overlaps = db.prepare(`SELECT 1 FROM workspaces a JOIN workspaces b ON lower(a.branch) = lower(b.branch)
+        WHERE a.repo_root = ? AND a.repo_slug = ? AND b.repo_slug = ? LIMIT 1`);
+      const first = new Map<string, string>();
+      const assigned = new Map<string, string>();
+      let done = true;
+      for (const project of projects) {
+        const slug = project.repo_slug!;
+        const root = canonicalRepoRoot(project.root_path!, true);
+        if (!root) done = false;
+        if (!first.has(slug)) { first.set(slug, root); continue; }
+        if (!root || !first.get(slug) || first.get(slug) === root) continue;
+        const owns = (w: typeof workspaces[number]) => w.placement === "local" &&
+          path.isAbsolute(w.repo_root) && canonicalRepoRoot(w.repo_root) === root;
+        const rows = workspaces.filter(owns);
+        const previous = rows.find(w => !registered.has(w.repo_slug) &&
+          !workspaces.some(other => other.repo_slug === w.repo_slug && !owns(other)) &&
+          !rows.some(row => row.repo_slug === slug && overlaps.get(row.repo_root, slug, w.repo_slug)));
+        const next = assigned.get(root) || previous?.repo_slug || freeRepoSlug(slug);
+        assigned.set(root, next);
+        db.prepare("UPDATE repos SET repo_slug = ? WHERE id = ?").run(next, project.id);
+        for (const row of rows) {
+          if (row.repo_slug === slug) db.prepare(`UPDATE workspaces SET repo_slug = ?
+            WHERE repo_root = ? AND repo_slug = ? AND placement = 'local'`).run(next, row.repo_root, slug);
+        }
+      }
+      return done;
+    })();
+    if (complete) checkedSlugs.add(db);
+  } catch {
+    console.warn("[projects] Could not separate duplicate repository names");
+  }
+}
+
+/** A branch can be opened before the renderer registers the second clone. */
+export function workspaceRepoSlug(root: string, proposed: string): string {
+  const project = projectForRoot(root);
+  if (project?.repoSlug) return project.repoSlug;
+  const db = openZerosDb();
+  const real = canonicalRepoRoot(root);
+  const rows = db.prepare("SELECT repo_root, repo_slug FROM workspaces WHERE placement = 'local' ORDER BY archived_at IS NOT NULL")
+    .all() as { repo_root: string; repo_slug: string }[];
+  const own = rows.find(row => canonicalRepoRoot(row.repo_root) === real);
+  if (own) return own.repo_slug;
+  return slugTaken(proposed) ? freeRepoSlug(proposed) : proposed;
 }
 
 /** All projects, seeded from the given workspaces first. The shape the
@@ -162,11 +242,20 @@ interface ProjectInput {
 }
 
 /** Insert or update a repo by root. Preserves the existing id + added_at on
- *  update; refreshes the curated fields (name / slug / origin). New rows retain
+ *  update; refreshes the name and origin while retaining the registered slug. New rows retain
  *  the cached Origin revision so rebuilding the registry does not reset CAS. */
 export function upsertRepoByRoot(p: ProjectInput): void {
+  const db = openZerosDb();
+  db.transaction(() => {
+    writeProject(p);
+    separateRepoSlugs();
+  })();
+}
+
+function writeProject(p: ProjectInput): void {
   if (!p.repoRoot) return;
   const root = canonicalRepoRoot(p.repoRoot);
+  if (!projectForRoot(root)?.repoSlug) checkedSlugs.delete(openZerosDb());
   openZerosDb()
     .prepare(
       `INSERT INTO repos
@@ -174,7 +263,7 @@ export function upsertRepoByRoot(p: ProjectInput): void {
        VALUES (@id, @canonical_id, @name, @repo_slug, @remote_url, @origin_revision, @root_path, @added_at)
        ON CONFLICT(root_path) DO UPDATE SET
          name       = excluded.name,
-         repo_slug  = COALESCE(NULLIF(excluded.repo_slug, ''), repos.repo_slug),
+         repo_slug  = COALESCE(NULLIF(repos.repo_slug, ''), excluded.repo_slug),
          remote_url = CASE WHEN @origin_provided = 1 AND (repos.hidden = 1 OR repos.origin_revision = @origin_revision)
            THEN excluded.remote_url ELSE repos.remote_url END,
          origin_revision = repos.origin_revision + CASE
@@ -197,6 +286,58 @@ export function upsertRepoByRoot(p: ProjectInput): void {
     });
 }
 
+/** A literal registration wins if its folder subsequently became a link.
+ * A link used at add time has only its real folder in the registry. */
+export function registeredRemovalRoot(repoRoot: string): string {
+  const saved = path.resolve(repoRoot);
+  const literal = process.platform === "darwin" && /^\/(var|tmp|etc)\//.test(saved)
+    ? "/private" + saved : saved;
+  return openZerosDb().prepare("SELECT 1 FROM repos WHERE root_path = ?").get(literal)
+    ? literal : canonicalRepoRoot(saved);
+}
+
+const MOVED = "moved-repository:";
+const repositoryMoves = () => new Map((openZerosDb().prepare("SELECT key, value FROM janitor_state WHERE key >= 'moved-repository:' AND key < 'moved-repository;'")
+  .all() as { key: string; value: string }[]).map(({ key, value }) => [key.slice(MOVED.length), value]));
+
+/** Where a folder is now, when its repository was moved. Turns, undo records and review comments keep the old one. */
+export function movedFolder(folder: string): string {
+  const moves = repositoryMoves();
+  for (let at = folder; ;) {
+    const to = moves.get(at);
+    if (to) {
+      // Each move counts once, so that records cannot lead in a circle.
+      moves.delete(at);
+      at = folder = path.join(to, path.relative(at, folder));
+    } else if (at === path.dirname(at)) return folder;
+    else at = path.dirname(at);
+  }
+}
+
+/** The folders where this repository was before, unless another one is there now. */
+export const formerRepoRoots = (root: string): string[] =>
+  [...repositoryMoves().keys()].filter((from) => movedFolder(from) === root && !isKnownRepoRoot(from));
+
+/** Inside the caller's transaction. Keep the project UUID used by paired
+ * computers while changing its path-derived alias and the remote mappings. */
+export function moveRepoRoot(from: string, to: string, repoSlug: string): EngineProject {
+  const db = openZerosDb();
+  const prior = projectForRoot(from);
+  if (prior && !projectForRoot(to) && !isRemovedRepoRoot(to)) {
+    const id = projectIdForRoot(to);
+    db.pragma("defer_foreign_keys = ON");
+    db.prepare("UPDATE repos SET root_path = ?, id = ?, updated_at = datetime('now') WHERE id = ?")
+      .run(to, id, prior.id);
+    db.prepare("UPDATE github_repository_remotes SET repo_id = ? WHERE repo_id = ?").run(id, prior.id);
+  } else {
+    if (!projectForRoot(to)) upsertRepoByRoot({ ...prior, repoRoot: to, repoSlug: prior?.repoSlug || repoSlug });
+    removeRepoByRoot(from);
+  }
+  db.prepare("DELETE FROM janitor_state WHERE key = ?").run(MOVED + to);
+  db.prepare("INSERT OR REPLACE INTO janitor_state (key, value) VALUES (?, ?)").run(MOVED + from, to);
+  return projectForRoot(to)!;
+}
+
 /** "Remove" a repo by root — HIDES it (hidden = 1) rather than deleting the row.
  *  Deleting didn't stick: ensureReposFromWorkspaces() re-seeds any repo that
  *  still has a worktree on the next listProjects(), so a removed parent-repo (or
@@ -205,7 +346,7 @@ export function upsertRepoByRoot(p: ProjectInput): void {
  *  hidden = 0, so the removal sticks. Re-adding the folder un-hides it. */
 export function removeRepoByRoot(repoRoot: string): void {
   if (!repoRoot) return;
-  const db = openZerosDb(), root = canonicalRepoRoot(repoRoot);
+  const db = openZerosDb(), root = registeredRemovalRoot(repoRoot);
   db.transaction(() => {
     // Explicit re-adds may point at a replacement checkout at the same path.
     db.prepare("DELETE FROM github_repository_remotes WHERE repo_id IN (SELECT id FROM repos WHERE root_path = ?)").run(root);
@@ -359,7 +500,8 @@ export function renameRepoByRoot(repoRoot: string, name: string): void {
 export function bulkUpsertRepos(projects: ProjectInput[]): void {
   const db = openZerosDb();
   const tx = db.transaction((rows: ProjectInput[]) => {
-    for (const p of rows) upsertRepoByRoot(p);
+    for (const p of rows) writeProject(p);
+    separateRepoSlugs();
   });
   tx(projects);
 }

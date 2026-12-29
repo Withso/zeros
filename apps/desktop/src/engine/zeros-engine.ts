@@ -1,3 +1,4 @@
+import { ArchiveLossSchema } from "@zeros/protocol/remote-archive";
 import { LOCAL_QUEUE_CAPABILITY } from "@zeros/protocol/messages";
 import { LocalRuntimeClocks } from "./agents/local-runtime-idle";
 import { pendingLocalNotifications } from "./db/local-orchestration";
@@ -89,6 +90,7 @@ import {
 } from "./settings/store";
 import { importLocalSettingsAtBoot, publishSettingsSnapshot } from "./settings/local-layers";
 import { onSettingsNoticesChanged, recordMcpImportNotices } from "./settings/notices";
+import { driveFolders } from "./drive/folders";
 import { onWorktreeContentChange, type GitWatcher } from "./git/watch";
 import { createLocalWatchHost, type WatchHostClient } from "./git/watch-host-client";
 import { invalidateWorkspaceChangeProbes } from "./git/workspace-change-probe";
@@ -226,6 +228,7 @@ import {
 } from "./git";
 import { RunManager } from "./run/run-manager";
 import { getLocalWorkspaceOwnerForPath, getWorkspaceById, getWorkspaceByPath, listWorkspaces } from "./git/state";
+import { stopGitTransfers } from "./git/git-transfer";
 import { listKnownRepoRoots } from "./db/projects";
 import { exclusiveWorkspaceRuns, resolveRunActions } from "./settings/repo-scripts";
 import { configureSettingsOwnerLookup, getLocalChatMcpOrganizationId } from "./settings/team-context";
@@ -347,7 +350,6 @@ import {
   type ProviderMetadata,
 } from "@zeros/protocol/identities";
 import {
-  clearChatMessages,
   flushStreamingChatMessages,
   queueStreamingChatMessages,
   takenBackSince,
@@ -365,20 +367,20 @@ import {
   hasOverlappingSiblingTurn,
   turnsWithSnapshotsBeyond,
   clearTurnSnapshots,
-  deleteTurnsForChat,
   type TurnFile,
 } from "./db/turns";
-import { cleanTurnRun, type TurnRunInfo } from "@zeros/protocol/turns";
+import { cleanTurnRun, observedFiles, savedUntracked, type SkippedFile, type TurnRunInfo } from "@zeros/protocol/turns";
 import {
   attachChatProviderIdentityIfUnbound,
   clearChatProviderIdentity,
   getChat,
-  deleteChat,
   getChatLocation,
   resolveWorkspaceIdForFolder,
   updateChatProviderIdentity,
   upsertChat,
 } from "./db/chats";
+import { deleteChatRowsFor } from "./db/chat-deletion";
+import { isChatErased } from "./db/sync";
 import {
   authoredPathsFromMessages,
   commitShasFromMessages,
@@ -387,6 +389,7 @@ import {
   repoToplevel,
   snapshotRef,
   snapshotWorkingTree,
+  type SnapshotWhich,
   warmSnapshotIndex,
   treesIdentical,
   resolveTurnCommits,
@@ -412,6 +415,8 @@ interface TurnSnapshotContext {
   startedAt: number;
   /** Null for non-Git folders or a skipped snapshot. */
   pre: string | null;
+  beforeUntracked: string[];
+  skippedFiles: SkippedFile[];
   isGit: boolean;
   backgroundPaths?: Set<string>;
   observeBackgroundChanges?: boolean;
@@ -600,11 +605,28 @@ const DESIGN_OWNER_REGISTRY_CHANGE_OPS = new Set<string>([
   "workspace.adoptExisting",
   "workspace.archive",
   "workspace.delete",
+  "workspace.deleteFromRepository",
   "workspace.deleteMissing",
   "workspace.restore",
   "workspace.recover",
   "workspace.locate",
 ]);
+
+/** These stop the agent of each chat they change or delete, and hold it back until they are through. */
+const STOPS_AGENTS_OF_CHATS = new Set([
+  "turns.reset", "turns.undoReset", "chats.delete", "project.remove",
+  "workspace.delete", "workspace.deleteFromRepository", "workspace.deleteMissing",
+]);
+
+/** A copy that is finished after its chat was deleted for good would stay in the repository: nothing names it any more. */
+async function snapshotTurn(
+  root: string, chatId: string, turnId: string, which: SnapshotWhich, opts: Parameters<typeof snapshotWorkingTree>[2],
+): Promise<string | null> {
+  const commit = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, which), opts);
+  if (!commit || !isChatErased(chatId)) return commit;
+  await deleteSnapshotRefs(root, chatId, [turnId]);
+  return null;
+}
 
 /** Generic file/index operations that can alter the repository evidence from
  * which semantic Design roots are resolved. Ordinary source writes stay on the
@@ -836,6 +858,7 @@ export class ZerosEngine {
   private settingsWatcher: SettingsWatcher | null = null;
   private stopSettingsCommits: (() => void) | null = null;
   private pendingSettingsCommit: SettingsLayerRef[] | null = null;
+  private stopDriveFolders?: () => Promise<void>;
   private gitWatcher: GitWatcher | null = null;
   /** Native worktree watching for a packaged Local engine (watch-host.cjs). */
   private watchHost: WatchHostClient | null = null;
@@ -1542,7 +1565,7 @@ export class ZerosEngine {
     );
     const agentsAtWork = (workspaceId: string) =>
       [...this.activeAgentExecutions()].some(id => this.workspaceIdForAgentSession(id) === workspaceId);
-    this.workspace.setAgentsAtWork(agentsAtWork);
+    this.workspace.setAgentsAtWork(id => !!this.workspaceAgentAdmissions.get(id)?.size || agentsAtWork(id));
     const archiveInUse = (workspaceId: string, root: string) => {
       if (this.workspaceProcessStarts.get(workspaceId)?.size || this.workspaceAgentAdmissions.get(workspaceId)?.size ||
           this.runs.archiveInUse(workspaceId) || this.setup.archiveInUse(workspaceId)) return true;
@@ -3248,6 +3271,7 @@ export class ZerosEngine {
     // workspaces invalidation so File / All Files / Changes re-pull together.
     // One-shot Design style builds re-run on their inputs from this watcher,
     // rather than each running a watcher of its own.
+    this.stopDriveFolders = driveFolders()?.start();
     this.stopStyleBuildInputs = onWorktreeContentChange(designStyleInputChanged);
     const recordingAhead = new DesignRecordingAhead(designRecordingAheadDeps());
     this.designRecordingAhead = recordingAhead;
@@ -3364,6 +3388,11 @@ export class ZerosEngine {
     // Recovery above owns readiness. Retention scans scale with every saved
     // repository and must not hold chat/history/Git reads behind old archives.
     this.startupMaintenance = startStartupMaintenance([
+      { name: "chat-erasures", run: () => this.workspace.chatErasures.start() },
+      { name: "drive", run: async (signal) => {
+        const { openDriveStore } = await import("./drive/store");
+        await openDriveStore()?.cleanup(signal);
+      } },
       { name: "archive-refs", run: async (signal) => {
         const { pruneOrphanArchiveSnapshots } = await import("./git/worktree");
         await pruneOrphanArchiveSnapshots({ signal });
@@ -3405,6 +3434,13 @@ export class ZerosEngine {
           await new Promise<void>((resolve) => setImmediate(resolve));
         }
       } },
+      // Last: it can wait for hours until no agent works.
+      { name: "chat-leftovers", run: async (signal) => {
+        // A computer that is used from others keeps the chats of removed workspaces.
+        if (this.independent) return;
+        const { deleteChatLeftovers } = await import("./workspace/chat-leftovers");
+        await deleteChatLeftovers({ signal, finishErasures: () => this.workspace.chatErasures.start(), idle: () => this.activeAgentExecutionCount() === 0 });
+      } },
     ]);
   }
 
@@ -3417,6 +3453,7 @@ export class ZerosEngine {
   }
 
   private async stopEngine(): Promise<void> {
+    const transfers = stopGitTransfers();
     this.snapshotWarmStopped = true;
     this.stopSettingsNotices?.();
     this.stopSettingsNotices = null;
@@ -3448,6 +3485,7 @@ export class ZerosEngine {
     this.startupMaintenance = undefined;
     // Abort immediately, then join before the engine releases its resources.
     const maintenanceStopped = maintenance?.stop();
+    const erasuresStopped = this.workspace.chatErasures?.stop();
     this.releaseWorkspaceLinkResolver?.();
     if (this.localOrchestration) {
       this.localOrchestration.registry.clear();
@@ -3516,6 +3554,8 @@ export class ZerosEngine {
     this.stopSettingsCommits?.();
     this.stopSettingsCommits = null;
     this.pendingSettingsCommit = null;
+    if (this.stopDriveFolders) await settle(this.stopDriveFolders);
+    this.stopDriveFolders = undefined;
     const gitWatcher = this.gitWatcher;
     this.gitWatcher = null;
     this.stopStyleBuildInputs?.();
@@ -3543,6 +3583,8 @@ export class ZerosEngine {
     // A janitor may be queued behind a tool's workspace mutation. Retire those
     // owners first; joining the janitor before disposing them can deadlock Stop.
     if (maintenanceStopped) await settle(() => maintenanceStopped);
+    if (erasuresStopped) await settle(() => erasuresStopped);
+    await settle(() => transfers);
     await settle(() => closeGitCredentialBroker());
     for (const transport of this.transports) {
       await settle(() => transport.stop());
@@ -5101,8 +5143,10 @@ export class ZerosEngine {
       msg.type === "AGENT_FORK_CONVERSATION") ? new AbortController() : undefined;
     const cancelStart = () => pending?.abort();
     if (pending) desktop?.addEventListener("abort", cancelStart, { once: true });
+    const startFolder = "cwd" in msg ? msg.cwd : undefined;
     const bindCurrent = (id: string | undefined, token: number | null) =>
-      !desktop?.aborted && this.conversationBindIsCurrent(id, token);
+      !desktop?.aborted && this.conversationBindIsCurrent(id, token) && !(id && isChatErased(id)) &&
+      !this.workspace.isBeingRemoved(() => (id && getChatLocation(id)?.folder) || startFolder);
     const admissionForBind = (id: string | undefined, token: number | null) => {
       const bind = this.conversationAdmissionSignal(id, token);
       return pending && bind ? AbortSignal.any([pending.signal, bind]) : pending?.signal ?? bind;
@@ -5699,6 +5743,7 @@ export class ZerosEngine {
               releasePromptStart = resolve;
             }),
           );
+          let finishDrive: (() => Promise<void>) | undefined;
           let turnCtx: TurnSnapshotContext | null = null;
           let replayContext: ReturnType<typeof getConversationContext> = null;
           const replayAtStart = this.sessionLoadResponses.get(msg.sessionId);
@@ -5745,6 +5790,14 @@ export class ZerosEngine {
             }
             this.localUserMessagePersisted(msg.sessionId, activePrompt.turnId, msg.prompt, client, msg.bubble);
             preamble.mark("persist");
+            const drive = driveFolders();
+            if (drive) {
+              const cwd = this.agents.sessionWorkspaceBinding(msg.sessionId)?.cwd ??
+                (activePrompt.chatId ? getChatLocation(activePrompt.chatId)?.folder : undefined);
+              finishDrive = await drive.begin(lifecycleWorkspaceId, cwd ?? undefined, {
+                chatId: activePrompt.chatId ?? undefined, author: msg.agentId,
+              }).catch(() => undefined);
+            }
             // Record this turn: snapshot the work tree BEFORE the agent runs.
             turnCtx = await this.beginTurn(
               msg.sessionId,
@@ -6020,6 +6073,7 @@ export class ZerosEngine {
               }),
             );
           } finally {
+            if (finishDrive) void finishDrive();
             reservation?.release();
             activePrompt.adapterSettled = true;
             this.disarmCancelSettleDeadline(activePrompt);
@@ -6064,7 +6118,12 @@ export class ZerosEngine {
           if (!isLocalOrchestrationReceiver(client)) this.localHumanStop(msg.sessionId);
           this.stoppingLocalPlans.add(msg.sessionId);
           try {
-            await this.agents.cancel(msg.agentId, msg.sessionId);
+            const prompt = this.activePromptContexts.get(msg.sessionId);
+            if ((prompt?.agentId === "claude" || prompt?.agentId === "opencode") && !prompt.adapterSettled) {
+              await this.agents.cancel(msg.agentId, msg.sessionId, { foregroundPrompt: true });
+            } else {
+              await this.agents.cancel(msg.agentId, msg.sessionId);
+            }
             this.sessionUpdateBatcher.flush(msg.sessionId);
             this.dismissPendingLocalPlans("dismissed when the turn stopped", msg.sessionId, pending);
           } finally {
@@ -6120,11 +6179,12 @@ export class ZerosEngine {
             return;
           }
           const attemptId = msg.attemptId ?? msg.userMessageId ?? msg.id;
+          const knownAttempt = this.steeringReceipts.has(msg.sessionId, attemptId);
           // Replay is a read. Admit only new deliveries, before recording an
           // attempt, so a transient admission rejection can be retried later.
           if (
             this.sessionAgent.has(msg.sessionId) &&
-            !this.steeringReceipts.has(msg.sessionId, attemptId)
+            !knownAttempt && !msg.receiptOnly
           ) {
             this.assertAgentSessionProcessStartAllowed(
               msg.sessionId,
@@ -6132,12 +6192,11 @@ export class ZerosEngine {
             );
           }
           const acceptingTurn = this.activeTurnSnapshots.get(msg.sessionId);
-          // Receipts are bounded to live executions. Once a route is retired
-          // (or the engine restarts), a missing receipt cannot prove that an
-          // earlier attempt was never delivered. Do not make it resendable or
-          // allocate a new ledger for arbitrary historical execution ids.
-          const receipt = !this.sessionAgent.has(msg.sessionId)
-            ? { outcome: "interrupted" as const }
+          // Restored Local Codex messages without a read receipt stay in
+          // the paused queue. A lookup must never inject into a later turn.
+          const missing = msg.receiptOnly && !knownAttempt;
+          const receipt = !this.sessionAgent.has(msg.sessionId) || missing
+            ? { outcome: missing && msg.agentId === "codex" ? "queued" as const : "interrupted" as const }
             : await this.steeringReceipts
                 .run(
                   msg.sessionId,
@@ -6334,9 +6393,13 @@ export class ZerosEngine {
               }));
 
             const settlements = await Promise.all(
-              executions.map(({ executionId }) =>
-                this.cancelLiveAgentSessions([executionId]),
-              ),
+              executions.map(async ({ executionId, agentId }) => {
+                const settled = await this.cancelLiveAgentSessions([executionId]);
+                // Claude settles surviving shell records during disposal. Keep
+                // their exact transcript route until its final updates arrive.
+                if (agentId === "claude") await this.agents.endSession(agentId, executionId);
+                return settled;
+              }),
             );
             for (const [index, execution] of executions.entries()) {
               const { executionId, conversationId } = execution;
@@ -6378,7 +6441,7 @@ export class ZerosEngine {
               }
             }
             await Promise.all(
-              executions.map(({ agentId, executionId }) =>
+              executions.filter(({ agentId }) => agentId !== "claude").map(({ agentId, executionId }) =>
                 this.agents.endSession(agentId, executionId),
               ),
             );
@@ -8275,6 +8338,8 @@ export class ZerosEngine {
       const root = (isGit ? await repoToplevel(folder) : null) ?? folder;
       const previous = this.latestTurnCheckpoints.get(sessionId);
       let pre: string | null = null;
+      const untracked: string[] = [];
+      const skippedFiles: SkippedFile[] = [];
       if (isGit) {
         // A warm already hashing this checkout finishes sooner than a fresh
         // capture would; wait for it (bounded) and reuse its cache.
@@ -8287,7 +8352,8 @@ export class ZerosEngine {
         do {
           refresh = previous?.backgroundRefresh;
           if (refresh) await refresh;
-          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"));
+          untracked.length = skippedFiles.length = 0;
+          pre = await snapshotTurn(root, chatId, turnId, "pre", { largeFiles: skippedFiles, beforeUntracked: untracked });
         } while (refresh !== previous?.backgroundRefresh && this.sessionChat.get(sessionId) === chatId);
       }
       // A reset/close can retire this execution while snapshotting is still in
@@ -8296,6 +8362,8 @@ export class ZerosEngine {
         if (isGit) await deleteSnapshotRefs(root, chatId, [turnId]);
         return null;
       }
+      if (isGit && !pre) skippedFiles.push({ path: "" });
+      const beforeUntracked = savedUntracked(untracked);
       startTurnRow({
         chatId,
         turnId,
@@ -8308,7 +8376,7 @@ export class ZerosEngine {
         agentId,
         summary,
         startedAt,
-        preSnapshot: pre,
+        preSnapshot: pre, skippedFiles, beforeUntracked,
       });
       const checkpoint: TurnSnapshotContext = {
         sessionId,
@@ -8319,7 +8387,7 @@ export class ZerosEngine {
         workspaceId: loc?.workspaceId ?? null,
         startIndex,
         startedAt,
-        pre,
+        pre, skippedFiles, beforeUntracked: beforeUntracked ?? [],
         isGit,
       };
       this.latestTurnCheckpoints.set(sessionId, checkpoint);
@@ -8382,10 +8450,8 @@ export class ZerosEngine {
       const liveBackground = !!this.sessionLoadResponses.get(ctx.sessionId)?.backgroundTasks?.tasks.length;
       const snapshotStartedAt = Date.now();
       const post = ctx.isGit
-        ? await snapshotWorkingTree(
-            ctx.root,
-            snapshotRef(ctx.chatId, ctx.turnId, "post"),
-          )
+        ? await snapshotTurn(ctx.root, ctx.chatId, ctx.turnId, "post",
+            { largeFiles: ctx.skippedFiles, preSnapshot: ctx.pre, beforeUntracked: ctx.beforeUntracked })
         : null;
       // What this turn's own shell tools reported committing, kept only when
       // the commit exists here, so the Review tab can name the chat behind it.
@@ -8411,7 +8477,10 @@ export class ZerosEngine {
         // surface is Git-backed anyway), so snapshot-less turns record no files.
         files = [];
       }
+      if (ctx.isGit && !post) ctx.skippedFiles.push({ path: "" });
+      files = observedFiles(files, ctx.skippedFiles, paths);
       finishTurnRow(ctx.chatId, ctx.turnId, {
+        skippedFiles: ctx.skippedFiles,
         endedAt: Date.now(),
         stopReason,
         status,
@@ -8509,7 +8578,9 @@ export class ZerosEngine {
         if (file.oldPath) paths.add(file.oldPath);
       }
       const snapshotStartedAt = Date.now();
-      const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "observed"));
+      const authored = new Set(paths);
+      const post = await snapshotTurn(ctx.root, ctx.chatId, ctx.turnId, "observed",
+        { largeFiles: ctx.skippedFiles, preSnapshot: ctx.pre, beforeUntracked: ctx.beforeUntracked });
       if (!post || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
       if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx) &&
           !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, ctx.backgroundSnapshotStartedAt ?? turn.endedAt, Date.now())) {
@@ -8525,7 +8596,7 @@ export class ZerosEngine {
       finishTurnRow(ctx.chatId, ctx.turnId, {
         endedAt: turn.endedAt, status: settled.status, stopReason: settled.stopReason,
         // Late captures can include edits made after this turn settled.
-        postSnapshot: post, files,
+        postSnapshot: post, files: observedFiles(files, ctx.skippedFiles, authored), skippedFiles: ctx.skippedFiles,
         resetBaseline: reset, commits: settled.commits,
       });
       ctx.backgroundSnapshotStartedAt = snapshotStartedAt;
@@ -8682,7 +8753,7 @@ export class ZerosEngine {
         if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
           ...(metadata ? { transcriptWriter: writer } : {}),
-          ...(op === "turns.reset" || op === "turns.undoReset"
+          ...(STOPS_AGENTS_OF_CHATS.has(op)
             ? { withConversationMutation: this.withConversationMutation.bind(this) }
             : {}),
           ...(op === DESIGN_CATALOG_READ_OPERATION || previewOperation ? { [previewOperation ? "previewAdmission" : "catalogAdmission"]: {
@@ -8767,6 +8838,7 @@ export class ZerosEngine {
         if (
           op !== "workspace.archive" &&
           op !== "workspace.delete" &&
+          op !== "workspace.deleteFromRepository" &&
           op !== "workspace.deleteMissing" &&
           op !== "workspace.restore" &&
           op !== "workspace.recover"
@@ -8974,7 +9046,10 @@ export class ZerosEngine {
       }
       const elapsedMs = Date.now() - startedAt;
       this.slowWorkspaceOperations.observe(op, elapsedMs, finishLoopObservation?.());
-      client.send(
+      // A resend can be queued as soon as the edit resolves. Retire the renderer's
+      // previous route first so the reset notice cannot cancel that new send.
+      const editing = op === "turns.reset" && params.edit === true;
+      const respond = () => client.send(
         createMessage({
           type: "WORKSPACE_RESPONSE",
           source: "engine",
@@ -8983,6 +9058,7 @@ export class ZerosEngine {
           result: reply,
         }),
       );
+      if (!editing) respond();
       // Kick off BACKGROUND setup for a freshly-created workspace: the
       // worktree already exists (create returned), so a slow `pnpm install` runs
       // in a PTY surfaced by the Setup tab — never on the create RPC. Local and
@@ -9085,7 +9161,9 @@ export class ZerosEngine {
         const notification = createMessage({
             type: "DB_CHANGED",
             source: "engine",
-            kinds: contextReset ? ["messages", "chats", "conversationContext"] : ["messages"],
+            kinds: contextReset ? ["messages", "chats", "conversationContext",
+              ...(editing || op === "turns.undoReset" && String(params.resetId).startsWith("edit:") ? ["edit"] : [])] : ["messages"],
+            ...(op === "turns.undoReset" && { undoneEditId: (result as { undoneEditId?: string }).undoneEditId }),
             chatIds: [transcriptChat],
           });
         // Every surface, including the caller, must discard its live route and
@@ -9093,11 +9171,13 @@ export class ZerosEngine {
         if (contextReset) this.router.broadcast(notification);
         else this.router.broadcastExcept(client.id, notification);
       }
+      if (editing) respond();
     } catch (err) {
       const code = isGitError(err) || err instanceof CodeReviewError ? err.code : "WORKSPACE_OP_FAILED";
-      const archive = op === "workspace.archive" && isGitError(err) ? err.context : undefined;
+      const archive = (op === "workspace.archive" || (op === "workspace.get" && params.archiveCheck === true)) && isGitError(err) ? err.context : undefined;
       const unpushedHead = archive?.unpushedHead;
       const unsavedSubmodules = archive?.unsavedSubmodules;
+      const archiveLoss = archive ? ArchiveLossSchema.safeParse(archive.archiveLoss).data : undefined;
       const githubHttpsOffer = isGitError(err) ? err.context?.githubHttpsOffer : undefined;
       client.send(
         createMessage({
@@ -9112,7 +9192,7 @@ export class ZerosEngine {
             typeof unpushedHead === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(unpushedHead)
               ? { context: { unpushedHead } }
               : Array.isArray(unsavedSubmodules) && unsavedSubmodules.every(name => typeof name === "string")
-              ? { context: { unsavedSubmodules: unsavedSubmodules as string[] } }
+              ? { context: { unsavedSubmodules: unsavedSubmodules as string[], ...(archiveLoss ? { archiveLoss } : {}) } }
               : typeof githubHttpsOffer === "string" && /^[0-9a-f-]{36}$/.test(githubHttpsOffer)
                 ? { context: { githubHttpsOffer } } : {}),
         }),
@@ -9429,9 +9509,7 @@ export class ZerosEngine {
       removeChat: (chatId) => {
         // Only a tab whose agent never ran: no turn, snapshot or tool lease.
         try {
-          clearChatMessages(chatId);
-          deleteTurnsForChat(chatId);
-          deleteChat(chatId);
+          deleteChatRowsFor(chatId);
         } finally {
           this.router.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["chats"] }));
         }

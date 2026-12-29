@@ -1,15 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, symlink, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
   advanceLifecycle,
   closeState,
-  getDetachState,
+  seedFromDisk,
   getWorkspaceByBranch,
-  listWorkspaceBranches,
+  getDetachState,
   getWorkspaceById,
   getWorkspaceMeta,
   insertWorkspace,
@@ -23,6 +23,8 @@ import {
   clearDetachState,
   writeWorktreeSeed,
 } from "../state";
+import { listProjects, upsertRepoByRoot, projectForRoot, workspaceRepoSlug } from "../../db/projects";
+import { openZerosDb } from "../../db/database";
 import { worktreeSeedPath } from "../../db/paths";
 import type { Workspace } from "../types";
 
@@ -34,8 +36,8 @@ function sampleWorkspace(overrides: Partial<Workspace> = {}): Workspace {
     canonicalId: overrides.canonicalId ?? randomUUID(),
     repoSlug: "test-repo",
     repoRoot: "/tmp/test-repo",
-    // Derived from the id, not a constant: (repo_root, lower(branch)) is
-    // UNIQUE, so fixtures in one repo that differ only by
+    // Derived from the id, not a constant: (repo_slug, lower(branch)) is
+    // UNIQUE since migration 24, so fixtures in one repo that differ only by
     // id must still differ by branch.
     branch: `zeros/${id}`,
     baseBranch: "main",
@@ -76,6 +78,116 @@ describe("state", () => {
     } catch {
       /* best effort */
     }
+  });
+
+  it("keeps the earlier project on a tie and never splits the same folder through a link", async () => {
+    const a = path.join(stateRoot, "one"), b = path.join(stateRoot, "two");
+    await mkdir(a); await mkdir(b);
+    await symlink(a, path.join(stateRoot, "alias"));
+    for (const repoRoot of [a, b, path.join(stateRoot, "alias")]) upsertRepoByRoot({ repoRoot, repoSlug: "api" });
+    expect(listProjects([])).toHaveLength(2);
+    openZerosDb().exec("UPDATE repos SET added_at = 1, repo_slug = 'api'");
+    closeState();
+    const rows = listProjects([]).sort((x,y) => x.id.localeCompare(y.id));
+    expect(rows.map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+    closeState();
+    expect(listProjects([]).sort((x,y) => x.id.localeCompare(y.id))).toEqual(rows);
+  });
+
+  it("reuses a linked folder's slug before registration and after an offline alias comes back", async () => {
+    const a = path.join(stateRoot, "a"), b = path.join(stateRoot, "b"), link = path.join(stateRoot, "link");
+    await mkdir(a); await mkdir(b); await symlink(b, link);
+    insertWorkspace(sampleWorkspace({ repoRoot: link, repoSlug: "api-2" }));
+    expect.soft(workspaceRepoSlug(b, "api")).toBe("api-2");
+    await rm(link);
+    for (const [i, repoRoot] of [a, b, link].entries()) {
+      upsertRepoByRoot({ repoRoot, repoSlug: "placeholder-" + i });
+      openZerosDb().prepare("UPDATE repos SET added_at = ? WHERE repo_slug = ?").run(i, "placeholder-" + i);
+    }
+    openZerosDb().exec("UPDATE repos SET repo_slug = 'api'; UPDATE workspaces SET repo_slug = 'api'");
+    await symlink(b, link);
+    closeState();
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2", "api-2"]);
+  });
+
+  it("never seeds a local registration from a cloud or connected computer", async () => {
+    const root = path.join(stateRoot, "api");
+    await mkdir(root);
+    upsertRepoByRoot({ repoRoot: root, repoSlug: "api" });
+    const cloud = sampleWorkspace({ repoRoot: stateRoot, placement: "cloud", repoSlug: "api" });
+    const remote = sampleWorkspace({ repoRoot: "remote://computer/repo", repoSlug: "api" });
+    expect(listProjects([cloud, remote])).toMatchObject([{ repoSlug: "api" }]);
+  });
+
+  it("keeps a historical duplicate from blocking repairs in other projects", async () => {
+    const db = openZerosDb();
+    const dirs = ["a", "b", "c", "d"].map(name => path.join(stateRoot, name));
+    for (const [i, repoRoot] of dirs.entries()) {
+      await mkdir(repoRoot);
+      upsertRepoByRoot({ repoRoot, repoSlug: "placeholder-" + i });
+      db.prepare("UPDATE repos SET added_at = ? WHERE repo_slug = ?").run(i, "placeholder-" + i);
+    }
+    db.exec("UPDATE repos SET repo_slug = CASE WHEN added_at < 2 THEN 'api' ELSE 'web' END");
+    insertWorkspace(sampleWorkspace({ id: "ws_old", repoRoot: dirs[1], repoSlug: "archive", archivedAt: 1, branch: "topic" }));
+    insertWorkspace(sampleWorkspace({ id: "ws_live", repoRoot: dirs[1], repoSlug: "api", branch: "topic" }));
+    closeState();
+    const projects = listProjects([]);
+    expect(projects[3].repoSlug).toBe("web-2");
+    expect(projects[1].repoSlug).not.toBe("api");
+    expect(getWorkspaceByBranch(dirs[1], "topic")?.id).toBe("ws_live");
+    expect(getWorkspaceById("ws_live")?.repoSlug).toBe(projects[1].repoSlug);
+    expect(getWorkspaceById("ws_old")?.archivedAt).toBe(1);
+  });
+
+  it("splits existing slug collisions once in registration order and recovers stale seeds", async () => {
+    const a = path.join(stateRoot, "a"), b = path.join(stateRoot, "b");
+    await mkdir(a); await mkdir(b);
+    const db = openZerosDb();
+    upsertRepoByRoot({ repoRoot: a, repoSlug: "api" });
+    upsertRepoByRoot({ repoRoot: b, repoSlug: "before" });
+    db.exec("UPDATE repos SET added_at = CASE WHEN repo_slug = 'api' THEN 1 ELSE 2 END, repo_slug = 'api'");
+    const second = sampleWorkspace({ id: "ws_b", repoRoot: b, repoSlug: "api", path: b });
+    insertWorkspace(second);
+    insertWorkspace(sampleWorkspace({ id: "ws_a", repoRoot: a, repoSlug: "api" }));
+    insertWorkspace(sampleWorkspace({ id: "ws_cloud", repoRoot: b, repoSlug: "api-2", placement: "cloud", organizationId: "org" }));
+    writeWorktreeSeed(second);
+    const file = worktreeSeedPath(b), before = await readFile(file, "utf8");
+    closeState();
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-3"]);
+    expect(getWorkspaceById(second.id)?.repoSlug).toBe("api-3");
+    expect(getWorkspaceById("ws_cloud")?.repoSlug).toBe("api-2");
+    expect(await readFile(file, "utf8")).toBe(before);
+    openZerosDb().exec("UPDATE repos SET repo_slug = 'api'; UPDATE workspaces SET repo_slug = 'free-again' WHERE id = 'ws_b'");
+    closeState();
+    listProjects([]);
+    upsertRepoByRoot({ repoRoot: b, repoSlug: "api" });
+    expect(projectForRoot(b)?.repoSlug).toBe("free-again");
+    deleteWorkspaceRow(second.id);
+    seedFromDisk();
+    expect(getWorkspaceById(second.id)?.repoSlug).toBe("free-again");
+  });
+
+  it("rolls back both slugs on failure and retries when the folder returns", async () => {
+    const a = path.join(stateRoot, "a"), b = path.join(stateRoot, "b");
+    await mkdir(a);
+    upsertRepoByRoot({ repoRoot: a, repoSlug: "api" });
+    upsertRepoByRoot({ repoRoot: b, repoSlug: "api" });
+    const db = openZerosDb();
+    db.prepare("UPDATE repos SET added_at = 1 WHERE root_path = ?").run(projectForRoot(a)!.repoRoot);
+    insertWorkspace(sampleWorkspace({ repoRoot: b, repoSlug: "api" }));
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api"]);
+    await mkdir(b);
+    db.exec("CREATE TEMP TRIGGER fail BEFORE UPDATE OF repo_slug ON workspaces BEGIN SELECT RAISE(ABORT, 'stop'); END");
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api"]);
+    closeState();
+    expect(listProjects([]).map(p => p.repoSlug)).toEqual(["api", "api-2"]);
+  });
+
+  it("prefers the live owner to an archive under another slug", () => {
+    const old = sampleWorkspace({ archivedAt: 1, branch: "topic" });
+    insertWorkspace(old);
+    insertWorkspace(sampleWorkspace({ id: "ws_live", repoSlug: "api-2", branch: "topic" }));
+    expect(getWorkspaceByBranch(old.repoRoot, "topic")?.id).toBe("ws_live");
   });
 
   it("insert + get round-trips a workspace", () => {
@@ -207,7 +319,7 @@ describe("state", () => {
 
   // Workspace names are allocated colours with no random tail (2026-07-29),
   // so the DB — not the improbability of a hex collision — is what keeps them
-  // unique.
+  // unique. See migration 24.
   describe("workspace name uniqueness", () => {
     it("rejects a duplicate branch within one repo", () => {
       insertWorkspace(
@@ -228,18 +340,29 @@ describe("state", () => {
       ).toThrow(/UNIQUE/i);
     });
 
-    it("looks up archived and live branches by repository folder even with the same slug", () => {
-      const branch = "zeros/Cream";
-      const a = sampleWorkspace({ id: "ws_a", repoRoot: "/work/api", branch, archivedAt: 1 });
-      const b = sampleWorkspace({ id: "ws_b", repoRoot: "/private/api", branch });
-      insertWorkspace(a);
-      expect(listWorkspaceBranches(a.repoRoot)).toEqual([branch]);
-      expect(listWorkspaceBranches(b.repoRoot)).toEqual([]);
-      insertWorkspace(b);
-      expect(getWorkspaceByBranch(a.repoRoot, branch)?.id).toBe(a.id);
-      // Git ref names are exact even though the index reserves case variants.
-      expect(getWorkspaceByBranch(a.repoRoot, branch.toLowerCase())).toBeNull();
-      expect(getWorkspaceByBranch(b.repoRoot, branch)?.id).toBe(b.id);
+    it("allows the SAME name in a different repo", () => {
+      // The whole point of scoping to repo_slug: "Cream" in two projects is
+      // two unrelated workspaces, with separate refs and separate folders.
+      insertWorkspace(
+        sampleWorkspace({
+          id: "ws_1",
+          repoSlug: "alpha",
+          branch: "zeros/Cream",
+        }),
+      );
+      insertWorkspace(
+        sampleWorkspace({
+          id: "ws_2",
+          repoSlug: "beta",
+          branch: "zeros/Cream",
+        }),
+      );
+      expect(
+        listWorkspaces({ repoSlug: "alpha" }).map((w) => w.branch),
+      ).toEqual(["zeros/Cream"]);
+      expect(listWorkspaces({ repoSlug: "beta" }).map((w) => w.branch)).toEqual(
+        ["zeros/Cream"],
+      );
     });
 
     it("treats names differing only by case as the same name", () => {
@@ -256,7 +379,7 @@ describe("state", () => {
         insertWorkspace(
           sampleWorkspace({
             id: "ws_2",
-            repoSlug: "renamed",
+            repoSlug: "alpha",
             branch: "zeros/cream",
           }),
         ),

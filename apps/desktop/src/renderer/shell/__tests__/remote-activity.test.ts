@@ -2,8 +2,9 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { cloudScopedId } from "../../platform/bridge/cloud-workspace-key";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
-import { resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
+import { registerChatInView, resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
 import { RemoteAttention } from "../../features/remote-hosts/remote-attention";
 import { startRemoteWorkspaces, type RemoteWorkspacesRuntime } from "../../features/remote-hosts/remote-workspaces-sync";
 import { remoteWorkspaceRow } from "../../platform/bridge/remote-panel-requests";
@@ -150,4 +151,33 @@ it("goes on looking after a computer that went away while an agent worked there"
   await t.event({ kind: "text", text: "On it" });
   await t.connection(false);
   expect(t.watch.mock.lastCall![0]).toEqual([HOST]);
+});
+
+const staff = vi.hoisted(() => ({ focus: false }));
+vi.mock("../../features/settings/internal-features", async original => ({
+  ...await original<object>(), useInternalFeatureActive: (name: string) => name === "remoteChatFocus" && staff.focus,
+}));
+
+it("sends both visible remote panes once, leaving Personal, organization Local and Cloud alone", async () => {
+  staff.focus = true;
+  onTestFinished(() => { staff.focus = false; });
+  const t = await open();
+  const target = { hostId: HOST, workspaceId: WORKSPACE };
+  const first = remoteScopedId(target, CHAT), side = remoteScopedId(target, id(4));
+  await act(async () => setChatsInView([id(10), id(11), cloudScopedId({ organizationId: id(12), workspaceId: WORKSPACE }, id(13)), first]));
+  const duplicate = registerChatInView(first), remove = registerChatInView(side);
+  expect(t.watch).toHaveBeenLastCalledWith([HOST], [{ ...target, chatId: CHAT }, { ...target, chatId: id(4) }], false);
+  duplicate();
+  remove();
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  expect(t.watch).toHaveBeenLastCalledWith([], [{ ...target, chatId: CHAT }], true);
+  visibility.mockReturnValue("visible");
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  expect(t.watch).toHaveBeenLastCalledWith([HOST], [{ ...target, chatId: CHAT }], false);
+  await act(async () => setChatsInView([]));
+  await t.event({ kind: "deferred" });
+  expect(mark(t.row())).toBe("Agent working");
+  await t.event({ kind: "done", stopReason: "end_turn" });
+  expect(mark(t.row())).toBe("Done");
 });

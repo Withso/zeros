@@ -783,7 +783,9 @@ class DetailsTest {
         val failed = DetailsSamples.workspace(WorkspaceState.Failed)
         showDetails(failed.copy(errorCode = "worker_boot_timeout", recoverable = true))
         text("Failed").assertIsDisplayed()
-        text("The workspace computer did not start in time. Start it to try again.").assertIsDisplayed()
+        text(
+            "The workspace computer did not start in time. The work is kept. Start it to try again.",
+        ).assertIsDisplayed()
         tap("Start")
         // It stays open, because it shows how the start is getting on.
         assertDone("Start")
@@ -793,6 +795,42 @@ class DetailsTest {
         assertMissing("Start")
         workspace = failed.copy(errorCode = "something_new")
         text("This cloud workspace is unavailable.").assertIsDisplayed()
+    }
+
+    @Test
+    fun aRefusedWakeExplainsWhatWasKeptAndHowToTryAgain() {
+        val failed = DetailsSamples.workspace(WorkspaceState.Failed)
+        showDetails(failed.copy(errorCode = "cloud_source_review_required"))
+        text("This repository’s identity changed on GitHub. Create a new workspace from it.").assertIsDisplayed()
+        assertMissing("Start")
+
+        val wake = failed.copy(recoverable = true)
+        val source = "Zeros can’t confirm that this is still the same GitHub repository. The work is kept."
+        val setup = "Zeros can’t tell which setup script belongs to this workspace. The work is kept."
+        val environment = "This workspace’s saved environment is missing. The work is kept."
+        val access = "This workspace’s Creator no longer has cloud access. The work is kept."
+        val limit = "More than 128 MCP servers are set up. The work is kept."
+        val sentences =
+            mapOf(
+                "cloud_source_review_required" to "$source Start it to try again.",
+                "mcp_repository_identity_required" to "$source Start it to try again.",
+                "cloud_repository_setup_review_required" to "$setup Start it to try again.",
+                "cloud_environment_not_found" to "$environment Start it to try again.",
+                "mcp_limit" to "$limit Remove some in Customize → MCP, then start it again.",
+                "worker_configuration_failed" to
+                    "This workspace couldn’t start right now. The work is kept. Start it to try again.",
+            )
+        for ((code, sentence) in sentences) {
+            workspace = wake.copy(errorCode = code)
+            text(sentence).performScrollTo().assertIsDisplayed()
+            text("Start").assertHasClickAction()
+        }
+        for (code in listOf("workspace_creator_required", "member_access_revoked")) {
+            workspace = wake.copy(errorCode = code, canExecute = true)
+            text("$access An admin can reassign it, then start it again.").performScrollTo().assertIsDisplayed()
+            workspace = wake.copy(errorCode = code)
+            text("$access Start it when they have access again.").performScrollTo().assertIsDisplayed()
+        }
     }
 
     @Test

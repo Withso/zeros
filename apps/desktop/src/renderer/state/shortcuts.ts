@@ -18,7 +18,7 @@ import { isNativeRuntime, nativeInvoke, nativeListen } from "../platform/runtime
 import { handleLayoutKey, shortcutPressTaken } from "../shared/lib/shortcut-letter";
 import { isEditableHotkeyTarget } from "../shell/editable-target";
 
-type ShortcutEvent = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
+type ShortcutEvent = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"> & { target?: EventTarget | null };
 
 let states: ShortcutStates = resolveShortcuts({});
 let damaged = false;
@@ -95,11 +95,17 @@ const chosenPresses = new WeakSet<object>();
 /** Those of them that a text field or a terminal uses itself. */
 const keptPresses = new WeakSet<object>();
 
+/** Whether the press is for the program in a terminal: on a Mac, Control with a letter alone. Elsewhere Control is the app's only key. */
+const programKeepsPress = ({ target }: ShortcutEvent, press: ShortcutPress): boolean =>
+  press.control && !press.alt && !press.shift && isMacPlatform() && controlKeyLimit(press) !== null &&
+  !!target && target instanceof Element && target.closest(".xterm") !== null;
+
 function answerOf(event: ShortcutEvent, id: ShortcutSlotId, layoutKey?: string): ShortcutAnswer {
   const { now, row: { also = [], control } } = stateOf(id);
   const press = pressOf(event, layoutKey);
   if (!now) return "no";
   if (now.code) return keptPresses.has(event) ? "no" : shortcutAnswers(now, press);
+  if (programKeepsPress(event, press)) return "no";
   const standard = chosenPresses.has(event) ? [now.keys] : [now.keys, ...also];
   const presses = [press];
   if (!chosenPresses.has(event) && press.control && !press.meta && (control === "everywhere" || (control === "off-mac" && !isMacPlatform()))) {
@@ -270,4 +276,8 @@ if (typeof window !== "undefined") {
   };
   window.addEventListener("keydown", (event) => { if (!read(event)) runChosenKeys(event); }, true);
   window.addEventListener("keyup", read, true);
+  // The Mac app hands the window ⌃R for terminals and editors. Where none of them used it, it must not reload the page.
+  window.addEventListener("keydown", (event) => {
+    if (shortcutsCanChange() && shortcutAnswers({ keys: "⌃R" }, pressOf(event)) === "yes") event.preventDefault();
+  });
 }

@@ -37,6 +37,20 @@ struct MobileCloudContractTests {
         #expect(URLComponents(url: requestURL, resolvingAgainstBaseURL: false)?.queryItems == next.queryItems)
     }
 
+    @Test func noWakeTimeNullAndATimeStayApartAlsoWhenSaved() throws {
+        let page = try fixture("workspaces-list-response", as: CloudWorkspaceListResponse.self)
+        var row = try JSONDecoder().decode([String: CloudJSONValue].self, from: JSONEncoder().encode(#require(page.workspaces.first)))
+        #expect(row["wakesOnUseUntil"] == nil)
+        for (sent, read) in [(nil, nil), (.null, .never), (.string("2026-01-01T00:10:00.000Z"), .until("2026-01-01T00:10:00.000Z"))]
+            as [(CloudJSONValue?, CloudWakesOnUse?)] {
+            row["wakesOnUseUntil"] = sent
+            let document = try JSONDecoder().decode(CloudWorkspaceDocument.self, from: JSONEncoder().encode(row))
+            #expect(document.wakesOnUseUntil == read)
+            let saved = try JSONDecoder().decode(CloudWorkspaceDocument.self, from: JSONEncoder().encode(document))
+            #expect(saved.wakesOnUseUntil == read)
+        }
+    }
+
     @Test func sharedActionsFollowPermissionsNotRole() throws {
         let page = try fixture("workspaces-list-shared-page", as: CloudWorkspaceListResponse.self)
         let admin = try #require(page.workspaces.first)

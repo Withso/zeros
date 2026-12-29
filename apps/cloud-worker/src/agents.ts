@@ -1,3 +1,4 @@
+import { isConversationReplayPreamble, synthesizeReplayPrompt } from "@zeros/protocol/conversation-replay";
 import { BotParentTools, validBotPrompt, type BotParent } from "./bot-parent";
 import { WorkspaceToolError } from "@zeros/protocol/workspace-tools";
 import { expandVisualize } from "@zeros/protocol/visualize-tools";
@@ -17,6 +18,7 @@ import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import type { Driver, CodexCatalog } from "./drivers/driver";
 import { agentTiming, type TimingObserver, type TimingSpan } from "./agent-timings";
 import { recordUser, userMessage, type CutGuard, type InboxEntry, type SessionStore, type SteerReceipt } from "./sessions/session-store";
+import { CommandOutput } from "./command-output";
 import { boundToolNotification } from "./sessions/tool-output";
 import { WorkspaceError, type WorkerConfig, type WorkspaceScope } from "./workspace/scope";
 import { CodexModelAvailability, creatorModelMetadata, type ModelDiscoveryOptions } from "./credentials/model-availability";
@@ -63,6 +65,7 @@ interface Runtime {
   /** Cursor's commit credit (ZEROS_CURSOR_COMMIT_CREDIT), as the app last sent it. */
   commitCredit?: boolean;
   driver?: Driver; unsubscribe?: () => void; login?: string; opening?: Promise<void>;
+  commandOutput?: CommandOutput;
   configRevision?: number;
   deferredConfig?: boolean;
   stopInFlight?: number; idleInputStop?: boolean; blockedInputTools?: Set<string>;
@@ -455,12 +458,12 @@ export class Agents {
         if (!await this.store.prepareCut(chatId, guard)) return action();
         const through = this.store.deliveryEpoch(chatId), commit = this.commitCutStop;
         if (this.outboxStop) epoch = await this.outboxStop(chatId, through, false, guard.expected.sequence);
-        else if (this.config.promptOutbox || guard.expected.sequence !== "0")
+        else if (this.config.promptOutbox || !guard.preserveQueue && guard.expected.sequence !== "0")
           throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Cannot verify the send queue.");
         // The provider may have emitted another row during the queue check.
         await route?.events;
         if (!await this.store.prepareCut(chatId, guard, async () => {
-          if (commit) epoch = await commit(chatId, through, false, guard.expected.sequence);
+          if (commit && !guard.preserveQueue) epoch = await commit(chatId, through, false, guard.expected.sequence);
           if (route) retiring = this.retire(route);
           void retiring?.catch(() => {});
         })) return action();
@@ -468,12 +471,12 @@ export class Agents {
       try {
         await this.store.stop(chatId);
         if (!guard && this.outboxStop) epoch = await this.outboxStop(chatId, this.store.deliveryEpoch(chatId), false);
-        if (epoch !== undefined) await this.store.stopOutbox(chatId, epoch);
+        if (epoch !== undefined && !guard?.preserveQueue) await this.store.stopOutbox(chatId, epoch);
       } finally {
         await retiring;
         if (this.chats.get(chatId) === route) this.chats.delete(chatId);
       }
-      await this.store.update(chatId, draft => {
+      if (!guard?.preserveQueue) await this.store.update(chatId, draft => {
         for (const entry of draft.inbox) if (!entry.outbox && entry.state === "queued") { entry.state = "cancelled"; entry.cancelRequested = true; }
       });
       if (this.disposed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "The workspace is stopping.");
@@ -486,10 +489,19 @@ export class Agents {
     return operation;
   }
 
+  acceptEdit?: (item: CloudV2PromptDelivery) => Promise<InboxEntry>;
+
   async receiveOutbox(item: CloudV2PromptDelivery, signal?: AbortSignal): Promise<InboxEntry> {
     const { payload, receipt } = item;
     if (receipt.workspaceId !== this.scope.workspace.id || receipt.chatId !== payload.chatId || receipt.userMessageId !== payload.userMessageId)
       throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This message belongs to another workspace.");
+    if (payload.userMessageId.startsWith("edit-v1-") && !this.store.receipt(payload.chatId, `outbox:${payload.userMessageId}`)) {
+      this.assertAdmission(signal);
+      if (!this.acceptEdit || this.config.botParent || payload.planReview || payload.mode === "steer" ||
+          this.store.metadata(payload.chatId)?.chat?.agentId !== payload.agentId)
+        throw new WorkspaceError("VALIDATION_FAILED", "This message is no longer available.");
+      return this.acceptEdit(item);
+    }
     for (;;) {
       await this.afterMutation(payload.chatId, signal);
       const epoch = this.mutationEpochs.get(payload.chatId) ?? 0;
@@ -611,7 +623,7 @@ export class Agents {
     route.stopping++; route.stopInFlight = (route.stopInFlight ?? 0) + 1;
     if (active) active.cancelRequested = true;
     const tools = this.stopWorkspaceTools(route);
-    const stopped = Promise.all([route.interactions?.dismiss(INPUT_CANCELLED),
+    const stopped = Promise.all([route.commandOutput?.flush(), route.interactions?.dismiss(INPUT_CANCELLED),
       route.driver?.stopRoute ? route.driver.stopRoute() : route.driver?.interrupt(), tools]);
     void stopped.catch(() => {});
     try {
@@ -619,6 +631,7 @@ export class Agents {
       if (!active?.outbox) await this.store.stop(chatId);
       await stopped;
       if (running) await route.pumping;
+      await this.drainOutput(route);
     } finally { route.stopInFlight--; }
     this.resumeOutbox(chatId);
   }
@@ -866,11 +879,11 @@ export class Agents {
     this.routes.delete(route.id);
     return route.retiring = (async () => {
       // Native abort cannot wait for a held input receipt to become durable.
-      await Promise.all([route.interactions?.dismiss(reason), route.driver?.dispose()]);
+      await Promise.all([route.commandOutput?.flush(), route.interactions?.dismiss(reason), route.driver?.dispose()]);
       await route.preparing?.catch(() => {});
       await route.opening?.catch(() => {});
       await route.pumping;
-      await route.events;
+      await this.drainOutput(route);
       await tools;
     })();
   }
@@ -1070,6 +1083,8 @@ export class Agents {
       await route.interactions?.dismiss(INPUT_CANCELLED);
       await tools;
       route.unsubscribe?.();
+      await route.commandOutput?.flush();
+      route.commandOutput = undefined;
       route.mcpExecutionId = undefined;
       await route.driver?.dispose();
       // An idle close detached its driver at once; its app-server must exit before another resumes the same thread.
@@ -1793,14 +1808,26 @@ export class Agents {
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
                   route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass";
                   route.activeSpeed = admittedEntry.speed ?? chatSpeed(route.speed, route.fast);
-                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, content)), admittedEntry.speed); void completion.catch(() => {});
+                  const history = !this.config.botParent && this.store.replay(route.chatId, admittedEntry.userMessageId);
+                  const replay = history && synthesizeReplayPrompt(history).text;
+                  const first = content[0];
+                  const input = history && first?.type === "text" && isConversationReplayPreamble(first.text) && content.length > 1
+                    ? content.slice(1) : content;
+                  const prompt = replay ? [{ type: "text" as const, text: replay }, ...input] : input;
+                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, prompt)), admittedEntry.speed);
+                  void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
-                  return { completion };
+                  return { completion, replay: !!history };
                 });
                 const prompted = route.driver;
-                response = await admission.completion;
-                if (route.driver === prompted && (response.stopReason === "end_turn" || response.stopReason === "max_tokens" ||
-                    response.stopReason === "max_turn_requests")) route.needsCompactHistory = false;
+                try { response = await admission.completion; }
+                finally {
+                  const completed = response?.stopReason === "end_turn" || response?.stopReason === "max_tokens" ||
+                    response?.stopReason === "max_turn_requests";
+                  if (route.driver === prompted && completed) route.needsCompactHistory = false;
+                  if ("replay" in admission && admission.replay && (route.answered || completed && !route.turnFailureNotice))
+                    await this.store.update(route.chatId, draft => { delete draft.replayPending; });
+                }
               }
             }
           }
@@ -1835,7 +1862,7 @@ export class Agents {
           void retireContext(this.contexts, begun, failure ? "revoked" : "stop", { personal: this.personal, signal: this.lifetime.signal });
         route.settling = (async () => {
           if (route.interactions?.blocking) await route.interactions.dismiss(INPUT_CANCELLED);
-          await route.events;
+          await this.drainOutput(route);
           await Promise.all([...route.steers.values()]);
           await route.outboxSteering;
           failure = route.turnFailureNotice ?? failure;
@@ -1933,7 +1960,7 @@ export class Agents {
     await this.stop(route, reason, byPerson, byPerson);
     // Preparation is fenced by stopping/paused; no native turn was admitted.
     // A live turn, however, must retire and persist before its Stop is confirmed.
-    if (running) { await pumping; await route.events; }
+    if (running) { await pumping; await this.drainOutput(route); }
     const receipt = this.store.latestReceipt(route.chatId);
     return receipt?.state === "completed" ? "succeeded"
       : receipt?.state === "failed" || receipt?.state === "interrupted" ? "failed" : "cancelled";
@@ -1947,7 +1974,7 @@ export class Agents {
     const tools = this.stopWorkspaceTools(route);
     // Claim the dismissal first, then interrupt before any provider callback
     // can continue while the control-plane Stop receipt is in flight.
-    const dismissed = route.interactions?.dismiss(reason, byPerson);
+    const dismissed = Promise.all([route.commandOutput?.flush(), route.interactions?.dismiss(reason, byPerson)]);
     const interrupted = stopBackground && route.driver?.stopRoute ? route.driver.stopRoute() : route.driver?.interrupt();
     void interrupted?.catch(() => {});
     try {
@@ -2081,7 +2108,22 @@ export class Agents {
       ))
     );
   }
+  // Stop interrupts immediately. Snapshots already received can still be queued
+  // behind earlier writes, so drain those as well before acknowledging the stop.
+  private async drainOutput(route: Runtime): Promise<void> {
+    await route.events;
+    await route.commandOutput?.flush();
+  }
   private update(route: Runtime, notification: SessionNotification): Promise<void> {
+    if (route.agentId !== "codex") return this.broadcastUpdate(route, notification);
+    route.commandOutput ??= new CommandOutput(event => this.broadcastUpdate(route, event), work => {
+      route.events = route.events.then(async () => {
+        if (this.chats.get(route.chatId) === route) await work();
+      }).catch(() => { if (!route.closed) this.cancelForInput(route, INPUT_CANCELLED); });
+    });
+    return route.commandOutput.update(notification);
+  }
+  private broadcastUpdate(route: Runtime, notification: SessionNotification): Promise<void> {
     return this.broadcast(createMessage({ type: "AGENT_SESSION_UPDATE", source: "engine", agentId: route.agentId, executionId: route.id, chatId: route.chatId,
       notification: boundToolNotification(notification) }));
   }

@@ -13,7 +13,8 @@ import type { RemoteDraftAction } from "../platform/bridge/remote-chat-drafts";
 import { changedChoice, type RemoteChatChoice, type RemoteChoiceChange, type RemotePromptAction, type SentChoice } from "../platform/bridge/remote-chat-queues";
 import { startRemoteWorkspaces, useRemoteMachines } from "../features/remote-hosts/remote-workspaces-sync";
 import { controlPlane } from "../features/team/control-plane";
-import { acceptOrganizationSnapshot } from "../features/team/team-store";
+import { heardOfUpdate } from "../features/remote-hosts/updating-computers";
+import { acceptOrganizationSnapshot, getOrganizationStoreGeneration } from "../features/team/team-store";
 import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
 import { newRemoteChat } from "../state/remote-new-chats";
 import type { ChatThread } from "../state/store";
@@ -183,6 +184,8 @@ const fixture = {
   },
   run() { bridge.queues.event(chatKey, { kind: "message", state: "running", turnId: TURN }); },
   connect(connected: boolean) { there.connected = connected; announce(); },
+  /** What Settings last read of that computer's own update. */
+  updates() { heardOfUpdate(HOST, hosts()[0]!.pairing, getOrganizationStoreGeneration(), { version: "0.4.1", available: "0.4.2", state: "updating" }); },
   plan(plan: string) {
     useSessionsStore.setState(({ sessions }) => ({ sessions: { ...sessions, [chatKey]: { ...sessions[chatKey], messages: [
       { id: "plan", kind: "tool", toolCallId: "plan", toolKind: "switch_mode", title: "ExitPlanMode", status: "pending", createdAt: 1, rawInput: { plan } },

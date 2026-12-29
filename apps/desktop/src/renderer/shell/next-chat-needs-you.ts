@@ -1,3 +1,4 @@
+import { readStatusNotes } from "../features/agent/chat-status-note";
 import { chatUnread, remoteUnreadChats } from "../features/agent/chat-unread";
 import { awaitingKindOfChat, useSessionsStore } from "../features/agent/sessions-store";
 import { getActiveOrganizationIdSnapshot } from "../features/team/team-store";
@@ -79,7 +80,7 @@ export function nextChatNeedingYou(
 
 /** A local session parked on the user, or a cloud chat waiting on any Mac. */
 export function chatAwaitingYou(chatId: string): boolean {
-  if (awaitingKindOfChat(useSessionsStore.getState(), chatId) !== null) return true;
+  if (awaitingKindOfChat(useSessionsStore.getState(), chatId) !== null || readStatusNotes().get(chatId)?.waiting) return true;
   let cloud: ReturnType<typeof parseCloudScopedId> = null;
   try { cloud = parseCloudScopedId(chatId); } catch { return false; }
   return cloud ? accountStreamLive()[cloud.workspaceId]?.[cloud.id]?.state === "waiting" : false;

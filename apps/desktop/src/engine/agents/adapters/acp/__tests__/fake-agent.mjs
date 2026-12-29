@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { appendFileSync, closeSync, existsSync, readFileSync, unlinkSync, watch } from "node:fs";
@@ -152,6 +153,18 @@ function handlePrompt(params, id) {
     ...(process.env.FIXTURE_CAPTURE_PROMPT === "1" ? { wirePrompt: params.prompt, wireKeys: Object.keys(params).sort() } : {}),
   });
   switch (command) {
+    case "start detached shell":
+    case "start background shell": {
+      const detached = command === "start detached shell";
+      const shell = spawn(process.execPath, ["-e", "setTimeout(() => {}, " + (detached ? 15000 : 120000) + ")"], { stdio: "ignore", detached });
+      if (detached) note("detached", { shellPid: shell.pid });
+      const toolCallId = "fixture-shell";
+      update({ sessionUpdate: "tool_call", name: "shell", kind: "execute", toolCallId, status: "pending" });
+      update({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress", rawInput: { command: "npm run dev", background: true } });
+      update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed",
+        rawOutput: { metadata: { status: "running", truncated: false, shellID: "sh_fixture", pid: shell.pid } } });
+      break;
+    }
     case "matrix":
       transcript();
       reply(id, { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 8, thoughtTokens: 3, cachedReadTokens: 4, cachedWriteTokens: 2 } });
@@ -293,6 +306,12 @@ function handlePrompt(params, id) {
       message("WRONG SESSION", "other-chat");
       message("Correct session");
       break;
+    case "quota recovered":
+    case "quota warning":
+      message("\n⚠ RESOURCE_EXHAUSTED (code 429): Quota exceeded for this model.");
+      if (command === "quota recovered") message("Hello");
+      reply(id, { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 0 } });
+      return;
     case "auth failure":
       error(id, -32000, "Authentication required");
       return;
@@ -358,6 +377,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { method, id, params = {}, result } = JSON.parse(line);
   if (method && method !== "session/prompt") note(method, { sessionId: params.sessionId,
     ...(method === "initialize" ? { clientInfo: params.clientInfo, clientCapabilities: params.clientCapabilities, revision: process.env.FIXTURE_REV } : {}) });
+  const failure = method === "session/prompt" ? process.env.FIXTURE_PROMPT_ERROR
+    : ["session/new", "session/resume", "session/load"].includes(method) && process.env.FIXTURE_OPEN_ERROR;
+  if (failure) {
+    write({ id, error: JSON.parse(failure) });
+    continue;
+  }
   switch (method) {
     case "initialize":
       if (params.protocolVersion !== 1 || params.clientCapabilities?.fs || params.clientCapabilities?.terminal) {

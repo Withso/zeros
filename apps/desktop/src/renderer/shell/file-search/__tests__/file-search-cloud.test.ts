@@ -226,3 +226,16 @@ it("groups the files of several repositories, which the arrow keys pass over", a
   await press("Enter");
   expect(onOpen).toHaveBeenCalledWith("api/src/a.ts", expect.objectContaining({ line: 7 }));
 });
+
+it("says the wake's own words when the server runs the sleep rules", async () => {
+  const rules = { wakesOnUseUntil: null };
+  await now("stopped", rules);
+  await open();
+  expect([said(), button("Start workspace")]).toEqual(["The workspace is asleep", undefined]);
+  await settle(() => button("Wake workspace")!.click());
+  expect(mocks.manage.mock.lastCall?.[1]).toBe("wake");
+  await now("waking", rules);
+  expect([said(), button("Wake workspace")]).toEqual(["Waiting for workspace", undefined]);
+  await now("failed", { ...rules, capabilities: { canManage: true, canStart: true, startUnavailableReason: null } as CloudWorkspaceDocument["capabilities"] });
+  expect([button("Start workspace"), !!button("Wake workspace")]).toEqual([undefined, true]);
+});

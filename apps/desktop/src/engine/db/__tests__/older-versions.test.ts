@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { closeZerosDbStrict, openZerosDb, setZerosDbPathForTesting, UnsupportedDatabaseSchemaError } from "../database";
 import { neededStep } from "../migration-backup";
 import { MIGRATIONS, type Migration } from "../migrations";
@@ -10,7 +10,7 @@ import { MIGRATIONS, type Migration } from "../migrations";
 // Somebody who goes back to an earlier version finds their data, or hears why not. Never an app that looks empty.
 
 const dirs: string[] = [], released = MIGRATIONS.length, latest = MIGRATIONS.at(-1)!.version;
-const required = MIGRATIONS.findLast(step => step.older !== "works")!.version;
+const required = [...MIGRATIONS].reverse().find(step => step.older !== "works")!.version;
 afterEach(() => {
   setZerosDbPathForTesting(null);
   MIGRATIONS.length = released;
@@ -38,51 +38,28 @@ const steps = (db: ReturnType<typeof openZerosDb>) => {
   return [v, neededStep.read(db, v)];
 };
 
-describe("branch ownership by repository folder", () => {
-  type Db = ReturnType<typeof openZerosDb>;
-  function openAt(file: string, version: number, work: (db: Db) => void) {
-    const later = MIGRATIONS.splice(version);
-    setZerosDbPathForTesting(file);
-    try { work(openZerosDb({ requireMigrationBackup: true })); }
-    finally { MIGRATIONS.push(...later); closeZerosDbStrict(); }
-  }
-  const add = (db: Db, id: string, root: string, slug: string, branch = "topic") =>
-    db.prepare(`INSERT INTO workspaces (id, repo_root, repo_slug, branch, base_branch, path, status, created_at)
-                VALUES (?, ?, ?, ?, 'main', ?, 'in-progress', 1)`).run(id, root, slug, branch, "/" + id);
-  const ids = (db: Db) => db.prepare("SELECT id FROM workspaces ORDER BY id").pluck().all();
-
-  it("keeps both clones when the previous app opens the database and writes again", () => {
-    const file = database();
-    openAt(file, 57, db => add(db, "a", "/work/api", "api"));
-    openAt(file, 58, db => add(db, "b", "/private/api", "api"));
-    openAt(file, 57, db => {
-      expect(steps(db)).toEqual([58, 57]);
-      expect(ids(db)).toEqual(["a", "b"]);
-      add(db, "c", "/work/api", "api", "another");
-    });
-    openAt(file, 58, db => expect(ids(db)).toEqual(["a", "b", "c"]));
-  });
-
-  it("logs a conflict and keeps the old index and rows when one folder already has duplicates", () => {
-    const file = database();
-    openAt(file, 57, db => {
-      add(db, "a", "/work/api", "api");
-      add(db, "b", "/work/api", "renamed", "Topic");
-    });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      openAt(file, 58, db => {
-        expect(ids(db)).toEqual(["a", "b"]);
-        expect(() => add(db, "c", "/private/api", "api")).toThrow(/UNIQUE/);
-        expect(steps(db)).toEqual([58, 57]);
-      });
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("idx_workspaces_branch_unique"));
-    } finally { warn.mockRestore(); }
-    openAt(file, 57, db => expect(ids(db)).toEqual(["a", "b"]));
-  });
-});
-
 describe("an app that lacks a step", () => {
+  it("opens a database with project drives in the previous app and keeps its data", () => {
+    const file = database();
+    const index = MIGRATIONS.findIndex(step => step.name === "local project drives, file versions and working copies");
+    expect(index).toBeGreaterThan(0);
+    const later = MIGRATIONS.splice(index + 1);
+    try {
+      setZerosDbPathForTesting(file);
+      openZerosDb().exec("INSERT INTO drives(id,name,finder_name,finder_key,created_at) VALUES ('d','A','A','a',1)");
+      closeZerosDbStrict();
+      later.unshift(MIGRATIONS.pop()!);
+      chat(openZerosDb(), "old");
+    } finally {
+      closeZerosDbStrict();
+      MIGRATIONS.push(...later);
+    }
+    as([], file, db => {
+      expect(titles(db)).toEqual(["old"]);
+      expect(db.prepare("SELECT name FROM drives").pluck().get()).toBe("A");
+    });
+  });
+
   it.each([undefined, { requireMigrationBackup: true } as const])("goes on with a database whose newer step only adds, and changes nothing about it (%j)", options => {
     const file = database();
     as([], file, db => chat(db, "a"));
@@ -139,7 +116,6 @@ describe("an app that lacks a step", () => {
 
 /** Why the app before a step could trip over it. Nothing is left when it only adds a table, an index on that, or a column that is empty or has a default. */
 function objections(up: string): string[] {
-  if (up === "DROP INDEX idx_workspaces_branch_unique; CREATE UNIQUE INDEX idx_workspaces_branch_unique ON workspaces(repo_root, lower(branch));") return [];
   const text = up.replace(/--[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/'(?:[^']|'')*'/g, "''");
   const statements = text.split(";").map(part => part.trim().replace(/\s+/g, " ")).filter(Boolean), made = new Set<string>();
   const name = String.raw`["\[\x60]?(\w+)["\]\x60]?`;
@@ -244,7 +220,9 @@ describe("the steps", () => {
         "55 76b4b4efda55",
         "56 aa9d86bb4b96",
         "57 edf275ea05b7",
-        "58 2063c779e0a1",
+        "58 d29cbc021f6c",
+        "59 3d3a9740a4b7",
+        "60 5e087b603256",
       ]
     `);
   });

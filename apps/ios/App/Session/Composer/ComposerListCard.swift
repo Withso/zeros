@@ -13,14 +13,7 @@ struct ComposerListCard: View {
         VStack(spacing: 0) {
             if picking.list == .commands { ComposerListTabs(chosen: picking.tab) { picking.tab = $0 } }
             if picking.asleep, let model {
-                HStack(spacing: 12) {
-                    line(String(localized: "The workspace is asleep"))
-                    if model.canWrite {
-                        button("Start") { Task { _ = await model.wake() } }
-                            .disabled(model.work.starting || model.row?.state == .known(.starting))
-                    }
-                }
-                .padding(.leading, 16).padding(.trailing, 7).frame(minHeight: 48)
+                ComposerAsleepLine(model: model)
             }
             if !picking.asleep || !picking.rows.isEmpty {
                 UpToHeight(limit: picking.list == .commands ? 150 : 200) { scroller }
@@ -60,30 +53,14 @@ struct ComposerListCard: View {
                 ComposerListRow(row: row, isSelected: row.id == picking.selected?.id) { choose(row) }
             }
         case .empty:
-            line(nothing).padding(.horizontal, 16).frame(minHeight: 44)
+            listLine(nothing).padding(.horizontal, 16).frame(minHeight: 44)
         case .failed:
             HStack(spacing: 12) {
-                line(failure)
-                button("Try again") { picking.retry() }.accessibilityIdentifier("composer-list-retry")
+                listLine(failure)
+                listButton("Try again") { picking.retry() }.accessibilityIdentifier("composer-list-retry")
             }
             .padding(.leading, 16).padding(.trailing, 7).frame(minHeight: 48)
         }
-    }
-
-    private func line(_ words: String) -> some View {
-        Text(words).font(.callout).foregroundStyle(ZerosColor.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityIdentifier("composer-list-line")
-    }
-
-    private func button(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(ZerosColor.ink)
-                .padding(.horizontal, 18).frame(minHeight: 34)
-                .background(ZerosColor.ink.opacity(0.10), in: .capsule)
-                .frame(minHeight: ComposerSize.touch).contentShape(.rect)
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: Words
@@ -296,4 +273,35 @@ private nonisolated struct UpToHeight: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
+}
+
+struct ComposerAsleepLine: View {
+    let model: SessionModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            listLine(String(localized: "The workspace is asleep"))
+            if model.canWrite {
+                listButton(model.wakeTitle) { Task { _ = await model.wake() } }
+                    .disabled(model.work.starting || model.row?.state == .known(.starting))
+            }
+        }
+        .padding(.leading, 16).padding(.trailing, 7).frame(minHeight: 48)
+    }
+}
+
+private func listLine(_ words: String) -> some View {
+    Text(words).font(.callout).foregroundStyle(ZerosColor.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("composer-list-line")
+}
+
+private func listButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(ZerosColor.ink)
+            .padding(.horizontal, 18).frame(minHeight: 34)
+            .background(ZerosColor.ink.opacity(0.10), in: .capsule)
+            .frame(minHeight: ComposerSize.touch).contentShape(.rect)
+    }
+    .buttonStyle(.plain)
 }

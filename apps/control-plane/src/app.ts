@@ -8,7 +8,7 @@ import { isIP } from "node:net";
 import type pg from "pg";
 
 import type { Config } from "./config.js";
-import { configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessOpen, configureRemoteAccessPaused } from "./db-context.js";
+import { configureOrganizationPlans, configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessOpen, configureRemoteAccessPaused } from "./db-context.js";
 import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
@@ -69,6 +69,7 @@ import { RailwayWorkOSProvider } from "./workos-provider.js";
 import { createAccountRecoveryRoutes } from "./account-recovery.js";
 import { createDeletionLifecycleRoutes } from "./deletion-lifecycle.js";
 import { createOpsRoutes } from "./ops.js";
+import { createOpsPlanRoutes } from "./ops-plans.js";
 import {
   PostgresSecurityEventBroker,
   createSecurityEventRoutes,
@@ -140,6 +141,7 @@ export function createApp(
   dependencies: CreateAppDependencies = {},
 ): ControlPlaneApp {
   configureCloudTeamOwnership(pool, config.cloudV2?.teamOwnership === true);
+  configureOrganizationPlans(pool, config.organizationPlans === true);
   configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
   configureRemoteAccessPaused(pool, config.remoteMachines?.paused === true);
   configureRemoteAccessOpen(pool, config.remoteMachines?.everyone === true);
@@ -528,15 +530,8 @@ export function createApp(
   if (iosScheme) app.route("/", createIosPushRoutes(pool, iosScheme, pushKeys));
   app.route("/", createDeletionLifecycleRoutes(pool));
   if (config.workos?.opsOrigin) {
-    app.route(
-      "/",
-      createOpsRoutes(
-        pool,
-        config.deploymentChannel === "development"
-          ? "development"
-          : config.deploymentChannel,
-      ),
-    );
+    app.route("/", createOpsPlanRoutes(pool, config.deploymentChannel));
+    app.route("/", createOpsRoutes(pool, config.deploymentChannel, config.organizationPlans));
   }
   app.route(
     "/",

@@ -5,6 +5,7 @@ import build.zeros.core.CloudFailure
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAccess
 import build.zeros.core.WorkspaceState
+import build.zeros.core.instantOf
 import build.zeros.core.known
 import build.zeros.core.link.LinkState
 import build.zeros.core.rooms.comesBack
@@ -18,8 +19,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /** Whether what lies only on the computer of a workspace can be read. */
 public enum class Wakefulness {
@@ -36,8 +40,8 @@ public enum class Wakefulness {
 }
 
 /**
- * Wakes one workspace, only when the person asks for it. The link then opens by itself, as long as a screen keeps it.
- * Everything here runs on one thread, the one of [scope].
+ * Wakes one workspace, only when the person asks for it or, for a while, uses its message field. The link then opens by
+ * itself, as long as a screen keeps it. Everything here runs on one thread, the one of [scope].
  */
 public class WorkspaceSleep(
     private val workspace: StateFlow<Workspace>,
@@ -45,6 +49,7 @@ public class WorkspaceSleep(
     private val link: StateFlow<LinkState>,
     private val client: CloudClient,
     private val scope: CoroutineScope,
+    private val clock: Clock,
 ) {
     private var isStarting = false
     private var didFail = false
@@ -58,24 +63,51 @@ public class WorkspaceSleep(
     private val mutableState = MutableStateFlow(wakefulness())
     public val state: StateFlow<Wakefulness> = mutableState.asStateFlow()
 
+    private val mutableButton = MutableStateFlow<Wakefulness?>(null)
+
+    /**
+     * What stands above the message field: [Wakefulness.Asleep], [Wakefulness.Starting] or [Wakefulness.Failed]. Null
+     * without the sleep rules, while it runs, and while using the field still wakes it.
+     */
+    public val button: StateFlow<Wakefulness?> = mutableButton.asStateFlow()
+
     init {
         publish()
         scope.launch {
             combine(workspace, link) { workspace, _ -> workspace }.collectLatest { workspace ->
                 if (link.value == LinkState.Open || workspace.state.known in COMING) didFail = false
                 publish()
+                while (state.value == Wakefulness.Asleep) {
+                    val left = wakesOnUseFor(Duration.ZERO) ?: break
+                    delay(minOf(left, LONGEST_WAIT))
+                    publish()
+                }
                 if (isComingUp && workspace.isRunning) {
                     // From here on, what is asked says why there is no answer.
                     delay(PATIENCE)
                     isComingUp = false
-                    mutableState.value = wakefulness()
+                    update()
                 }
             }
         }
     }
 
+    /** The server runs the sleep rules, so the places that wait for the workspace speak of waking it. */
+    public val hasRules: Boolean get() = workspace.value.sleepsByRules
+
     public fun start() {
         scope.launch { wake() }
+    }
+
+    /** The person tapped the message field or typed. A tap just before the button appeared still counts. */
+    public fun use() {
+        if (state.value == Wakefulness.Asleep && wakesOnUseFor(LATE_USE) != null) start()
+    }
+
+    /** Null when using it no longer wakes it. */
+    private fun wakesOnUseFor(grace: Duration): Duration? {
+        val until = workspace.value.wakesOnUseUntil?.let(::instantOf) ?: return null
+        return (until.toEpochMilli() - clock.millis()).milliseconds.plus(grace).takeIf { it > Duration.ZERO }
     }
 
     private suspend fun wake() {
@@ -125,7 +157,27 @@ public class WorkspaceSleep(
 
                 else -> isComingUp
             }
-        mutableState.value = wakefulness()
+        update()
+    }
+
+    private fun update() {
+        val state = wakefulness()
+        mutableState.value = state
+        mutableButton.value =
+            when (state) {
+                Wakefulness.Awake, Wakefulness.Closed -> {
+                    null
+                }
+
+                Wakefulness.Asleep -> {
+                    val isStopping = workspace.value.state.known == WorkspaceState.Stopping
+                    state.takeUnless { isStopping || wakesOnUseFor(Duration.ZERO) != null }
+                }
+
+                Wakefulness.Starting, Wakefulness.Failed -> {
+                    state
+                }
+            }.takeIf { workspace.value.sleepsByRules }
     }
 
     private fun wakefulness(): Wakefulness {
@@ -167,6 +219,10 @@ public class WorkspaceSleep(
     private companion object {
         /** As long as the Mac waits for the connection to a workspace that starts. */
         val PATIENCE: Duration = 2.minutes
+
+        /** Waiting stands still while the phone sleeps, so a long wait looks at the clock on the way. */
+        val LONGEST_WAIT: Duration = 30.seconds
+        val LATE_USE: Duration = 2.seconds
         val COMING = setOf(WorkspaceState.Creating, WorkspaceState.Starting)
         val ENDS = setOf(WorkspaceState.Stopped, WorkspaceState.Failed, WorkspaceState.Deleted)
     }
