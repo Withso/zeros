@@ -91,11 +91,14 @@ export class CursorBackgroundShells {
     if (start === undefined || this.closed) return false;
     let owned = false;
     if (start !== null) {
-      const environment = await readFile(`/proc/${pid}/environ`, "utf8").catch(() => undefined);
-      if (environment === undefined) return false;
-      const current = await processStart(pid);
-      if (current === undefined || this.closed) return false;
-      owned = current === start && environment.split("\0").includes(`${ownerKey}=${this.environment[ownerKey]}`);
+      // A PID reused by another user has no readable environment for us.
+      const environment = await readFile(`/proc/${pid}/environ`, "utf8").catch(error => error?.code === "EACCES" ? "" : undefined);
+      if (environment === undefined || this.closed) return false;
+      if (environment.split("\0").includes(`${ownerKey}=${this.environment[ownerKey]}`)) {
+        const current = await processStart(pid);
+        if (current === undefined || this.closed) return false;
+        owned = current === start;
+      }
     }
     this.examined.set(file, key);
     if (!owned || start === null) return true;

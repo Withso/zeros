@@ -82,3 +82,15 @@ it("does not poll a process that is already gone", async () => {
   expect(shells.busy).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("ignores a reused PID whose environment belongs to another user", async () => {
+  await writeFile(file, header);
+  proc.read.mockResolvedValueOnce("301 (shell) S " + "0 ".repeat(18) + "1234 0")
+    .mockRejectedValueOnce(Object.assign(new Error("other user"), { code: "EACCES" }));
+  await shells.afterTurn();
+  expect(shells.busy).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+  const reads = proc.read.mock.calls.length;
+  await shells.afterTurn();
+  expect(proc.read).toHaveBeenCalledTimes(reads);
+});

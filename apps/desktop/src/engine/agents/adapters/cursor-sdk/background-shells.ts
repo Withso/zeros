@@ -108,12 +108,19 @@ export class CursorBackgroundShells {
 
   private schedule(): void {
     clearTimeout(this.timer);
-    if (this.closed || this.options.cursor() === undefined) return;
-    const delay = this.confirmed ? this.options.pollMs ?? POLL_MS : this.retryMs;
-    this.retryMs = this.confirmed ? POLL_MS : Math.min(60_000, delay * 2);
-    if (!this.confirmed || this.running.size) this.timer = setTimeout(() => {
+    if (this.closed) return;
+    if (this.confirmed || this.running.size) this.retryMs = POLL_MS;
+    // A known shell can outlive Cursor. Keep checking its own process even
+    // when another terminal record cannot be read.
+    if (this.running.size) {
+      this.timer = setTimeout(() => void this.look(), this.options.pollMs ?? POLL_MS).unref();
+      return;
+    }
+    if (this.confirmed || this.options.cursor() === undefined) return;
+    this.timer = setTimeout(() => {
       if (this.options.cursor() !== undefined) void this.look();
-    }, delay).unref();
+    }, this.retryMs).unref();
+    this.retryMs = Math.min(60_000, this.retryMs * 2);
   }
 
   private processes(): Promise<Processes> { return (this.options.processes ?? readProcesses)(); }

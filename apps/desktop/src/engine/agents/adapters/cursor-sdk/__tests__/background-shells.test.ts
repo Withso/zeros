@@ -249,3 +249,24 @@ it("backs off incomplete looks, resets after success and stops at close or Curso
     expect(vi.getTimerCount()).toBe(0);
   } finally { shells.close(); vi.useRealTimers(); }
 });
+
+it.each(["partial record", "Cursor exit"])("checks a known command every five seconds despite a %s", async cause => {
+  const { cursor, retry } = retryFixture();
+  try {
+    processes.set(301, row(CURSOR));
+    await record(1, 301, "build");
+    await shells.look();
+    if (cause === "partial record") await writeFile(path.join(folder, "2.txt"), "partial");
+    else cursor.mockReturnValue(undefined);
+    await retry(5);
+    await retry(5);
+    expect(commands()).toEqual(["build"]);
+    processes.delete(301);
+    await retry(5);
+    expect(commands()).toEqual([]);
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(shells.confirmedIdle).toBe(false);
+    if (cause === "Cursor exit") expect(vi.getTimerCount()).toBe(0);
+    else await retry(5);
+  } finally { shells.close(); vi.useRealTimers(); }
+});
