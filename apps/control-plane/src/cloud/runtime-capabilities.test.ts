@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import type { S3Client } from "@aws-sdk/client-s3";
-import { activeRuntimeQualification, readRuntimeCapabilities, runtimeCapabilitiesKey } from "./runtime-capabilities.js";
+import { activeRuntimeQualification, readInstalledRuntimeCapabilities, readRuntimeCapabilities, runtimeCapabilitiesKey } from "./runtime-capabilities.js";
 import { wakeRuntimeFeature } from "./wake-runtime-feature.js";
 import * as storage from "./runtime-source.js";
 import type { RuntimeCanaryAdmission } from "./runtime-canary.js";
@@ -140,4 +140,13 @@ it("requires explicit speed support in every possible wake archive and retries u
   expect(await ready()).toBe(true);
   expect(await ready()).toBe(true);
   expect(read).toHaveBeenCalledTimes(4);
+});
+
+it("verifies a runtime already installed after archive cleanup, without relaxing download qualification", async () => {
+  const cleaned = client(record, undefined, missing);
+  expect(await readInstalledRuntimeCapabilities(record.sha256, store, cleaned)).toEqual(record);
+  expect(cleaned.send).toHaveBeenCalledTimes(1);
+  expect(await readRuntimeCapabilities(record.sha256, store, cleaned)).toBeNull();
+  await expect(readInstalledRuntimeCapabilities("d".repeat(64), store, client())).rejects.toMatchObject({ status: 503 });
+  expect(await readInstalledRuntimeCapabilities(record.sha256, store, client(record, missing))).toBeNull();
 });

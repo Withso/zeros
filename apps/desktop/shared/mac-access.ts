@@ -1,13 +1,13 @@
-import { REMOTE_PERSONAL_MACHINE_LIMIT } from "@zeros/protocol/remote-machines";
+export const MACHINE_LIMIT = "You can't connect more computers. Remove one in Settings › Machines first.";
 
 export type MacSelection = "all" | string[];
 export type MacProject = { id: string; name: string };
 /** Why this Mac isn't reachable while remote access is on, in the person's words. */
 export const MAC_REFUSALS = {
   "ticket-limit": "This Mac isn't reachable yet. Zeros tries again within the hour.",
-  "room-limit": "Ten of your computers are already reachable. Turn remote access off on one, or remove one in Machines. Then turn it off and on here.",
+  "room-limit": "No more of your computers can be reachable. Turn remote access off on one, or remove one in Machines. Then turn it off and on here.",
   other: "This Mac isn't reachable yet. Zeros keeps trying.",
-  "machine-limit": `Your account already has ${REMOTE_PERSONAL_MACHINE_LIMIT} computers, the most it can have. Remove one in Machines first.`,
+  "machine-limit": MACHINE_LIMIT,
 } as const;
 export type MacRefusal = keyof typeof MAC_REFUSALS;
 /** `refused`: only in the answer to switching on, which it left off. */

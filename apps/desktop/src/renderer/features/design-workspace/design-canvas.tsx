@@ -582,6 +582,9 @@ function designFrameSizeModes(
 const frameRootPreviewQueue = createDesignSerialQueue();
 const NO_SELECTED_TARGETS: readonly DesignSelectionTarget[] = [];
 
+const tellNudgeFailure = (workspaceId: string, description: string) =>
+  toast.error("Couldn’t move the selection", { id: `design-nudge:${workspaceId}`, description });
+
 const tellMixedMove = () => toast.error("Move frames or layers, not both", {
   description: "Select only frames, or layers in one frame, to move them together. Nothing was moved.",
 });
@@ -1259,6 +1262,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     frames: boolean;
     dx: number;
     dy: number;
+    dw: number;
+    dh: number;
     /** The arrows behind the distance, for layers that change places. */
     keys: (DesignOrderKey | DesignStackKey)[];
     released: boolean;
@@ -3382,32 +3387,46 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   );
 
   const nudgeSelectedNode = useCallback(
-    (deltaX: number, deltaY: number, keys: readonly (DesignOrderKey | DesignStackKey)[], held = false) => {
-      if (!workspaceId || !selectedFrame) return false;
+    (deltaX: number, deltaY: number, keys: readonly (DesignOrderKey | DesignStackKey)[] | "resize", held = false) => {
+      if (!workspaceId || !selectedDescription) return false;
       if (gestureCancelRef.current) return true;
       const selection = designWorkspaceView(workspaceId);
+      if (keys === "resize" && selection.selectedNodeIds.length !== 1) return false;
       if (selection.selectedNodeIds.some(isDesignComponentPartNodeId)) return true;
       const followed = followedCopyRef.current?.selectionEvent === selection.selectionEvent ? followedCopyRef.current : null;
       const wait = () => {
         const previous = queuedNudgeRef.current;
-        const queued = previous && previous.selectionEvent === selection.selectionEvent && previous.lifetime === nudgeLifetimeRef.current && previous.frame === selectedFrame.file && previous.theme === selection.activeTheme && isCurrentDesignPageOwner(previous.owner) ? previous : {
-          owner: captureDesignPageOwner(workspaceId), frame: selectedFrame.file,
+        const queued = previous && previous.selectionEvent === selection.selectionEvent && previous.lifetime === nudgeLifetimeRef.current && previous.frame === selectedDescription.file && previous.theme === selection.activeTheme && isCurrentDesignPageOwner(previous.owner) ? previous : {
+          owner: captureDesignPageOwner(workspaceId), frame: selectedDescription.file,
           selectionEvent: selection.selectionEvent, lifetime: nudgeLifetimeRef.current, theme: selection.activeTheme,
           frames: selection.selectedTargets.every((target) => !target.nodeId),
-          dx: 0, dy: 0, keys: [], released: false,
+          dx: 0, dy: 0, dw: 0, dh: 0, keys: [], released: false,
         };
-        queued.dx += deltaX;
-        queued.dy += deltaY;
-        if (!held || !queued.keys.length) queued.keys.push(...keys);
+        if (keys === "resize") {
+          queued.dw += deltaX;
+          queued.dh += deltaY;
+        } else {
+          queued.dx += deltaX;
+          queued.dy += deltaY;
+          if (!held || !queued.keys.length) queued.keys.push(...keys);
+        }
         queued.released = false;
         if (followed) queued.follows = followed;
         queuedNudgeRef.current = queued;
         return queued;
       };
       if (followed || nudgeCommitRef.current || queuedNudgeRef.current || pendingEdits) return !!wait();
+      if (!selectedFrame) {
+        // A file notice can leave just the last confirmed picture. Keep the
+        // keys for that version, but never measure or edit from the picture.
+        const shown = designPresentedFrame(selectedDescription);
+        if (!shown || !selection.selectedTargets.length) return false;
+        wait().sourceVersion = shown.sourceVersion;
+        return true;
+      }
       const roots = designSelectionMutationTargets(selection.selectedTargets, new Map([[selectedFrame.file, selectedRuntimeTree]]));
       if (!roots.length) return false;
-      if (roots.every((target) => !target.nodeId))
+      if (keys !== "resize" && roots.every((target) => !target.nodeId))
         return nudgeSelectedFrames(roots.map((target) => target.frame), deltaX, deltaY, keys.filter(isDesignStackKey).at(-1));
       if (roots.some((target) => target.frame !== selectedFrame.file)) {
         tellMixedMove();
@@ -3460,6 +3479,32 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       });
       if (nodes.length !== topLevelIds.length || nodes.some((node) => node.details.sourceVersion !== selectedFrame.sourceVersion)) {
         toast.error("Wait for the selected layers to finish loading", { description: "Nothing was moved." });
+        return true;
+      }
+      if (keys === "resize") {
+        if (!designLayerIsDrawn(selectedNodeDetails)) return true;
+        const bound = designBoundSizeAxes(workspaceId, selectedFrame, selectedNodeDetails.oid);
+        if (bound.width) deltaX = 0;
+        if (bound.height) deltaY = 0;
+        if (!deltaX && !deltaY) return true;
+        // Rotation enlarges the bounding box, but the first step must start
+        // from the layer's own size.
+        const box = designSelectionBox(selectedNodeDetails);
+        const gesture: NonNullable<typeof nudgeGestureRef.current> =
+          previous?.mode === "resize" && previous.frame.file === selectedFrame.file && previous.nodeId === selectedNodeDetails.oid
+            ? previous
+            : {
+                ...context, mode: "resize", details: selectedNodeDetails, frame: selectedFrame, nodeId: selectedNodeDetails.oid,
+                width: Math.max(1, box.width), height: Math.max(1, box.height), dw: 0, dh: 0,
+              };
+        gesture.dw += deltaX;
+        gesture.dh += deltaY;
+        nudgeGestureRef.current = gesture;
+        setSelectionOverlaySuppressed(true);
+        gesture.pending = previewDesignNodeStylesTransient({
+          workspaceId, frame: gesture.frame.file, sourceVersion: gesture.frame.sourceVersion, nodeId: gesture.nodeId,
+          styles: preserveDesignLayoutPins(gesture.details, designKeyboardResizeStyles(workspaceId, gesture)),
+        }).catch(() => {});
         return true;
       }
       const selectionKey = nodes.map((node) => node.nodeId).join("\u0000");
@@ -3534,80 +3579,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     },
     [
       selectedFrame,
+      selectedDescription,
       selectedNodeDetails,
       selectedNodeDetailsList,
       selectedRuntimeTree,
       nudgeSelectedFrames,
       newDesignTab,
       pendingEdits,
-      workspaceId,
-    ],
-  );
-
-  const resizeSelectedNode = useCallback(
-    (deltaWidth: number, deltaHeight: number) => {
-      if (
-        !workspaceId ||
-        !selectedFrame ||
-        !selectedNodeDetails ||
-        view.selectedNodeIds.length > 1
-      ) {
-        return false;
-      }
-      if (isDesignComponentPartNodeId(selectedNodeDetails.oid) || !designLayerIsDrawn(selectedNodeDetails)) return true;
-      // An axis a control drives does not resize from the keyboard either:
-      // that key does nothing, and the other axis still resizes.
-      const bound = designBoundSizeAxes(workspaceId, selectedFrame, selectedNodeDetails.oid);
-      if (bound.width) deltaWidth = 0;
-      if (bound.height) deltaHeight = 0;
-      if (!deltaWidth && !deltaHeight) return true;
-      const current = nudgeGestureRef.current;
-      const gesture: NonNullable<typeof nudgeGestureRef.current> =
-        current?.mode === "resize" &&
-        current.frame.file === selectedFrame.file &&
-        current.nodeId === selectedNodeDetails.oid
-          ? current
-          : {
-              mode: "resize" as const,
-              details: selectedNodeDetails,
-              frame: selectedFrame,
-              nodeId: selectedNodeDetails.oid,
-              // The element's own box, not the larger bounding box a rotation
-              // grows around it, or the first keypress would resize by the
-              // difference between them.
-              width: Math.max(1, designSelectionBox(selectedNodeDetails).width),
-              height: Math.max(
-                1,
-                designSelectionBox(selectedNodeDetails).height,
-              ),
-              dw: 0,
-              dh: 0,
-              owner: captureDesignPageOwner(workspaceId),
-              selectionEvent: designWorkspaceView(workspaceId).selectionEvent,
-              lifetime: nudgeLifetimeRef.current,
-              canvasLifetime: canvasLifetimeRef.current,
-              retired: false,
-              runtime: designFrameRuntime(workspaceId, selectedFrame.file),
-              runtimeRevision: useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[selectedFrame.file]?.snapshot?.revision,
-              theme: designWorkspaceView(workspaceId).activeTheme,
-            };
-      gesture.dw += deltaWidth;
-      gesture.dh += deltaHeight;
-      nudgeGestureRef.current = gesture;
-      setSelectionOverlaySuppressed(true);
-      gesture.pending = previewDesignNodeStylesTransient({
-        workspaceId,
-        frame: gesture.frame.file,
-        sourceVersion: gesture.frame.sourceVersion,
-        nodeId: gesture.nodeId,
-        styles: preserveDesignLayoutPins(gesture.details, designKeyboardResizeStyles(workspaceId, gesture)),
-      }).catch(() => {});
-      return true;
-    },
-    [
-      selectedFrame,
-      selectedNodeDetails,
-      view.selectedNodeIds.length,
       workspaceId,
     ],
   );
@@ -3637,8 +3615,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     }
     // Canvas frames move by metadata alone. Layer edits retain the exact live
     // document and layout revision they previewed in.
-    const isCurrent = () => !gesture.retired && gesture.canvasLifetime === canvasLifetimeRef.current &&
-      isCurrentDesignPageOwner(gesture.owner) &&
+    const ownsCanvas = () => !gesture.retired && gesture.canvasLifetime === canvasLifetimeRef.current &&
+      isCurrentDesignPageOwner(gesture.owner);
+    const isCurrent = () => ownsCanvas() &&
       (gesture.mode === "frames" || (
         designWorkspaceView(workspaceId).activeTheme === gesture.theme &&
         gesture.runtime?.isActive?.() === true &&
@@ -3667,6 +3646,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     };
     const pending = (async () => {
       await gesture.pending;
+      // Our own write can reach the watcher between preview and keyup.
+      // Wait before entering the mutation lane, which defers file notices.
+      if (gesture.mode !== "frames" && ownsCanvas()) {
+        const preparation = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.preparation;
+        if (preparation && !preparation.current.includes(gesture.frame.file)) {
+          const frame = await settledDesignFrame(workspaceId, gesture.frame);
+          if (frame?.sourceVersion !== gesture.frame.sourceVersion) throw new Error("The frame changed during the move. Try again.");
+        }
+      }
       if (!isCurrent() || (gesture.mode !== "resize" && gesture.dx === 0 && gesture.dy === 0 && !(gesture.mode === "frames" && gesture.stacked))) {
         if (isCurrent() && queuedNudgeRef.current) queuedNudgeRef.current.sourceVersion = gesture.frame.sourceVersion;
         await restore();
@@ -3694,7 +3682,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     })().catch(async (error) => {
       queuedNudgeRef.current = null;
       await restore();
-      if (isCurrent()) toast.error("Couldn’t move the selection", { description: errorMessage(error) });
+      if (ownsCanvas()) tellNudgeFailure(workspaceId, errorMessage(error));
     }).finally(() => {
       if (nudgeCommitRef.current === pending) nudgeCommitRef.current = null;
       if (!nudgeGestureRef.current) setSelectionOverlaySuppressed(false);
@@ -3710,11 +3698,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const selection = designWorkspaceView(workspaceId);
     if (!active || !isCurrentDesignPageOwner(queued.owner) || queued.lifetime !== nudgeLifetimeRef.current ||
       queued.selectionEvent !== selection.selectionEvent || queued.theme !== selection.activeTheme ||
-      selectedFrame?.file !== queued.frame) {
+      selectedDescription?.file !== queued.frame) {
       queuedNudgeRef.current = null;
       return;
     }
-    const confirmed = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find((frame) => frame.file === queued.frame);
+    const snapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
+    if (!selectedFrame) {
+      if (designFramePreparationProblem(snapshot, selectedDescription)) queuedNudgeRef.current = null;
+      return;
+    }
+    const confirmed = snapshot?.frames.find((frame) => frame.file === queued.frame);
     if (!confirmed) return;
     if (!queued.sourceVersion) {
       if (pendingEdits || selectedFrame.sourceVersion !== confirmed.sourceVersion) return;
@@ -3722,6 +3715,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     }
     if (confirmed.sourceVersion !== queued.sourceVersion) {
       queuedNudgeRef.current = null;
+      tellNudgeFailure(workspaceId, "The frame changed during the move. Try again.");
       return;
     }
     if (selectedFrame.sourceVersion !== queued.sourceVersion) return;
@@ -3730,17 +3724,19 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         selection.selectedTargets.some((target) => target.nodeId && !selectedNodeDetailsList.some((details) => details.oid === target.nodeId && details.sourceVersion === queued.sourceVersion))))) return;
     queuedNudgeRef.current = null;
     const stack = queued.keys.filter(isDesignStackKey), arrows = queued.keys.filter((key) => !isDesignStackKey(key));
-    if (arrows.length || !stack.length) {
+    const resize = queued.dw || queued.dh;
+    if (arrows.length) {
       nudgeSelectedNode(queued.dx, queued.dy, arrows);
-      if (queued.released) finishNodeNudge();
+      if (queued.released || resize) finishNodeNudge();
     }
+    if (resize && nudgeSelectedNode(queued.dw, queued.dh, "resize") && queued.released) finishNodeNudge();
     // An arrow still held goes on, so the other key has to be pressed again.
     if (stack.length && !nudgeGestureRef.current && nudgeSelectedNode(0, 0, stack)) finishNodeNudge();
     if (queued.then?.length) {
       const keys = keysAfterArrowRef.current = queued.then;
       void Promise.resolve(nudgeCommitRef.current).then(() => pressWaitingKeys(keys));
     }
-  }, [active, workspaceId, nudgeCommitVersion, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge, pressWaitingKeys]);
+  }, [active, workspaceId, nudgeCommitVersion, selectedDescription, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge, pressWaitingKeys]);
 
   // A drag of several layers, let go while a save before it still ran.
   const dropWaitingMoveRef = useRef<(() => void) | null>(null);
@@ -5724,6 +5720,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       });
       const paint = () => {
         for (const start of painted) {
+          if (!start.overlay?.isConnected) {
+            start.overlay = frameElementsRef.current.get(frame.file)?.querySelector<HTMLElement>(
+              `[data-design-element-overlay="${CSS.escape(start.nodeId)}"]`,
+            ) ?? null;
+          }
           if (!start.overlay) continue;
           start.overlay.style.left = `${start.overlayFrame.left + delta.x}px`;
           start.overlay.style.top = `${start.overlayFrame.top + delta.y}px`;
@@ -5797,7 +5798,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           });
         savedEditingSession?.retain(measured);
       };
+      let lastPointer: PointerEvent | null = null;
       const move = (pointerEvent: PointerEvent) => {
+        lastPointer = pointerEvent;
         if (waiting) {
           waiting.pointer = pointerEvent;
           return;
@@ -5861,6 +5864,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         paint();
         loop.author({});
       };
+      // A replacement document has no preview. Replay the held position
+      // through the same group measurement and conflict checks as a move.
+      const stopFollowing = useDesignRuntimeStore.subscribe(({ byWorkspace }) => {
+        if (!moved || waiting || !lastPointer || !isOwned()) return;
+        const next = byWorkspace[workspaceId]?.frames[frame.file]?.snapshot;
+        if (next && next.sourceVersion !== frame.sourceVersion &&
+          next.sourceVersion === designFrameRuntime(workspaceId, frame.file)?.sourceVersion) move(lastPointer);
+      });
       const cleanup = (committing = false) => {
         if (committing) loop.finish();
         else loop.stop();
@@ -6038,8 +6049,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         pointerId: event.pointerId,
         cursor: DESIGN_ARROW_CURSOR,
         onMove: move,
-        onFinish: finish,
-        onCancel: cancel,
+        onFinish: () => { stopFollowing(); finish(); },
+        onCancel: () => { stopFollowing(); cancel(); },
       });
       return true;
     },
@@ -6427,7 +6438,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         event.stopPropagation();
         return;
       }
-      const overlay = event.currentTarget.closest<HTMLElement>(
+      const pressedOverlay = event.currentTarget.closest<HTMLElement>(
         "[data-design-element-overlay]",
       );
       const finishClickSelection = () => {
@@ -6449,7 +6460,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           }).catch(() => {});
           return;
         }
-        const bounds = overlay
+        const bounds = pressedOverlay
           ?.closest<HTMLElement>("[data-design-frame]")
           ?.getBoundingClientRect();
         if (!bounds) return;
@@ -6510,7 +6521,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (startNodeGroupMove(event, frame, group, details)) return;
         }
       }
-      if (!overlay) return;
+      if (!pressedOverlay) return;
+      // Preparing an outside edit removes the outline, even when the same
+      // layer stays selected and the window still owns the pointer.
+      const currentOverlay = () => pressedOverlay.isConnected ? pressedOverlay :
+        frameElementsRef.current.get(frame.file)?.querySelector<HTMLElement>(
+          `[data-design-element-overlay="${CSS.escape(details.oid)}"]`,
+        );
+      const guidesFor = (element: HTMLElement) => element.parentElement?.querySelector<HTMLElement>(
+        `[data-design-parent-guides="${CSS.escape(details.oid)}"]`,
+      ) ?? null;
       if (
         gestureMode === "move" &&
         view.selectedNodeIds.length <= 1 &&
@@ -6547,17 +6567,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             isCurrent: () => nudgeLifetimeRef.current === lifetime,
             makeRoom: newDesignTab,
             paint: (geometry, parent) => {
+              const overlay = currentOverlay();
+              if (!overlay) return;
               const box = designSelectionBox(geometry);
               paintDesignNodeOverlayGeometry(
                 overlay,
                 designSelectionOverlayFrame(box),
               );
-              const guides =
-                overlay.parentElement?.querySelector<HTMLElement>(
-                  `[data-design-parent-guides="${CSS.escape(details.oid)}"]`,
-                ) ?? null;
               paintDesignConstraintGuides(
-                guides,
+                guidesFor(overlay),
                 designSelectionBoxBounds(box),
                 box,
                 parent,
@@ -6647,15 +6665,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         sourceVersion: frame.sourceVersion,
         nodeId: details.oid,
       };
-      const spacingRoot = overlay.querySelector<HTMLElement>(
-        "[data-design-inline-spacing-root]",
-      );
-      // Constraint guides live in frame space beside the overlay, because they
-      // stay screen-aligned while the element itself may be turned.
-      const constraintGuides =
-        overlay.parentElement?.querySelector<HTMLElement>(
-          `[data-design-parent-guides="${CSS.escape(details.oid)}"]`,
-        ) ?? null;
+      let overlay = pressedOverlay;
+      let spacingRoot = overlay.querySelector<HTMLElement>("[data-design-inline-spacing-root]");
+      let constraintGuides = guidesFor(overlay);
       const layoutContainer = [
         "flex",
         "inline-flex",
@@ -6956,7 +6968,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const current = designWorkspaceView(workspaceId);
         if (!isCurrentDesignPageOwner(owner) || current.activeTheme !== selection.activeTheme ||
           current.selectionEvent !== selection.selectionEvent || next.tag !== details.tag ||
-          next.layout?.parentId !== details.layout?.parentId || !overlay.isConnected) return;
+          next.layout?.parentId !== details.layout?.parentId) return;
+        if (!overlay.isConnected) {
+          const replacement = currentOverlay();
+          if (!replacement) return;
+          overlay = replacement;
+          spacingRoot = overlay.querySelector<HTMLElement>("[data-design-inline-spacing-root]");
+          constraintGuides = guidesFor(overlay);
+        }
         previewInput.sourceVersion = next.sourceVersion;
         loop.author(latestStyles);
       });
@@ -7153,7 +7172,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   const pendingGroupRef = useRef<PendingGroup | null>(null);
   /** The last paste, and the selection it leads to. */
-  const pasteAheadRef = useRef<{ selectionEvent: number | undefined; led: Promise<DesignWorkspaceViewState | null> } | null>(null);
+  const pasteAheadRef = useRef<{ token: string; led: Promise<DesignWorkspaceViewState | null> } | null>(null);
   const clipboardRef = useRef<{
     group?: PendingGroup;
     token: string; frame: DesignCanvasFrameWire; nodeId: string | null;
@@ -7364,15 +7383,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const followGroup = copied.group?.ownsSelection();
       const lifetime = canvasLifetimeRef.current;
       const current = () => lifetime === canvasLifetimeRef.current && isCurrentDesignPageOwner(owner);
-      const ahead = pasteAheadRef.current?.selectionEvent === atPaste.selectionEvent ? pasteAheadRef.current : null;
+      const ahead = pasteAheadRef.current?.token === copied.token ? pasteAheadRef.current : null;
       const save = (async (): Promise<DesignWorkspaceViewState | null> => {
-        // A paste pressed while the one before it is saved goes where that one led.
+        // The copy becomes selected before its editor and clipboard are ready.
+        // Follow the previous paste only if its selection still holds.
         const before = await ahead?.led;
         const latest = clipboardRef.current;
         if (latest?.token !== copied.token) return null;
         const group = latest.group ? await latest.group.ready : null;
         if (latest.group && !group) return null;
-        const destinationView = before ?? (group && followGroup ? group.view : atPaste);
+        const destinationView = before && designSelectionUnchangedSince(workspaceId, before)
+          ? before : group && followGroup ? group.view : atPaste;
         const ownsPaste = () => current() && clipboardRef.current === latest && designSelectionUnchangedSince(workspaceId, destinationView);
         if (!ownsPaste()) return null;
         let clip = group ? { ...latest, group: undefined, frame: group.frame } : latest;
@@ -7447,7 +7468,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (ownsPaste()) throw new Error("The destination frame is still loading.");
           return null;
         }
-        if (!pasted && current()) throw new Error("The paste destination changed.");
+        if (!pasted && ownsPaste()) throw new Error("The paste destination changed.");
         const advanced = designClipboardFollowedFrame({ frame: clip.frame.file, nodeId: clip.nodeId, cut: !!clip.cut || kept !== undefined }, destination.file, pasted,
           designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data));
         if (advanced && isPreparedDesignFrame(advanced) && clipboardRef.current === latest) {
@@ -7460,7 +7481,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const led = designWorkspaceView(workspaceId);
         return led.selectedNodeId === duplicateNodeId ? led : null;
       })();
-      pasteAheadRef.current = { selectionEvent: atPaste.selectionEvent, led: save.catch(() => null) };
+      pasteAheadRef.current = { token: copied.token, led: save.catch(() => null) };
       savedEditingSession?.retain(save);
       void save.catch(error => { if (current()) toast.error(copied.cut && !copied.nodeId ? "Couldn’t paste the frame" : "Couldn’t paste the selection", { description: errorMessage(error) }); });
     };
@@ -7835,7 +7856,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)
       ) {
         const step = event.shiftKey ? 10 : 1;
-        const handled = resizeSelectedNode(
+        const handled = nudgeSelectedNode(
           event.key === "ArrowLeft"
             ? -step
             : event.key === "ArrowRight"
@@ -7846,6 +7867,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             : event.key === "ArrowDown"
               ? step
               : 0,
+          "resize",
         );
         if (handled) event.preventDefault();
         return;
@@ -8134,7 +8156,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     nudgeSelectedNode,
     navigateToNode,
     onDeleteFrame,
-    resizeSelectedNode,
     selectedDescription,
     selectedFrame,
     selectedNodeDetails,

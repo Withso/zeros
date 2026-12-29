@@ -30,7 +30,7 @@ const s = vi.hoisted(() => ({
   mode: null as string | null,
   dispatch: vi.fn(),
   createCloud: vi.fn(),
-  createLocal: vi.fn(async (_input: object) => ({})),
+  createLocal: vi.fn((_input: object) => publishLocalWorkspace()),
   /** Resolves once this Mac has a place for the new workspace. */
   prepared: undefined as Promise<void> | undefined,
   machines: [] as object[],
@@ -53,7 +53,7 @@ vi.mock("../../../platform/team-sharing-state", async original => ({ ...(await o
 vi.mock("../../../state/cloud-workspace-create", () => ({ createCloudWorkspaceWithPending: (...args: unknown[]) => s.createCloud(...args) }));
 vi.mock("../cloud-create-outcome", async original => ({ ...(await original<object>()), watchCloudCreateOutcome: () => {} }));
 vi.mock("../../../platform/git", async original => ({ ...(await original<object>()),
-  workspacePrepareCreate: async () => (await s.prepared, { workspaceId: "ws", path: "/code/workspaces/ws", branch: "zeros/task", repoSlug: "one" }), workspaceCreate: s.createLocal }));
+  workspacePrepareCreate: async () => (await s.prepared, prepared), workspaceCreate: s.createLocal }));
 vi.mock("../../../state/use-organization-projects", () => {
   const projects = ["one", "two"].map(id => ({ id, name: id, repoRoot: `/code/${id}`, repoSlug: id }));
   return { useOrganizationProjects: () => ({ projects }) };
@@ -117,6 +117,18 @@ const chosen = () => [s.picker.value?.agentId, s.picker.value?.model];
 const star = () => ["claude", app.newChatBornDefaults("claude").model];
 const other = (agentId: string) => app.modelsForAgent(agentId, null).find(({ value }) => value !== app.newChatBornDefaults(agentId).model)!.value;
 const choose = async (agentId: string, model = other(agentId)) => { await act(async () => s.picker.onChange({ agentId, agentName: agentId, model })); return [agentId, model]; };
+const prepared = { workspaceId: "ws", path: "/code/workspaces/ws", branch: "zeros/task", repoSlug: "one" };
+// A successful RPC alone leaves the real watcher waiting for the engine's workspace row.
+async function publishLocalWorkspace() {
+  const { setWorkspaceRowsForTesting } = await import("../../../state/use-projects");
+  const { workspaceId: id, ...row } = prepared;
+  setWorkspaceRowsForTesting(row.repoSlug, [{
+    ...row, id, repoRoot: "/code/one", baseBranch: "main", status: "in-progress", createdAt: 1,
+    archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null, lastActiveAt: null,
+  }]);
+  return { ...prepared, status: "in-progress" as const };
+}
+const pendingCreates = async () => (await import("../../../state/pending-workspaces")).usePendingWorkspacesStore.getState().creates;
 const create = async () => { await act(async () => container.querySelector<HTMLButtonElement>("[data-create-submit]")!.click()); await settle(); };
 
 beforeEach(async () => {
@@ -168,6 +180,7 @@ it("starts with the star again once the workspace is created, on this Mac and in
   const model = await choose("codex");
   await create();
   expect(s.createLocal).toHaveBeenCalledWith(expect.objectContaining({ agentId: model[0] }));
+  expect(await pendingCreates()).toEqual([]);
   leave();
   await show();
   expect([chosen(), text()]).toEqual([star(), ""]);
@@ -201,6 +214,16 @@ it("keeps Create named and reports busy only on the button while waiting", async
   expect(submit.hasAttribute("aria-busy")).toBe(false);
   expect(submit.textContent).toBe("Create");
   expect(s.createCloud).toHaveBeenCalledOnce();
+});
+
+it("keeps a timed-out Local create pending after leaving until its row arrives", async () => {
+  s.createLocal.mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+  await show();
+  await create();
+  leave();
+  expect(await pendingCreates()).toMatchObject([{ path: prepared.path }]);
+  await publishLocalWorkspace();
+  expect(await pendingCreates()).toEqual([]);
 });
 
 it("keeps the choice when the workspace could not be created", async () => {
@@ -643,6 +666,7 @@ it("leaves the section of the next workspace alone when this Mac answers late", 
   await act(async () => ready());
   await settle();
   expect(sections.ownSections("local").map(section => section.workspaceIds)).toEqual([["ws"], []]);
+  expect(await pendingCreates()).toEqual([]);
   expect(shown()).toEqual(["Later", ""]);
 });
 

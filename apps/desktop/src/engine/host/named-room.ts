@@ -48,8 +48,17 @@ export class NamedRoom {
   private asking?: Promise<RoomAnswer>;
   private timer?: NodeJS.Timeout;
   private retry = new RelayRetry();
+  private reportAfter = 0;
 
   constructor(private readonly deps: { name(): Promise<RoomAnswer>; removed(): void; signal: AbortSignal }) {}
+
+  /** An optional directory hint. Only another hint may retry it, never the access-check timer. */
+  async requested(): Promise<void> {
+    const now = performance.now();
+    if (this.kept || this.asking || this.deps.signal.aborted || now < this.reportAfter) return;
+    this.reportAfter = now + 10 * 60_000;
+    if (await this.deps.name() === "kept") this.kept = true;
+  }
 
   /** The next answer. Without one it asks again by itself. */
   tell(): Promise<RoomAnswer> {

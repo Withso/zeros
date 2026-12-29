@@ -225,3 +225,46 @@ it("keeps the cascade and child boundaries when a pasted layer travels again", a
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+it("pastes a row with its source position styles, including rules on its children", async () => {
+  const workspace = await mkdtemp(path.join(tmpdir(), "zeros-paste-row-"));
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const make = async (body: string) => {
+      const { file } = await createDesignFrame(workspace);
+      await writeFile(path.join(workspace, DESIGN_DIRECTORY_NAME, file), `<!doctype html><html><head></head><body>${body}</body></html>`);
+      return file;
+    };
+    const row = (id: string) => `<div class="item" data-oid="${id}"><span data-oid="${id}-text">Row</span></div>`;
+    const from = await make(`<style>
+      .list > .item:first-child { background: gold }
+      .list > .item:last-child { border-radius: 2px 20px }
+      .item:only-child { color: red }
+      .item:nth-child(even) { padding: 12px }
+      .item:nth-last-child(2n + 1) span:first-child { letter-spacing: 3px }
+      .item:first-of-type { font-size: 21px }
+      .item:nth-of-type(2) { border: 4px solid black }
+      .item:last-of-type { word-spacing: 5px }
+    </style><section class="list" data-oid="list">${row("first")} <!-- gap --> ${row("middle")}<hr>${row("last")}</section>`);
+    const version = async (file: string) => (await readDesignFrameRenderIdentity(workspace, file)).sourceVersion;
+    const look = async (file: string, id: string) => {
+      await page.setContent((await captureDesignFrameRestorePoint(workspace, file)).source);
+      return page.locator(`[data-oid="${id}"]`).evaluate(node => {
+        const { backgroundColor, borderRadius, color, padding, fontSize, borderWidth, wordSpacing } = getComputedStyle(node);
+        return { backgroundColor, borderRadius, color, padding, fontSize, borderWidth, wordSpacing,
+          letterSpacing: getComputedStyle(node.firstElementChild!).letterSpacing };
+      });
+    };
+    for (const nodeId of ["middle", "first", "last"]) {
+      const destinationFrame = await make('<main data-oid="dest"></main>');
+      await transferDesignNode(workspace, { frame: from, destinationFrame, nodeId, duplicateNodeId: "pasted", parentId: "dest",
+        sourceVersion: await version(from), destinationSourceVersion: await version(destinationFrame),
+        geometry: { x: 0, y: 0, w: 120, h: 80, z: 1 } });
+      expect.soft(await look(destinationFrame, "pasted"), nodeId).toEqual(await look(from, nodeId));
+    }
+  } finally {
+    await browser.close();
+    await rm(workspace, { recursive: true, force: true });
+  }
+});

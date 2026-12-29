@@ -1,3 +1,5 @@
+import { setup } from "./client";
+import { frame, hostCarrier, settled, stream, wires } from "./carriers";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { expect, it } from "vitest";
 import type { Reservation } from "../src/ticket";
@@ -7,7 +9,7 @@ import { id, issuer, key, mf, register, start } from "./harness";
 const requester = ed25519.keygen();
 const requesterKey = encode(requester.publicKey);
 
-function signed(action: "reserve" | "remove", fields: Record<string, unknown>, options: {
+function signed(action: "reserve" | "remove" | "usage", fields: Record<string, unknown>, options: {
   secret?: Uint8Array; at?: number; environment?: string; extra?: Record<string, unknown>;
 } = {}) {
   const body = JSON.stringify({
@@ -173,9 +175,56 @@ it("registers and removes a room with requests and tickets signed by the control
   expect(await register(proofs)).toBe(201);
   expect(await register(proofs)).toBe(204);
   expect(await register({ ...proofs, Authorization: "Bearer " + service.ticket(service.owner("other"), reply.reservation) })).toBe(401);
+  const usage = service.request("usage", owner, roomId, reply.reservation.slot);
+  const seen = await send("/issuer/usage", { body: usage.body, headers: {
+    "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(usage.body)), "X-Zeros-Issuer-Proof": usage.proof } });
+  expect(await seen.json()).toEqual({ counterId: expect.any(String), messages: 0, bytes: 0 });
   const removal = service.request("remove", owner, roomId, reply.reservation.slot);
   const removed = await send("/issuer/remove", { body: removal.body, headers: {
     "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(removal.body)), "X-Zeros-Issuer-Proof": removal.proof } });
   expect(removed.status).toBe(204);
   expect(await register(proofs)).toBe(401);
+});
+
+it("reads only the signed room and slot, across a restart and a new room of the same name", async () => {
+  await mf.dispose();
+  const restart = () => start("1", "dev", { ISSUER_KEY: requesterKey });
+  await restart();
+  const s = await setup(), { owner, roomId, slot } = s;
+  const fields = { owner, roomId, slot };
+  const path = "/issuer/usage";
+  const read = (changes = {}) => send(path, signed("usage", { ...fields, ...changes }));
+  try {
+    const first = signed("usage", fields);
+    const result = await send(path, first);
+    expect(result.status).toBe(200);
+    expect(result.headers.get("Cache-Control")).toBe("no-store");
+    const empty = await result.json() as { counterId: string };
+    expect(empty).toEqual({ counterId: expect.any(String), messages: 0, bytes: 0 });
+    expect((await send(path, first)).status).not.toBe(200);
+    expect((await read({ owner: key() })).status).not.toBe(200);
+    expect((await read({ slot: id() })).status).not.toBe(200);
+    expect((await send(path, signed("remove", fields))).status).toBe(401);
+    expect((await send(path, signed("usage", fields, { at: Date.now() - 60000 }))).status).toBe(401);
+    const h = hostCarrier(s), a = await stream(s, h);
+    a.hostWire.write(frame(80, 1));
+    await settled(() => a.received.frames === 1, a.notices, h.notices);
+    const sent = await (await read()).json() as { messages: number; bytes: number };
+    expect(sent).toMatchObject({ counterId: empty.counterId });
+    expect(sent.messages).toBeGreaterThan(0);
+    expect(sent.bytes).toBeGreaterThan(80);
+    s.host.socket.close();
+    await expect.poll(async () => (await (await read()).json())).toEqual(sent);
+    await mf.dispose();
+    await restart();
+    expect(await (await read()).json()).toEqual(sent);
+    expect((await send("/issuer/remove", signed("remove", fields))).status).toBe(204);
+    const pair = s.pair;
+    const next = (await reserve(owner, roomId, encode(pair.publicKey))).reservation!;
+    expect(await register(registration(next, pair))).toBe(201);
+    expect((await read()).status).not.toBe(200);
+    expect(await (await read({ slot: next.slot })).json()).toEqual({ counterId: expect.not.stringMatching(empty.counterId), messages: 0, bytes: 0 });
+  } finally {
+    for (const wire of wires.splice(0)) wire.destroy();
+  }
 });

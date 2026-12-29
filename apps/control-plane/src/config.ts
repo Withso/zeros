@@ -336,7 +336,7 @@ export type Config = {
    * The first one names each account to the Relay for good, so that a new one moves nobody's rooms.
    * `paused`: on, but nobody connects, as if a platform owner had paused it (remote-hosts/pause.ts).
    * `everyone` (REMOTE_MACHINES_FOR): not only staff may use them (remote-hosts/staff.ts). */
-  remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true; manyDevices?: true };
+  remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true; manyDevices?: true; countUsage?: true };
   /** A Zeros Dev preview whose enrolled hosts reach GitHub through Zeros Internal (remote-hosts/preview-github.ts). */
   previewGithub?: { id: string; proof: string; appId: number; clientId: string };
   isProduction: boolean;
@@ -492,6 +492,8 @@ export type CloudV2Config = {
   /** CLOUD_V2_FAST_WAKE_ENABLED. Shorter retries, a wake that starts its worker before it switches services
    * on, and for a plain wake one command on the stored address. */
   fastWake?: boolean;
+  /** CLOUD_V2_INSTALLED_RUNTIMES_ENABLED. Admit recent, compatible channel releases already on disk at wake. */
+  installedRuntimes?: boolean;
   /** Cloud in each user's Personal organization, for Pro (cloud_organization_enabled, 0262),
    * CLOUD_V2_PERSONAL_CLOUD_ENABLED=true. Every transaction sets app.cloud_personal to match
    * (db-context.ts); nothing is written. Default off: no Personal organization has cloud, as
@@ -698,6 +700,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (readyCopyVerifyFork && !["true", "false"].includes(readyCopyVerifyFork)) throw new Error("Invalid environment: CLOUD_V2_READY_COPY_VERIFY_FORK must be true or false");
   const personalCloud = env.CLOUD_V2_PERSONAL_CLOUD_ENABLED?.trim().toLowerCase();
   if (personalCloud && !["true", "false"].includes(personalCloud)) throw new Error("Invalid environment: CLOUD_V2_PERSONAL_CLOUD_ENABLED must be true or false");
+  const installedRuntimes = env.CLOUD_V2_INSTALLED_RUNTIMES_ENABLED?.trim().toLowerCase();
+  if (installedRuntimes && !["true", "false"].includes(installedRuntimes))
+    throw new Error("Invalid environment: CLOUD_V2_INSTALLED_RUNTIMES_ENABLED must be true or false");
   const fastWake = env.CLOUD_V2_FAST_WAKE_ENABLED?.trim().toLowerCase();
   if (fastWake && !["true", "false"].includes(fastWake)) throw new Error("Invalid environment: CLOUD_V2_FAST_WAKE_ENABLED must be true or false");
   const sleepRules = env.CLOUD_V2_SLEEP_RULES_ENABLED?.trim().toLowerCase();
@@ -848,6 +853,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
     retention: retention === "true",
     fastWake: fastWake === "true",
+    installedRuntimes: installedRuntimes === "true",
     sleepRules: sleepRules === "true",
     personalCloud: personalCloud === "true",
     ...(backupForks ? { backupForksPerHour: Number(backupForks) } : {}),
@@ -1515,7 +1521,7 @@ function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentC
   if (!configured && previewProof) return { secrets: [{ sequence: 1, secret: Buffer.from(previewProof, "hex") }], ...said };
   const secrets = numberedSecrets(configured ?? "");
   if (!secrets) throw new Error("Invalid environment: REMOTE_DIRECTORY_SECRETS must be <number>:<64 hex characters>, separated by commas");
-  return { secrets, ...(relaySecrets && { relaySecrets }), ...said };
+  return { secrets, ...(relaySecrets && { relaySecrets }), ...(relaySecrets && env.REMOTE_USAGE_ENABLED === "on" && { countUsage: true as const }), ...said };
 }
 
 function loadPreviewGithub(env: NodeJS.ProcessEnv, channel: Config["deploymentChannel"], development: DevelopmentIdentity | undefined,

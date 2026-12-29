@@ -6,6 +6,7 @@ import {
   elapsed,
   hostBulk,
   initialLedger,
+  lifetime,
   charge,
   reachedDaily,
   openMeter,
@@ -253,6 +254,21 @@ export class Room extends DurableObject<Bindings> {
       return "removed" as const;
     });
   }
+  /** Bound to the life of this room, including host reconnections and hibernation. */
+  totals(owner: string, slot: string) {
+    const room = this.binding();
+    if (!room || room.retiring || room.owner !== owner || room.slot !== slot) return null;
+    const host = this.host(), row = this.usage();
+    // A closing socket can still settle its reservation. Wait for it rather than report the whole block.
+    if (!host && row.reservedMessages) return null;
+    let counterId = this.kv.get<string>("counterId");
+    if (!counterId) {
+      counterId = encode(crypto.getRandomValues(new Uint8Array(16)));
+      this.kv.put("counterId", counterId);
+    }
+    return { counterId, ...lifetime(row, host ? (meta(host) as Host).progress : undefined) };
+  }
+
   private usage() {
     const ledger = this.kv.get<Ledger>("usage");
     if (!ledger) throw Error("missing ledger");
