@@ -86,16 +86,16 @@ function completion() {
   const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-type Link = { socket: Duplex; first?: Buffer; attached: boolean; queued?: string | Buffer };
-const maxBuffered = 9 * MAX_QUEUED;
+type Link = { socket: Duplex; first?: Buffer; attached: boolean; admitted?: boolean; queued: Write[] };
+type Write = { value: string | Buffer; link?: Link; bytes: number; lane: "control" | "bulk" };
 
 /** One connector run. Closing either side ends every associated stream.
  * The supervisor must explicitly authorize a fresh run after any failure. */
 export class RelayConnector {
   private many = false;
   private pace?: RelayPace;
-  private readonly admitted = new Set<string>();
-  private readonly waiting: { value: string | Buffer; link?: Link }[] = [];
+  private admitted = 0;
+  private readonly waiting = { control: new Set<Write>(), bulk: new Set<Write>() };
   private waitingBytes = 0;
   private resume?: NodeJS.Timeout;
   private readonly links = new Map<string, Link>();
@@ -177,7 +177,9 @@ export class RelayConnector {
     this.options.signal.removeEventListener("abort", this.stop);
     clearInterval(this.heartbeat);
     clearTimeout(this.resume);
-    this.waiting.length = 0;
+    this.waiting.control.clear();
+    this.waiting.bulk.clear();
+    this.waitingBytes = 0;
     this.ready.reject(this.refusal ?? unavailable());
     this.control?.destroy();
     for (const { socket } of this.links.values()) socket.destroy();
@@ -187,50 +189,76 @@ export class RelayConnector {
   };
 
   private send(value: string | Buffer, link?: Link) {
-    if (this.stopped || this.ws.readyState !== WebSocket.OPEN || this.ws.bufferedAmount + this.waitingBytes > maxBuffered) {
-      this.stop();
-      return;
-    }
+    if (this.stopped || this.ws.readyState !== WebSocket.OPEN ||
+      this.ws.bufferedAmount + this.waitingBytes > relayStreams(this.many) * MAX_QUEUED) return this.stop();
     if (!this.pace || value === "ping") return this.ws.send(value);
-    this.waiting.push({ value, link });
-    this.waitingBytes += Buffer.byteLength(value);
-    if (!this.resume) this.flush();
-    // Stop reading a stream until its last queued record leaves. Several records
-    // may already be in the same local read, and their order matters.
-    if (link && this.waiting.length) {
-      link.queued = value;
-      link.socket.pause();
-    }
+    const item: Write = { value, link, bytes: Buffer.byteLength(value), lane: typeof value === "string" || value[2] ? "control" : "bulk" };
+    this.waitingBytes += item.bytes;
+    // Only the first record of a stream competes for either lane. One local
+    // read can contain several, and a control record must not overtake its own data.
+    if (link && link.queued.push(item) > 1) return;
+    this.waiting[item.lane].add(item);
+    this.flush();
+    if (link?.queued.length) link.socket.pause();
   }
 
   // Only the connector sees the whole socket. Commands and handshakes spend the
-  // same control allowance as the engine's records. Preserve wire order while waiting.
+  // same control allowance as the engine's records. Give existing sessions first turn.
   private flush() {
-    this.resume = undefined;
-    while (this.waiting.length) {
-      if (this.ws.readyState !== WebSocket.OPEN) return this.stop();
-      const { value: item, link } = this.waiting[0]!;
-      const lane = typeof item === "string" || item[2] ? "control" : "bulk";
-      const bytes = Buffer.byteLength(item);
-      const delay = this.pace!.wait(lane, bytes);
-      if (delay) {
-        this.resume = setTimeout(() => this.flush(), delay);
-        return;
+    clearTimeout(this.resume);
+    const pace = this.pace;
+    if (!pace || this.stopped) return;
+    for (;;) {
+      let wait = Infinity;
+      for (const lane of ["control", "bulk"] as const) {
+        const queue = this.waiting[lane];
+        let next: Write | undefined;
+        for (const item of queue) {
+          next ??= item;
+          if (item.link?.admitted) { next = item; break; }
+        }
+        if (!next) continue;
+        const delay = pace.wait(lane, next.bytes);
+        if (delay) { wait = Math.min(wait, delay); continue; }
+        if (this.ws.readyState !== WebSocket.OPEN) return this.stop();
+        pace.spend(lane, next.bytes);
+        queue.delete(next);
+        this.waitingBytes -= next.bytes;
+        this.ws.send(next.value);
+        const link = next.link;
+        if (link) {
+          link.queued.shift();
+          const following = link.queued[0];
+          if (following) this.waiting[following.lane].add(following);
+          else link.socket.resume();
+        }
+        wait = 0;
       }
-      this.pace!.spend(lane, bytes);
-      this.waiting.shift();
-      this.waitingBytes -= bytes;
-      this.ws.send(item);
-      if (link?.queued === item) {
-        link.queued = undefined;
-        link.socket.resume();
-      }
+      if (!wait) continue;
+      if (wait !== Infinity) this.resume = setTimeout(() => this.flush(), wait);
+      return;
     }
   }
 
-  private remove(key: string) {
+  private remove(key: string, ended = false) {
+    const link = this.links.get(key);
+    for (const stage of ["admitted", "pairing-verified"]) {
+      const pending = stage + ":" + key;
+      const reply = this.replies.get(pending);
+      // A command already sent can still be acknowledged after a local close.
+      if (!reply || (!ended && !link?.queued.some(item => item.value === reply.command))) continue;
+      this.replies.delete(pending);
+      for (const item of reply.waiting) sendLocal(this.control!, { kind: "refused", id: item.id });
+    }
+    if (!link) return;
     this.links.delete(key);
-    if (this.admitted.delete(key)) this.pace?.setShare(RELAY_SPLIT_RATE_SHARE, this.admitted.size);
+    if (link.admitted) this.pace?.setShare(RELAY_SPLIT_RATE_SHARE, --this.admitted);
+    for (const item of link.queued) {
+      this.waiting[item.lane].delete(item);
+      this.waitingBytes -= item.bytes;
+    }
+    link.queued.length = 0;
+    this.flush();
   }
 
   private open(name: "relay.sock" | "relay-control.sock", connected: (s: Duplex) => void) {
@@ -291,7 +319,7 @@ export class RelayConnector {
         } else if (body.kind === "certificate") {
           this.request("stored:" + body.certificate.generation, { id }, body);
         } else if (this.links.has(keyOf(body))) {
-          this.request(body.kind + ":" + keyOf(body), { id }, body);
+          this.request(body.kind + ":" + keyOf(body), { id }, body, this.links.get(keyOf(body)));
         } else {
           sendLocal(control, { kind: "refused", id });
         }
@@ -317,15 +345,8 @@ export class RelayConnector {
     if (notice.kind === "ended") {
       const key = keyOf(notice);
       const link = this.links.get(key);
-      this.remove(key);
+      this.remove(key, true);
       link?.socket.destroy();
-      for (const stage of ["admitted", "pairing-verified"]) {
-        const pending = stage + ":" + key;
-        const reply = this.replies.get(pending);
-        if (!reply) continue;
-        this.replies.delete(pending);
-        for (const item of reply.waiting) sendLocal(this.control!, { kind: "refused", id: item.id });
-      }
       return;
     }
     if (notice.kind === "restore-refused") {
@@ -336,9 +357,12 @@ export class RelayConnector {
       for (const item of reply.waiting) sendLocal(this.control!, { kind: "refused", id: item.id, reason: notice.reason });
       return;
     }
-    if (this.pace && notice.kind === "admitted" && this.links.has(keyOf(notice))) {
-      this.admitted.add(keyOf(notice));
-      this.pace.setShare(RELAY_SPLIT_RATE_SHARE, this.admitted.size);
+    if (this.pace && notice.kind === "admitted") {
+      const link = this.links.get(keyOf(notice));
+      if (link && !link.admitted) {
+        link.admitted = true;
+        this.pace.setShare(RELAY_SPLIT_RATE_SHARE, ++this.admitted);
+      }
     }
     const suffix = "passId" in notice ? notice.passId : notice.kind === "stored" ? notice.generation : keyOf(notice);
     const key = notice.kind + ":" + suffix;
@@ -348,7 +372,7 @@ export class RelayConnector {
     for (const item of reply.waiting) sendLocal(this.control!, { kind: "ack", ...item });
   }
 
-  private request(key: string, reply: Reply, command: object) {
+  private request(key: string, reply: Reply, command: object, link?: Link) {
     const wire = JSON.stringify(command);
     const prior = this.replies.get(key);
     if (prior) {
@@ -360,7 +384,7 @@ export class RelayConnector {
     }
     if (this.replies.size >= 32) return sendLocal(this.control!, { kind: "refused", id: reply.id });
     this.replies.set(key, { command: wire, waiting: [reply] });
-    this.send(wire);
+    this.send(wire, link);
   }
 
   private attach(info: StreamInfo, token: string) {
@@ -377,7 +401,7 @@ export class RelayConnector {
       if (link.first) sendPacket(s, info, link.first);
       link.first = undefined;
     });
-    const link: Link = { socket, attached: false };
+    const link: Link = { socket, attached: false, queued: [] };
     this.links.set(key, link);
     socket.on("data", records(socket, packet => {
       if (keyOf(packetRoute(packet)) !== key) throw unavailable();
