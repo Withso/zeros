@@ -121,7 +121,7 @@ public fun Draft.move(
 
 public fun Draft.send(): Sent {
     val (faulty, good) = tiles.uniqueChats().partition { it.state.isFaulty }
-    return Sent(message = copy(tiles = good), rest = Draft(tiles = faulty))
+    return Sent(message = copy(tiles = good, wokeAtMillis = null), rest = Draft(tiles = faulty))
 }
 
 /** With the news of uploads, by the id of each tile. */

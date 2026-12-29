@@ -98,6 +98,7 @@ class ComposerFieldTest {
         screen.write()
         field().performTextInput(PARITY)
         assertEquals(PARITY, screen.state.words.words.text)
+        assertEquals(1, screen.actions.insertions)
         screen.look = on
         button("Send").assertIsEnabled().performClick()
         assertEquals(listOf("send"), screen.actions.done)
@@ -126,6 +127,7 @@ class ComposerFieldTest {
         field().performKeyInput { pressKey(Key.Delete) }
         rule.waitForIdle()
         assertEquals("bc", screen.state.words.words.text)
+        assertEquals(0, screen.actions.insertions)
     }
 
     @Test
