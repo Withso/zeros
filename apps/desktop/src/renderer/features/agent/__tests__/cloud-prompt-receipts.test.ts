@@ -193,6 +193,22 @@ it("compares a report with the saved record, which is ahead of the shown one unt
   expect(states().two).toBe("dispatching");
 });
 
+it.each(["frame", "read"] as const)("takes no message back on the first report (a %s) after the saved chat was opened again, only on a newer one", async kind => {
+  const { at } = await handedOver();
+  cleanup?.();
+  // Nothing says how this first report compares with the ones before.
+  if (kind === "read") { Object.assign(rows[1]!, { state: "inboxed" }); revision = at + 4; }
+  let arrive!: () => void;
+  if (kind === "frame") f.api.list.mockImplementationOnce(() => new Promise(resolve => { arrive = () => resolve({ epoch, nextAfter: null, queueRevision: at + 3, items: rows.map(row => ({ ...row, payload: null })) }); }));
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000);
+  if (kind === "frame") { push(runtime, two("inboxed", at + 4)); await vi.advanceTimersByTimeAsync(0); }
+  expect(states().two).toBe("dispatching");
+  arrive?.(); await vi.advanceTimersByTimeAsync(0);
+  push(runtime, two("inboxed", at + 5)); await vi.advanceTimersByTimeAsync(0);
+  expect(states().two).toBe("inboxed");
+});
+
 it("takes no message back without a queue revision, nor one that already reached its agent", async () => {
   const { runtime, at } = await handedOver();
   f.api.list.mockImplementation(async () => ({ epoch, nextAfter: null, items: rows.map((row, index) => ({ ...row, payload: null, ...(index ? { state: "inboxed" } : {}) })) }));

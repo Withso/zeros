@@ -307,6 +307,27 @@ database("a follow-up that comes too late for the running turn, with the real wo
     await goesOn(f.viewer, ["first"]);
   });
 
+  it.each(["while the turn runs", "after the turn"] as const)("holds up no other message when it was stopped and its report never gets an answer (stopped %s)", async when => {
+    const answer = Promise.withResolvers<void>();
+    await f.login(); await start();
+    const first = await send(message("first", "claude"), f.viewer);
+    await until(() => texts("prompts")).toEqual(["first"]);
+    current().steerResult = "queued";
+    beforeReport = () => answer.promise;
+    const second = await send(late(), f.viewer);
+    await until(() => texts("steers")).toEqual(["late image"]);
+    if (when === "after the turn") {
+      current().complete();
+      await until(async () => (await row(first)).state).toBe("completed");
+      await settle();
+    }
+    await stop(f.viewer);
+    await until(async () => (await row(second)).state).toBe("cancelled");
+    try { await goesOn(f.viewer, ["first"]); } finally { answer.resolve(); }
+    expect(begins.filter(begin => begin.userMessageId === second)).toHaveLength(1);
+    expect(failures).toEqual([]);
+  });
+
   it("runs once when its first hand-over arrives after the turn, but before its report", async () => {
     const answer = Promise.withResolvers<void>();
     await f.login(); await start();

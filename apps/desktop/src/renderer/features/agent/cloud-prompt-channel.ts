@@ -308,14 +308,15 @@ export class CloudPromptChannel {
     this.refreshing = this.readStatus(includePayload, cause).finally(() => { this.refreshing = undefined; }); return this.refreshing;
   }
   /** Whether a report moves this entry. Between waiting and handed over both ways are real, so there the queue revision
-   * decides: an older report never does. Without one (an older control plane) nothing goes back. Asked once for each report. */
+   * decides: an older report never does. Without one (an older control plane) nothing goes back, nor on the first report
+   * after the saved chat was opened again: it only sets the starting point. Asked once for each report. */
   private reported(previous: PromptJournalEntry | undefined, id: string, state: CloudV2PromptState, cancelRequested: boolean, revision?: number): boolean {
     if (revision === undefined || !eitherWay(state)) return promptStatusAdvances(previous, state, cancelRequested);
-    const told = this.told.get(id) ?? 0;
-    this.told.set(id, Math.max(told, revision));
+    const told = this.told.get(id);
+    this.told.set(id, Math.max(told ?? 0, revision));
     if (!previous || previous.state === state || !eitherWay(previous.state) || previous.cancelRequested) return promptStatusAdvances(previous, state, cancelRequested);
     // One transaction can do both, first back and then on again.
-    return state === "inboxed" ? revision > told : revision >= told;
+    return state === "inboxed" ? told !== undefined && revision > told : revision >= (told ?? 0);
   }
   /** One pushed receipt. Ordered by arrival; resolves with what this Mac still owes a read for. */
   applyReceipt(frame: CloudPromptReceiptFrame): Promise<{ outcome: CloudPromptFrameOutcome; repair?: CloudPromptRepairCause }> {

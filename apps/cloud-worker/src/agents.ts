@@ -177,8 +177,9 @@ export class Agents {
   private outboxStop?: OutboxStop;
   private commitCutStop?: OutboxStop;
   private outboxDeclined?: (chatId: string, entry: InboxEntry) => Promise<void>;
-  /** By chat: the control plane's answer for its last declined steer. That message's own begin waits for it, never the turn's end. */
-  private readonly outboxDeclining = new Map<string, Promise<void>>();
+  /** Declined steers that the control plane has not answered for yet, by message. Only such a message waits for its answer:
+   * it is not claimed before, so neither the turn's end nor another message ever does. */
+  private readonly outboxDeclining = new Set<string>();
   private readonly chatMutations = new Map<string, Promise<unknown>>();
   private readonly mutationEpochs = new Map<string, number>();
   private readonly outboxOpenings = new Map<string, Promise<void>>();
@@ -600,7 +601,10 @@ export class Agents {
           else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)), { sendNow: true });
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
-        if (outcome === "queued" && this.acting && this.outboxDeclined) this.outboxDeclining.set(chatId, this.outboxDeclined(chatId, entry));
+        if (outcome === "queued" && this.acting && this.outboxDeclined) {
+          this.outboxDeclining.add(entry.userMessageId);
+          void this.outboxDeclined(chatId, entry).finally(() => { this.outboxDeclining.delete(entry.userMessageId); this.resumeOutbox(chatId); });
+        }
         if (outcome === "delivered") await this.update(route, { sessionId: route.id,
           update: { sessionUpdate: "user_message_recorded", message: userMessage(entry, active.userMessageId) } });
       })().catch(async () => {
@@ -1661,7 +1665,7 @@ export class Agents {
 
   private pump(route: Runtime): void {
     if (route.pumping || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering || route.contextRetirement || route.compacting || this.backgroundBlocksPrompt(route)) return;
-    const canClaim = (entry: InboxEntry) => !this.backgroundBlocksPrompt(route, entry);
+    const canClaim = (entry: InboxEntry) => !this.outboxDeclining.has(entry.userMessageId) && !this.backgroundBlocksPrompt(route, entry);
     route.pumping = (async () => {
       while (!route.closed && !route.cancelling && !route.stopInFlight && !this.backgroundBlocksPrompt(route)) {
         await route.events;
@@ -1715,7 +1719,6 @@ export class Agents {
           if (acting) {
             // §10a: nothing is begun for anyone until this boot's clean start is accepted.
             await this.contexts?.ready();
-            await this.outboxDeclining.get(route.chatId);
             const prepared = await this.store.prepareOutboxDispatch(route.chatId, entry.requestId);
             if (!prepared) response = { stopReason: "cancelled" };
             else {
