@@ -3,6 +3,7 @@ import { CloudProviderError } from "./provider-error.js";
 import { describe, expect, it, vi } from "vitest";
 import { GithubTemporaryError } from "../github-availability.js";
 import { BoatCloudV2Compute, type CloudV2Compute } from "./boat.js";
+import { timedCommand } from "./command-time.js";
 import { cloudV2SandboxName } from "./resource-names.js";
 import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle, checkoutWarmupCommand, deliverWorkerTokenCommand, wakeWorkerCommand, type CloudV2LifecycleDeps } from "./lifecycle.js";
 import { installRuntimeCommand } from "./runtime.js";
@@ -55,7 +56,7 @@ function vmCommands(f: { compute: CloudV2Compute }, overrides: { checkpoint?: st
 }
 const vmCommand = (f: { compute: CloudV2Compute }, marker: string) => vi.mocked(f.compute.exec).mock.calls.find(([, command]) => command.includes(marker));
 
-function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { fastWake?: boolean; portKeyVersion?: number; assertExecution?: CloudV2LifecycleDeps["assertExecution"]; sleep?: (ms: number) => Promise<void>; snapshot?: string | null; prune?: string[]; stock?: true; checkout?: true; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
+function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { fastWake?: boolean; starts?: CloudV2LifecycleDeps["starts"]; portKeyVersion?: number; assertExecution?: CloudV2LifecycleDeps["assertExecution"]; sleep?: (ms: number) => Promise<void>; snapshot?: string | null; prune?: string[]; stock?: true; checkout?: true; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
   checkpoints?: ReturnType<typeof checkpointsFake>; remoteHead?: CloudV2LifecycleDeps["remoteHead"]; githubToken?: CloudV2LifecycleDeps["githubToken"]; uploadHorizon?: string;
   retention?: boolean; checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
   runtimeForWorkspace?: CloudV2LifecycleDeps["runtimeForWorkspace"]; bootEnv?: CloudV2LifecycleDeps["bootEnv"]; builds?: CloudV2LifecycleDeps["builds"]; recovery?: CloudV2LifecycleDeps["recovery"];
@@ -140,6 +141,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
     accountCheckpointPrefixes: vi.fn(async () => ({ prunable: [], missing: [], empty: false })),
     retireDisconnectedCopies: vi.fn(async () => 0),
     recordUnrestoredSubmodules: vi.fn(async () => {}),
+    clearArchiveScrub: vi.fn(async () => {}),
     wakeSucceededSince: vi.fn(async () => false),
   } as CloudV2LifecycleDeps["store"];
   const stopWorker = vi.fn(async () => true);
@@ -147,6 +149,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
   const lifecycle = new CloudV2Lifecycle({
     ...(options.recovery ? { recovery: options.recovery } : {}),
     store, compute, now: options.now ?? (() => NOW), sleep: options.sleep ?? (async () => {}), fastWake: options.fastWake === true,
+    ...(options.starts ? { starts: options.starts } : {}),
     ...(options.portKeyVersion ? { portKeyVersion: options.portKeyVersion } : {}), ...(options.assertExecution ? { assertExecution: options.assertExecution } : {}),
     ...(options.retention ? { retention: true } : {}),
     ...(options.checkpointRetry ? { checkpointRetry: true } : {}),
@@ -1129,12 +1132,12 @@ describe("cloud v2 lifecycle", () => {
         return { install: all.find(text => text.includes("worker-auth.json"))!, signIn: all.find(text => text.includes("restart zeros-worker.service"))! };
       };
       const runtime = { sha256: PIN, url: "https://r2.example.test/runtime.tar.gz?sig=1", publicKeys };
-      const today = { install: installRuntimeCommand(runtime, { restart: false, watchdog: true }),
+      const today = { install: timedCommand(installRuntimeCommand(runtime, { restart: false, watchdog: true })),
         signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }) };
       expect(await sent("starting", woken, false)).toEqual(today);
       expect(await sent("creating", {}, true)).toEqual(today);
       expect((await sent("starting", restoring, true)).signIn).toBe(today.signIn);
-      expect(await sent("starting", woken, true)).toEqual({ install: installRuntimeCommand(runtime, { restart: false, watchdog: "later" }),
+      expect(await sent("starting", woken, true)).toEqual({ install: timedCommand(installRuntimeCommand(runtime, { restart: false, watchdog: "later" })),
         signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }, { watchdog: true, number: "5" }) });
     });
 
@@ -1163,6 +1166,106 @@ describe("cloud v2 lifecycle", () => {
     });
   });
 
+  describe("a start's first command tells the waiting for the machine from its own work", () => {
+    type Call = { holds: number; works: number; says?: string | null; code?: number; late?: true } | { lost: number };
+    /** A machine whose first commands take these calls: held at the provider, then at work, on one clock. Later ones take no time. */
+    async function start(row: Parameters<typeof workspace>, calls: Call[], options: Parameters<typeof setup>[1] = {}, wake = "zeros-wake-started-pin\n") {
+      let clock = NOW;
+      const steps: unknown[][] = [], starts = { begin: vi.fn(), kind: vi.fn(), runtime: vi.fn(), phase: vi.fn(),
+        step: (_workspace: unknown, phase: string, ms: number, failure?: string, _detail?: unknown, waited?: number) => { steps.push([phase, ms, waited, failure]); } };
+      const f = setup([workspace(...row)], { now: () => clock, sleep: async ms => { clock += ms; }, ...options, starts: starts as never });
+      const sent: string[] = [];
+      vi.mocked(f.compute.exec).mockImplementation(async (_id, text) => {
+        sent.push(text);
+        const call = calls.shift(), stdout = text.includes("zeros-wake-") ? wake : "";
+        if (!call) return { exitCode: 0, stdout, timedOut: false };
+        if ("lost" in call) { clock += call.lost; throw new Error("synthetic lost answer"); }
+        clock += call.holds + call.works;
+        return { exitCode: call.code ?? 0, stdout: `${stdout}${call.says === undefined ? `zeros-ran-${call.works}\n` : call.says ?? ""}`, timedOut: call.late === true };
+      });
+      await f.lifecycle.tick();
+      return { f, sent, steps: steps.filter(([phase]) => phase === "runtime_install" || phase === "token_delivery") };
+    }
+    const woken = { boatSandboxId: "bx_test", stopGeneration: "7" }, on = { fastWake: true, portKeyVersion: 3 } as const, held = { holds: 3_000, works: 1_000 };
+    const timed = (text: string) => text.includes("zeros-ran-");
+
+    it.each([
+      ["a wake with one command", ["starting", woken], on, [["token_delivery", 4_000, 3_000, undefined]]],
+      ["a wake with two", ["starting", woken], {}, [["runtime_install", 4_000, 3_000, undefined], ["token_delivery", 0, undefined, undefined]]],
+      ["a new workspace", ["creating", {}], {}, [["runtime_install", 4_000, 3_000, undefined], ["token_delivery", 0, undefined, undefined]]],
+    ] as const)("in %s", async (_name, row, options, expected) => {
+      const { steps, sent } = await start(row as never, [held], options);
+      expect(steps).toEqual(expected);
+      expect(timed(sent[0]!)).toBe(true); expect(sent.slice(1).some(timed)).toBe(false);
+    });
+
+    it("counts the waiting of both tries after a lost answer, and the time of the last one", async () => {
+      // Lost after two seconds, two seconds of pause, then held for three and at work for one.
+      expect((await start(["starting", woken], [{ lost: 2_000 }, held])).steps[0]).toEqual(["runtime_install", 8_000, 7_000, undefined]);
+      expect((await start(["starting", woken], [{ lost: 2_000 }, held], on)).steps).toEqual([["token_delivery", 8_000, 7_000, undefined]]);
+    });
+
+    it("counts a step without any answer as waiting", async () => {
+      const lost = Array.from({ length: 20 }, () => ({ lost: 5_000 }));
+      for (const [options, phase] of [[{}, "runtime_install"], [on, "token_delivery"]] as const) {
+        const [step, ...others] = (await start(["starting", woken], [...lost], options)).steps;
+        expect(others).toEqual([]);
+        expect(step![0]).toBe(phase); expect(step![1]).toBeGreaterThanOrEqual(30_000); expect(step![2]).toBe(step![1]); expect(step![3]).toEqual(expect.any(String));
+      }
+    });
+
+    it.each([[{}, ["runtime_install", "runtime_install"]], [on, ["token_delivery", "runtime_install"]]] as const)("keeps the reason of a start whose tries fail with one and the same error (%j)", async (options, phases) => {
+      for (const frozen of [false, true]) {
+        const error = Object.assign(new Error("synthetic refusal"), { code: "machine_refused" });
+        if (frozen) Object.freeze(error);
+        let clock = NOW, held = 1_000;
+        const steps: unknown[][] = [], starts = { begin: vi.fn(), kind: vi.fn(), runtime: vi.fn(), phase: vi.fn(),
+          step: (_workspace: unknown, name: string, ms: number, failure?: string, _detail?: unknown, waited?: number) => { steps.push([name, ms, waited, failure]); } };
+        const row = workspace("starting", woken);
+        const f = setup([row], { ...options, now: () => clock, sleep: async ms => { clock += ms; }, starts: starts as never });
+        vi.mocked(f.compute.exec).mockImplementation(async () => { clock += held; throw error; });
+        await f.lifecycle.tick();
+        expect(f.store.defer).toHaveBeenLastCalledWith(WS, "starting", expect.any(Number), { failure: true });
+        // The last try waits longer, so its number is another one.
+        held = 40_000; row.attempts = 8;
+        await f.lifecycle.tick();
+        const seen = steps.filter(([name]) => name === "runtime_install" || name === "token_delivery");
+        expect(seen.map(([name, , , failure]) => [name, failure])).toEqual(phases.map(phase => [phase, "machine_refused"]));
+        expect(seen[0]![1]).not.toBe(seen[1]![1]);
+        expect(seen.map(([, , waited]) => waited)).toEqual(frozen ? [undefined, undefined] : seen.map(([, ms]) => ms));
+        expect(f.store.transition).toHaveBeenLastCalledWith(WS, ["starting"], "failed", { errorCode: "machine_refused" });
+      }
+    });
+
+    it("keeps the number of a command that failed on the machine", async () => {
+      expect((await start(["starting", woken], [{ ...held, code: 1 }])).steps).toEqual([["runtime_install", 4_000, 3_000, "worker_runtime_install_failed"]]);
+      expect((await start(["starting", woken], [{ ...held, code: 1 }, { holds: 200, works: 800 }], on)).steps.slice(0, 2))
+        .toEqual([["runtime_install", 4_000, 3_000, undefined], ["runtime_install", 1_000, 200, undefined]]);
+    });
+
+    it("measures the look for the runtime and the installation after it", async () => {
+      expect((await start(["starting", woken], [held, { holds: 200, works: 6_000 }], on, "zeros-wake-install\n")).steps)
+        .toEqual([["runtime_install", 4_000, 3_000, undefined], ["runtime_install", 6_200, 200, undefined], ["token_delivery", 0, undefined, undefined]]);
+    });
+
+    it.each([["no number", { ...held, says: null }], ["a negative number", { ...held, says: "zeros-ran--5\n" }], ["a number longer than the call", { ...held, says: "zeros-ran-4001\n" }]])(
+      "writes nothing with %s", async (_name, call) => {
+        expect((await start(["starting", woken], [call])).steps[0]).toEqual(["runtime_install", 4_000, undefined, undefined]);
+        expect((await start(["starting", woken], [call], on)).steps).toEqual([["token_delivery", 4_000, undefined, undefined]]);
+      });
+    it("measures nothing behind a command that went before it", async () => {
+      const row = ["starting", { ...woken, archiveScrub: "backup", checkpoint: SAVED }] as Parameters<typeof workspace>;
+      const { steps, sent } = await start(row, [{ ...held, says: "zeros-environment-restored\n" }, { holds: 200, works: 800 }], { checkpoints: checkpointsFake() });
+      expect(sent[0]).toContain("zeros-environment-restored"); expect(sent.some(timed)).toBe(false);
+      expect(steps[0]).toEqual(["runtime_install", 1_000, undefined, undefined]);
+    });
+    it("writes nothing when the command ran out of time", async () => {
+      expect((await start(["starting", woken], [{ ...held, late: true }])).steps).toEqual([["runtime_install", 4_000, undefined, "worker_runtime_install_failed"]]);
+      expect((await start(["starting", woken], [{ ...held, late: true }, held], on)).steps.slice(0, 2))
+        .toEqual([["runtime_install", 4_000, undefined, undefined], ["runtime_install", 4_000, 3_000, undefined]]);
+    });
+  });
+
   describe("a wake's one command", () => {
     const PIN = "b".repeat(64), PREVIOUS = "c".repeat(64);
     const on = { fastWake: true, portKeyVersion: 3 } as const;
@@ -1186,9 +1289,9 @@ describe("cloud v2 lifecycle", () => {
       // The first right check belongs to the step itself, before the machine is touched.
       expect(order).toEqual(["authorize", "resume", "command waits", "authorize", "sign-in", "assert", "one command", "assert"]);
       expect(f.store.rotateWorkerToken).toHaveBeenCalledExactlyOnceWith(WS, { state: "starting", sandboxId: "bx_test", stopGeneration: "7", first: { portKeyVersion: 3 } });
-      expect(f.compute.exec).toHaveBeenCalledExactlyOnceWith("bx_test", wakeWorkerCommand({ token, number: "14", sha256: PIN, publicKeys, watchdog: false,
+      expect(f.compute.exec).toHaveBeenCalledExactlyOnceWith("bx_test", timedCommand(wakeWorkerCommand({ token, number: "14", sha256: PIN, publicKeys, watchdog: false,
         bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS },
-        kept: { sha256: PREVIOUS, bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } } }), 120);
+        kept: { sha256: PREVIOUS, bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } } })), 120);
       expect(f.compute.hostPort).not.toHaveBeenCalled();
       expect(f.store.setWorkerRoute).not.toHaveBeenCalled();
       expect(f.store.defer).toHaveBeenLastCalledWith(WS, "starting", 30_000);
@@ -1300,8 +1403,8 @@ describe("cloud v2 lifecycle", () => {
       const f = setup([workspace("starting", woken)], { ...on, workerWatchdog: true });
       answering(f);
       await f.lifecycle.tick();
-      expect(f.compute.exec).toHaveBeenCalledExactlyOnceWith("bx_test", wakeWorkerCommand({ token, number: "14", sha256: PIN, publicKeys, watchdog: true,
-        bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } }), 120);
+      expect(f.compute.exec).toHaveBeenCalledExactlyOnceWith("bx_test", timedCommand(wakeWorkerCommand({ token, number: "14", sha256: PIN, publicKeys, watchdog: true,
+        bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } })), 120);
     });
 
     it("reads an answer whose lines end as a terminal's do", async () => {

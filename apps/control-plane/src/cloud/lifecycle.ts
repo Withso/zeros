@@ -14,6 +14,7 @@ import { BoatBootPendingError, BoatCreateRejectedError, BoatForkRefusedError, Bo
 import { CloudProviderError } from "./provider-error.js";
 import { CLOUD_V2_BREAKER_WINDOW_MS, CloudV2WakeBreaker } from "./wake-breaker.js";
 import { SERVICES_UNFINISHED, WORKER_RUNNING, installRuntimeCommand, prepareRuntimeCommand, runtimeVersionSteps, switchOnLater, type CloudV2Runtime } from "./runtime.js";
+import { timedCommand, waitedMs } from "./command-time.js";
 import { GIT_LFS_INSTALL_COMMAND } from "./computer.js";
 import { pruneCloudRepositories } from "./source-authority.js";
 import type { PendingSourceOutcome } from "./pending-create.js";
@@ -71,6 +72,8 @@ export const CLOUD_V2_HEAL_AFTER_MS = 10 * 60_000;
 const HEAL_BATCH = 4;
 /** Set on an error by `measure`: when its phase failed. */
 const FAILED_AT = Symbol("failedAt");
+/** Set on an error by `firstCommand`: how long the start had waited for the machine. */
+const WAITED = Symbol("waited");
 /** An idle control plane sweeps this often; lifecycle notifications and due
  * deferrals wake it sooner. */
 const IDLE_SWEEP_MS = 60_000;
@@ -205,7 +208,9 @@ export type CloudV2TimingRecord = {
 } | CloudV2WorkerBootTiming);
 type TimingDetail = Pick<CloudV2TimingRecord, "runtimeChanged" | "runtimeKept" | "checkpoint"> & {
   /** The phase the work turned out to be, when only its result tells. */
-  phase?: LifecyclePhase };
+  phase?: LifecyclePhase;
+  /** For the start's record only (`firstCommand`). */
+  waited?: number | undefined };
 export function emitCloudV2Timing(observer: ((record: CloudV2TimingRecord) => void) | undefined, record: CloudV2TimingRecord): void {
   try { observer?.(record); } catch { /* Optional diagnostics cannot change lifecycle authority. */ }
 }
@@ -1013,7 +1018,7 @@ export class CloudV2Lifecycle {
             return;
           }
         }
-        await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime), installed => ({ runtimeChanged: installed.changed }));
+        await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime), installed => ({ runtimeChanged: installed.changed, waited: installed.waited }));
         // Nothing listens on the route until token delivery below starts the worker. The route is asked for once the
         // machine has accepted a command (the install above): one asked for while a new machine is still starting can
         // answer gateway errors until it is asked for again. It still overlaps preparing the repository.
@@ -1119,7 +1124,9 @@ export class CloudV2Lifecycle {
         // Retention S3: an archive's scrub removed this checkout's environment files, which the backup holds.
         // They go back before the worker starts; if that fails, the workspace is rebuilt from the backup
         // instead, never started on a checkout that silently lacks the person's own files.
-        if (!restoring && sandboxId && workspace.archiveScrub === "backup" && !workspace.restorePending) {
+        // That command then did the waiting, and no record holds it.
+        const scrubbed = !restoring && !!sandboxId && workspace.archiveScrub === "backup" && !workspace.restorePending;
+        if (scrubbed) {
           if (await this.restoreScrubbedEnvironment(workspace, sandboxId)) await store.clearArchiveScrub(workspace.id, workspace.stopGeneration);
           else {
             sandboxId = await this.replacement(workspace, sandboxId, { bootEnv: boot.env });
@@ -1139,8 +1146,8 @@ export class CloudV2Lifecycle {
           await store.defer(workspace.id, "starting", HELLO_POLL_MS);
           return;
         }
-        const installed = await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime, keep, later),
-          result => ({ runtimeChanged: result.changed, ...(result.kept ? { runtimeKept: true } : {}) }));
+        const installed = await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime, keep, later, !scrubbed),
+          result => ({ runtimeChanged: result.changed, waited: result.waited, ...(result.kept ? { runtimeKept: true } : {}) }));
         // As on create, the route is inert until token delivery starts the worker, and is asked for once the machine has
         // accepted a command (the install above). A rare restore asks for it after the checkpoint is applied.
         const route = () => this.measure(workspace, "protected_route", () => this.host(workspace, sandboxId!));
@@ -2182,15 +2189,15 @@ export class CloudV2Lifecycle {
     const token = await this.deps.store.rotateWorkerToken(workspace.id, { state: workspace.state, sandboxId, stopGeneration: workspace.stopGeneration, first: { portKeyVersion } });
     if (!token) return false;
     await this.deps.assertExecution?.(workspace);
-    const version = await this.measure(workspace, "token_delivery", async () => {
-      const result = await this.execWhenReady(sandboxId, wakeWorkerCommand({ token, number: signInNumber(workspace), sha256: boot.runtime.sha256, bootEnv: boot.env,
+    const { version } = await this.measure(workspace, "token_delivery", async () => {
+      const result = await this.firstCommand(sandboxId, wakeWorkerCommand({ token, number: signInNumber(workspace), sha256: boot.runtime.sha256, bootEnv: boot.env,
         ...(kept ? { kept } : {}), publicKeys: this.deps.publicKeys, watchdog: this.deps.workerWatchdog === true }), 120);
       await this.deps.assertExecution?.(workspace);
-      if (result.exitCode !== 0 || result.timedOut) return null;
+      if (result.exitCode !== 0 || result.timedOut) return { version: null, waited: result.waited };
       this.reportUnfinishedServices(workspace, result.stdout);
-      return /^zeros-wake-(?:started|running)-(pin|kept)$/m.exec(result.stdout)?.[1] ?? null;
+      return { version: /^zeros-wake-(?:started|running)-(pin|kept)$/m.exec(result.stdout)?.[1] ?? null, waited: result.waited };
     // Without a start it was only a look for the runtime, which is installed next.
-    }, started => started ? { ...(started === "kept" ? { runtimeKept: true } : {}) } : { phase: "runtime_install" });
+    }, started => ({ waited: started.waited, ...(started.version === "kept" ? { runtimeKept: true } : started.version ? {} : { phase: "runtime_install" }) }));
     if (version === "kept" && keep) {
       this.deps.starts?.runtime(workspace, keep);
       this.stageRuntime(sandboxId, boot.runtime);
@@ -2231,12 +2238,13 @@ export class CloudV2Lifecycle {
 
   /** Quick when the VM already has the runtime (or may keep `keep`); otherwise
    * downloads it. Token delivery restarts the worker, so this never does. */
-  private async ensureRuntime(sandboxId: string, runtime: CloudV2Runtime, keep?: string, later = false): Promise<{ changed: boolean; kept: boolean }> {
-    const result = await this.execWhenReady(sandboxId, installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(), publicKeys: this.deps.publicKeys },
-      { ...(keep ? { keep } : {}), restart: false, watchdog: later ? "later" : this.deps.workerWatchdog === true }), 300);
-    if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("runtime install failed"), { code: "worker_runtime_install_failed" });
+  private async ensureRuntime(sandboxId: string, runtime: CloudV2Runtime, keep?: string, later = false, first = true): Promise<{ changed: boolean; kept: boolean; waited?: number | undefined }> {
+    const command = installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(), publicKeys: this.deps.publicKeys },
+      { ...(keep ? { keep } : {}), restart: false, watchdog: later ? "later" : this.deps.workerWatchdog === true });
+    const result: CloudV2CommandResult & { waited?: number | undefined } = first ? await this.firstCommand(sandboxId, command, 300) : await this.execWhenReady(sandboxId, command, 300);
+    if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("runtime install failed"), { code: "worker_runtime_install_failed", [WAITED]: result.waited });
     const lines = result.stdout.split(/\r?\n/);
-    return { changed: lines.includes("runtime-changed"), kept: !!keep && lines.includes("runtime-kept") };
+    return { changed: lines.includes("runtime-changed"), kept: !!keep && lines.includes("runtime-kept"), waited: result.waited };
   }
 
   /** The release's previous pin, for a workspace on the channel runtime itself
@@ -2291,16 +2299,31 @@ export class CloudV2Lifecycle {
     let value: T;
     try { value = await run(); }
     catch (error) {
-      this.deps.starts?.step(workspace, phase, (this.deps.now?.() ?? Date.now()) - start, errorCode(error));
+      this.deps.starts?.step(workspace, phase, (this.deps.now?.() ?? Date.now()) - start, errorCode(error), undefined,
+        error && typeof error === "object" ? (error as Record<symbol, unknown>)[WAITED] as number | undefined : undefined);
       // When it failed: a phase run alongside slower work (the route, beside repository preparation) is awaited late.
-      if (error && typeof error === "object" && !(FAILED_AT in error)) Object.defineProperty(error, FAILED_AT, { value: this.deps.now?.() ?? Date.now() });
+      if (error && typeof error === "object" && !(FAILED_AT in error)) Reflect.defineProperty(error, FAILED_AT, { value: this.deps.now?.() ?? Date.now() });
       throw error;
     }
-    const durationMs = Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), { phase: was = phase, ...fields } = detail?.(value) ?? {};
+    const durationMs = Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), { phase: was = phase, waited, ...fields } = detail?.(value) ?? {};
     if (!fork || (value && typeof value === "object" && "sandboxId" in value))
-      this.deps.starts?.step(workspace, was, durationMs, undefined, detail && fields);
+      this.deps.starts?.step(workspace, was, durationMs, undefined, detail && fields, waited);
     if (!fork) emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase: was, durationMs, ...fields });
     return value;
+  }
+
+  /** The provider holds a start's first command until the machine is ready. The command tells how long it ran there; the
+   * rest of the call, with tries that got no answer and the pauses between them, was waiting for the machine. */
+  private async firstCommand(sandboxId: string, command: string, timeoutSeconds: number): Promise<CloudV2CommandResult & { waited?: number | undefined }> {
+    const clock = () => this.deps.now?.() ?? Date.now(), started = clock();
+    try {
+      const result = await this.execWhenReady(sandboxId, timedCommand(command), timeoutSeconds);
+      return { ...result, waited: result.timedOut ? undefined : waitedMs(result.stdout, clock() - started) };
+    } catch (error) {
+      // Only a measurement: an error that comes again or cannot be marked still tells its own reason.
+      if (error && typeof error === "object") Reflect.defineProperty(error, WAITED, { value: clock() - started, configurable: true });
+      throw error;
+    }
   }
 
   /** A VM that has just started or resumed can refuse commands for a few seconds. */

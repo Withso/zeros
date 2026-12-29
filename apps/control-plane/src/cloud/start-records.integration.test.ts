@@ -302,6 +302,59 @@ database("start records", () => {
     expect(await read()).toMatchObject([{ result: "ready", runtime_kept: true, runtime_changed: false, steps: { token_delivery: { ms: 80 }, worker_hello: { attempts: 1 } } }]);
   });
 
+  // `waited`: what a start's first command spent waiting for the machine, beside the step's own time.
+  it("keeps the waiting of a first command, and adds that of a later try whether or not the first was written", async () => {
+    const w = await begin();
+    records.begin(w);
+    records.step(w, "runtime_install", 4_000, undefined, {}, 3_000);
+    records.step(w, "runtime_install", 900, "worker_runtime_install_failed", undefined, 700);
+    await records.drain();
+    expect((await read())[0].steps.runtime_install).toEqual({ attempts: 2, ms: 4_900, waited: 3_700, failure: "worker_runtime_install_failed" });
+    records.step(w, "runtime_install", 500, undefined, {}, 200);
+    records.step(w, "token_delivery", 80);
+    await store.transition(id, ["creating"], "running");
+    await deliver();
+    expect((await read())[0]).toMatchObject({ result: "ready", steps: { runtime_install: { attempts: 3, ms: 5_400, waited: 3_900 }, token_delivery: { attempts: 1, ms: 80 } } });
+    expect((await read())[0].steps.token_delivery).not.toHaveProperty("waited");
+  });
+
+  it("writes the list as before for a machine that does not measure", async () => {
+    const w = await begin();
+    records.begin(w);
+    records.step(w, "runtime_install", 4_000, undefined, {});
+    records.step(w, "token_delivery", 80, "start_failed");
+    records.step(w, "token_delivery", 70);
+    await store.transition(id, ["creating"], "running");
+    await deliver();
+    const [{ steps }] = await read();
+    expect(steps).toEqual({ runtime_install: { attempts: 1, ms: 4_000 }, token_delivery: { attempts: 2, ms: 150, failure: "start_failed" }, worker_hello: expect.anything() });
+  });
+
+  it.each([[3_000, undefined], [undefined, 3_000], [3_000, undefined, 200]].flatMap(waits => [[waits, "together"], [waits, "one by one"]] as const))(
+    "keeps no waiting when one of the tries could not tell (%j, written %s)", async (waits, written) => {
+      const failure = written === "together" ? undefined : "worker_runtime_install_failed", w = await begin();
+      records.begin(w);
+      // A failure is written at once; without one all tries go out with the end.
+      for (const waited of waits) { records.step(w, "runtime_install", 4_000, failure, undefined, waited); await records.drain(); }
+      await store.transition(id, ["creating"], "running");
+      await deliver();
+      expect((await read())[0].steps.runtime_install).toEqual({ attempts: waits.length, ms: 4_000 * waits.length, ...(failure ? { failure } : {}) });
+    });
+
+  it.each([true, false])("keeps the waiting of a wake's one command through the two commands of the next try (written in between: %s)", async written => {
+    const w = await begin();
+    records.begin(w);
+    records.phase(w, "token_delivery");
+    records.step(w, "token_delivery", 30_000, written ? "start_failed" : undefined, undefined, 30_000);
+    if (written) await records.drain();
+    records.step(w, "runtime_install", 900, undefined, {}, 300);
+    records.phase(w, "token_delivery");
+    records.step(w, "token_delivery", 80);
+    await store.transition(id, ["creating"], "running");
+    await deliver();
+    expect((await read())[0].steps).toMatchObject({ token_delivery: { attempts: 2, ms: 30_080, waited: 30_000 }, runtime_install: { attempts: 1, ms: 900, waited: 300 } });
+  });
+
   it("replays a workspace deletion missed by the listener even after a successful start", async () => {
     await begin();
     await store.transition(id, ["creating"], "running");
