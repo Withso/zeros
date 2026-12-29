@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { fork, execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { connect, start } from "../test/harness";
-import { clock, digest } from "./machines";
+import { clock, digest, download } from "./machines";
 import { Server, list, until, uuid } from "./run";
 import { populate } from "./grown";
 import type { Request, Report } from "./client-process";
@@ -51,7 +51,15 @@ async function run(seconds: number, speed: number, grown: boolean, aligned: bool
   const group = Array.from({ length: 4 }, client);
   try {
     const server = new Server();
-    const grants = Array.from({ length: 64 }, (_, i) => server.grant(drive, "m" + i));
+    const large = process.argv.includes("--large");
+    const sizes = large || process.argv.includes("--sizes");
+    const machines = sizes ? 50 : 64;
+    const grants = Array.from({ length: machines }, (_, i) =>
+      server.grant(drive, "m" + i, sizes ? 10_000_000_000 : null),
+    );
+    let organization = sizes ? h.organization("local") : null;
+    let prior = { n: 0, rows: 0, reads: 0, reports: 0 };
+    let keys = { reads: 0, rows: 0 };
     let room = h.inspect(drive);
     if (grown) await populate(room);
     else await room.seed(10000);
@@ -69,6 +77,7 @@ async function run(seconds: number, speed: number, grown: boolean, aligned: bool
         child.command({
           setup: {
             url,
+            large,
             offset,
             workers: group.length,
             grants,
@@ -93,10 +102,10 @@ async function run(seconds: number, speed: number, grown: boolean, aligned: bool
       priorReads = 0,
       maxProbe = 0;
     let begin = workerd().cpu;
-    const { reads: baseReads, writes: baseWrites } = await room.stats();
+    const { reads: baseReads, writes: baseWrites, keys: baseKeys } = await room.stats();
     const parent = process.cpuUsage();
     const startAt = clock();
-    server.size(baseline.size);
+    if (!sizes) server.size(baseline.size);
     let probing = false;
     const interval = setInterval(async () => {
       if (probing) return;
@@ -105,8 +114,11 @@ async function run(seconds: number, speed: number, grown: boolean, aligned: bool
         const now = clock();
         peak = Math.max(peak, workerd().rss);
         const result = await room.stats();
+        // Sample the in-memory accounting counters with the room probe, before
+        // idle eviction can discard them between reservations.
+        if (organization) await organization.calls();
         maxProbe = Math.max(maxProbe, clock() - now);
-        if (now - startAt < seconds * 1000) server.size(result.size);
+        if (!sizes && now - startAt < seconds * 1000) server.size(result.size);
         if (Math.floor((now - startAt) / 1000) % 30 === 0)
           console.log("elapsed", Math.round((now - startAt) / 1000), "counter", result.counter, "RSS", peak);
       } finally {
@@ -120,6 +132,11 @@ async function run(seconds: number, speed: number, grown: boolean, aligned: bool
         const t = clock();
         await all({ close: true });
         const before = await room.stats();
+        if (organization) {
+          const c = await organization.calls();
+          prior = { n: c.n, rows: c.rows, reads: c.reads, reports: c.reports };
+          keys = { reads: before.keys.reads, rows: before.keys.rows };
+        }
         priorWrites = before.writes;
         priorReads = before.reads;
         cpu += workerd().cpu - begin;
@@ -128,6 +145,7 @@ async function run(seconds: number, speed: number, grown: boolean, aligned: bool
         probing = true;
         await h.replace();
         room = h.inspect(drive);
+        if (sizes) organization = h.organization("local");
         begin = 0;
         await all({ open: await h.url() });
         probing = false;
@@ -142,11 +160,14 @@ async function run(seconds: number, speed: number, grown: boolean, aligned: bool
       clearInterval(interval);
       await until(() => !probing);
       const reader = await connect(h, drive, "m0", {}, final.counter, sign, grants[0]);
-      const expected = digest(await list(reader));
+      const files = await list(reader);
+      for (const f of files.values()) if (f.text === undefined) await download(await h.url(), drive, grants[0], f);
+      const expected = digest(files);
       reader.close();
       const n = Math.floor((seconds * agents * speed) / 60);
       const marks = new Set(Array.from({ length: n }, (_, i) => uuid(seed, i) + " m" + i.toString(36)));
-      for (const id of await room.audit(counter)) assert(marks.delete(id), "unexpected or duplicated mark " + id);
+      for (const id of await room.audit(counter, drive))
+        assert(marks.delete(id), "unexpected or duplicated mark " + id);
       assert.equal(marks.size, 0);
       const histogram = new Map<number, number>();
       const messages: Record<string, number> = {};
@@ -157,7 +178,7 @@ async function run(seconds: number, speed: number, grown: boolean, aligned: bool
       }
       const samples = [...histogram].sort(([a], [b]) => a - b);
       function percentile(f: number) {
-        let left = Math.ceil(n * 63 * f);
+        let left = Math.ceil(n * (machines - 1) * f);
         for (const [ms, count] of samples) if ((left -= count) <= 0) return ms;
         return Infinity;
       }
@@ -169,7 +190,22 @@ async function run(seconds: number, speed: number, grown: boolean, aligned: bool
       const versions = final.counter - counter;
       const inbound = Object.values(messages).reduce((a, b) => a + b, 0);
       const scale = 3600 / seconds;
+      const calls = await organization?.calls();
+      if (calls) assert(prior.n + calls.n > 0, "no accounting observations");
+      const paid = rowsWritten + prior.rows + (calls?.rows ?? 0) + keys.rows + final.keys.rows - baseKeys.rows;
+      const uploads = large ? (await (await h.bucket()).list({ prefix: drive + "/" })).objects.length : 0;
       const result = {
+        uploads,
+        paidPerVersion: paid / versions,
+        machines,
+        accounting: calls && {
+          reservations: prior.n + calls.n,
+          reports: prior.reports + calls.reports,
+          organizationRead: prior.reads + calls.reads,
+          organizationWritten: prior.rows + calls.rows,
+          roomKeysRead: keys.reads + final.keys.reads - baseKeys.reads,
+          roomKeysWritten: keys.rows + final.keys.rows - baseKeys.rows,
+        },
         seconds,
         speed,
         grown,
@@ -200,15 +236,16 @@ async function run(seconds: number, speed: number, grown: boolean, aligned: bool
         rowsRead,
         rowsPerVersion: rowsWritten / versions,
         tickets: server.grants.size,
-        sizes: server.reports,
+        sizes: calls ? prior.reports + calls.reports : server.reports,
         hourly: {
-          messages: (inbound - messages.hello) * scale + 64,
+          messages: (inbound - messages.hello) * scale + machines,
           written: rowsWritten * scale,
           read: rowsRead * scale,
         },
       };
       console.log(JSON.stringify(result, null, 2));
       if (
+        (large && (paid / versions > 5 || uploads !== Math.floor(n / 100))) ||
         restart > 60000 ||
         result.catchupMs > 60000 ||
         result.drainMs > 60000 ||

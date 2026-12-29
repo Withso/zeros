@@ -50,7 +50,7 @@ describe("Create Workspace page routing", () => {
     expect(shell).toContain('activePage === "create"');
     expect(shell).toContain("useRetainedViewKeys(activeHomePageId, 5)");
     expect(shell).toContain(
-      "<SidebarWithMachines activeFolder={activeWorkspaceFolder} hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />",
+      "<SidebarWithMachines activeFolder={activeWorkspaceFolder} hidden={settingsActive || botsActive || driveTab.open || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />",
     );
     expect(shell).toContain("<DispatcherPage");
     expect(shell).toContain(

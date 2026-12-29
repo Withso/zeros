@@ -1,12 +1,13 @@
 // Run locally from apps/control-plane with the server's DATABASE_URL and its
-// Personal Cloud and team ownership settings. Plan rules always apply.
+// Personal Cloud, team ownership and ORGANIZATION_PLANS_ENABLED settings.
+// The comparison always simulates plans on. The switch describes the current environment.
 // node --import tsx src/compare-staff-pro.ts [--internal UUID]... [--details new-local-file]
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type pg from "pg";
-import { CANONICAL_UUID, readCloudTeamOwnership } from "./db-context.js";
+import { CANONICAL_UUID, readCloudTeamOwnership, readOrganizationPlans } from "./db-context.js";
 import { createPool, withSystemTx } from "./db.js";
 import { PLAN_RIGHTS_SQL } from "./plan-rights.js";
 import { compareStaffPro, type StaffSnapshot } from "./staff-pro-comparison.js";
@@ -66,16 +67,16 @@ export async function readStaffSnapshot(pool: pg.Pool, internal: string[], perso
 
 type Report = ReturnType<typeof compareStaffPro>;
 
-export function summary(report: Report) {
+export function summary(report: Report, plansEnabled: boolean) {
   const { individually, together } = report;
   const affected = individually.filter(p => p.losses.length).length;
   const rights: Record<string, number> = {};
   for (const { right } of together.losses) rights[right] = (rights[right] ?? 0) + 1;
   return {
-    benefits: individually.length, individualChangesWithLosses: affected,
+    plansEnabled, benefits: individually.length, individualChangesWithLosses: affected,
     together: { people: new Set(together.losses.map(l => l.userId)).size, rights,
       workspaces: together.workspaces.length, turns: together.turns.length },
-    ...(!affected && !together.losses.length && { result: "nobody loses anything" }),
+    ...(!affected && !together.losses.length && { result: plansEnabled ? "nobody loses anything" : "nobody would lose anything once plans are on" }),
   };
 }
 
@@ -85,6 +86,7 @@ export async function runComparison(args: string[], env: NodeJS.ProcessEnv) {
   } });
   const internal = values.internal ?? [];
   const personal = env.CLOUD_V2_PERSONAL_CLOUD_ENABLED?.trim().toLowerCase();
+  const plansEnabled = readOrganizationPlans(env.ORGANIZATION_PLANS_ENABLED);
   const ownership = readCloudTeamOwnership(env.ZEROS_CLOUD_TEAM_OWNERSHIP);
   if (!env.DATABASE_URL || (personal && !["true", "false"].includes(personal)) ||
     internal.some(id => !CANONICAL_UUID.test(id)) || (values.details !== undefined && (!values.details || env.CI || env.GITHUB_ACTIONS)))
@@ -93,8 +95,8 @@ export async function runComparison(args: string[], env: NodeJS.ProcessEnv) {
   try {
     const data = await readStaffSnapshot(pool, internal, personal === "true", ownership);
     const report = compareStaffPro(data, internal);
-    if (values.details) await writeFile(values.details, JSON.stringify(report, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-    return summary(report);
+    if (values.details) await writeFile(values.details, JSON.stringify({ plansEnabled, ...report }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    return summary(report, plansEnabled);
   } finally { await pool.end(); }
 }
 

@@ -1,13 +1,14 @@
 import { TURN_CONTINUATION_PREAMBLE } from "@zeros/protocol/turn-continuation";
 import { createHash } from "node:crypto";
 import { LocalRuntimeClocks } from "../../../local-runtime-idle";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BackgroundTasksUpdate } from "@zeros/protocol/agent-events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cursorStandIn, type Turn } from "../../../../host/__tests__/cursor-stand-in";
 import { resetLoginShellPathForTests } from "../../shared/login-shell-path";
 import { HostExecutionBoundary } from "../../../containment/host-boundary";
+import { CursorBackgroundShells } from "../background-shells";
 import { AgentGateway } from "../../../gateway";
 
 /** Local's real gateway, process boundary and Cursor SDK, against a server on this computer that plays the model. */
@@ -39,8 +40,9 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
     } });
   });
   afterEach(async () => {
+    vi.restoreAllMocks();
     await gateway.dispose();
-    for (const chat of ["one", "two", "three"]) for (const pid of await pids(chat)) try { process.kill(pid, "SIGKILL"); } catch { /* It ended. */ }
+    for (const chat of ["one", "two", "three", "retry-one", "retry-two"]) for (const pid of await pids(chat)) try { process.kill(pid, "SIGKILL"); } catch { /* It ended. */ }
     vi.unstubAllEnvs();
     resetLoginShellPathForTests();
     await server.close();
@@ -185,23 +187,77 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
     await gone("three");
   }, 60_000);
 
-  it.each(starts)("%s, has a row in its own chat only, with its output, until it is stopped or ends", async (_name, start) => {
+  it.each(starts)("%s, has a row in its own chat only, with its output, until it is stopped or ends", async (kind, start) => {
+    const began = Date.now();
+    // The terminal folder is shared. Observe only the reader created for this
+    // chat, including unsuccessful reads. Never print a path, PID or command.
+    const scanners = new Map<string, CursorBackgroundShells>();
+    const scans = vi.spyOn(CursorBackgroundShells.prototype, "look");
+    type Reader = { folder: string; record(file: string, fresh?: boolean): Promise<unknown> };
+    const prototype = CursorBackgroundShells.prototype as unknown as Reader;
+    const record = prototype.record;
+    const reads = new Map<Reader, Map<string, number>>();
+    vi.spyOn(prototype, "record").mockImplementation(function (this: Reader, name, fresh) {
+      const times = reads.get(this) ?? new Map<string, number>();
+      reads.set(this, times);
+      times.set(name, Date.now() - began);
+      return record.call(this, name, fresh);
+    });
     const file = (chat: string) => path.join(root, chat);
     play = async (turn, word) => {
-      if (word === "one") await start(turn, `trap '' TERM; echo 'said "one"'; sh -c 'trap "" TERM; while :; do sleep 0.1; done' & printf '%s\\n' $$ $! > '${file(word)}'; wait; wait`);
-      if (word === "two") await start(turn, `sh -c 'while [ ! -e "${file("enough")}" ]; do sleep 0.1; done' & printf '%s\\n' $$ $! > '${file(word)}'; wait; echo over`);
+      if (word === "one" || word === "retry-one") await start(turn, `trap '' TERM; echo 'said "one"'; sh -c 'trap "" TERM; while :; do sleep 0.1; done' & printf '%s\\n' $$ $! > '${file(word)}'; wait; wait`);
+      if (word === "two" || word === "retry-two") await start(turn, `sh -c 'while [ ! -e "${file("enough")}" ]; do sleep 0.1; done' & printf '%s\\n' $$ $! > '${file(word)}'; wait; echo over`);
     };
     const chats = new Map<string, string>();
     for (const chat of ["one", "two", "three"]) {
+      const before = new Set(scans.mock.contexts);
       const { sessionId } = await gateway.newSession("cursor", { cwd: checkout });
       await gateway.setMode("cursor", sessionId, "agent");
       chats.set(chat, sessionId);
       expect(await gateway.prompt("cursor", sessionId, [{ type: "text", text: chat }])).toMatchObject({ stopReason: "end_turn" });
+      const scanner = scans.mock.contexts.find(item => !before.has(item));
+      if (scanner instanceof CursorBackgroundShells) scanners.set(chat, scanner);
     }
     const row = (chat: string) => rows.get(chats.get(chat)!), output = (chat: string, taskId: string) => gateway.readBackgroundTaskOutput("cursor", chats.get(chat)!, taskId);
+    const commands = new Map<string, string>();
+    const check = async (chat: string, command: string) => {
+      await started(command);
+      try {
+        await vi.waitFor(() => expect(row(chat)).toMatchObject({
+          waiting: true, tasks: [{ taskType: "cursor_shell", command: expect.stringContaining(file(command)) }],
+        }), { timeout: 15_000 });
+      } catch {
+        const scanner = scanners.get(chat), reader = scanner as unknown as Reader | undefined;
+        const records = [];
+        if (reader) for (const name of await readdir(reader.folder).catch(() => [])) {
+          if (!/^\d+\.txt$/.test(name)) continue;
+          const entry = path.join(reader.folder, name);
+          const text = await readFile(entry, "utf8").catch(() => "");
+          const header = text.split("\n---\n", 1)[0]!;
+          if (!header.includes(file(command))) continue;
+          const created = (await stat(entry).catch(() => null))?.birthtimeMs;
+          const lastReadMs = reads.get(reader)?.get(name);
+          records.push({ writtenMs: created && Math.round(created - began), complete: text.includes("\n---\n") && header.startsWith("---\n"),
+            pid: /^pid:/m.test(header), read: lastReadMs !== undefined, lastReadMs });
+        }
+        return { elapsedMs: Date.now() - began, written: !!records.length, records,
+          accepted: !!scanner?.tasks.some(t => t.command?.includes(file(command))), delivered: !!row(chat) };
+      }
+    };
     for (const chat of ["one", "two"]) {
-      await started(chat);
-      expect(row(chat)).toMatchObject({ waiting: true, tasks: [{ taskType: "cursor_shell", command: expect.stringContaining(file(chat)) }] });
+      commands.set(chat, chat);
+      const first = await check(chat, chat);
+      if (!first) continue;
+      // Cursor can hand off a foreground command before its PID arrives.
+      // Only that fixture failure gets one new command in the same chat.
+      const [entry] = first.records;
+      if (kind !== "moved there" || first.records.length !== 1 || !entry?.complete || !entry.read || entry.pid || first.accepted || first.delivered)
+        throw new Error("Background row missing " + JSON.stringify(first));
+      const retry = "retry-" + chat;
+      commands.set(chat, retry);
+      expect(await gateway.prompt("cursor", chats.get(chat)!, [{ type: "text", text: retry }])).toMatchObject({ stopReason: "end_turn" });
+      const second = await check(chat, retry);
+      if (second) throw new Error("Background row missing " + JSON.stringify({ first, second }));
     }
     expect(row("three")).toBeUndefined();
     const [one, two] = ["one", "two"].map(chat => row(chat)!.tasks[0]!.taskId) as [string, string];
@@ -211,7 +267,7 @@ describe.skipIf(process.platform === "win32")("a background command of Cursor's 
     await expect(output("two", one)).rejects.toThrow();
     await expect(gateway.stopBackgroundTask("cursor", chats.get("two")!, one)).rejects.toThrow();
     await gateway.stopBackgroundTask("cursor", chats.get("one")!, one);
-    expect([await running("one"), await running("two")]).toEqual([[false, false], [true, true]]);
+    expect([await running(commands.get("one")!), await running(commands.get("two")!)]).toEqual([[false, false], [true, true]]);
     expect(row("one")).toMatchObject({ waiting: false, tasks: [] });
 
     await writeFile(file("enough"), "");

@@ -455,6 +455,8 @@ export type CloudV2Config = {
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. Enable
    * only once forking a stopped VM is qualified on the deployment's Boat account. */
   checkpointRetry?: boolean;
+  /** CLOUD_V2_FREE_STARTS_ONLY_ENABLED limits unattended Boat starts. */
+  freeStartsOnly?: boolean;
   /** CLOUD_V2_CLEAN_MACHINES_ENABLED accepts true, false (default), or comma-separated organization UUIDs.
    * The shared base has no organization. Existing machines keep their environment on resume. */
   cleanMachines?: CleanMachinePolicy;
@@ -470,6 +472,8 @@ export type CloudV2Config = {
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED=true; default off: a running workspace whose worker went silent with a message
    * waiting or a turn begun is stopped as an idle one is (cloud/lifecycle.ts CLOUD_V2_SILENT_WORKER_MS). */
   silentWorkerStop?: boolean;
+  /** Optional evidence that a live turn is progressing, independent of machine or person activity. */
+  agentProgress?: boolean;
   /** CLOUD_V2_WORKER_WATCHDOG_ENABLED=true; default off: runtime installs add a root timer that restarts a worker whose
    * heartbeat stopped advancing (cloud/runtime.ts WORKER_WATCHDOG_SERVICE); off removes it on each VM's next install. */
   workerWatchdog?: boolean;
@@ -521,6 +525,8 @@ export type CloudV2Config = {
    * Unset uses 4 and 30 (computer.ts CLOUD_V2_AUTOMATIC_BASE_BUDGET). */
   automaticBasePerHour?: number;
   automaticBasePerDay?: number;
+  /** CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED. Reuse healthy images across worker releases for up to a week. */
+  weeklyBaseRefresh?: boolean;
   /** CLOUD_V2_SHARED_BASE_SNAPSHOT when it names a snapshot: the Boat named snapshot organizations
    * without an install script start from when ready copies are on. Unset (or off),
    * each organization builds its own base. */
@@ -688,12 +694,17 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
   if (messageAuthority && !["true", "false"].includes(messageAuthority)) throw new Error("Invalid environment: CLOUD_V2_MESSAGE_AUTHORITY_ENABLED must be true or false");
   const cleanMachines = cleanMachinePolicy(env.CLOUD_V2_CLEAN_MACHINES_ENABLED);
+  const freeStartsOnly = env.CLOUD_V2_FREE_STARTS_ONLY_ENABLED?.trim().toLowerCase();
+  if (freeStartsOnly && !["true", "false"].includes(freeStartsOnly)) throw new Error("Invalid environment: CLOUD_V2_FREE_STARTS_ONLY_ENABLED must be true or false");
   const checkpointRetry = env.CLOUD_V2_CHECKPOINT_RETRY_ENABLED?.trim().toLowerCase();
   if (checkpointRetry && !["true", "false"].includes(checkpointRetry)) throw new Error("Invalid environment: CLOUD_V2_CHECKPOINT_RETRY_ENABLED must be true or false");
   const failedHeal = env.CLOUD_V2_FAILED_HEAL_ENABLED?.trim().toLowerCase();
   if (failedHeal && !["true", "false"].includes(failedHeal)) throw new Error("Invalid environment: CLOUD_V2_FAILED_HEAL_ENABLED must be true or false");
   const wakeBreaker = env.CLOUD_V2_WAKE_BREAKER_ENABLED?.trim().toLowerCase();
   if (wakeBreaker && !["true", "false"].includes(wakeBreaker)) throw new Error("Invalid environment: CLOUD_V2_WAKE_BREAKER_ENABLED must be true or false");
+  const agentProgress = env.CLOUD_V2_AGENT_PROGRESS_ENABLED?.trim().toLowerCase();
+  if (agentProgress && !["true", "false"].includes(agentProgress))
+    throw new Error("Invalid environment: CLOUD_V2_AGENT_PROGRESS_ENABLED must be true or false");
   const silentWorkerStop = env.CLOUD_V2_SILENT_WORKER_STOP_ENABLED?.trim().toLowerCase();
   if (silentWorkerStop && !["true", "false"].includes(silentWorkerStop))
     throw new Error("Invalid environment: CLOUD_V2_SILENT_WORKER_STOP_ENABLED must be true or false");
@@ -734,6 +745,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   const backupForks = env.CLOUD_V2_RETENTION_BACKUP_FORKS_PER_HOUR?.trim();
   if (backupForks && (!/^\d{1,3}$/.test(backupForks) || Number(backupForks) < 1 || Number(backupForks) > 200))
     throw new Error("Invalid environment: CLOUD_V2_RETENTION_BACKUP_FORKS_PER_HOUR must be an integer from 1 to 200");
+  const weeklyBaseRefresh = env.CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED?.trim().toLowerCase();
+  if (weeklyBaseRefresh && !["true", "false"].includes(weeklyBaseRefresh)) throw new Error("Invalid environment: CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED must be true or false");
   const sharedBaseSetting = env.CLOUD_V2_SHARED_BASE_SNAPSHOT?.trim() || undefined;
   if (sharedBaseSetting && sharedBaseSetting !== "off" && sharedBaseSetting !== "auto" && !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(sharedBaseSetting))
     throw new Error("Invalid environment: CLOUD_V2_SHARED_BASE_SNAPSHOT must be a Boat snapshot name, off or auto");
@@ -853,10 +866,12 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     checkoutUpstream: checkoutUpstream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
+    freeStartsOnly: freeStartsOnly === "true",
     cleanMachines,
     largeMachines: largeMachinePolicy(env.CLOUD_V2_LARGE_MACHINES_ENABLED),
     failedHeal: failedHeal !== "false",
     wakeBreaker: wakeBreaker !== "false",
+    agentProgress: agentProgress === "true",
     silentWorkerStop: silentWorkerStop === "true",
     workerWatchdog: workerWatchdog === "true",
     readyCopies: readyCopies === "true",
@@ -873,6 +888,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     ...(maintenancePerHour ? { maintenancePerHour } : {}), ...(maintenancePerDay ? { maintenancePerDay } : {}),
     ...(automaticBasePerHour ? { automaticBasePerHour } : {}), ...(automaticBasePerDay ? { automaticBasePerDay } : {}),
     ...(sharedBaseSnapshot ? { sharedBaseSnapshot } : {}),
+    weeklyBaseRefresh: weeklyBaseRefresh === "true",
     sharedBaseOverride,
     asyncCreate: asyncCreate !== "false",
     executionAuthCache: executionAuthCache as "off" | "shadow" | "on",

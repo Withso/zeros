@@ -9,9 +9,9 @@ import { configureCloudPersonal } from "../db-context.js";
 import { grantTestPro } from "../test-pro.js";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
 import { CloudV2ComputerBuilder, CloudV2Computers, type CloudV2BaseState, type CloudV2ComputerOptions } from "./computer.js";
-import { CloudV2SharedBaseResolver, CloudV2SharedBases, sharedBaseBuilds, type SharedBaseState } from "./shared-base.js";
+import { claimSharedBaseBuild, CloudV2SharedBaseResolver, CloudV2SharedBases, sharedBaseBuilds, type SharedBaseState } from "./shared-base.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
-import { CloudV2Lifecycle } from "./lifecycle.js";
+import { CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder } from "./ready-copies.js";
 import { CloudV2Store } from "./store.js";
 import { CloudProjects, migrateProjects } from "./projects.js";
@@ -237,6 +237,59 @@ d("ready copies: a safe switch-on", () => {
       .toEqual([{ base_shared: true, automatic: true, created_by: null }]);
   });
 
+  it("free starts leaves a queued base untouched without waking the lifecycle again", async () => {
+    const computers = computersWith(), builds = builder(computers);
+    await computers.ensureBase(org);
+    const versions = async () => (await pool.query("SELECT xmin::text, state FROM cloud_v2_computer_builds WHERE org_id=$1", [org])).rows;
+    const queued = await versions();
+    const allow = vi.fn(async () => false), sweeps = vi.spyOn(builds, "tick");
+    boat.freeStarts = { allow };
+    const listener = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await listener.connect();
+    const loop = lifecycle(undefined, builds);
+    let notices = 0;
+    listener.on("notification", notice => {
+      if (notice.channel === CLOUD_V2_LIFECYCLE_CHANNEL) { notices++; loop.notice(); }
+    });
+    await listener.query(`LISTEN ${CLOUD_V2_LIFECYCLE_CHANNEL}`);
+    const stop = loop.start();
+    try {
+      loop.notice();
+      await vi.waitFor(() => expect(allow).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      await listener.query("SELECT 1");
+      expect({ notices, sweeps: sweeps.mock.calls.length, rows: await versions() }).toEqual({ notices: 0, sweeps: 1, rows: queued });
+    } finally { await stop(); await listener.end(); }
+  });
+
+  it("free starts takes a person's build before an older runtime refresh with a creator", async () => {
+    const old = await preSwitchBuild();
+    const computers = computersWith({ readyCopies: false });
+    const refresh = await computers.enqueueAutomatic(org, old.id, "runtime", "c".repeat(64));
+    expect(refresh).toMatchObject({ state: "queued", createdBy: admin, reason: "runtime" });
+    const second = await organization();
+    const request = await computers.enqueue(second, admin, RECIPE, { configure: true });
+    const allow = vi.fn(async () => false);
+    boat.freeStarts = { allow };
+    await builder(computers).tick();
+    expect((await computers.overview(second)).builds[0]).toMatchObject({ id: request.id, state: "succeeded" });
+    expect((await computers.overview(org)).builds[0]).toMatchObject({ id: refresh!.id, state: "queued", startedAt: null });
+    expect(allow).not.toHaveBeenCalled();
+  });
+
+  it("free starts leaves an automatic base queued without a try until free", async () => {
+    const computers = computersWith();
+    await computers.ensureBase(org);
+    boat.freeStarts = { allow: async () => false };
+    await builder(computers).tick();
+    expect(creates()).toHaveLength(0);
+    expect((await computers.overview(org)).builds).toMatchObject([{ state: "queued", startedAt: null }]);
+    boat.freeStarts = { allow: async () => true };
+    await builder(computers).tick();
+    expect(creates()).toHaveLength(1);
+    expect((await computers.overview(org)).builds).toMatchObject([{ state: "succeeded", version: 1 }]);
+  });
+
   it("runs an automatic base with no creator, no source and no token: an empty builder environment, its install script, nothing cloned", async () => {
     await pool.query("INSERT INTO cloud_v2_computers (org_id, recipe_revision, install_script) VALUES ($1, 1, 'echo tools')", [org]);
     const computers = computersWith();
@@ -258,6 +311,100 @@ d("ready copies: a safe switch-on", () => {
     expect((await copies().base(org))?.createdBy).toBeNull();
   });
 
+  describe("weekly base refresh", () => {
+    const next = { ...runtime, sha256: "d".repeat(64) };
+    const scope = { channel: "alpha", weeklyRefresh: true };
+    const weekly = () => new CloudV2Computers(pool, pool, resolveRepository, resolveRepository,
+      { readyCopies: true, weeklyRefresh: true, runtimeSha256: next.sha256 });
+
+    async function installed() {
+      const computers = weekly();
+      await computers.saveInstallScript(org, admin, "echo tools", 0);
+      await computers.ensureBase(org);
+      await builder(computers).tick();
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "succeeded", runtimeSha256: runtime.sha256 });
+      return computers;
+    }
+
+    it("starts no shared or organization builder for a second version and serves a new organization immediately", async () => {
+      const computers = await installed();
+      const bases = new CloudV2SharedBases(pool);
+      const deps = { pool, bases, compute: boat, scope, runtime };
+      const first = await claimSharedBaseBuild(deps);
+      expect(first.code).toBe("shared_base_ready");
+      const before = creates().length;
+      const sweep = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime: next,
+        refreshDelayMs: 0, cloneToken: async () => "synthetic-clone-token" });
+      await sweep.scheduleRefreshes();
+      await sweep.tick();
+      const claims = await Promise.all(Array.from({ length: 3 }, () => claimSharedBaseBuild({ ...deps, runtime: next })));
+      expect(claims.every(claim => claim.code === "shared_base_exists" && claim.name === first.name)).toBe(true);
+      expect((await computers.overview(org)).builds).toHaveLength(1);
+      const another = await organization();
+      const fresh = new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, {
+        ...computers.options,
+        sharedBase: new CloudV2SharedBaseResolver(bases, { ...scope, runtimeSha256: next.sha256 }),
+        sharedBaseAvailable: async name => !!name && boat.snapshots.has(name),
+      });
+      expect((await fresh.ensureBase(another)).state).toBe("ready");
+      expect((await fresh.overview(another)).snapshotName?.split("@")[0]).toBe(first.name);
+      expect(creates()).toHaveLength(before);
+    });
+
+    it("weekly base refresh and free starts wait on day seven, then start one builder of each kind", async () => {
+      const computers = await installed();
+      const bases = new CloudV2SharedBases(pool);
+      const deps = { pool, bases, compute: boat, scope, runtime };
+      const first = await claimSharedBaseBuild(deps);
+      expect(first.code).toBe("shared_base_ready");
+      const before = creates().length;
+      await pool.query("UPDATE cloud_v2_shared_bases SET ready_at=clock_timestamp()-interval '7 days' WHERE name=$1", [first.name]);
+      await pool.query("UPDATE cloud_v2_computer_builds SET finished_at=clock_timestamp()-interval '7 days' WHERE org_id=$1", [org]);
+      const allow = vi.fn(async () => false);
+      boat.freeStarts = { allow };
+      const sweep = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime: next,
+        refreshDelayMs: 0, cloneToken: async () => "synthetic-clone-token" });
+      const tick = async () => {
+        await claimSharedBaseBuild({ ...deps, runtime: next });
+        await sweep.scheduleRefreshes();
+        await sweep.tick();
+      };
+      await tick();
+      expect(creates()).toHaveLength(before);
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "queued" });
+      expect(allow).toHaveBeenCalledTimes(2);
+      allow.mockResolvedValue(true);
+      await tick();
+      await tick();
+      expect(await bases.state(scope, next.sha256)).toMatchObject({ state: "ready", runtimeSha256: next.sha256 });
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "succeeded", runtimeSha256: next.sha256 });
+      expect(creates()).toHaveLength(before + 2);
+      expect(allow).toHaveBeenCalledTimes(4);
+    });
+
+    it("refreshes only a changed runtime from day seven and keeps the off behavior", async () => {
+      const computers = await installed();
+      expect(await computers.refreshCandidates(next.sha256)).toEqual([]);
+      expect(await computersWith().refreshCandidates(next.sha256)).toMatchObject([{ runtimeStale: true }]);
+      await pool.query("UPDATE cloud_v2_computer_builds SET finished_at=clock_timestamp()-interval '7 days' WHERE org_id=$1", [org]);
+      expect(await computers.refreshCandidates(runtime.sha256)).toEqual([]);
+      expect(await computers.refreshCandidates(next.sha256)).toMatchObject([{ runtimeStale: true }]);
+    });
+
+    it("does not delay a changed install script, a blocked version or a missing base", async () => {
+      const computers = await installed();
+      expect(await computers.refreshCandidates(next.sha256)).toEqual([]);
+      await pool.query("INSERT INTO cloud_v2_released_runtimes (sha256,blocked_at) VALUES ($1,now())", [runtime.sha256]);
+      expect(await computers.refreshCandidates(next.sha256)).toMatchObject([{ runtimeStale: true }]);
+      await pool.query("UPDATE cloud_v2_released_runtimes SET blocked_at=NULL WHERE sha256=$1", [runtime.sha256]);
+      await computers.saveInstallScript(org, admin, "echo changed", 1);
+      expect(await computers.refreshCandidates(next.sha256)).toMatchObject([{ runtimeStale: true }]);
+      const live = await computers.overview(org);
+      await computers.baseMissing(live.activeBuildId!, org, live.snapshotName!);
+      expect((await computers.ensureBase(org)).state).toBe("preparing");
+    });
+  });
+
   it("cancels an automatic base when its organization loses cloud, and never queues one for an organization without cloud", async () => {
     await project();
     const computers = computersWith();
@@ -277,11 +424,12 @@ d("ready copies: a safe switch-on", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_computer_builds WHERE org_id=$1", [personal])).rows[0].n).toBe(0);
   });
 
-  const lifecycle = (authorizeWorkspace?: () => Promise<void>) => new CloudV2Lifecycle({ store, compute: boat, runtime,
+  const lifecycle = (authorizeWorkspace?: () => Promise<void>, builds?: CloudV2ComputerBuilder) => new CloudV2Lifecycle({ store, compute: boat, runtime,
+    ...(builds ? { builds } : {}),
     ...(authorizeWorkspace ? { authorizeWorkspace } : {}),
     publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
     sealPortToken: () => ({ encrypted: true }), stopWorker: async () => true, bootEnv: () => ({}),
-    sandboxName: () => `zeros-fixture-${randomUUID()}`, sleep: async () => {}, now: () => clock });
+    sandboxName: () => `zeros-fixture-${randomUUID()}`, sleep: async () => {}, now: () => clock }, builds ? 30_000 : undefined);
   const due = (id: string) => pool.query("UPDATE cloud_v2_workspaces SET next_attempt_at=clock_timestamp() WHERE id=$1", [id]);
   const creates = () => boat.calls.filter(call => call.op === "create").map(call => call.args[0] as { from?: string; name: string });
   /** Workspace machines only (the lifecycle names them zeros-fixture-…), not the builder that makes a base. */
@@ -330,6 +478,16 @@ d("ready copies: a safe switch-on", () => {
         sharedBase: { state: async () => holder.state }, sharedBaseAvailable: async (name?: string) => !!name && boat.snapshots.has(name) });
       return { holder, computers };
     };
+
+    it("free starts lets a workspace request a missing shared base, but not an unrelated release", async () => {
+      await waiting();
+      boat.freeStarts = { allow: async () => false };
+      const deps = { bases: new CloudV2SharedBases(pool), compute: boat, pool, scope: { channel: "alpha" as const }, runtime };
+      expect(await claimSharedBaseBuild(deps)).toMatchObject({ code: "shared_base_ready" });
+      expect(await claimSharedBaseBuild({ ...deps, runtime: { ...runtime, sha256: "c".repeat(64) } }))
+        .toMatchObject({ code: "shared_base_waiting_for_free_start" });
+      expect(creates()).toHaveLength(1);
+    });
 
     it("waits on its organization's base row, held unclaimed; when the shared base is ready that row goes live on it with no machine", async () => {
       const { holder, computers } = resolved({ state: "building" });
@@ -433,6 +591,17 @@ d("ready copies: a safe switch-on", () => {
   });
 
   describe("a workspace waiting for its base", () => {
+    it("free starts lets a new workspace and the base it needs start immediately", async () => {
+      const allow = vi.fn(async () => false);
+      boat.freeStarts = { allow };
+      const { computers, id } = await waiting("echo tools");
+      await builder(computers).tick();
+      await due(id);
+      await lifecycle().tick();
+      expect(creates()).toHaveLength(2);
+      expect(allow).not.toHaveBeenCalled();
+    });
+
     it("waits while the base is prepared, then boots from it, its boot deadline counted from when the base went live", async () => {
       const { computers, id, buildId } = await waiting();
       // Created long ago as far as the deadline is concerned: still waits, never times out while its base is coming.

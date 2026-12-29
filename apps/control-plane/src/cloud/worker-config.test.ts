@@ -65,6 +65,14 @@ it("keeps the silent worker stop off until a deployment opts in, and refuses amb
   expect(loadConfig({ ...base, CLOUD_V2_SILENT_WORKER_STOP_ENABLED: "false" }).cloudV2?.silentWorkerStop).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_SILENT_WORKER_STOP_ENABLED: "1" })).toThrow("CLOUD_V2_SILENT_WORKER_STOP_ENABLED");
 });
+it("requires explicit opt-in for agent progress and rejects ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.agentProgress).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_AGENT_PROGRESS_ENABLED: " TRUE " }).cloudV2?.agentProgress).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_AGENT_PROGRESS_ENABLED: "false" }).cloudV2?.agentProgress).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_AGENT_PROGRESS_ENABLED: "1" })).toThrow("CLOUD_V2_AGENT_PROGRESS_ENABLED");
+});
 it("keeps the worker watchdog off until a deployment opts in, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
@@ -284,6 +292,14 @@ it("keeps account-stream content off until a deployment enables it, and refuses 
   expect(() => loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_WAKES: "true" })).toThrow("CLOUD_V2_ACCOUNT_STREAM_WAKES");
 });
 
+it("weekly base refresh is opt-in", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.weeklyBaseRefresh).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED: " TRUE " }).cloudV2?.weeklyBaseRefresh).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED: "yes" })).toThrow("CLOUD_V2_WEEKLY_BASE_REFRESH_ENABLED");
+});
+
 it("keeps ready copies off until a deployment enables them, and validates the shared base", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
@@ -324,6 +340,14 @@ it("only admits older installed releases when explicitly enabled", () => {
   expect(loadConfig({ ...base, CLOUD_V2_INSTALLED_RUNTIMES_ENABLED: " TRUE " }).cloudV2?.installedRuntimes).toBe(true);
   expect(loadConfig({ ...base, CLOUD_V2_INSTALLED_RUNTIMES_ENABLED: "false" }).cloudV2?.installedRuntimes).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_INSTALLED_RUNTIMES_ENABLED: "1" })).toThrow("CLOUD_V2_INSTALLED_RUNTIMES_ENABLED");
+});
+
+it("only checks for free starts when explicitly enabled", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.freeStartsOnly).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_FREE_STARTS_ONLY_ENABLED: " TRUE " }).cloudV2?.freeStartsOnly).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_FREE_STARTS_ONLY_ENABLED: "yes" })).toThrow("CLOUD_V2_FREE_STARTS_ONLY_ENABLED");
 });
 
 it("leaves the shorter wake off unless enabled explicitly", () => {

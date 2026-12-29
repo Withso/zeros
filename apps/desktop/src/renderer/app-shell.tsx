@@ -67,6 +67,9 @@ import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync
 import { RemoteAttention } from "./features/remote-hosts/remote-attention";
 import { RemoteWorkspacesSync } from "./features/remote-hosts/remote-workspaces-sync";
 import { CloudHandoutHost } from "./features/remote-hosts/cloud-handouts";
+import { useActiveOrganization } from "./features/team/team-store";
+import { useDriveTab } from "./features/drive/drive-page";
+import { useInternalFeatureActive } from "./features/settings/internal-features";
 import { useDriveSwitch } from "./shell/use-drive-switch";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
@@ -897,6 +900,7 @@ function MainShellBody({
   revealWorkbench: () => void;
 }) {
   useProjectCapabilitiesRefresh();
+  const showDrive = useInternalFeatureActive("drive");
   const activePage = useActivePage();
   const activeRepoId = useActiveRepoId();
   const createWorkspaceProjectId = useCreateWorkspaceProjectId();
@@ -965,6 +969,7 @@ function MainShellBody({
     activePage === "dashboard" ||
     activePage === "customize" ||
     activePage === "bots" ||
+    activePage === "drive" ||
     activePage === "settings" ||
     activePage === "repo";
   // The repo page's target, validated against the live project list — a
@@ -980,6 +985,8 @@ function MainShellBody({
         ? "settings"
         : activePage === "customize"
           ? "customize"
+          : activePage === "drive" && showDrive
+            ? "drive"
           : activePage === "bots"
             ? "bots"
           : activeRepoProject
@@ -1019,9 +1026,14 @@ function MainShellBody({
   const settingsActive = activeHomePageId === "settings";
   // Bots shows its own list in the sidebar column, in its own slot.
   const botsActive = activeHomePageId === "bots";
+  const driveTab = useDriveTab(
+    activeHomePageId === "drive",
+    isRemoteDestinationValue(activeWorkspaceFolder),
+    useActiveOrganization()?.isPersonal,
+  );
   // Home and Customize have no sidebar (Shell-Icon-Rail, 16 Dec): the island
   // takes the width from the rail.
-  const sidebarAvailable = activeHomePageId !== "dashboard" && activeHomePageId !== "customize";
+  const sidebarAvailable = activeHomePageId === "drive" ? driveTab.open : activeHomePageId !== "dashboard" && activeHomePageId !== "customize";
   useBothSidesToggle({
     available: {
       sidebar: sidebarAvailable,
@@ -1048,8 +1060,9 @@ function MainShellBody({
           hides it. */}
       <ShellFrame
         sidebar={<>
-          <SidebarWithMachines activeFolder={activeWorkspaceFolder} hidden={settingsActive || botsActive || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />
+          <SidebarWithMachines activeFolder={activeWorkspaceFolder} hidden={settingsActive || botsActive || driveTab.open || ((sidebarCollapsed || !sidebarAvailable) && !sidebarPeeking)} />
           <BotsSidebarSlot active={botsActive} />
+          {driveTab.sidebar}
         </>}
         sidebarNavActive={settingsActive}
         sidebarAvailable={sidebarAvailable}
@@ -1144,6 +1157,11 @@ function MainShellBody({
                     <CustomizePage
                       surfaceActive={activeHomePageId === "customize"}
                     />
+                  </div>
+                )}
+                {activeHomePageId === "drive" && (
+                  <div className="absolute inset-0 flex min-h-0 min-w-0">
+                    {driveTab.page}
                   </div>
                 )}
                 {homePageIdsToRender.includes("bots") && (

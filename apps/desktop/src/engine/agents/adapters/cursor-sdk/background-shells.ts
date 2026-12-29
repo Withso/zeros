@@ -40,6 +40,7 @@ export class CursorBackgroundShells {
   private timer?: NodeJS.Timeout;
   private closed = false;
   private confirmed?: boolean;
+  private retryMs = POLL_MS;
 
   get confirmedIdle(): boolean {
     return this.confirmed === true && !this.closed && !this.running.size && !this.stopping.size && !this.flight;
@@ -107,7 +108,19 @@ export class CursorBackgroundShells {
 
   private schedule(): void {
     clearTimeout(this.timer);
-    if (this.running.size && !this.closed) this.timer = setTimeout(() => void this.look(), this.options.pollMs ?? POLL_MS).unref();
+    if (this.closed) return;
+    if (this.confirmed || this.running.size) this.retryMs = POLL_MS;
+    // A known shell can outlive Cursor. Keep checking its own process even
+    // when another terminal record cannot be read.
+    if (this.running.size) {
+      this.timer = setTimeout(() => void this.look(), this.options.pollMs ?? POLL_MS).unref();
+      return;
+    }
+    if (this.confirmed || this.options.cursor() === undefined) return;
+    this.timer = setTimeout(() => {
+      if (this.options.cursor() !== undefined) void this.look();
+    }, this.retryMs).unref();
+    this.retryMs = Math.min(60_000, this.retryMs * 2);
   }
 
   private processes(): Promise<Processes> { return (this.options.processes ?? readProcesses)(); }

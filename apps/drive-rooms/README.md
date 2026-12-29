@@ -38,9 +38,9 @@ Frames carry `v: 1` and a `type`. One frame holds at most 256 entries and
 | save with entries | answers in order, current counter and gatherMs |
 | start with the original entries and their requested base text or null | answers |
 | got with the applied page counter | the next available changes page |
-| list with optional bin and after | files with inline texts, counter and next |
+| list with optional bin and after | files with optional inline text, counter and next |
 | history with fileId and optional before | versions and next |
-| read with path or versionId | version and text |
+| read with path or versionId | version and optional inline text |
 | renew with a fresh grant for the same machine | renewed or close |
 
 A machine that must compare lists from scratch records the initial welcome
@@ -53,6 +53,176 @@ Each save, addition, deletion or restore gets a fresh UUID. Keep the UUID and
 the original operation on retry. A need result asks for the missing starting
 version. A null start preserves competing files when that text is unavailable.
 Only refusal codes cross the wire. Use the welcome limits for display.
+
+## Files above 64 KiB
+
+The local harness binds a private Miniflare bucket as `FILES`. Every transfer
+uses the ticket in the Authorization header. No bucket URL or account
+credentials go to a machine. The welcome limits give the maximum file size
+in bytes (100,000,000), text merge limit (1,000,000) and inline limit
+(65,536). Without the binding only inline saves are available.
+
+1. Send an ordinary `save` entry with operation `save`, path, base, saveId,
+   bytes and lowercase hex sha256. Omit text. The room applies the same
+   name, writer and organization rules as for an inline save. It persists
+   a reservation for growth, separate from actual usage, until the earlier
+   of ten minutes or ticket expiry. Each Drive can hold 256 pending saves.
+   A retry of the same upload takes over immediately. Another machine
+   waits at most two seconds before trying to store the same content.
+   If the reservation expires during transfer, ask again with the same
+   saveId. If the bytes landed, the next PUT can reuse the checked object.
+2. For a result of `upload`, PUT the raw bytes to
+   `/<drive>/upload/<upload>` with the exact Content-Length and the same
+   ticket. The Worker checks the reservation and scans for keys while
+   streaming into R2. A single conditional PUT checks SHA-256. The key is
+   `<drive>/<sha256>`. Concurrent writers of the same object share that PUT.
+3. The PUT returns the save answer. The room rechecks authority, current
+   head and actual growth before committing. A text merge or append can
+   fetch inputs and create an output in R2. Each wait ends with a fresh
+   decision. A missing response is ambiguous. Retry from step 1 with the
+   same saveId and original inputs. Back off on 503 or `unavailable`.
+   Expiry releases space even after a restart. A complete but unreferenced
+   object stays private until reuse or collection.
+4. A live entry above the inline limit in changes, list or read needs
+   `GET /<drive>/content/<versionId>`. Use a single bytes range for a
+   partial read. The room checks the retained version and revocation.
+   Responses are downloads with no sniffing, caching or active content.
+   Verify the full digest before acknowledging the page.
+
+### Object operations
+
+A fresh upload costs one HEAD and one PUT. Each follower or retry after the
+object landed needs one HEAD. Replaying an existing receipt takes no object
+operation. A range or full download costs one GET. A three-way merge
+reads at most three distinct large inputs per attempt and writes one new
+large output if needed. A changed head can require another read and write.
+An append over the threshold reads its large base and writes the new
+snapshot. Copying a retained object into history or restoring it reuses
+its reference. The room inventories uploaded objects during cleanup.
+
+Run `pnpm exec tsx apps/drive-rooms/load/large.ts` for the exact boundary
+and the 50-machine burst. A local run verified the 100 MB digest, then
+50 distinct saves of the same 20 MB produced one object. The longest
+small save during the burst took 219 ms.
+
+`pnpm exec tsx apps/drive-rooms/load/parallel.ts 60 1 --large` used the
+grown room below, 50 machines, 1,000 agents, a restart and ten 100,000-byte
+uploads. All 49,000 observations arrived, including the large bytes.
+Delivery took 1.285 s at p95 and 2.112 s at p99. The run counted 4,020
+Drive SQL writes including reservation inserts and deletes, 21 Drive key
+writes and 61 organization writes, or 4.102 per version. These local counts
+exclude seeding and the final audit. Hosted limits and latency remain untested.
+
+## Packing and cleanup
+
+The room first applies the ordinary history and bin rules. It packs surviving
+inline texts at least a day old. Above 5 GB in SQLite, writes can bring the
+next pass forward, at most once in six hours. This avoids repeated scans
+even when SQLite keeps freed pages for reuse. A pass visits 128 live heads
+at a time in list order, then walks older versions by file. Each immutable
+object at `<drive>/packs/<sha256>` contains up to 128 complete texts and
+2 MiB including a format byte. The room reads the whole pack back and checks
+its length and SHA-256 before replacing local bytes in one transaction.
+Unpacked additions retain a local base. A single unchanged text can keep
+a whole pack alive for years. Repacking sparse packs is future work.
+
+The room returns `packed: true` in place of `text` on a packed file in
+`list` and `changes`, or alongside `version` in a `read` reply. These
+requests make no bucket calls. While R2 is down, keep the pending reads
+and continue with local texts and unrelated saves. Merges and additions
+that need a packed base can return `unavailable`.
+
+To read these texts, POST a JSON array of up to 256 version IDs with a
+known Content-Length to `/<drive>/texts`, using the same Bearer ticket.
+Limit the sum of version sizes to 2 MiB. The front Worker asks the room
+once to authorize the entire batch and locate its slices, then fetches
+up to four packs at a time. A successful response is an attachment with
+the exact file bytes concatenated in request order. Split at the sizes
+from the list and check each digest. An empty text uses zero bytes. On
+413 split the batch, on 503 retry later, and on 404 recheck the grant and
+refresh the list. No pack address or unrequested bytes go to a machine.
+
+| Operation | Local R2 request count on success |
+| --- | --- |
+| New inline version, before packing | None |
+| Pack of N texts | One conditional PUT and one verification GET, or 1/N of each per text. An existing pack adds a HEAD. |
+| Read one packed text or use it in a merge | One range GET per nonempty input |
+| List, changes or read metadata | None |
+| POST to read packed texts | At most one GET per distinct pack in the request |
+| Copy a retained range on delete or restore | None |
+| Nightly inventory | One LIST per page of up to 128 objects, including an initial LIST for an empty prefix. No per-object HEAD or GET. |
+| Collection | One bulk DELETE per group of up to 128 selected keys |
+
+Retries add the operations they repeat. At R2 Standard request prices,
+a million PUTs or LISTs cost $4.50, a million GETs or HEADs cost $0.36,
+and deletes are free. For example, 1,000 small texts in eight new packs
+and a single inventory page use nine class A and eight class B requests.
+These are request counts, excluding storage and the free allowance.
+
+An inventory checks the whole Drive prefix against **all** retained versions
+and pending uploads. It marks unreferenced contents, including abandoned
+uploads and packs whose last version expired. Reuse cancels a mark. Only a
+later complete inventory more than seven days and one hour after marking
+can delete an object. The extra hour allows for recovery time uncertainty.
+Each night the room can remove up to 5% of all recognized objects
+(rounded down), or 20 if that is more. If more than a quarter become
+**newly** unused in one inventory of at least 20 objects, the room logs
+the counts and pauses deletion for seven days. Waiting objects do not
+retrigger the pause. Each candidate is checked again before deletion.
+The room durably reserves the names before sending DELETE. A competing
+save gets `unavailable` until success, or for ten minutes after an
+uncertain result. Bucket failures log once and retry after one minute,
+doubling to one hour. Ordinary local history expiry continues independently.
+
+**After restoring SQLite, wait ten minutes before reopening the room**
+to allow any outstanding deletes to finish. Call `resetAfterRestore` before admission.
+It discards the old marks, inventory cursor and outstanding grants, rotates
+the comparison sign and schedules a fresh pass. R2 stays in place. The
+local rollback test restores the room tables and accounting snapshot
+while retaining the same bucket. Hosted point-in-time recovery is untested.
+
+Run `pnpm exec tsx apps/drive-rooms/load/packed.ts` on Linux for a cold
+local read of 100,000 distinct short texts. With a 20 ms delay on every
+bucket GET and up to six batches in flight, 391 pages and 782 GETs took
+7.38 seconds including byte comparisons. After a fresh restart, 64 peers
+connecting and requesting their first changes and list pages together
+added 48.34 MiB at peak. This is the increase in local workerd process
+RSS, including runtime overhead. It does not measure a hosted isolate.
+
+## Storage limits
+
+The private `ORGANIZATIONS` binding selects an organization from the verified
+ticket. Its room accounts for the full space granted to each Drive, including
+unused space. A Drive can grow within its reservation without another call.
+An edit to an existing text may use the additional five percent, including
+a conflict copy with a verified base. The text exception ends at 1 MB. On `full` or `unavailable`,
+**keep the file on the originating computer** and keep its pending save.
+Retry `unavailable` with backoff and `full` when space is available. Reuse
+the save ID. Neither refusal consumes a receipt.
+
+Each Drive counts live heads. A batch that shrinks a Drive returns space
+immediately. Otherwise the Drive settles after a minute and recounts the
+next day. A project entering or leaving the bin queues a separate signed
+`POST /space` through the removal worker, even with no active grant.
+The room closes prior connections before releasing its reservation.
+Restore waits for space to charge its live heads before accepting writers.
+
+During cleanup each Drive reports the surviving history bytes counted in
+the bounded sweep. History shares a quarter of the plan. Small histories
+keep their bytes and the larger histories split what remains. A Drive
+over its share trims the oldest eligible versions first. Existing bulk
+deletion protections still apply.
+
+The organization reports changed Drives at most once every five minutes
+and refreshes the full snapshot daily. The server records known Drives
+in one statement and names unknown IDs for removal. HTTP 410 pauses reports
+until a newer ticket proves the organization is active again. The next
+report includes all Drives. Other failures, including missing settings,
+back off from five minutes to one hour. The room needs
+`USAGE_URL` for the server's `POST /drive/usage` route and `USAGE_KEY`, the
+base64url HMAC-SHA256 of `drive-usage-key-v1` under the server signing seed.
+Only the server holds the seed. Tests use disposable local keys and a local
+receiver. There is no deployment configuration.
 
 ## What the load numbers cover
 
@@ -70,7 +240,7 @@ the workerd process RSS on Linux, a periodic room round trip, the slowest
 save response and the generator event loop delay. Process RSS includes the
 runtime and its SQLite cache. It cannot measure the heap of an isolated room.
 Service counts model cached ticket issuance and one organization size report
-per five minutes. The future service's internal database queries are unknown.
+per five minutes. One business statement serves an ordinary ticket renewal and one serves a size report. Authentication and the removal worker are separate.
 
 Clock jumps, rollback and disconnect cases use a separate room, outside
 the latency sample. The test harness alone can seed tables, inspect original
@@ -184,3 +354,29 @@ transaction cut one read per save but changed total workerd CPU only
 from 45.82 to 45.38 seconds. Neither this extra buffer nor a second file
 cache was retained. The longer run includes more time under the brake
 and a longer shared log, so these proportions are approximate.
+
+## One active Drive with storage accounting
+
+Run `pnpm exec tsx apps/drive-rooms/load/parallel.ts 60 1 --sizes` locally.
+Two aligned one-minute runs used 50 machines, 1,000 agents and a 10 GB
+limit. Each started with one million versions and two million receipts,
+restarted workerd halfway through, and delivered all 1,000 saves to the
+other 49 machines. No save was lost or counted twice.
+
+| Per active Drive in one minute | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| Incoming WebSocket messages, including 100 hellos | 4,150 | 4,050 |
+| Calls to the organization for reservations and returns | 19 | 22 |
+| Drive SQL rows read / written | 45,904 / 4,000 | 45,922 / 4,000 |
+| Drive key reads / writes | 1,059 / 22 | 1,062 / 22 |
+| Organization SQL rows and keys read / written | 166 / 55 | 190 / 61 |
+| Total reads / writes | 47,129 / 4,077 | 47,174 / 4,083 |
+| Delivery p95 / p99 in milliseconds | 1,248 / 1,393 | 1,965 / 4,074 |
+| Restart in milliseconds | 891 | 3,609 |
+
+The measurements include the restart and recount. For longer projections,
+count that cost per restart. The initial upload, final audit, alarm operations
+and test probes are outside the row counts. The harness issued 50 local
+tickets once and reused them on restart. No five-minute report came due.
+Budget one server request and one statement per changed organization per
+five minutes plus the daily refresh, which uses the same reporting window.

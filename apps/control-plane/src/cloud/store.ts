@@ -26,6 +26,7 @@ import { SECURITY_STREAM_AUTHORITY, securityStreamAuthority, securityStreamParam
 import { HttpError } from "../authz.js";
 import { type CloudPlanObservation, CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
+import { freshAgentProgress } from "./agent-progress.js";
 import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
 import type { OrganizationLimits } from "../organization-limits.js";
 import { memberOnHoldSql, organizationMemberOnHold } from "../organization-seats.js";
@@ -144,10 +145,14 @@ async function cancelWakingPrompts(tx: Tx, id: string): Promise<void> {
   if (ended.rowCount) await tx.query("SELECT pg_notify('zeros_cloud_v2_prompts',$1)", [id]);
 }
 /** Running workspaces due for either stop deadline: the machine-person cap, or idle since `before`. */
-const idleRunning = (before: SqlFragment) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL} OR
+const withoutProgress = sql` AND NOT (${CLOUD_V2_LIVE_ACCESS_SQL} AND EXISTS (
+  SELECT 1 FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats c USING(workspace_id,chat_id)
+  WHERE p.workspace_id=w.id AND p.worker_boot_id=w.worker_boot_id AND p.access_epoch=w.access_epoch
+    AND p.epoch=c.epoch AND p.state IN ('dispatching','accepted') AND ${freshAgentProgress}))`;
+const idleRunning = (before: SqlFragment, progress = false) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL}${progress ? withoutProgress : sql``} OR
   coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})`;
 /** The idle-stop candidates (CloudV2Store.idleSince); the sweep probe (sweep-probe.ts) asks whether any exists. */
-export const cloudV2IdleWorkspaces = (before: SqlFragment) => sql`FROM cloud_v2_workspaces w WHERE ${idleRunning(before)}`;
+export const cloudV2IdleWorkspaces = (before: SqlFragment, progress = false) => sql`FROM cloud_v2_workspaces w WHERE ${idleRunning(before, progress)}`;
 /** Running machines whose lease was last renewed before `before` (CloudV2Store.leasesDue). */
 export const cloudV2LeasesDue = (before: SqlFragment) => sql`FROM cloud_v2_workspaces WHERE state='running' AND boat_sandbox_id IS NOT NULL
        AND (lease_renewed_at IS NULL OR lease_renewed_at<${before})`;
@@ -959,7 +964,8 @@ export class CloudV2Store {
   readonly api: CloudApiReads;
   readonly chatEdits: CloudV2ChatEdits;
   constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
-    private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">, private readonly organizationLimits?: OrganizationLimits) {
+    private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">, private readonly organizationLimits?: OrganizationLimits,
+    private readonly agentProgress = false) {
     this.planUsage = new CloudPlanUsage(environmentKeys);
     this.prompts = new CloudV2PromptOutbox(pool, undefined, organizationLimits);
     this.api = new CloudApiReads(pool);
@@ -2168,7 +2174,7 @@ export class CloudV2Store {
   /** Running workspaces due for either stop deadline. */
   async idleSince(before: Date, limit = 50): Promise<CloudV2Workspace[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<Row>(
-      `SELECT ${COLUMNS} ${cloudV2IdleWorkspaces(sql`$1`).text}
+      `SELECT ${COLUMNS} ${cloudV2IdleWorkspaces(sql`$1`, this.agentProgress).text}
        ORDER BY (${MACHINE_PERSON_CAP_REACHED}) DESC, coalesce(active_at, updated_at) LIMIT $2`,
       [before, limit],
     ));
@@ -2212,7 +2218,7 @@ export class CloudV2Store {
       await tx.query(PROMPT_CANCEL_CAUSE, ["idle_stop"]);
       await tx.query(`UPDATE cloud_v2_workspaces w SET state='stopping',attempts=0,stop_generation=stop_generation+1,
       next_attempt_at=NULL,updated_at=clock_timestamp()
-      WHERE id=$1 AND ${idleRunning(sql`$2`).text}`, [id, before]);
+      WHERE id=$1 AND ${idleRunning(sql`$2`, this.agentProgress).text}`, [id, before]);
     });
   }
 
@@ -2610,19 +2616,23 @@ export class CloudV2Store {
    * after its machine last stopped (a person's stop or a wake's, whichever is later; greatest() skips
    * a null); an archived one on the same schedule, once per archive.
    * A wake whose mark went stale (its step died) is taken over. Serialized so the budget is exact. */
-  async claimMaintenanceWake(input: { attempt: string; perHour: number; perDay: number; staleMs: number; excludeIds?: readonly string[] }):
-    Promise<(CloudV2LifecycleWorkspace & { maintenanceWake: { attempt: string; archived: boolean; scrub?: ArchiveScrubMode } }) | null> {
-    return withSystemTx(this.pool, async tx => {
+  async claimMaintenanceWake(input: { attempt: string; perHour: number; perDay: number; staleMs: number; excludeIds?: readonly string[];
+    freeStarts?: { allow(): Promise<boolean> } }):
+    Promise<(CloudV2LifecycleWorkspace & { maintenanceWake: { attempt: string; archived: boolean; urgent?: boolean; scrub?: ArchiveScrubMode } }) | null> {
+    // Release both locks before asking Boat. A free quote still needs a fresh claim under both locks.
+    const claim = (checkPrice: boolean) => withSystemTx(this.pool, async tx => {
       await tx.query("/* lock_purpose='cloud-v2-maintenance-claim' */ SELECT pg_advisory_xact_lock(hashtextextended('cloud-v2-maintenance-claim',0))");
       const budget = (await tx.query<{ hour: number; day: number }>(`SELECT
         count(*) FILTER (WHERE started_at > clock_timestamp() - interval '1 hour')::int AS hour, count(*)::int AS day
         FROM cloud_v2_maintenance_wakes WHERE started_at > clock_timestamp() - interval '1 day'`)).rows[0]!;
       if (budget.hour >= input.perHour || budget.day >= input.perDay) return null;
-      const due = (await tx.query<{ id: string; maintenance_attempt: string | null }>(
-        `SELECT w.id, w.maintenance_attempt ${cloudV2MaintenanceWakeDue(SqlFragment.integer(input.staleMs, 0, Number.MAX_SAFE_INTEGER)).text}
+      const due = (await tx.query<{ id: string; maintenance_attempt: string | null; urgent: boolean }>(
+        `SELECT w.id, w.maintenance_attempt, greatest(w.machine_stopped_at, w.stopped_at) + interval '12 days' <= clock_timestamp() AS urgent
+         ${cloudV2MaintenanceWakeDue(SqlFragment.integer(input.staleMs, 0, Number.MAX_SAFE_INTEGER)).text}
            AND NOT (w.id = ANY($1::uuid[]))
          ORDER BY greatest(w.machine_stopped_at, w.stopped_at) LIMIT 1 FOR UPDATE SKIP LOCKED`, [input.excludeIds ?? []])).rows[0];
       if (!due) return null;
+      if (checkPrice && !due.urgent) return "check" as const;
       if (due.maintenance_attempt) await tx.query(`UPDATE cloud_v2_maintenance_wakes SET outcome='failed', finished_at=clock_timestamp()
         WHERE attempt=$1 AND finished_at IS NULL`, [due.maintenance_attempt]);
       const { rows } = await tx.query<LifecycleRow & { scrub_mode: ArchiveScrubMode | null }>(`UPDATE cloud_v2_workspaces w SET maintenance_attempt=$2, maintenance_phase='waking',
@@ -2637,8 +2647,13 @@ export class CloudV2Store {
         SELECT id, $2, 'wake', greatest(machine_stopped_at, stopped_at) + interval '14 days' FROM cloud_v2_workspaces WHERE id=$1`, [due.id, input.attempt]);
       const row = rows[0]!;
       return { ...lifecycleWorkspace(row), maintenanceWake: { attempt: input.attempt, archived: row.archived_at !== null,
-        ...(row.scrub_mode ? { scrub: row.scrub_mode } : {}) } };
+        ...(input.freeStarts && due.urgent ? { urgent: true } : {}), ...(row.scrub_mode ? { scrub: row.scrub_mode } : {}) } };
     });
+    const due = await claim(!!input.freeStarts);
+    if (due !== "check") return due;
+    if (!await input.freeStarts!.allow()) return null;
+    const granted = await claim(false);
+    return granted === "check" ? null : granted;
   }
 
   /** The fence a user wake honors: 'stopping' is set only while the workspace is still stopped and
