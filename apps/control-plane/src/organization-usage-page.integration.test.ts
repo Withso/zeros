@@ -81,6 +81,7 @@ database("organization usage page", () => {
     expect(result.cloudMinutes).toBeCloseTo(unit * 19);
     expect(result.members).toEqual([{ id: member, name: "Member", cloudMinutes: unit * 2 }]);
     expect(result).not.toHaveProperty("formerCloudMinutes");
+    expect(result).not.toHaveProperty("includesUnassigned");
     for (const secret of [owner,admin,former,workspace,"Owner","Admin","Former"]) expect(JSON.stringify(result)).not.toContain(secret);
   });
 
@@ -90,6 +91,7 @@ database("organization usage page", () => {
       const result = await page(user);
       expect(result.cloudMinutes).toBeCloseTo(unit * 19);
       expect(result.formerCloudMinutes).toBeCloseTo(unit * 16);
+      expect(result.includesUnassigned).toBe(true);
       expect(result.members).toHaveLength(3);
       expect(result.members).toEqual(expect.arrayContaining([
         { id: owner, name: "Owner", cloudMinutes: unit }, { id: member, name: "Member", cloudMinutes: unit * 2 },
@@ -97,6 +99,8 @@ database("organization usage page", () => {
       ]));
       for (const secret of [workspace,former,"Former"]) expect(JSON.stringify(result)).not.toContain(secret);
     }
+    await pool.query("UPDATE cloud_awake_periods SET user_id=$1 WHERE user_id IS NULL", [former]);
+    expect((await page(owner)).includesUnassigned).toBe(false);
     expect((await page(owner, personal)).cloudMinutes).toBe(0);
   });
 

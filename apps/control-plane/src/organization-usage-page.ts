@@ -57,7 +57,7 @@ export function organizationUsagePage(pool: pg.Pool, orgId: string, userId: stri
       from: month.period_start, until: month.period_end, countedSince: month.counted_since, countedAt: month.counted_at,
       cloudMinutes: total, memberCount: month.member_count,
       members: people.map(({ id, name }) => ({ id, name, cloudMinutes: minutes.get(id)! })),
-      ...(all ? { formerCloudMinutes: former } : {}),
+      ...(all ? { formerCloudMinutes: former, includesUnassigned: rows.some(row => row.creator === null) } : {}),
     };
   }, { consistentRead: true }).catch((error: unknown) => {
     if (error instanceof pg.DatabaseError && (error.code === "57014" || error.code === "55P03")) {
