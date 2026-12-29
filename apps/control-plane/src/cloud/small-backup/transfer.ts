@@ -7,6 +7,8 @@ import { check } from "./git.js";
 import { bestPrior, expiresAfterUse, hasGaps, type Saves } from "./retention.js";
 import type { Access, BackupService, Stop } from "./storage.js";
 
+const RECOVERY_LIMIT = 60_000, COMPARISON_LIMIT = 1_000;
+
 type Session = ReturnType<BackupService>;
 type Options = {
   access: Access; stop: Stop; sources: Source[]; projectRoot?: string; wake?: AbortSignal;
@@ -35,15 +37,27 @@ export async function readSmallBackup(service: BackupService, access: Access): P
     const session = service(access, budget);
     const snapshot = await session.snapshot();
     check(snapshot.latest);
-    const saves: Recovery = { olderUnavailable: false, latest: await download(session, snapshot.latest, "full"), expiresAt: expiresAfterUse(snapshot.lastUse) };
-    if (snapshot.older) {
-      try { saves.older = await download(session, snapshot.older, "full"); }
-      catch { saves.olderUnavailable = true; }
+    async function recover(object: string) {
+      // Reserve a second attempt even for a transport that never answers.
+      // Both objects share the same overall deadline and final access check.
+      const attempt = (ms: number) => withinBudget(budget.signal, read =>
+        download(service(access, read), object, "full"), ms);
+      try { return await attempt(RECOVERY_LIMIT / 2); }
+      catch {
+        await session.recheck(snapshot);
+        return attempt(Math.max(0, Math.floor(budget.end - performance.now() - 100)));
+      }
     }
+    const [latest, older] = await Promise.all([
+      recover(snapshot.latest),
+      snapshot.older ? recover(snapshot.older).catch(() => undefined) : undefined,
+    ]);
+    const saves: Recovery = { latest, ...(older && { older }), olderUnavailable: !!snapshot.older && !older,
+      expiresAt: expiresAfterUse(snapshot.lastUse) };
     // Revocation, expiry or replacement must still reject the entire read.
     await session.finish(snapshot);
     return saves;
-  });
+  }, RECOVERY_LIMIT);
 }
 
 export async function writeSmallBackup(service: BackupService, options: Options) {
@@ -52,9 +66,14 @@ export async function writeSmallBackup(service: BackupService, options: Options)
     const session = service(options.access, budget, options.stop);
     const snapshot = await session.snapshot();
     const save = await captureBefore(options.sources, options.projectRoot, budget);
+    const compareUntil = performance.now() + COMPARISON_LIMIT;
     async function compare(object: string) {
-      try { return await download(session, object, "list"); }
-      catch {
+      const remaining = Math.ceil(compareUntil - performance.now());
+      if (remaining <= 0) return undefined;
+      try {
+        return await withinBudget(budget.signal, read =>
+          download(service(options.access, read, options.stop), object, "list"), remaining);
+      } catch {
         // A missing object or retired key must not poison later stops.
         // The time limit, access and stop claim still apply to this write.
         await session.recheck(snapshot);

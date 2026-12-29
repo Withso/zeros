@@ -463,3 +463,70 @@ it("only counts eligible removals by default, even when given a retired candidat
   expect(remove).not.toHaveBeenCalled();
   expect(result).toEqual({ eligible: 1, removed: 0 });
 });
+
+it("allows a ten second download on the independent sixty second recovery clock", async () => {
+  const f = setup();
+  writeFileSync(join(f.main, "file"), "wait for me");
+  await f.write();
+  const now = vi.spyOn(performance, "now").mockReturnValue(20);
+  const timer = vi.spyOn(AbortSignal, "timeout");
+  const get = f.storage.get;
+  try {
+    vi.spyOn(f.storage, "get").mockImplementationOnce(async (...args) => {
+      now.mockReturnValue(10_020);
+      return get(...args);
+    });
+    const recovered = await f.read();
+    expect(timer).toHaveBeenCalledWith(60_000);
+    expect([...recovered.latest.data.values()].some(p => p.bytes.toString() === "wait for me")).toBe(true);
+  } finally { now.mockRestore(); timer.mockRestore(); }
+});
+
+it("retries each recovery object once and never retries a revoked read", async () => {
+  const f = setup();
+  writeFileSync(join(f.main, "note"), "prior");
+  await f.write();
+  f.next();
+  writeFileSync(join(f.main, "note"), Buffer.alloc(5_100_000));
+  await f.write();
+  const counts = new Map<string, number>(), get = f.storage.get;
+  const spy = vi.spyOn(f.storage, "get").mockImplementation(async (...args) => {
+    const n = (counts.get(args[0]) ?? 0) + 1;
+    counts.set(args[0], n);
+    if (n === 1) throw new Error("interrupted");
+    return get(...args);
+  });
+  expect((await f.read()).olderUnavailable).toBe(false);
+  expect([...counts.values()]).toEqual([2, 2]);
+  spy.mockClear().mockRejectedValue(new Error("still unavailable"));
+  await expect(f.read()).rejects.toThrow("backup_inconsistent");
+  expect(spy.mock.calls.filter(([id]) => id === f.row.slots!.latest.object)).toHaveLength(2);
+  spy.mockClear().mockImplementation(async () => {
+    f.row.authorized = false;
+    throw new Error("revoked");
+  });
+  await expect(f.read()).rejects.toThrow("backup_inconsistent");
+  expect(spy.mock.calls.filter(([id]) => id === f.row.slots!.latest.object)).toHaveLength(1);
+});
+
+it("abandons a hanging comparison after one second and still publishes the new work", async () => {
+  const f = setup();
+  writeFileSync(join(f.main, "note"), "previous");
+  await f.write();
+  const previous = f.row.slots!.latest.object;
+  f.next();
+  writeFileSync(join(f.main, "note"), Buffer.alloc(5_100_000));
+  const timer = vi.spyOn(AbortSignal, "timeout");
+  let signal: AbortSignal | undefined;
+  vi.spyOn(f.storage, "get").mockImplementationOnce(async (_, s) => {
+    signal = s;
+    return new Promise<Buffer>(() => {});
+  });
+  try {
+    expect(await f.write()).toBe("saved");
+    expect(timer).toHaveBeenCalledWith(1_000);
+    expect(signal?.aborted).toBe(true);
+    expect(f.row.slots!.older?.object).toBe(previous);
+    expect((await f.read()).olderUnavailable).toBe(false);
+  } finally { timer.mockRestore(); }
+}, 8000);
