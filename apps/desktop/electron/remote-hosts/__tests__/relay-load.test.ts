@@ -5,6 +5,7 @@ import { mf, start } from "../../../../../apps/relay/test/harness";
 import { generateDeviceKey } from "../../../src/engine/host/device-keys";
 import { FULL } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import { MAX_QUEUED } from "../../../src/engine/transport/relay-link";
+import { encodeRemoteFrame } from "../../../src/engine/transport/remote-frames";
 import { HostRelaySockets } from "../../../src/engine/transport/relay-sockets";
 import { RelayOpenError } from "../relay-carrier";
 import { relayFixture } from "./relay-fixture";
@@ -12,7 +13,7 @@ import { relayFixture } from "./relay-fixture";
 async function computer() {
   await mf.dispose();
   await start("1", "dev", { MANY_DEVICES: "1" });
-  const { authority, open, h, connector } = await relayFixture();
+  const { authority, open, h, connector, ingress } = await relayFixture();
   const devices: { signer: ReturnType<typeof generateDeviceKey>["signer"]; controllerId: string; session: Pass }[] = [];
   for (let number = 0; number < 32; number++) {
     const signer = generateDeviceKey().signer;
@@ -28,7 +29,7 @@ async function computer() {
     connection.link.admit();
     return connection;
   }
-  return { h, devices, admit, connector };
+  return { h, devices, admit, connector, ingress };
 }
 
 type Device = Awaited<ReturnType<Awaited<ReturnType<typeof computer>>["admit"]>>;
@@ -56,41 +57,29 @@ it("answers a working device during a file read and sixteen simultaneous admissi
   const bytes = 8 * 1024 * 1024;
   vi.spyOn(h.adapter, "read").mockResolvedValue({ ok: true, result: { data: "a".repeat(bytes) } });
   vi.spyOn(h.adapter, "operate").mockResolvedValue({ ok: true, result: {} });
-  const viewer = active[0]!, sent: number[] = [], times: number[] = [];
-  const start = performance.now();
-  const joining = Promise.all(devices.slice(16).map(admit));
-  const file = download(active[1]!, bytes);
-  const typing = async () => {
-    for (let i = 0; i < 8; i++) {
-      await delay(Math.max(0, start + i * 1_000 - performance.now()));
-      sent.push(performance.now());
-      viewer.send({ type: "operate", id: "key" + i, request: { operation: "PTY_WRITE" }, params: { data: "a" } });
-    }
-  };
-  const replies = async () => {
-    for (let i = 0; i < 8; i++) {
-      const answer = await viewer.take("bulk", 10_000);
-      times.push(Math.round(performance.now() - sent[i]!));
-      expect(answer).toMatchObject({ id: "key" + i, result: { ok: true } });
-    }
-  };
-  const [added] = await Promise.all([joining, file, typing(), replies()]);
+  const [added] = await Promise.all([
+    Promise.all(devices.slice(16).map(admit)), download(active[1]!, bytes), typing(active[0]!),
+  ]);
   expect([...active, ...added].every(device => !device.link.closed)).toBe(true);
-  expect(Math.max(...times)).toBeLessThanOrEqual(1_000);
 }, 50_000);
+
+async function typing(viewer: Device) {
+  const at = performance.now();
+  let worst = 0;
+  for (let i = 0; i < 8; i++) {
+    await delay(Math.max(0, at + i * 1_000 - performance.now()));
+    const sent = performance.now();
+    viewer.send({ type: "operate", id: "key" + i, request: { operation: "PTY_WRITE" }, params: { data: "a" } });
+    const reply = await viewer.take("bulk", 1_000);
+    worst = Math.max(worst, performance.now() - sent);
+    expect(reply).toMatchObject({ id: "key" + i, result: { ok: true } });
+  }
+  expect(worst).toBeLessThan(1_000);
+}
 
 it("renews all 32 devices that return together within a minute", async () => {
   const { devices, admit } = await computer();
-  const sockets = HostRelaySockets.prototype as unknown as { ask(command: object): Promise<unknown> };
-  let failures = 0, longest = 0;
-  const original = sockets.ask;
-  const commands = vi.spyOn(sockets, "ask").mockImplementation(async function (this: typeof sockets, command) {
-    const at = performance.now();
-    try { return await original.call(this, command); }
-    catch (error) { failures++; throw error; }
-    finally { longest = Math.max(longest, performance.now() - at); }
-  });
-  onTestFinished(() => { commands.mockRestore(); });
+  const stats = trackCommands();
   const at = performance.now();
   const active = await Promise.all(devices.map(async device => {
     // The app's automatic reconnect schedule.
@@ -104,9 +93,47 @@ it("renews all 32 devices that return together within a minute", async () => {
     throw Error("A device never returned");
   }));
   const elapsed = Math.ceil(performance.now() - at);
-  expect(commands.mock.calls.length).toBeGreaterThanOrEqual(96);
-  expect(failures).toBe(0);
-  expect(longest).toBeLessThan(5_000);
+  expect(stats.calls).toBeGreaterThanOrEqual(96);
+  expect(stats.failures).toBe(0);
+  expect(stats.longest).toBeLessThan(5_000);
   expect(active.every(device => !device.link.closed)).toBe(true);
   expect(elapsed).toBeLessThan(60_000);
 }, 75_000);
+
+function trackCommands() {
+  const sockets = HostRelaySockets.prototype as unknown as { ask(command: object): Promise<unknown> };
+  const stats = { calls: 0, failures: 0, longest: 0 };
+  const original = sockets.ask;
+  const commands = vi.spyOn(sockets, "ask").mockImplementation(async function (this: typeof sockets, command) {
+    const at = performance.now();
+    stats.calls++;
+    try { return await original.call(this, command); }
+    catch (error) { stats.failures++; throw error; }
+    finally { stats.longest = Math.max(stats.longest, performance.now() - at); }
+  });
+  onTestFinished(() => { commands.mockRestore(); });
+  return stats;
+}
+
+it("leaves room to renew while active devices continuously fill the control lane", async () => {
+  const { devices, h, admit, connector, ingress } = await computer();
+  const active = await Promise.all(devices.slice(0, 16).map(admit));
+  const viewer = active[0]!;
+  vi.spyOn(h.adapter, "operate").mockResolvedValue({ ok: true, result: {} });
+  // Keep four admitted streams busy for over twenty seconds at the engine's control rate.
+  const streams = [...ingress["admitted"]].filter(([, id]) => id !== devices[0]!.controllerId).slice(0, 4);
+  for (const [stream] of streams) {
+    for (let i = 0; i < 96; i++) stream.writeControl(encodeRemoteFrame({ type: "result", id: String(i), result: { ok: true } }));
+  }
+  await expect.poll(() => connector["waiting"].control.size).toBeGreaterThan(0);
+  const stats = trackCommands();
+  const at = performance.now();
+  const join = admit(devices[16]!).then(device => {
+    expect(performance.now() - at).toBeLessThan(20_000);
+    return device;
+  });
+  const [added] = await Promise.all([join, typing(viewer)]);
+  expect(stats.calls).toBeGreaterThanOrEqual(3);
+  expect(stats.failures).toBe(0);
+  expect([...active, added].every(device => !device.link.closed)).toBe(true);
+}, 45_000);

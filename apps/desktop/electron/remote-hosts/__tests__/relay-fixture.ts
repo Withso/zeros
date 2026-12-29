@@ -106,5 +106,5 @@ export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable
     await registerDevRoom(options, again.headers.Authorization.slice(7));
     return restartConnector();
   }
-  return { h, port, connector, restartConnector, registerAgain, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct, forget };
+  return { h, port, ingress, connector, restartConnector, registerAgain, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct, forget };
 }

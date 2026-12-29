@@ -95,6 +95,7 @@ export class RelayConnector {
   private many = false;
   private pace?: RelayPace;
   private admitted = 0;
+  private controlTurns = 0;
   private readonly waiting = { control: new Set<Write>(), bulk: new Set<Write>() };
   private waitingBytes = 0;
   private resume?: NodeJS.Timeout;
@@ -212,16 +213,20 @@ export class RelayConnector {
       let wait = Infinity;
       for (const lane of ["control", "bulk"] as const) {
         const queue = this.waiting[lane];
+        // Even under sustained upload credits, every fourth control record
+        // goes to the oldest waiter, including commands and new handshakes.
+        const oldestFirst = lane === "control" && this.controlTurns === 3;
         let next: Write | undefined;
         for (const item of queue) {
           next ??= item;
-          if (item.link?.admitted) { next = item; break; }
+          if (oldestFirst || item.link?.admitted) { next = item; break; }
         }
         if (!next) continue;
         const delay = pace.wait(lane, next.bytes);
         if (delay) { wait = Math.min(wait, delay); continue; }
         if (this.ws.readyState !== WebSocket.OPEN) return this.stop();
         pace.spend(lane, next.bytes);
+        if (lane === "control") this.controlTurns = (this.controlTurns + 1) % 4;
         queue.delete(next);
         this.waitingBytes -= next.bytes;
         this.ws.send(next.value);
