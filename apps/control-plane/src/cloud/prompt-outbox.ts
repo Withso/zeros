@@ -48,6 +48,14 @@ export type HandedOver = { id: string; digest: string; computerId: string; planO
 
 type StopReply = { chatId: string; epoch: string; result?: CloudV2TargetedStopReply["result"] };
 const PENDING = "('queued','inboxed','dispatching','accepted')";
+/** On `p`: a message that ended before any agent had it, unless a person stopped it. Its text is then nowhere else. */
+const UNSENT = "(p.state<>'completed' AND p.begun_at IS NULL AND p.cancel_cause IS DISTINCT FROM 'user')";
+/** On `p`: a finished message whose text goes. The transcript has what an agent got, so 7 days are enough. Unsent text stays
+ * for 45, so that its writer finds it on opening the chat, or for 7 from when the chat went on after it, if that's sooner. */
+const TEXT_EXPIRED = `p.payload IS NOT NULL AND p.terminal_at<clock_timestamp()-interval '7 days' AND (NOT ${UNSENT}
+  OR p.terminal_at<clock_timestamp()-interval '45 days' OR EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox later
+    WHERE later.workspace_id=p.workspace_id AND later.chat_id=p.chat_id AND later.sequence>p.sequence
+      AND later.begun_at<clock_timestamp()-interval '7 days'))`;
 export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, chats: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
 type Limits = typeof CLOUD_V2_PROMPT_LIMITS;
 type ReceiptCache = { userId: string; queueRevision?: number | undefined };
@@ -241,9 +249,8 @@ export class CloudV2PromptOutbox {
         chatId: options!.createdBySessionId }, { workspaceId: id, chatId: payload.chatId }) : null);
       const chain = handOn?.chain && "chatId" in handOn.chain ? handOn.chain : null;
       // Bound retained bytes as well as pending bytes. Terminal prompt bodies
-      // duplicate the transcript and may be compacted; their receipts may not.
-      await tx.query(`UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0
-        WHERE workspace_id=$1 AND payload IS NOT NULL AND terminal_at < clock_timestamp() - interval '7 days'`, [id]);
+      // may be compacted; their receipts may not.
+      await tx.query(`UPDATE cloud_v2_prompt_outbox p SET payload=NULL,payload_bytes=0 WHERE p.workspace_id=$1 AND ${TEXT_EXPIRED}`, [id]);
       // Finished ones without their text are only receipts, and a workspace may have any number of them.
       const usage = (await tx.query<{ pending: number; bytes: number; retained: number }>(`SELECT count(*) FILTER (WHERE state IN ${PENDING})::int AS pending,
         coalesce(sum(payload_bytes) FILTER (WHERE state IN ${PENDING}),0)::int AS bytes,
@@ -251,8 +258,12 @@ export class CloudV2PromptOutbox {
         FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND (state IN ${PENDING} OR (payload IS NOT NULL AND terminal_at IS NOT NULL))`, [id])).rows[0]!;
       if (usage.pending >= this.limits.pending || usage.bytes + bytes > this.limits.bytes)
         throw new HttpError(429, "prompt_outbox_full", "The saved message queue is full. Wait for messages to finish");
-      if (usage.retained + bytes > this.limits.bytes * 2) await tx.query(`UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0
-        WHERE workspace_id=$1 AND terminal_at IS NOT NULL AND payload IS NOT NULL`, [id]);
+      // Too much text: what the transcript has goes first, then the oldest unsent text, until the rest fits.
+      if (usage.retained + bytes > this.limits.bytes * 2) await tx.query(`WITH unsent AS (
+          SELECT p.user_message_id,sum(p.payload_bytes) OVER (ORDER BY p.terminal_at DESC,p.user_message_id) AS bytes FROM cloud_v2_prompt_outbox p
+          WHERE p.workspace_id=$1 AND p.terminal_at IS NOT NULL AND p.payload IS NOT NULL AND ${UNSENT})
+        UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0 WHERE workspace_id=$1 AND terminal_at IS NOT NULL AND payload IS NOT NULL
+          AND user_message_id NOT IN (SELECT user_message_id FROM unsent WHERE bytes<=$2)`, [id, this.limits.bytes * 2 - usage.bytes - bytes]);
       const sequence = (BigInt(chat.next_sequence) + 1n).toString();
       const receipt: CloudV2PromptReceipt = { workspaceId: id, chatId: payload.chatId, userMessageId: payload.userMessageId,
         sequence, epoch: chat.epoch, acceptedAt: new Date().toISOString(), workspaceState: workspace.state };
@@ -721,12 +732,11 @@ export class CloudV2PromptOutbox {
     // Different outbox rows share a per-chat revision. Take their workspace
     // fences first, and let foreground work keep every lock it already owns.
     await withSystemTx(this.pool, tx => tx.query(`WITH candidates AS MATERIALIZED (
-      SELECT workspace_id,user_message_id FROM cloud_v2_prompt_outbox
-      WHERE payload IS NOT NULL AND terminal_at<clock_timestamp()-interval '7 days' ORDER BY terminal_at LIMIT 1000),
+      SELECT p.workspace_id,p.user_message_id FROM cloud_v2_prompt_outbox p WHERE ${TEXT_EXPIRED} ORDER BY p.terminal_at LIMIT 1000),
       workspaces AS MATERIALIZED (SELECT w.id FROM cloud_v2_workspaces w
         WHERE w.id IN (SELECT workspace_id FROM candidates) ORDER BY w.id FOR UPDATE OF w SKIP LOCKED)
       UPDATE cloud_v2_prompt_outbox p SET payload=NULL,payload_bytes=0
       FROM workspaces w WHERE p.workspace_id=w.id AND (p.workspace_id,p.user_message_id) IN (SELECT workspace_id,user_message_id FROM candidates)
-        AND p.payload IS NOT NULL AND p.terminal_at<clock_timestamp()-interval '7 days'`));
+        AND ${TEXT_EXPIRED}`));
   }
 }

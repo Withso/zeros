@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   captureDesignFrameRestorePoint,
   createDesignFrame,
+  createDesignPage,
   transferDesignNode,
   restoreDesignFrameChanges,
   deleteDesignFrame,
@@ -128,6 +129,36 @@ describe("design document", () => {
     expect(await captureDesignFrameRestorePoint(root, to.file)).toEqual(beforeTo);
     await restoreDesignFrameChanges(root, copy.changes, "redo");
     expect((await captureDesignFrameRestorePoint(root, copy.frame)).source).toContain('data-oid="copy"');
+  });
+
+  it("numbers copies on their page while keeping file names independent of display titles", async () => {
+    const original = await createDesignFrame(root, { title: "Task" });
+    const first = await duplicateDesignFrame(root, original.file);
+    const second = await duplicateDesignFrame(root, first.file);
+    const third = await duplicateDesignFrame(root, second.file);
+    const fourth = await duplicateDesignFrame(root, original.file);
+    expect([first.title, second.title, third.title, fourth.title]).toEqual([
+      "Task copy", "Task copy 2", "Task copy 3", "Task copy 4",
+    ]);
+    expect(first.file).toBe("page-1/task-copy.html");
+    expect(second.file).toBe("page-1/task-copy-copy.html");
+    expect(fourth.file).toBe("page-1/task-copy-2.html");
+    expect((await captureDesignFrameRestorePoint(root, third.file)).source).toContain("<title>Task copy 3</title>");
+    const other = await createDesignPage(root, { title: "Review" });
+    expect((await duplicateDesignFrame(root, original.file, { pageId: other.id })).title).toBe("Task copy");
+    await renameDesignFrame(root, first.file, "Today");
+    expect(await listDesignFrames(root)).toContainEqual(expect.objectContaining({ file: first.file, title: "Today" }));
+  });
+
+  it("leaves space for the number when a frame already has a full-length title", async () => {
+    const original = await createDesignFrame(root, { title: "T".repeat(120) });
+    const first = await duplicateDesignFrame(root, original.file);
+    const second = await duplicateDesignFrame(root, first.file);
+    const third = await duplicateDesignFrame(root, second.file);
+    expect(first.title).toMatch(/ copy$/);
+    expect(second.title).toMatch(/ copy 2$/);
+    expect(third.title).toMatch(/ copy 3$/);
+    for (const copy of [first, second, third]) expect(copy.title.length).toBeLessThanOrEqual(120);
   });
 
   it("places a duplicate beside its original, past any frame in the way", async () => {
@@ -706,6 +737,23 @@ describe("design document", () => {
         (violation) => violation.ruleId === "unknown-token",
       )?.severity,
     ).toBe("warning");
+  });
+
+  it("lets a text link lead to a web address, in a frame and in a component", async () => {
+    await initializeDesignDocument(root);
+    const lint = async (name: string, link: string) => {
+      await mkdir(path.join(root, DESIGN_DIRECTORY_NAME, "components"), { recursive: true });
+      await writeFile(path.join(root, DESIGN_DIRECTORY_NAME, `components/${name}.html`), `<!doctype html><html><head></head><body><p data-zid="text">${link}</p></body></html>`);
+      await writeFile(path.join(root, DESIGN_DIRECTORY_NAME, `page-1/${name}.html`),
+        `<!doctype html><html><head></head><body><p data-oid="text">Read ${link}.</p><zd-${name} data-oid="copy"></zd-${name}></body></html>`);
+      const report = await lintDesignDocument(root, `page-1/${name}.html`, { healOids: false });
+      return report.violations.filter(({ severity }) => severity === "error").map(({ ruleId }) => ruleId);
+    };
+    expect(await lint("web", '<a data-zid="link" href="https://example.com/more">more</a>')).toEqual([]);
+    expect(await lint("script", '<a data-zid="link" href="javascript:alert(1)">more</a>'))
+      .toEqual(expect.arrayContaining(["no-external-url", "component-invalid"]));
+    expect(await lint("picture", '<img data-zid="picture" src="https://example.com/a.png" alt="">'))
+      .toEqual(expect.arrayContaining(["no-external-url", "component-invalid"]));
   });
 
   it("accepts frame-local custom properties and advises only truly unknown tokens", async () => {
@@ -1404,7 +1452,7 @@ describe("design document", () => {
       target,
       (await readFile(target, "utf8")).replace(
         "</body>",
-        '<a href="https://example.invalid">Legacy link</a></body>',
+        '<img src="https://example.invalid/legacy.png" alt="Legacy"></body>',
       ),
     );
     const beforeSummary = (

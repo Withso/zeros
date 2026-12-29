@@ -171,6 +171,7 @@ private struct SessionQueueHead: View {
     let form: Form
     let detail: Detail
     let chevron: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: chevron && form != .small ? 2 : 1) {
@@ -224,10 +225,15 @@ private struct SessionQueueHead: View {
     private var reason: some View {
         HStack(spacing: 7) {
             if words.loads { SessionQueueLoader(side: 12) }
-            Text(verbatim: words.line).boardFont(14)
-                .foregroundStyle(words.isBad ? ZerosColor.deletionText : ZerosColor.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            // Why a workspace didn't start can take more than the screen at the largest text sizes.
+            if words.isBad, typeSize.isAccessibilitySize { SessionLargeWords { line } } else { line }
         }
+    }
+
+    private var line: some View {
+        Text(verbatim: words.line).boardFont(14)
+            .foregroundStyle(words.isBad ? ZerosColor.deletionText : ZerosColor.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

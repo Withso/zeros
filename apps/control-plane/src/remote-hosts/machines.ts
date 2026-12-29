@@ -1,3 +1,4 @@
+import { organizationRoom, selectUsage } from "./usage.js";
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { z } from "zod";
@@ -60,8 +61,16 @@ async function takeRoom(tx: Tx, machine: MachineRow, room: MachineRoom | null): 
  * notes the one that is about to be registered. A computer Zeros doesn't know
  * is as before.
  */
-export async function admitMachineToRelay(tx: Tx, userId: string, { hostId, profileId }: { hostId: string; profileId: string }, room?: MachineRoom): Promise<void> {
+export async function admitMachineToRelay(tx: Tx, userId: string, { hostId, profileId }: { hostId: string; profileId: string }, room?: MachineRoom, countUsage = false): Promise<void> {
   const machine = (await tx.query<MachineRow>(`${OF_HOST} FOR UPDATE`, [hostId, profileId])).rows[0];
+  if (countUsage && machine?.org_id && !machine.released_at && room) {
+    // Only a signed room statement can put this ticket into use.
+    await tx.query(`INSERT INTO remote_usage_rooms(machine_id, pending_by, pending_room_id, pending_slot)
+      SELECT $1, user_id, $4, $5 FROM organization_members WHERE user_id=$2 AND org_id=$3 AND role IN ('owner','admin')
+      ON CONFLICT (machine_id) DO UPDATE SET pending_by=excluded.pending_by, pending_room_id=$4, pending_slot=$5`,
+    [machine.id, userId, machine.org_id, room.roomId, room.slot]);
+    return;
+  }
   if (machine?.owner_user_id !== userId) return;
   if (machine.released_at) throw released();
   if (room) await takeRoom(tx, machine, room);
@@ -139,7 +148,12 @@ const documentOf = (machine: MachineRow, format: RemoteDirectory["format"], fact
 /** Computers people control from another device, who may use each, and the signed directory each one asks for. */
 export class RemoteMachines {
   constructor(readonly pool: pg.Pool, private readonly signer: DirectorySigner, private readonly signals: Pick<RemoteMachineSignals, "open">,
-    private readonly options: { now?: () => number; holdMs?: number } = {}) {}
+    private readonly options: { now?: () => number; holdMs?: number; manyDevices?: boolean; countUsage?: boolean } = {}) {}
+
+  async usage(owner: string, machines: string[], selected: string | null) {
+    if (!this.options.countUsage) throw new HttpError(404, "not_found", "Not found");
+    return withSystemTx(this.pool, tx => selectUsage(tx, owner, machines, selected));
+  }
 
   private now() { return (this.options.now ?? Date.now)(); }
 
@@ -155,7 +169,8 @@ export class RemoteMachines {
    * machine that was released still hears so for 30 days, as a directory that
    * names no device.
    */
-  async directory(question: SignedText, signal: AbortSignal, proven: (machineId: string) => void = () => undefined): Promise<RemoteDirectoryReply> {
+  async directory(question: SignedText, signal: AbortSignal, proven: (machineId: string) => void = () => undefined,
+    requestRoom?: () => void): Promise<RemoteDirectoryReply> {
     const parsed = RemoteDirectoryRequestSchema.safeParse((() => { try { return JSON.parse(question.payload) as unknown; } catch { return null; } })());
     if (!parsed.success) throw new HttpError(400, "invalid_request", "That is not a directory request");
     const request = parsed.data;
@@ -164,19 +179,34 @@ export class RemoteMachines {
     if (request.formats.oldest > REMOTE_DIRECTORY_FORMATS.newest || request.formats.newest < REMOTE_DIRECTORY_FORMATS.oldest)
       throw new HttpError(409, "machine_update_required", "Update Zeros on this computer");
 
+    let reply: RemoteDirectoryReply;
     const waiting = this.signals.open(scope);
     const until = performance.now() + (this.options.holdMs ?? HOLD_MS);
     try {
       for (;;) {
         const directory = await this.current(scope, request);
-        if (directory) return { state: "directory", directory: this.signer.sign(directory), keys: this.signer.links(request.keySequence) ?? [] };
+        if (directory) {
+          reply = { state: "directory", directory: this.signer.sign(directory), keys: this.signer.links(request.keySequence) ?? [] };
+          break;
+        }
         const left = until - performance.now();
-        if (left <= 0 || signal.aborted || waiting.over()) return { state: "unchanged" };
+        if (left <= 0 || signal.aborted || waiting.over()) {
+          reply = { state: "unchanged" };
+          break;
+        }
         await heldOpen(waiting.wait(left, signal));
       }
     } finally {
       waiting.close();
     }
+    // Optional accounting must never change the access decision or its signed body.
+    if (requestRoom && this.options.countUsage && row.org_id && !row.released_at && !signal.aborted) {
+      const missing = await withSystemTx(this.pool, async tx => (await tx.query(`SELECT 1 FROM remote_machines m
+        WHERE m.id=$1 AND m.released_at IS NULL AND NOT EXISTS
+        (SELECT 1 FROM remote_usage_rooms r WHERE r.machine_id=m.id AND r.reported)`, [row.id])).rowCount).catch(() => 0);
+      if (missing) requestRoom();
+    }
+    return reply;
   }
 
   /**
@@ -190,6 +220,10 @@ export class RemoteMachines {
     await withSystemTx(this.pool, async tx => {
       const machine = (await tx.query<MachineRow>("SELECT * FROM remote_machines WHERE id = $1 FOR UPDATE", [id])).rows[0];
       if (!machine) throw proofInvalid();
+      if (machine.org_id && this.options.countUsage) {
+        if (machine.released_at) throw released();
+        return organizationRoom(tx, id, parsed.data.room);
+      }
       if (machine.org_id) throw new HttpError(409, "not_personal", "Only a personal computer's room is kept");
       if (machine.released_at) throw released();
       await takeRoom(tx, machine, parsed.data.room);
@@ -251,7 +285,8 @@ export class RemoteMachines {
       if (existing) throw new HttpError(409, "machine_already_enrolled", "This computer is already enrolled. Release it first.");
       const count = Number((await tx.query<{ n: string }>(`SELECT count(*) AS n FROM remote_machines WHERE released_at IS NULL AND
         (org_id = $1 OR ($1::uuid IS NULL AND owner_user_id = $2))`, [organizationId, userId])).rows[0]!.n);
-      if (count >= (organizationId ? REMOTE_MACHINE_LIMITS.organization : REMOTE_MACHINE_LIMITS.personal))
+      const limit = organizationId || this.options.manyDevices ? REMOTE_MACHINE_LIMITS.organization : REMOTE_MACHINE_LIMITS.personal;
+      if (count >= limit)
         throw new HttpError(409, "machine_limit", "Release a computer before adding another");
       const id = randomUUID();
       await tx.query(`INSERT INTO remote_machines (id, org_id, owner_user_id, host_id, profile_id, host_key, name, offline_history, max_age_ms, enrolled_by)

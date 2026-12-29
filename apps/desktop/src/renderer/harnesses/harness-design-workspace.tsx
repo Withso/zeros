@@ -10,7 +10,7 @@
 import { DESIGN_DIRECTORIES_CAPABILITY } from "@zeros/design-runtime/directories";
 import { createDesignDirectoriesHarness } from "./harness-design-directories";
 import { harnessDesignSystemListing, harnessDesignSystemRead, harnessDesignSystemReadGate, harnessDesignSystemServed, harnessDesignSystemWrite } from "./harness-design-system-fixture";
-import { DESIGN_MAX_FRAMES_PER_PAGE } from "@zeros/protocol/design-pages";
+import { DESIGN_MAX_FRAMES_PER_PAGE, designFrameCopyTitle } from "@zeros/protocol/design-pages";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY } from "@zeros/protocol/design-catalog";
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
@@ -38,7 +38,7 @@ import { createComponentTemplateBudget, designComponentSummaryOf, renderComponen
 import { applyDesignPartStyleOverrides, designInstanceRootBody, designPartOfNodeId, designPartStyleAttribute, designPartStyleOverrides, mergeDesignPartStyleOverride }
   from "@zeros/design-web/component-overrides";
 import { designComponentPreviewMessagesForTests } from "../features/design-workspace/state/design-component-options";
-import { mutateDesignNodeAttributeSource, mutateDesignNodeDuplicateSource, mutateDesignNodeDeleteSource, mutateDesignNodeHtmlSource,
+import { healDesignHtmlIdentities, mutateDesignNodeAttributeSource, mutateDesignNodeDuplicateSource, mutateDesignNodeDeleteSource, mutateDesignNodeHtmlSource,
   mutateDesignNodeMoveSource } from "@zeros/design-web/html";
 import { designComponentBodySlots, designSlotOfNodeId } from "@zeros/design-web/component-slots";
 import {
@@ -153,7 +153,9 @@ function withDesignRuntime(authored: string, sourceVersion: string, variant: str
   const runtime =
     `<script>window.__zerosDesignSourceVersion=${JSON.stringify(sourceVersion)};` +
     `${DESIGN_RUNTIME_SOURCE}</script>`;
-  return source.replace(/<\/body>/i, () => `${runtime}</body>`);
+  // It also gives every layer without an id one, which new words need here.
+  const named = styledWordsHarness ? healDesignHtmlIdentities(source, { native: true }).source : source;
+  return named.replace(/<\/body>/i, () => `${runtime}</body>`);
 }
 
 const layoutGestureHarness = new URLSearchParams(window.location.search).has(
@@ -1769,11 +1771,12 @@ async function main() {
         const sourceVersion = nextStyleSourceVersion();
         const source = kept ?? (original.file === "home.html" ? currentHomeSource : currentPricingSource);
         const geometry = params.geometry as { x: number; y: number; w: number; h: number; z: number } | undefined;
-        const frame = { ...original, file, frameId: `copy_${nestedFrameCounter}`, title: `${original.title} copy`, sourceVersion,
+        const pageFrames = currentWorkspaceSnapshot.frames.filter(candidate => (candidate.pageId ?? null) === (original.pageId ?? null));
+        const title = typeof params.cutTitle === "string" ? params.cutTitle : designFrameCopyTitle(original.title, pageFrames.map(item => item.title));
+        const frame = { ...original, file, frameId: `copy_${nestedFrameCounter}`, title, sourceVersion,
           ...(() => {
             // Model the engine's automatic slot (nextFrameGeometry) on the original's page.
-            const placed = geometry ?? designFrameCopyGeometry(currentWorkspaceSnapshot.frames
-              .filter(candidate => (candidate.pageId ?? null) === (original.pageId ?? null)), original);
+            const placed = geometry ?? designFrameCopyGeometry(pageFrames, original);
             return { x: placed.x, y: placed.y, width: placed.w, height: placed.h, z: placed.z };
           })() };
         performanceSources.set(file, source);

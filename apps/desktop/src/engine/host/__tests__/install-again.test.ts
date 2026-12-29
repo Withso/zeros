@@ -3,7 +3,7 @@ import { createHash, createPublicKey, generateKeyPairSync, sign, type KeyObject 
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import { addExchangeList, exchangeList, waitingFile } from "../../../../../../scripts/internal-release/exchange-files.mjs";
-import { startFile } from "../../../../../../scripts/internal-release/standalone.mjs";
+import { startFile, transitionFile } from "../../../../../../scripts/internal-release/standalone.mjs";
 import { exchangeInstallation, tryInstallation } from "../installation-exchange";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -274,6 +274,14 @@ unix.each([1, 2] as const)("tries both installed versions and their native files
     expect(run).toThrow();
     fs.writeFileSync(path, original);
   }
+  // Signed, and with the same files, but for another program.
+  const list = fs.readFileSync(waiting("bootstrap.json"), "utf8"), said = JSON.parse(list) as { payload: string; signatures?: object[] };
+  const payload = said.payload.replace(files.find(file => file.name === "manager.cjs")!.digest, "0".repeat(64)), signature = sign(null, Buffer.from(payload), privateKey).toString("base64url");
+  expect(payload).not.toBe(said.payload);
+  fs.writeFileSync(waiting("bootstrap.json"), JSON.stringify(said.signatures ? { payload, signatures: [{ ...said.signatures[0], signature }] } : { payload, signature }));
+  expect(run).toThrow();
+  fs.writeFileSync(waiting("bootstrap.json"), list);
+  expect(run()).toBeUndefined();
   expect(() => tryInstallation(root, files, [6, 8])).toThrow();
   fs.writeFileSync(waiting("attempt"), String(Date.now()), { mode: 0o600 });
   const exchange = () => cli(waiting("manager.cjs"), "--exchange-installation");
@@ -396,6 +404,162 @@ unix.each([1, 2] as const)("replaces the start file first and last, resuming aft
   expect(fs.readdirSync(root).filter(f => f.endsWith(".tmp"))).toEqual([]);
   expect(uninstall().status).toBe(0);
 }, 120_000);
+
+/** Version 8 began to put its files in place of those of 7, and the process was killed after each rename. */
+async function interrupted(form: 1 | 2) {
+  const at = computer(), { root, install } = at, hash = (file: string) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  const prepare = (version: number) => (folder: string) => {
+    nativeParts(folder);
+    fs.appendFileSync(join(folder, "zeros.cjs"), '\nif (process.argv.slice(2).join(" ") === "host relay") console.log("serving");');
+    if (version > 7) for (const name of ["manager.cjs", "node", "NODE-LICENSE"]) fs.appendFileSync(join(folder, name), `\n${name === "manager.cjs" ? "//" : "#"} of ${version}\n`);
+    fs.writeFileSync(join(folder, "zeros"), startFile(process.platform, hash(join(folder, "node")), hash(join(folder, "manager.cjs"))));
+    addExchangeList(folder, process.platform, version > 7);
+  };
+  for (const version of [7, 8]) expect(install(version, { form, prepare: prepare(version) }).status).toBe(0);
+  const home = join(root, "..", ".."), source = join(home, ".install-zeros.8"), slot = (name: string) => join(root, waitingFile(name));
+  const files = exchangeList(fs.readFileSync(join(root, "build-8", "zeros.cjs")), process.platform)!;
+  for (const name of [...files.map(file => file.name), "bootstrap.json"]) fs.copyFileSync(join(source, name), slot(name));
+  const names = ["node", "zeros.cjs", "NODE-LICENSE", "bootstrap.json", "zeros"], packaged = (version: number) => names.map(name => hash(join(home, `.install-zeros.${version}`, name === "zeros.cjs" ? "manager.cjs" : name)));
+  /** Ends the process that renames after the given number of files of the installation. */
+  const deadly = join(home, "deadly.cjs");
+  fs.writeFileSync(deadly, `const fs = require("node:fs"), path = require("node:path"), rename = fs.renameSync; let count = 0;
+    fs.renameSync = (from, to) => { rename(from, to); if (path.dirname(to) === ${JSON.stringify(root)} && ${JSON.stringify(names)}.includes(path.basename(to)) && ++count === Number(process.env.DIE)) process.kill(process.pid, "SIGKILL"); };`);
+  const cut = (step: number, ...command: string[]) => {
+    const { signal, stderr } = spawnSync(process.execPath, ["--require", deadly, ...command], { cwd: home, encoding: "utf8", env: { HOME: home, PATH: "/usr/bin:/bin", DIE: String(step) } });
+    expect(signal, stderr).toBe("SIGKILL");
+  };
+  const keep = (name: string) => { fs.rmSync(join(home, name), { recursive: true, force: true }); fs.cpSync(root, join(home, name), { recursive: true }); };
+  const restore = (name: string) => { fs.rmSync(root, { recursive: true, force: true }); fs.mkdirSync(join(root, ".."), { recursive: true, mode: 0o700 }); fs.cpSync(join(home, name), root, { recursive: true }); };
+  keep("ready");
+  for (let step = 1; step <= 6; step++) {
+    restore("ready");
+    cut(step, slot("manager.cjs"), "--exchange-installation");
+    keep("step-" + step);
+  }
+  return { ...at, home, slot, prepare, cut, keep, restore, packaged, waiting: () => [...names.slice(0, 1), "manager.cjs", ...names.slice(2)].filter(name => fs.existsSync(slot(name))),
+    now: () => names.map(name => hash(join(root, name))), typed: (...args: string[]) => { const { status, stdout, stderr } = spawnSync(join(root, "zeros"), args, { encoding: "utf8" }); return { status, said: (stdout + stderr).trim() }; },
+    served: () => spawnSync(join(root, "node"), ["--no-global-search-paths", join(root, "zeros.cjs"), "host", "relay"], { encoding: "utf8" }).stdout.trim() };
+}
+const REFUSED = { status: 1, said: "Installation in progress or existing folder unverified. Check .local-zeros-alpha before retrying." };
+
+unix.each([1, 2] as const)("ends an interrupted exchange with a newer package's own files, whichever waiting file is lost or damaged (form %i)", async form => {
+  const pc = await interrupted(form);
+  for (let step = 1; step <= 5; step++) {
+    pc.restore("step-" + step);
+    for (const [i, name] of pc.waiting().entries()) {
+      pc.restore("step-" + step);
+      if ((step + i) % 2) fs.rmSync(pc.slot(name));
+      else fs.writeFileSync(pc.slot(name), "damaged");
+      expect([step, name, pc.typed("build-version").status, pc.served()]).toEqual([step, name, 1, "serving"]);
+      expect([step, name, pc.install(9, { form, prepare: pc.prepare(9) })]).toEqual([step, name, { status: 0, said: expect.stringMatching(/^Installed Zeros Alpha 0\.4\.1-alpha\.9\nUpdated /) }]);
+      expect([step, name, pc.now(), pc.typed("build-version"), pc.served()]).toEqual([step, name, pc.packaged(9), { status: 0, said: "Zeros Alpha 0.4.1-alpha.9" }, "serving"]);
+      expect(fs.readdirSync(pc.root).filter(file => file.endsWith(".tmp"))).toEqual([]);
+      expect(pc.typed("uninstall")).toEqual({ status: 0, said: expect.stringMatching(/^Uninstalled Zeros Alpha\./) });
+      expect(fs.existsSync(join(pc.root, ".."))).toBe(false);
+    }
+  }
+}, 240_000);
+
+unix.each([1, 2] as const)("can be cut off at every step of that repair, too (form %i)", async form => {
+  const pc = await interrupted(form);
+  pc.restore("step-3");
+  fs.rmSync(pc.slot("NODE-LICENSE"));
+  pc.keep("lost");
+  // Only so that the package is there. What it changed is put back.
+  expect(pc.install(9, { form, prepare: pc.prepare(9) }).status).toBe(0);
+  const repair = [join(pc.home, ".install-zeros.9", "manager.cjs"), "install-user"] as const;
+  for (let step = 1; step <= 6; step++) {
+    pc.restore("lost");
+    pc.cut(step, ...repair);
+    pc.keep("cut");
+    expect([step, pc.served(), pc.typed("build-version"), pc.now()]).toEqual([step, "serving", { status: 0, said: "Zeros Alpha 0.4.1-alpha.8" }, pc.packaged(9)]);
+    expect(fs.readdirSync(pc.root).filter(file => file.endsWith(".tmp"))).toEqual([]);
+    expect(pc.install(9, { form, prepare: pc.prepare(9) }).said).toMatch(/^Installed .*\nUpdated /);
+    pc.restore("cut");
+    expect(pc.typed("uninstall").status).toBe(0);
+    expect(fs.existsSync(join(pc.root, ".."))).toBe(false);
+    // Something is lost once more: the same package, or one that is newer still.
+    const again = ([["zeros", 9], ["bootstrap.json", 9], ["zeros", 10], ["bootstrap.json", 10], ["zeros", 9]] as const)[step - 1];
+    if (!again) continue;
+    const [name, version] = again;
+    pc.restore("cut");
+    fs.rmSync(pc.slot(name));
+    expect([step, pc.typed("build-version").status, pc.served()]).toEqual([step, 1, "serving"]);
+    expect([step, pc.install(version, { form, prepare: pc.prepare(version) }), pc.now()]).toEqual([step, { status: 0, said: expect.stringMatching(/^Installed .*\nUpdated /) }, pc.packaged(version)]);
+    expect(pc.typed("build-version").said).toBe(`Zeros Alpha 0.4.1-alpha.${version}`);
+  }
+}, 240_000);
+
+unix.each([1, 2] as const)("changes nothing with a newer package that can't be checked or doesn't work, and takes the next good one (form %i)", async form => {
+  const pc = await interrupted(form), all = () => fs.readdirSync(pc.root).sort().filter(name => !name.endsWith(".lock") && fs.statSync(join(pc.root, name)).isFile()).map(name => [name, createHash("sha256").update(fs.readFileSync(join(pc.root, name))).digest("hex")]);
+  pc.restore("step-2");
+  fs.writeFileSync(pc.slot("manager.cjs"), "damaged");
+  const before = all(), pair = pc.now(), good = pc.prepare(9);
+  const { privateKey: unknown } = generateKeyPairSync("ed25519");
+  for (const [what, version, options] of [
+    ["a damaged Node", 9, { prepare: good, change: folder => { fs.appendFileSync(join(folder, "node"), "x"); } }],
+    ["a damaged version", 9, { prepare: good, change: folder => { fs.appendFileSync(join(folder, "host.cjs"), "x"); } }],
+    ["a missing license", 9, { prepare: good, change: folder => { fs.rmSync(join(folder, "NODE-LICENSE")); } }],
+    ["a damaged list", 9, { prepare: good, change: folder => { fs.writeFileSync(join(folder, "bootstrap.json"), "{}"); } }],
+    ["a foreign key", 9, { prepare: good, keys: [unknown] }],
+    ["no list of its files", 9, { prepare: nativeParts }],
+    ["an older version", 7, { prepare: pc.prepare(7) }],
+    ["another version 8", 8, { prepare: folder => { fs.writeFileSync(join(folder, "NODE-LICENSE"), "another"); fs.appendFileSync(join(folder, "host.cjs"), "// another"); pc.prepare(8)(folder); } }],
+  ] as [string, number, Package][]) {
+    expect([what, pc.install(version, { form, ...options }), all()]).toEqual([what, REFUSED, before]);
+  }
+  // A program that neither version signed.
+  fs.appendFileSync(join(pc.root, "zeros.cjs"), "x");
+  const foreign = all();
+  expect([pc.install(9, { form, prepare: good }), all()]).toEqual([REFUSED, foreign]);
+  // A start file that waits for files which that version doesn't have.
+  pc.restore("step-1");
+  const [node, program] = pc.now();
+  fs.writeFileSync(join(pc.root, "zeros"), transitionFile(process.platform, { node: node!, program: program! }, { node: "1".repeat(64), program: "2".repeat(64) }, 8));
+  const strange = all();
+  for (const version of [8, 9]) expect([version, pc.install(version, { form, prepare: pc.prepare(version) }), all()]).toEqual([version, REFUSED, strange]);
+  pc.restore("step-2");
+  fs.writeFileSync(pc.slot("manager.cjs"), "damaged");
+  // Its files are genuine, but its Node doesn't start.
+  expect(pc.install(9, { form, prepare: folder => { fs.writeFileSync(join(folder, "node"), "#!/bin/sh\nexit 3\n"); fs.appendFileSync(join(folder, "manager.cjs"), "\n// broken\n"); addExchangeList(folder, process.platform, true); } })).toEqual(REFUSED);
+  expect([pc.now(), pc.served()]).toEqual([pair, "serving"]);
+  expect(pc.install(10, { form, prepare: pc.prepare(10) }).said).toMatch(/^Installed .*\nUpdated /);
+  expect([pc.now(), pc.typed("build-version").said]).toEqual([pc.packaged(10), "Zeros Alpha 0.4.1-alpha.10"]);
+}, 120_000);
+
+unix("repairs it beside a running host, which keeps the version it has", async () => {
+  const pc = await interrupted(2);
+  pc.restore("step-1");
+  fs.rmSync(pc.slot("node"));
+  const held = acquireHostProfileLock({ ...hostProfileLayout(pc.root), lockFile: join(pc.root, "run.lock") });
+  try { expect(pc.install(9, { form: 2, prepare: pc.prepare(9) })).toEqual({ status: 1, said: expect.stringMatching(/^A host or a connection is running from this installation\./) }); } finally { held.release(); }
+  expect([pc.now(), pc.typed("build-version"), pc.served(), builds(pc.root)]).toEqual([pc.packaged(9), { status: 0, said: "Zeros Alpha 0.4.1-alpha.8" }, "serving", ["build-7", "build-8"]]);
+  expect(pc.install(9, { form: 2, prepare: pc.prepare(9) }).said).toMatch(/^Installed .*\nUpdated /);
+}, 60_000);
+
+unix("repairs it as well once newer versions came at night and the one that began is gone", async () => {
+  const pc = await interrupted(2);
+  pc.restore("step-2");
+  fs.rmSync(pc.slot("zeros"));
+  expect(pc.install(9, { form: 2, prepare: pc.prepare(9), automatic: true })).toMatchObject({ status: 0 });
+  pc.keep("night");
+  // The version that began is still kept, and its own package helps as well.
+  expect(pc.install(8, { form: 2, prepare: pc.prepare(8) })).toEqual({ status: 0, said: expect.stringMatching(/^Reused /) });
+  expect([pc.now(), pc.typed("build-version").said]).toEqual([pc.packaged(8), "Zeros Alpha 0.4.1-alpha.9"]);
+  pc.restore("night");
+  expect(pc.install(9, { form: 2, prepare: pc.prepare(9) })).toEqual({ status: 0, said: expect.stringMatching(/^Reused /) });
+  expect([pc.now(), pc.typed("build-version").said]).toEqual([pc.packaged(9), "Zeros Alpha 0.4.1-alpha.9"]);
+  pc.restore("night");
+  expect(pc.install(10, { form: 2, prepare: pc.prepare(10), automatic: true })).toMatchObject({ status: 0 });
+  expect([builds(pc.root), pc.typed("build-version").status, pc.served()]).toEqual([["build-10", "build-9"], 1, "serving"]);
+  // Files that are all there again don't help without their version.
+  expect(pc.install(8, { form: 2, prepare: pc.prepare(8) })).toEqual(REFUSED);
+  expect(pc.install(9, { form: 2, prepare: pc.prepare(9) })).toEqual(REFUSED);
+  expect(pc.install(10, { form: 2, prepare: pc.prepare(10) })).toEqual({ status: 0, said: expect.stringMatching(/^Reused /) });
+  expect([pc.now(), pc.typed("build-version").said]).toEqual([pc.packaged(10), "Zeros Alpha 0.4.1-alpha.10"]);
+  expect(pc.typed("uninstall").status).toBe(0);
+  expect(fs.existsSync(join(pc.root, ".."))).toBe(false);
+}, 90_000);
 
 unix.each([7, 8])("leaves the original pair alone when version %i cannot start", broken => {
   const { root, install, uninstall } = computer();

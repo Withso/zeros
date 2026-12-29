@@ -1140,6 +1140,8 @@ d("account, organization, and operator deletion lifecycle", () => {
     }
     await pool.query("INSERT INTO remote_machine_people(machine_id,user_id,org_id) VALUES($1,$2,$3)", [shared, owner.id, organizationId]);
     await pool.query("INSERT INTO remote_machine_wishes(id,machine_id,user_id,device_key) VALUES($1,$2,$3,$4)", [key(), own, customer.id, key()]);
+    await pool.query(`INSERT INTO remote_usage_months(user_id,period_start,period_end,messages,bytes)
+      VALUES($1,now(),now()+interval '1 month',3,4)`, [customer.id]);
     await pool.query("INSERT INTO remote_github_off(user_id) VALUES($1)", [customer.id]);
     for (const user of [customer, owner]) await pool.query("INSERT INTO cloud_api_keys(org_id,owner_user_id,name,prefix,token_hash) VALUES($1,$2,'My script','zk_abcd',$3)", [organizationId, user.id, randomBytes(32)]);
     await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)

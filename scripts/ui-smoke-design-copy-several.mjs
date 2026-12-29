@@ -139,4 +139,13 @@ export async function runDesignCopySeveralSmoke({ page, check }) {
   await expect.poll(async () => (await frames()).map((frame) => frame.replace(/^copy-\d+/, "copy")))
     .toEqual([...before, `${copy.replace("-1", "")} ${Number(x) + 2} 0`]);
   check("an arrow key right after a copy moves the copy, not what was copied", true);
+
+  const copies = () => page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.snapshot().frames
+    .filter(frame => frame.file.startsWith("copy-")));
+  await select([HOME], [(await copies())[0].file]);
+  await press("ControlOrMeta+d");
+  await expect.poll(async () => (await copies()).map(frame => frame.title)).toEqual([
+    "Launch home copy", "Launch home copy 2", "Launch home copy 3",
+  ]);
+  check("duplicating a frame and its copy together gives each copy its own number", true);
 }

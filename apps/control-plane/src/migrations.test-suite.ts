@@ -261,6 +261,22 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     }
   };
 
+  it("keeps queued messages when adding the sign-in template", async () => {
+    await reset();
+    const file = "0389_sign_in_notice.sql";
+    const boundary = LADDER.indexOf(file);
+    expect(boundary).toBeGreaterThan(0);
+    await applyThrough(boundary);
+    const insert = (template: string) => pool.query(
+      "INSERT INTO security_notification_outbox (destination_email, template) VALUES ('person@example.test', $1)", [template]);
+    await insert("sessions_revoked");
+    await applyAndRecord(file);
+    await insert("signed_in");
+    expect((await pool.query("SELECT template FROM security_notification_outbox WHERE state='queued' ORDER BY template")).rows)
+      .toEqual([{ template: "sessions_revoked" }, { template: "signed_in" }]);
+    await expect(insert("unknown")).rejects.toMatchObject({ code: "23514" });
+  });
+
   it("numbers existing cloud workspaces per organization in creation order and titles them from named chats", async () => {
     await reset();
     const boundary = LADDER.indexOf("0225_cloud_workspace_numbers.sql");

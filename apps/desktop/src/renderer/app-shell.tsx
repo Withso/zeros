@@ -94,6 +94,7 @@ import {
   type WorkbenchColumnState,
 } from "./shell/workbench/workbench-visibility-controller";
 import { useToggleWorkbenchHotkey } from "./shell/workbench/use-toggle-workbench-hotkey";
+import { useFeedbackHotkey } from "./shell/use-feedback-hotkey";
 import { useWorkbenchHideFocusHandoff } from "./shell/workbench/workbench-hide-focus";
 import { isFeedbackConfigured } from "./features/feedback/submit-feedback";
 import { BrowserConfirmationController } from "./features/browser/browser-confirmation-controller";
@@ -164,6 +165,10 @@ import {
 import { refreshTeams } from "./features/team/team-store";
 import { useAuth } from "./features/auth";
 import { McpSignInNotifications } from "./features/agent-extensions/mcp-sign-in-notifications";
+import { requestUserSettingsSection } from "./features/settings/settings-navigation";
+import { requestAccountSessions } from "./features/settings/account-sessions-group";
+import { getStoredAuthUser } from "./features/auth/auth-store";
+import { accountSessionKey } from "./features/team/control-plane";
 import { nativeListen } from "./platform/runtime";
 import { listenForMediaSaves } from "./shell/media-saved-toast";
 import { rememberProject } from "./platform/recent-projects";
@@ -759,14 +764,13 @@ function ShellRouter() {
   });
 
   // Send feedback opens the app's single feedback dialog; other surfaces summon it
-  // through feedback-controller. Its key fires inside editable surfaces too: the chord types
-  // nothing, and feedback often follows a composer problem.
+  // through feedback-controller.
   const [feedbackOpen, setFeedbackOpen] = React.useState(false);
   React.useEffect(
     () => onFeedbackDialogRequest(() => setFeedbackOpen(true)),
     [],
   );
-  useShortcut("send-feedback", () => setFeedbackOpen(true), { when: isFeedbackConfigured });
+  useFeedbackHotkey(() => setFeedbackOpen(true));
 
   const [palette, setPalette] = React.useState<"commands" | "files" | "text" | "shortcuts" | null>(null);
   const toggleShortcuts = React.useCallback(
@@ -1286,6 +1290,17 @@ function InviteDeepLinkHandler() {
  * the store retains its last confirmed value while the refresh is in flight. */
 function AuthSecurityEventHandler() {
   const { status } = useAuth();
+  const dispatch = useWorkspaceDispatch();
+  React.useEffect(() => {
+    const off = nativeListen<{ accountId: string; sessionId: string }>("open-account-sessions", binding => {
+      const stored = getStoredAuthUser(), key = accountSessionKey(stored);
+      if (!key || stored?.accountId !== binding.accountId || stored.sessionId !== binding.sessionId) return;
+      requestAccountSessions(key);
+      requestUserSettingsSection("account");
+      dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+    });
+    return () => { void off.then(stop => stop()); };
+  }, [dispatch]);
   React.useEffect(() => {
     if (status !== "authenticated") return;
     let active = true;

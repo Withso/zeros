@@ -509,7 +509,7 @@ export function createApp(
     if (config.previewRouterProof)
       app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(Buffer.from(config.previewRouterProof, "hex"), "staging") }));
   } else if (dependencies.remoteMachines && config.remoteMachines?.relaySecrets)
-    app.route("/", createRelayIssuerRoutes({ pool, issuer: relay = relayIssuer(config.remoteMachines.relaySecrets.map(({ secret }) => secret),
+    app.route("/", createRelayIssuerRoutes({ pool, countUsage: config.remoteMachines.countUsage === true, issuer: relay = relayIssuer(config.remoteMachines.relaySecrets.map(({ secret }) => secret),
       config.deploymentChannel === "production" ? "production" : "alpha") }));
 
   if (dependencies.remoteMachines) {
@@ -530,8 +530,8 @@ export function createApp(
   if (iosScheme) app.route("/", createIosPushRoutes(pool, iosScheme, pushKeys));
   app.route("/", createDeletionLifecycleRoutes(pool));
   if (config.workos?.opsOrigin) {
-    app.route("/", createOpsPlanRoutes(pool, config.deploymentChannel));
-    app.route("/", createOpsRoutes(pool, config.deploymentChannel, config.organizationPlans));
+    app.route("/", createOpsPlanRoutes(pool, config.organizationPlanOps === true));
+    app.route("/", createOpsRoutes(pool, config.deploymentChannel, config));
   }
   app.route(
     "/",
@@ -555,6 +555,7 @@ export function createApp(
       ...(workosProvider ? { workosProvider } : {}),
       inviteLinkBase: config.inviteLinkBase,
       remoteMachines: !!dependencies.remoteMachines,
+      remoteUsage: config.remoteMachines?.countUsage === true,
     }),
   );
   if (config.github) app.route("/", createGithubRoutes(pool, config.github, cloudGithub ? { cloudGithub } : {}));

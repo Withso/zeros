@@ -30,17 +30,150 @@ const TRIED = {
     fs.appendFileSync(LEFT, left.pid + "\\n");`,
 };
 
+const lockNames = ["install.lock", "run.lock", "update.lock"];
+type ProcessInfo = { pid: number; name: string; start: string };
+type Observation = { owner: ProcessInfo | null; children: ProcessInfo[] };
+const inspectOwner = `
+  $ErrorActionPreference = 'Stop'
+  $workerId = WORKER_ID
+  $p = Get-Process -Id $workerId -ErrorAction Stop
+  $owner = @{pid=$workerId; name=$p.ProcessName; start=$p.StartTime.ToUniversalTime().ToString('o')}
+`;
+
+// PowerShell can serialize an empty pipeline as {}. Ask for an explicit array, even when no process remains.
+function observation(pid: number, found: ProcessInfo[]): Observation {
+  for (const entry of found) {
+    if (!Number.isSafeInteger(entry.pid) || !entry.name || !Number.isFinite(Date.parse(entry.start)))
+      throw new Error("Incomplete process information");
+  }
+  return { owner: found.find(entry => entry.pid === pid) ?? null, children: found.filter(entry => entry.pid !== pid) };
+}
+
+function observe(pid: number): Observation {
+  if (!Number.isSafeInteger(pid) || pid < 1) throw new Error("Missing worker PID");
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $found = @(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid} OR ParentProcessId = ${pid}" | ForEach-Object {
+      @{pid=[int]$_.ProcessId; name=$_.Name; start=$_.CreationDate.ToUniversalTime().ToString('o')}
+    })
+    ConvertTo-Json -InputObject $found -Compress -Depth 3`;
+  const read = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", timeout: 15000 });
+  if (read.status !== 0) throw new Error("Could not read worker and child process times");
+  return observation(pid, JSON.parse(read.stdout));
+}
+
+function checkInterruption(worker: ProcessInfo, { owner, children }: Observation, lockTime: number) {
+  for (const child of children) {
+    if (Date.parse(child.start) >= Date.parse(worker.start) && (!owner || Date.parse(child.start) < Date.parse(owner.start)))
+      throw new Error(`Worker child still running: ${JSON.stringify(child)}`);
+  }
+  if (!owner) return "free";
+  if (!(Date.parse(owner.start) > lockTime)) throw new Error(`Lock owner still running: ${JSON.stringify(owner)}`);
+  return "reused";
+}
+
+// A power cut leaves files behind. Move only that process's locks beyond the two-minute margin for PID reuse.
+function minutesLater(root: string, ended: number, original = new Map<string, number>(), worker?: ProcessInfo) {
+  const after = worker && observe(ended);
+  if (worker && after) {
+    // Passing tests must also show the evidence in the Windows job.
+    process.stdout.write(`Interrupted ${JSON.stringify(worker)}, after exit ${JSON.stringify(after)}\n`);
+    checkInterruption(worker, after, Date.parse(worker.start));
+  }
+  for (const name of lockNames) {
+    const file = join(root, name);
+    let fd: number;
+    try { fd = fs.openSync(file, "r+"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    try {
+      const lock = JSON.parse(fs.readFileSync(fd, "utf8"));
+      if (lock.pid !== ended) throw new Error(`${name} belongs to PID ${lock.pid}, expected the interrupted process ${ended}`);
+      if (worker && after) {
+        const made = new Date(lock.at).toISOString();
+        process.stdout.write(`${name} made ${made}, PID ${worker.pid} ${worker.name} started ${worker.start}, after exit ${checkInterruption(worker, after, lock.at)}\n`);
+      }
+      const at = lock.at - 600_000;
+      original.set(name + ":" + ended + ":" + at, lock.at);
+      const bytes = Buffer.from(JSON.stringify({ ...lock, at }));
+      if (fs.writeSync(fd, bytes, 0, bytes.length, 0) !== bytes.length) throw new Error("Short lock write");
+      fs.ftruncateSync(fd, bytes.length);
+    } finally { fs.closeSync(fd); }
+  }
+}
+
+function reportLocks(root: string, original: Map<string, number>) {
+  for (const name of lockNames) {
+    const file = join(root, name);
+    if (!fs.existsSync(file)) continue;
+    try {
+      const { pid, at } = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (!Number.isSafeInteger(pid) || pid < 1) continue;
+      const made = new Date(original.get(name + ":" + pid + ":" + at) ?? at).toISOString();
+      console.error(`${name} made ${made}, PID ${pid}`, observe(pid));
+    } catch { console.error(`${name} could not be read`); }
+  }
+}
+
+it("distinguishes a reused number from a surviving worker or child before moving a lock", () => {
+  const worker = { pid: 71, name: "worker", start: "2026-01-01T02:00:00.000Z" };
+  const later = { ...worker, name: "other", start: "2026-01-01T02:00:04.000Z" };
+  const lock = Date.parse("2026-01-01T02:00:01.000Z");
+  const evidence = (owner: typeof worker | null, children: (typeof worker)[] = []) =>
+    checkInterruption(worker, { owner, children }, lock);
+  expect(observation(worker.pid, [])).toEqual({ owner: null, children: [] });
+  const child = { ...worker, name: "child", pid: 72 };
+  expect(observation(worker.pid, [child, later])).toEqual({ owner: later, children: [child] });
+  expect(evidence(null)).toBe("free");
+  expect(evidence(later)).toBe("reused");
+  expect(() => evidence(worker)).toThrow("still running");
+  expect(() => evidence(null, [{ ...worker, name: "child", pid: 72 }])).toThrow("child");
+});
+
+it("leaves a replacement lock untouched when the name changes hands after reading", () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "exchange-locks-"));
+  const file = join(root, "install.lock");
+  const replacement = JSON.stringify({ pid: process.pid, at: Date.now() });
+  const times = new Map<string, number>();
+  try {
+    fs.writeFileSync(file, JSON.stringify({ pid: 71, at: Date.now() }));
+    vi.spyOn(times, "set").mockImplementationOnce(() => {
+      fs.renameSync(file, file + ".old");
+      fs.writeFileSync(file, replacement);
+      return times;
+    });
+    minutesLater(root, 71, times);
+    expect(fs.readFileSync(file, "utf8")).toBe(replacement);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+it("ages only locks belonging to the ended worker", () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "exchange-locks-"));
+  const run = spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+  expect(run.status).toBe(0);
+  try {
+    const at = Date.now();
+    for (const [name, pid] of [["install.lock", run.pid], ["run.lock", process.ppid], ["update.lock", process.pid]] as const)
+      fs.writeFileSync(join(root, name), JSON.stringify({ pid, at }));
+    expect(() => minutesLater(root, run.pid)).toThrow("run.lock");
+    const made = (name: string) => JSON.parse(fs.readFileSync(join(root, name), "utf8")).at;
+    expect([made("install.lock"), made("run.lock"), made("update.lock")]).toEqual([at - 600_000, at, at]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 /** Real packages, programs, locks, renames and ends of processes. Only the commands for services are simulated, with a real process for each. */
 describe.runIf(process.platform === "win32" && process.versions.node.startsWith("24."))("the installation's files on Windows", { timeout: 240_000 }, () => {
   let manager: string, launch: string, programs: Buffer[], sqlite: string;
-  const computers: { home: string; end: () => void }[] = [];
+  const computers: { home: string; end: () => void; report: () => void }[] = [];
   beforeAll(async () => {
     const common = { bundle: true, write: false, platform: "node", target: "node24", format: "cjs",
       banner: { js: 'const entryUrl = require("node:url").pathToFileURL(__filename).href;' },
       define: { __ZEROS_INTERNAL_ISSUER__: JSON.stringify(issuerList([createPublicKey(privateKey)])), __ZEROS_INTERNAL_STANDALONE__: "true", __ZEROS_CLI_PLACE__: place, "import.meta.url": "entryUrl" } } as const;
     const program = (await build({ ...common, entryPoints: ["apps/desktop/electron/remote-hosts/internal-installer.ts"] })).outputFiles[0]!.text;
-    // The program doesn't say why it refuses. Here it does, or a failure of this test would say nothing.
-    manager = program.replace(/console\.error\((\w+) instanceof \w+ \? \1\.message : fallback\)/, (line, error: string) => `${line}, process.env.TRACE && console.error(${error})`);
+    // The program doesn't say why it refuses. Here it writes that down, or a failure of this test would say nothing.
+    manager = program.replace(/console\.error\((\w+) instanceof \w+ \? \1\.message : fallback\)/, (line, error: string) => `${line}, process.env.TRACE && require("node:fs").appendFileSync(process.env.TRACE, (${error}.stack ?? ${error}) + "\\n")`);
     expect(manager).not.toBe(program);
     // A host whose supervisor waits, as ours does, until nobody can write to its output any more.
     launch = (await build({ ...common, stdin: { resolveDir: process.cwd(), contents: `
@@ -68,10 +201,10 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
   function computer(tried: keyof typeof TRIED) {
     const home = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "a b & c "))), at = (name: string) => join(home, name);
     const base = at(".local-zeros-alpha"), root = join(base, "install"), slot = (name: string) => join(root, waitingFile(name));
-    const env: NodeJS.ProcessEnv = { ...process.env, USERPROFILE: home, HOME: home };
+    const env: NodeJS.ProcessEnv = { ...process.env, USERPROFILE: home, HOME: home, TRACE: at("why") };
     delete env.NODE_OPTIONS;
     const packaged = (version: number) => {
-      const from = at(`.install-zeros.${version}`), later = version === 8, files = ["host.cjs", "sqlite.node", "terminal.exe", "zeros.cjs"], kept = ["node.exe", "NODE-LICENSE", "zeros.cmd", "zeros-start.exe"];
+      const from = at(`.install-zeros.${version}`), later = version > 7, files = ["host.cjs", "sqlite.node", "terminal.exe", "zeros.cjs"], kept = ["node.exe", "NODE-LICENSE", "zeros.cmd", "zeros-start.exe"];
       fs.mkdirSync(from);
       const put = (name: string, data: string | Uint8Array, more = "") => { fs.writeFileSync(join(from, name), data); if (later && more) fs.appendFileSync(join(from, name), more); };
       put("host.cjs", `// ${version}`);
@@ -81,7 +214,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
         (() => {
           if (args.join(" ") === "agents --help") {
             fs.appendFileSync(${JSON.stringify(at("tried"))}, "${version}");
-            ${later ? TRIED[tried].replace("LEFT", () => JSON.stringify(at("left"))) : ""}
+            ${version === 8 ? TRIED[tried].replace("LEFT", () => JSON.stringify(at("left"))) : ""}
             console.log("Usage: zeros agents list [--json]");
           }
           if (args.join(" ") === "host relay") console.log("serving");
@@ -90,9 +223,9 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
           console.log(JSON.stringify(args));
           process.exitCode = Number(args[1]);
         })();`);
-      put("node.exe", fs.readFileSync(process.execPath), "next runtime");
-      put("manager.cjs", manager, "\n// next program");
-      put("zeros-start.exe", programs[0]!, "next start");
+      put("node.exe", fs.readFileSync(process.execPath), `runtime ${version}`);
+      put("manager.cjs", manager, `\n// program ${version}`);
+      put("zeros-start.exe", programs[0]!, `start ${version}`);
       put("NODE-LICENSE", `license ${version}`);
       put("zeros.cmd", startFile("win32", hash(join(from, "node.exe")), hash(join(from, "manager.cjs"))));
       addExchangeList(from, "win32", later);
@@ -101,8 +234,19 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       signStandalone(from, { platform, arch, release, files: kept }, privateKey);
       return from;
     };
-    const install = (from: string) => {
-      const run = spawnSync(process.execPath, [join(from, "manager.cjs"), "install-user"], { cwd: home, env, encoding: "utf8", timeout: 100_000 });
+    const original = new Map<string, number>();
+    // The supervisor waits for its worker. The worker records its own PID immediately before the simulated cut.
+    const interrupted = (run: ReturnType<typeof spawnSync>) => {
+      if (run.error || run.status === 0 || !fs.existsSync(at("ended"))) return;
+      const { pid, parent, worker } = JSON.parse(fs.readFileSync(at("ended"), "utf8"));
+      fs.rmSync(at("ended"));
+      expect(pid === run.pid || parent === run.pid).toBe(true);
+      expect(worker?.pid).toBe(pid);
+      minutesLater(root, pid, original, worker);
+    };
+    const install = (from: string, more?: NodeJS.ProcessEnv) => {
+      const run = spawnSync(process.execPath, [join(from, "manager.cjs"), "install-user"], { cwd: home, env: { ...env, ...more }, encoding: "utf8", timeout: 100_000 });
+      interrupted(run);
       return { status: run.status, said: (run.stdout + run.stderr).trim() };
     };
     const [first, second] = [packaged(7), packaged(8)];
@@ -115,14 +259,17 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     prepareWindowsWorker(root, pins);
 
     const digests = () => NAMES.map(name => hash(join(root, name)));
-    const old = digests(), next = NAMES.map(name => hash(join(second, name === "zeros.cjs" ? "manager.cjs" : name)));
+    const own = (from: string) => NAMES.map(name => hash(join(from, name === "zeros.cjs" ? "manager.cjs" : name)));
+    const old = digests(), next = own(second);
+    let third: string | undefined;
+    const newer = () => third ??= packaged(9);
     const copy = (from: string, to: string) => { for (const name of fs.readdirSync(from)) fs.cpSync(join(from, name), join(to, name), { recursive: true }); };
     const keep = (name: string) => { fs.rmSync(at(name), { recursive: true, force: true }); fs.mkdirSync(at(name)); copy(root, at(name)); };
-    /** A file takes its rights from its folder. That one, and each version's, are made as the installer makes them. No exchange changes a version. */
+    /** A file takes its rights from its folder. That one, and each version's, are made as the installer makes them. A version that is there stays, since no exchange changes one. */
     const restore = (name = "ready") => {
       const version = (entry: string) => entry.startsWith("build-");
       if (!fs.existsSync(root)) createPrivateWindowsProfile(root);
-      for (const entry of fs.readdirSync(root)) if (!version(entry)) fs.rmSync(join(root, entry), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+      for (const entry of fs.readdirSync(root)) if (!version(entry) || !fs.existsSync(join(at(name), entry))) fs.rmSync(join(root, entry), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
       for (const entry of fs.readdirSync(at(name))) {
         const from = join(at(name), entry), to = join(root, entry);
         if (!version(entry)) fs.copyFileSync(from, to);
@@ -131,7 +278,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
           copy(from, to);
         }
       }
-      for (const file of ["said", "tried", "log", "point"]) fs.rmSync(at(file), { force: true });
+      for (const file of ["said", "tried", "log", "point", "ended", "why"]) fs.rmSync(at(file), { force: true });
     };
     keep("ready");
 
@@ -147,6 +294,9 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       const die = point => {
         if (!fs.existsSync(at("point")) || fs.readFileSync(at("point"), "utf8") !== point) return;
         fs.rmSync(at("point"));
+        const script = ${JSON.stringify(inspectOwner + "$owner | ConvertTo-Json -Compress")}.replace("WORKER_ID", String(process.pid));
+        const read = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", timeout: 15000 });
+        fs.writeFileSync(at("ended"), JSON.stringify({ pid: process.pid, parent: process.ppid, worker: read.status === 0 ? JSON.parse(read.stdout) : null }));
         process.kill(process.pid, "SIGKILL");
       };
       let count = 0;
@@ -173,7 +323,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
         }
         return { status: 0, stderr: "", stdout: pid(id) ? "enabled, running (supervisor process " + pid(id) + ")." : "enabled, not running." };
       };`);
-    const simulated = { ...env, NODE_OPTIONS: `--require "${slashes(at("services.cjs"))}"`, TRACE: "1" };
+    const simulated = { ...env, NODE_OPTIONS: `--require "${slashes(at("services.cjs"))}"` };
     const programFile = join(root, "zeros.cjs");
     const service = (verb: "start" | "stop", id: string) => {
       const run = spawnSync(process.execPath, ["-e", `require("node:child_process").spawnSync(${JSON.stringify(join(root, "node.exe"))}, ["", ${JSON.stringify(programFile)}, "host", "service", "${verb}", ${JSON.stringify(at(id))}])`], { env: simulated, encoding: "utf8" });
@@ -182,7 +332,8 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     const running = () => ["a", "b", "c"].filter(id => fs.existsSync(at("service-" + id)) && alive(Number(fs.readFileSync(at("service-" + id), "utf8")))).join("");
     const worker = (...args: string[]) => {
       const run = spawnSync(slot("worker-node"), ["--no-global-search-paths", slot("worker-program"), ...args], { cwd: home, env: simulated, encoding: "utf8", timeout: 200_000, windowsHide: true });
-      return { status: run.status, said: run.stdout + run.stderr };
+      interrupted(run);
+      return { status: run.status, said: run.stdout + run.stderr + read("why") };
     };
     /** As a person types it, in either window. */
     const typed = (way: "cmd" | "powershell", ...args: string[]) => {
@@ -211,7 +362,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       }
     };
     const dieAt = (point: string) => fs.writeFileSync(at("point"), point);
-    const made = { home, base, root, at, slot, pins, old, next, digests, keep, restore, service, running, worker, typed, window, read, end, dieAt, install, second, simulated };
+    const made = { report: () => reportLocks(root, original), home, base, root, at, slot, pins, old, next, digests, keep, restore, service, running, worker, typed, window, read, end, dieAt, install, second, simulated, own, newer };
     computers.push(made);
     return made;
   }
@@ -225,7 +376,12 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     shared.restore();
     return shared;
   };
-  afterEach(() => { for (const { end } of computers) end(); });
+  afterEach(({ task }) => {
+    for (const { end, report } of computers) {
+      if (task.result?.state === "fail") report();
+      end();
+    }
+  });
   afterAll(() => { for (const { home } of computers) fs.rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); });
 
   it("brings the files, starts its worker from copies of its own, and clears those away once all is done", async () => {
@@ -270,13 +426,28 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       pc.restore("cut");
       expect(pc.typed(one, ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
       expect(pc.read("said")).toBe(JSON.stringify(SAY));
-      expect(pc.digests()).toEqual(point === "stopped" ? pc.old : pc.next);
+      expect(pc.digests(), pc.read("why")).toEqual(point === "stopped" ? pc.old : pc.next);
       expect(pc.typed(one, "build-version")).toEqual(["Zeros Alpha 0.4.1-alpha.8", "code 0"]);
       if (point !== "stopped") expect(left(pc.root)).toEqual([waitingFile("restart")]);
       pc.restore("cut");
       expect(pc.typed(other, "uninstall")).toEqual([expect.stringMatching(/^Uninstalled Zeros Alpha\./), "code 0"]);
       expect(fs.readdirSync(pc.base)).toEqual(["kept"]);
     });
+
+  it("answers while another process has the ended worker's number, and finishes with the next command after that", () => {
+    const pc = ready(), lock = join(pc.root, "update.lock");
+    pc.dieAt("6");
+    pc.worker("--exchange-installation");
+    const left = JSON.parse(fs.readFileSync(lock, "utf8")), unfinished = [...pc.next.slice(0, -1), hash(join(pc.root, NAMES.at(-1)!))];
+    expect(unfinished).not.toEqual(pc.next);
+    // This one has run since before the lock was made, so nothing tells it from the owner.
+    fs.writeFileSync(lock, JSON.stringify({ ...left, pid: process.pid, at: Date.now() }));
+    expect(pc.typed("cmd", ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
+    expect([pc.digests(), pc.read("why")]).toEqual([unfinished, expect.stringContaining("Another update or roll-back")]);
+    fs.writeFileSync(lock, JSON.stringify(left));
+    expect(pc.typed("cmd", ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
+    expect(pc.digests()).toEqual(pc.next);
+  });
 
   it.each(["stopped", "3", "before start"])("starts what it stopped, and nothing else, when only the worker is ended at step %s", point => {
     const pc = ready();
@@ -342,6 +513,57 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     fs.rmSync(pc.slot("node.exe"));
     expect(pc.install(pc.second)).toEqual({ status: 0, said: expect.stringMatching(/^Reused /) });
     expect(pc.digests()).toEqual(pc.next);
+  });
+
+  const cut = (pc: ReturnType<typeof ready>, point: string) => {
+    pc.dieAt(point);
+    const { said } = pc.worker("--exchange-installation");
+    expect(pc.read("point"), said).toBe("");
+  };
+  const served = (pc: ReturnType<typeof ready>) => spawnSync(join(pc.root, "node.exe"), ["--no-global-search-paths", join(pc.root, "zeros.cjs"), "host", "relay"], { encoding: "utf8" }).stdout.trim();
+  const NINE = { status: 0, said: expect.stringMatching(/Updated Zeros Alpha 0\.4\.1-alpha\.9\. /) };
+
+  it.each([["1", "node.exe"], ["2", "manager.cjs"], ["3", "zeros-start.exe"], ["4", "NODE-LICENSE"], ["5", "bootstrap.json"], ["6", "zeros.cmd"]] as const)(
+    "is repaired by a newer package when it was cut off at step %s and its %s is lost or damaged", (point, name) => {
+      const pc = ready();
+      cut(pc, point);
+      if (Number(point) % 2) fs.rmSync(pc.slot(name));
+      else fs.writeFileSync(pc.slot(name), "damaged");
+      const between = pc.digests();
+      expect([pc.typed("cmd", ...SAY), pc.digests(), served(pc)]).toEqual([[JSON.stringify(SAY), "code 3"], between, "serving"]);
+      expect(pc.install(pc.newer())).toEqual(NINE);
+      expect([pc.digests(), served(pc)]).toEqual([pc.own(pc.newer()), "serving"]);
+      expect(pc.typed("powershell", "build-version")).toEqual(["Zeros Alpha 0.4.1-alpha.9", "code 0"]);
+      expect(left(pc.root).filter(file => file !== waitingFile("restart"))).toEqual([]);
+      expect(pc.typed("cmd", "uninstall")).toEqual([expect.stringMatching(/^Uninstalled Zeros Alpha\./), "code 0"]);
+      expect(fs.readdirSync(pc.base)).toEqual(["kept"]);
+    });
+
+  it("changes nothing for a newer package while something runs from Node, also from the one that was exchanged already, or when that package is damaged", async () => {
+    const pc = ready(), all = () => fs.readdirSync(pc.root).filter(name => /\.tmp$/.test(name) || NAMES.includes(name)).map(name => [name, hash(join(pc.root, name))]);
+    cut(pc, "3");
+    fs.rmSync(pc.slot("zeros-start.exe"));
+    const between = all(), busy = await pc.window();
+    expect([pc.install(pc.newer()), all()]).toEqual([{ status: 1, said: expect.stringMatching(/^An update of Zeros isn't finished\./) }, between]);
+    await ended(busy);
+    const damaged = pc.at("damaged");
+    fs.cpSync(pc.newer(), damaged, { recursive: true });
+    fs.appendFileSync(join(damaged, "zeros-start.exe"), "x");
+    expect([pc.install(damaged), all()]).toEqual([{ status: 1, said: expect.stringMatching(/^Installation in progress or existing folder unverified\./) }, between]);
+    expect(pc.typed("cmd", ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
+    expect(pc.install(pc.newer())).toEqual(NINE);
+  });
+
+  it.each(["1", "2", "4", "7"])("finishes that repair with the next command after a power cut at its step %s", point => {
+    const pc = ready();
+    cut(pc, "3");
+    fs.rmSync(pc.slot("zeros-start.exe"));
+    pc.dieAt(point);
+    expect(pc.install(pc.newer(), pc.simulated).status).not.toBe(0);
+    expect([pc.read("point"), served(pc)]).toEqual(["", "serving"]);
+    expect(pc.typed("cmd", ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
+    expect([pc.digests(), left(pc.root).filter(file => file !== waitingFile("restart"))], pc.read("why")).toEqual([pc.own(pc.newer()), []]);
+    expect(pc.install(pc.newer())).toEqual(NINE);
   });
 
   it.each(["hangs", "leaves"] as const)("stops no service and changes nothing for a version that %s in its trial", tried => {

@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { AccountSessionsGroup } from "../account-sessions-group";
+import { AccountSessionsGroup, requestAccountSessions } from "../account-sessions-group";
 import { controlPlane, ControlPlaneError, type AccountSession } from "../../team/control-plane";
 
 vi.mock("../../team/control-plane", async (importOriginal) => ({
@@ -229,5 +229,28 @@ it("keeps native sign-out available offline and refreshes after a partially fail
     expect(read).toHaveBeenCalledTimes(3);
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it("opens a sign-in notification at the sessions list and refreshes the same account", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const scroll = vi.fn();
+  const sessions = [row("here", "Mac", true)];
+  vi.mocked(controlPlane.listAccountSessions).mockResolvedValueOnce({ sessions })
+    .mockResolvedValueOnce({ sessions: [...sessions, row("away", "Studio")] });
+  try {
+    await act(() => root.render(createElement(AccountSessionsGroup, {
+      active: true, sessionKey: "notice", signOut: vi.fn(), signOutEverywhere: vi.fn(),
+    })));
+    const group = host.querySelector<HTMLElement>('[aria-label="Sessions and devices"]')!;
+    group.scrollIntoView = scroll;
+    await act(() => requestAccountSessions("notice"));
+    expect(scroll).toHaveBeenCalledOnce();
+    expect(host.textContent).toContain("Studio");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
   }
 });

@@ -5,6 +5,8 @@ const day = (now: number) => Math.floor(now / 86400000);
 export const untilReset = (now: number) => (day(now) + 1) * 86400000 - now;
 export type Ledger = {
   day: number;
+  /** Closed days only. Older daily ledgers start with no carry. */
+  previous?: { messages: number; bytes: number };
   seq: number;
   messages: number;
   bytes: number;
@@ -49,6 +51,14 @@ function reconcile(l: Ledger, p: Progress) {
     bytes: l.bytes - l.reservedBytes + p.bytes,
     reservedMessages: 0,
     reservedBytes: 0,
+  };
+}
+/** A live reservation includes unused capacity. Never report that capacity as traffic. */
+export function lifetime(row: Ledger, progress?: Progress) {
+  const actual = progress ? reconcile(row, progress) : row;
+  return {
+    messages: (row.previous?.messages ?? 0) + actual.messages,
+    bytes: (row.previous?.bytes ?? 0) + actual.bytes,
   };
 }
 // Called only for a new host socket. A hibernation wake keeps the original
@@ -109,7 +119,7 @@ export function charge(
   const l = row ?? fresh(now, 0);
   const spent = reconcile(l, p);
   if (day(now) < l.day) throw Error("clock reversed");
-  const base = day(now) > l.day ? fresh(now, l.seq) : spent;
+  const base = day(now) > l.day ? { ...fresh(now, l.seq), previous: lifetime(spent) } : spent;
   if (!continueCounting && (base.messages >= dailyMessages || base.bytes + length > dailyBytes))
     return false;
   if (
@@ -152,6 +162,21 @@ export const rateLimits = {
   bulk: { messages: 50, burst: 200, bytes: 2 ** 21, capacity: 2 ** 23 },
   control: { messages: 20, burst: 40, bytes: 65536, capacity: 65536 },
 };
+/** What a computer may send to this many devices: five messages a second for each, and never less than the usual. */
+export function hostBulk(devices: number) {
+  const messages = Math.max(rateLimits.bulk.messages, 5 * devices);
+  return { ...rateLimits.bulk, messages, burst: 4 * messages };
+}
+const half = 30_000;
+/** The most devices in this half minute, and in the one before it. */
+export type Devices = { since: number; most: number; before: number };
+export const elapsed = (d: Devices, now: number) => now - d.since >= half;
+/**
+ * A device that left counts for half a minute more. The computer hears of it a moment later, and what it sent
+ * until then must not end the others' streams.
+ */
+export const counted = (d: Devices, count: number, now: number): Devices =>
+  elapsed(d, now) ? { since: now, most: count, before: d.most } : { ...d, most: Math.max(d.most, count) };
 export type Bucket = { at: number; messages: number; bytes: number };
 export type Lane = keyof typeof rateLimits;
 export function buckets(now: number, cold = false) {
@@ -165,9 +190,8 @@ export function buckets(now: number, cold = false) {
   }
   return { control: make("control"), bulk: make("bulk") };
 }
-export function spend(bucket: Bucket, lane: Lane, now: number, size: number) {
+export function spend(bucket: Bucket, lane: Lane, now: number, size: number, limit = rateLimits[lane]) {
   const dt = Math.max(0, now - bucket.at) / 1000;
-  const limit = rateLimits[lane];
   bucket.at = Math.max(now, bucket.at);
   bucket.bytes = Math.min(limit.capacity, bucket.bytes + dt * limit.bytes);
   bucket.messages = Math.min(

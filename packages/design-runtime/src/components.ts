@@ -5,7 +5,7 @@ import { parse, parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import postcss, { type AtRule } from "postcss";
 import { sharedDesignParse } from "./shared-parse";
 
-import { applyDesignPartStyleOverrides, assertDesignComponentDefinitionIdentities, designInstanceRootBody, designPartStyleOverrides, DESIGN_PART_STYLE_ATTRIBUTE_PREFIX,
+import { applyDesignPartStyleOverrides, assertDesignComponentDefinitionIdentities, designInstanceRootBody, designPartStyleOverrides, DESIGN_PART_STYLE_ATTRIBUTE_PREFIX, isDesignTextLink,
   rebaseDesignCssReferences, rebaseDesignHtmlReferences } from "@zeros/design-web";
 import { DESIGN_SLOT_ATTRIBUTE, designComponentBodySlotShape, designInstanceSlottedLayers, designSlotOptionElement, isDesignSlotName,
   withDesignSlotOptions } from "@zeros/design-web/component-slots";
@@ -467,7 +467,8 @@ function analyzeDefinition(name: string, registered: string | undefined, source:
         ["href", "src", "action", "poster"].includes(attribute.name) &&
         (attribute.value.startsWith("/") ||
           attribute.value.startsWith("//") ||
-          /^[a-z][a-z0-9+.-]*:/i.test(attribute.value)),
+          /^[a-z][a-z0-9+.-]*:/i.test(attribute.value)) &&
+        !isDesignTextLink(element, attribute),
     ),
   );
   if (externalReference) {

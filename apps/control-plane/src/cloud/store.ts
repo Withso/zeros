@@ -97,6 +97,8 @@ type HistoryInput = {
   messages?: { chatId: string; rows: readonly CloudV2MessageRow[]; replace?: true | undefined; historyState?: CloudV2HistoryState | undefined; digest?: string | undefined } | undefined;
 };
 export type CloudV2WorkerSession = CloudV2Workspace & {
+  /** Only for a running worker's hello. A delayed refusal may not replace another boot. */
+  observedBootId?: string;
   /** Internal fence for the configuration read begun at hello. */
   startGeneration?: string;
   accessEpoch: string; loginRevision: string; executionMode?: "legacy" | "prepared" | "active";
@@ -261,9 +263,11 @@ function unrestoredSubmodules(value: unknown): CloudV2UnrestoredSubmodule[] {
   });
 }
 
-export type CloudV2TokenDelivery = { state: CloudV2WorkspaceState; sandboxId: string; stopGeneration: string; first?: { portKeyVersion: number } };
+export type CloudV2TokenDelivery = { state: CloudV2WorkspaceState; sandboxId: string; stopGeneration: string; creationRuntimeSha256?: string; first?: { portKeyVersion: number } };
 export type CloudV2LifecycleWorkspace = CloudV2Workspace & {
   startRequestedAt?: number; priorStopAt?: number;
+  /** This claim follows an earlier sign-in attempt on the same start. */
+  workerTokenIssued?: true;
   /** C4B: the recorded unrestored submodules, with their places: a later start puts their held parts back. */
   submodulesUnrestored?: CloudV2UnrestoredSubmodule[];
   /** C4: the submodules it fetched (its 'fetch' rows); absent when none, so its checkouts need no query for them. */
@@ -1774,14 +1778,15 @@ export class CloudV2Store {
     return Boolean(result.rowCount);
   }
 
-  /** Refusing a runtime must not retire the workspace's current boot. */
+  /** Capture the current boot so a refusal can never retire its successor. */
   async workerHelloIdentity(token: string): Promise<CloudV2WorkerSession | null> {
-    const { rows } = await withSystemStatement<Row & { execution_mode: "legacy" | "prepared" | "active"; execution_transition_id: string | null; recovery_attempt_id: string | null; access_epoch: string; login_revision: string }>(this.pool,
-      sql`SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, execution_transition_id, recovery_attempt_id, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
+    const { rows } = await withSystemStatement<Row & { worker_boot_id: string | null; execution_mode: "legacy" | "prepared" | "active"; execution_transition_id: string | null; recovery_attempt_id: string | null; access_epoch: string; login_revision: string }>(this.pool,
+      sql`SELECT ${WORKSPACE_COLUMNS_SQL}, worker_boot_id, execution_mode, execution_transition_id, recovery_attempt_id, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
        WHERE worker_token_hash=decode(${SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[a-f0-9]{64}$/)}, 'hex')
          AND state IN ('creating','starting','running') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`);
     const row = rows[0];
     return row ? { ...workspace(row), accessEpoch: row.access_epoch, loginRevision: row.login_revision, executionMode: row.execution_mode,
+      ...(row.state === "running" && row.worker_boot_id ? { observedBootId: row.worker_boot_id } : {}),
       ...(row.recovery_attempt_id ? { recoveryAttemptId: row.recovery_attempt_id } : {}),
       ...(row.execution_transition_id ? { executionTransitionId: row.execution_transition_id } : {}) } : null;
   }
@@ -1867,11 +1872,26 @@ export class CloudV2Store {
 
   /** A starting workspace whose worker hello was refused for its runtime: the
    * lifecycle steps it now and installs the pin instead of keeping that runtime. */
-  async refuseWorkerRuntime(token: string): Promise<void> {
+  async refuseWorkerRuntime(token: string, restart?: { bootId: string; sha256: string }): Promise<void> {
+    if (restart) {
+      // A reboot of the service or VM reuses the credential. Retire only the exact
+      // still-running release we saw before checking its eligibility. Deliver a fresh
+      // credential and the channel pin through the ordinary lifecycle.
+      await withSystemTx(this.pool, tx => tx.query(`WITH refused AS (UPDATE cloud_v2_workspaces w
+          SET state='starting', updated_at=clock_timestamp(), attempts=0, next_attempt_at=clock_timestamp(),
+            worker_boot_id=NULL, worker_token_hash=NULL, worker_refusal_code=NULL, worker_refused_at=NULL,
+            error_code='worker_runtime_mismatch'
+          WHERE worker_token_hash=$1 AND state='running' AND worker_boot_id=$2 AND worker_runtime_boot_id=$2
+            AND worker_runtime_sha256=$3 AND execution_transition_id IS NULL AND recovery_attempt_id IS NULL
+            AND boat_sandbox_id IS NOT NULL AND ${LIVE_ACCESS} RETURNING id)
+        SELECT pg_notify('zeros_cloud_v2_lifecycle', '') WHERE EXISTS (SELECT 1 FROM refused)`,
+      [hashCloudV2Token(token), restart.bootId, restart.sha256]));
+      return;
+    }
     await withSystemTx(this.pool, tx => tx.query(`WITH refused AS (UPDATE cloud_v2_workspaces
         SET error_code='worker_runtime_mismatch', next_attempt_at=clock_timestamp()
-        WHERE worker_token_hash=$1 AND state='starting' AND worker_boot_id IS NULL
-          AND error_code IS DISTINCT FROM 'worker_runtime_mismatch' RETURNING id)
+        WHERE worker_token_hash=$1 AND (state='starting' OR (state='creating' AND worker_runtime_sha256 IS NOT NULL))
+          AND worker_boot_id IS NULL AND error_code IS DISTINCT FROM 'worker_runtime_mismatch' RETURNING id)
       SELECT pg_notify('zeros_cloud_v2_lifecycle', '') FROM refused`, [hashCloudV2Token(token)]));
   }
 
@@ -2264,17 +2284,17 @@ export class CloudV2Store {
    * record, holds the workspace's key until it commits, and never makes a claim pass the workspace by. */
   async claimPending(limit: number, leaseMs: number, excludeIds: readonly string[] = [],
     states: readonly CloudV2WorkspaceState[] = ["creating", "starting", "stopping", "deleting"]): Promise<(CloudV2LifecycleWorkspace & { attempts: number })[]> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<LifecycleRow & { attempts: number }>(
+    const { rows } = await withSystemTx(this.pool, tx => tx.query<LifecycleRow & { attempts: number; issued: boolean }>(
       `WITH claimed AS MATERIALIZED (
          SELECT id ${cloudV2ClaimableWorkspaces(sql`$4::text[]`, sql`$3::uuid[]`).text}
          ORDER BY coalesce(next_attempt_at, updated_at) LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED)
        UPDATE cloud_v2_workspaces w SET attempts = w.attempts + 1,
          next_attempt_at = clock_timestamp() + make_interval(secs => $2::double precision / 1000)
        FROM claimed WHERE w.id = claimed.id
-       RETURNING ${LIFECYCLE_COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, w.attempts, ${lifecycleSubmodules("w")}`,
+       RETURNING ${LIFECYCLE_COLUMNS.replace(/\b(\w+)\b/g, "w.$1")}, w.attempts, w.worker_token_hash IS NOT NULL AS issued, ${lifecycleSubmodules("w")}`,
       [limit, leaseMs, excludeIds, states],
     ));
-    return rows.map(row => ({ ...lifecycleWorkspace(row), attempts: row.attempts }));
+    return rows.map(row => ({ ...lifecycleWorkspace(row), attempts: row.attempts, ...(row.issued && { workerTokenIssued: true as const }) }));
   }
 
   async leasesDue(before: Date, limit = 4): Promise<CloudV2Workspace[]> {
@@ -3077,18 +3097,21 @@ export class CloudV2Store {
   }
 
   /** Replaces the worker credential; the plaintext goes only to the VM. `first`: only for a start that has none yet, on a
-   * machine whose stored address is sealed with that key. */
+   * machine whose stored address is sealed with that key.
+   * On creation, pair a selected installed digest with the new credential. Only
+   * worker_runtime_boot_id, recorded at successful hello, proves that it ran. */
   async rotateWorkerToken(id: string): Promise<string>;
   async rotateWorkerToken(id: string, delivery: CloudV2TokenDelivery): Promise<string | null>;
   async rotateWorkerToken(id: string, delivery?: CloudV2TokenDelivery): Promise<string | null> {
     const worker = newCloudV2Token("worker");
     const changed = await withSystemTx(this.pool, tx => tx.query(
-      `UPDATE cloud_v2_workspaces w SET worker_token_hash = $2, worker_boot_id = NULL, worker_refusal_code=NULL, worker_refused_at=NULL
+      `UPDATE cloud_v2_workspaces w SET worker_token_hash = $2, worker_boot_id = NULL, worker_refusal_code=NULL, worker_refused_at=NULL,
+         worker_runtime_sha256=CASE WHEN state='creating' THEN $7::text ELSE worker_runtime_sha256 END
        WHERE id = $1 AND state IN ('creating','starting','running') AND ${LIVE_ACCESS}
          AND ($3::text IS NULL OR (state=$3 AND state IN ('creating','starting') AND boat_sandbox_id=$4
            AND stop_generation=$5::bigint AND worker_boot_id IS NULL
            AND ($6::int IS NULL OR worker_token_hash IS NULL AND worker_route_url IS NOT NULL AND worker_port_token->>'keyVersion'=$6::text)))`,
-      [id, worker.hash, delivery?.state ?? null, delivery?.sandboxId ?? null, delivery?.stopGeneration ?? null, delivery?.first?.portKeyVersion ?? null],
+      [id, worker.hash, delivery?.state ?? null, delivery?.sandboxId ?? null, delivery?.stopGeneration ?? null, delivery?.first?.portKeyVersion ?? null, delivery?.creationRuntimeSha256 ?? null],
     ));
     if (!changed.rowCount) { if (delivery) return null; throw notFound(); }
     return worker.token;
@@ -3098,6 +3121,17 @@ export class CloudV2Store {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ revision: string }>(
       "SELECT login_revision::text AS revision FROM cloud_v2_workspaces WHERE id=$1 AND state<>'deleted'", [id]));
     return rows[0]?.revision ?? null;
+  }
+
+  /** Check the same unbound sign-in before and after the read at Boat. Only an
+   * idle poll may move forward, never a claim, refusal or a newer delivery. */
+  async missingWorkerHello(id: string, sandboxId: string, tokenHash: Buffer, advance: boolean): Promise<boolean> {
+    const waiting = `WHERE id=$1 AND boat_sandbox_id=$2 AND worker_token_hash=$3 AND worker_boot_id IS NULL
+      AND state IN ('creating','starting') AND attempts=0 AND next_attempt_at>clock_timestamp()`;
+    const result = await withSystemTx(this.pool, tx => tx.query(advance
+      ? `UPDATE cloud_v2_workspaces SET next_attempt_at=clock_timestamp() ${waiting}`
+      : `SELECT 1 FROM cloud_v2_workspaces ${waiting}`, [id, sandboxId, tokenHash]));
+    return result.rowCount === 1;
   }
 
   /** The image a new or replacement VM for this workspace boots, by its

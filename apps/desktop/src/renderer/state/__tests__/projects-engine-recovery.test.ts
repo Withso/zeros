@@ -31,6 +31,18 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("native project recovery after an empty renderer cache", () => {
+  it("uses the registered slug after add, explicit adoption and startup", async () => {
+    const registered = { ...local, canonicalId: "second", repoSlug: "api-2", originRevision: 0 };
+    mocks.upsert.mockResolvedValueOnce(registered);
+    upsertProject({ repoRoot: local.repoRoot, repoSlug: "api" });
+    await Promise.resolve();
+    expect(loadProjects()[0].repoSlug).toBe("api-2");
+    expect(upsertProject({ repoRoot: local.repoRoot, repoSlug: "api" }).repoSlug).toBe("api-2");
+    mocks.read.mockResolvedValue([{ ...registered, repoSlug: "api-3" }]);
+    await syncProjectsToEngine();
+    expect(loadProjects()[0].repoSlug).toBe("api-3");
+  });
+
   it("remembers the registration of a linked project through removal", async () => {
     mocks.upsert.mockResolvedValueOnce(local);
     const project = upsertProject({ repoRoot: "/link" });

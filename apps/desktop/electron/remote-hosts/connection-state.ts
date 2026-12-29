@@ -20,6 +20,7 @@ export type RemoteHostConnectionState =
   | "unreachable"
   /** The Relay room's daily allowance is used. It returns at 00:00 UTC; a Connect before `retryAt` doesn't dial. */
   | "relay-allowance-used"
+  | "relay-full"
   | "ssh-key-changed"
   | "device-key-changed"
   | "host-not-running"
@@ -65,6 +66,7 @@ const ACCESS_ENDED: Readonly<Record<RemoteAccessEndedReason, RemoteHostConnectio
 export function remoteHostStateOf(evidence: RemoteHostEvidence, context: RemoteHostContext): RemoteHostStateReading {
   switch (evidence.kind) {
     case "relay-notice":
+      if (evidence.code === "full") return { state: "relay-full", cause: "relay-full" };
       if (evidence.code === "quota-daily") {
         const { resetIn } = evidence;
         return { state: "relay-allowance-used", cause: "relay-quota-daily", ...(resetIn === undefined ? {} : { resetIn }) };

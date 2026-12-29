@@ -51,6 +51,19 @@ describe("chat title credentials", () => {
 });
 
 describe("database authority configuration", () => {
+  it.each(["development", "alpha", "production"])("controls plan operations independently of plan enforcement in %s", channel => {
+    const env = { ...baseEnv(), RAILWAY_ENVIRONMENT_NAME: channel };
+    expect(loadConfig(env).organizationPlanOps).toBe(channel !== "production");
+    expect(loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: "true" })).toMatchObject({
+      organizationPlanOps: true, organizationPlans: false,
+    });
+    expect(loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: "false", ORGANIZATION_PLANS_ENABLED: "true" }))
+      .toMatchObject({ organizationPlanOps: false, organizationPlans: true });
+    for (const word of ["", "yes", "1", "TRUE", " true "]) {
+      expect(() => loadConfig({ ...env, ORGANIZATION_PLAN_OPS_ENABLED: word })).toThrow(/ORGANIZATION_PLAN_OPS_ENABLED/);
+    }
+  });
+
   it("requires explicit opt-in for organization plans", () => {
     expect(loadConfig(baseEnv()).organizationPlans).toBe(false);
     expect(loadConfig({ ...baseEnv(), ORGANIZATION_PLANS_ENABLED: "true" }).organizationPlans).toBe(true);
@@ -88,6 +101,12 @@ describe("database authority configuration", () => {
   });
 
 
+
+  it("sends sign-in messages only when enabled", () => {
+    expect(loadConfig(baseEnv()).signInNotices).toBe(false);
+    expect(loadConfig({ ...baseEnv(), SIGN_IN_NOTICES: "on" }).signInNotices).toBe(true);
+    expect(() => loadConfig({ ...baseEnv(), SIGN_IN_NOTICES: "true" })).toThrow();
+  });
 
   it("keeps session verdicts off unless AUTH_SESSION_VERDICTS is off, shadow or on", () => {
     expect(loadConfig(baseEnv()).sessionVerdicts).toBe("off");
@@ -907,6 +926,13 @@ describe("Railway deployment environment isolation", () => {
 describe("enrolled hosts", () => {
   const secret = "ab".repeat(32), dev = { ...baseEnv(), REMOTE_MACHINES_ENABLED: "on", REMOTE_DIRECTORY_SECRETS: `1:${secret}, 2:${"cd".repeat(32)}` };
 
+  it("keeps personal enrollment at its original limit until many devices are enabled", () => {
+    expect(loadConfig(dev).remoteMachines).not.toHaveProperty("manyDevices");
+    expect(loadConfig({ ...dev, MANY_DEVICES: "1" }).remoteMachines).not.toHaveProperty("manyDevices");
+    expect(loadConfig({ ...dev, REMOTE_MANY_DEVICES: "1" }).remoteMachines).toHaveProperty("manyDevices", true);
+    expect(loadConfig({ ...dev, REMOTE_MANY_DEVICES: "0" }).remoteMachines).not.toHaveProperty("manyDevices");
+  });
+
   it("are off unless turned on, with a signing secret", () => {
     expect(loadConfig(baseEnv()).remoteMachines).toBeUndefined();
     expect(loadConfig({ ...baseEnv(), REMOTE_DIRECTORY_SECRETS: `1:${secret}` }).remoteMachines).toBeUndefined();
@@ -927,6 +953,8 @@ describe("enrolled hosts", () => {
     const alpha = { ...dev, RAILWAY_ENVIRONMENT_NAME: channel }, next = "ef".repeat(32);
     const relay = (REMOTE_RELAY_SECRET: string) => loadConfig({ ...alpha, REMOTE_RELAY_SECRET }).remoteMachines?.relaySecrets?.map(row => [row.sequence, row.secret.toString("hex")]);
     expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines?.secrets).toHaveLength(2);
+    expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines).not.toHaveProperty("countUsage");
+    expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret, REMOTE_USAGE_ENABLED: "on" }).remoteMachines).toHaveProperty("countUsage", true);
     expect(relay(secret)).toEqual([[1, secret]]);
     expect(relay(`1:${secret}`)).toEqual([[1, secret]]);
     // A secret taken out of use may go, the first one never: it names every account to the Relay.
