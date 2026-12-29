@@ -42,8 +42,9 @@ export function candidate(root: string, file: ExchangeFile): string {
   return path;
 }
 
-/** Run privately, before replacing anything. An older program that just exits successfully is not a successful trial. */
-export function tryInstallation(root: string, files: ExchangeFile[], versions: number[], limit = 60_000): void {
+/** Run privately, before replacing anything. An older program that just exits successfully is not a successful trial.
+ * `target`: the version whose files these are. It needn't be installed itself. */
+export function tryInstallation(root: string, files: ExchangeFile[], versions: number[], limit = 60_000, target = versions.at(-1)): void {
   const paths = new Map(files.map(file => [file.name, candidate(root, file)]));
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/^NODE_(OPTIONS|PATH|COMPILE_CACHE)$/i.test(key)) delete env[key];
@@ -51,7 +52,7 @@ export function tryInstallation(root: string, files: ExchangeFile[], versions: n
   const temp = mkdtempSync(join(tmpdir(), "zeros-trial-"));
   let result;
   try {
-    result = spawnSync(paths.get(runtime)!, ["--no-global-search-paths", paths.get(program)!, "--try-installation"], {
+    result = spawnSync(paths.get(runtime)!, ["--no-global-search-paths", paths.get(program)!, "--try-installation", String(target)], {
       cwd: root, encoding: "utf8", timeout: limit, killSignal: "SIGKILL", maxBuffer: 64 * 1024, windowsHide: true,
       env: { ...env, TMPDIR: temp, TMP: temp, TEMP: temp },
     });
@@ -110,10 +111,9 @@ export function prepareWindowsWorker(root: string, files: ExchangeFile[], availa
   return [node!, manager!];
 }
 
-/** While the new Node still waits, whatever runs from it or from the installed one is in the way. */
+/** Before Node is exchanged, whatever runs from the installed one or from the one that waits is in the way. */
 export function windowsNodeInUse(root: string, patience?: number) {
-  const next = join(root, waitingFile(runtime));
-  if (process.platform === "win32" && lstatSync(next, { throwIfNoEntry: false })) beforeWindowsExchange([join(root, runtime), next], patience);
+  beforeWindowsExchange([runtime, waitingFile(runtime)].map(name => join(root, name)).filter(file => lstatSync(file, { throwIfNoEntry: false })), patience);
 }
 
 /** Called with the update lock. As long as the last rename is outstanding
@@ -145,7 +145,7 @@ export function exchangeInstallation({ root, files, versions, target = versions.
   const bridge = Buffer.from(transitionFile(process.platform, before, after, target));
   const present = (name: string) => digest(readFileSync(join(root, name)));
   owned();
-  tryInstallation(root, files, versions);
+  tryInstallation(root, files, versions, undefined, target);
   const move = (slot: string, target: string) => {
     owned();
     replace(join(root, waitingFile(slot)), join(root, target));
@@ -158,7 +158,7 @@ export function exchangeInstallation({ root, files, versions, target = versions.
   if (process.platform === "win32") {
     prepareWindowsWorker(root, files);
     // Also what a trial left behind. Nothing has changed until here.
-    windowsNodeInUse(root, patience);
+    if (lstatSync(join(root, waitingFile(runtime)), { throwIfNoEntry: false })) windowsNodeInUse(root, patience);
   }
   if (present(start) !== digest(bridge)) {
     if (present(runtime) !== before.node || present("zeros.cjs") !== before.program) throw Error("Installation changed.");
@@ -227,10 +227,11 @@ export async function stageExchange(root: string, files: ExchangeFile[], release
 export function interruptedExchange(start: string) {
   const windows = /^rem zeros-exchange ([1-9][0-9]*) *$/m.exec(start);
   if (windows && Number.isSafeInteger(Number(windows[1]))) {
-    const [node, program] = [...start.matchAll(/^call :verify "[^"]+" ([0-9a-f]{64}) [0-9a-f]{64} /gm)];
-    if (node && program) return { target: Number(windows[1]), before: { node: node[1]!, program: program[1]! } };
+    const [node, program] = [...start.matchAll(/^call :verify "[^"]+" ([0-9a-f]{64}) ([0-9a-f]{64}) /gm)];
+    if (node && program) return { target: Number(windows[1]), before: { node: node[1]!, program: program[1]! }, after: { node: node[2]!, program: program[2]! } };
   }
   const match = /^# zeros-exchange ([1-9][0-9]*) ([0-9a-f]{64}) ([0-9a-f]{64})$/m.exec(start);
-  if (!match || !Number.isSafeInteger(Number(match[1]))) return null;
-  return { target: Number(match[1]), before: { node: match[2]!, program: match[3]! } };
+  const next = /^verify "\$base\/node" "[0-9a-f]{64}" ([0-9a-f]{64}) && verify "\$base\/zeros\.cjs" "[0-9a-f]{64}" ([0-9a-f]{64}) /m.exec(start);
+  if (!match || !next || !Number.isSafeInteger(Number(match[1]))) return null;
+  return { target: Number(match[1]), before: { node: match[2]!, program: match[3]! }, after: { node: next[1]!, program: next[2]! } };
 }

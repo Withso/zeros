@@ -42,6 +42,7 @@ const EnvSchema = z.object({
   DATABASE_LISTEN_URL: z.string().min(1).optional(),
   DATABASE_MIGRATION_URL: z.string().min(1).optional(),
   DATABASE_MIGRATION_ROLE: z.string().min(1).optional(),
+  ORGANIZATION_PLAN_OPS_ENABLED: z.enum(["true", "false"]).optional(),
   DATABASE_MIGRATIONS_ON_BOOT: z.enum(["true", "false"]).default("true"),
   DATABASE_MAINTENANCE_MODE: z.enum(["true", "false"]).default("false"),
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(6),
@@ -274,6 +275,7 @@ export type Config = {
   databaseMigrationsOnBoot?: boolean;
   databasePoolMax?: number;
   organizationPlans?: boolean;
+  organizationPlanOps?: boolean;
   /** Combined preserves existing deployments; dedicated workers and realtime
    * replicas scale independently. */
   processRole?: "api" | "worker" | "realtime" | "combined";
@@ -329,7 +331,7 @@ export type Config = {
    * The first one names each account to the Relay for good, so that a new one moves nobody's rooms.
    * `paused`: on, but nobody connects, as if a platform owner had paused it (remote-hosts/pause.ts).
    * `everyone` (REMOTE_MACHINES_FOR): not only staff may use them (remote-hosts/staff.ts). */
-  remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true };
+  remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true; manyDevices?: true };
   /** A Zeros Dev preview whose enrolled hosts reach GitHub through Zeros Internal (remote-hosts/preview-github.ts). */
   previewGithub?: { id: string; proof: string; appId: number; clientId: string };
   isProduction: boolean;
@@ -1484,7 +1486,7 @@ function loadRemoteMachines(env: NodeJS.ProcessEnv, channel: Config["deploymentC
   if (enabled === "off") return undefined;
   const whom = env.REMOTE_MACHINES_FOR?.trim().toLowerCase() || "staff";
   if (whom !== "staff" && whom !== "everyone") throw new Error("Invalid environment: REMOTE_MACHINES_FOR must be staff or everyone");
-  const relay = env.REMOTE_RELAY_SECRET?.trim(), said = { ...(enabled === "paused" && { paused: true as const }), ...(whom === "everyone" && { everyone: true as const }) };
+  const relay = env.REMOTE_RELAY_SECRET?.trim(), said = { ...(env.REMOTE_MANY_DEVICES === "1" && { manyDevices: true as const }), ...(enabled === "paused" && { paused: true as const }), ...(whom === "everyone" && { everyone: true as const }) };
   if (channel === "development" && relay !== undefined) throw new Error("Invalid environment: REMOTE_RELAY_SECRET is for Alpha and Production only");
   const relaySecrets = channel === "development" ? undefined : loadRelaySecrets(relay ?? "");
   const configured = env.REMOTE_DIRECTORY_SECRETS?.trim();
@@ -1603,6 +1605,8 @@ export function loadConfig(
     ...(migrationRole ? {databaseMigrationRole: migrationRole} : {}),
     databaseMigrationsOnBoot: e.DATABASE_MIGRATIONS_ON_BOOT === "true",
     databasePoolMax: e.DATABASE_POOL_MAX,
+    organizationPlanOps: e.ORGANIZATION_PLAN_OPS_ENABLED === undefined
+      ? deploymentChannel !== "production" : e.ORGANIZATION_PLAN_OPS_ENABLED === "true",
     organizationPlans: readOrganizationPlans(env.ORGANIZATION_PLANS_ENABLED),
     processRole: e.CONTROL_PLANE_PROCESS_ROLE,
     shutdownDrainMs: e.CONTROL_PLANE_DRAIN_SECONDS * 1_000,

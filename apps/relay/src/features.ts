@@ -6,6 +6,7 @@ const allowed = {
   "split-rates": ["/host", "/stream"],
   slow: ["/host", "/stream"],
   recovery: ["/host"],
+  many: ["/host", "/stream"],
 } as const satisfies Record<string, readonly string[]>;
 export type Feature = keyof typeof allowed;
 
