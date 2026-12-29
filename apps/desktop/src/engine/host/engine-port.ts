@@ -29,6 +29,7 @@ import { branchChange, observeBranches, rememberBranches } from "./observed-bran
 import { changeOwnedRef, isRefChange } from "./checkout-refs";
 import { changeFile } from "./checkout-files";
 import { branchOrigins, sharedGitDir } from "./branch-origins";
+import { CheckoutLists } from "./checkout-lists";
 import { branchKnown, branchStart, bufferContent, digestAt, openedAt, readCheckout, readDiff, regularPath, stageArguments, takeRoom, textAt, trackedFiles, type CheckoutContent, type ShownNames } from "./checkout";
 import type { ContinuedHere, SeenWorkspaces } from "./adapter";
 import { commitEverything, publishFacts, type PublishCommit, type PublishFacts } from "./publish-request";
@@ -182,6 +183,7 @@ const chatWorkspaceId = (chatId: string) => {
  * and a gateway for the providers' own sessions.
  */
 export class RealHostEnginePort implements HostEnginePort {
+  private readonly checkoutLists = new CheckoutLists();
   readonly provider: FixtureProvider;
   readonly scriptDetector?: HostSessionsOptions["tripwire"];
   /** Edits the provider asked for and the host has not decided yet, by provider request id. */
@@ -1175,7 +1177,7 @@ export class RealHostEnginePort implements HostEnginePort {
       moved();
       return false;
     };
-    if (!current()) return null;
+    if (!index || !current()) return null;
     const untracked = seesNewFiles ?? (() => !!controllerId && this.repositories.permitsUntracked(controllerId));
     const allowed = untracked();
     const result = await readCheckout(proof.path, request, current, openedAt, async () => {
@@ -1185,7 +1187,7 @@ export class RealHostEnginePort implements HostEnginePort {
     }, () => {
       const workspaceId = hostWorkspaceId(nativeWorkspaceId);
       return workspaceId ? this.repositories.refs.stashes({ workspaceId, repositoryId }) : new Set<string>();
-    }, this.shown(proof.path, repositoryId, seen), allowed, getWorkspaceById(nativeWorkspaceId)?.baseBranch);
+    }, { cache: this.checkoutLists, version: index }, this.shown(proof.path, repositoryId, seen), allowed, getWorkspaceById(nativeWorkspaceId)?.baseBranch);
     return this.stillOwned(proof) && current() && (!allowed || untracked()) ? result : null;
   }
 

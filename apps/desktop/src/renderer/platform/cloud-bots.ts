@@ -54,6 +54,8 @@ const history = z.object({
   proRequired: z.boolean().optional(),
   messages: z.array(message).max(100), nextAfter: revision.nullable(), queue: z.array(queueItem), lifecycle, activity,
   recovery: z.enum(["restart", "replace"]).nullable().default(null), ...outcome,
+  // The latest try of the owner's last message, when it can be asked for again. An older service doesn't say, which isn't the same as none.
+  retryMessageId: uuid.nullish(),
 });
 const receipt = z.object({ id: uuid, ordinal: revision, sentAt: time });
 const accepted = z.object({ receipt: receipt.optional(), queued: queueItem.optional() })
@@ -115,6 +117,10 @@ export async function getBotMessages(org: string, id: string, after = 0, signal?
 /** The key belongs to the text and the model: repeated with another one, the service refuses it. */
 export async function sendBotMessage(org: string, id: string, text: string, key: string, chosen?: BotChoice, signal?: AbortSignal) {
   return cloudAccountRequest(`${path(org, id)}/messages`, accepted, write({ text, ...named(chosen) }, "POST", key), { signal });
+}
+/** Asks for the named try again, as it was sent. The service takes it once: repeated, it gives the same receipt. */
+export async function retryBotMessage(org: string, id: string, messageId: string) {
+  return (await cloudAccountRequest(`${path(org, id)}/messages/${uuid.parse(messageId)}/retry`, z.object({ receipt }), write({}))).receipt;
 }
 export async function getBotFile(org: string, id: string, fileId: string, signal?: AbortSignal) {
   return cloudAccountRequest(`${path(org, id)}/messages/${uuid.parse(fileId)}/file`,

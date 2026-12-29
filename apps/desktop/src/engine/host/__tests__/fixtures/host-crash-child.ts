@@ -27,8 +27,9 @@ const ENGINE_POINTS: Record<string, string> = {
   // The journal says so; the workspace isn't archived yet.
   "archive-removed": "BEFORE DELETE ON workspace_lifecycle_journal WHEN OLD.operation = 'archive'",
   "restore-noted": "BEFORE INSERT ON workspace_lifecycle_journal WHEN NEW.operation = 'restore'",
-  // The folder is back; the journal doesn't say so yet.
-  "restore-prepared": "BEFORE UPDATE ON workspace_lifecycle_journal WHEN OLD.operation = 'restore' AND OLD.phase = 'prepared'",
+  "restore-before-add": "BEFORE UPDATE ON workspace_lifecycle_journal WHEN OLD.operation = 'restore' AND OLD.phase = 'prepared' AND NEW.phase = 'prepared'",
+  // Git already created the folder when the journal advances to worktree-created.
+  "restore-prepared": "BEFORE UPDATE ON workspace_lifecycle_journal WHEN OLD.operation = 'restore' AND OLD.phase = 'prepared' AND NEW.phase = 'worktree-created'",
   "restore-worktree-created": "BEFORE UPDATE ON workspace_lifecycle_journal WHEN OLD.operation = 'restore' AND OLD.phase = 'worktree-created'",
   "restore-work-applied": "BEFORE DELETE ON workspace_lifecycle_journal WHEN OLD.operation = 'restore'",
   // The engine is through; the host's own note still stands.

@@ -66,6 +66,9 @@ export async function latestRelayCertificate(options: DevRelayOptions) {
   const { address, room, headers } = target(opts);
   const response = await fetch(address + "/certificate", {
     headers: relayHeaders(opts, "/certificate", headers), signal: AbortSignal.any([opts.signal, AbortSignal.timeout(5000)]), redirect: "error",
+  }).catch(error => {
+    if (opts.signal.aborted) throw error;
+    throw new RelayOpenError({ kind: "relay-unavailable" });
   });
   if (roomGone(response.status, response.headers.get("x-relay-notice"))) {
     await response.body?.cancel().catch(() => undefined);
@@ -146,7 +149,7 @@ export async function openDevRelay(
       } else if (response.statusCode === 503 && (code === "host-offline" || code === "host-stale")) {
         stop({ kind: "relay-notice", code });
       } else {
-        stop({ kind: "relay-unavailable" });
+        stop({ kind: "relay-protocol-error" });
       }
       response.destroy();
     });

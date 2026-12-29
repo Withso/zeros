@@ -11,6 +11,7 @@ import { useIsNewRemoteChat } from "../../state/remote-new-chats";
 import type { ComposerAttachment } from "../agent/composer-attachments";
 import { RECONSTRUCTED_ATTACHMENT_ID_PREFIX } from "../agent/composer-editor";
 import type { EditAgentContext } from "../agent/turn-container";
+import { useRemoteAgentSnapshot, useRemoteCommandFilter } from "./use-remote-chat-agent";
 import { remoteBox } from "./letters-only";
 import { sentFiles, takeAway } from "./remote-box-files";
 import { useTakesFiles } from "./use-takes-files";
@@ -51,16 +52,19 @@ export function useRemoteRewinds(chatId: string | undefined, messages: readonly 
 }
 
 /** How the box is set up in which a sent message is changed. Null where the chat isn't on another computer. */
-export function useRemoteEditBox(chatId: string | undefined, active: boolean): NonNullable<EditAgentContext["box"]> | null {
+export function useRemoteEditBox(chatId: string | undefined, active: boolean, provider = ""): NonNullable<EditAgentContext["box"]> | null {
   const place = useMemo(() => chatId ? parseRemoteScopedId(chatId) : null, [chatId]);
   const bridge = useSyncExternalStore(onRemoteRouterChange, activeRemoteHostBridge, () => null);
   const connected = useSyncExternalStore(onRemoteRouterChange, () => !!place && !!chatId && !!bridge?.connected(chatId), () => false);
   const takesFiles = useTakesFiles(bridge, place?.hostId ?? "", active && connected);
+  const agent = useRemoteAgentSnapshot(place ? bridge : null, chatId ?? "", active);
+  const offersCommand = useRemoteCommandFilter(provider, agent?.commands ?? undefined);
   return useMemo(() => place && {
+    cwd: remoteWorkspaceKey(place), originUrl: null, availableCommands: agent?.commands ?? [], offersCommand,
     ...remoteBox(takesFiles, connected),
     // Those that the message came with stay on its computer with it.
     onAttachmentsRemoved: files => { for (const file of files) if (!file.id.startsWith(RECONSTRUCTED_ATTACHMENT_ID_PREFIX)) takeAway(remoteWorkspaceKey(place), messageFile(file).attachmentId); },
-  }, [connected, place, takesFiles]);
+  }, [connected, place, takesFiles, agent?.commands, offersCommand]);
 }
 
 /** Sends this in the place of a sent message, and everything after it. False: its files can't go, and the person knows why. */

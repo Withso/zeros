@@ -296,9 +296,9 @@ const CATEGORIES = [
       },
       {
         id: "find",
-        label: "Find in chat or terminal",
+        label: "Find in chat, terminal or Changes",
         keys: ["⌘F"],
-        keywords: ["search", "words", "text", "conversation", "terminal", "output", "log"],
+        keywords: ["search", "words", "text", "conversation", "terminal", "output", "log", "changes", "diff"],
       },
       {
         id: "find-step",
