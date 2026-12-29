@@ -1,6 +1,7 @@
-// Memory groups below the host's own service on Linux, one for each agent, terminal and script. When memory runs out, the
-// host and then the kernel end commands of the one that builds most, and its agent goes on. systemd-oomd ends one whole
-// group: that agent too, while the others and the service go on. The groups end with the service.
+// Memory groups below the host's own service on Linux, one for each agent, terminal and script. While memory gets short, the
+// kernel is pointed to commands of the one that builds most, and once the computer stands still the host ends some of them:
+// the agent goes on. systemd-oomd ends one whole group, that agent too, while the others and the service go on. The groups
+// end with the service.
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, rmdirSync, writeFileSync, writeSync } from "node:fs";
 import { rmdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -12,9 +13,14 @@ export const WORKLOAD_OOM_SCORE = 800;
 /** The kernel ends these first. Not 1000, which a program may have chosen for itself. */
 const FIRST_TO_GO = 999;
 const MB = 2 ** 20, GB = 2 ** 30;
-/** Ending a program or all commands of a group that hold less helps nobody. A terminal's shell is such a program. */
-const LITTLE = 16 * MB, FEW = 64 * MB;
-const TIDY_MS = 60_000, SELDOM_MS = 10_000;
+/** Ending a program that holds less, or marking all commands of a group that do, helps nobody. */
+const LITTLE = 64 * MB;
+const TIDY_MS = 60_000, SELDOM_MS = 10_000, SHORT_MS = 2_000, SLOW_MS = 5_000;
+/**
+ * For how much of the time between two looks a program waited for memory. Measured with compilers on 2 GB: at most 8% while
+ * they fit, also with 15 MB left, and 30 to 70% once they don't and stand still.
+ */
+const STALLED = 0.2;
 
 interface Places { root?: string; proc?: string; pid?: number }
 const ownGroup = (proc: string) => /^0::(\/.*)$/m.exec(readFileSync(join(proc, "self/cgroup"), "utf8"))?.[1] ?? "";
@@ -23,15 +29,12 @@ const ownGroup = (proc: string) => /^0::(\/.*)$/m.exec(readFileSync(join(proc, "
  * Makes the running service's group one that others fit below: the service itself moves into `host`, work goes into `work`.
  * Only where systemd leaves the group to the service (`allowed`). A step that fails takes back those before it, and then
  * everything runs in one group as before.
- *
- * Returns what takes the division back, for the service's end. systemd 249 and 255 can start it again while a program of it
- * still ends, and a divided group refuses the new one.
  */
-export function enterServiceGroup(label: string, allowed: () => boolean, { root = "/sys/fs/cgroup", proc = "/proc", pid = process.pid }: Places = {}): (() => void) | null {
+export function enterServiceGroup(label: string, allowed: () => boolean, { root = "/sys/fs/cgroup", proc = "/proc", pid = process.pid }: Places = {}): boolean {
   const undo: (() => void)[] = [];
   try {
     const own = ownGroup(proc), base = join(root, own), host = join(base, "host"), work = join(base, "work");
-    if (basename(own) !== label + ".service" || !/\bmemory\b/.test(readFileSync(join(base, "cgroup.controllers"), "utf8")) || !allowed()) return null;
+    if (basename(own) !== label + ".service" || !/\bmemory\b/.test(readFileSync(join(base, "cgroup.controllers"), "utf8")) || !allowed()) return false;
     const step = (run: () => void, back: () => void) => { undo.unshift(back); run(); };
     step(() => mkdirSync(host, { recursive: true }), () => rmdirSync(host));
     // The kernel shares memory out below a group only while no program is in the group itself.
@@ -39,10 +42,10 @@ export function enterServiceGroup(label: string, allowed: () => boolean, { root 
     step(() => writeFileSync(join(base, "cgroup.subtree_control"), "+memory"), () => writeFileSync(join(base, "cgroup.subtree_control"), "-memory"));
     step(() => mkdirSync(work, { recursive: true }), () => rmdirSync(work));
     writeFileSync(join(work, "cgroup.subtree_control"), "+memory");
-    return () => { for (const dir of [work, base]) try { writeFileSync(join(dir, "cgroup.subtree_control"), "-memory"); } catch { /* It is gone. */ } };
+    return true;
   } catch {
     for (const back of undo) try { back(); } catch { /* The program runs in either group. */ }
-    return null;
+    return false;
   }
 }
 
@@ -54,16 +57,17 @@ const read = (...file: (string | number)[]) => { try { return readFileSync(join(
 const link = (...file: (string | number)[]) => { try { return readlinkSync(join(...file.map(String))).replace(/ \(deleted\)$/, ""); } catch { return ""; } };
 /** NaN where the file doesn't say, and then nothing is short. */
 const number = (text: string, name: string) => Number(new RegExp(`^${name}:?\\s+(\\d+)`, "m").exec(text)?.[1]);
-/** Reading 1,000 programs takes 12 ms, so the host gets its turns in between. */
-async function each<T>(all: readonly T[], act: (one: T) => void): Promise<void> {
-  for (const [at, one] of all.entries()) { if (at % 50 === 49) await setImmediate(); act(one); }
-}
-
 /** An agent, a script and a command of Cursor's have a supervisor above them, a terminal has none. */
 type Kind = "agent" | "script" | "command" | "shell";
 /** `holds`: what it gives back when it ends, so without files. */
-interface Program { id: number; parent: number; start: string; name: string; holds: number }
-interface GroupDeps { proc?: string; pid?: number; remove?: (dir: string) => Promise<void>; kill?: (pid: number, signal: "SIGKILL") => void; say?: (line: string) => void; now?: () => number }
+interface Program { id: number; parent: number; start: string; name: string; holds: number; user: number; shell: boolean }
+/** The group whose commands hold most. */
+interface Most { group: string; commands: Program[]; holds: number }
+/** A time, and how long programs had waited for memory by then. */
+interface Wait { at: number; waited: number }
+/** A timer can be half a minute late by then. */
+const stalled = (from: Wait, to: Wait) => to.at - from.at <= TIDY_MS && to.waited - from.waited >= STALLED * Math.max(to.at - from.at, SHORT_MS);
+interface GroupDeps { root?: string; proc?: string; pid?: number; remove?: (dir: string) => Promise<void>; kill?: (pid: number, signal: "SIGKILL") => void; say?: (line: string) => void; now?: () => number }
 
 export class HostGroups {
   private readonly work: string;
@@ -77,13 +81,17 @@ export class HostGroups {
   private limited: string[] = [];
   /** Groups with programs that may carry the mark, also an earlier host's. */
   private readonly marked: Set<string>;
-  /** Looks in a row with too little available. */
-  private low = 0;
+  /** The end of the last look, where that found too little available. */
+  private short?: Wait;
+  private began = 0;
+  /** From the last look that got through. */
+  private most?: Most;
+  /** Also one that may not be ended, so that it isn't tried again. */
   private ended: Program[] = [];
 
   constructor(work: string, deps: GroupDeps = {}) {
     this.work = work;
-    this.deps = { proc: "/proc", pid: process.pid, remove: rmdir, kill: process.kill, say: () => {}, now: Date.now, ...deps };
+    this.deps = { root: "/sys/fs/cgroup", proc: "/proc", pid: process.pid, remove: rmdir, kill: process.kill, say: () => {}, now: Date.now, ...deps };
     this.marked = new Set(this.groups());
     this.start(0);
   }
@@ -104,23 +112,38 @@ export class HostGroups {
 
   /** In how many milliseconds to look again; null without a group. Whatever goes wrong, the next look finds it new. */
   async look(): Promise<number | null> {
+    this.began = this.deps.now();
+    let next = SELDOM_MS, short = false;
     try {
-      if (this.deps.now() - this.tidied >= TIDY_MS && !await this.tidy()) return null;
-      const { total, left, swap, swapFree } = this.memory(), most = left < Math.min(total / 4, 4 * GB) ? await this.most() : undefined;
+      if (!this.short && this.began - this.tidied >= TIDY_MS && !await this.tidy()) return null;
+      const { total, left, full } = this.memory();
+      // Programs that take less than 1 GB a second are seen before memory is short.
+      next = left < 0 ? SHORT_MS : Math.min(Math.max(250, left / MB), SELDOM_MS) || SELDOM_MS;
+      // What was ended has to show first.
+      short = left < 0 && full && !this.ended.some(one => this.same(one)?.holds);
+      // Before anything else, and with what is known: every file takes long to read by now, and all programs take half a minute.
+      if (short && this.most && this.short && stalled(this.short, this.wait()) && this.end(this.most)) {
+        short = false;
+        return next;
+      }
+      const most = this.most = left < Math.min(total / 4, 4 * GB) ? await this.findMost() : undefined;
       // Until none is found: one may have started from a program that still had the mark.
-      for (const group of this.marked) if (group !== most?.group && !await this.score(group, this.ids(group), FIRST_TO_GO, WORKLOAD_OOM_SCORE)) this.marked.delete(group);
+      for (const group of this.marked) if (group !== most?.group && !await this.score(group, FIRST_TO_GO, WORKLOAD_OOM_SCORE)) this.marked.delete(group);
       if (most) {
         this.marked.add(most.group);
-        await this.score(most.group, most.commands.map(one => one.id), WORKLOAD_OOM_SCORE, FIRST_TO_GO);
+        await this.score(most.group, WORKLOAD_OOM_SCORE, FIRST_TO_GO, most.commands.map(one => one.id));
       }
-      // As long as there is swap, the kernel can help itself.
-      const full = swapFree * 10 <= swap;
-      // Not for a single moment, and what was ended has to show first.
-      this.low = full && left < 0 && !this.ended.some(one => this.same(one)?.holds) ? this.low + 1 : 0;
-      if (most && this.low >= 2) this.end(most);
-      // Programs that take less than 1 GB a second are seen before memory is short.
-      return Math.min(Math.max(full ? 250 : 1_000, left / MB), SELDOM_MS) || SELDOM_MS;
-    } catch { return SELDOM_MS; }
+    } catch { /* The next look is as good. */ } finally { this.short = short ? this.wait() : undefined; }
+    return next;
+  }
+
+  /** Reading 1,000 programs takes 12 ms, so the host gets its turns in between. It stops where the computer has got too slow. */
+  private async each<T>(all: readonly T[], act: (one: T) => void): Promise<void> {
+    for (const [at, one] of all.entries()) {
+      if (at % 50 === 49) await setImmediate();
+      if (this.deps.now() - this.began > SLOW_MS) throw Error("slow");
+      act(one);
+    }
   }
 
   /** Removes what nothing uses. Whether a group is left. */
@@ -134,18 +157,26 @@ export class HostGroups {
   }
 
   private groups = () => readdirSync(this.work, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(this.work, entry.name));
-  private ids = (group: string) => read(group, "cgroup.procs").split("\n").filter(Boolean).map(Number);
-  private inside = (id: number, group: string) => read(this.deps.proc, id, "cgroup").trimEnd().endsWith(`/${basename(this.work)}/${basename(group)}`);
+  private ids(group: string): number[] | undefined {
+    try { return readFileSync(join(group, "cgroup.procs"), "utf8").split("\n").filter(Boolean).map(Number); } catch { return; }
+  }
+  private inside = (id: number, group: string) => readFileSync(join(this.deps.proc, String(id), "cgroup"), "utf8").split("\n").includes("0::" + group.slice(this.deps.root.length));
+  /** `waited` counts at least one program, in ms. NaN where the kernel doesn't measure it. */
+  private wait = (): Wait => ({ at: this.deps.now(), waited: Number(/^some .*total=(\d+)/m.exec(read(this.deps.proc, "pressure/memory"))?.[1]) / 1_000 });
   /** A number belongs to a program only together with its start. */
   private same(one: Program): Program | undefined {
     const now = this.program(one.id);
     return now?.start === one.start ? now : undefined;
   }
 
-  /** The smallest of what the computer has and what each limit leaves. `left`: above the reserve. */
+  /**
+   * The smallest of what the computer has and what each limit leaves. `left`: above the reserve. `full`: swap is used up, and
+   * the kernel can't help itself any more.
+   */
   private memory() {
     const info = read(this.deps.proc, "meminfo"), zfs = read(this.deps.proc, "spl/kstat/zfs/arcstats");
-    let [total, available, swap, swapFree] = ["MemTotal", "MemAvailable", "SwapTotal", "SwapFree"].map(name => number(info, name) * 1024) as [number, number, number, number];
+    const [swap, swapFree] = ["SwapTotal", "SwapFree"].map(name => number(info, name)) as [number, number];
+    let [total, available] = ["MemTotal", "MemAvailable"].map(name => number(info, name) * 1024) as [number, number];
     // ZFS gives its cache back down to c_min, but the kernel counts all of it as used. A line is name, type, value.
     available += Math.max(number(zfs, "size +\\d+") - number(zfs, "c_min +\\d+"), 0) || 0;
     for (const dir of this.limited) {
@@ -154,35 +185,40 @@ export class HostGroups {
       total = Math.min(total, limit);
       available = Math.min(available, ["active_file", "inactive_file", "slab_reclaimable"].reduce((sum, name) => sum + number(stat, name), limit - parseInt(read(dir, "memory.current"))));
     }
-    return { total, available, kept: reserve(total), left: available - reserve(total), swap, swapFree };
+    return { total, available, left: available - reserve(total), full: swapFree * 10 <= swap };
   }
 
   private program(id: number): Program | undefined {
     // The start first: should another program get the number in between, the start isn't its own and it is left alone.
     const stat = read(this.deps.proc, id, "stat"), status = read(this.deps.proc, id, "status");
     if (!stat || !status) return;
-    return { id, parent: number(status, "PPid"), start: stat.slice(stat.lastIndexOf(")")).split(" ")[20]!, name: /^Name:\s+(.*)/.exec(status)?.[1] ?? "", holds: (number(status, "RssAnon") || 0) * 1024 };
+    const [, , parent, , session, terminal, ...rest] = stat.slice(stat.lastIndexOf(")")).split(" ");
+    return { id, parent: Number(parent), start: rest[14]!, user: number(status, "Uid"), shell: Number(session) === id && terminal !== "0", name: /^Name:\s+(.*)/.exec(status)?.[1] ?? "", holds: (number(status, "RssAnon") || 0) * 1024 };
   }
 
-  /** The group whose commands hold most. Programs are read only where they can change the answer. */
-  private async most() {
-    let most = { group: "", commands: [] as Program[], holds: 0 };
+  /** Programs are read only where they can change the answer. */
+  private async findMost(): Promise<Most | undefined> {
+    let most: Most = { group: "", commands: [], holds: 0 };
     for (const { group, anon } of this.groups().map(group => ({ group, anon: number(read(group, "memory.stat"), "anon") || 0 })).sort((a, b) => b.anon - a.anon)) {
       if (anon <= most.holds) break;
       const commands = await this.commands(group), holds = Math.min(anon, commands.reduce((sum, one) => sum + one.holds, 0));
       if (holds > most.holds) most = { group, commands, holds };
     }
-    return most.holds >= FEW ? most : undefined;
+    return most.holds >= LITTLE ? most : undefined;
   }
 
   /**
    * All but what the host never ends: the first program, and the agent or script that a supervisor starts. OpenCode and
    * Antigravity run the chat in a second one of themselves, and a wrapper passes its own input on to the agent. MCP servers
-   * and commands have neither. A Node below a Node can be anything.
+   * and commands have neither. A Node below a Node can be anything. A shell in a terminal can be further down.
+   *
+   * None at all where not every program is seen: then it could be the agent.
    */
   private async commands(group: string): Promise<Program[]> {
     const programs: Program[] = [], { proc, pid } = this.deps, kind = basename(group).split("-")[0];
-    await each(this.ids(group), id => { const one = this.program(id); if (one) programs.push(one); });
+    const ids = this.ids(group);
+    let hidden = !ids;
+    await this.each(ids ?? [], id => { const one = this.program(id); if (one) programs.push(one); else hidden ||= existsSync(join(proc, String(id))); });
     const own = new Set(programs.filter(one => one.parent === pid)), first = [...own], chat = link(proc, first[0]?.id ?? "", "fd/0");
     const agent = (parent: Program, one: Program) => {
       const exe = link(proc, one.id, "exe");
@@ -190,13 +226,15 @@ export class HostGroups {
     };
     // Those added on the way are looked at too.
     for (const parent of own) for (const one of programs) if (one.parent === parent.id && (first.includes(parent) ? kind === "agent" || kind === "script" : kind === "agent" && agent(parent, one))) own.add(one);
-    return programs.filter(one => !own.has(one));
+    return hidden || !first.length ? [] : programs.filter(one => !own.has(one) && !one.shell && one.user === process.getuid!());
   }
 
-  /** Gives the score `to` to those that have exactly `from`. Whether there was one. */
-  private async score(group: string, ids: readonly number[], from: number, to: number): Promise<boolean> {
-    let found = false;
-    await each(ids, id => {
+  /** Gives the score `to` to those that have exactly `from`. Whether there is something left to do. */
+  private async score(group: string, from: number, to: number, ids?: readonly number[]): Promise<boolean> {
+    ids ??= this.ids(group);
+    // A list that can't be read now isn't an empty one.
+    let found = !ids && existsSync(group);
+    await this.each(ids ?? [], id => {
       let file: number | undefined;
       try {
         // Opened before the check: if the number is another program's by then, writing to this one fails.
@@ -204,27 +242,38 @@ export class HostGroups {
         if (Number(readFileSync(file, "utf8")) !== from || !this.inside(id, group)) return;
         writeSync(file, String(to), 0);
         found = true;
-      } catch { /* It ended, or it is another account's. */ } finally { if (file !== undefined) closeSync(file); }
+      } catch (error) {
+        // Else it ended, or it is another account's.
+        found ||= !["ENOENT", "ESRCH", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code!);
+      } finally { if (file !== undefined) closeSync(file); }
     });
     return found;
   }
 
   /**
-   * Before the computer stalls, which is before the kernel acts. At once and not with a request: a program needs memory to
-   * end by itself, and may refuse. Its agent sees a command that failed.
+   * Before the computer stands still, which is before the kernel acts. At once and not with a request: a program needs memory
+   * to end by itself, and may refuse. Its agent sees a command that failed. Whether it ended something.
    */
-  private end({ group, commands, holds }: { group: string; commands: Program[]; holds: number }): void {
-    // Once more: on a computer that is nearly out of memory, reading the programs can take seconds.
-    const { available, kept, left } = this.memory(), big = commands.filter(one => one.holds >= LITTLE).sort((a, b) => b.holds - a.holds), size = (bytes: number) => `${Math.round(bytes / MB)} MB`;
-    let missing = -left;
-    if (missing <= 0 || Math.min(holds, big.reduce((sum, one) => sum + one.holds, 0)) < Math.max(missing, kept / 2)) return;
-    [this.low, this.ended] = [0, []];
-    for (const one of big) if (missing > 0 && this.same(one) && this.inside(one.id, group)) try {
-      this.deps.kill(one.id, "SIGKILL");
-      this.ended.push(one);
-      missing -= one.holds;
-    } catch { /* It ended, or it is another account's. */ }
-    this.deps.say(`Memory was short, with ${size(available)} available. Ended in ${basename(group)}: ${this.ended.map(one => `${one.name} (${size(one.holds)})`).join(", ") || "nothing"}.`);
+  private end({ group, commands, holds }: Most): boolean {
+    const { available, left } = this.memory(), size = (bytes: number) => `${Math.round(bytes / MB)} MB`, names: string[] = [];
+    const big = commands.filter(one => one.holds >= LITTLE).sort((a, b) => b.holds - a.holds);
+    if (Math.min(holds, big.reduce((sum, one) => sum + one.holds, 0)) < -left) return false;
+    this.ended = [];
+    let freed = 0;
+    for (const { id, name, start } of big) try {
+      // As it is now.
+      const now = this.program(id);
+      if (now?.start !== start || now.holds < LITTLE || !this.inside(id, group)) continue;
+      const { left, full } = this.memory();
+      // Also where a number can't be read.
+      if (!(full && left + freed < 0)) break;
+      this.ended.push(now);
+      this.deps.kill(id, "SIGKILL");
+      freed += now.holds;
+      names.push(`${name} (${size(now.holds)})`);
+    } catch { /* It ended, or it may not be ended. */ }
+    if (names.length) this.deps.say(`Memory was short, with ${size(available)} available. Ended in ${basename(group)}: ${names.join(", ")}.`);
+    return names.length > 0;
   }
 }
 
@@ -241,7 +290,7 @@ export function openHostGroups(say: (line: string) => void, { root = "/sys/fs/cg
     const own = ownGroup(proc), service = dirname(own);
     if (basename(own) !== "host" || !basename(service).startsWith(hostServiceLabel("")) || !service.endsWith(".service"))
       throw Error(own.includes(hostServiceLabel("")) ? "systemd doesn't let this service divide its memory" : "the host doesn't run as a systemd service of its own");
-    open = new HostGroups(join(root, service, "work"), { proc, say });
+    open = new HostGroups(join(root, service, "work"), { root, proc, say });
   } catch (error) { say(`Agents share one memory group here: ${error instanceof Error && !("code" in error) ? error.message : "it can't be divided"}.`); }
   return open;
 }

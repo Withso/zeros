@@ -10,7 +10,7 @@ beforeEach(() => { vi.mocked(readFileSync).mockClear(); vi.useFakeTimers({ toFak
 
 const MB = 2 ** 20, GB = 2 ** 30, LABEL = "build.zeros.host.0b1c", SERVICE = `/user.slice/app.slice/${LABEL}.service`;
 const put = (file: string, text: string | number) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, String(text)); };
-interface One { holds?: number; score?: number; exe?: string; input?: string; start?: number; name?: string }
+interface One { holds?: number; score?: number; exe?: string; input?: string; start?: number; name?: string; leads?: boolean; user?: number }
 
 /** A stand-in for /sys/fs/cgroup and /proc. What the kernel does with it, the real run shows (linux-groups-real.ts). */
 function computer(own = SERVICE) {
@@ -25,12 +25,12 @@ function computer(own = SERVICE) {
     put(join(dir, "memory.current"), (held + cache) * MB);
     put(join(dir, "memory.stat"), `anon ${held * MB}\nactive_file ${cache / 2 * MB}\ninactive_file ${cache / 4 * MB}\nslab_reclaimable ${cache / 4 * MB}\n`);
   };
-  const program = (group: string, pid: number, parent: number, { holds: held = 1, score = 800, exe = `/bin/${pid}`, input = "/dev/null", start = pid, name = "cc" }: One = {}) => {
+  const program = (group: string, pid: number, parent: number, { holds: held = 1, score = 800, exe = `/bin/${pid}`, input = "/dev/null", start = pid, name = "cc", leads = false, user = process.getuid?.() }: One = {}) => {
     const at = join(proc, String(pid)), list = join(group, "cgroup.procs"), listed = existsSync(list) ? readFileSync(list, "utf8") : "";
     if (!listed.split("\n").includes(String(pid))) put(list, `${listed}${pid}\n`);
     rmSync(at, { recursive: true, force: true });
-    put(join(at, "stat"), `${pid} (${name} 1) S ${parent} ${Array(17).fill(0).join(" ")} ${start} 0 0\n`);
-    put(join(at, "status"), `Name:\t${name}\nPPid:\t${parent}\nVmRSS:\t  9999999 kB\nRssAnon:\t  ${held * 1024} kB\n`);
+    put(join(at, "stat"), `${pid} (${name} 1) S ${parent} ${leads ? `${pid} ${pid} 34816` : `7 7 34816`} ${Array(14).fill(0).join(" ")} ${start} 0 0\n`);
+    put(join(at, "status"), `Name:\t${name}\nPPid:\t${parent}\nUid:\t${user}\t0\t0\t0\nVmRSS:\t  9999999 kB\nRssAnon:\t  ${held * 1024} kB\n`);
     put(join(at, "oom_score_adj"), score);
     put(join(at, "cgroup"), `0::${SERVICE}/work/${basename(group)}\n`);
     symlinkSync(exe, join(at, "exe"));
@@ -41,11 +41,16 @@ function computer(own = SERVICE) {
   // The kernel removes a group with its files, and only one that nothing runs in.
   const remove = async (dir: string) => { if (existsSync(join(dir, "cgroup.procs")) && readFileSync(join(dir, "cgroup.procs"), "utf8")) throw Error("EBUSY"); rmSync(dir, { recursive: true }); };
   mkdirSync(work);
-  let now = 1_000_000;
-  const said: string[] = [], ended: number[] = [];
-  const kill = (pid: number) => { ended.push(pid); };
-  const groups = () => new HostGroups(work, { proc, pid: 10, remove, kill, say: line => said.push(line), now: () => now });
-  return { root: join(root, "cg"), proc, base, work, memory, holds, program, score, groups, said, ended, later: (ms: number) => { now += ms; } };
+  let now = 1_000_000, waited = 0;
+  /** `share`: for how much of that time a program waited for memory. */
+  const later = (ms: number, share = 1) => {
+    now += ms; waited += ms * share * 1_000;
+    put(join(proc, "pressure/memory"), ["some", "full"].map((kind, at) => `${kind} avg10=0.00 avg60=0.00 avg300=0.00 total=${Math.round(waited / (at + 1))}\n`).join(""));
+  };
+  const said: string[] = [], ended: number[] = [], refuses = new Set<number>();
+  const kill = (pid: number) => { ended.push(pid); if (refuses.has(pid)) throw Object.assign(Error("not permitted"), { code: "EPERM" }); };
+  const groups = () => new HostGroups(work, { root: join(root, "cg"), proc, pid: 10, remove, kill, say: line => said.push(line), now: () => now });
+  return { root: join(root, "cg"), proc, base, work, memory, holds, program, score, groups, said, ended, refuses, later };
 }
 
 it.each([[1, 128], [2, 128], [4, 205], [8, 410], [16, 819], [64, 1024]])("on a computer with %d GB, keeps %d MB free", (total, kept) => {
@@ -88,14 +93,30 @@ it("marks the commands that hold most in one group while memory gets short, and 
   expect(c.ended).toEqual([]);
 });
 
+it("takes a mark back also when the list of the group or a score can't be read for a while", async () => {
+  const c = builds();
+  c.memory(8_192, 1_000);
+  await c.looks(1);
+  expect(c.score(25)).toBe(999);
+  c.memory(8_192, 6_000);
+  await c.fails(file => file === join(c.group, "cgroup.procs"), () => c.looks(2));
+  await c.fails(file => file === join(c.proc, "25/cgroup"), () => c.looks(2));
+  expect(c.score(25)).toBe(999);
+  await c.looks(1);
+  expect(c.score(25)).toBe(800);
+});
+
 it("never touches a program that got the number of one in the group", async () => {
   const c = computer(), groups = c.groups(), group = groups.create("agent")!;
   c.program(group, 21, 10); c.program(group, 22, 21); c.program(group, 23, 22, { holds: 500 }); c.program(group, 24, 22, { holds: 400 });
   c.holds(group, 900);
   put(join(c.proc, "23/cgroup"), "0::/user.slice/session-1.scope\n");
+  // The same place below another service is another group.
+  c.program(group, 25, 22, { holds: 300 });
+  put(join(c.proc, "25/cgroup"), `0::/other.service/work/${basename(group)}\n`);
   c.memory(2_000, 60);
-  for (let i = 0; i < 4; i++) await groups.look();
-  expect([23, 24].map(c.score)).toEqual([800, 999]);
+  for (let i = 0; i < 4; i++) { c.later(2_000); await groups.look(); }
+  expect([23, 24, 25].map(c.score)).toEqual([800, 999, 800]);
   expect(c.ended).toEqual([24]);
 });
 
@@ -114,7 +135,7 @@ it("marks nothing where the commands hold too little to help: they would end for
 
 // Seen with the real programs.
 const node = "/usr/bin/node", chat = "socket:[7]";
-it.each<[string, Parameters<HostGroups["create"]>[0], [pid: number, parent: number, exe: string, input: string][], number[]]>([
+it.each<[string, Parameters<HostGroups["create"]>[0], [pid: number, parent: number, exe: string, input: string, leads?: boolean][], number[]]>([
   ["Claude or Codex with an MCP server and a command", "agent", [[21, 10, node, chat], [22, 21, "/opt/claude", chat], [23, 22, node, "socket:[8]"], [24, 22, "/bin/bash", "/dev/null"], [25, 24, "/opt/claude", "/dev/null"]], [23, 24, 25]],
   ["OpenCode, which runs the chat in a second one, also after an update", "agent", [[21, 10, node, chat], [22, 21, "/opt/opencode (deleted)", chat], [23, 22, "/opt/opencode", "socket:[8]"], [24, 23, node, "socket:[9]"], [25, 23, "/opt/opencode-pty", "/dev/null"], [26, 25, "/bin/bash", "/dev/null"]], [24, 25, 26]],
   ["Antigravity, whose worker has a pipe of its own", "agent", [[21, 10, node, chat], [22, 21, "/opt/agy", chat], [23, 22, "/opt/agy", "pipe:[8]"], [24, 23, node, "pipe:[9]"], [25, 23, "/bin/bash", "/dev/pts/0"]], [24, 25]],
@@ -123,32 +144,46 @@ it.each<[string, Parameters<HostGroups["create"]>[0], [pid: number, parent: numb
   ["a command of Cursor's, which the host starts", "command", [[21, 10, node, chat], [22, 21, "/bin/bash", chat], [23, 22, node, chat]], [22, 23]],
   ["Setup or Run", "script", [[21, 10, node, chat], [22, 21, "/bin/bash", "/dev/null"], [23, 22, "/bin/bash", "/dev/null"], [24, 23, node, "/dev/null"]], [23, 24]],
   ["a terminal", "shell", [[21, 10, "/bin/bash", "/dev/pts/1"], [22, 21, "/bin/bash", "/dev/pts/1"], [23, 22, node, "/dev/pts/1"]], [22, 23]],
+  ["a closed-off terminal, whose shell is below others", "shell", [[21, 10, "/usr/bin/bwrap", "/dev/null"], [22, 21, "/usr/bin/script", "/dev/null"], [23, 22, "/bin/bash", "/dev/pts/1", true], [24, 23, node, "/dev/pts/1"]], [22, 24]],
 ])("knows the commands of %s", async (_name, kind, programs, commands) => {
   const c = computer(), groups = c.groups(), group = groups.create(kind)!;
-  for (const [pid, parent, exe, input] of programs) c.program(group, pid, parent, { exe, input, holds: 70 });
+  for (const [pid, parent, exe, input, leads] of programs) c.program(group, pid, parent, { exe, input, leads, holds: 70 });
   c.holds(group, 500);
   c.memory(2_000, 400);
   await groups.look();
   expect(programs.map(([pid]) => pid).filter(pid => c.score(pid) === 999)).toEqual(commands);
 });
 
-/** One agent with commands of 300, 200, 60 and 3 MB, and another with one of 100 MB. */
+/** One agent with commands of 300, 200, 60 and 3 MB, and another with one of 100 MB. A look every two seconds. */
 function builds() {
   const c = computer(), groups = c.groups(), group = groups.create("agent")!, other = groups.create("agent")!;
   c.program(group, 21, 10); c.program(group, 22, 21, { holds: 900 });
   for (const [pid, holds] of [[23, 3], [24, 60], [25, 300], [26, 200]] as const) c.program(group, pid, 22, { holds, name: "cc1plus" });
   c.program(other, 31, 10); c.program(other, 32, 31); c.program(other, 33, 32, { holds: 100 });
   c.holds(group, 1_463); c.holds(other, 100);
-  return { ...c, groups, group, gone: (pid: number) => rmSync(join(c.proc, String(pid)), { recursive: true }), looks: async (times: number) => { let next: number | null = 0; while (times--) next = await groups.look(); return next; } };
+  /** While `act` runs, `when` comes before each read, and a read that it says yes to fails. */
+  const fails = async (when: (file: string) => boolean | void, act: () => Promise<unknown>) => {
+    const { readFileSync: actual } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const stop = () => { vi.mocked(readFileSync).mockImplementation(actual); };
+    onTestFinished(stop);
+    vi.mocked(readFileSync).mockImplementation(((file: string | number, how: "utf8") => {
+      if (when(String(file))) throw Object.assign(Error("too many open files"), { code: "EMFILE" });
+      return actual(file, how);
+    }) as typeof readFileSync);
+    await act();
+    stop();
+  };
+  const looks = async (times: number, share = 1) => { let next: number | null = 0; while (times--) { c.later(2_000, share); next = await groups.look(); } return next; };
+  return { ...c, groups, group, fails, looks, gone: (pid: number) => rmSync(join(c.proc, String(pid)), { recursive: true }) };
 }
 
 it("ends as many commands of one group as it takes, the biggest first, and waits until their memory is free", async () => {
   const c = builds();
   // 350 MB are missing for the 410 MB that stay free.
   c.memory(8_192, 60);
-  expect(await c.looks(1)).toBe(250);
+  expect(await c.looks(1)).toBe(2_000);
   expect(c.ended).toEqual([]);
-  expect(await c.looks(1)).toBe(250);
+  expect(await c.looks(1)).toBe(2_000);
   expect(c.ended).toEqual([25, 26]);
   expect(c.said).toEqual(["Memory was short, with 60 MB available. Ended in agent-10-1: cc1plus (300 MB), cc1plus (200 MB)."]);
   await c.looks(3);
@@ -165,11 +200,49 @@ it("ends as many commands of one group as it takes, the biggest first, and waits
   expect(c.ended).toHaveLength(2);
 });
 
+it("ends nothing while programs hardly wait for memory, or where the kernel doesn't say", async () => {
+  const c = builds(), waited = join(c.proc, "pressure/memory");
+  c.memory(8_192, 60);
+  await c.looks(20, 0.1);
+  // One long wait, spread over an hour in which the computer slept.
+  c.later(3_600_000);
+  await c.groups.look();
+  await c.fails(file => file === waited, () => c.looks(5));
+  expect(c.ended).toEqual([]);
+  expect(c.score(25)).toBe(999);
+  await c.looks(1);
+  expect(c.ended).toEqual([]);
+  await c.looks(1);
+  expect(c.ended).toEqual([25, 26]);
+});
+
+it.each<[string, (c: ReturnType<typeof builds>) => void]>([
+  ["a program of it can't be read", c => { rmSync(join(c.proc, "23/status")); }],
+  ["its first program isn't seen", c => c.gone(21)],
+  ["the big ones are another account's", c => { for (const pid of [25, 26]) c.program(c.group, pid, 22, { holds: 300, user: 1 + process.getuid!() }); }],
+])("neither marks nor ends anything of a group where %s", async (_name, change) => {
+  const c = builds();
+  c.memory(8_192, 60);
+  change(c);
+  await c.looks(4);
+  expect(c.ended).toEqual([]);
+  expect([22, 23, 24, 25, 26].map(c.score)).toEqual(Array(5).fill(800));
+});
+
+it("doesn't try a second time to end one that it may not end", async () => {
+  const c = builds();
+  c.memory(8_192, 60);
+  c.refuses.add(25);
+  await c.looks(8);
+  expect(c.ended).toEqual([25, 26]);
+  expect(c.said).toEqual(["Memory was short, with 60 MB available. Ended in agent-10-1: cc1plus (200 MB)."]);
+});
+
 it.each<[string, (c: ReturnType<typeof builds>) => void]>([
   ["swap is there, which the kernel may use", c => c.memory(8_192, 60, 2_000, 300)],
   ["its commands don't hold what is missing", c => { for (const pid of [25, 26]) c.program(c.group, pid, 22, { holds: 20 }); c.holds(c.group, 1_003); c.memory(8_192, 60); }],
   ["they share what they hold", c => { c.holds(c.group, 340); c.memory(8_192, 60); }],
-  ["ending them would hardly help", c => { for (const pid of [25, 26]) c.program(c.group, pid, 22, { holds: 20 }); c.holds(c.group, 1_003); c.memory(8_192, 400); }],
+  ["each of them is small", c => { for (const pid of [25, 26]) c.program(c.group, pid, 22, { holds: 63 }); c.memory(8_192, 390); }],
 ])("ends nothing where %s", async (_name, change) => {
   const c = builds();
   change(c);
@@ -178,39 +251,78 @@ it.each<[string, (c: ReturnType<typeof builds>) => void]>([
   expect(c.said).toEqual([]);
 });
 
-it("acts where swap is as good as full, and only on the program that it measured", async () => {
+it("acts where swap is as good as full", async () => {
   const c = builds();
   c.memory(8_192, 60, 2_000, 200);
-  await c.looks(1);
-  // Another program gets the number while the host is about to end it.
-  const { readFileSync: actual } = await vi.importActual<typeof import("node:fs")>("node:fs");
-  let reads = 0;
-  vi.mocked(readFileSync).mockImplementation(((file: string, how: "utf8") => {
-    if (file === join(c.proc, "25/stat") && ++reads === 2) c.program(c.group, 25, 22, { holds: 300, start: 99 });
-    return actual(file, how);
-  }) as typeof readFileSync);
-  onTestFinished(() => { vi.mocked(readFileSync).mockImplementation(actual); });
-  await c.looks(1);
-  expect(c.ended).toEqual([26, 24]);
+  await c.looks(2);
+  expect(c.ended).toEqual([25, 26]);
 });
 
-it("doesn't act on what it measured before the computer stalled", async () => {
+// Each happens when the host reads the program right before it would end it.
+it.each<[string, (c: ReturnType<typeof builds>) => void, number[]]>([
+  ["another program has the number", c => c.program(c.group, 25, 22, { holds: 300, start: 99 }), [26, 27]],
+  ["it is in another service's group of the same name", c => put(join(c.proc, "25/cgroup"), `0::/other.service/work/${basename(c.group)}\n`), [26, 27]],
+  ["it has become small", c => c.program(c.group, 25, 22, { holds: 1 }), [26, 27]],
+  ["it holds less than before, so that another has to end too", c => c.program(c.group, 25, 22, { holds: 100 }), [25, 26, 27]],
+])("looks once more before it ends one: %s", async (_name, change, ended) => {
+  const c = builds();
+  c.program(c.group, 27, 22, { holds: 180 });
+  c.memory(8_192, 60);
+  await c.looks(1);
+  let reads = 0;
+  await c.fails(file => { if (file === join(c.proc, "25/stat") && ++reads === 1) change(c); }, () => c.looks(1));
+  expect(c.ended).toEqual(ended);
+});
+
+it("ends them with few reads and with what it knows, when reading takes long because the computer stands still", async () => {
+  const c = builds(), reads: string[] = [];
+  c.memory(8_192, 60);
+  await c.looks(1);
+  // A walk through the programs doesn't get through any more. One that started in the meantime isn't known.
+  c.program(c.group, 27, 22, { holds: 400 });
+  await c.fails(file => { reads.push(file); if (/\/2[123]\/stat$/.test(file)) c.later(6_000); }, async () => {
+    c.later(2_000, 0);
+    expect(await c.groups.look()).toBe(2_000);
+    expect(reads.filter(file => file.endsWith("/stat"))).toEqual([join(c.proc, "21/stat")]);
+    reads.length = 0;
+    // The host's own timer comes late too.
+    c.later(25_000, 0.5);
+    await c.groups.look();
+  });
+  expect(c.ended).toEqual([25, 26]);
+  expect(reads.length).toBeLessThan(16);
+  expect(c.score(27)).toBe(800);
+});
+
+it("comes back soon when memory ran out during a walk, and looks for others when those it knows are gone", async () => {
+  const c = builds();
+  c.memory(8_192, 1_000);
+  await c.looks(1);
+  c.memory(8_192, 500);
+  await c.fails(file => { if (file.endsWith("21/stat")) c.later(30_000); }, async () => { expect(await c.looks(1)).toBe(250); });
+  c.memory(8_192, 300);
+  await c.looks(1);
+  // Its build is over, and the other agent's has grown.
+  c.gone(25); c.gone(26);
+  c.program(join(c.work, "agent-10-2"), 33, 32, { holds: 1_500 });
+  c.holds(c.group, 963); c.holds(join(c.work, "agent-10-2"), 1_500);
+  await c.looks(2);
+  expect(c.ended).toEqual([33]);
+});
+
+it.each<[string, (c: ReturnType<typeof builds>) => void]>([
+  ["others have given memory back", c => c.memory(8_192, 500)],
+  ["swap is there", c => c.memory(8_192, 60, 2_000, 1_000)],
+])("ends only one when %s in the meantime", async (_name, change) => {
   const c = builds();
   c.memory(8_192, 60);
   await c.looks(1);
-  const { readFileSync: actual } = await vi.importActual<typeof import("node:fs")>("node:fs");
-  vi.mocked(readFileSync).mockImplementation(((file: string, how: "utf8") => {
-    // By the time it has read the programs, others have given memory back.
-    if (file === join(c.proc, "25/stat")) c.memory(8_192, 500);
-    return actual(file, how);
-  }) as typeof readFileSync);
-  onTestFinished(() => { vi.mocked(readFileSync).mockImplementation(actual); });
-  await c.looks(1);
-  expect(c.ended).toEqual([]);
+  await c.fails(file => { if (file === join(c.proc, "26/stat")) change(c); }, () => c.looks(1));
+  expect(c.ended).toEqual([25]);
 });
 
 // What is left above the reserve, in ms: 1 GB a second is seen in time.
-it.each([[4_096, 3_500, 0, 0, 3_295], [2_048, 440, 0, 0, 312], [2_048, 200, 0, 0, 250], [2_048, 60, 0, 0, 250], [2_048, 60, 1_000, 500, 1_000], [2_048, 60, 1_000, 90, 250], [16_384, 15_000, 0, 0, 10_000]])(
+it.each([[4_096, 3_500, 0, 0, 3_295], [2_048, 440, 0, 0, 312], [2_048, 200, 0, 0, 250], [2_048, 60, 0, 0, 2_000], [2_048, 60, 1_000, 500, 2_000], [16_384, 15_000, 0, 0, 10_000]])(
   "looks sooner the less is left (%d MB, %d available, %d of swap, %d free): after %d ms", async (total, available, swap, swapFree, next) => {
     const c = builds();
     c.memory(total, available, swap, swapFree);
@@ -285,7 +397,7 @@ it("goes on when a file, a program or a whole group is gone, and never throws in
   c.program(group, 21, 10); c.program(group, 22, 21); c.program(group, 23, 22); c.program(group, 24, 22); c.program(group, 25, 22, { holds: 500 });
   c.holds(group, 510);
   rmSync(gone, { recursive: true }); rmSync(join(c.proc, "23"), { recursive: true }); rmSync(join(c.proc, "24/oom_score_adj"));
-  for (let i = 0; i < 2; i++) await groups.look();
+  for (let i = 0; i < 2; i++) { c.later(2_000); await groups.look(); }
   expect(c.score(25)).toBe(999);
   expect(c.ended).toEqual([25]);
   // Without a number nothing is ended.
@@ -302,28 +414,23 @@ it.runIf(process.platform === "linux")("takes over a running service, or leaves 
   const enter = (c: ReturnType<typeof computer>, allowed = true) => enterServiceGroup(LABEL, () => allowed, { root: c.root, proc: c.proc, pid: 10 });
   const good = computer();
   rmSync(good.work, { recursive: true });
-  const leave = enter(good);
+  expect(enter(good)).toBe(true);
   const read = (...file: string[]) => readFileSync(join(good.base, ...file), "utf8");
   expect([read("host/cgroup.procs"), read("cgroup.subtree_control"), read("work/cgroup.subtree_control")]).toEqual(["10", "+memory", "+memory"]);
-  // A divided group takes no program itself, so systemd couldn't start the service again while one of the old programs ends.
-  leave!();
-  expect([read("cgroup.subtree_control"), read("work/cgroup.subtree_control")]).toEqual(["-memory", "-memory"]);
-  rmSync(good.work, { recursive: true });
-  expect(leave).not.toThrow();
 
   // Not its own service, not allowed (a reload that failed), or no memory controller: untouched.
   for (const c of [computer("/user.slice/session-1.scope"), computer(), computer()].map((one, at) => {
     if (at === 2) put(join(one.base, "cgroup.controllers"), "cpu pids\n");
     return { one, allowed: at !== 1 };
   })) {
-    expect(enter(c.one, c.allowed)).toBeNull();
+    expect(enter(c.one, c.allowed)).toBe(false);
     expect(existsSync(join(c.one.base, "host"))).toBe(false);
   }
   // A folder where a file belongs refuses every write.
   for (const broken of ["host/cgroup.procs", "cgroup.subtree_control", "work/cgroup.subtree_control"]) {
     const c = computer();
     mkdirSync(join(c.base, broken), { recursive: true });
-    expect(enter(c)).toBeNull();
+    expect(enter(c)).toBe(false);
     if (broken !== "host/cgroup.procs") expect(readFileSync(join(c.base, "cgroup.procs"), "utf8")).toBe("10");
     if (broken.startsWith("work")) expect(readFileSync(join(c.base, "cgroup.subtree_control"), "utf8")).toBe("-memory");
   }

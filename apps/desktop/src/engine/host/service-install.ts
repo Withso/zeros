@@ -260,8 +260,18 @@ function startLaunchAgent(label: string, deps: ServiceInstallDeps, c: ReturnType
   return false;
 }
 
-/** A file each: one that is there already is never written again, and an older app knows only the first. */
-const MEMORY_POLICIES = { "50-zeros-memory.conf": "[Service]\nOOMPolicy=continue\n", "60-zeros-groups.conf": "[Service]\nDelegate=memory\n" };
+/**
+ * A file each: one that is there already is never written again, and an older app knows only the first. After every end, also
+ * a crash, the second takes back that the group is divided (`enterServiceGroup`): systemd starts nothing in a divided group,
+ * and it can't remove the group while a program is left in it.
+ */
+const MEMORY_POLICIES = {
+  "50-zeros-memory.conf": "[Service]\nOOMPolicy=continue\n",
+  "60-zeros-groups.conf": `[Service]
+Delegate=memory
+ExecStopPost=-/bin/sh -c 'read -r g </proc/self/cgroup; g=/sys/fs/cgroup$\${g#*::}; g=$\${g%%/.control}; for d in "$$g/work" "$$g"; do echo -memory >"$$d/cgroup.subtree_control"; done 2>/dev/null'
+`,
+};
 
 /** Keep the unit byte-for-byte recognizable by older apps. The updater uses
  * the same start as the CLI. Installation and removal already reload systemd. */

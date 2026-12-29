@@ -20,7 +20,7 @@ const text = (...file: string[]) => { try { return readFileSync(join(...file), "
 /** Of the computer, or of the limit that the script gives this account. */
 const available = () => Math.min(Number(/^MemAvailable:\s+(\d+)/m.exec(text("/proc/meminfo"))![1]) * 1024, Number(text(`/sys/fs/cgroup/user.slice/user-${process.getuid!()}.slice/memory.max`)) || Infinity);
 
-/** Two agents and a terminal. The second is much bigger than each single program that the first one builds with. */
+/** Two agents and a terminal. The second is bigger than each program that the first one builds with, but by less than a fifth of the memory. */
 async function host() {
   await endEarlierCommands(id, root);
   openHostGroups(line => console.error(line));
@@ -35,7 +35,7 @@ async function host() {
     while sleep 0.2; do if [ -e build ]; then rm build; for one in $(seq 16); do
       { for part in $(seq 20); do head -c ${step} /dev/zero; sleep 1; done; exec sleep 600; } | tail -n 1 > /dev/null &
     done; fi; done`]);
-  await agent(process.execPath, ["-e", `globalThis.held = Buffer.alloc(${Math.round(available() / 3)}, 1); require("fs").writeFileSync("b", String(process.pid)); setInterval(() => {}, 1000)`]);
+  await agent(process.execPath, ["-e", `globalThis.held = Buffer.alloc(${Math.round(available() / 6)}, 1); require("fs").writeFileSync("b", String(process.pid)); setInterval(() => {}, 1000)`]);
   const [command, args] = linuxWorkload("/bin/sh", ["-c", "cat /proc/self/cgroup > terminal"]);
   spawn(command, args, { cwd: root, stdio: "ignore" });
   setInterval(() => {}, 1000);
@@ -75,6 +75,9 @@ async function checks() {
   const config = { version: 1 as const, profileId: id, relay: null, terminal: false, node: process.execPath, launcher: process.argv[1]! };
   writeFileSync(at(SERVICE_CONFIG_FILE), JSON.stringify(config), { mode: 0o600 });
   installService(hostServiceSpec(root, config));
+  // As the service, only sooner.
+  writeFileSync(join(dropIns, "90-test.conf"), "[Service]\nRestartSec=1\nTimeoutStopSec=8\n");
+  systemctl("daemon-reload");
   let now = await up("new installation");
   systemctl("stop", unit);
   await gone("stopped by hand", now.all);
@@ -91,14 +94,14 @@ async function checks() {
 
   const wait = (seconds: number) => new Promise(resolve => setTimeout(resolve, seconds * 1000)), said = () => text(at("logs/service.log")).split("\n").filter(line => line.includes("Ended in "));
   const others = [now.a, now.b, now.host, now.main], programs = () => inside(now.groupA).filter(pid => text("/proc", pid, "comm") === "tail"), plain = String(Math.max(800, Number(score(now.host))));
-  const grow = Math.round(available() * 0.4 / 12);
+  const grow = Math.round(available() * 0.2 / 12);
   writeFileSync(at("build"), "");
-  await until("the host ends programs of a build that takes too much", () => said().length, 90, () => text("/proc/meminfo").slice(0, 200));
+  await until("programs of a build that takes too much end", () => said().length || killed(now.groupA), 90, () => text("/proc/meminfo").slice(0, 200));
   // The rest of it still grows.
   await wait(8);
   const before = programs().length;
-  check(`only those: ${16 - before} of its 16 programs, and the kernel none`, before > 0 && others.every(lives) && !killed(now.groupA) && !killed(now.groupB) && said().every(line => /in agent-\d+-1: (?:tail \(\d+ MB\)(?:, )?)+\.$/.test(line)), [others.map(lives), said()]);
-  check("the kernel would end them first too, and no agent", programs().every(pid => score(pid) === "999") && [now.a, now.b].every(pid => score(pid) === plain), [...programs(), now.a, now.b].map(score));
+  check(`only those: ${16 - before} of 16, ${killed(now.groupA)} by the kernel`, before > 0 && others.every(lives) && !killed(now.groupB) && said().every(line => /in agent-\d+-1: (?:tail \(\d+ MB\)(?:, )?)+\.$/.test(line)), [others.map(lives), said()]);
+  check("they are marked for the kernel, and no agent is", programs().every(pid => score(pid) === "999") && [now.a, now.b].every(pid => score(pid) === plain), [...programs(), now.a, now.b].map(score));
   const other = spawn("systemd-run", ["--user", "--scope", "-q", "/bin/sh", "-c", `{ for part in $(seq 12); do head -c ${grow} /dev/zero; sleep 1; done; exec sleep 600; } | exec tail -n 1 > /dev/null`], { stdio: "ignore", detached: true });
   await wait(16);
   check(`another program grows, and only the build gives way: ${before - programs().length} more`, programs().length < before && other.exitCode === null && other.signalCode === null && others.every(lives), others.map(lives));
@@ -115,10 +118,15 @@ async function checks() {
   now = await up("host ended hard");
   await gone("host ended hard", old.all.filter(pid => pid !== now.main));
   await until("its groups are removed", () => !existsSync(join("/sys/fs/cgroup", old.groupB)), 15);
+  // The script puts a program of root's in there, which the service can't end.
+  writeFileSync(at("leave"), join("/sys/fs/cgroup", now.groupB));
+  await until("a program of another account is left", () => inside(now.groupB).length > 2);
+  const [left] = inside(now.groupB).slice(-1) as [string], hard = now;
   forget();
   process.kill(Number(now.main), "SIGKILL");
-  await gone("service ended hard", now.all);
-  now = await up("started again by systemd");
+  now = await up("service ended hard, and started again by systemd");
+  check("the program of the other account is still there", lives(left));
+  await gone("service ended hard", [...hard.all, left]);
   const base = join("/sys/fs/cgroup", now.service);
   systemctl("stop", unit);
   // Some versions of systemd are done before every program is, and leave the group.
@@ -138,6 +146,7 @@ async function checks() {
   startService(label);
   now = await up("restarted, as an update does it");
   await gone("restarted", last.all);
+  rmSync(join(dropIns, "90-test.conf"));
   uninstallService(label);
   await gone("uninstalled", now.all);
   check("its settings are removed", !existsSync(dropIns));

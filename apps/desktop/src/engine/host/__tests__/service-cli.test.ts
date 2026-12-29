@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { runInternalHost } from "../internal-launch";
 import {
   manageHostService, runHostService, SERVICE_CONFIG_FILE, SERVICE_LOCK_FILE, SERVICE_STOP_FILE, SERVICE_USAGE, serviceSupervisor,
@@ -18,9 +18,6 @@ import { installedServices } from "../service-inventory";
 import { SERVICE_MARKER_FILE } from "../service-marker";
 import { manageUnlockKey } from "../unlock-cli";
 import { HOST_UNLOCK_FILE, type HostUnlockStoreDeps } from "../unlock-store";
-
-const leave = vi.hoisted(() => vi.fn());
-vi.mock("../linux-groups", async original => ({ ...await original<typeof import("../linux-groups")>(), enterServiceGroup: () => leave }));
 
 // A Linux machine without systemd-creds: the key goes to the user-only file.
 const store: HostUnlockStoreDeps = { platform: "linux", exists: () => false };
@@ -138,7 +135,10 @@ it.runIf(process.platform === "linux")("installs, repairs and removes only the h
   const config = JSON.parse(readFileSync(join(p.root, SERVICE_CONFIG_FILE), "utf8"));
   const spec = hostServiceSpec(p.root, config), unit = spec.label + ".service";
   const file = join(home, ".config/systemd/user", unit), drop = file + ".d/50-zeros-memory.conf";
-  const divide = file + ".d/60-zeros-groups.conf", divided = "[Service]\nDelegate=memory\n";
+  const divide = file + ".d/60-zeros-groups.conf", divided = `[Service]
+Delegate=memory
+ExecStopPost=-/bin/sh -c 'read -r g </proc/self/cgroup; g=/sys/fs/cgroup$\${g#*::}; g=$\${g%%/.control}; for d in "$$g/work" "$$g"; do echo -memory >"$$d/cgroup.subtree_control"; done 2>/dev/null'
+`;
   const policy = "[Service]\nOOMPolicy=continue\n", reload = "systemctl --user daemon-reload";
   expect(readFileSync(file, "utf8")).toBe(systemdUnit(spec));
   expect(readFileSync(file, "utf8")).not.toContain("OOMPolicy");
@@ -298,12 +298,10 @@ it.skipIf(process.platform === "win32")("supervises one host per profile, stops 
   expect(pauses.reduce((sum, ms) => sum + ms, 0)).toBe(10_000);
   expect(asked.filter(op => op === "stop-if-idle")).toHaveLength(pauses.length + 1);
   expect(serviceSupervisor(p.root)).toMatchObject({ pid: process.pid });
-  leave.mockClear();
   // Even when the host does not answer, the request reaches the supervisor, which stops the host itself.
   expect(await manageHostService(["stop", "--profile", p.root], { ...deps, stopHost: async () => false })).toBe(0);
   expect(p.lines.pop()).toMatch(/^Host service stopped\./);
   expect(await first).toBe(SERVICE_EXIT.stopped);
-  expect(leave).toHaveBeenCalledOnce();
   expect(log).toContain("stop requested");
   expect(serviceSupervisor(p.root)).toBeNull();
   expect(existsSync(join(p.root, SERVICE_STOP_FILE))).toBe(false);

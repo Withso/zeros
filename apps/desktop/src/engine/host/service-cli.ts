@@ -320,7 +320,7 @@ export interface RunDeps extends SupervisorRunDeps {
 
 /** The supervisor the service manager runs for a host profile. */
 export function runHostService(root: string, deps: RunDeps = {}): Promise<number> {
-  let checkedPolicy = false, leave: (() => void) | null = null;
+  let checkedPolicy = false;
   return runSupervisor({
     dir: root, kind: SERVICE_LOCK_KIND, prefix: "host: ", tag: "zeros-host", what: "host",
     relaunch: ["host", "service", "run", "--profile", root],
@@ -332,11 +332,11 @@ export function runHostService(root: string, deps: RunDeps = {}): Promise<number
         checkedPolicy = true;
         const label = hostServiceLabel(config.profileId);
         hostMemoryPolicy(label, "start");
-        leave = enterServiceGroup(label, () => dividesMemory(label));
+        enterServiceGroup(label, () => dividesMemory(label));
       }
       return config && { id: config.profileId, node: config.node, args: hostServiceChildArgs(root, config), cwd: root };
     },
     // Through the admin channel, so the host drains as `zeros host stop` does; Windows has no SIGTERM.
     drain: () => { void (deps.stopHost ?? defaultStopHost)(root).catch(() => false); },
-  }, deps).finally(() => leave?.());
+  }, deps);
 }
