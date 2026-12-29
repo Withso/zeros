@@ -1476,6 +1476,47 @@ describe("host adapter status", () => {
       }
     });
 
+    it("is looked for where the database only says that it couldn't write, and never guessed", async () => {
+      // As a quota that was used up before says it.
+      let code = "SQLITE_IOERR_WRITE";
+      const stuck = () => { throw Object.assign(new Error("disk I/O error"), { code }); };
+      const host = setup({ [ME]: grantFor(ME, { web: COMMAND }) }), looked = vi.fn(() => true), workspaceId = await createWorkspace(host), chatId = await createChat(host, workspaceId);
+      (host.adapter as unknown as { deps: { diskFull: () => boolean } }).deps.diskFull = looked;
+      const ask = ({ input, params }: ReturnType<typeof request>) => host.adapter.operate(me, input, params);
+      const prompt = () => ask(request("AGENT_PROMPT", ws(workspaceId), { chatId, prompt: "go" })), create = () => ask(request("workspace.create", repo(), { baseBranch: "main" }));
+      const begin = vi.spyOn(host.ledger, "claim"), end = vi.spyOn(host.ledger, "settle"), { openTurn } = host.transcript, { createWorkspace: made } = host.port;
+      Object.assign(host.port, { hostAgents: { change: stuck }, listAgents: stuck, renameChat: stuck });
+      const places: [string, () => Promise<unknown>][] = [
+        ["an agent", () => { const params = { provider: "codex", allowed: false }; return ask(request("hostAgents.allow", { kind: "host", hostId: HOST }, params)); }],
+        ["a read", () => host.adapter.read(me, { principal: me, operation: "agents.list", params: {} })],
+        ["a name", () => ask(request("chats.rename", ws(workspaceId), { chatId, title: "Other" }))],
+        ["a turn", () => { host.transcript.openTurn = stuck; return prompt().finally(() => { host.transcript.openTurn = openTurn; }); }],
+        ["a workspace", () => { host.port.createWorkspace = async () => stuck(); return create().finally(() => { host.port.createWorkspace = made; }); }],
+      ];
+      for (const [place, happens] of places) {
+        code = "SQLITE_IOERR_WRITE";
+        looked.mockReturnValue(true);
+        expect(await happens(), place).toEqual(FULL_DISK);
+        // With room it is some other trouble, and no other error makes it look.
+        looked.mockReturnValue(false);
+        expect(await happens(), place).toMatchObject({ ok: false, reason: "failed", error: { code: "host-operation-failed" } });
+        looked.mockClear().mockReturnValue(true);
+        code = "SQLITE_BUSY";
+        expect(await happens(), place).toMatchObject({ ok: false, error: { code: "host-operation-failed" } });
+        expect(looked, place).not.toHaveBeenCalled();
+      }
+      code = "SQLITE_IOERR_WRITE";
+      begin.mockImplementationOnce(stuck);
+      expect(await create()).toEqual(FULL_DISK);
+      end.mockImplementationOnce(stuck);
+      expect(await create()).toMatchObject({ ok: true });
+      looked.mockReturnValue(false);
+      for (const written of [begin, end]) {
+        written.mockImplementationOnce(stuck);
+        await expect(create()).rejects.toMatchObject({ code });
+      }
+    });
+
     it("is told from Git's own words and through what wraps it", async () => {
       const full = (over: object) => Object.assign(new Error("git worktree failed"), over);
       for (const error of [
