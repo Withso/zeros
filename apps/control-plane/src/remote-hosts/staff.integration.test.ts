@@ -1,3 +1,4 @@
+import { hostedTestEnv } from "../test-hosted-env.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -57,7 +58,7 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
     const key = { ...await exportJWK(keys.publicKey), kid: "fixture", alg: "RS256", use: "sig" };
     jwks = createServer((_request, response) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ keys: [key] })));
     await new Promise<void>(done => jwks.listen(0, "127.0.0.1", done));
-    env = { ...workosTestEnv(), DATABASE_URL: database!, NODE_ENV: "test", RAILWAY_ENVIRONMENT_NAME: "alpha", AUTH_AUDIENCE: "https://api.example.test",
+    env = { ...workosTestEnv(), DATABASE_URL: database!, NODE_ENV: "test", ...hostedTestEnv(), RAILWAY_ENVIRONMENT_NAME: "alpha", AUTH_AUDIENCE: "https://api.example.test",
       AUTH_JWKS_URL: `http://127.0.0.1:${(jwks.address() as { port: number }).port}/jwks.json`,
       REMOTE_MACHINES_ENABLED: "on", REMOTE_DIRECTORY_SECRETS: `1:${randomBytes(32).toString("hex")}`, REMOTE_RELAY_SECRET: randomBytes(32).toString("hex") };
     pool = new pg.Pool({ connectionString: database, max: 8 });
@@ -65,8 +66,13 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
   afterAll(async () => { await pool.end(); await new Promise(done => jwks.close(done)); });
   beforeEach(async () => { await resetMigratedTestDatabase(pool); });
 
-  function service(on = pool, handovers = true) {
+  function service(on = pool, handovers = true, policy: "legacy" | "current" | "paused" = "legacy") {
     const config = loadConfig(env), keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
+    // Keep exercising the older staff-only and per-server pause paths independently of boot settings.
+    if (policy === "legacy") {
+      delete config.remoteMachines!.everyone;
+      delete config.remoteMachines!.countUsage;
+    } else if (policy === "paused") config.remoteMachines!.paused = true;
     const devices = new CloudLocalDevices(on), requests = new CloudLocalCommands(on, keys, devices), machines = new CloudDeviceMachines(on);
     requests.machineTargets = requests.workspaceTargets = true;
     return createApp(config, on, { from: null, token: null, apiUrl: "", inviteLinkBase: "" }, {
@@ -119,21 +125,13 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
 
   it("open to everybody by the server's own setting, and the account says so before anything else is asked", async () => {
     const own = new pg.Pool({ connectionString: database, max: 8 }), held = new pg.Pool({ connectionString: database, max: 2 }), closed = service();
-    env.REMOTE_MACHINES_FOR = "everyone";
     try {
-      const open = service(own), says = async (app: typeof open, role: string | null) => {
+      const open = service(own, true, "current"), says = async (app: typeof open, role: string | null) => {
         const { id, call } = await person(app);
         await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [id, role]);
         return ((await call("GET", "/v1/me")).body as { capabilities?: object }).capabilities;
       };
-      expect(await says(open, "developer")).not.toHaveProperty("remoteUsage");
-      env.REMOTE_USAGE_ENABLED = "on";
-      try {
-        const counting = service(held);
-        expect(await says(counting, "developer")).toHaveProperty("remoteUsage", true);
-      } finally {
-        delete env.REMOTE_USAGE_ENABLED;
-      }
+      expect(await says(open, "developer")).toHaveProperty("remoteUsage", true);
       const may = { remoteMachines: true };
       for (const role of [null, "support_admin", "developer"]) {
         expect((await answering(open, role, "remote_machines_not_available")).found).toEqual([]);
@@ -145,15 +143,14 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
       expect(await says(closed, "support_admin")).not.toHaveProperty("remoteMachines");
       expect(await says(closed, "developer")).toMatchObject(may);
       // A pause holds everybody then, and says so rather than that they may not.
-      env.REMOTE_MACHINES_ENABLED = "paused";
-      const paused = service(held);
+      const paused = service(held, true, "paused");
       expect((await (await person(paused)).call("POST", "/v1/remote-hosts/relay/ticket")).body).toMatchObject({ error: { code: "remote-access-paused" } });
       expect(await says(paused, null)).toMatchObject(may);
-    } finally { delete env.REMOTE_MACHINES_FOR; env.REMOTE_MACHINES_ENABLED = "on"; await Promise.all([own.end(), held.end()]); }
+    } finally { await Promise.all([own.end(), held.end()]); }
   }, 60_000);
 
-  it("are paused for everybody by one switch of a platform owner's: reading and taking away stay open, on every route", async () => {
-    const app = service(), routes = routesOf(app), owner = await person(app), other = await person(app), path = "/v1/remote-hosts/pause";
+  it.each(["legacy", "current"] as const)("honor the platform owner’s database pause on every route (%s)", async policy => {
+    const app = service(pool, true, policy), routes = routesOf(app), owner = await person(app), other = await person(app), path = "/v1/remote-hosts/pause";
     await pool.query("UPDATE users SET staff_role='platform_owner', display_name='Arun' WHERE id=$1", [owner.id]);
     for (const role of [null, "support_admin", "developer"]) {
       await pool.query("UPDATE users SET staff_role=$2 WHERE id=$1", [other.id, role]);
@@ -175,7 +172,7 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
     expect(still.found).toEqual(expect.arrayContaining(["POST /v1/remote-hosts/relay/ticket", "POST /v1/cloud-v2/device-pairings/redeem", "POST /v1/cloud-v2/file-links/:id/resume"]));
     expect(await answering(app, "developer", "remote-access-paused")).toEqual(still);
     expect(await answering(app, "platform_owner", "remote-access-paused")).toEqual(still);
-    expect((await answering(app, null, "remote-access-paused")).found).toEqual([]);
+    expect((await answering(app, null, "remote-access-paused")).found).toEqual(policy === "current" ? still.found : []);
 
     expect((await owner.call("PUT", path, { paused: false, reason: null })).body).toMatchObject({ paused: false, reason: null });
     expect((await answering(app, "developer", "remote-access-paused")).found).toEqual([]);
@@ -183,16 +180,15 @@ describe.skipIf(!database)("connected computers in Alpha", () => {
 
   it("are paused by the server's own setting too, which the switch can't end", async () => {
     const open = service();
-    env.REMOTE_MACHINES_ENABLED = "paused";
     const own = new pg.Pool({ connectionString: database, max: 2 });
     try {
-      const app = service(own), owner = await person(app);
+      const app = service(own, true, "paused"), owner = await person(app);
       await pool.query("UPDATE users SET staff_role='platform_owner' WHERE id=$1", [owner.id]);
       expect((await owner.call("PUT", "/v1/remote-hosts/pause", { paused: false, reason: null })).body).toMatchObject({ paused: false, byServer: true });
       expect((await owner.call("POST", "/v1/remote-hosts/relay/ticket")).body).toMatchObject({ error: { code: "remote-access-paused" } });
       // A service without the setting isn't.
       expect((await answering(open, "developer", "remote-access-paused")).found).toEqual([]);
-    } finally { env.REMOTE_MACHINES_ENABLED = "on"; await own.end(); }
+    } finally { await own.end(); }
   }, 60_000);
 
   it("hear nothing of agents' work from a server without that switch, with a person's sign-in or a computer's own key", async () => {

@@ -1,3 +1,4 @@
+import { hostedTestEnv } from "./test-hosted-env.js";
 // Negative-path tests for createAuthMiddleware — the single most
 // security-critical function in the service. Every case here is a token the
 // middleware MUST reject; the last case proves a fully-valid token gets past
@@ -101,7 +102,7 @@ beforeAll(async () => {
   const port = typeof address === "object" && address ? address.port : 0;
 
   config = loadConfig({
-    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", NODE_ENV: "test", RAILWAY_ENVIRONMENT_NAME: "alpha",
+    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", NODE_ENV: "test", ...hostedTestEnv(), RAILWAY_ENVIRONMENT_NAME: "alpha",
     AUTH_AUDIENCE: AUDIENCE, AUTH_ISSUER: ISSUER, AUTH_JWKS_URL: `http://127.0.0.1:${port}/jwks.json`, AUTH_IOS_CLIENT_ID: "client_phone",
     AUTH_ANDROID_CLIENT_ID: "client_android",
   });

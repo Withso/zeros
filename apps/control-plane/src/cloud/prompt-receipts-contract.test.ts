@@ -1,5 +1,5 @@
 import { beforeAll, expect, it } from "vitest";
-import { CLOUD_PROMPT_STOPPER_FEATURE, CLOUD_MODEL_OVERLOAD_FEATURE, MODEL_OVERLOADED_HEADER, CLOUD_PROMPT_BEGUN_FEATURE, CLOUD_PROMPT_RECEIPTS_FEATURE, CLOUD_PROMPT_RECEIPTS_PROTOCOL, CloudPromptReceiptFrameSchema, CloudPromptReceiptStreamFrameSchema, CloudV2PromptStatusSchema } from "./prompt-contract.js";
+import { CLOUD_PROMPT_STOPPER_FEATURE, CLOUD_MODEL_OVERLOAD_FEATURE, BOT_FAILURE_REASON_HEADER, MODEL_OVERLOADED_HEADER, CLOUD_PROMPT_BEGUN_FEATURE, CLOUD_PROMPT_RECEIPTS_FEATURE, CLOUD_PROMPT_RECEIPTS_PROTOCOL, CloudPromptReceiptFrameSchema, CloudPromptReceiptStreamFrameSchema, CloudV2PromptStatusSchema } from "./prompt-contract.js";
 
 type Schema = { safeParse(value: unknown): { success: boolean; data?: unknown } };
 let protocol: Record<string, unknown>;
@@ -39,8 +39,9 @@ it("names the same feature and subprotocol", () => {
 it("names the same begun feature", () => {
   expect(protocol.CLOUD_PROMPT_BEGUN_FEATURE).toBe(CLOUD_PROMPT_BEGUN_FEATURE);
 });
-it("agrees on the client opt-in and worker outcome header for overloads", () => {
+it("agrees on the overload opt-in and worker outcome headers", () => {
   expect(protocol.CLOUD_MODEL_OVERLOAD_FEATURE).toBe(CLOUD_MODEL_OVERLOAD_FEATURE);
+  expect(protocol.BOT_FAILURE_REASON_HEADER).toBe(BOT_FAILURE_REASON_HEADER);
   expect(protocol.MODEL_OVERLOADED_HEADER).toBe(MODEL_OVERLOADED_HEADER);
 });
 const promptStatus = { receipt: { workspaceId: "00000000-0000-4000-8000-000000000001", chatId: "chat", userMessageId: "prompt", sequence: "1", epoch: "0",

@@ -1,3 +1,4 @@
+import { hostedTestEnv } from "../test-hosted-env.js";
 import { createHash, createPublicKey, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -13,7 +14,7 @@ describe("independent dedicated-key identity probes", () => {
   const fixture = { creatorUserId: randomUUID(), organizationId: randomUUID(), repositoryId: "42" };
   const env = {
     DATABASE_URL: "postgres://fixture@localhost/test_worker", DATABASE_MIGRATIONS_ON_BOOT: "false", ...workosTestEnv(),
-    AUTH_AUDIENCE: "https://api.example.test", RAILWAY_ENVIRONMENT_NAME: "alpha", CLOUD_V2_ENABLED: "true", BOAT_API_KEY: "synthetic-unused-key",
+    AUTH_AUDIENCE: "https://api.example.test", ...hostedTestEnv(), RAILWAY_ENVIRONMENT_NAME: "alpha", CLOUD_V2_ENABLED: "true", BOAT_API_KEY: "synthetic-unused-key",
     CLOUD_V2_API_URL: "https://api.example.test", CLOUD_V2_REALTIME_URL: "wss://realtime.example.test",
     CLOUD_V2_RUNTIME_SHA256: "a".repeat(64), CLOUD_V2_RUNTIME_STORE_ENDPOINT: "https://storage.example.test",
     CLOUD_V2_RUNTIME_STORE_BUCKET: "test", CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: "fixture", CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY: "fixture",
