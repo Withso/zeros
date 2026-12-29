@@ -2,6 +2,7 @@ import { prepare, type Operation } from "@zeros/protocol/drive/rules";
 import { Refusal } from "@zeros/protocol/drive/names";
 import type { Ticket } from "./ticket";
 import { limits, type Storage, type Start } from "./storage";
+import type { Cleaning } from "./cleaning";
 import type { Quota } from "./quota";
 
 type Save = Extract<Operation, { operation: "save" }>;
@@ -39,10 +40,14 @@ export class Uploads {
     for (const u of this.byId.values()) at = Math.min(at, u.expires);
     return at;
   }
+  uses(sha: string) {
+    for (const upload of this.byId.values()) if (upload.op.content.sha256 === sha) return true;
+    return false;
+  }
   has(id: string) {
     return this.byId.has(id);
   }
-  ask(store: Storage, op: Save, ticket: Ticket, now: number, start?: Start) {
+  ask(store: Storage, cleaning: Cleaning, op: Save, ticket: Ticket, now: number, start?: Start) {
     const id = op.saveId;
     const p = prepare(store, op, now, limits);
     if ("answer" in p)
@@ -62,6 +67,7 @@ export class Uploads {
     const replaced = edit && p.head?.id === op.base ? p.head.bytes : 0;
     const held = Math.max(0, op.content.bytes - replaced);
     this.quota.check(held, !edit, op.content.bytes <= limits.textBytes);
+    if (!cleaning.use(op.content.sha256, now)) return { result: "refused", code: "unavailable" };
     const u: Upload = {
       op,
       start,
