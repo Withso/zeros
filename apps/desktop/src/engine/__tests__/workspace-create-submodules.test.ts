@@ -18,6 +18,7 @@ import { ZerosEngine } from "../index";
 
 interface Internals {
   workspace: {
+    pendingSetup: Map<string, string | null>;
     submoduleFetcher: ((workspaceId: string) => Promise<void>) | null;
     isWriteOp(op: string): boolean;
     lifecycleMutationWorkspaceId(op: string, params: Record<string, unknown>): string | null;
@@ -101,9 +102,11 @@ describe("workspace.create post-create chain", () => {
     // Archive/delete drains this start like any other workspace process start.
     expect(state.workspaceProcessStarts.get("ws_sub")?.size).toBe(1);
     expect(order).toEqual([]);
+    expect(state.workspace.pendingSetup.get("ws_sub")).toBe("pnpm install");
 
     finish("Submodules: 1 fetched, 0 skipped, 0 failed.\r\n\r\n");
     await vi.waitFor(() => expect(order).toHaveLength(3));
+    expect(state.workspace.pendingSetup.has("ws_sub")).toBe(false);
     expect(order).toEqual([
       "note:Submodules: 1 fetched, 0 skipped, 0 failed.\r\n\r\n",
       "setup",

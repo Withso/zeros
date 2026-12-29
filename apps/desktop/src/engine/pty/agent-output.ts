@@ -1,5 +1,5 @@
 import { isRunSessionId } from "@zeros/protocol/run-actions";
-import { WORKSPACE_READ_TOOL_LIMITS, type TerminalSource } from "@zeros/protocol/workspace-read-tools";
+import { WORKSPACE_READ_TOOL_LIMITS, type SetupReading, type TerminalSource } from "@zeros/protocol/workspace-read-tools";
 import { TerminalMirror } from "./mirror";
 
 const LOG_COLUMNS = 200;
@@ -16,7 +16,7 @@ export interface LocalTerminalOutputSources {
   /** A run's buffered output, which outlives its PTY (a crashed dev server). */
   runLog(sessionId: string): { log: string; truncated: boolean; endedAt: number | null } | null;
   /** The workspace's latest setup output, if any ran. */
-  setupLog(): { log: string; truncated: boolean } | null;
+  setupLog(): { log: string; truncated: boolean; setup?: SetupReading } | null;
 }
 
 /** Terminal bytes (with escapes) as the text lines a terminal would show. */
@@ -34,16 +34,19 @@ export async function renderTerminalLog(log: string, maxLines: number, maxBytes:
  * the most recently active one; or the setup output. */
 export async function readLocalTerminalOutput(
   sources: LocalTerminalOutputSources,
-  input: { terminalId?: string; maxLines: number; source: TerminalSource },
+  input: { terminalId?: string; maxLines: number; source: TerminalSource; includeSetupState?: true },
   maxBytes: number = WORKSPACE_READ_TOOL_LIMITS.outputBytes,
-): Promise<{ terminalId: string; lines: string[]; truncated: boolean } | undefined> {
+): Promise<{ terminalId: string; lines: string[]; truncated: boolean; setup?: SetupReading } | undefined> {
   const fromLog = async (terminalId: string, entry: { log: string; truncated: boolean }) => {
     const rendered = await renderTerminalLog(entry.log, input.maxLines, maxBytes);
     return { terminalId, lines: rendered.lines, truncated: rendered.truncated || entry.truncated };
   };
   if (input.source === "setup") {
     const setup = sources.setupLog();
-    return setup?.log ? fromLog("setup", setup) : undefined;
+    const output = setup?.log ? await fromLog("setup", setup) : undefined;
+    if (input.includeSetupState && (!setup || setup.setup))
+      return { ...(output ?? { terminalId: "setup", lines: [], truncated: false }), setup: setup?.setup ?? { state: "not_run" } };
+    return output;
   }
   const candidates = sources.terminals().flatMap((terminal) => {
     const run = isRunSessionId(terminal.sessionId);

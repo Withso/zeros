@@ -23,9 +23,9 @@ afterAll(() => {
   rmSync(fixtureRoot, { recursive: true, force: true });
 });
 
-function makeGateway() {
+function makeGateway(setupNotice?: (sessionId: string, turnId: string) => string) {
   return new AgentGateway({
-    projectRoot: "/tmp/zeros-test",
+    projectRoot: "/tmp/zeros-test", setupNotice,
     executionBoundary: testExecutionBoundary(),
     events: {
       onSessionUpdate: () => {},
@@ -372,4 +372,22 @@ describe("AgentGateway.loadSession re-arms the system instruction on a degraded 
     expect(head.text).not.toContain("target branch");
     expect(sink[0]![1]).toEqual(text("continue"));
   });
+});
+
+it.each(["claude", "codex", "cursor", "opencode", "antigravity"])("reads the live setup note immediately before %s dispatch", async agent => {
+  let status = "about to start";
+  const gw = makeGateway((session, turn) => session === "s" && turn === "first" ? status : "");
+  const seen: ContentBlock[][] = [];
+  bind(gw as unknown as GwInternals, agent, "s", seen);
+  const message = [text("test it")];
+  const delivery = gw.prompt(agent, "s", message, "first");
+  status = "still running";
+  await delivery;
+  expect(seen[0]).toEqual([text("still running"), ...message]);
+  expect(message).toEqual([text("test it")]);
+  await gw.prompt(agent, "s", message, "next");
+  expect(seen[1]).toEqual(message);
+  status = "";
+  await gw.prompt(agent, "s", message, "first");
+  expect(seen[2]).toEqual(message);
 });

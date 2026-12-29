@@ -47,6 +47,18 @@ describe("Local GetTerminalOutput", () => {
     expect(result).toEqual({ terminalId: "pty-run-x", lines: ["done"], truncated: true });
   });
 
+  it("can report a silent setup while leaving a legacy output request unchanged", async () => {
+    const silent = sources({ setupLog: () => ({ log: "", truncated: false, setup: { state: "starting" } }) });
+    const input = { maxLines: 10, source: "setup" as const };
+    expect(await readLocalTerminalOutput(silent, input)).toBeUndefined();
+    expect(await readLocalTerminalOutput(sources(), { ...input, includeSetupState: true })).toMatchObject({
+      lines: [], setup: { state: "not_run" },
+    });
+    expect(await readLocalTerminalOutput(silent, { ...input, includeSetupState: true })).toEqual({
+      terminalId: "setup", lines: [], truncated: false, setup: { state: "starting" },
+    });
+  });
+
   it("reads the setup output as text", async () => {
     expect(await readLocalTerminalOutput(sources(), { maxLines: 10, source: "setup" })).toBeUndefined();
     const setup = sources({ setupLog: () => ({ log: "\x1b[1minstall\x1b[0m\r\nprogress 10%\rprogress 100%\r\n", truncated: false }) });

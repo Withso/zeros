@@ -27,7 +27,10 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { getWorkspaceById, getWorkspaceMeta, updateWorkspace, listWorkspaces, recordSetupStart, SETUP_RESTORE_KEY } from "./state";
 import type { SetupState } from "./types";
-import { buildSetupCommandEnv } from "./setup-hooks";
+import { buildSetupCommandEnv, GIT_LFS_SETUP_STEP } from "./setup-hooks";
+import { resolveRepoScript } from "../settings/repo-scripts";
+import { existsSync } from "node:fs";
+import type { PromptSetup } from "@zeros/protocol/workspace-read-tools";
 import type {
   BoundaryAuthoritySnapshot,
   BoundaryTerritoryContributionSnapshot,
@@ -80,6 +83,7 @@ export interface SetupTarget {
 }
 
 interface SetupEntry {
+  exitCode?: number;
   workspaceId: string;
   /** The CURRENT run's session id. appendData/handleExit ignore any event whose
    *  session id doesn't match this — that's a superseded (killed) run. */
@@ -124,7 +128,7 @@ export class SetupManager {
    *  handle to prevent a setup shell from appearing after shutdown. */
   private readonly starting = new Map<
     string,
-    { cancelled: boolean; authority?: BoundaryAuthoritySnapshot }
+    { cancelled: boolean; command: string; authority?: BoundaryAuthoritySnapshot }
   >();
   /** Monotonic run counter → a unique session id per run (rerun-race guard). */
   private gen = 0;
@@ -471,8 +475,9 @@ export class SetupManager {
     if (priorFlight) priorFlight.cancelled = true;
     const flight: {
       cancelled: boolean;
+      command: string;
       authority?: BoundaryAuthoritySnapshot;
-    } = { cancelled: false };
+    } = { cancelled: false, command: args.command };
     this.starting.set(args.workspaceId, flight);
     // Orphan the previous run BEFORE killing it, then kill.
     //
@@ -578,6 +583,8 @@ export class SetupManager {
       // Environment and boundary admission can fail before there is a PTY to report an exit.
       if (pending && !flight.cancelled && getWorkspaceMeta(args.workspaceId, SETUP_RESTORE_KEY) === pending) {
         this.setState(args.workspaceId, "failed", true);
+      } else if (!flight.cancelled && ws && !this.entries.has(ws.id) && !getWorkspaceMeta(ws.id, SETUP_RESTORE_KEY)) {
+        this.setState(ws.id, "failed");
       }
       throw error;
     } finally {
@@ -676,6 +683,7 @@ export class SetupManager {
       : exitCode === 0 && !killed
         ? "passed"
         : "failed";
+    if (state === "failed" && !killed && exitCode != null) entry.exitCode = exitCode;
     this.setState(workspaceId, state);
     void this.finalizeBoundary(entry);
     if (state === "passed" && entry.onPassed) {
@@ -687,6 +695,31 @@ export class SetupManager {
         /* a run-on-create failure must never mislabel the setup run */
       }
     }
+  }
+
+  /** During seeding an ordinary checkout already says running on disk, while
+   * a branch checkout has no result until its first process starts. */
+  agentSetup(id: string, scheduled?: string | null): PromptSetup | undefined {
+    const ws = getWorkspaceById(id);
+    if (ws && (ws.archivedAt != null || ws.placement === "cloud")) return;
+    const flight = this.starting.get(id), entry = this.entries.get(id);
+    const state = ws ? ws.setupState : entry?.state;
+    if (state === "passed" && !flight) return { state };
+    const restored = ws && !state && getWorkspaceMeta(id, SETUP_RESTORE_KEY);
+    if (!state && !flight && scheduled === undefined && !restored) return;
+    let command = flight?.command ?? (restored ? null : entry?.command ?? scheduled);
+    if (!command && ws) {
+      command = resolveRepoScript(ws.path, "setup");
+      if (!command && process.env.ZEROS_AUTORUN_SETUP_SH === "1" && existsSync(path.join(ws.repoRoot, ".zeros/setup.sh")))
+        command = ".zeros/setup.sh";
+    }
+    if (!command || command === GIT_LFS_SETUP_STEP) return;
+    if (command.startsWith(GIT_LFS_SETUP_STEP + "\n")) command = command.slice(GIT_LFS_SETUP_STEP.length + 1);
+    if (flight || (!state && scheduled !== undefined && !restored) || (state === "running" && !entry))
+      return { state: "starting", command };
+    if (state === "running") return { state, command };
+    if (state === "failed" && entry?.exitCode != null) return { state, exitCode: entry.exitCode };
+    return { state: state ?? "not_run" };
   }
 
   /** Snapshot for the Setup tab. `state` prefers the durable row (a real

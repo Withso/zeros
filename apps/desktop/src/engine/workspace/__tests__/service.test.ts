@@ -6802,6 +6802,26 @@ describe("WorkspaceService", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it("recognizes a branch checkout awaiting submodules before setup is scheduled", async () => {
+    commitSetupFixture();
+    execFileSync("git", ["branch", "topic"], { cwd: dir });
+    await svc.handle("settings.write", { layer: "repo", repoRoot: dir, patch: { scripts: { setup: "make deps" } } });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    svc.setSubmoduleFetcher(() => held);
+    const start = vi.fn();
+    svc.setSetupRunner(start);
+    const { workspaceId } = await svc.handle("workspace.createFromBranch", { repoRoot: dir, branchName: "topic", repoSlug: "svcrepo" }) as { workspaceId: string };
+    try {
+      expect(svc.pendingSetup.has(workspaceId)).toBe(true);
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    expect(svc.pendingSetup.has(workspaceId)).toBe(false);
+  });
+
   it.each(["code", "design"] as const)("offers setup without starting it after restoring a %s workspace", async kind => {
     // createWorkspace needs a base commit; repoSlug is passed explicitly since
     // the test repo has no origin. Configure a setup script via repo settings.

@@ -633,6 +633,11 @@ export class SessionStore {
   interactionResult(chatId: string, msgId: string): InteractionRecord | undefined {
     return this.sessions.get(chatId)?.interactionResults?.["msg:" + msgId];
   }
+  firstPrompt(chatId: string, turnId: string): boolean {
+    return this.sessions.get(chatId)?.messages.find(message => isUserTurnMessage(message) &&
+      (message.kind !== "text" || (!message.localNote && !message.resumeBoundary)))?.id === turnId;
+  }
+
   setupNotices(chatId: string): readonly string[] { return this.sessions.get(chatId)?.setupNotices ?? []; }
   history(chatId: string): readonly CloudV2MessageRow[] { return this.sessions.get(chatId)?.rows ?? []; }
   /** Whether a turn is running in this chat (R3: the history mirror keeps holding its streaming row only then). */

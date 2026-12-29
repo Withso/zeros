@@ -169,7 +169,7 @@ export class Agents {
   instructions?: () => Promise<string | undefined>;
   firstWords?: (deliveryId: string) => void;
   reportAgentProgress?: (deliveryId: string) => void;
-  setupNotice?: (previous: readonly string[]) => Promise<import("./workspace/setup-notices").SetupNotice | undefined>;
+  setupNotice?: (previous: readonly string[], first: boolean) => Promise<import("./workspace/setup-notices").SetupNotice | undefined>;
   reportPlanUsage?: (reading: import("@zeros/protocol/cloud-v2-relay").CloudPlanObservation) => void;
   private outboxDispatch?: OutboxDispatch;
   private contexts?: ExecutionContexts;
@@ -1773,11 +1773,14 @@ export class Agents {
                 route.observeBackgroundChanges = undefined;
                 route.backgroundRefresh = undefined;
               });
-              const notice = await this.setupNotice?.(this.store.setupNotices(route.chatId));
+              const readNotice = () => this.setupNotice?.(this.store.setupNotices(route.chatId),
+                !review && this.store.firstPrompt(route.chatId, turnId));
+              let notice = review ? await readNotice() : undefined;
               // Only the driver's input gets the note. History, replay and handovers use the original entry.
               const forDriver = <T extends { type: string }>(content: T[]) => {
                 if (!notice) return content;
-                void this.store.update(route.chatId, draft => { draft.setupNotices = notice.keys; }).catch(() => {});
+                const keys = notice.keys;
+                void this.store.update(route.chatId, draft => { draft.setupNotices = keys; }).catch(() => {});
                 return notice.text ? [{ type: "text" as const, text: notice.text }, ...content] : content;
               };
               // Stop can arrive while the pre-turn snapshot is being captured.
@@ -1840,6 +1843,7 @@ export class Agents {
                       return { completion };
                     }
                   }
+                  if (!review) notice = await readNotice();
                   if (route.closed || stopping !== route.stopping || reusedContext && (route.context !== reusedContext ||
                       route.driver !== reusedDriver || route.modeRevision !== modeRevision || !this.canReuseTurnContext(route, admittedEntry)))
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };

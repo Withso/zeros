@@ -1900,6 +1900,9 @@ export class WorkspaceService {
   ): void {
     this.setupRunner = fn;
   }
+  /** A branch checkout resolves its setup command after seeding. */
+  readonly pendingSetup = new Map<string, string | null>();
+
   /** The engine's post-create submodule step (never rejects). Injected like
    *  the setup runner so create-from-branch shares the workspace.create order:
    *  submodules, then setup. */
@@ -6217,6 +6220,7 @@ export class WorkspaceService {
           // A bounded create-time seed scan may still be completing. Do not let
           // setup read a half-copied .env/.npmrc, and do not hold the create RPC
           // open while that uncommon cold-disk pass finishes.
+          this.pendingSetup.set(result.workspaceId, null);
           void whenSeedingSettled(result.workspaceId)
             .then(() => this.submoduleFetcher?.(result.workspaceId))
             .then(async () => {
@@ -6231,7 +6235,7 @@ export class WorkspaceService {
                   err instanceof Error ? err.message : String(err)
                 }`,
               );
-            });
+            }).finally(() => this.pendingSetup.delete(result.workspaceId));
         }
         return result;
       }

@@ -55,6 +55,7 @@ interface TestEngineInternals {
   ): void;
   router: MessageRouter;
   agents: {
+    setupNotice(session: string, turn: string): string;
     cancel(agentId: string, sessionId: string): Promise<void>;
     confirmGoOn(caller: { agentId: string; executionId: string }, title: string, signal: AbortSignal): Promise<boolean>;
     setMode(agentId: string, sessionId: string, modeId: string): Promise<void>;
@@ -87,7 +88,7 @@ interface TestEngineInternals {
     string,
     { agentId: string; request: RequestPermissionRequest }
   >;
-  workspace: { resolveCwd: (workspaceId: string) => string };
+  workspace: { pendingSetup: Map<string, string | null>; resolveCwd: (workspaceId: string) => string };
   pty: { isWithinAllowed: (dir: string) => boolean };
   agentSpawnOpts(
     message: unknown,
@@ -407,6 +408,32 @@ describe("agent session continuity across a local renderer reload", () => {
       closeZerosDb();
       setZerosDbPathForTesting(null);
       fs.rmSync(dbDir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks the chat's first stored prompt at delivery without changing it or replaying the setup note", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-setup-chat-"));
+    setZerosDbPathForTesting(path.join(root, "zeros.db"));
+    try {
+      upsertChat(persistedChat("new-chat", { folder: root }));
+      const state = internals(new ZerosEngine({ root, port: 29_904 }));
+      state.workspace.pendingSetup.set("new-workspace", "make deps");
+      const send = (session: string, turnId: string) => {
+        state.sessionChat.set(session, "new-chat");
+        state.sessionWorkspace.set(session, "new-workspace");
+        state.activePromptContexts.set(session, { sessionId: session, chatId: "new-chat", turnId, agentId: "cursor",
+          startedAt: 1, lastActivityAt: 1, promptId: turnId });
+        state.persistUserPrompt(session, [{ type: "text", text: "run tests" }], undefined, turnId);
+        return state.agents.setupNotice(session, turnId);
+      };
+      expect(send("first", "one")).toContain("about to start");
+      expect(send("reconnected", "two")).toBe("");
+      const rows = windowChatMessages("new-chat", 10);
+      expect(rows.map(row => JSON.parse(row.payload).text)).toEqual(["run tests", "run tests"]);
+    } finally {
+      closeZerosDb();
+      setZerosDbPathForTesting(null);
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

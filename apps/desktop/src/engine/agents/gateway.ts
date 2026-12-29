@@ -4269,7 +4269,10 @@ export class AgentGateway {
     }
   }
 
+  private readonly setupNotice: AgentGatewayOptions["setupNotice"];
+
   constructor(opts: AgentGatewayOptions) {
+    this.setupNotice = opts.setupNotice;
     this.projectRoot = opts.projectRoot;
     this.events = opts.events;
     this.executionBoundary =
@@ -7185,10 +7188,13 @@ export class AgentGateway {
     }
     if (signal.aborted || desktopSignal?.aborted) return { stopReason: "cancelled" };
     assertDesktopProviderAvailable(agentId);
+    const setup = turnId && this.setupNotice?.(sessionId, turnId);
+    const prefix: ContentBlock[] = [];
+    if (productInstruction) prefix.push({ type: "text", text: productInstruction });
+    if (setup) prefix.push({ type: "text", text: setup });
     const outgoing = this.withSystemInstruction(
       sessionId,
-      this.withCwdHint(sessionId, adapter.agentId, productInstruction
-        ? [{ type: "text", text: productInstruction }, ...prompt] : prompt),
+      this.withCwdHint(sessionId, adapter.agentId, prefix.length ? [...prefix, ...prompt] : prompt),
     );
     let nativeObservationActive = true;
     const observeNativeStage = (onNativePromptStage || reservation) ? (stage: NativePromptStage) => {

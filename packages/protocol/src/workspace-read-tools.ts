@@ -2,7 +2,50 @@
  * Local and cloud alike: one contract (names, inputs, limits, results), with
  * each runtime supplying its own terminals and Git. */
 
-export type WorkspaceReadToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+import { redactLogSecrets } from "./scrub";
+import { SYSTEM_INSTRUCTION_CLOSE, SYSTEM_INSTRUCTION_OPEN } from "./system-instructions/templates";
+
+export type SetupReading = {
+  state: "starting" | "running" | "passed" | "failed" | "stopped" | "not_run";
+  exitCode?: number;
+};
+type SetupDetails = SetupReading | { repositories: (SetupReading & { repository: string })[] };
+export type PromptSetup = SetupReading & { repository?: string; command?: string };
+
+// Commands belong to the repository, never to the sender. Drop suspect values
+// before clipping so a partial credential cannot survive the cut.
+function quotedData(value: string, command = false): string {
+  const plain = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim();
+  if (!plain || redactLogSecrets(plain) !== plain) return "";
+  if (command && /(?:token|secret|passw(?:or)?d|\bkey\b|[-_]key|auth|credential|=|bearer|:\/\/\S+@|[a-z\d_-]{32})/i.test(plain)) return "";
+  return JSON.stringify(plain.length > 120 ? plain.slice(0, 119) + "…" : plain)
+    .replaceAll("<", "\\u003c").replaceAll(">", "\\u003e").replaceAll("\x60", "\\u0060");
+}
+
+export function setupPromptNote(setups: PromptSetup[]): string {
+  const lines: string[] = [];
+  let pending = false;
+  for (const { state, repository, command, exitCode } of setups) {
+    if (state === "passed") continue;
+    const name = repository && quotedData(repository);
+    const subject = name ? "Setup for " + name : "Setup";
+    if (state === "starting" || state === "running") {
+      pending = true;
+      const label = command && quotedData(command, true);
+      lines.push(subject + (state === "starting" ? " is about to start" : " is still running") +
+        (label ? " (command " + label + ")" : "") + ".");
+    } else if (state === "not_run") lines.push(subject + " hasn't run since this workspace came back. Installed packages may be missing.");
+    else lines.push(subject + (state === "stopped" ? " was stopped." : " failed" + (exitCode == null ? "" : " with exit code " + exitCode) + "."));
+  }
+  if (!lines.length) return "";
+  if (pending) lines.push("Read and edit now.");
+  if (setups.some(item => item.state !== "not_run" && item.state !== "passed"))
+    lines.push('Before installing packages, building or testing, check GetTerminalOutput (source "setup", includeSetupState true).');
+  if (pending) lines.push("While pending, wait unless setup is a long-running server or watcher.");
+  return [SYSTEM_INSTRUCTION_OPEN, ...lines, SYSTEM_INSTRUCTION_CLOSE].join(" ");
+}
+
+export type WorkspaceReadToolResult = { structuredContent?: SetupDetails; content: Array<{ type: "text"; text: string }>; isError?: boolean };
 export type WorkspaceReadToolDefinition = { name: string; description: string; inputSchema: { type: "object"; [key: string]: unknown } };
 
 /** The provider-visible server name; the renderer's tool rows key on it. */
@@ -28,7 +71,7 @@ export type TerminalSource = typeof TERMINAL_OUTPUT_SOURCES[number];
 export interface WorkspaceReadToolPorts {
   assertCurrent(): void;
   /** Undefined when no terminal of that kind (or id) exists. */
-  terminalOutput(input: { terminalId?: string; maxLines: number; source: TerminalSource }): Promise<{ terminalId: string; lines: string[]; truncated: boolean } | undefined>;
+  terminalOutput(input: { terminalId?: string; maxLines: number; source: TerminalSource; includeSetupState?: true }): Promise<{ setup?: SetupDetails; terminalId: string; lines: string[]; truncated: boolean } | undefined>;
   /** Throw an error with code VALIDATION_FAILED for a path outside the workspace. */
   diff(input: { stat?: boolean; file?: string }): Promise<{ text: string; truncated: boolean }>;
 }
@@ -37,9 +80,10 @@ const { defaultLines: DEFAULT_LINES, maxLines: MAX_LINES, idChars: MAX_ID, pathC
 const SOURCES = TERMINAL_OUTPUT_SOURCES;
 
 export const WORKSPACE_READ_TOOL_DEFINITIONS: readonly WorkspaceReadToolDefinition[] = [
-  { name: "GetTerminalOutput", description: "Read the newest lines of a terminal in this workspace, read-only. Without terminalId, the most recently active one of the chosen source.",
+  { name: "GetTerminalOutput", description: "Read the newest lines of a terminal in this workspace, read-only. Without terminalId, the most recently active one of the chosen source. Setup can report starting, running, passed, failed (with exit code when known), stopped or not_run.",
     inputSchema: { type: "object", additionalProperties: false, properties: {
       maxLines: { type: "integer", minimum: 1, maximum: MAX_LINES, default: DEFAULT_LINES, description: "Newest lines to return." },
+      includeSetupState: { type: "boolean", description: "With source setup, include current status even before the first output." },
       terminalId: { type: "string", minLength: 1, maxLength: MAX_ID, description: "A terminal's id; omit for the most recently active one." },
       source: { type: "string", enum: [...SOURCES], default: "auto",
         description: "auto: any terminal; terminal: a shell; run_script: a run script; setup: the workspace's setup output." },
@@ -66,7 +110,7 @@ const truncatedNote = "\n[Output truncated to the tool's size limit.]";
 export async function callWorkspaceReadTool(name: WorkspaceReadToolName, raw: unknown, ports: WorkspaceReadToolPorts): Promise<WorkspaceReadToolResult> {
   try {
     if (name === "GetTerminalOutput") {
-      const input = object(raw, ["maxLines", "terminalId", "source"]);
+      const input = object(raw, ["maxLines", "terminalId", "source", "includeSetupState"]);
       const maxLines = input.maxLines ?? DEFAULT_LINES;
       if (typeof maxLines !== "number" || !Number.isInteger(maxLines) || maxLines < 1 || maxLines > MAX_LINES)
         throw new ToolInputError("INVALID_INPUT", `maxLines must be a whole number from 1 to ${MAX_LINES}.`);
@@ -76,11 +120,16 @@ export async function callWorkspaceReadTool(name: WorkspaceReadToolName, raw: un
       if (typeof source !== "string" || !(SOURCES as readonly string[]).includes(source))
         throw new ToolInputError("INVALID_INPUT", `source must be one of ${SOURCES.join(", ")}.`);
       if (source === "setup" && input.terminalId !== undefined) throw new ToolInputError("INVALID_INPUT", "The setup output has no terminalId.");
-      const output = await ports.terminalOutput({ ...(input.terminalId === undefined ? {} : { terminalId: input.terminalId as string }), maxLines, source: source as TerminalSource });
+      if (input.includeSetupState !== undefined && (typeof input.includeSetupState !== "boolean" || source !== "setup"))
+        throw new ToolInputError("INVALID_INPUT", "includeSetupState is a boolean for source setup.");
+      const output = await ports.terminalOutput({ ...(input.includeSetupState === true && { includeSetupState: true }), ...(input.terminalId === undefined ? {} : { terminalId: input.terminalId as string }), maxLines, source: source as TerminalSource });
       ports.assertCurrent();
       if (!output) return failure("TERMINAL_NOT_FOUND", source === "setup" ? "This workspace has no setup output."
         : input.terminalId === undefined ? "This workspace has no open terminal of that kind." : "No open terminal of that kind has that id.");
-      return { content: [{ type: "text", text: output.lines.join("\n") + (output.truncated ? truncatedNote : "") }] };
+      const log = output.lines.join("\n") + (output.truncated ? truncatedNote : "");
+      if (input.includeSetupState && output.setup)
+        return { structuredContent: output.setup, content: [{ type: "text", text: JSON.stringify(output.setup) + (log ? "\n" + log : "") }] };
+      return { content: [{ type: "text", text: log }] };
     }
     const input = object(raw, ["stat", "file"]);
     if (input.stat !== undefined && typeof input.stat !== "boolean") throw new ToolInputError("INVALID_INPUT", "stat must be true or false.");

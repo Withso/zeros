@@ -485,6 +485,16 @@ export function windowChatMessages(
   return annotateLegacySteers(chatId, windowed.reverse()).map(persisted);
 }
 
+// Executions can resume or change providers. The first user row belongs to the chat.
+export function isFirstChatPrompt(chatId: string, turnId: string): boolean {
+  const first = openZerosDb().prepare(`SELECT msg_id FROM chat_messages
+    WHERE chat_id = ? AND kind = 'text' AND json_extract(payload, '$.role') = 'user'
+      AND ifnull(json_type(payload, '$.localNote'), 'null') <> 'object'
+      AND ifnull(json_extract(payload, '$.resumeBoundary'), 0) <> 1
+    ORDER BY ord LIMIT 1`).get(chatId) as { msg_id: string } | undefined;
+  return first?.msg_id === turnId;
+}
+
 /** The renderer probes for another page before anyone scrolls. Never
  * materialize a potentially multi-frame payload just for its ID. */
 export function previousMessageHeader(chatId: string, beforeMsgId: string) {
