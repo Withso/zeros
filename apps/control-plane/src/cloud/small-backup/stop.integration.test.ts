@@ -1,4 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withSystemTx } from "../../db.js";
@@ -7,7 +9,14 @@ import { grantTestPro } from "../../test-pro.js";
 import { RuntimeHandoffStore } from "../runtime-handoff-store.js";
 import { SmallBackupStops } from "./stop-store.js";
 import { withinBudget } from "./deadline.js";
-import { hashCloudV2Token } from "../tokens.js";
+import { createCloudV2WorkerRoutes, type CloudV2WorkerRouteDeps } from "../worker-routes.js";
+import { openArchive } from "./archive.js";
+import { fixture } from "./fixture.test-helper.js";
+import { unlockKey } from "./keys.js";
+import { runOnMachine } from "./machine.js";
+import { smallBackupRequests } from "./requests.js";
+import { restoreBranches, restoreEdits } from "./restore.js";
+import { hashCloudV2Token, newCloudV2Token } from "../tokens.js";
 import { scheduleCloudDeletion } from "../deletion.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -56,6 +65,63 @@ database("small saves on the stopping machine", () => {
       await client.query("SET LOCAL ROLE zeros_app");
       expect((await client.query("SELECT 1 FROM cloud_v2_small_backups")).rows).toEqual([]);
     } finally { await client.query("ROLLBACK"); client.release(); }
+  });
+
+  it("round trips a stop through the worker route, real rows and a fresh checkout with only storage simulated", async () => {
+    const f = fixture(), worker = newCloudV2Token("worker"), store = new SmallBackupStops(pool);
+    writeFileSync(join(f.main, "file"), Buffer.from([0, 1, 255, 13]));
+    await pool.query("UPDATE cloud_v2_workspaces SET worker_token_hash=$1,base_commit=$2 WHERE id=$3", [worker.hash, f.base, id]);
+    const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
+    const data = new Map<string, Buffer>();
+    const objects = {
+      async put(key: string) { return "https://storage.invalid/" + key; },
+      async range(key: string) { return "https://storage.invalid/" + key; },
+      async head(key: string) { return data.get(key)?.length; },
+    };
+    const app = createCloudV2WorkerRoutes({ smallBackup: smallBackupRequests(store, objects, keys) } as CloudV2WorkerRouteDeps);
+    const url = "https://cloud.invalid/v2/cloud/worker/small-backup";
+    const request: typeof fetch = async (target, init) => {
+      if (String(target) === url) {
+        const headers = new Headers(init!.headers);
+        headers.set("content-length", String(Buffer.byteLength(String(init!.body))));
+        const res = await app.request(url, { ...init, headers });
+        if (!res.ok) return res;
+        const json = await res.json();
+        if (json.plan) {
+          // Map only the VM path onto this temporary checkout.
+          const source = json.plan.sources[0];
+          if (source.root !== "/home/user/fixture/app") throw new Error("unexpected root");
+          source.root = f.main;
+          source.workspaceRoot = f.root;
+        }
+        return Response.json(json);
+      }
+      const key = new URL(String(target)).pathname.slice(1);
+      if (init!.method === "PUT") {
+        if (data.has(key)) return new Response(null, { status: 412 });
+        data.set(key, Buffer.from(await new Response(init!.body).arrayBuffer()));
+        return new Response();
+      }
+      const bytes = data.get(key)!, size = bytes.readUInt32BE();
+      return new Response(new Uint8Array(bytes.subarray(0, size)), { status: 206, headers: { "content-length": String(size),
+        "content-range": `bytes 0-${size-1}/${bytes.length}` } });
+    };
+    const run = (stopGeneration: string) => withinBudget(undefined, async budget => {
+      const claim = await store.reserve({ ...stop, stopGeneration }, async () => true, budget);
+      return runOnMachine({ url, id: claim!.id }, worker.token, budget, request);
+    });
+    expect(await run("3")).toMatchObject({ result: "saved", omitted: 0 });
+    await pool.query("UPDATE cloud_v2_workspaces SET stop_generation=4");
+    expect(await run("4")).toMatchObject({ result: "unchanged", bytes: 0 });
+    expect(data.size).toBe(1);
+    await pool.query("UPDATE cloud_v2_workspaces SET stop_generation=5");
+    const claim = await withinBudget(undefined, budget => store.reserve({ ...stop, stopGeneration: "5" }, async () => true, budget));
+    const latest = (await store.ticket({ token: worker.token, id: claim!.id })).latest!;
+    const secret = unlockKey(latest, latest.envelope, keys);
+    const save = await openArchive(data.get(latest.object)!, latest, secret).finally(() => secret.fill(0));
+    const root = f.fresh();
+    await restoreEdits(await restoreBranches(save, "0", root), "recovered/main");
+    expect(readFileSync(join(root, "file"))).toEqual(readFileSync(join(f.main, "file")));
   });
 
   it("offers only recorded bases for a project and never infers a base from a machine ref", async () => {
