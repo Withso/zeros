@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import type Database from "better-sqlite3";
-import { decide, type Entry, type Writer } from "./decide";
-import { maxFiles, pathKey, Refusal } from "./names";
-import { availableName } from "./projects";
+import { batchEntry, batchRequest, bulkRequest } from "@zeros/protocol/drive/batch";
+import { localLimits } from "@zeros/protocol/drive/rules";
+import type { Entry, Writer } from "@zeros/protocol/drive/decide";
+import { pathKey } from "@zeros/protocol/drive/names";
+import { names, updateTotals } from "./projects";
 
 type Db = Database.Database;
 export interface Deletion {
@@ -21,16 +23,16 @@ export function lastDeletion(db: Db, drive: string) {
       `SELECT min(f.change) AS "from",max(f.change) AS "to",count(*) AS count,
     coalesce(v.author,v.who) AS who,v.chat_id AS chat,v.created_at AS "when"
     FROM drive_files f JOIN drive_versions v ON v.id=f.newest_id JOIN drive_saves s ON s.save_id=v.save_id
-    WHERE f.drive_id=? AND f.deleted_at IS NOT NULL AND s.request='["deleteMany"]'
+    WHERE f.drive_id=? AND f.deleted_at IS NOT NULL AND s.request=?
     GROUP BY v.save_id ORDER BY max(f.change) DESC LIMIT 1`,
     )
-    .get(drive) as Deletion | undefined;
+    .get(drive, bulkRequest) as Deletion | undefined;
 }
 
 // Hold the Drive's queue while yielding between short SQLite transactions.
 // The first chunk records the shared receipt with its counter. A restart can
 // recover even a partly completed batch by the same save ID.
-export async function batch(db: Db, drive: string, heads: Entry[], writer: Writer, restore: boolean) {
+export async function batch(db: Db, drive: string, heads: Entry[], writer: Writer, restore: boolean, folder?: string) {
   const saveId = randomUUID();
   const result = {
     groupId: heads.length ? saveId : null,
@@ -39,16 +41,9 @@ export async function batch(db: Db, drive: string, heads: Entry[], writer: Write
     beside: [] as string[],
   };
   if (!heads.length) return result;
-  if (restore) {
-    const live = db
-      .prepare("SELECT count(*) FROM drive_files WHERE drive_id=? AND deleted_at IS NULL")
-      .pluck()
-      .get(drive) as number;
-    if (live + heads.length > maxFiles)
-      throw new Refusal("full", "Make space in the Drive before restoring these files.");
-  }
+  const view = names(db, drive);
+  const request = batchRequest(view, heads.length, restore, localLimits);
   const now = Date.now();
-  const request = restore ? '["undo"]' : heads.length > 20 ? '["deleteMany"]' : '["remove"]';
   const insert =
     db.prepare(`INSERT INTO drive_versions(id,file_id,number,sha256,bytes,parent_id,second_parent_id,kind,who,author,chat_id,workspace_id,created_at,replaced_at,change,save_id,machine_id)
     VALUES (@id,@file_id,@number,@sha256,@bytes,@parent_id,@second_parent_id,@kind,@who,@author,@chat_id,@workspace_id,@created_at,@replaced_at,@change,@save_id,@machine_id)`);
@@ -61,18 +56,12 @@ export async function batch(db: Db, drive: string, heads: Entry[], writer: Write
   let counter = db.prepare("SELECT counter FROM drives WHERE id=?").pluck().get(drive) as number;
   const write = db.transaction((chunk: Entry[]) => {
     for (const head of chunk) {
-      const { saved, result: outcome } = decide({
-        edit: restore ? { operation: "restore", original: head } : { operation: "delete", head },
-        head,
-        base: head.id,
-        writer,
-        saveId,
-        now,
-        counter,
-        ids: { first: randomUUID(), second: "", file: head.file_id },
-      });
+      const {
+        saved,
+        result: outcome,
+        path,
+      } = batchEntry(view, head, restore, { writer, saveId, now, counter, id: randomUUID() });
       if (!saved) continue;
-      const path = restore ? availableName(db, drive, head.path, writer.author ?? writer.who, now) : head.path;
       if (path !== head.path) {
         result.besideCount++;
         if (result.beside.length < 20) result.beside.push(path);
@@ -81,9 +70,21 @@ export async function batch(db: Db, drive: string, heads: Entry[], writer: Write
       insert.run(saved);
       publish.run(path, pathKey(path), saved.id, restore ? null : now, saved.change, head.file_id);
       counter = saved.change;
-      if (head === heads[0]) receipt.run(saveId, drive, request, outcome, head.file_id, saved.id, now);
+      if (head === heads[0]) {
+        receipt.run(saveId, drive, request, outcome, head.file_id, saved.id, now);
+        if (folder) db.prepare("INSERT INTO drive_deleted_folders(save_id,folder) VALUES(?,?)").run(saveId, folder);
+      }
     }
     advance.run(counter, drive);
+    const direction = restore ? 1 : -1;
+    updateTotals(
+      db,
+      drive,
+      direction * chunk.length,
+      direction * chunk.reduce((sum, head) => sum + head.bytes, 0),
+      now,
+      chunk.length,
+    );
   });
   for (let i = 0; i < heads.length; i += 64) {
     if (i) await setImmediate();

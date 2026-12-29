@@ -1,18 +1,18 @@
 import { setImmediate } from "node:timers/promises";
 import type Database from "better-sqlite3";
 
-const day = 86_400_000;
-const historyBytes = 5_000_000_000;
+import { bulkRequest } from "@zeros/protocol/drive/batch";
+import { budgetRemovals, receiptCutoff, retainFile, retainVersion, overBudget } from "@zeros/protocol/drive/retention";
 
 // Page by file and version number. The scratch index keeps the byte-budget
 // pass ordered without a blocking sort of the entire history or a long lock.
 export async function prune(db: Database.Database, now: number, signal?: AbortSignal) {
   const expireReceipts = db.prepare(`DELETE FROM drive_saves WHERE rowid IN
     (SELECT rowid FROM drive_saves WHERE created_at < ? ORDER BY created_at LIMIT 256)`);
-  while (!signal?.aborted && expireReceipts.run(now - 90 * day).changes === 256) await setImmediate();
+  while (!signal?.aborted && expireReceipts.run(receiptCutoff(now)).changes === 256) await setImmediate();
   const files = db.prepare(`SELECT f.id,f.deleted_at,f.change,EXISTS(
     SELECT 1 FROM drive_versions v JOIN drive_saves s ON s.save_id=v.save_id
-    WHERE v.id=f.newest_id AND s.request='["deleteMany"]') AS bulk FROM drive_files f WHERE f.drive_id=?`);
+    WHERE v.id=f.newest_id AND s.request=?) AS bulk FROM drive_files f WHERE f.drive_id=?`);
   const versions = db.prepare(`SELECT rowid,number,bytes,created_at,replaced_at,
     EXISTS(SELECT 1 FROM drive_copies c WHERE c.file_id=v.file_id AND (c.version_id=v.id OR c.version_id IN (
       SELECT id FROM drive_additions a WHERE a.file_id=v.file_id AND a.number=v.number))) pinned
@@ -37,7 +37,12 @@ export async function prune(db: Database.Database, now: number, signal?: AbortSi
     );
     try {
       const keep = db.prepare("INSERT INTO drive_history VALUES(?,?,?)");
-      const list = files.all(drive) as { id: string; change: number; deleted_at: number | null; bulk: number }[];
+      const list = files.all(bulkRequest, drive) as {
+        id: string;
+        change: number;
+        deleted_at: number | null;
+        bulk: number;
+      }[];
       let at = 0,
         number = 0,
         total = 0;
@@ -45,13 +50,14 @@ export async function prune(db: Database.Database, now: number, signal?: AbortSi
         let left = 256;
         while (at < list.length && left > 0) {
           const file = list[at];
-          if (file.deleted_at !== null && file.deleted_at <= now - 30 * day && expire.run(file.id, file.id).changes) {
+          const retention = retainFile(file, now);
+          if (retention === "expire" && expire.run(file.id, file.id).changes) {
             forget.run(file.change, drive);
             at++;
             left -= 32;
             continue;
           }
-          if (file.bulk && file.deleted_at !== null && file.deleted_at > now - 30 * day) {
+          if (retention === "protect") {
             at++;
             left--;
             continue;
@@ -66,15 +72,14 @@ export async function prune(db: Database.Database, now: number, signal?: AbortSi
           }[];
           for (const row of rows) {
             number = row.number;
-            const stamp = row.replaced_at;
-            if (stamp === null) continue;
-            const daily = Math.floor(row.created_at / day) < Math.floor(stamp / day);
-            if (!row.pinned && (stamp <= now - 30 * day || (!daily && stamp < now - day))) {
+            const action = retainVersion(row, now);
+            if (action === "current") continue;
+            if (action === "remove") {
               remove(row.rowid);
               continue;
             }
             total += row.bytes;
-            if (!row.pinned) keep.run(stamp, row.rowid, row.bytes);
+            if (action === "budget") keep.run(row.replaced_at, row.rowid, row.bytes);
           }
           left -= rows.length + 1;
           if (rows.length < 256) {
@@ -92,14 +97,13 @@ export async function prune(db: Database.Database, now: number, signal?: AbortSi
       const discard = db.prepare("DELETE FROM drive_history WHERE stamp=? AND ref=?");
       const trim = db.transaction(() => {
         const rows = oldest.all() as { stamp: number; ref: number; bytes: number }[];
-        for (const row of rows) {
-          if (total <= historyBytes) break;
+        for (const row of budgetRemovals(rows, total)) {
           if (remove(row.ref)) total -= row.bytes;
           discard.run(row.stamp, row.ref);
         }
         return rows.length;
       });
-      while (!signal?.aborted && total > historyBytes && trim()) await setImmediate();
+      while (!signal?.aborted && overBudget(total) && trim()) await setImmediate();
     } finally {
       db.exec("DROP TABLE temp.drive_history");
     }
