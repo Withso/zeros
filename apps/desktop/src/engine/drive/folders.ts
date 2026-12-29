@@ -12,11 +12,13 @@ import { DriveError, explanation, Refusal } from "./names";
 import { driveGuide } from "./instructions";
 import { lstat } from "node:fs/promises";
 import { watchFinder } from "./watch";
+import { driveChanged } from "./events";
 import { Reconciler, type Options } from "./reconcile";
 
 type Target = Pick<Workspace, "id" | "repoRoot" | "path" | "placement" | "organizationId" | "archivedAt">;
 type Scan = Pick<Options, "restore" | "end" | "removing" | "archive">;
 interface Turn {
+  turnId?: string;
   chatId?: string;
   author?: string;
 }
@@ -50,6 +52,7 @@ export class DriveFolders {
   private db = openZerosDb();
   private syncer: Reconciler;
   private turns = new Map<string, Set<Turn>>();
+  private closing = new Map<string, Promise<void>>();
   private pending = new Map<string, Set<Turn>>();
   private places = new Map<string, Place>();
   private timers = new Map<string, NodeJS.Timeout>();
@@ -81,6 +84,11 @@ export class DriveFolders {
     }, delay);
     timer.unref();
     this.timers.set(place.key, timer);
+  }
+  windowFolder(drive: string) {
+    const place = this.finder(drive);
+    if (this.running && !this.places.has(place.key)) this.background(this.safely(() => this.update(place)));
+    return place.root;
   }
   private finder(drive: string): Place {
     const details = this.store.details(drive)!;
@@ -177,6 +185,9 @@ export class DriveFolders {
       for (const place of this.places.values()) if (place.drive === old_id) place.drive = drive;
     }
     return !!rows.length;
+  }
+  publishWindowChanges(drive: string) {
+    if (this.running) this.deliver(drive, "");
   }
   private deliver(drive: string, source: string) {
     if (this.deliveries.has(drive)) {
@@ -352,12 +363,16 @@ export class DriveFolders {
   async begin(id: string | null | undefined, cwd: string | undefined, turn: Turn) {
     const ws = local(id, cwd);
     if (!ws) return;
+    let boundary: { drive: string; counter: number } | undefined;
+    let started = false;
     let timeout: NodeJS.Timeout | undefined;
     await Promise.race([
       this.safely(async () => {
+        await this.closing.get(ws.id);
         const place = await this.bind(ws);
         if (!place) return;
         const result = await this.scan(place);
+        if (!started) boundary = { drive: place.drive, counter: this.store.details(place.drive)!.counter };
         if (result.changed || !this.places.has("finder:" + place.drive)) this.deliver(place.drive, place.key);
       }),
       new Promise<void>((done) => {
@@ -365,6 +380,7 @@ export class DriveFolders {
       }),
     ]);
     clearTimeout(timeout);
+    started = true;
     const key = ws.id;
     const turns = this.turns.get(key) ?? new Set<Turn>();
     turns.add(turn);
@@ -375,7 +391,47 @@ export class DriveFolders {
     return async () => {
       turns.delete(turn);
       if (!turns.size) this.turns.delete(key);
-      await this.open(key, ws.path, { end: true });
+      // The next queued prompt can start before the provider's completion
+      // callback drains. Close this interval before opening its successor.
+      const closing = this.safely(async () => {
+        await this.open(key, ws.path, { end: true });
+        if (!boundary || !turn.chatId || !turn.turnId) return;
+        const last = this.store.details(boundary.drive)?.counter;
+        if (!last || last <= boundary.counter) return;
+        const recorded = this.db
+          .prepare(
+            `INSERT OR IGNORE INTO drive_turns
+             SELECT ?,?,v.file_id,v.number,?,? FROM drive_files f INDEXED BY drive_changes
+             CROSS JOIN drive_versions v ON v.file_id=f.id
+             WHERE f.drive_id=? AND f.change>? AND v.change>? AND v.change<=?
+               AND (v.chat_id=? OR (v.kind='added' AND EXISTS (
+                 SELECT 1 FROM drive_additions a WHERE a.file_id=v.file_id AND a.number=v.number
+                   AND json_extract(a.snapshot,'$.chat_id')=? AND json_extract(a.snapshot,'$.change') BETWEEN ? AND ?
+               )))
+               AND v.kind NOT IN ('merged','beside')`,
+          )
+          .run(
+            turn.chatId,
+            turn.turnId,
+            boundary.counter + 1,
+            last,
+            boundary.drive,
+            boundary.counter,
+            boundary.counter,
+            last,
+            turn.chatId,
+            turn.chatId,
+            boundary.counter + 1,
+            last,
+          );
+        if (recorded.changes) driveChanged();
+      }).then(() => {});
+      this.closing.set(key, closing);
+      try {
+        await closing;
+      } finally {
+        if (this.closing.get(key) === closing) this.closing.delete(key);
+      }
     };
   }
   async poll() {

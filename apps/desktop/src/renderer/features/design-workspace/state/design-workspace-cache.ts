@@ -113,7 +113,7 @@ const retainedMemoryByObject = new WeakMap<object, number>();
 const pendingAdoptedSettlementByFrame = new Map<string, () => void>();
 const pendingLocalMutationByWorkspace = new Map<
   string,
-  { depth: number; deferredRefresh: boolean }
+  { depth: number; deferredRefresh: boolean; changedFiles?: Set<string> }
 >();
 const localMutationTailByWorkspace = new Map<string, Promise<void>>();
 const changesGettingReady = new Map<string, Promise<void>>();
@@ -210,6 +210,13 @@ function beginLocalDesignMutation(workspaceId: string): () => void {
     const current = pendingLocalMutationByWorkspace.get(workspaceId);
     if (!current) return;
     current.depth = Math.max(0, current.depth - 1);
+    // Process notices after this reply, before the next queued edit. A
+    // notice arriving first would otherwise reopen the outgoing document.
+    if (current.changedFiles) {
+      const files = current.changedFiles;
+      delete current.changedFiles;
+      revalidateChangedFoundations(workspaceId, files);
+    }
     if (current.depth > 0) return;
     pendingLocalMutationByWorkspace.delete(workspaceId);
     if (current.deferredRefresh) {
@@ -1069,15 +1076,57 @@ export async function fetchDesignFoundation(
   );
 }
 
+// Only an accepted save pairs a rendered frame with an authored revision.
+// The worktree notice itself does not say who wrote the file.
+const savedFoundationRevision = new WeakMap<DesignCanvasFrameWire, string>();
+
+function checkSavedFoundation(key: string, revision: string): void {
+  const read = designFoundationCache.peekSnapshot(key);
+  const check = () => {
+    const latest = designFoundationCache.peekSnapshot(key);
+    if (latest.invalidationVersion === read.invalidationVersion && latest.data?.summary.revision !== revision)
+      designFoundationCache.invalidate(key);
+  };
+  // The notice may overtake the document read started by the save.
+  if (read.loading || read.refreshing) void designFoundationCache.settled(key).then(check);
+  else check();
+}
+
+function revalidateChangedFoundations(workspaceId: string, changed: ReadonlySet<string>): void {
+  // Opening a document reads the file on disk, even if the canvas still
+  // shows the previous version. Returning to that version must not reuse
+  // the intervening document stored under its key.
+  invalidateWorkspaceDesignFoundations(workspaceId, { files: changed, notified: designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data });
+  // An outside restore can also undo a local save. Don't advance the
+  // restored revision to that save just because it used to follow it.
+  for (const file of changed) {
+    if (localFoundationRevisionByFrame.has(frameMutationKey(workspaceId, file)))
+      markFoundationRevisionStale(workspaceId, file);
+  }
+}
+
 function invalidateWorkspaceDesignFoundations(
   workspaceId: string,
-  currentSnapshot?: DesignWorkspaceSnapshotWire,
+  { currentSnapshot, files, notified }: {
+    currentSnapshot?: DesignWorkspaceSnapshotWire;
+    files?: ReadonlySet<string>;
+    notified?: DesignWorkspaceSnapshotWire;
+  } = {},
 ): void {
   const prefix = `${workspaceId}${FOUNDATION_KEY_SEPARATOR}`;
   for (const key of designFoundationCache.keys()) {
     if (!key.startsWith(prefix)) continue;
+    const [, frame, sourceVersion] = key.split(FOUNDATION_KEY_SEPARATOR);
+    if (files && (!frame || !files.has(frame))) continue;
+    if (notified) {
+      const shown = notified.frames.find(candidate => candidate.file === frame && candidate.sourceVersion === sourceVersion);
+      const saved = shown && savedFoundationRevision.get(shown);
+      if (saved) {
+        checkSavedFoundation(key, saved);
+        continue;
+      }
+    }
     if (currentSnapshot) {
-      const [, frame, sourceVersion] = key.split(FOUNDATION_KEY_SEPARATOR);
       const currentFrame = currentSnapshot.frames.find(
         (candidate) => candidate.file === frame,
       );
@@ -1118,9 +1167,14 @@ function settleFoundationMutation(
     const key = frameMutationKey(workspaceId, candidate.file);
     if (key !== confirmedKey || !revision) {
       markFoundationRevisionStale(workspaceId, candidate.file);
+    } else if (revision.before !== revision.after) {
+      savedFoundationRevision.set(candidate, revision.after);
+    } else {
+      // Replies without a receipt fall back to the requested base revision.
+      savedFoundationRevision.delete(candidate);
     }
   }
-  invalidateWorkspaceDesignFoundations(workspaceId, snapshot);
+  invalidateWorkspaceDesignFoundations(workspaceId, { currentSnapshot: snapshot });
 }
 
 async function resolveFoundationBaseRevision(
@@ -2722,7 +2776,14 @@ async function applyPreparedDesignTransactionCached(
       } catch (error) {
         // The document read can see an outside write before its notification.
         // A revision refusal wrote nothing. Retry only that same guarded move.
-        if (!guard || !String(error).includes(`Design document ${transaction.documentId} changed: expected `)) throw error;
+        if (!String(error).includes(`Design document ${transaction.documentId} changed: expected `)) throw error;
+        if (!guard) {
+          // The ordinary retry refreshes the canvas, which can return the
+          // same source key. Reopen the rejected document under that key.
+          assertOwner();
+          invalidateWorkspaceDesignFoundations(workspaceId, { files: new Set([frame]) });
+          throw error;
+        }
         const assertSameMove = () => {
           assertPreparedCurrent();
           if (currentFrameSourceVersion(workspaceId, frame) !== guard.sourceVersion) throw error;
@@ -3485,6 +3546,13 @@ export function applyDesignFramesChange(workspaceId: string, change: DesignFrame
     return;
   }
   const changed = new Set(change.frames);
+  const mutation = pendingLocalMutationByWorkspace.get(workspaceId);
+  if (mutation) {
+    const files = mutation.changedFiles ??= new Set();
+    for (const file of changed) files.add(file);
+  } else {
+    revalidateChangedFoundations(workspaceId, changed);
+  }
   const preparation = snapshot.preparation;
   // A read under way may have seen a demanded frame before this change.
   const overtaken = (loading || refreshing) && designFramePreparation.demands(workspaceId, change.frames);
@@ -3496,7 +3564,6 @@ export function applyDesignFramesChange(workspaceId: string, change: DesignFrame
     return;
   }
   // A local edit's receipt owns the next generation of its own frames.
-  const mutation = pendingLocalMutationByWorkspace.get(workspaceId);
   if (mutation) {
     mutation.deferredRefresh = true;
     return;

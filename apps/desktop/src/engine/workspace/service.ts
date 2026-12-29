@@ -1,3 +1,4 @@
+import { handleDrive } from "../drive/window";
 import { driveFolders } from "../drive/folders";
 import { TranscriptPage, readRowPart } from "./transcript-page";
 import { saveLocalChats, type LocalTranscriptWriter } from "./local-chat-binding";
@@ -365,7 +366,8 @@ import {
   withDesignDirectoryNameLease,
 } from "../design/directory-registry";
 import { stickyRecognizedDesignDirectories } from "../design/recognition-store";
-import { designSnapshotReadEpoch } from "../design/snapshot-epoch";
+import { DesignAgentService } from "../design/agent-service";
+import { designSnapshotReadEpoch, fenceDesignSnapshotReads } from "../design/snapshot-epoch";
 import { noteDesignSnapshotDirectory } from "../design/change-poller";
 import { readDirectoryDesignLayout } from "../design/metadata";
 import { designRegistrationsAtGitRef } from "../design/metadata-git";
@@ -1797,6 +1799,7 @@ export class WorkspaceService {
     }
   }
   private renameDesignHistory(workspacePath: string, rename: DesignDirectoryRename): void {
+    this.designAgents.renamed(workspacePath, rename);
     const root = nodePath.resolve(workspacePath);
     const generation = designPagesMigrationGeneration(root, rename.to);
     for (const [key, state] of this.designHistoryByWorkspace) {
@@ -1807,6 +1810,16 @@ export class WorkspaceService {
         this.designHistoryLayouts.set(state, { directory: rename.to, generation });
     }
   }
+  /** The design tools for the agents on this computer. Each one reaches only the workspace of its own conversation. */
+  readonly designAgents = new DesignAgentService({
+    checkouts: ({ workspaceId }) => {
+      const workspace = workspaceId ? this.designAgentWorkspace(workspaceId) : null;
+      return workspace ? [workspace] : [];
+    },
+    record: (root, entry) => this.recordDesignHistory(root, entry),
+    // The canvas reads again once the watcher reports the files, and must not get what was read before them.
+    changed: fenceDesignSnapshotReads,
+  });
   /** Wired by the engine, which owns the running agents. */
   private agentsAtWork: ((workspaceId: string) => boolean) | null = null;
   setAgentsAtWork(read: (workspaceId: string) => boolean): void {
@@ -2893,6 +2906,7 @@ export class WorkspaceService {
        * decides whether history changes; the engine retires its live context. */
       withConversationMutation?: ConversationBarrier;
       previewAdmission?: DesignCatalogAdmission;
+      configureDrive?: (enabled: boolean) => Promise<unknown>;
     } = {},
   ): Promise<unknown> {
     if (designReplyCarriesFrames(op) && !opts.designReplyShaped) {
@@ -2902,6 +2916,12 @@ export class WorkspaceService {
     }
     const remote = opts.remote === true;
     const hostLocalResources = opts.hostLocalResources ?? !remote;
+    if (op.startsWith("drive.")) {
+      const local = !remote && hostLocalResources;
+      if (local && op === "drive.configure" && typeof params.enabled === "boolean" && opts.configureDrive)
+        return opts.configureDrive(params.enabled);
+      return handleDrive(op, params, local);
+    }
     const lifecycleMutationWorkspaceId = this.lifecycleMutationWorkspaceId(
       op,
       params,

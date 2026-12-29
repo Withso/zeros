@@ -14,6 +14,7 @@ import {
 import { reportMcpProgress } from "@zeros/protocol/mcp-progress";
 import type { McpServerRegistration } from "../agents/types";
 import { DesignAgentCapabilityManager } from "./design-agent-capability";
+import { WaitingLine } from "./waiting-line";
 
 export const DESIGN_AGENT_CAPABILITY_ENV =
   "ZEROS_DESIGN_AGENT_CAPABILITY" as const;
@@ -23,6 +24,7 @@ const MAX_MCP_SESSIONS = 8;
 const MAX_MCP_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_MCP_HEADER_BYTES = 16 * 1024;
 const MAX_CONCURRENT_REQUESTS = 4;
+const MAX_WAITING_TOOL_CALLS = 24;
 
 class McpBodyTooLargeError extends Error {}
 class McpInvalidJsonError extends Error {}
@@ -37,6 +39,9 @@ export interface DesignMcpToolHandler {
     input: unknown,
     signal: AbortSignal,
   ): Promise<CallToolResult>;
+  /** For tools whose call waits for a free place instead of being refused:
+   * what ends the wait, also when the client says nothing. */
+  waitForPlace?(name: string): AbortSignal | undefined;
 }
 
 const EMPTY_INPUT = {
@@ -271,7 +276,7 @@ export class DesignAgentMcpServer {
   private port = 0;
   private httpServer: http.Server | null = null;
   private activeRequests = 0;
-  private activeToolCalls = 0;
+  private readonly toolPlaces = new WaitingLine(MAX_CONCURRENT_REQUESTS);
   private readonly sessions = new Map<string, StreamableHTTPServerTransport>();
   private readonly initializing = new Set<StreamableHTTPServerTransport>();
   private listed = false;
@@ -391,12 +396,9 @@ export class DesignAgentMcpServer {
       return { tools };
     });
     server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-      if (this.activeToolCalls >= MAX_CONCURRENT_REQUESTS) {
-        throw new Error(
-          "Design tool capacity reached; wait for an active request to settle.",
-        );
-      }
-      this.activeToolCalls += 1;
+      const leave =
+        this.toolPlaces.take() ??
+        (await this.waitForToolPlace(request.params.name, extra.signal));
       try {
         this.assertActive();
         if (this.options.handler) {
@@ -523,10 +525,23 @@ export class DesignAgentMcpServer {
             throw new Error("Unknown Design tool.");
         }
       } finally {
-        this.activeToolCalls -= 1;
+        leave();
       }
     });
     return server;
+  }
+
+  private waitForToolPlace(
+    name: string,
+    signal: AbortSignal,
+  ): Promise<() => void> {
+    const ended = this.options.handler?.waitForPlace?.(name);
+    if (!ended || this.toolPlaces.length >= MAX_WAITING_TOOL_CALLS) {
+      throw new Error(
+        "Design tool capacity reached; wait for an active request to settle.",
+      );
+    }
+    return this.toolPlaces.wait(AbortSignal.any([signal, ended]));
   }
 
   private allowedRequest(
@@ -587,7 +602,7 @@ export class DesignAgentMcpServer {
     }
     if (
       this.activeRequests >= MAX_CONCURRENT_REQUESTS ||
-      this.activeToolCalls >= MAX_CONCURRENT_REQUESTS
+      this.toolPlaces.full
     ) {
       request.resume();
       endStatus(response, 429);
@@ -616,10 +631,6 @@ export class DesignAgentMcpServer {
       endStatus(response, 400);
       return;
     }
-    if (this.activeToolCalls >= MAX_CONCURRENT_REQUESTS) {
-      endStatus(response, 429);
-      return;
-    }
     // Reading the body yields; the capability may have been revoked meanwhile.
     try {
       this.assertActive();
@@ -627,12 +638,16 @@ export class DesignAgentMcpServer {
       endStatus(response, 401);
       return;
     }
+    const leave = this.toolPlaces.take();
+    if (!leave) {
+      endStatus(response, 429);
+      return;
+    }
     const abort = new AbortController();
     const onClose = () => {
       if (!response.writableFinished) abort.abort();
     };
     response.on("close", onClose);
-    this.activeToolCalls += 1;
     try {
       const result = await handler.callTool(call.name, args, abort.signal);
       if (response.writableEnded) return;
@@ -641,7 +656,7 @@ export class DesignAgentMcpServer {
       response.setHeader("Cache-Control", "no-store");
       response.end(JSON.stringify(result));
     } finally {
-      this.activeToolCalls -= 1;
+      leave();
       response.off("close", onClose);
     }
   }

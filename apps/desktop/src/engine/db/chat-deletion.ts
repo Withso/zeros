@@ -57,6 +57,7 @@ function deleteChatRows(chatId: string): void {
   forgetLocalChat(chatId);
   for (const sql of [
     "DELETE FROM chat_messages WHERE chat_id = @chatId",
+    "DELETE FROM drive_turns WHERE chat_id = @chatId",
     "DELETE FROM turns WHERE chat_id = @chatId",
     "DELETE FROM reset_undo WHERE chat_id = @chatId",
     "DELETE FROM session_records WHERE chat_id = @chatId",

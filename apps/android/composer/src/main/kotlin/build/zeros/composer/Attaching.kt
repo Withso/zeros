@@ -45,6 +45,8 @@ internal class Attaching(
     private val allLeftOut: MutableStateFlow<Map<ChatAddress, Int>>,
     private val imports: MutableMap<Job, ChatAddress>,
 ) {
+    var onInsert: () -> Unit = {}
+
     private val mutableNotice = MutableStateFlow<ComposerNotice?>(null)
     private val mutablePhotos = MutableStateFlow<Map<String, Uri>>(emptyMap())
 
@@ -96,7 +98,12 @@ internal class Attaching(
             .launch {
                 held.text?.let { text ->
                     val tile = pastedTile(text, newId(), LocalTime.now())
-                    if (tile == null) onWords(text) else attach(listOf(tile))
+                    if (tile == null) {
+                        onWords(text)
+                        if (text.isNotEmpty()) onInsert()
+                    } else {
+                        attach(listOf(tile))
+                    }
                 }
                 bring(held.files)
             }.importing()
@@ -129,6 +136,7 @@ internal class Attaching(
         val leftOut = draft.now.add(tiles).leftOut
         allLeftOut.update { it + (draft.chat to leftOut) }
         draft.change { it.add(tiles).draft }
+        if (tiles.size > leftOut) onInsert()
         return tiles.takeLast(leftOut).map { it.id }
     }
 

@@ -29,12 +29,15 @@ database("Cloud Bot identity before compute", () => {
     const base = `/v1/cloud-v2/organizations/${org}/bots`;
     expect((await f.call(base)).status).toBe(200);
     expect(f.cp.routes.projects).toBeUndefined();
-    expect(f.cp.routes.bots!.trialHandoff).toBe(true);
+    const response = await f.call(base + "/options");
+    expect(response.status).toBe(200);
+    const options = await response.json();
+    if (promptDelivery) expect(options.agentChange).toBe(true);
+    else expect(options).not.toHaveProperty("agentChange");
     expect(await f.cp.routes.bots!.listProjects(org, creator.id)).toEqual([]);
     expect(f.cp.routes.readyCopies).toBeUndefined();
     expect(await f.cp.routes.computers.ensureBase(org)).toEqual({ state: "unavailable" });
     expect((await f.call(base + "/options?projectId=" + randomUUID())).status).toBe(404);
-    expect((await f.call(base + "/options")).status).toBe(200);
     const key = () => ({ "Idempotency-Key": randomUUID() });
     const created = await f.call(base, "POST", { name: "Scout", agent: "cursor", model: "default",
       avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" } }, creator, key());
@@ -54,14 +57,51 @@ database("Cloud Bot identity before compute", () => {
     expect(await (await f.call(path)).json()).toMatchObject({ messages: promptDelivery ? [{ role: "user", text: "Hello" }] : [] });
   });
 
-  it.each(["alpha", "production", "development"] as const)("rejects all agent switches without writing in %s", async deploymentChannel => {
-    f = await executionFixture(pool, { deploymentChannel, readyCopies: true, botsEnabled: true, lifecycle: true });
-    const { creator, organizationId: org } = f;
-    await f.login(creator, "cursor");
-    const { id } = await f.login(creator, "claude");
-    const choice = { agent: "claude", model: "claude-haiku-4-5", effort: null, fast: false };
-    await f.vault.setOrganizationConnection(creator.id, org, "claude", { expectedRevision: 1, credentialId: id,
+  const choice = { agent: "claude", model: "claude-haiku-4-5", effort: null, fast: false };
+  async function connectAgents() {
+    await f.login(f.creator, "cursor");
+    const { id } = await f.login(f.creator, "claude");
+    await f.vault.setOrganizationConnection(f.creator.id, f.organizationId, "claude", { expectedRevision: 1, credentialId: id,
       credentialRevision: 1, models: [choice.model], consent: "zeros-managed" });
+  }
+
+  it.each(["alpha", "production"] as const)("lets a Bot owner change agents and keep sending from an older window in %s", async deploymentChannel => {
+    f = await executionFixture(pool, { deploymentChannel, readyCopies: true, botsEnabled: true, lifecycle: true });
+    await connectAgents();
+    const base = `/v1/cloud-v2/organizations/${f.organizationId}/bots`;
+    const options = await (await f.call(base + "/options")).json();
+    expect(options).toMatchObject({ agentChange: true, modelChange: true, agents: expect.any(Array) });
+    const post = (url: string, body: object, key = randomUUID()) =>
+      f.call(url, "POST", body, f.creator, { "Idempotency-Key": key });
+    const { bot } = await (await post(base, { name: "Scout", agent: "cursor", model: "default",
+      avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" } })).json();
+    const messages = base + "/" + bot.id + "/messages";
+    const other = await f.call(messages, "POST", { text: "First", choice }, f.viewer, { "Idempotency-Key": randomUUID() });
+    expect(other.status).toBe(404);
+    const change = await post(messages, { text: "First", choice });
+    expect(change.status).toBe(202);
+    const key = randomUUID();
+    const legacy = () => post(messages, { text: "Follow up" }, key);
+    const { queued } = await (await legacy()).json();
+    expect(queued).toMatchObject({ text: "Follow up", choice });
+    expect((await (await legacy()).json()).queued).toEqual(queued);
+    expect(await (await f.call(messages)).json()).toMatchObject({ messages: [{ choice }], queue: [queued] });
+  });
+
+  it("keeps agent changes unavailable even to staff when Bots are off", async () => {
+    f = await executionFixture(pool, { readyCopies: true, botsEnabled: false });
+    f.creator.staffRole = "developer";
+    const base = `/v1/cloud-v2/organizations/${f.organizationId}/bots`;
+    expect((await f.call(base + "/options")).status).toBe(404);
+    expect((await f.call(base + "/" + randomUUID() + "/messages", "POST", { text: "Hello", choice }, f.creator,
+      { "Idempotency-Key": randomUUID() })).status).toBe(404);
+    expect(f.cp.routes.bots).toBeUndefined();
+  });
+
+  it("rejects all agent switches without writing in unverified development", async () => {
+    f = await executionFixture(pool, { deploymentChannel: "development", readyCopies: true, botsEnabled: true, lifecycle: true });
+    await connectAgents();
+    const { creator, organizationId: org } = f;
     const base = `/v1/cloud-v2/organizations/${org}/bots`;
     const options = await (await f.call(base + "/options")).json();
     expect(options).not.toHaveProperty("agentChange");
@@ -123,6 +163,9 @@ database("Cloud Bot identity before compute", () => {
     const own = `${base}/${bot.id}`;
     const requests: [string, string, unknown?][] = [[base, "GET"], [base + "/options", "GET"], [base, "POST", settings], [own, "GET"],
       [own, "PATCH", { expectedRevision: 1, name: "Atlas" }], [own + "/messages", "GET"], [own + "/messages", "POST", { text: "Hello" }],
+      [own + "/messages", "POST", { text: "Hello", choice }],
+      [own + "/recover", "POST", { expectedRevision: 1, retryMessageId: randomUUID(), choice }],
+      [own + "/queue/" + randomUUID() + "/send", "POST", { expectedRevision: 1, choice }],
       [own + "/events", "GET"], [`${own}/results/${randomUUID()}`, "GET"], [own + "/pause", "POST", { expectedRevision: 1 }],
       [own, "DELETE", { expectedRevision: 1 }]];
     for (const path of [own, own + "/messages", own + "/events"]) expect((await f.call(path)).status).toBe(200);

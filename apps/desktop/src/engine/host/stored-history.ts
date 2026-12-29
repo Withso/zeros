@@ -1,3 +1,4 @@
+import type { ChatSlots } from "./chat-slots";
 import { randomBytes } from "node:crypto";
 import {
   REMOTE_HISTORY_MAX_BYTES, REMOTE_HISTORY_MAX_ROWS, RemoteHistoryChangesResultSchema, RemoteHistoryResultSchema,
@@ -22,7 +23,7 @@ type Dependencies = {
 type Watch = {
   workspaceId: string; generation: number; localId: string; current(): boolean;
   cursor: string; changes: { before: string; msgId: string }[];
-  quiet?: boolean;
+  quiet?: boolean; pending?: boolean; schedule(): void;
   /** When the last notice went out. */
   told: number; timer?: ReturnType<typeof setTimeout>; stop(): void;
 };
@@ -38,12 +39,20 @@ const fields = "SELECT msg_id AS msgId, ord, kind, payload, created_at AS create
 export class StoredChatHistory {
   private readonly watches = new Map<string, Watch>();
   private focused?: ReadonlySet<string>;
+  private slots?: ChatSlots;
   constructor(private readonly deps: Dependencies) {}
+
+  pace(slots?: ChatSlots) {
+    if (!slots && !this.slots) return;
+    this.slots = slots;
+    for (const watch of this.watches.values()) if (watch.pending) watch.schedule();
+  }
 
   focus(selection?: ReadonlySet<string>): void {
     this.focused = selection;
     for (const [chatId, watch] of this.watches) {
       if (!selection || selection.has(watch.workspaceId + "/" + chatId)) watch.quiet = false;
+      if (this.slots && watch.pending) watch.schedule();
     }
   }
 
@@ -59,6 +68,27 @@ export class StoredChatHistory {
     const watch: Watch = {
       workspaceId: scope.workspaceId, generation: scope.bindingGeneration, localId, cursor: next(), changes: [], told: -Infinity,
       current: () => allowed() && this.deps.resolve(scope.nativeWorkspaceId, chatId, scope.workspaceId)?.localId === localId,
+      schedule: () => {
+        clearTimeout(watch.timer);
+        const hidden = () => this.focused?.has(scope.workspaceId + "/" + chatId) === false;
+        if (this.slots && hidden()) return;
+        const due = watch.told + NOTICE_MS;
+        const next = this.slots?.next(due) ?? due;
+        watch.timer = setTimeout(() => {
+          const now = performance.now();
+          if (this.slots && (hidden() || this.slots.next(due, now) > now)) return watch.schedule();
+          try {
+            if (!watch.current()) return watch.stop();
+            flushStreamingChatMessages(localId);
+            watch.told = now;
+            this.slots?.sent();
+            watch.quiet = hidden();
+            watch.pending = false;
+            this.deps.notify({ kind: "history", workspaceId: scope.workspaceId, chatId, cursor: watch.cursor });
+          } catch { watch.stop(); }
+        }, Math.max(0, Math.ceil(next - performance.now())));
+        watch.timer.unref?.();
+      },
       stop: () => {
         unsubscribe();
         clearTimeout(watch.timer);
@@ -74,17 +104,9 @@ export class StoredChatHistory {
         watch.cursor = next();
       }
       // Keep advancing the change log for an unseen chat, even after its one notice.
-      if (!watch.quiet && !watch.timer) {
-        watch.timer = setTimeout(() => {
-          watch.told = performance.now();
-          try {
-            if (!watch.current()) return watch.stop();
-            flushStreamingChatMessages(localId);
-            watch.quiet = this.focused?.has(scope.workspaceId + "/" + chatId) === false;
-            this.deps.notify({ kind: "history", workspaceId: scope.workspaceId, chatId, cursor: watch.cursor });
-          } catch { watch.stop(); } finally { watch.timer = undefined; }
-        }, Math.max(0, watch.told + NOTICE_MS - performance.now()));
-        watch.timer.unref?.();
+      if (!watch.quiet && !watch.pending) {
+        watch.pending = true;
+        watch.schedule();
       }
     });
     this.watches.set(chatId, watch);

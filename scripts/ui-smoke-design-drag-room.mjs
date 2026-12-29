@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { beginDesignSourceRefresh } from "./ui-smoke-design-helpers.mjs";
 
 // The new Design tab (a staff switch, off by default): a layer dragged inside a
 // row, a column or a grid stays in the hand, and the others make room.
@@ -72,8 +73,13 @@ export async function runDesignDragRoomSmoke({ page, check }) {
     await page.mouse.move(first, from.y, { steps: 4 });
     if (room) await inHand("heading", start, { x: 14, y: 0 });
     else await expect.poll(order).toBe("copy,action,heading");
+    if (room) await beginDesignSourceRefresh(page);
     await page.evaluate(() => window.__zerosHarnessWriteHome(source => source.replace('background:green"><', 'background:green">Agent<')));
     await expect(layer("action")).toHaveText("Agent");
+    if (room) {
+      await inHand("heading", start, { x: 14, y: 0 });
+      await expect.poll(async () => near(await outline("heading").boundingBox(), await layer("heading").boundingBox())).toBe(true);
+    }
     // The write can arrive after the very last pointer sample.
     if (room) await page.mouse.move(end, from.y, { steps: 4 });
     await page.mouse.up();
@@ -312,10 +318,17 @@ export async function runDesignDragRoomSmoke({ page, check }) {
       await page.evaluate(() => window.__zerosHarnessWriteHome(source => source.replace("left:16px", "left:24px")));
       await expect(layer("heading")).toHaveCSS("left", "24px");
     } else {
+      if (timing === "during drag") await beginDesignSourceRefresh(page);
       await page.evaluate(() => window.__zerosHarnessWriteHome(source => source.replace(">Action<", ">Agent<")));
       await expect(layer("action")).toHaveText("Agent");
     }
-    if (timing === "during drag") await page.mouse.move(x, y + 30, { steps: 5 });
+    if (timing === "during drag") {
+      for (const id of ["heading", "copy"]) {
+        await inHand(id, start, { x: 0, y: 15 });
+        await expect.poll(async () => near(await outline(id).boundingBox(), await layer(id).boundingBox())).toBe(true);
+      }
+      await page.mouse.move(x, y + 30, { steps: 5 });
+    }
     await page.mouse.up();
     await page.keyboard.up("Control");
     if (timing === "conflict") {
