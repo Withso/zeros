@@ -85,7 +85,7 @@ const nextOf = (items: Row[]) => items.find(item => item.state !== "waiting");
 const uncertain = (items: Row[], id: string) => items.find(item => item.operationId === id && item.state === "uncertain");
 const history = WorkspaceReplySchema.shape.result;
 
-function heldFor(item: Row, scope: RemoteScope): PromptHold | undefined {
+function heldFor(item: Row, scope: Pick<RemoteScope, "pairingId" | "deviceId" | "bindingGeneration">): PromptHold | undefined {
   if (item.target.pairingId !== scope.pairingId || item.target.deviceId !== scope.deviceId) return "pairing-changed";
   return item.target.bindingGeneration !== scope.bindingGeneration ? "workspace-changed" : undefined;
 }
@@ -262,7 +262,8 @@ type StoredPrompt = DevicePrompt & { receiptHeld?: true };
 /** Host receipt knowledge survives a controller restart and can only advance. */
 export interface StoredPromptQueue extends DevicePromptQueue {
   /** The chats an account has prompts for on one computer. One that can't be read is left out. */
-  chats(host: Pick<RemoteScope, "accountId" | "hostId" | "profileId">): Promise<readonly { workspaceId: string; chatId: string }[]>;
+  chats(host: Pick<RemoteScope, "accountId" | "hostId" | "profileId">,
+    sendable?: { deviceId: string; pairingId: string; binding(workspaceId: string): number | undefined }): Promise<readonly { workspaceId: string; chatId: string }[]>;
   /** What is written in a chat's message box and not sent. One that can't be read counts as none. */
   draft(chat: ChatOwner): Promise<HalfWritten | null>;
   /** Null removes it. */
@@ -401,14 +402,21 @@ export function createWorkspaceStorage(dir: string, sealing: DeviceKeySealing, n
   // Prompts leave in order. A durable uncertain one blocks later deliveries
   // until the caller reconciles that exact operation ID.
   const queue: StoredPromptQueue = {
-    chats: host => protect(async () => {
+    chats: (host, sendable) => protect(async () => {
       const chats: { workspaceId: string; chatId: string }[] = [];
       for (const name of readdirSync(root)) {
         const [, kind, key] = queueName.exec(name) ?? [];
         const value = key && readPrivateFile(path.join(root, name));
         if (!kind || !key || !value) continue;
         try {
-          const { workspaceId, chatId } = (kind === "queue" ? rows : removed).parse((await decode(key, value)).data)[0]!.target;
+          if (sendable && kind !== "queue") continue;
+          const { data } = await decode(key, value);
+          const messages = kind === "queue" ? rows.parse(data) : null;
+          const { workspaceId, chatId } = (messages ?? removed.parse(data))[0]!.target;
+          if (sendable) {
+            const head = nextOf(messages!);
+            if (head?.state !== "unsent" || heldFor(head, { ...sendable, bindingGeneration: sendable.binding(workspaceId) ?? head.target.bindingGeneration })) continue;
+          }
           if (keyOf(kind, promptQueueKey({ ...host, workspaceId, chatId })) === key && !chats.some(chat => chat.chatId === chatId && chat.workspaceId === workspaceId)) chats.push({ workspaceId, chatId });
         } catch (error) {
           if (error instanceof WorkspaceStorageError && error.code === "locked") throw error;

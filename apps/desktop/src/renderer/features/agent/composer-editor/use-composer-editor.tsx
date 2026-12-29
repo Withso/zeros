@@ -91,12 +91,13 @@ import {
   filterMentions,
   type MentionItem,
 } from "../mentions";
+import { rememberRemoteMention, RemoteMentionFiles, restoreRemoteMentions } from "../remote-mention-files";
 import { MentionFileSearch } from "../mention-files-cache";
 import { buildTerminalMentions } from "../terminal-mentions";
 import { terminalAttachmentName, terminalTitle } from "../../../shell/terminal/terminal-chat-attach";
 import { TERMINAL_OUTPUT_SOURCE, terminalOutputText } from "../../../shell/terminal/terminal-chat-output";
 import { workspacePathScore } from "@zeros/protocol/workspace-paths";
-import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
+import { isRemoteDestinationValue, parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { ComposerPrSearch } from "../composer-pr-search";
 import { filterSlashCommands } from "../slash-command-filter";
 import { slashCommandRunsOnPick } from "@zeros/protocol/builtin-commands";
@@ -491,6 +492,7 @@ export function useComposerEditor(
   const refreshRef = useRef<() => void>(() => {});
   // A new workspace's composer is live before `git worktree add` makes its
   // folder; reads wait for the create to settle instead of failing.
+  const remoteFiles = useMemo(() => new RemoteMentionFiles(() => refreshRef.current(), () => store.dismiss()), [store]);
   const filesSearch = useMemo(
     () =>
       new MentionFileSearch(
@@ -520,7 +522,7 @@ export function useComposerEditor(
   skillSourcesRef.current = skillSources;
   const slashCommandsRef = useRef(slashCommands);
   slashCommandsRef.current = slashCommands;
-  useEffect(() => { store.dismiss(); }, [store, cwd, agentId, attachmentImagesActive]);
+  useLayoutEffect(() => { store.dismiss(); }, [store, cwd, agentId, attachmentImagesActive]);
 
   // Re-push into an open "/" menu when the slash list changes, after the render
   // that updates slashCommandsRef so getSlashItems reads the fresh list.
@@ -540,6 +542,7 @@ export function useComposerEditor(
   // full rank.
   const loadWorkspaceFiles = useCallback(() => {
     if (optsRef.current.attachmentImagesActive === false || optsRef.current.without?.mentions) return;
+    if (isRemoteDestinationValue(optsRef.current.cwd)) return;
     const state = store.getSnapshot();
     if (state.open && state.trigger === "@")
       filesSearch.refresh(optsRef.current.cwd, state.query);
@@ -549,16 +552,16 @@ export function useComposerEditor(
   useLayoutEffect(() => {
     filesSearch.clear();
     refreshRef.current();
-    return () => filesSearch.clear();
-  }, [cwd, opts.attachmentImagesActive, filesSearch]);
+    return () => { filesSearch.clear(); remoteFiles.clear(); };
+  }, [cwd, opts.attachmentImagesActive, filesSearch, remoteFiles]);
 
   useEffect(
     () =>
       store.subscribe(() => {
         const state = store.getSnapshot();
-        if (!state.open || state.trigger !== "@") filesSearch.clear();
+        if (!state.open || state.trigger !== "@") { filesSearch.clear(); remoteFiles.clear(); }
       }),
-    [filesSearch, store],
+    [filesSearch, remoteFiles, store],
   );
 
   useLayoutEffect(() => {
@@ -577,6 +580,7 @@ export function useComposerEditor(
       const dir = optsRef.current.cwd;
       if (optsRef.current.attachmentImagesActive === false) return [];
       filesQueryRef.current = query;
+      if (dir && isRemoteDestinationValue(dir)) return remoteFiles.items(dir, query, store.getSnapshot());
       filesSearch.search(dir, query);
       const trailingSpace = /\s$/.test(query);
       const sel = trailingSpace ? [] : filterMentions(
@@ -594,7 +598,7 @@ export function useComposerEditor(
       const terminals = buildTerminalMentions(dir, query);
       return [...sel, ...agents, ...terminals, ...paths].slice(0, 10);
     },
-    [filesSearch],
+    [filesSearch, remoteFiles, store],
   );
 
   const getSlashItems = useCallback(
@@ -624,10 +628,11 @@ export function useComposerEditor(
   const getFilesStatus = useCallback((): SuggestionStatus => {
     const dir = optsRef.current.cwd;
     if (!dir) return "ready";
+    if (isRemoteDestinationValue(dir)) return remoteFiles.status;
     const snapshot = filesSearch.snapshot(dir, filesQueryRef.current);
     if (snapshot.data !== undefined) return "ready";
     return snapshot.error ? "error" : "loading";
-  }, [filesSearch]);
+  }, [filesSearch, remoteFiles]);
   const getStatus = useCallback(
     (trigger: SuggestionTrigger): SuggestionStatus =>
       trigger === "@"
@@ -687,6 +692,11 @@ export function useComposerEditor(
           label: item.label,
         });
         return;
+      }
+      const folder = optsRef.current.cwd;
+      if (folder && isRemoteDestinationValue(folder)) {
+        rememberRemoteMention(folder, item);
+        editor.view.dispatch(closeHistory(editor.state.tr));
       }
       editor
         .chain()
@@ -838,9 +848,10 @@ export function useComposerEditor(
         getPrItems,
         getStatus,
         mentionsEnabled: () => !optsRef.current.without?.mentions,
-        commandsEnabled: () => !optsRef.current.without?.commands,
+        commandsEnabled: () => !optsRef.current.without?.commands &&
+          (!optsRef.current.offersCommand || slashCommandsRef.current.length > 0),
         onMentionOpen: () => {
-          if (optsRef.current.attachmentImagesActive !== false)
+          if (optsRef.current.attachmentImagesActive !== false && !isRemoteDestinationValue(optsRef.current.cwd))
             filesSearch.refresh(optsRef.current.cwd, filesQueryRef.current);
         },
         onSlashOpen: () => {
@@ -877,12 +888,13 @@ export function useComposerEditor(
   const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
   const ime = imeRef.current ??= createImeEnterGuard();
 
+  const initialDoc = useMemo(() => restoreRemoteMentions(cwd, opts.initialContent?.json), [cwd, opts.initialContent?.json]);
   const editor = useEditor({
     immediatelyRender: false,
     shouldRerenderOnTransaction: false,
     autofocus: false,
     extensions,
-    content: opts.initialContent?.json ?? "",
+    content: initialDoc,
     editorProps: {
       // A multi-line textbox that offers the @ / # / slash suggestion lists;
       // the suggestion popup wires aria-controls/aria-activedescendant.
@@ -922,7 +934,7 @@ export function useComposerEditor(
           const links = localLinksRef.current;
           const text = event.clipboardData?.getData("text/plain");
           // Letter by letter, without what the clipboard says about how they look.
-          const slice = text && lettersOnly ? textPasteSlice(text, view.state.schema)
+          const slice = text && (lettersOnly || isRemoteDestinationValue(optsRef.current.cwd)) ? textPasteSlice(text, view.state.schema)
             : text ? localLinkPasteSlice(text, view.state.schema, links.enabled || links.cloud || links.computers ? links.scheme : undefined, true, links) : null;
           if (!slice) return false;
           event.preventDefault();
@@ -1481,7 +1493,7 @@ export function useComposerEditor(
       if (ed) {
         // emitUpdate:false, so onUpdate won't run — sync explicitly or a
         // restored draft's transcript chips leave their pills unlit.
-        ed.commands.setContent(content.json ?? "", { emitUpdate: false });
+        ed.commands.setContent(restoreRemoteMentions(optsRef.current.cwd, content.json), { emitUpdate: false });
         resetComposerHistory(ed);
         setIsEmpty(ed.isEmpty);
         syncSourceKeys(ed);

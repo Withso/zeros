@@ -17,7 +17,8 @@ import { bridgePtyTerminals } from "../pty-bridge";
 import { setActiveBridge } from "../active-bridge";
 import { readWorkspaceFile, readWorkspaceImageThumbnail, writeWorkspaceFile } from "../../files";
 import { listIgnoredEntries, listWorkspaceFiles } from "../../git";
-import { setRemoteRouter } from "../remote-router";
+import { onRemoteRouterChange, setRemoteRouter } from "../remote-router";
+import { loadWorkspaceFileListing, loadWorkspaceFiles, peekWorkspaceFileListing, primeWorkspaceFiles } from "../../../shell/workspace-files-cache";
 import { diff, readFile, remoteWorkspaceRow, status as gitStatus } from "../remote-panel-requests";
 import type { gitDiff, StatusResult, Workspace } from "../../git";
 import type { ReadFileResult } from "../../files";
@@ -98,6 +99,17 @@ it("answers in the shapes the panels already read", () => {
 });
 
 describe("Files", () => {
+  it.each([20_000, 20_001])("preserves whether a listing of %i files was cut", async count => {
+    const files = Array.from({ length: count }, (_, i) => `src/${i}.ts`);
+    setup((_, { offset, limit }) => {
+      const end = Number(offset) + Number(limit);
+      return ok({ paths: files.slice(Number(offset), end), truncated: end < count });
+    });
+    const listing = await bridgeWorkspaceFileListing(runtime, key);
+    expect(listing.files).toHaveLength(20_000);
+    expect(!!listing.truncated).toBe(count > 20_000);
+  });
+
   it("lists every tracked file, page by page, and no ignored ones", async () => {
     const files = Array.from({ length: 450 }, (_, n) => `src/${String(n).padStart(3, "0")}.ts`);
     const { reads } = setup((operation, { offset = 0, limit = 200 }) => {
@@ -155,8 +167,8 @@ describe("Files", () => {
     });
 
     it("still lists the others when there are too many of them, but never without access", async () => {
-      setup(made(Array.from({ length: 20_001 }, (_, n) => `build/${n}.o`)), undefined, NAMES);
-      expect(await files()).toEqual(["a.ts", "staged.ts"]);
+      setup(made(Array.from({ length: 20_000 }, (_, n) => `build/${n}.o`)), undefined, NAMES);
+      expect(await bridgeWorkspaceFileListing(runtime, key)).toEqual({ files: ["a.ts", "staged.ts"], truncated: true });
       runtime.dispose();
       setRemoteRouter(null);
       setup((operation, params) => operation === "git.status" ? { ok: false, reason: "revoked" } : made([])(operation, params), undefined, NAMES);
@@ -655,6 +667,30 @@ describe("one connection to one workspace", () => {
 });
 
 describe("the app's own file calls", () => {
+  it("shares the project and workspace listing from the first connected notification", async () => {
+    const { bridge, reads } = setup(() => ok({ paths: ["favicon.png"], truncated: false }));
+    setActiveBridge(runtime);
+    const { repoRoot, path } = remoteWorkspaceRow(target, row);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    expect(bridge.fileListKey(repoRoot)).toBeUndefined();
+    let iconFiles: Promise<string[]> | undefined;
+    const stop = onRemoteRouterChange(() => {
+      if (bridge.connected(repoRoot)) iconFiles = loadWorkspaceFiles(repoRoot);
+    });
+    try {
+      bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+    } finally {
+      stop();
+    }
+    expect(await iconFiles).toEqual(["favicon.png"]);
+    expect((await loadWorkspaceFileListing(path)).files).toBe(peekWorkspaceFileListing(repoRoot)?.files);
+    expect(reads.mock.calls.filter(([, operation]) => operation === "checkout.list")).toHaveLength(1);
+    primeWorkspaceFiles(path, ["new.ts"]);
+    expect(peekWorkspaceFileListing(repoRoot)?.files).toEqual(["new.ts"]);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ noAccess: true })] });
+    expect(peekWorkspaceFileListing(repoRoot)).toBeNull();
+  });
+
   it("read a remote folder from its host, and still refuse to write there or to leave the workspace", async () => {
     setup((operation, { path }) => operation === "checkout.list" ? ok({ paths: ["a.ts"], truncated: false })
       : ok({ path, digest, encoding: "base64", base64: Buffer.from("hi").toString("base64") }));

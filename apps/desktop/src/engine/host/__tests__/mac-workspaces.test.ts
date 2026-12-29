@@ -708,6 +708,25 @@ async function sharedCheckout() {
   }
 }
 
+it("shares one tracked list across Mac pages while the checkout is selected and its index is unchanged", async () => {
+  const { git, read, checkout, close } = await sharedCheckout();
+  const reads = vi.spyOn(await import("../../git/git-exec"), "runGitRead");
+  const scans = () => reads.mock.calls.filter(([cwd, args]) => cwd === checkout && args.join(" ") === "ls-files --stage -z --").length;
+  try {
+    expect(await read("checkout.list", { limit: 1 })).toMatchObject({ result: { paths: ["file"], truncated: false } });
+    expect(await read("checkout.list", { offset: 1 })).toMatchObject({ result: { paths: [] } });
+    expect(scans()).toBe(1);
+    git("add", "untracked");
+    expect(await read("checkout.list", { offset: 1 })).toMatchObject({ result: { paths: ["untracked"] } });
+    expect(scans()).toBe(2);
+    selected = new Set();
+    expect((await read("checkout.list", { offset: 1 })).ok).toBe(false);
+  } finally {
+    reads.mockRestore();
+    await close();
+  }
+});
+
 it("serves tracked files and changes only from a still-shared Mac checkout", async () => {
   const { host, a, read, checkout, file, close } = await sharedCheckout();
   try {
