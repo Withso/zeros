@@ -181,12 +181,12 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     return previewScope ? createHash("sha256").update(`${previewScope}:${key}`).digest("hex") : key;
   }
 
-  private async withSizeFallback<T>(size: string | undefined, send: (type: string | undefined) => Promise<T>): Promise<T> {
-    try { return await send(size); }
+  private async withSizeFallback<T>(size: string | undefined, send: (type: string | undefined, fallback: boolean) => Promise<T>): Promise<T> {
+    try { return await send(size, false); }
     catch (error) {
       if (!(error instanceof CloudProviderError) || size !== "large" || error.code !== "provider_size_refused") throw error;
       (this.settings.warn ?? console.warn)("[cloud-v2] Boat refused large, retrying with the default size");
-      return send(this.machineType);
+      return send(this.machineType, true);
     }
   }
 
@@ -196,8 +196,11 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     try {
       const large = !this.settings.previewScope && (input.kind === "workspace" || input.kind === "recovery") &&
         this.settings.largeMachines?.has(input.organizationId.toLowerCase());
-      return await this.withSizeFallback(large ? "large" : this.machineType, type => this.client.request(path, {
-        method: "POST", idempotencyKey,
+      return await this.withSizeFallback(large ? "large" : this.machineType, (type, fallback) => this.client.request(path, {
+        method: "POST",
+        // Boat can retain the refused body for two minutes. Only an explicit size
+        // refusal permits this second key. Keep the original request label on both.
+        idempotencyKey: fallback ? createHash("sha256").update(`default-size:${idempotencyKey}`).digest("hex") : idempotencyKey,
         body: {
           type, ...body, monitoring: false, labels,
           // Keep files written by an install script when starting from an existing disk.
