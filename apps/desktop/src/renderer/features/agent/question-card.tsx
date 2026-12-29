@@ -52,6 +52,8 @@ import {
   Textarea,
   Tooltip,
 } from "@/renderer/shared/ui/primitives";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { MAX_QUESTION_FREE_TEXT_CODE_UNITS } from "@zeros/protocol/schemas";
 import { MCP_OPTIONAL_OMIT_ID } from "@zeros/protocol/mcp-elicitation";
 import { McpChatLogo } from "./mcp-chat-logo";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
@@ -84,8 +86,11 @@ interface QState {
   freeText: string;
 }
 
-/** Codex sends no multiSelect flag, so it defaults to MULTI; Claude sets the
- *  value explicitly. */
+function takesNote(question: QuestionSpec): boolean {
+  return question.allowOther && !question.secret && !question.mcpField && question.options.length > 0 &&
+    !question.options.some(option => option.exclusive || option.externalAction);
+}
+
 function isMulti(q: QuestionSpec): boolean {
   return q.multiSelect ?? q.options.length > 0;
 }
@@ -446,6 +451,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
     }));
   }, []);
 
+  const notesAllowed = !request.allowDecline && !request.mcpForm;
   const toggleOption = useCallback(
     (question: QuestionSpec, optionId: string, isMultiSelect: boolean) => {
       setAnswers((a) => {
@@ -462,13 +468,14 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
             .filter((option) => option.exclusive)
             .map((option) => option.id),
         );
+        const keepNote = notesAllowed && takesNote(question);
         if (isMultiSelect) {
           const has = cur.selected.includes(optionId);
           return {
             ...a,
             [question.id]: {
               ...cur,
-              otherActive: false,
+              otherActive: keepNote && cur.otherActive,
               selected: has
                 ? cur.selected.filter((x) => x !== optionId)
                 : chosen?.exclusive
@@ -480,49 +487,45 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
             },
           };
         }
-        // single-select: replace
         return {
           ...a,
           [question.id]: {
             ...cur,
-            otherActive: false,
-            selected: [optionId],
+            otherActive: keepNote && cur.otherActive,
+            selected: keepNote && cur.selected.includes(optionId) ? [] : [optionId],
           },
         };
       });
     },
-    [],
+    [notesAllowed],
   );
 
-  const chooseOther = useCallback((qid: string, isMultiSelect: boolean) => {
-    setAnswers((a) => {
-      const cur = a[qid] ?? { selected: [], otherActive: false, freeText: "" };
-      return {
-        ...a,
-        [qid]: {
-          ...cur,
-          otherActive: true,
-          // single-select "Other" clears any picked option
-          selected: isMultiSelect ? cur.selected : [],
-        },
-      };
+  const chooseOther = useCallback((question: QuestionSpec) => {
+    patch(question.id, {
+      otherActive: true,
+      ...(!isMulti(question) && !(notesAllowed && takesNote(question)) && { selected: [] }),
     });
     queueMicrotask(() => inputRef.current?.focus());
-  }, []);
+  }, [notesAllowed, patch]);
 
   const submit = useCallback(() => {
     if (!allAnswered) return;
-    onRespond({
-      outcome: {
-        outcome: "answered",
-        answers: questions.map((qq) => {
-          const s = answers[qq.id] ?? blankState(qq);
-          const freeText = questionFreeTextValue(qq, s.otherActive, s.freeText);
-          return { questionId: qq.id, selectedOptionIds: s.selected, freeText };
-        }),
-      },
+    const values = questions.map((question) => {
+      const state = answers[question.id] ?? blankState(question);
+      const freeText = questionFreeTextValue(question, state.otherActive, state.freeText);
+      return { questionId: question.id, selectedOptionIds: state.selected, freeText };
     });
-  }, [allAnswered, answers, onRespond, questions]);
+    if (notesAllowed && values.some(({ selectedOptionIds, freeText }, i) => {
+      const question = questions[i];
+      if (!freeText || !takesNote(question)) return false;
+      const labels = selectedOptionIds.map(id => question.options.find(option => option.id === id)?.label ?? id);
+      return [...labels, freeText].join(", ").length > MAX_QUESTION_FREE_TEXT_CODE_UNITS;
+    })) {
+      toast.error("Couldn't send your answer", { description: `Keep it under ${MAX_QUESTION_FREE_TEXT_CODE_UNITS.toLocaleString("en")} characters.` });
+      return;
+    }
+    onRespond({ outcome: { outcome: "answered", answers: values } });
+  }, [allAnswered, answers, notesAllowed, onRespond, questions]);
 
   const dismiss = useCallback(() => {
     onRespond({ outcome: { outcome: "dismissed" } });
@@ -656,7 +659,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
         if (n === 0) {
           if (cq.allowOther) {
             e.preventDefault();
-            chooseOther(cq.id, cmulti);
+            chooseOther(cq);
           }
           return;
         }
@@ -804,7 +807,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
               <button
                 type="button"
                 onMouseDown={suppressFocusOnClick}
-                onClick={() => chooseOther(q.id, multi)}
+                onClick={() => chooseOther(q)}
                 className="flex w-full items-center gap-3 text-left"
               >
                 <span className="text-fg2 w-4 shrink-0 text-right font-mono text-xs">
@@ -816,7 +819,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                     qs.otherActive ? "text-fg1" : "text-fg2",
                   )}
                 >
-                  {q.secret ? "Enter a value…" : "Type something…"}
+                  {q.secret ? "Enter a value…" : notesAllowed && takesNote(q) && qs.selected.length ? "Add a note…" : "Type something…"}
                 </span>
               </button>
               {qs.otherActive ? (

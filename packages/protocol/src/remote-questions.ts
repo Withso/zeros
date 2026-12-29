@@ -23,11 +23,17 @@ export const RemoteQuestionAnswersSchema = z.array(z.strictObject({
 })).min(1).max(limit.questions);
 export type RemoteQuestionAnswers = z.infer<typeof RemoteQuestionAnswersSchema>;
 
+export function remoteAnswerText(question: RemoteQuestion, { choices, text }: RemoteQuestionAnswers[number]): string {
+  const labels = choices.map(choice => question.choices[choice]?.label);
+  return (text ? [...labels, text] : labels).join(", ");
+}
+
 /** Whether these answer every question, each only in a way it was offered. */
 export function answersRemoteQuestions(questions: readonly RemoteQuestion[], answers: RemoteQuestionAnswers): boolean {
   return answers.length === questions.length && questions.every((question, place) => {
     const { choices, text } = answers[place]!, own = !!text?.trim();
     return new Set(choices).size === choices.length && choices.every(choice => choice < question.choices.length) &&
-      (text === undefined || (own && question.other)) && (choices.length > 0 || own) && (question.several || choices.length + Number(own) === 1);
+      (text === undefined || (own && question.other)) && (choices.length > 0 || own) && (question.several || choices.length <= 1) &&
+      remoteAnswerText(question, answers[place]!).length <= limit.answer;
   });
 }

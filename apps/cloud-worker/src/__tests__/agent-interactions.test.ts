@@ -248,12 +248,14 @@ it("saves a pending question before publication, replays it on reconnect and set
   await f.relay.request(CLIENT_B, browserFrame("AGENT_LOAD_SESSION", { chatId: "chat", agentId: "codex", sessionId: f.executionId, executionId: f.executionId, cwd: config.workspace.checkoutPath }));
   expect(f.relay.bridge("AGENT_QUESTION_REQUEST").at(-1)).toMatchObject({ clientId: CLIENT_B, frame: { request: { questionId: "question", executionId: f.executionId } } });
   await f.relay.receive({ t: "open", clientId: CLIENT_A });
-  await f.answer(); expect(await pending).toMatchObject({ outcome: { outcome: "answered" } });
+  const response = { outcome: { outcome: "answered", answers: [{ questionId: "route", selectedOptionIds: ["A"], freeText: "only on weekdays" }] } };
+  await f.answer({ response });
+  expect(await pending).toEqual(response);
   expect((await f.history()).pendingInteractions).toEqual([]);
   expect((await f.history()).rows.map((row: { payload: string }) => JSON.parse(row.payload))).toContainEqual(expect.objectContaining({
-    toolCallId: "ask-tool", rawOutput: { zerosQuestion: expect.objectContaining({ outcome: "answered", summary: "A" }) },
+    toolCallId: "ask-tool", rawOutput: { zerosQuestion: expect.objectContaining({ outcome: "answered", summary: "A, only on weekdays" }) },
   }));
-  await f.answer(); expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(2);
+  await f.answer({ response }); expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(2);
   f.driver.complete();
 });
 

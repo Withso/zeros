@@ -60,3 +60,36 @@ it("closes the question as before while the box has no Stop", async () => {
   await act(async () => inCard("Dismiss (agent proceeds with its default)")!.click());
   expect(answer.mock.calls.map(call => call[2])).toEqual([{ text: "" }]);
 });
+
+it("checks the whole answer before sending and keeps the card intact for retry", async () => {
+  dock = await openDock({ queue: { turnId: TURN }, commands: { answer } });
+  await dock.event({ kind: "question", requestId: "88888888-8888-4888-8888-888888888888", resolverEpoch: 1,
+    expiresAt: Date.now() + 60_000, prompt: "Database?", questions: [
+      { prompt: "Database?", choices: [{ label: "Postgres" }], several: false, other: true },
+    ] });
+  await act(async () => card()!.querySelector<HTMLButtonElement>("[data-question-option]")!.click());
+  await act(async () => card()!.querySelector<HTMLButtonElement>("[data-question-other] button")!.click());
+  const write = (value: string) => act(async () => {
+    const field = card()!.querySelector("textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const submit = () => act(async () => inCard("Submit answer")!.click());
+  await write("x".repeat(4087));
+  await submit();
+  expect(answer).not.toHaveBeenCalled();
+  expect(toasts.error).toHaveBeenCalledWith("Couldn't send your answer", expect.objectContaining({ description: "Keep it under 4,096 characters." }));
+  await write("only for new tables");
+  let fail!: () => void;
+  answer.mockImplementationOnce(() => new Promise(resolve => { fail = () => resolve({ ok: false }); }));
+  await submit();
+  await submit();
+  expect(answer).toHaveBeenCalledOnce();
+  expect(card()?.closest("[inert]")).toBeTruthy();
+  await act(async () => fail());
+  expect(card()?.closest("[inert]")).toBeNull();
+  expect(card()?.querySelector("textarea")?.value).toBe("only for new tables");
+  expect(card()?.textContent).toContain("Add a note…");
+  await submit();
+  expect(answer.mock.calls.map(call => call[2])).toEqual(Array(2).fill({ answers: [{ choices: [0], text: "only for new tables" }] }));
+});
