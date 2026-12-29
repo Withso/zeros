@@ -112,11 +112,11 @@ describe("deleting a chat for good", () => {
 
   it("knows every table that names a chat, also one that is added later", () => {
     fill("gone", "zebrafish");
-    // These name the chat in a row that belongs to another one.
+    // These name the chat in a row that belongs to another one, or to a project's file.
     const relations = new Set(["chats.source_chat_id", "local_orchestration_links.parent_chat_id", "local_orchestration_links.root_chat_id",
       "local_orchestration_family_workspaces.root_chat_id", "local_orchestration_family_workspaces.created_by_chat_id",
       "local_orchestration_requests.target_chat_id", "local_orchestration_message_origins.sender_chat_id",
-      "local_orchestration_card_answers.answered_by_chat_id"]);
+      "local_orchestration_card_answers.answered_by_chat_id", "drive_versions.chat_id"]);
     const db = openZerosDb();
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(row => row.name);
     const columns = tables.flatMap(table => (db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[])

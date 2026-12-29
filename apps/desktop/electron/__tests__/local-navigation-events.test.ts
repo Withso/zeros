@@ -101,4 +101,17 @@ describe("Local navigation intent delivery", () => {
       "zeros://chat/after-sign-in",
     );
   });
+
+  it("keeps a link for the page that comes back after a crash", async () => {
+    const events = await import("../ipc/events");
+    const win = windowStub(), opened = vi.fn();
+    events.setMainWindow(win as unknown as BrowserWindow);
+    events.setLocalNavigationWindowOpener(opened);
+    events.takePendingLocalNavigation();
+    win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    events.emitLocalNavigation("zeros://chat/crashed");
+    expect(win.webContents.send).not.toHaveBeenCalled();
+    expect(opened).toHaveBeenCalledOnce();
+    expect(events.takePendingLocalNavigation()).toBe("zeros://chat/crashed");
+  });
 });

@@ -12,10 +12,10 @@ import { searchMessages, upsertChatMessage, windowChatMessages } from "../../db/
 import { upsertRepoByRoot } from "../../db/projects";
 import { listTurnsForChat, startTurn } from "../../db/turns";
 import {
-  archiveWorkspace, closeState, createWorkspace, deleteWorkspace, getWorkspace, setStateRootForTesting,
+  archiveWorkspace, closeState, createWorkspace, deleteWorkspace, getWorkspace, GitError, setStateRootForTesting,
 } from "../../git";
 import { beginWorkspaceLifecycle, getWorkspaceById } from "../../git/state";
-import { snapshotRef, snapshotWorkingTree } from "../../git/turns-git";
+import * as turnsGit from "../../git/turns-git";
 import { reconcileInterruptedWorkspaceLifecycles } from "../../git/worktree";
 import { WorkspaceService } from "../service";
 
@@ -56,7 +56,7 @@ describe("chats of a removed repository or workspace", () => {
     upsertChat(row(id, folder, over));
     upsertChatMessage(id, text(`${id}-1`, `zebrafish in ${id}`));
     const top = await git(folder, "rev-parse", "--show-toplevel");
-    const snapshot = await snapshotWorkingTree(top, snapshotRef(id, `${id}-1`, "pre"), { largeFiles: [] });
+    const snapshot = await turnsGit.snapshotWorkingTree(top, turnsGit.snapshotRef(id, `${id}-1`, "pre"), { largeFiles: [] });
     startTurn({ chatId: id, turnId: `${id}-1`, workspaceId: getChat(id) ? openZerosDb().prepare<[string], { w: string | null }>("SELECT workspace_id w FROM chats WHERE id = ?").get(id)!.w : null,
       folder: top, agentId: "claude", summary: null, startedAt: 1, preSnapshot: snapshot });
   }
@@ -477,6 +477,22 @@ describe("chats of a removed repository or workspace", () => {
     await settled();
     expect(found()).toEqual([]);
     expect(notes()).toBe(0);
+  });
+
+  it("is done with the words that a newer Git has for this, unless there is a repository after all", async () => {
+    vi.spyOn(turnsGit, "deleteChatsSnapshotRefs").mockImplementation(async root => {
+      throw new GitError({ code: "GIT_COMMAND_FAILED", message: "git for-each-ref failed",
+        context: { stderr: `fatal: gitfile does not point to a valid repository: ${path.join(root, ".git")}\n`, exitCode: 128 } });
+    });
+    const worktree = path.join(repoRoot, "worktrees", "old");
+    await mkdir(worktree, { recursive: true });
+    await writeFile(path.join(worktree, ".git"), `gitdir: ${path.join(base, "gone", ".git", "worktrees", "old")}\n`);
+    hideChatsForErasure([{ chatId: "gone", roots: [worktree] }]);
+    await settled();
+    expect(notes()).toBe(0);
+    hideChatsForErasure([{ chatId: "still-there", roots: [repoRoot] }]);
+    await settled();
+    expect(notes()).toBe(1);
   });
 
   it("is done when the folder is no repository any more", async () => {

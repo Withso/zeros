@@ -3386,6 +3386,10 @@ export class ZerosEngine {
     // repository and must not hold chat/history/Git reads behind old archives.
     this.startupMaintenance = startStartupMaintenance([
       { name: "chat-erasures", run: () => this.workspace.chatErasures.start() },
+      { name: "drive", run: async (signal) => {
+        const { openDriveStore } = await import("./drive/store");
+        await openDriveStore()?.cleanup(signal);
+      } },
       { name: "archive-refs", run: async (signal) => {
         const { pruneOrphanArchiveSnapshots } = await import("./git/worktree");
         await pruneOrphanArchiveSnapshots({ signal });
