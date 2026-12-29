@@ -637,6 +637,20 @@ describe("host agent sessions", () => {
         expect(h.gateway.calls.filter(call => call.startsWith("cancel:"))).toEqual([`cancel:${again}`]);
       });
 
+      it.each(["cursor", "claude"] as const)("does not repeat the prompt after %s reports a fallback and the session expires before text", async provider => {
+        const h = harness({ choices: choiceStore() }), prompt = vi.spyOn(h.gateway, "prompt");
+        const [fromModel, toModel] = provider === "cursor" ? ["grok-4.7", "composer-2.5"] : ["claude-opus", "claude-sonnet"];
+        if (provider === "cursor") expect(await h.sessions.chooseModel("chat-1", provider, fromModel)).toBe("saved");
+        const { turnId } = h.start({ provider }), sessionId = await h.session();
+        h.gateway.events.onSessionUpdate(provider, { sessionId, turnId, update: {
+          sessionUpdate: "model_fallback", noticeId: "notice-1", provider, fromModel, toModel, scope: "local", reason: "unavailable",
+        } });
+        prompt.mockRejectedValue(gone());
+        h.gateway.fail(sessionId, gone());
+        await h.done(turnId);
+        expect(prompt).toHaveBeenCalledTimes(1);
+      });
+
       it.each(["answered", "ran a tool", "was stopped"])("isn't opened again once the agent %s", async how => {
         const h = harness({ bindings: known() }), { turnId } = h.start(), sessionId = await h.session();
         if (how === "answered") h.gateway.text(sessionId, "Half");

@@ -1972,6 +1972,7 @@ export class HostAgentSessions {
       if (session?.sessionId === sessionId) session.commands.reported(update);
       return;
     }
+    if (update.sessionUpdate !== "error_notice" && update.sessionUpdate !== "current_mode_update") turn.heard = true;
     if (update.sessionUpdate === "model_fallback") {
       // Cursor reports the substitute only once it actually runs. Keep the chat's next choice in sync unless someone changed it meanwhile.
       const { fromModel, toModel } = update, session = this.sessions.get(turn.chatId);
@@ -1993,7 +1994,6 @@ export class HostAgentSessions {
       } catch { /* The transcript still says what ran. */ }
       return;
     }
-    if (update.sessionUpdate !== "error_notice" && update.sessionUpdate !== "current_mode_update") turn.heard = true;
     if (update.sessionUpdate === "agent_message_chunk" || update.sessionUpdate === "agent_thought_chunk") {
       if (update.content.type !== "text" || (update.sessionUpdate === "agent_thought_chunk" && update.redacted)) return;
       this.onText(turn, update.sessionUpdate, update.content.text, update.messageId ?? undefined, update.textMode,
