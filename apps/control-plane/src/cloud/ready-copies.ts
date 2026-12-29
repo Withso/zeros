@@ -23,6 +23,7 @@ import { diskSettled, stopKeepingWrites, type BoatStop } from "./boat-disk.js";
 import { BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { asZeros, checkoutScript, shellQuote } from "./computer.js";
+import { FETCHABLE_BRANCH, FORK_FETCH_SECONDS, forkFetchCommand, forkTokenFile, forkTokenPath, readForkFetches, type ForkFetch } from "./fork-start.js";
 import { z } from "zod";
 import { SUBMODULE_FETCHED, composeSubmodulePlan, readSubmoduleLevel, rememberedSubmoduleLevel, submoduleFetchLines, type SubmoduleLevel, type SubmodulePlan } from "./submodules.js";
 import { copySubmodulesReadable } from "./workspace-submodules.js";
@@ -1285,14 +1286,16 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
     return !!(await this.deps.copies.forkOf(workspaceId))?.sandboxId;
   }
 
-  async prepare(workspace: ReadyCopyWorkspace): Promise<ReadyCopyForkOutcome> {
+  /** `forking` is called once this create has its fork, before the wait for the provider. */
+  async prepare(workspace: ReadyCopyWorkspace, forking?: () => void): Promise<ReadyCopyForkOutcome> {
     const { copies } = this.deps, now = this.now();
     const existing = await copies.forkOf(workspace.id);
     if (existing) {
-      if (existing.sandboxId) return { sandboxId: existing.sandboxId };
+      if (existing.sandboxId) { forking?.(); return { sandboxId: existing.sandboxId }; }
       // Recovered by its key only. Past Boat's key window nothing can find it,
       // and its lease stops it; this create takes the direct path.
       if (now.getTime() - existing.requestedAt.getTime() >= KEY_WINDOW_MS) { await copies.completeFork(workspace.id, null); return null; }
+      forking?.();
       return this.fork(workspace, existing);
     }
     // A workspace made before projects, or without one, clones directly.
@@ -1320,6 +1323,7 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
     }
     const begun = await copies.beginFork(workspace.id, workspace.organizationId, ready.id, now);
     if (!begun) return null;
+    forking?.();
     return this.fork(workspace, begun);
   }
 
@@ -1366,6 +1370,10 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
     const read = await this.deps.compute.exec(sandboxId, asZeros(readyCopyCheckoutsCommand(copy.result.map(entry => homePath(entry.checkoutFolder!)))), 120)
       .catch(() => null);
     if (read && read.exitCode === 0 && !read.timedOut && checkoutsMatch(read.stdout, copy.result)) return true;
+    return this.lacksCheckout(copy);
+  }
+
+  private async lacksCheckout(copy: CloudV2ReadyCopy): Promise<false> {
     await this.deps.copies.distrust(copy.id);
     this.deps.logger?.warn(`[cloud-v2] ready copy fork lacks a checkout; cloning directly, and the copy is rebuilt copy=${copy.id.slice(0, 8)}`);
     return false;
@@ -1373,24 +1381,89 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
 
   async fetchBase(workspace: W, sandboxId: string): Promise<boolean> {
     if (!this.deps.githubToken) return false;
-    const repositories = await this.deps.copies.workspaceBases(workspace.id);
+    const bases = await this.bases(workspace);
     let fetched = 0;
-    for (const entry of repositories.length ? repositories : [{ repository: workspace.repository, baseBranch: workspace.baseBranch, checkoutFolder: null, first: true }]) {
-      if (!/^[A-Za-z0-9._/-]{1,255}$/.test(entry.baseBranch) || entry.baseBranch.startsWith("-")) continue;
-      try {
-        const { token } = entry.first ? await this.deps.githubToken(workspace) : await this.deps.githubToken(workspace, entry.repository);
-        const dir = homePath(entry.checkoutFolder ?? workspace.checkoutFolder ?? workspace.repository), q = shellQuote, branch = entry.baseBranch;
-        const result = await this.deps.compute.execLong(sandboxId, asZeros([
-          "set -e", "IFS= read -r ZEROS_GITHUB_AUTH_HEADER", "export ZEROS_GITHUB_AUTH_HEADER",
-          `git -C ${q(dir)} --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER fetch --quiet --prune origin ${q(`+refs/heads/${branch}:refs/remotes/origin/${branch}`)}`,
-        ]), 300, `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}\n`);
-        if (result.exitCode === 0 && !result.timedOut) { fetched++; continue; }
-      } catch { /* Reported below; the workspace still opens. */ }
-      this.deps.logger?.warn("[cloud-v2] ready copy fork could not update a repository's base branch; it opens on the copy's commit");
+    for (const base of bases) if (FETCHABLE_BRANCH.test(base.branch) && await this.fetchOne(workspace, sandboxId, base)) fetched++;
+    return fetched === bases.length;
+  }
+
+  private async bases(workspace: W): Promise<ForkBase[]> {
+    const repositories = await this.deps.copies.workspaceBases(workspace.id);
+    return (repositories.length ? repositories : [{ repository: workspace.repository, baseBranch: workspace.baseBranch, checkoutFolder: null, first: true }])
+      .map(entry => ({ ...(entry.first ? {} : { repository: entry.repository }), branch: entry.baseBranch,
+        dir: homePath(entry.checkoutFolder ?? workspace.checkoutFolder ?? workspace.repository) }));
+  }
+
+  private async repositoryToken(workspace: W, { repository }: ForkBase): Promise<string> {
+    return (repository === undefined ? await this.deps.githubToken!(workspace) : await this.deps.githubToken!(workspace, repository)).token;
+  }
+
+  private async fetchOne(workspace: W, sandboxId: string, base: ForkBase): Promise<boolean> {
+    try {
+      const token = await this.repositoryToken(workspace, base), q = shellQuote, { dir, branch } = base;
+      const result = await this.deps.compute.execLong(sandboxId, asZeros([
+        "set -e", "IFS= read -r ZEROS_GITHUB_AUTH_HEADER", "export ZEROS_GITHUB_AUTH_HEADER",
+        `git -C ${q(dir)} --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER fetch --quiet --prune origin ${q(`+refs/heads/${branch}:refs/remotes/origin/${branch}`)}`,
+      ]), 300, `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}\n`);
+      if (result.exitCode === 0 && !result.timedOut) return true;
+    } catch { /* Reported below; the workspace still opens. */ }
+    this.staysBehind();
+    return false;
+  }
+
+  private staysBehind(): void {
+    this.deps.logger?.warn("[cloud-v2] ready copy fork could not update a repository's base branch; it opens on the copy's commit");
+  }
+
+  /** CLOUD_V2_FAST_WAKE_ENABLED: what `bring` needs, asked for while the provider still copies. Never rejects; null leaves
+   * everything to `fetchBase` and `verify`. */
+  async needs(workspace: W): Promise<ReadyCopyForkNeeds | null> {
+    if (!this.deps.githubToken || !this.deps.compute.writeFile) return null;
+    try {
+      const fork = await this.deps.copies.forkOf(workspace.id);
+      const [copy, all] = await Promise.all([fork ? this.deps.copies.get(fork.copyId) : null, this.bases(workspace)]);
+      const bases = all.filter(base => FETCHABLE_BRANCH.test(base.branch)).map(base => ({ ...base, token: null as string | null }));
+      const next = bases.values();
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        for (const base of next) base.token = await this.repositoryToken(workspace, base).catch(() => null);
+      }));
+      return { copy, bases };
+    } catch { return null; }
+  }
+
+  /** `fetchBase` and `verify` for all repositories at once, in one command (fork-start.ts): the tokens reach the machine in
+   * one file in `folder`, gone before git runs. A fetch that failed is tried once more on its own with a new token; one
+   * that took its whole time is not. Null when nothing is known: the caller takes today's way from here. */
+  async bring(workspace: W, sandboxId: string, folder: string, needs: ReadyCopyForkNeeds): Promise<{ intact: boolean } | null> {
+    const { compute } = this.deps, { copy } = needs, asked = needs.bases.filter(base => base.token !== null);
+    // As in `readBack`: a copy recorded before its folders were is taken as it is.
+    const recorded = copy?.result?.length && copy.result.every(entry => entry.checkoutFolder) ? copy.result : [];
+    let read: { stdout: string; fetches: ForkFetch[] } | null = null;
+    try {
+      if (asked.length) await compute.writeFile!(sandboxId, forkTokenPath(folder), forkTokenFile(asked.map(base => base.token!)));
+      const { exitCode, timedOut, stdout } = await compute.exec(sandboxId,
+        forkFetchCommand(folder, asked, readyCopyCheckoutsCommand(recorded.map(entry => homePath(entry.checkoutFolder!)))), FORK_FETCH_SECONDS);
+      const fetches = exitCode === 0 && !timedOut ? readForkFetches(stdout, asked.length) : null;
+      if (fetches) read = { stdout, fetches };
+    } catch { /* Today's way. */ }
+    if (!read) {
+      await compute.exec(sandboxId, `rm -rf -- ${folder}`, 30).catch(() => {});
+      this.deps.logger?.warn("[cloud-v2] ready copy fork gave no answer about its fetches; asking one by one");
+      return null;
     }
-    return fetched === Math.max(repositories.length, 1);
+    if (recorded.length && !checkoutsMatch(read.stdout, recorded)) return { intact: await this.lacksCheckout(copy!) };
+    for (const base of needs.bases) {
+      const fetched = read.fetches[asked.indexOf(base)];
+      if (fetched === "failed") await this.fetchOne(workspace, sandboxId, base);
+      else if (fetched !== "done") this.staysBehind();
+    }
+    return { intact: true };
   }
 }
+
+/** One checkout of a workspace and its base branch; no `repository` for the first, whose token is the workspace's own. */
+type ForkBase = { repository?: string; dir: string; branch: string };
+export type ReadyCopyForkNeeds = { copy: CloudV2ReadyCopy | null; bases: (ForkBase & { token: string | null })[] };
 
 export type ReadyCopyWorkspace = { id: string; organizationId: string; repository: string; baseBranch: string; createdAt: string; boatSandboxId: string | null;
   /** workspace-layout.ts: the first checkout under /home/user. */

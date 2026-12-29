@@ -292,6 +292,18 @@ describe("cloud v2 Boat compute", () => {
     expect(commands.at(-1)).toContain("rmdir");
   });
 
+  it("writes a file in one request, and keeps its content out of the error when Boat did not take it", async () => {
+    const boat = client(), compute = new BoatCloudV2Compute(boat), content = "synthetic-file-canary\n";
+    boat.request.mockResolvedValueOnce({ ok: true, success: true, type: "file.written" });
+    await compute.writeFile("bx_abc12345", "/tmp/fixture/tokens", content);
+    expect(boat.request).toHaveBeenCalledExactlyOnceWith("/sandboxes/bx_abc12345/files", { method: "PUT", body: { path: "/tmp/fixture/tokens", content, encoding: "utf8" } });
+    for (const reply of [{ success: false, content }, null]) {
+      boat.request.mockResolvedValueOnce(reply);
+      const error = await compute.writeFile("bx_abc12345", "/tmp/fixture/tokens", content).catch((failure: Error) => failure) as Error;
+      expect(error).toBeInstanceOf(Error); expect(`${error.message}${error.stack}${JSON.stringify(error)}`).not.toContain("synthetic-file-canary");
+    }
+  });
+
   it("renews the existing sandbox lease with a bounded TTL and never allocates another VM", async () => {
     const boat = client(), compute = new BoatCloudV2Compute(boat);
     await compute.extendLease("bx_abc12345", 86_400);
