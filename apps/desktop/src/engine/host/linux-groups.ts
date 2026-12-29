@@ -144,8 +144,10 @@ export class HostGroups {
 
   /** The smallest of what the computer has and what each limit leaves. `left`: above the reserve. */
   private memory() {
-    const info = read(this.deps.proc, "meminfo");
+    const info = read(this.deps.proc, "meminfo"), zfs = read(this.deps.proc, "spl/kstat/zfs/arcstats");
     let [total, available, swap, swapFree] = ["MemTotal", "MemAvailable", "SwapTotal", "SwapFree"].map(name => number(info, name) * 1024) as [number, number, number, number];
+    // ZFS gives its cache back down to c_min, but the kernel counts all of it as used. A line is name, type, value.
+    available += Math.max(number(zfs, "size +\\d+") - number(zfs, "c_min +\\d+"), 0) || 0;
     for (const dir of this.limited) {
       const limit = parseInt(read(dir, "memory.max")), stat = read(dir, "memory.stat");
       if (!limit) continue;

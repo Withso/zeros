@@ -232,13 +232,26 @@ it("follows the smallest limit of the service and what is above it", async () =>
   expect(c.ended).toEqual([25]);
 });
 
-it("reads one small file while there is plenty, and only the programs of the biggest group while it is short", async () => {
+it("counts what the cache of ZFS gives back, which the kernel takes for used", async () => {
+  const c = builds(), cache = (size: number) => put(join(c.proc, "spl/kstat/zfs/arcstats"),
+    `13 1 0x01 147 39984 5120 9000\nname                            type data\nhits                            4    77\nc_min                           4    ${256 * MB}\nsize                            4    ${size * MB}\nhdr_size                        4    9\n`);
+  c.memory(8_192, 60);
+  cache(3_000);
+  await c.looks(3);
+  expect([c.ended, c.score(25)]).toEqual([[], 800]);
+  // Below its least size it gives nothing back, and takes nothing away.
+  cache(200);
+  await c.looks(2);
+  expect(c.ended).toEqual([25, 26]);
+});
+
+it("reads two small files while there is plenty, and only the programs of the biggest group while it is short", async () => {
   const c = builds(), read = () => vi.mocked(readFileSync).mock.calls.map(([file]) => String(file)).filter(file => !file.endsWith("cgroup.procs"));
   c.memory(8_192, 7_000);
   await c.looks(1);
   vi.mocked(readFileSync).mockClear();
   expect(await c.looks(1)).toBeGreaterThan(2_000);
-  expect(read()).toEqual([join(c.proc, "meminfo")]);
+  expect(read()).toEqual([join(c.proc, "meminfo"), join(c.proc, "spl/kstat/zfs/arcstats")]);
   c.memory(8_192, 1_000);
   await c.looks(1);
   expect(read().filter(file => /\/3[123]\//.test(file))).toEqual([]);
