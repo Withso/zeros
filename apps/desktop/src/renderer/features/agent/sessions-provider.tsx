@@ -4702,8 +4702,8 @@ export function AgentSessionsProvider({
       if (current && !isCloudWorkspace(current.cwd)) {
         getStore().patchSession(chatId, {
           ...loadedBackgroundTaskState(),
-          // Only the owning query can confirm which commands survived Stop.
-          ...(current.agentId === "claude" && hasRunningBackgroundCommand(current)
+          // Only the owning adapter can confirm which commands survived Stop.
+          ...((current.agentId === "claude" || current.agentId === "opencode") && hasRunningBackgroundCommand(current)
             ? { backgroundTasks: current.backgroundTasks } : {}),
           activeTurnStartedAt: null,
           lastStopReason: "cancelled",

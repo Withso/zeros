@@ -6,10 +6,11 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { RequestPermissionRequest } from "@zeros/protocol/agent-events";
+import type { BackgroundTasksUpdate, RequestPermissionRequest, SessionNotification } from "@zeros/protocol/agent-events";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentGatewayEvents } from "../../../types";
 import { createAcpAdapter } from "../../acp";
+import { readProcesses } from "../../shared/processes";
 import { openCodeDescriptor } from "../descriptor";
 import { openCodeLaunchEnvironment } from "../environment";
 import { prepareOpenCodePermissions } from "../permission-defaults";
@@ -36,6 +37,7 @@ let bodies: string[] = [];
 let visits: string[] = [];
 /** Whether the explore subagent, which runs on after its parent's turn ends, reported back or stopped at a denied tool. */
 let explored = false;
+const startServer = `"${process.execPath}" server.cjs`;
 
 /** What the loopback model does next: one tool per user request, then text once a tool result came back. */
 function respond(messages: Message[]): Step {
@@ -44,6 +46,8 @@ function respond(messages: Message[]): Step {
   const asked = text(messages[lastUser] ?? { role: "user" });
   const results = messages.slice(lastUser + 1).filter(message => message.role === "tool").length;
   const script: Record<string, Step[]> = {
+    "QUIT-RUNNING": [{ tool: "shell", args: { command: "echo $$; sleep 60", description: "Watch", timeout: 500 } }],
+    "START-SERVER": [{ tool: "shell", args: { command: startServer, description: "Watch", background: true } }],
     "READ-OUTSIDE": [{ tool: "read", args: { path: secret } }],
     "WEB-FETCH": [{ tool: "webfetch", args: { url: `${siteUrl}webfetch` } }],
     "CODE-FETCH": [{ tool: "execute", args: { code: `const r = await fetch(${JSON.stringify(`${siteUrl}code`)}); return r.status` } }],
@@ -66,6 +70,11 @@ beforeAll(async () => {
   secret = join(root, "outside", "secret.txt");
   writeFileSync(secret, `OUTSIDE-SECRET-${randomUUID()}`);
   writeFileSync(join(checkout, "README.md"), "checkout");
+  writeFileSync(join(checkout, "server.cjs"), `
+    const server = require("node:http").createServer((req, res) => res.end("listening"));
+    server.listen(0, "127.0.0.1", () => console.log(server.address().port));
+    setTimeout(() => process.exit(), 60_000).unref();
+  `);
   model = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
@@ -78,6 +87,7 @@ beforeAll(async () => {
       res.write(`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: "qwenlocal",
         choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
     res.writeHead(200, { "content-type": "text/event-stream" });
+    if (body.tools?.length && raw.includes("HOLD-FOLLOWUP")) return void chunk({ role: "assistant", content: "working" });
     if ("tool" in step) {
       chunk({ role: "assistant", tool_calls: [{ index: 0, id: `call_${bodies.length}`, type: "function",
         function: { name: step.tool, arguments: JSON.stringify(step.args) } }] });
@@ -126,8 +136,11 @@ async function chat(prompts: string[], posture: "ask" | "bypass" = "ask", person
   explored = false;
   const asked: RequestPermissionRequest[] = [];
   vi.stubEnv("ZEROS_DATA_DIR", join(root, "zeros"));
+  let snapshot: BackgroundTasksUpdate | undefined;
   const emit = {
-    onSessionUpdate: vi.fn((_agent: string, event: { update: { status?: string; title?: string } }) => {
+    onSessionUpdate: vi.fn((_agent: string, event: SessionNotification) => {
+      if (event.update.sessionUpdate === "background_tasks_update") snapshot = event.update;
+      if (event.update.sessionUpdate !== "tool_call" && event.update.sessionUpdate !== "tool_call_update") return;
       if (event.update.status === "failed" && event.update.title?.startsWith("Explore:")) explored = true;
     }), onPermissionSettled: vi.fn(), onQuestionRequest: vi.fn(), onAgentExit: vi.fn(), onAgentStderr: vi.fn(),
     onPermissionRequest: vi.fn((_agent: string, permissionId: string, request: RequestPermissionRequest) => {
@@ -146,6 +159,41 @@ async function chat(prompts: string[], posture: "ask" | "bypass" = "ask", person
     if (posture === "bypass") await adapter.capabilityPorts.runtimeConfiguration.setConfigOption({
       sessionId: executionId, configId: "zeros.permissionPosture", value: "bypass" });
     for (const text of prompts) await adapter.prompt({ sessionId: executionId, turnId: randomUUID(), prompt: [{ type: "text", text }] });
+    if (prompts.includes("START-SERVER")) {
+      await vi.waitFor(() => expect(snapshot?.tasks).toMatchObject([
+        { command: startServer, canOpen: true, canStop: true },
+      ]), { timeout: 10_000 });
+      const target = { sessionId: executionId, taskId: snapshot!.tasks[0]!.taskId };
+      const commands = adapter.capabilityPorts.backgroundWork!;
+      const port = await vi.waitFor(async () => {
+        const output = (await commands.readTaskOutput(target)).output.trim();
+        expect(output).toMatch(/^\d+$/);
+        return Number(output);
+      }, { timeout: 10_000 });
+      const followup = adapter.prompt({ sessionId: executionId, turnId: randomUUID(), prompt: [{ type: "text", text: "HOLD-FOLLOWUP" }] });
+      await vi.waitFor(() => expect(bodies.some(body => body.includes("HOLD-FOLLOWUP") && body.includes('"tools"'))).toBe(true), { timeout: 10_000 });
+      await adapter.cancel({ sessionId: executionId });
+      await followup;
+      expect(snapshot?.tasks[0]?.taskId).toBe(target.taskId);
+      const url = `http://127.0.0.1:${port}/`;
+      expect(await (await fetch(url)).text()).toBe("listening");
+      await commands.stopTask(target);
+      await expect(fetch(url)).rejects.toThrow();
+      expect(snapshot).toMatchObject({ tasks: [], stoppedTaskIds: [target.taskId] });
+    }
+    if (prompts.includes("QUIT-RUNNING")) {
+      await vi.waitFor(() => expect(snapshot?.tasks).toMatchObject([
+        { command: "echo $$; sleep 60", canOpen: true, canStop: true },
+      ]), { timeout: 10_000 });
+      const target = { sessionId: executionId, taskId: snapshot!.tasks[0]!.taskId };
+      const { output } = await adapter.capabilityPorts.backgroundWork!.readTaskOutput(target);
+      const pid = Number(output.trim());
+      const start = (await readProcesses()).get(pid)?.start;
+      expect(start).toBeTruthy();
+      await adapter.dispose();
+      expect(snapshot).toMatchObject({ tasks: [], stoppedTaskIds: [target.taskId] });
+      await vi.waitFor(async () => expect((await readProcesses()).get(pid)?.start).not.toBe(start), { timeout: 5_000 });
+    }
     if (prompts.includes("RUN-EXPLORE")) {
       await vi.waitFor(() => expect(explored).toBe(true), { timeout: 60_000, interval: 200 });
       // Room for anything the subagent would still do.
@@ -159,6 +207,14 @@ async function chat(prompts: string[], posture: "ask" | "bypass" = "ask", person
 }
 
 describe.skipIf(!binary)("OpenCode 2.4.4 in Ask first, with the pinned binary", () => {
+  it("keeps a real background server through reply Stop and ends it with row Stop", async () => {
+    await chat(["START-SERVER"], "bypass");
+  }, 120_000);
+
+  it("ends a shell detached by OpenCode's timeout when the adapter quits", async () => {
+    await chat(["QUIT-RUNNING"], "bypass");
+  }, 120_000);
+
   it("asks before reading outside the project, fetching or fetching from Code Mode, and does none once denied", async () => {
     const { asked, seen, visits } = await chat(["READ-OUTSIDE", "WEB-FETCH", "CODE-FETCH"]);
     expect(asked.map(request => request.toolCall.title)).toEqual([secret, `${siteUrl}webfetch`, "execute"]);
