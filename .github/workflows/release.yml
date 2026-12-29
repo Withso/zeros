@@ -6,15 +6,10 @@ name: Release
 #
 # Pipeline: exact-source CI and BUILD + sign run in parallel. After CI, hosted
 # promotion runs while the signed artifact is submitted, notarized and verified.
-# Only the final PUBLISH job can write a feed, after all lanes succeed.
-#
-# This workflow publishes a RELEASE CANDIDATE: the rolling `rc` prerelease, with
-# a receipt of its exact files (scripts/release/candidate.ts). Hosted services and
-# the cloud runtime already serve Production at that point; only staff Production
-# apps that opted in update to the candidate. release-promote.yml then publishes
-# the same files as vX.Y.Z Latest:
-#   gh workflow run release-promote.yml --ref release/X.Y.Z
-# GitHub Releases is the serving layer: the ordinary updater polls
+# Only the final PUBLISH job can write a feed, after all lanes succeed: it
+# publishes the notarized files of this run as vX.Y.Z, marked Latest, and the
+# release ledger (scripts/release/production-release.ts).
+# GitHub Releases is the serving layer: the updater polls
 # /releases/latest/download/latest-mac.yml, which follows whatever is marked
 # Latest. No separate CDN and no storage secrets — the repo is public, so
 # anonymous clients can read release assets directly.
@@ -30,8 +25,8 @@ name: Release
 #
 # Version comes from the required `release/X.Y.Z` branch. Cut that branch from
 # an Alpha commit, stabilize it there with cherry-picks from main, then dispatch
-# this workflow on the same branch. The branch name, candidate, stable artifacts,
-# and vX.Y.Z tag therefore stay on one exact commit lineage.
+# this workflow on the same branch. The branch name, the artifacts and the vX.Y.Z
+# tag therefore stay on one exact commit lineage.
 #
 # Signing: Developer-ID signed + notarized, ALWAYS. Protected CSC_* secrets stay
 # in `build`; APPLE_* credentials are used only in the CI-gated notary jobs,
@@ -70,7 +65,7 @@ jobs:
     environment: production-approval
     permissions: {}
     steps:
-      - name: Record the approved candidate
+      - name: Record the approved release
         run: echo "Production release approved for $GITHUB_SHA on $GITHUB_REF_NAME"
 
   ci:
@@ -275,8 +270,8 @@ jobs:
             exit 1
           fi
           echo "Version from release branch: $VERSION"
-          # Refuse to re-release an already-tagged version — `gh release create`
-          # would fail later anyway, but far past the expensive build+notarize.
+          # Refuse to build an already-tagged version again: the publish job would
+          # refuse its files later anyway, far past the expensive build+notarize.
           if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
             echo "::error::tag v${VERSION} already exists — bump the release branch or delete the tag."
             exit 1
@@ -354,8 +349,8 @@ jobs:
         run: pnpm build:ui
 
       - name: Package .dmg + .zip with electron-builder (sign only)
-        # `--publish never` disables eb's own upload; the explicit `gh release
-        # create` in the publish job does it. better-sqlite3 is rebuilt against
+        # `--publish never` disables eb's own upload; the publish job does it.
+        # better-sqlite3 is rebuilt against
         # Electron's V8 ABI; node-pty keeps its N-API Darwin prebuild and ships a
         # runtime-safe copy outside app.asar.unpacked.
         #
@@ -541,6 +536,10 @@ jobs:
     permissions:
       contents: read
       actions: read
+    # The digests of the finished files. The publish job accepts no others, and
+    # nothing uploaded later can change a job output.
+    outputs:
+      files: ${{ steps.files.outputs.files }}
     env:
       RELEASE_CHANNEL: production
       RELEASE_SHA: ${{ github.sha }}
@@ -688,6 +687,10 @@ jobs:
           fi
           echo "✓ Developer ID signed · hardened · notarized · stapled DMG · Gatekeeper-accepted · all entries owner-writable"
 
+      - name: Record the release files
+        id: files
+        run: pnpm exec tsx scripts/release/production-release-cli.ts --record
+
       - name: Save notarized release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -775,6 +778,7 @@ jobs:
       needs.approve.result == 'success' && needs.ci.result == 'success' && needs.build.result == 'success' && needs.hosted.result == 'success' && needs.notarize.result == 'success' && needs.runtime-resolve.result == 'success' &&
       (needs.runtime.result == 'success' || (needs.runtime.result == 'skipped' && needs.runtime-resolve.outputs.action == 'skip'))
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     environment: production
     permissions:
       contents: write
@@ -805,124 +809,52 @@ jobs:
         with:
           name: zeros-macos-arm64-release
           path: release
-      - name: Record release candidate
-        env:
-          VERSION: ${{ needs.build.outputs.version }}
-        run: |
-          set -euo pipefail
-          # This run publishes a release CANDIDATE: the rolling `rc` prerelease that a
-          # staff Production app follows (Settings → Internal → Release candidates).
-          # release-promote.yml later publishes these exact files as vX.Y.Z Latest,
-          # without rebuilding, after the receipt still matches.
-          # rc-mac.yml is a byte copy of latest-mac.yml: the same versioned zip, read
-          # through the `rc` channel name the opted-in updater asks for.
-          cp "release/latest-mac.yml" "release/rc-mac.yml"
-          pnpm exec tsx scripts/release/candidate-cli.ts --write
-      - name: Save release candidate receipt
-        # Release assets are editable by any contents:write token; this run's own
-        # artifact is not. Promotion requires the rc receipt to equal it.
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
-          path: release/rc-candidate.json
-          if-no-files-found: error
-          retention-days: 90
-      - name: Publish release candidate
+      - name: Publish GitHub release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
           BUILD_CLOUD_ENABLED: ${{ needs.build.outputs.cloud_enabled }}
+          RELEASE_FILES: ${{ needs.notarize.outputs.files }}
         run: |
           set -euo pipefail
+          TAG="v${VERSION}"
           pnpm exec tsx scripts/release/publication-cli.ts
+          pnpm exec tsx scripts/release/release-ledger-cli.ts --build
 
-          TAG="rc"
-          # Never move rc back: a rerun of an older run's publish job must not replace
-          # a newer candidate (sort -V puts the newer version last).
-          CURRENT=$(gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern rc-candidate.json --output - 2>/dev/null \
-            | jq -r '.releaseVersion // empty' 2>/dev/null || true)
-          if [ -n "$CURRENT" ] && [ "$CURRENT" != "$VERSION" ] && \
-            [ "$(printf '%s\n%s\n' "$CURRENT" "$VERSION" | sort -V | tail -n 1)" = "$CURRENT" ]; then
-            echo "::error::The rc release already carries newer candidate $CURRENT; refusing to replace it with $VERSION."
-            exit 1
+          # Auto-generated, PR-based notes grouped per .github/release.yml, with
+          # @-handle credits stripped so a permanent release body is not a ping target.
+          GENERATED=$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            -f target_commitish="$GITHUB_SHA" \
+            --jq .body 2>/dev/null || true)
+          if [ -n "$GENERATED" ]; then
+            GENERATED=$(printf '%s\n' "$GENERATED" \
+              | sed -E 's/ by @[A-Za-z0-9][A-Za-z0-9-]*( in )/\1/g' \
+              | sed -E '/^\*? ?@[A-Za-z0-9][A-Za-z0-9-]* made their first contribution/d' \
+              | sed -E '/^#+ New Contributors[[:space:]]*$/d')
           fi
-          TITLE="Zeros v${VERSION} (release candidate)"
-          NOTES=$(
-            sed -e "s|__VERSION__|${VERSION}|g" -e "s|__SHA__|${GITHUB_SHA}|g" <<'EOF'
-          Release candidate **v__VERSION__** at `__SHA__`, notarized and identical to
-          what `release-promote.yml` will publish as the Latest release.
+          INSTALL=$(cat <<'EOF'
+          ## Install
 
-          Its backend, database migrations and cloud runtime already serve Production.
-          Only Production apps with **Settings → Internal → Release candidates** on
-          update to it. Everyone else gets it when it is promoted.
+          1. Download `Zeros-__V__-arm64.dmg` below.
+          2. Open it and drag **Zeros.app** into `/Applications`.
+          3. Launch from Spotlight / Finder.
+
+          Installed apps update in place via the built-in auto-updater.
           EOF
           )
-          # The versioned files go first and the feed and receipt last, so an opted-in
-          # app never reads an rc-mac.yml whose zip is not there yet.
-          FILES=(
-            "release/Zeros-${VERSION}-arm64.dmg"
-            "release/Zeros-${VERSION}-arm64-mac.zip"
-            "release/Zeros-${VERSION}-arm64-mac.zip.blockmap"
-          )
-          FEED=("release/rc-mac.yml" "release/rc-candidate.json")
-          # An interrupted first create can leave a draft with no tag; start over.
-          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)" = "true" ]; then
-            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
-          fi
-          # ONE rolling prerelease, never marked Latest: the ordinary Production updater
-          # reads /releases/latest and never sees a candidate.
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --prerelease --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA"
-            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${FILES[@]}"
-            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${FEED[@]}"
-          else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --prerelease --title "$TITLE" --notes "$NOTES" --target "$GITHUB_SHA" "${FILES[@]}" "${FEED[@]}"
-          fi
-          # Updating a release's target_commitish does not move an existing tag, and
-          # promotion requires the tag at this commit. An immediate read can return
-          # the old commit, so read it back with a short retry.
-          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
-            -f sha="$GITHUB_SHA" -F force=true --silent
-          for attempt in 1 2 3 4 5 6; do
-            tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha) || tag_sha=""
-            if [ "$tag_sha" = "$GITHUB_SHA" ]; then break; fi
-            if [ "$attempt" -eq 6 ]; then
-              echo "::error::The $TAG tag reads back as ${tag_sha:-unavailable}, not $GITHUB_SHA, after moving it."
-              exit 1
-            fi
-            sleep $(( attempt * 5 ))
-          done
-          echo "✓ published $TITLE → release '$TAG' (prerelease, rc-mac.yml feed)"
-          echo "Promote it to everyone with: gh workflow run release-promote.yml --ref ${GITHUB_REF_NAME}"
+          INSTALL="${INSTALL//__V__/$VERSION}"
+          FOOTER=$'\n\n---\n'"📝 Curated highlights & media: https://zeros.build/changelog"
+          BODY="${INSTALL}"$'\n\n'"${GENERATED}${FOOTER}"
+          # A release with a thousand changes writes more notes than a GitHub
+          # release holds, or than one argument can carry: fit them into a file.
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          printf '%s\n' "$BODY" | pnpm exec tsx scripts/release/release-notes-cli.ts "$NOTES_FILE"
 
-      - name: Prune old candidate assets (keep newest 3 versions)
-        # Best-effort retention — never fail a published candidate over cleanup.
-        # Versioned files carry "Zeros-<X.Y.Z>-arm64"; rc-mac.yml and the receipt
-        # have no version and are always kept.
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -uo pipefail
-          TAG="rc"
-          KEEP=3
-          NAMES=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-          KEEP_VERSIONS=$(printf '%s\n' "$NAMES" \
-            | sed -n 's/^Zeros-\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)-arm64.*/\1/p' \
-            | sort -t. -k1,1nr -k2,2nr -k3,3nr -u | awk -v k="$KEEP" 'NR<=k')
-          if [ -z "$KEEP_VERSIONS" ]; then
-            echo "No versioned candidate assets parsed — nothing to prune."
-            exit 0
-          fi
-          printf '%s\n' "$NAMES" | while IFS= read -r ASSET; do
-            [ -n "$ASSET" ] || continue
-            V=$(printf '%s\n' "$ASSET" | sed -n 's/^Zeros-\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)-arm64.*/\1/p')
-            [ -n "$V" ] || continue
-            if ! printf '%s\n' "$KEEP_VERSIONS" | grep -qx "$V"; then
-              echo "Pruning $ASSET ($V)"
-              gh release delete-asset "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY" --yes || true
-            fi
-          done
+          # Safe to run again: a draft left by an earlier try starts over, and a
+          # release that is already out is only confirmed.
+          pnpm exec tsx scripts/release/production-release-cli.ts --publish "$NOTES_FILE"
+          pnpm exec tsx scripts/release/release-ledger-cli.ts --verify
+          echo "✓ published Zeros v${VERSION}, marked Latest"
+          echo "Keep its client contracts: pnpm client-contract:release ${VERSION}"

@@ -119,40 +119,30 @@ describe("release dependency and authority contracts", () => {
   });
 
 
-  it.each([["release-alpha", "alpha"], ["release-promote", "production"]])("publishes and anonymously verifies the cumulative ledger in %s", (name, channel) => {
-    // Production's ledger moves only when a candidate is promoted to Latest.
-    const text = name === "release-promote" ? job(workflow(name), "promote") : job(publicationWorkflow(name), "publish");
-    expect(text).toContain("scripts/release/release-ledger-cli.ts --build");
-    expect(text).toContain("scripts/release/release-ledger-cli.ts --verify");
-    const asset = name === "release-promote" ? "release/release-ledger.json" : `release/${channel}-release-ledger.json`;
-    expect(text).toContain(`"${asset}"`);
-    expect(text.indexOf("release-ledger-cli.ts --verify")).toBeGreaterThan(text.indexOf('gh release create "$TAG"'));
+  it.each([["release-alpha", 'gh release create "$TAG"'], ["release", "production-release-cli.ts --publish"]])("publishes and anonymously verifies the cumulative ledger in %s", (name, publication) => {
+    const text = job(publicationWorkflow(name), "publish"), at = text.indexOf(publication);
+    expect(at).toBeGreaterThan(text.indexOf("scripts/release/release-ledger-cli.ts --build"));
+    expect(text.indexOf("scripts/release/release-ledger-cli.ts --build")).toBeGreaterThan(-1);
+    expect(text.indexOf("release-ledger-cli.ts --verify")).toBeGreaterThan(at);
+    if (name === "release-alpha") expect(text).toContain('"release/alpha-release-ledger.json"');
   });
-  it("publishes Production only as an rc candidate, and promotes the same verified files to Latest", () => {
-    const publish = job(workflow("release"), "publish"), promote = job(workflow("release-promote"), "promote");
-    expect(publish).not.toContain("--latest");
-    expect(publish).not.toContain("release-ledger-cli.ts");
-    expect(publish).toContain('TAG="rc"');
-    expect(publish).toContain("--prerelease");
-    expect(publish.indexOf("candidate-cli.ts --write")).toBeLessThan(publish.indexOf('gh release upload "$TAG"'));
-    expect(publish).toContain('"release/rc-candidate.json"');
-    // The run's own receipt artifact is saved before anything is published.
-    expect(publish).toContain("name: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}");
-    expect(publish.indexOf("Save release candidate receipt")).toBeGreaterThan(publish.indexOf("candidate-cli.ts --write"));
-    expect(publish.indexOf("Save release candidate receipt")).toBeLessThan(publish.indexOf("- name: Publish release candidate"));
-    // The feed is uploaded after the files it names, and a newer candidate is never replaced.
-    expect(publish.lastIndexOf('"${FEED[@]}"')).toBeGreaterThan(publish.indexOf('--clobber "${FILES[@]}"'));
-    expect(publish).toContain("refusing to replace it");
-    expect(promote).toContain("needs: approve");
-    expect(promote).toContain("environment: production");
-    expect(promote.indexOf("candidate-cli.ts --verify")).toBeGreaterThan(promote.indexOf("gh release download rc"));
-    expect(promote.indexOf("candidate-cli.ts --verify")).toBeLessThan(promote.indexOf('gh release create "$TAG"'));
-    expect(promote).toContain("--latest");
-    expect(promote).not.toMatch(/electron-builder|notarytool|hosted-promotion|railway/i);
-    const text = workflow("release-promote");
-    expect(text).toContain("group: release-production");
-    expect(text).toContain("cancel-in-progress: false");
-    expect(job(text, "approve")).toContain("environment: production-approval");
+  it("publishes the notarized files of the same run directly, with no release candidate in between", () => {
+    const text = workflow("release"), { jobs } = load(text) as any, publish = job(text, "publish");
+    expect(() => workflow("release-promote")).toThrow();
+    // Apps up to 0.1.34 can still read the rc prerelease. It stays frozen, so they follow Latest from the next version on.
+    for (const name of ["release", "hosted-promotion", "runtime-release-run"]) expect(workflow(name)).not.toMatch(/rc-mac\.yml|rc-candidate|TAG="?rc"?|releases\/tags\/rc|tags\/rc\b|--prerelease/);
+    // The digests travel as a job output, recorded after the last check on the finished files.
+    const steps = jobs.notarize.steps.map((step: any) => step.name ?? step.run), record = steps.indexOf("Record the release files");
+    expect(record).toBeGreaterThan(steps.indexOf("Verify code signature + notarization"));
+    expect(record).toBeLessThan(steps.indexOf("Save notarized release artifacts"));
+    expect(jobs.notarize.outputs).toEqual({ files: "${{ steps.files.outputs.files }}" });
+    const step = jobs.publish.steps.find((entry: any) => entry.name === "Publish GitHub release");
+    expect(step.env.RELEASE_FILES).toBe("${{ needs.notarize.outputs.files }}");
+    // The live hosted check comes first; the draft, its check and Latest belong to production-release.ts alone.
+    const order = ["publication-cli.ts", "release-ledger-cli.ts --build", "release-notes-cli.ts", "production-release-cli.ts --publish", "release-ledger-cli.ts --verify"].map(part => step.run.indexOf(part));
+    expect(order).toEqual([...order].sort((left, right) => left - right)); expect(order[0]).toBeGreaterThan(-1);
+    expect(publish).not.toMatch(/gh release (?:create|edit|upload|delete)|--latest|git\/refs/);
+    expect(jobs.publish.steps.at(-1)).toBe(step);
   });
   it("retires the Beta pipeline: no Beta workflow, and no workflow input offers Beta", () => {
     expect(() => workflow("release-beta")).toThrow();
@@ -325,7 +315,7 @@ esac
   });
 
   it("V6: revalidates publication in all desktop writers, including notarization-only retries", () => {
-    for (const [name, publish] of [["release-alpha", 'Publish rolling "alpha" prerelease'], ["release", "Publish release candidate"]]) {
+    for (const [name, publish] of [["release-alpha", 'Publish rolling "alpha" prerelease'], ["release", "Publish GitHub release"]]) {
       const text = job(publicationWorkflow(name), "publish"), step = text.split(`- name: ${publish}`)[1]?.split(/\n {6}- name:/)[0] ?? "";
       expect(step).toContain("pnpm exec tsx scripts/release/publication-cli.ts");
       expect(text).toContain("actions: read");
@@ -333,20 +323,18 @@ esac
     expect(job(workflow("release"), "notarize")).toContain("ref: ${{ github.sha }}");
     expect(job(workflow("hosted-promotion"), "guard")).toContain("fetch-tags: true");
   });
-  it.each([["release-alpha", "alpha-mac.yml"], ["release", "rc-mac.yml"]])("%s: uploads the feed only when the files that it names are there", (name, feed) => {
-    const text = publicationWorkflow(name).replace(/\\\n\s+/g, "");
+  it("uploads the rolling Alpha feed only when the files that it names are there", () => {
+    const text = publicationWorkflow("release-alpha").replace(/\\\n\s+/g, "");
     const list = (value: string) => value.replace(/"\$\{(\w+)\[@\]\}"/g, (_, values) => text.match(new RegExp(`${values}=\\(([^)]*)\\)`))![1]!);
     const [files, feeds, ...more] = [...text.matchAll(/gh release upload "\$TAG" --repo "\$GITHUB_REPOSITORY" --clobber (.*)/g)].map(match => list(match[1]!));
     expect(more).toEqual([]);
     expect(files).toMatch(/dmg/i);
     expect(files).not.toMatch(/\.(yml|json)"/);
-    expect(feeds).toContain(`release/${feed}`);
+    expect(feeds).toContain("release/alpha-mac.yml");
   });
-  it("V6: advances rolling Git tag refs after their assets are published", () => {
-    for (const name of ["release-alpha", "release"]) {
-      const text = publicationWorkflow(name);
-      expect(text).toContain('git/refs/tags/$TAG');
-      expect(text.indexOf('git/refs/tags/$TAG')).toBeGreaterThan(text.indexOf('gh release upload "$TAG"'));
-    }
+  it("V6: advances the rolling Git tag ref after its assets are published", () => {
+    const text = publicationWorkflow("release-alpha");
+    expect(text).toContain('git/refs/tags/$TAG');
+    expect(text.indexOf('git/refs/tags/$TAG')).toBeGreaterThan(text.indexOf('gh release upload "$TAG"'));
   });
 });
