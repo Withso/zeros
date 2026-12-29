@@ -574,6 +574,25 @@ importers:
         specifier: 4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@20.19.39)(jsdom@26.1.0)(vite@7.3.8(@types/node@20.19.39)(jiti@2.6.1)(lightningcss@1.32.0)(sass@1.105.1)(tsx@4.22.4)(yaml@2.9.0))
 
+  apps/drive-rooms:
+    dependencies:
+      '@noble/curves':
+        specifier: 2.2.0
+        version: 2.2.0
+      '@noble/hashes':
+        specifier: 2.2.0
+        version: 2.2.0
+      '@zeros/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 5.20261210.1
+        version: 5.20261210.1
+      miniflare:
+        specifier: 5.20261210.0
+        version: 5.20261210.0(@types/node@20.19.39)
+
   apps/marketing:
     dependencies:
       react:
