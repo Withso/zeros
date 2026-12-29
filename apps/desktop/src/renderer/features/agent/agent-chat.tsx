@@ -164,6 +164,10 @@ import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames, type Desig
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
 import { hasDesignFrameAttachmentSelection } from "./design-frame-selection";
 import { permissionModesAvailable, turnCheckpointsAvailable } from "./chat-feature-availability";
+import { turnReset, type TurnResetResult } from "@/renderer/platform/turns";
+import { invalidateTurnRows } from "@/renderer/state/read-caches";
+import { editScope } from "./turn-reset-files";
+import { offerEditUndo, warnResetFiles } from "./edit-undo";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import {
   Conversation,
@@ -230,6 +234,8 @@ import {
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { backgroundChatToast } from "../../platform/notify-user";
 import { useCloudWorkspaceCanEdit } from "../../state/use-cloud-workspace-can-edit";
+import { useCloudSleepRules } from "../../state/use-cloud-wake";
+import { CloudWakeRow } from "@/renderer/shell/cloud-wake";
 import type { ExecutionBoundaryPortStatus } from "@zeros/protocol/containment";
 import { createBrowserTab } from "@/renderer/shell/workbench/tab-model";
 import {
@@ -354,7 +360,6 @@ import {
   windowOlderMessages as ipcWindowOlderMessages,
   probeOlderMessages,
   cachedWindowOlderMessages as ipcCachedWindowOlderMessages,
-  truncateMessagesFrom as ipcTruncateMessagesFrom,
   persistTranscriptRow,
   switchCloudChatAgent,
 } from "./agent-history-client";
@@ -729,8 +734,12 @@ function AgentChatBody({
   const firstCloudMessageWaits = firstCloudMessage && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace";
   // One heading from Create until the machine runs it, before and after the send. A file of the message goes up once
   // the machine runs, and the message goes out right after it.
+  const sleepRules = useCloudSleepRules(readOnly ? null : chatThread?.folder);
   const waitingForWorkspace = !readOnly && (workspaceProvisioning && pendingAutoSend || firstCloudMessageWaits ||
-    firstCloudMessage && parkedSending && parkedTurnRows.length > 0);
+    firstCloudMessage && parkedSending && parkedTurnRows.length > 0 ||
+    sleepRules && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace");
+  const queueWaits = isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || !!session.cloudPromptPending ||
+    queuedMessages.some(message => message.queuedDelivery === "sending"));
   // Rebuilt per streamed chunk; the context sees a new list only when a
   // task's subject or state, or the latest task row, changes.
   const taskChecklistKey = useMemo(() => {
@@ -846,8 +855,7 @@ function AgentChatBody({
   // last checkpoint consumes one (see the last-checkpoint effect below).
   const pendingSendScrollCountRef = useRef(0);
 
-  // Editing a past prompt truncates history at that message and resends it. It
-  // never reverts files on disk; that is a separate operation.
+  // Keep the visible transcript until the engine has accepted its replacement.
   // The canvas hook and bridge are declared below; read them at submission time.
   const cloudFrameCaptureRef = useRef<ReturnType<typeof useComposerDesignFrame>["captureCloud"]>(() => undefined);
   const designFrameCaptureRef = useRef<() => DesignFrameAttachmentSelection | null>(() => null);
@@ -859,6 +867,8 @@ function AgentChatBody({
       // ALL staged attachments (reconstructed originals + new), inline.
       attachments: ComposerAttachment[],
       segments?: ComposerSegment[],
+      resetFiles = false,
+      openedAt?: string,
     ) => {
       const trimmed = editedText.trim();
       if (chatId && rewindable) {
@@ -877,9 +887,6 @@ function AgentChatBody({
       try {
         if (!action.isCurrent()) return false;
         if (chatThread?.folder) recordWorkspaceActivity(chatThread.folder);
-        if (!cloud && session.status === "streaming") {
-          try { await session.cancel?.(); } catch { /* Local cancellation remains best-effort. */ }
-        }
         const editedDesignFrame = cloud ? null : designFrameCaptureRef.current();
         const bridge = capabilitiesBridgeRef.current;
         if (editedDesignFrame && !bridge) throw new Error("The frame context connection is unavailable.");
@@ -898,21 +905,66 @@ function AgentChatBody({
           messageSegments.push(...toMessageSegments([{ type: "attachment", attachmentId: attachment.id,
             name: attachment.name, mimeType: attachment.mimeType, kind: attachment.kind }], [attachment], bubbleAttachmentById));
         }
-        if (!cloud) useSessionsStore.getState().truncateMessagesFromInMemory(chatId, messageId);
-        try { await ipcTruncateMessagesFrom(chatId, messageId); }
-        catch {
-          if (cloud) {
-            if (action.isCurrent()) toast.error("Couldn’t edit the message", { description: "The history change could not be confirmed. Your edit has been kept." });
-            return false;
+        const messages = useSessionsStore.getState().sessions[chatId]?.messages ?? [];
+        const scope = editScope(chatId, messageId, messages);
+        const request = { chatId, turnId: messageId, edit: true, lastMsgId: openedAt ?? scope.lastMsgId };
+        const files = !!scope.later && resetFiles;
+        const replacement = { id: crypto.randomUUID(), text: trimmed, attachments: newBubbleMeta, segments: messageSegments };
+        let admitted = false;
+        const publish = (result: TurnResetResult, sequence?: string) => {
+          if (!action.isCurrent() || !result.replacementId) return;
+          admitted = true;
+          setEditingMessageId(current => current === messageId ? null : current);
+          invalidateTurnRows();
+          const store = useSessionsStore.getState(), slot = store.sessions[chatId];
+          const index = slot?.messages.findIndex(row => row.id === messageId) ?? -1;
+          if (slot && (index >= 0 || slot.leadingPrompt?.id === messageId)) {
+            const tail = slot.messages.slice(Math.max(index, 0));
+            const at = tail.findIndex(row => row.id === result.replacementId);
+            const waiting = tail.filter(row => row.kind === "text" && row.queued && row.id !== result.replacementId);
+            const next = at < 0 ? [{ ...replacement, id: result.replacementId, kind: "text" as const, role: "user" as const, createdAt: Date.now() }]
+              : tail.slice(at).filter(row => !waiting.includes(row));
+            store.patchSession(chatId, { messages: [...slot.messages.slice(0, Math.max(index, 0)), ...next, ...waiting],
+              ...(index < 0 && { leadingPrompt: null }) });
           }
-          // The Local browser fixture has no persistence transport.
+          pendingSendScrollCountRef.current += 1;
+          warnResetFiles(result);
+          if (scope.later && result.resetId)
+            offerEditUndo(chatId, folder, result.resetId, result.replacementId, scope.later, () => session.hydrateChat(), sequence);
+        };
+        try {
+          await new Promise<void>((resolve, reject) => {
+            let id: string;
+            const admit = async () => {
+              if (!action.isCurrent()) throw new Error();
+              const result = await turnReset(cloud ? { ...request, mode: "prepareEdit", files }
+                : { ...request, mode: files ? "filesAndTranscript" : "transcriptOnly", replacement });
+              if (!action.isCurrent() || !result?.replacementId) throw new Error();
+              id = result.replacementId;
+              if (!cloud) publish(result);
+              return id;
+            };
+            const accepted = (sequence?: string) => {
+              if (!cloud) { resolve(); return; }
+              void turnReset({ ...request, mode: "editResult", replacementId: id }).then(result => {
+                if (!result?.replacementId) throw new Error();
+                publish(result, sequence);
+                resolve();
+              }).catch(reject);
+            };
+            let received = false;
+            session.sendPrompt(trimmed, trimmed, newBlocks.length > 0 ? newBlocks : undefined,
+              newBubbleMeta.length > 0 ? newBubbleMeta : undefined, messageSegments.length > 0 ? messageSegments : undefined,
+              sequence => { received = true; accepted(sequence); }, undefined, undefined, undefined, undefined, admit)
+              .then(() => { if (!received) reject(new Error()); }, error => { if (!received) reject(error); });
+          });
+        } catch (error) {
+          if (action.isCurrent()) {
+            await session.hydrateChat().catch(() => {});
+            toast.error(String(error).includes("Couldn’t undo the reset") ? "Couldn’t undo the reset" : "Edited message wasn't sent");
+          }
+          return admitted;
         }
-        if (!action.isCurrent()) return false;
-        if (cloud) useSessionsStore.getState().truncateMessagesFromInMemory(chatId, messageId);
-        pendingSendScrollCountRef.current += 1;
-        session.sendPrompt(trimmed, trimmed, newBlocks.length > 0 ? newBlocks : undefined,
-          newBubbleMeta.length > 0 ? newBubbleMeta : undefined, messageSegments.length > 0 ? messageSegments : undefined)
-          .catch(() => { /* The session surfaces send failures. */ });
       } finally { action.dispose(); }
     },
     [chatId, chatThread?.folder, rewindable, session, transcriptReadOnly],
@@ -5536,7 +5588,7 @@ function AgentChatBody({
                 (!!session.backgroundTasks?.length || queuedMessages.some(message => (message as LocalQueuedPrompt).localBackgroundRestart)),
               paused: session.queuePaused,
               pauseReason: session.queuePauseReason,
-              waiting: isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending")),
+              waiting: queueWaits,
               waitingForWorkspace,
               notSent: parkedTurnNotSent || isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed",
               statusMessage: waitingForWorkspace ? undefined : parkedTurnNotSent ? parkedNotSentReason ?? "It didn’t send automatically."
@@ -5548,6 +5600,8 @@ function AgentChatBody({
               active: surfaceActive,
               agentName: steeringAgentName,
             },
+            // A waiting message says it on its own card.
+            wake: queueWaits && dockQueue.length > 0 ? null : <CloudWakeRow folder={chatThread?.folder} onWake={focusComposer} />,
             asks: (
               <>
                 {/* The only permission gate: it docks above the still-usable composer.

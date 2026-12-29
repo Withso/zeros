@@ -1,3 +1,4 @@
+import { isConversationReplayPreamble, synthesizeReplayPrompt } from "@zeros/protocol/conversation-replay";
 import { BotParentTools, validBotPrompt, type BotParent } from "./bot-parent";
 import { WorkspaceToolError } from "@zeros/protocol/workspace-tools";
 import { expandVisualize } from "@zeros/protocol/visualize-tools";
@@ -457,12 +458,12 @@ export class Agents {
         if (!await this.store.prepareCut(chatId, guard)) return action();
         const through = this.store.deliveryEpoch(chatId), commit = this.commitCutStop;
         if (this.outboxStop) epoch = await this.outboxStop(chatId, through, false, guard.expected.sequence);
-        else if (this.config.promptOutbox || guard.expected.sequence !== "0")
+        else if (this.config.promptOutbox || !guard.preserveQueue && guard.expected.sequence !== "0")
           throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Cannot verify the send queue.");
         // The provider may have emitted another row during the queue check.
         await route?.events;
         if (!await this.store.prepareCut(chatId, guard, async () => {
-          if (commit) epoch = await commit(chatId, through, false, guard.expected.sequence);
+          if (commit && !guard.preserveQueue) epoch = await commit(chatId, through, false, guard.expected.sequence);
           if (route) retiring = this.retire(route);
           void retiring?.catch(() => {});
         })) return action();
@@ -470,12 +471,12 @@ export class Agents {
       try {
         await this.store.stop(chatId);
         if (!guard && this.outboxStop) epoch = await this.outboxStop(chatId, this.store.deliveryEpoch(chatId), false);
-        if (epoch !== undefined) await this.store.stopOutbox(chatId, epoch);
+        if (epoch !== undefined && !guard?.preserveQueue) await this.store.stopOutbox(chatId, epoch);
       } finally {
         await retiring;
         if (this.chats.get(chatId) === route) this.chats.delete(chatId);
       }
-      await this.store.update(chatId, draft => {
+      if (!guard?.preserveQueue) await this.store.update(chatId, draft => {
         for (const entry of draft.inbox) if (!entry.outbox && entry.state === "queued") { entry.state = "cancelled"; entry.cancelRequested = true; }
       });
       if (this.disposed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "The workspace is stopping.");
@@ -488,10 +489,19 @@ export class Agents {
     return operation;
   }
 
+  acceptEdit?: (item: CloudV2PromptDelivery) => Promise<InboxEntry>;
+
   async receiveOutbox(item: CloudV2PromptDelivery, signal?: AbortSignal): Promise<InboxEntry> {
     const { payload, receipt } = item;
     if (receipt.workspaceId !== this.scope.workspace.id || receipt.chatId !== payload.chatId || receipt.userMessageId !== payload.userMessageId)
       throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This message belongs to another workspace.");
+    if (payload.userMessageId.startsWith("edit-v1-") && !this.store.receipt(payload.chatId, `outbox:${payload.userMessageId}`)) {
+      this.assertAdmission(signal);
+      if (!this.acceptEdit || this.config.botParent || payload.planReview || payload.mode === "steer" ||
+          this.store.metadata(payload.chatId)?.chat?.agentId !== payload.agentId)
+        throw new WorkspaceError("VALIDATION_FAILED", "This message is no longer available.");
+      return this.acceptEdit(item);
+    }
     for (;;) {
       await this.afterMutation(payload.chatId, signal);
       const epoch = this.mutationEpochs.get(payload.chatId) ?? 0;
@@ -1798,14 +1808,26 @@ export class Agents {
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
                   route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass";
                   route.activeSpeed = admittedEntry.speed ?? chatSpeed(route.speed, route.fast);
-                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, content)), admittedEntry.speed); void completion.catch(() => {});
+                  const history = !this.config.botParent && this.store.replay(route.chatId, admittedEntry.userMessageId);
+                  const replay = history && synthesizeReplayPrompt(history).text;
+                  const first = content[0];
+                  const input = history && first?.type === "text" && isConversationReplayPreamble(first.text) && content.length > 1
+                    ? content.slice(1) : content;
+                  const prompt = replay ? [{ type: "text" as const, text: replay }, ...input] : input;
+                  const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, prompt)), admittedEntry.speed);
+                  void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
-                  return { completion };
+                  return { completion, replay: !!history };
                 });
                 const prompted = route.driver;
-                response = await admission.completion;
-                if (route.driver === prompted && (response.stopReason === "end_turn" || response.stopReason === "max_tokens" ||
-                    response.stopReason === "max_turn_requests")) route.needsCompactHistory = false;
+                try { response = await admission.completion; }
+                finally {
+                  const completed = response?.stopReason === "end_turn" || response?.stopReason === "max_tokens" ||
+                    response?.stopReason === "max_turn_requests";
+                  if (route.driver === prompted && completed) route.needsCompactHistory = false;
+                  if ("replay" in admission && admission.replay && (route.answered || completed && !route.turnFailureNotice))
+                    await this.store.update(route.chatId, draft => { delete draft.replayPending; });
+                }
               }
             }
           }

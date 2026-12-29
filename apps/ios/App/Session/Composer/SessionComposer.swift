@@ -133,7 +133,10 @@ struct SessionComposer: View {
     private var closed: some View {
         HStack(spacing: 10) {
             addMenu(ComposerSize.closedButton)
-            Button { model.fieldFocused = true } label: {
+            Button {
+                model.useField()
+                model.fieldFocused = true
+            } label: {
                 // At the largest text sizes the hint gets smaller rather than lose its end.
                 closedWords.lineLimit(1).minimumScaleFactor(composer.text.isBlank ? 0.5 : 1)
                     .frame(maxWidth: .infinity, minHeight: ComposerSize.closedHeight, alignment: .leading)
@@ -214,7 +217,8 @@ struct SessionComposer: View {
             text: $composer.text, selection: $composer.selection, isEditing: $model.fieldFocused, placeholder: placeholder,
             fillsHeight: field.isFull, workspace: model.workspace.workspaceID, isListOpen: field.picking?.isOpen == true,
             pillMenu: pillMenu, key: press,
-            pastes: paste, pastesLong: { composer.addPasted($0) }, overflows: { field.overflows = $0 })
+            pastes: paste, pastesLong: { composer.addPasted($0) }, overflows: { field.overflows = $0 },
+            typed: { model.useField() })
             .id(model.key)
     }
 
@@ -367,6 +371,7 @@ struct SessionComposer: View {
     }
 
     private func speak() {
+        model.useField()
         model.fieldFocused = false
         field.showsPhotos = false
         voice.dismissProblem()

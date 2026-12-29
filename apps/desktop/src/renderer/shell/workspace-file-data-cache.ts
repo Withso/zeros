@@ -25,6 +25,8 @@ import {
 
 import { useCallback, useSyncExternalStore } from "react";
 import { fileMediaType } from "@zeros/protocol/file-media";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { encodingName, readText } from "@zeros/protocol/text-encoding";
 import { isNativeRuntime } from "@/renderer/platform/runtime";
 
 import { gitBlame, gitDiff } from "@/renderer/platform/git";
@@ -174,15 +176,20 @@ export function workspaceFileBlameKey(query: WorkspaceFileBlameQuery): string {
 async function fetchWorkspaceFileRead(
   query: WorkspaceFileReadQuery,
 ): Promise<ReadFileResult> {
+  // The file keeps the encoding it was shown in, also when the letters that gave it away are deleted.
+  const shown = peekWorkspaceFileRead(query)?.encoding;
+  const encoding = encodingName(shown) && !isRemoteDestinationValue(query.cwd) ? shown : undefined;
   const result = query.skillSource
     ? await readSkillSource(query.cwd, query.skillSource)
     : isNativeRuntime() && fileMediaType(query.path)
       ? await readWorkspaceFile(query.cwd, query.path, { includeVideo: true, streamMedia: true })
       : /\.(mp4|m4v|webm|mov|ogv|mkv)$/i.test(query.path)
       ? await readWorkspaceFile(query.cwd, query.path, { includeVideo: true })
+      : encoding
+      ? await readWorkspaceFile(query.cwd, query.path, { encoding })
       : await readWorkspaceFile(query.cwd, query.path);
   if (!result) throw new Error("Workspace file reader unavailable");
-  if (query.source && result.kind === "image") return mediaSourceText(query.cwd, result);
+  if (query.source && result.kind === "image") return mediaSourceText(query.cwd, result, encoding);
   // A transport/read failure is not a new file snapshot. Keep confirmed
   // exact-key content; a confirmed deletion remains an authoritative result.
   if (
@@ -196,16 +203,20 @@ async function fetchWorkspaceFileRead(
 /** Matches the engine's text read limit. */
 const MAX_SOURCE_TEXT_BYTES = 2_000_000;
 
-async function mediaSourceText(cwd: string, result: ReadFileResult): Promise<ReadFileResult> {
+async function mediaSourceText(cwd: string, result: ReadFileResult, encoding?: string): Promise<ReadFileResult> {
   if (result.bytes > MAX_SOURCE_TEXT_BYTES) return { kind: "too-large", path: result.path, bytes: result.bytes };
   const bytes = await workspaceMediaBytes(cwd, result, MAX_SOURCE_TEXT_BYTES);
   if (!bytes) throw new Error("This file's source is unavailable");
-  if (bytes.subarray(0, 8192).includes(0)) return { kind: "binary", path: result.path, bytes: result.bytes };
+  // Another computer keeps no encodings.
+  const text = isRemoteDestinationValue(cwd)
+    ? bytes.subarray(0, 8192).includes(0) ? null : { content: new TextDecoder().decode(bytes) }
+    : readText(bytes, encoding);
+  if (!text) return { kind: "binary", path: result.path, bytes: result.bytes };
   return {
     kind: "text",
     path: result.path,
     bytes: result.bytes,
-    content: new TextDecoder().decode(bytes),
+    ...text,
     ...(result.designPath !== undefined ? { designPath: result.designPath } : {}),
   };
 }

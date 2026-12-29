@@ -41,6 +41,21 @@ describe("sessions-store background task snapshots", () => {
     expect(useSessionsStore.getState().sessions["chat-a"]).toBe(previous);
   });
 
+  it("keeps the actions and actual stop outcome of an OpenCode shell in its own chat", () => {
+    const store = useSessionsStore.getState();
+    store.setSession("chat-a", { ...BLANK, agentId: "opencode", sessionId: "session-a", status: "ready" });
+    const shell = { ...task("sh_one"), taskType: "opencode_shell", command: "npm run dev", canOpen: false, canStop: false };
+    store.applyBridgeUpdate(note("session-a", [shell]));
+    store.applyBridgeUpdate(note("session-a", [{ ...shell, canStop: true }]));
+    expect(useSessionsStore.getState().sessions["chat-a"].backgroundTasks[0]).toMatchObject({ canStop: true });
+    store.applyBridgeUpdate({ sessionId: "session-a", update: {
+      sessionUpdate: "background_tasks_update", tasks: [], waiting: false, stoppedTaskIds: [shell.taskId],
+    } });
+    expect(useSessionsStore.getState().sessions["chat-a"].endedCodexTerminals).toMatchObject([
+      { taskId: shell.taskId, command: shell.command, canOpen: false, stopped: true },
+    ]);
+  });
+
   it("remembers a Codex terminal that left the snapshot as ended", () => {
     vi.spyOn(Date, "now").mockReturnValue(9_000);
     const store = useSessionsStore.getState();

@@ -235,7 +235,7 @@ it("takes over an old lock, and stops waiting for one it can't delete", () => {
   let tries = 0, now = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => (now += 500));
   vi.spyOn(fs, "openSync").mockImplementation((...args) => {
-    if (++tries > 100) throw new Error("it never stops trying");
+    if (args[0] === lock && ++tries > 100) throw new Error("it never stops trying");
     return openSync(...args);
   });
   vi.spyOn(fs, "rmSync").mockImplementation(() => { throw failure("EPERM"); });
@@ -243,6 +243,133 @@ it("takes over an old lock, and stops waiting for one it can't delete", () => {
   expect(() => store.setSecret("openai-api-key", "new-value")).toThrow(/timed out/u);
   expect(wait).toHaveBeenCalledTimes(tries - 1);
   expect(store.getSecret("openai-api-key")).toBe("value");
+});
+
+/** Another copy of the app, moved step by step. It reads the file when it
+ * takes the lock and writes what it read plus its own entry, so a save made
+ * meanwhile is lost. */
+function otherCopy() {
+  const lock = `${file}.lock`;
+  const { openSync, closeSync, rmSync, existsSync, readFileSync, writeFileSync } = fs;
+  let read: Record<string, unknown> = {};
+  return {
+    lock,
+    takeLock() {
+      closeSync(openSync(lock, "wx"));
+      read = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown> : {};
+    },
+    saveAndUnlock() {
+      writeFileSync(file, JSON.stringify({ ...read, other: blob("from the other copy") }));
+      rmSync(lock);
+    },
+  };
+}
+/** Runs `step` once, right after this copy first looked at the lock, whatever it saw. */
+function afterLookAt(lock: string, step: () => void) {
+  let done = false;
+  for (const look of ["statSync", "lstatSync"] as const) {
+    const real = fs[look] as (...args: unknown[]) => unknown;
+    vi.spyOn(fs, look).mockImplementation(((...args: unknown[]) => {
+      try { return real(...args); }
+      finally { if (args[0] === lock && !done) { done = true; step(); } }
+    }) as never);
+  }
+}
+const both = () => ({ other: blob("from the other copy"), "openai-api-key": blob("from this copy") });
+
+it("deletes nothing when the lock is gone, because another copy may just have taken it", () => {
+  const other = otherCopy();
+  fs.writeFileSync(other.lock, "");
+  const { openSync } = fs;
+  vi.spyOn(fs, "openSync").mockImplementationOnce((...args) => {
+    // This copy finds the lock taken; then its holder unlocks.
+    try { return openSync(...args); } finally { fs.unlinkSync(other.lock); }
+  });
+  afterLookAt(other.lock, other.takeLock);
+  const wait = vi.spyOn(Atomics, "wait").mockImplementation(() => { other.saveAndUnlock(); return "timed-out"; });
+
+  store.setSecret("openai-api-key", "from this copy");
+
+  expect(wait).toHaveBeenCalledOnce();
+  expect(saved()).toEqual(both());
+});
+
+it("waits for a lock it can't look at like for a held one", () => {
+  const other = otherCopy();
+  other.takeLock();
+  afterLookAt(other.lock, () => { throw failure("EACCES"); });
+  const wait = vi.spyOn(Atomics, "wait").mockImplementation(() => { other.saveAndUnlock(); return "timed-out"; });
+
+  store.setSecret("openai-api-key", "from this copy");
+
+  expect(wait).toHaveBeenCalledOnce();
+  expect(saved()).toEqual(both());
+});
+
+it("leaves the new lock of a copy that found the same old lock and was quicker", () => {
+  const other = otherCopy();
+  fs.writeFileSync(other.lock, "");
+  fs.utimesSync(other.lock, 1, 1);
+  afterLookAt(other.lock, () => { fs.unlinkSync(other.lock); other.takeLock(); });
+  const wait = vi.spyOn(Atomics, "wait").mockImplementation(() => { other.saveAndUnlock(); return "timed-out"; });
+
+  store.setSecret("openai-api-key", "from this copy");
+
+  expect(wait).toHaveBeenCalledOnce();
+  expect(saved()).toEqual(both());
+  expect(fs.readdirSync(directory)).toEqual(["secrets.json"]);
+});
+
+it("lets only one waiter at a time delete an old lock", () => {
+  const other = otherCopy();
+  fs.writeFileSync(other.lock, "");
+  fs.utimesSync(other.lock, 1, 1);
+  const { rmSync } = fs;
+  const alone: boolean[] = [];
+  vi.spyOn(fs, "rmSync").mockImplementation((...args) => {
+    if (args[0] === other.lock && fs.lstatSync(other.lock).mtimeMs === 1000) alone.push(fs.existsSync(`${other.lock}.stale`));
+    rmSync(...args);
+  });
+  // A crash in the middle of that must not block it for good.
+  fs.writeFileSync(`${other.lock}.stale`, "");
+  fs.utimesSync(`${other.lock}.stale`, 1, 1);
+  store.setSecret("openai-api-key", "value");
+  expect(alone).toEqual([true]);
+  expect(fs.readdirSync(directory)).toEqual(["secrets.json"]);
+});
+
+it("stops waiting for an old lock in a folder it can't write to", () => {
+  const { lock } = otherCopy();
+  fs.writeFileSync(lock, "");
+  fs.utimesSync(lock, 1, 1);
+  const { openSync } = fs;
+  let tries = 0, now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => (now += 500));
+  vi.spyOn(fs, "openSync").mockImplementation((...args) => {
+    if (++tries > 100) throw new Error("it never stops trying");
+    if (args[0] !== lock) throw failure("EACCES");
+    return openSync(...args);
+  });
+  vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+  expect(() => store.setSecret("openai-api-key", "value")).toThrow(/timed out/u);
+  expect(fs.readdirSync(directory)).toEqual(["secrets.json.lock"]);
+});
+
+it("doesn't delete the lock of another copy after it slept", () => {
+  const other = otherCopy();
+  const { renameSync } = fs;
+  const now = Date.now;
+  vi.spyOn(fs, "renameSync").mockImplementationOnce((...args) => {
+    renameSync(...args);
+    // Six seconds of sleep: the lock is old, and another copy takes it over.
+    vi.spyOn(Date, "now").mockImplementation(() => now() + 6_000);
+    fs.unlinkSync(other.lock);
+    other.takeLock();
+  });
+  store.setSecret("openai-api-key", "from this copy");
+  expect(fs.existsSync(other.lock)).toBe(true);
+  other.saveAndUnlock();
+  expect(saved()).toEqual(both());
 });
 
 it.skipIf(process.platform === "win32")("closes a leftover temporary file to others before it writes into it", () => {

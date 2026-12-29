@@ -14,6 +14,12 @@ nonisolated extension SessionSample {
         case "not-up-to-date": sample.failing = [.news]
         case "view-only": sample.workspace = ["readOnly": true, "canExecute": false, "canManage": false]
         case "asleep": sample.workspace = ["state": "stopped"]
+        case "asleep-button": sample.workspace = ["state": "stopped", "wakesOnUseUntil": .null]
+        case "asleep-use":
+            sample.workspace = ["state": "stopped", "wakesOnUseUntil": .string(Date().addingTimeInterval(600).formatted(.iso8601))]
+        case "asleep-refused":
+            sample.workspace = ["state": "stopped", "wakesOnUseUntil": .null]
+            sample.answers["start"] = ["refused": "workspace_unavailable"]
         case "archived": sample.workspace = ["archivedAt": "2026-01-01T09:00:00.000Z"]
         case "setup-running": sample = settingUp(["state": "running", "startedAt": .integer(Int64(time(ago: 42)))])
         case "setup-failed":

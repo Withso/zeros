@@ -1,6 +1,6 @@
 import { lstat, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
-import { runGit } from "../../../git/git-exec";
+import { runGit, saysNoRepository } from "../../../git/git-exec";
 
 /** File names OpenCode 2.4.4 loads as instructions, matched in any case since a filesystem may ignore it. */
 const INSTRUCTION_NAME = /^(agents|claude)\.md$/i;
@@ -41,7 +41,7 @@ async function committedLinks(cwd: string): Promise<string[]> {
     });
   } catch (error) {
     // A folder that isn't a repository has no committed links.
-    if (/not a git repository/i.test(stderr(error))) return [];
+    if (failure(error).reason === "not_a_repository" || saysNoRepository(stderr(error))) return [];
     throw error;
   }
   return listing.split("\0").flatMap(entry => {
@@ -55,8 +55,12 @@ async function list(cwd: string, submodules: boolean): Promise<string> {
   return (await runGit(cwd, args, { readOnly: true, maxBufferBytes: 16 * 1024 * 1024 })).stdout;
 }
 
+function failure(error: unknown): { stderr?: string; reason?: string } {
+  return (error as { context?: { stderr?: string; reason?: string } }).context ?? {};
+}
+
 function stderr(error: unknown): string {
-  return (error as { context?: { stderr?: string } }).context?.stderr ?? "";
+  return failure(error).stderr ?? "";
 }
 
 /** A checkout path as a message can show it: quoted, with every control, format and separator character escaped. */

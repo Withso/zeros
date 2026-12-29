@@ -2,7 +2,7 @@ import type { AgentMessage, AgentSessionState } from "./use-agent-session";
 import { agentFamily } from "./model-catalog";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { cloudPresentationRunning } from "./cloud-turn-presentation";
-import { backgroundBlocksPrompt } from "./background-task-state";
+import { backgroundBlocksPrompt, hasRunningBackgroundCommand } from "./background-task-state";
 
 export type AgentActivity = "running" | "waiting" | null;
 
@@ -76,7 +76,10 @@ export function agentExecutionActivity(
       ? "waiting"
       : "running";
   }
-  if (slot.lastStopReason === "cancelled") return null;
+  if (slot.lastStopReason === "cancelled") {
+    return !isCloudWorkspace(slot.cwd) && (claude || slot.agentId === "opencode") && hasRunningBackgroundCommand(slot)
+      ? "running" : null;
+  }
   if (
     (slot.status === "warming" || slot.status === "reconnecting") &&
     slot.activeTurnStartedAt !== null

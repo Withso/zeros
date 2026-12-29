@@ -72,6 +72,8 @@ export const REMOTE_OPERATION_REVISIONS: Readonly<Record<string, number>> = Obje
   /** `ends`: when that work was over. */
   'agent.handoverState': 2,
   'hostUpdate.start': 2,
+  /** `includeBlockers`: counts of work holding up an update. */
+  'hostUpdate.show': 2,
   /** `before`: the messages this device sent the chat before Stop that may still be on their way. */
   AGENT_CANCEL: 2,
   /** `includeTargets`: without the commit it names, a branch or tag can't be deleted or renamed. */

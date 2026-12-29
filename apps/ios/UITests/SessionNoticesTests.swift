@@ -53,6 +53,47 @@ final class SessionNoticesTests: SessionCase {
         shoot(app, "session-133-asleep")
     }
 
+    @MainActor func testOnlyTheButtonWakesAWorkspaceThatSleptForLong() throws {
+        let app = launch("asleep-button")
+        let button = app.buttons["Wake workspace"].firstMatch, message = app.buttons["composer-field"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 8), "The button didn’t show")
+        XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        XCTAssertLessThanOrEqual(button.frame.maxY, message.frame.minY)
+        shoot(app, "session-wake-button", settled: button)
+        try app.performAccessibilityAudit(for: .contrast) { $0.readsWellOnGlass }
+        message.tap()
+        let words = app.textViews["composer-text"].firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        words.typeText("Hi")
+        XCTAssertTrue(button.isHittable, "Writing woke it or hid the button")
+        shoot(app, "session-wake-button-writing", settled: button)
+        button.tap()
+        XCTAssertTrue(button.waitForNonExistence(timeout: 8))
+        XCTAssertFalse((app.buttons["session-title"].firstMatch.value as? String)?.contains("Asleep") == true)
+        XCTAssertEqual(words.value as? String, "Hi")
+    }
+
+    @MainActor func testATapInTheFieldWakesAWorkspaceThatJustFellAsleep() {
+        let app = launch("asleep-use")
+        let title = app.buttons["session-title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.value as? String, "zeros, Asleep")
+        XCTAssertFalse(app.buttons["Wake workspace"].exists)
+        app.buttons["composer-field"].firstMatch.tap()
+        let awake = XCTNSPredicateExpectation(predicate: NSPredicate(format: "NOT (value CONTAINS 'Asleep')"), object: title)
+        XCTAssertEqual(XCTWaiter.wait(for: [awake], timeout: 8), .completed)
+    }
+
+    @MainActor func testAStartThatFailedSaysSoAndKeepsTheButton() {
+        let app = launch("asleep-refused")
+        let button = app.buttons["Wake workspace"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 8))
+        button.tap()
+        XCTAssertTrue(app.staticTexts["The workspace didn’t start"].waitForExistence(timeout: 8))
+        XCTAssertTrue(button.isHittable)
+        shoot(app, "session-wake-failed", settled: button)
+    }
+
     @MainActor func testTheSetupsLineOpensWhatItPrints() throws {
         let app = launch("setup-running")
         let line = app.buttons["session-setup"].firstMatch

@@ -502,6 +502,29 @@ describe("cloud v2 relay", () => {
       }
     });
 
+    it("finishes one start from the first open when the next window connects", async () => {
+      state = "starting";
+      const finish = vi.fn(), waiting = vi.fn((_id: string, _opened: number) => finish);
+      const opened = Date.now();
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, starts: { waiting }, connectWindowMs: 600 });
+      vi.mocked(deps.workerRoute).mockImplementationOnce(async () => {
+        state = "running";
+        return { workspace: workspace(state), accessEpoch, url: dead.url, token: "synthetic-port-token", bootId };
+      }).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: workerUrl, token: "synthetic-port-token", bootId }));
+      const first = closed(await app());
+      await vi.waitFor(() => expect(dead.dials()).toBe(1));
+      await new Promise(resolve => setTimeout(resolve, 200));
+      const second = await app();
+      await first;
+      await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
+      expect(second.readyState).toBe(WebSocket.OPEN);
+      expect(waiting).toHaveBeenCalledOnce();
+      expect(waiting.mock.calls[0]![1]).toBeGreaterThanOrEqual(opened);
+      expect(finish).toHaveBeenCalledExactlyOnceWith("ready", expect.any(Number), 2);
+      expect(finish.mock.calls[0]![1] - waiting.mock.calls[0]![1]).toBeGreaterThanOrEqual(550);
+    });
+
     it("bounds a carried open's readiness wait by the time left in its window", async () => {
       // The first wait finds the worker ready; a later boot has said hello but not applied its configuration.
       let waits = 0;

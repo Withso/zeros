@@ -3151,3 +3151,15 @@ describe("a served host signs in to a provider for one controller", () => {
     }
   }, 30_000);
 });
+
+it("counts each update blocker once and leaves a space alone unnamed", () => {
+  const port = new RealHostEnginePort(world().repositories, () => {});
+  const empty = { terminals: 0, agents: 0, signIns: 0, installations: 0 };
+  expect(port.updateBlockers()).toEqual(empty);
+  Object.assign(port, { terminals: { updateCount: 2 }, spaces: { active: true }, signIns: { updateCount: 1 },
+    installs: { updateCount: 3 }, sessions: { updateCount: 2 }, textTurns: { updateCount: 1 } });
+  expect(port.updateBlockers()).toEqual({ terminals: 2, agents: 3, signIns: 1, installations: 3 });
+  Object.assign(port, { terminals: { updateCount: 0 }, signIns: null, installs: null, sessions: null, textTurns: null });
+  expect(port.updateBlockers()).toEqual(empty);
+  expect(port.busyForUpdate()).toBe(true);
+});

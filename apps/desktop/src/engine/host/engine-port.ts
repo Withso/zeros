@@ -1006,6 +1006,15 @@ export class RealHostEnginePort implements HostEnginePort {
     return { cancelled: this.provider.cancel(input.chatId, input.turnId) };
   }
 
+  updateBlockers() {
+    return {
+      terminals: this.terminals.updateCount,
+      agents: (this.sessions?.updateCount ?? 0) + (this.textTurns?.updateCount ?? 0),
+      signIns: this.signIns?.updateCount ?? 0,
+      installations: this.installs?.updateCount ?? 0,
+    };
+  }
+
   busyForUpdate(): boolean {
     return !!this.terminals.activeForUpdate || !!this.spaces?.active || !!this.signIns?.activeForUpdate || !!this.installs?.activeForUpdate ||
       !!this.sessions?.activeForUpdate || !!this.textTurns?.activeForUpdate;

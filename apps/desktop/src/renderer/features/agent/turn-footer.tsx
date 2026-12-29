@@ -1,3 +1,4 @@
+import { warnResetFiles } from "./edit-undo";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { TurnUsageCard } from "./turn-usage-card";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
@@ -72,8 +73,8 @@ import { useSessionsStore } from "./sessions-store";
 import { latestForkableTurn, turnInFlight } from "./fork-chat-tab";
 import { useForkToWorkspace } from "./fork-to-workspace";
 import { useWorkspaceStore } from "@/renderer/state/workspace-store";
+import { filesFromTurnOnward, resetFilesLabel } from "./turn-reset-files";
 import { useResetFileCount } from "./use-reset-file-count";
-import { filesFromTurnOnward } from "./turn-reset-files";
 import { useAgentSessions } from "./sessions-hooks";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import type { AgentMessage } from "./use-agent-session";
@@ -780,18 +781,7 @@ export const TurnFooter = memo(function TurnFooter({
         ? { label: "Undo", onClick: () => void doUndo(res.resetId) }
         : undefined;
       if (conflicts > 0 || skipped > 0) {
-        const parts: string[] = [];
-        if (restored) parts.push(`${restored} restored`);
-        if (conflicts) parts.push(`${conflicts} conflicted`);
-        if (skipped) parts.push(`${skipped} skipped`);
-        toast.warning(`Reset — ${parts.join(" · ")}`, {
-          description:
-            conflicts > 0
-              ? "Conflicted files were left as-is (a concurrent edit overlapped); the conversation was still rolled back."
-              : "Those files had no snapshot to restore from — only the conversation was rolled back.",
-          action: undo,
-          duration: 8000,
-        });
+        warnResetFiles(res, undo);
       } else {
         toast.success(
           restored > 0
@@ -1063,7 +1053,7 @@ export const TurnFooter = memo(function TurnFooter({
                 checked={resetFiles}
                 disabled={resetting}
                 onChange={() => setResetFiles((on) => !on)}
-                label={resetCount > 0 ? `Also reset files (${resetCount})` : "Also reset files"}
+                label={resetFilesLabel(resetCount)}
                 hint={resetScope.hint}
               />}
             </DialogBody>
