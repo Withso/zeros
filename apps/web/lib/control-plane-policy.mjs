@@ -42,8 +42,8 @@ export function allowedControlPlaneRoute(method, pathname) {
   if (apiKey.test(pathname)) return method === "DELETE";
   const teams = new RegExp(`^/v1/organizations/${UUID}/teams$`);
   if (teams.test(pathname)) return method === "GET" || method === "POST";
-  const billing = new RegExp(`^/v1/organizations/${UUID}/billing$`);
-  return billing.test(pathname) && method === "GET";
+  const plan = new RegExp(`^/v1/organizations/${UUID}/(?:billing|usage)$`);
+  return plan.test(pathname) && method === "GET";
 }
 
 export function allowedOpsControlPlaneRoute(method, pathname) {
