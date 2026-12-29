@@ -264,7 +264,89 @@ base64url HMAC-SHA256 of `drive-usage-key-v1` under the server signing seed.
 Only the server holds the seed. Tests use disposable local keys and a local
 receiver. There is no deployment configuration.
 
-## What the load numbers cover
+## Eight real folders on one Linux machine
+
+Run these from the repository root. They use only loopback, local workerd
+and temporary files. Run one measurement at a time for latency comparisons.
+
+```sh
+pnpm exec tsx apps/drive-rooms/load/folders.ts short
+pnpm exec tsx apps/drive-rooms/load/folders.ts normal
+pnpm exec tsx apps/drive-rooms/load/folders.ts fast
+pnpm exec tsx apps/drive-rooms/load/folders.ts rehearsal
+pnpm exec tsx apps/drive-rooms/load/folders.ts soak
+```
+
+Eight child processes run the Cloud worker's Drive class, each with its own
+workspace, journal and watchers. The parent simulates 1,000 agents and the
+ticket issuer. The normal and tenfold runs each write for five minutes after
+loading 10,000 files, a million versions and two million saved answers. Every
+round creates a new report per writer. This avoids counting overwritten edits
+that no watcher could see as separate saves. Five agents edit each shared
+path. Log additions use the worker tool with a retry ID. Large files use the
+100,000-byte upload path. Agents start in aligned one-second batches.
+
+The observer reads files on publication. A latency percentile includes seven
+other disks per edit, with missed observations counted as infinite. A newer
+file can already have replaced a mark when the observer reads it. A separate
+audit checks each input mark exactly once in version history, ignores derived
+merges and copies, and checks the counter sequence. The final comparison
+hashes every visible file on every disk against the room's list. Room RSS
+includes workerd and SQLite. The room probe measures round trips. The
+process counters exclude cold start and include commands and reconnects.
+
+The rehearsal compresses the faults and starts with 100 files. The soak
+lasts 30 minutes after the initial 10,000 files. It cuts a loopback link
+for five minutes, suspends a process for ten, simulates a 25-hour absence
+with clock skew and an expired ticket, interrupts saves on both sides of
+commit, copies a machine and revokes the copy, fails object reads and
+replaces the local runtime on the same storage. Separate Drives in that
+runtime isolate a one-hour snapshot rollback and a full organization.
+The socket controls also exercise a burst of 20 readers with one stalled.
+The soak includes offline time and delivery of backlogs in its percentiles.
+
+### Results on one eight-core Linux host
+
+The normal run used the joined worker. The tenfold and fault runs used
+the worker before the empty-folder cleanup change. All three used real
+files in eight processes. The timing gate applies at normal speed. The
+fault run kept counting while machines were offline, including ten real
+minutes between SIGSTOP and SIGCONT. Other test suites shared this host
+during parts of the fault and stress runs.
+
+| Measurement | Normal | Tenfold | With faults |
+| --- | ---: | ---: | ---: |
+| Minutes writing | 5 | 5 | 30 |
+| Unique input marks | 5,000 | 50,000 | 30,000 |
+| Missing or doubled marks, counter gaps, disk mismatches | 0 | 0 | 0 |
+| Files matched per disk | 14,585 | 58,000 | 37,608 |
+| Observations out of seven per mark | 34,998 | 349,998 | 209,322 |
+| Delivery p95 / p99 in seconds | 1.26 / 2.27 | 37.57 / 43.09 | 195.15 / 517.15 |
+| Seconds to resume all eight without a new list | 1.61 | No restart | 2.50 |
+| Ticket requests / organization reports | 8 / 1 | 8 / 1 | 16 / 5 |
+| Rows written per version during measurement | 4.89 | 4.81 | 4.75 |
+| Highest sampled client RSS in MiB | 190 | 257 | 279 |
+| CPU seconds across the clients | 163 | 983 | 965 |
+| Peak local workerd RSS in MiB | 353 | 426 | 367 |
+| Local workerd CPU seconds | 9.4 | 95 | 54 |
+| Slowest room probe in ms | 68 | 1,844 | 74 |
+
+The normal run met both latency goals. It made 1,782 client requests
+over the sockets after startup, plus one-way acknowledgments. The room
+made 15 internal reservation calls. Counts exclude the final audit and
+future cleanup. The rate at tenfold load is
+1,250 edits per machine per minute on average. The client gathers for
+ten seconds above 200, and the room admits 1,200 save entries per socket
+per minute. Allow 39 seconds here after the last burst for delivery and
+the stability check. The tenfold result leaves little headroom. Process
+RSS includes the local runtime and caches, so it cannot establish a
+deployed isolate's memory use.
+
+A separate cold start with 100,000 files took 0.55 seconds to read both
+opening files and 7.38 seconds for the list. All 1,000 idle rooms had no
+timer or alarm. These measurements exclude internet latency.
+
+## What the socket-only load numbers cover
 
 The seeded agents use real local sockets. A shared initial snapshot models
 machines already synchronized at the same counter. Each machine keeps its
