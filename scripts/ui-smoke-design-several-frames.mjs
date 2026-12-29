@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): several selected frames
+// The new Design tab: several selected frames
 // have one card for what they share, their place to each other and their size.
 // DESIGN_FRAMES_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";

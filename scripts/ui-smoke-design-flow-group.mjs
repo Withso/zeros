@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 
 // Group, "Put in a frame" and Shift+A: layers are wrapped where they stand and
-// keep their look. In today's Design tab and in the new one.
+// keep their look. With and without directory metadata.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";
 const ID = "ws_design_harness";
 const ROW = ["home-heading", "home-copy", "home-action"];
@@ -49,7 +49,7 @@ export async function runDesignFlowGroupSmoke({ page, check }) {
   const settled = async (expected) => { await expect.poll(tree).toBe(expected); await quiet(); };
   const stands = async (name, expected) => { await expect.poll(places).toBe(expected); check(name, true); };
 
-  for (const [tab, query] of [["today's tab", ""], ["the new tab", "&newDesignTab&palette"]]) {
+  for (const [tab, query] of [["older directory", ""], ["directory named", "&newDesignTab&palette"]]) {
     await page.goto(`${origin}/${HARNESS}?layoutGestures&panelClosed${query}`, { waitUntil: "networkidle" });
     await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').first().waitFor({ timeout: 30_000 });
     const before = await places();
@@ -118,7 +118,7 @@ export async function runDesignFlowGroupSmoke({ page, check }) {
     check(`${tab}: free layers that stand by a rule of their parent stay where they are in a group`, true);
     await keeps("Shift+A", free, worn);
     check(`${tab}: and in the row that Shift+A makes of them`, true);
-    if (tab === "the new tab") {
+    if (tab === "directory named") {
       await page.evaluate((rules) => window.__zerosHarnessWriteHome((source) => source.replace(rules, "")), FREE);
       await expect.poll(places).toBe(dressed);
       await quiet();

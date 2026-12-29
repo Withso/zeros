@@ -1,11 +1,9 @@
-// Installs remote workspace routing only while the internal feature is
-// effectively on (staff role AND the flag), and asks Electron main to turn it
-// on for this window. Main decides: it admits only the app window's current
+// Install routing only when the server grants this account access. Electron
+// independently admits only the app window’s current
 // document for an account it entitles, and refuses every remote_hosts_* call
 // and closes every session otherwise. Turning it off uninstalls the router first, so a
 // remote id falls back to the gate 0 refusal and never to Local or Cloud.
 import { createElement, useEffect, useSyncExternalStore } from "react";
-import { isInternalFeatureActive } from "../settings/internal-features";
 import { visibleRemoteChats } from "./remote-chat-focus";
 import { MachinePermissionPrompt } from "../settings/machine-permission-prompt";
 import { toast } from "../../shared/ui/primitives/elements";
@@ -69,7 +67,7 @@ export const nativeRemotePairingCommands: RemotePairingCommands = {
 
 
 export function reportRemoteWorkspacesGate(enabled: boolean): Promise<{ enabled: boolean }> {
-  const focus = enabled && isInternalFeatureActive("remoteChatFocus") ? visibleRemoteChats() : undefined;
+  const focus = enabled ? visibleRemoteChats() : undefined;
   return nativeInvoke<{ enabled: boolean }>("remote_hosts_feature", {
     enabled, ...(focus && { focus, hidden: document.visibilityState === "hidden" }),
   });

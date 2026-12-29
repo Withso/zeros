@@ -11,13 +11,31 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   const crumbs = page.getByRole("navigation", { name: "Path", exact: true });
   const filter = page.getByRole("textbox", { name: "Filter names" });
   const requests = () => page.evaluate(() => window.__drive.requests());
-  await open("today");
+  await open("windows");
+  const legacyDrive = () => page.evaluate(() => JSON.parse(localStorage.getItem("zeros.internalFeatures")).drive);
+  expect(await legacyDrive()).toBe(true);
   await expect(rail).toHaveCount(0);
   await expect(page.getByText("Drive", { exact: true })).toHaveCount(0);
   expect(await requests()).toHaveLength(0);
-  check("Drive off keeps the rail and bridge quiet", true);
+  check("A legacy opt-in on Windows keeps the rail and bridge quiet", true);
   await open("cancel");
+  expect(await legacyDrive()).toBe(false);
   await rail.click();
+  await expect(entry).toBeVisible();
+  const place = folder => page.evaluate(async lastWorkspaceFolder => {
+    const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/store.ts");
+    useWorkspaceStore.setState({ lastWorkspaceFolder });
+  }, folder);
+  await place("remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222");
+  await expect(rail).toHaveCount(0);
+  await expect(entry).toHaveCount(0);
+  const prior = await requests();
+  await page.evaluate(() => window.__drive.refreshDrive());
+  await expect(rail).toHaveCount(0);
+  expect(await requests()).toEqual(prior);
+  await place(null);
+  await expect(entry).toBeVisible();
+  check("A saved tab resumes on return to Personal Local without reading Drive while paired", true);
   await entry.click();
   await row("notes").click();
   await expect(page.locator('header [aria-label="Actions for notes"]')).toHaveCount(0);
@@ -131,7 +149,7 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await tree("trial.md").click();
   await expect(editor).toContainText("First note");
   await expect(page.getByRole("alert")).toBeVisible();
-  await editor.press("Control+s");
+  await editor.press("Meta+s");
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect.poll(saves).toEqual(["First note", "First note"]);
   await button(page, "Show preview").click();
@@ -213,10 +231,13 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await expect(button(crumbs, "planning")).toBeVisible();
   await expect(page.locator("header")).toContainText("You · now");
   check("Narrow paths keep the last folder and file", true);
-  await open("scene=organization&feature-off=unified-workspaces");
-  await rail.click();
-  await expect(page.getByText("Drives for organizations come later.")).toBeVisible();
-  expect(await requests()).toHaveLength(0);
+  for (const scene of ["remote", "cloud", "organization"]) {
+    await open("scene=" + scene);
+    await expect(rail, scene).toHaveCount(0);
+    await expect(page.locator("[data-drive-entry]")).toHaveCount(0);
+    expect(await requests()).toHaveLength(0);
+  }
+  check("Restored Drive tabs stay quiet outside Personal Local", true);
   await open("scene=all");
   await rail.click();
   await expect(page.locator("[data-drive-limit]")).toContainText("11 MB of 10 GB");

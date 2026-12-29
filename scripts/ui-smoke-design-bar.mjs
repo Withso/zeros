@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): the bar holds what a
+// The new Design tab: the bar holds what a
 // person draws with. ⌘L turns it into the chat box at the same place, Escape
 // turns it back.
 // DESIGN_BAR_SHOTS=<dir> saves pictures for review.
