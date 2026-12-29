@@ -63,6 +63,7 @@ import build.zeros.session.chat.Opened
 import build.zeros.session.chat.OpenedChat
 import build.zeros.session.chat.WideCode
 import build.zeros.session.chat.WideTable
+import build.zeros.session.workspace.startFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
@@ -406,9 +407,11 @@ internal fun SessionCards.Show(
     creator: String?,
     /** The list of the message field takes their place. */
     isHidden: Boolean,
+    hasWakeRow: Boolean,
 ) {
     KeepForm(state)
     val asked = state.trouble?.messageId?.let { id -> chat.page?.asked(id)?.text }
+    val failure = startFailure()
     AboveCards(
         state = state,
         above = above,
@@ -417,11 +420,12 @@ internal fun SessionCards.Show(
         words = words,
         names =
             AboveNames(
-                trouble = TroubleNames(message = asked, model = model, creator = creator),
-                queue = QueueNames(creator),
+                trouble = TroubleNames(asked, creator, model, failure),
+                queue = QueueNames(creator, failure),
                 root = workspace?.sharedCheckoutPath,
             ),
         isHidden = isHidden,
+        hasWakeRow = hasWakeRow,
     )
 }
 

@@ -122,3 +122,16 @@ it("treats a silent worker, a closed connection and an aborted pass as transient
   await expect(fileLinkDialer(() => "control-grant")({ ...route, url: "https://user@route.example.test/" } as WorkerRoute, new AbortController().signal))
     .rejects.toBeInstanceOf(FileLinkTransient);
 });
+
+it.each([[502, true], [504, true], [302, true], [404, true], [401, true], [503, false], [500, false]])("tells whether a dial refused with %i may be the address's fault", async (status, address) => {
+  const { route } = await worker("", () => {});
+  server!.options.verifyClient = (_info, done) => done(false, status);
+  await expect(fileLinkDialer(() => "control-grant")(route, new AbortController().signal)).rejects.toMatchObject({ name: "Error", address });
+});
+it("blames no address for a connection that broke, or for a route that cannot be dialed", async () => {
+  const { route } = await worker("file-link-v1", socket => socket.close());
+  const connection = await fileLinkDialer(() => "control-grant")(route, new AbortController().signal);
+  await expect(connection.open("v1.eA.eA", ["a"])).rejects.toMatchObject({ address: false });
+  await expect(fileLinkDialer(() => "control-grant")({ ...route, bootId: null }, new AbortController().signal)).rejects.toMatchObject({ address: false });
+  await expect(fileLinkDialer(() => "control-grant")(route, AbortSignal.abort())).rejects.toMatchObject({ address: false });
+});

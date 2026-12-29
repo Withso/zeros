@@ -30,6 +30,8 @@ public data class TroubleNames(
     val creator: String? = null,
     /** As the model menu calls it. */
     val model: String? = null,
+    /** Why the workspace didn't start. */
+    val startFailure: String? = null,
 )
 
 /**
@@ -206,8 +208,8 @@ private fun Trouble.words(
         }
 
         is Trouble.DidNotStart -> {
-            val title = stringResource(R.string.above_trouble_not_started)
-            if (canRecover) {
+            val title = names.startFailure ?: stringResource(R.string.above_trouble_not_started)
+            if (canRecover || names.startFailure != null) {
                 TroubleWords(title, isOfMessage = true)
             } else {
                 val new = stringResource(R.string.above_trouble_not_started_new)

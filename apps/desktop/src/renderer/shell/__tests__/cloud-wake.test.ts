@@ -12,7 +12,8 @@ import type { AgentSessionState } from "../../features/agent/use-agent-session";
 import type { CloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog, manageCloudWorkspace } from "../../state/cloud-workspace-catalog";
 import { subscribeCloudWorkspaceOpens } from "../../state/cloud-workspace-open-intent";
-import { CloudWakeRow, PutToSleepMenu } from "../cloud-wake";
+import { useCloudWake } from "../../state/use-cloud-wake";
+import { CloudWakeRow, CloudWakeTab, PutToSleepMenu } from "../cloud-wake";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const FOLDER = `cloud://${target.organizationId}/${target.workspaceId}`;
@@ -104,6 +105,77 @@ describe("above the message box", () => {
     await now("stopped", { wakesOnUseUntil: null });
     await show(folder);
     expect(host.innerHTML).toBe("");
+  });
+});
+
+describe("when it couldn't start", () => {
+  const error = { code: "worker_boot_timeout", message: "It didn't start in time. The work is kept. Wake it to try again." };
+  const can = (more: Partial<CloudWorkspaceDocument["capabilities"]>) => ({ canWrite: true, canManage: true, canStart: true, startUnavailableReason: null, ...more });
+  const reason = () => host.querySelector('[role="alert"]')?.textContent;
+
+  it("says why over the button, which starts it again, and waits from that click on", async () => {
+    await now("failed", { wakesOnUseUntil: null, error, capabilities: can({ recoverable: true }) });
+    await show(FOLDER);
+    expect([reason(), button()?.textContent]).toEqual(["It didn't start in time. The work is kept.", "Wake workspace"]);
+    wake.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => button()!.click());
+    expect(wake.mock.lastCall?.slice(0, 2)).toEqual([expect.objectContaining(target), "recover"]);
+    expect([host.textContent, button()]).toEqual(["Waiting for workspace", null]);
+  });
+
+  it("says it for one that went back to sleep too, also while use still wakes it, and no longer once it runs", async () => {
+    await now("stopped", { wakesOnUseUntil: inMinutes(10), error });
+    await show(FOLDER);
+    expect(reason()).toBe("It didn't start in time. The work is kept.");
+    const opened = vi.fn(), off = subscribeCloudWorkspaceOpens(opened);
+    button()!.click(); off();
+    expect(opened.mock.calls.map(call => call[2])).toEqual(["button"]);
+    await now("waking", { wakesOnUseUntil: null, error });
+    expect(host.textContent).toBe("Waiting for workspace");
+    await now("ready", { wakesOnUseUntil: null });
+    expect(host.innerHTML).toBe("");
+  });
+
+  it("keeps a connection trouble from before an ordinary sleep out of the row and the tab", async () => {
+    const trouble = { code: "live_connection_unavailable", message: "Zeros couldn't connect. The work is kept. Wake it to try again." };
+    await now("stopped", { wakesOnUseUntil: inMinutes(10), error: trouble });
+    const both = createElement("div", null, createElement(CloudWakeRow, { folder: FOLDER }), createElement(Tab));
+    function Tab() {
+      const state = useCloudWake(FOLDER);
+      return state && createElement(CloudWakeTab, { icon: "i", folder: FOLDER, state });
+    }
+    await act(async () => root.render(both));
+    expect([reason(), host.textContent]).toEqual([undefined, "The workspace is asleepWake workspace"]);
+    await now("stopped", { wakesOnUseUntil: null, error: trouble });
+    expect([reason(), host.textContent]).toEqual([undefined, "Wake workspaceThe workspace is asleepWake workspace"]);
+    await now("failed", { wakesOnUseUntil: null, error: trouble, capabilities: can({ recoverable: true }) });
+    expect(host.querySelectorAll('[role="alert"]')).toHaveLength(2);
+  });
+
+  it("offers no button to somebody who can't start it, and leaves the reason to a message's own card", async () => {
+    await now("failed", { wakesOnUseUntil: null, error, capabilities: can({ canStart: false }) });
+    await show(FOLDER);
+    expect([reason(), button()]).toEqual(["It didn't start in time. The work is kept.", null]);
+    await now("failed", { wakesOnUseUntil: null, error, capabilities: can({ recoverable: true }) });
+    await act(async () => root.render(createElement(CloudWakeRow, { folder: FOLDER, reasonShown: true })));
+    expect([reason(), button()?.textContent]).toEqual([undefined, "Wake workspace"]);
+  });
+
+  it.each([
+    ["a server without the sleep rules", { capabilities: can({ recoverable: true }) }],
+    ["a reader", { wakesOnUseUntil: null, capabilities: can({ canWrite: false, canStart: false }) }],
+  ] satisfies [string, Partial<CloudWorkspaceDocument>][])("shows nothing for %s", async (_, more) => {
+    await now("failed", { error, ...more });
+    await show(FOLDER);
+    expect(host.innerHTML).toBe("");
+  });
+
+  it("has the same reason and button in an empty tab", async () => {
+    await now("failed", { wakesOnUseUntil: null, error, capabilities: can({ recoverable: true }) });
+    await act(async () => root.render(createElement(CloudWakeTab, { icon: "i", folder: FOLDER, state: "failed" })));
+    expect(host.textContent).toBe("The workspace is asleepIt didn't start in time. The work is kept.Wake workspace");
+    await now("failed", { wakesOnUseUntil: null, error, capabilities: can({ canStart: false }) });
+    expect(button()).toBeNull();
   });
 });
 

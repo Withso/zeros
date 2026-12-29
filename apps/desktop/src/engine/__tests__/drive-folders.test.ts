@@ -463,6 +463,56 @@ it("checks Git only on first use, changes to exclusions, a lost mark or reopenin
   expect(existsSync(note(finder))).toBe(false);
 });
 
+it("retains both independent shell appends from the same initial copy", async () => {
+  write(note(folder(a)), "start\n");
+  await open(a);
+  await open(b);
+  const endA = await driveFolders()!.begin(null, a, { chatId: "left" });
+  const endB = await driveFolders()!.begin(null, b, { chatId: "right" });
+  writeFileSync(note(folder(a)), "one\n", { flag: "a" });
+  writeFileSync(note(folder(b)), "two\n", { flag: "a" });
+  await endA!();
+  await endB!();
+  await open(a);
+  expect(text(note(folder(a)))).toBe("start\none\ntwo\n");
+});
+it("records a single undo range for a scan with 21 missing files and a surviving file", async () => {
+  for (let i = 0; i < 22; i++) write(join(folder(a), "file" + i), "x");
+  await open(a);
+  for (let i = 0; i < 21; i++) rmSync(join(folder(a), "file" + i));
+  await driveFolders()!.open(null, a, { end: true });
+  const drive = text(join(folder(a), ".zeros-drive"));
+  const store = openDriveStore()!;
+  expect(store.lastDeletion(drive)).toMatchObject({ count: 21 });
+  expect(store.list(drive)).toHaveLength(1);
+});
+
+it("takes in a local file when its receipt references neither a version nor an addition", async () => {
+  write(note(folder(a)), "my local text");
+  await open(a);
+  const store = openDriveStore()!;
+  const drive = text(join(folder(a), ".zeros-drive"));
+  const first = store.byPath(drive, "note")!;
+  await store.save(drive, "note", Buffer.from("new shared text"), first.id, { who: "person" }, crypto.randomUUID());
+  // The receipt's size and timestamps match, but only the working copy still
+  // contains the old bytes. The missing version must invalidate the receipt.
+  expect(openZerosDb().prepare("DELETE FROM drive_versions WHERE id=?").run(first.id).changes).toBe(1);
+  await open(a);
+  expect(text(note(folder(a)))).toBe("my local text");
+  const contents = await Promise.all(store.list(drive).map(async (v) => String(await store.read(v.id))));
+  expect(contents.sort()).toEqual(["my local text", "new shared text"]);
+});
+
+it("catches Finder up with direct store writes when opening a workspace", async () => {
+  await open(a);
+  const store = openDriveStore()!;
+  const drive = text(join(folder(a), ".zeros-drive"));
+  await store.save(drive, "note", Buffer.from("direct"), null, { who: "person" }, crypto.randomUUID());
+  await open(a);
+  expect(text(note(folder(a)))).toBe("direct");
+  expect(text(note(finder))).toBe("direct");
+});
+
 it("leaves a folder alone when its mark is a link or a pipe", async () => {
   write(join(root, "elsewhere"), "not ours");
   for (const [workspace, make] of [

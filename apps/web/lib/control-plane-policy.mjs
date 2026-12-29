@@ -48,6 +48,10 @@ export function allowedControlPlaneRoute(method, pathname) {
 
 export function allowedOpsControlPlaneRoute(method, pathname) {
   if (method === "GET" && pathname === "/v1/ops/session") return true;
+  if (method === "POST" && pathname === "/v1/ops/organizations/find") return true;
+  if (method === "GET" && pathname === "/v1/ops/organizations/internal") return true;
+  if (method === "POST" && new RegExp(`^/v1/ops/organizations/${UUID}/plan/preview$`).test(pathname)) return true;
+  if (method === "PUT" && new RegExp(`^/v1/ops/organizations/${UUID}/plan$`).test(pathname)) return true;
   const deletion =
     /^\/v1\/ops\/deletions\/ZD-[A-Z2-9]{4}-[A-Z2-9]{4}\/(lookup|grants|restore|force-purge)$/;
   if (method === "POST" && deletion.test(pathname)) return true;

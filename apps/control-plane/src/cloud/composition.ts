@@ -802,7 +802,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // A plain wake trusts the stored address (CLOUD_V2_FAST_WAKE_ENABLED): what refuses there is asked about first.
   const confirmRoute = v2.fastWake === true ? workerRouteQuestion(askRoute) : undefined;
   const fileLinkPasses = fileLinks && roles.lifecycle ? new CloudFileLinkPasses({ store: fileLinks, route: workerRoute,
-    dial: fileLinkDialer((id, boot) => signer.mint(id, boot)), mintLink: (id, boot, claims) => signer.mintLink(id, boot, claims), logger: console }) : undefined;
+    dial: fileLinkDialer((id, boot) => signer.mint(id, boot)), ...(confirmRoute ? { confirm: route => confirmRoute(route) } : {}), mintLink: (id, boot, claims) => signer.mintLink(id, boot, claims), logger: console }) : undefined;
   const liveSignals = new LiveRecoverySignals(pool, listenerPool);
   const liveStore = new LiveRecoveryStore(pool);
   const liveRecovery = roles.relay ? new CloudLiveRecovery({ route: workerRoute,
@@ -841,7 +841,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     runtimeAdmission: runtimeHandoffs,
     ...(liveRecovery ? { liveRecovery } : {}),
     rerouteStored: v2.fastWake === true,
-    reroute: workerReroute(askRoute),
+    reroute: confirmRoute ? async route => await confirmRoute(route) !== "unknown" : workerReroute(askRoute),
     config: workerConfig,
     workerRoute,
     waitReady: (workspace, signal, ms) => readySignals.wait(workspace.id, Date.parse(workspace.updatedAt), workspace.state !== "running", signal, ms),
@@ -1345,7 +1345,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
   return { store, execution, authorityBarrier, compute, routes, proxy, authorityRevisions, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
-    processLease, deployDrain,
+    processLease, deployDrain, fileLinkPasses,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),
     startLocalCommands: (wakes?: WorkerWakes) => {

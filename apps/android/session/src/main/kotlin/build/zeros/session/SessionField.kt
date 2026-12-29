@@ -20,6 +20,7 @@ import build.zeros.composer.Composer
 import build.zeros.composer.ComposerLook
 import build.zeros.composer.above.ComposerAbove
 import build.zeros.composer.above.ComposerPill
+import build.zeros.composer.above.LocalWorkspaceSleep
 import build.zeros.composer.above.WakeRow
 import build.zeros.composer.field.ComposerField
 import build.zeros.composer.over.AddableChats
@@ -46,8 +47,10 @@ import build.zeros.session.above.AboveNotice
 import build.zeros.session.above.PlanHint
 import build.zeros.session.above.abovePill
 import build.zeros.session.above.cards
+import build.zeros.session.above.hasWakeRow
 import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.OpenedChat
+import build.zeros.session.workspace.startFailure
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
@@ -81,12 +84,18 @@ internal class SessionField(
     @Composable
     fun Above() {
         val model = desk.trouble?.modelName(look.agent, room.last)
-        cards.Show(desk, composer, chat, workspace, model, creator, isHidden = look.list != null)
-        val clear = look.list == null && !desk.isCloudOff && desk.cards(cards.above.isNotSaved).isEmpty()
-        PlanHint(look.planHint.takeIf { clear }, composer)
-        // A list says it itself, and so does the card of a message that waits.
-        val isWaiting = desk.send.rows.any { it.reason == WaitReason.Workspace }
-        if (look.list == null && !desk.isCloudOff && !isWaiting) WakeRow()
+        val sleep = LocalWorkspaceSleep.current
+        // The list says it itself.
+        val button =
+            sleep
+                ?.button
+                ?.collectAsState()
+                ?.value
+                .takeIf { look.list == null && desk.hasWakeRow(it) }
+        cards.Show(desk, composer, chat, workspace, model, creator, look.list != null, button != null)
+        val shown = desk.cards(cards.above.isNotSaved, button != null)
+        PlanHint(look.planHint.takeIf { look.list == null && !desk.isCloudOff && shown.isEmpty() }, composer)
+        if (sleep != null && button != null) WakeRow(button, startFailure(), sleep::start)
         ComposerAbove(look, composer, composer.dictation)
     }
 

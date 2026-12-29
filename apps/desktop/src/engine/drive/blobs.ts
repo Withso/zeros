@@ -46,7 +46,7 @@ function regular(info: Stats) {
   if (info.size > maxBytes) throw new Refusal("size", "Drive files can be at most 100 MB.");
 }
 
-async function checkedRead(root: string, relative: string) {
+async function checkedRead(root: string, relative: string, limit = maxBytes) {
   let parent = root;
   if (!(await lstat(root)).isDirectory()) throw new Refusal("name", "Choose a folder without links.");
   const parts = relative.split("/");
@@ -71,7 +71,7 @@ async function checkedRead(root: string, relative: string) {
       (await realpath(path)).normalize("NFC") !== join(await realpath(root), relative).normalize("NFC")
     )
       throw new DriveError("The file moved. Try again.");
-    const data = Buffer.allocUnsafe(info.size);
+    const data = Buffer.allocUnsafe(Math.min(info.size, limit));
     for (let at = 0; at < data.length; ) {
       const { bytesRead } = await file.read(data, at, Math.min(block, data.length - at), at);
       if (!bytesRead) throw new DriveError("The file changed. Try again.");
@@ -124,10 +124,17 @@ export class DriveBlobs {
     }
     return { sha256, bytes: data.length };
   }
-  async read(info: BlobInfo) {
+  private async contents(info: BlobInfo, limit?: number) {
     if (!/^[a-f0-9]{64}$/.test(info.sha256)) throw new DriveError("Invalid Drive content identifier.");
     const bucket = await directory(join(await this.root(false), info.sha256.slice(0, 2)), false);
-    const data = await checkedRead(bucket, info.sha256);
+    return checkedRead(bucket, info.sha256, limit);
+  }
+  // A partial read cannot authenticate the entire blob. Only for the map's heading.
+  preview(info: BlobInfo) {
+    return info.bytes <= 65536 ? this.read(info) : this.contents(info, 65536);
+  }
+  async read(info: BlobInfo) {
+    const data = await this.contents(info);
     if (data.length !== info.bytes || (await digest(data)) !== info.sha256)
       throw new DriveError("Drive content failed verification.");
     return data;

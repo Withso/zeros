@@ -19,7 +19,7 @@ import { nativeCloudChatCache } from "./cloud-chat-cache";
 import { readNativeCloudHistory } from "./cloud-chat-cache-history";
 import type { CloudCacheKnown } from "../../../shared/cloud-chat-cache";
 import { NativeCloudCacheError } from "./cloud-chat-cache-client";
-import { CloudLostWorkSchema, CloudUnrestoredSubmodulesSchema, CloudWorkspaceRetentionSchema, WorkspaceDisplayTitleSchema, type CloudWorkspaceDocument, type CloudWorkspaceRetention } from "./cloud-workspace-contract";
+import { ListedStatusNoteSchema, CloudLostWorkSchema, CloudUnrestoredSubmodulesSchema, CloudWorkspaceRetentionSchema, WorkspaceDisplayTitleSchema, type CloudWorkspaceDocument, type CloudWorkspaceRetention } from "./cloud-workspace-contract";
 import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
 
 const uuid = z.string().uuid();
@@ -131,7 +131,7 @@ const RETRYABLE = new Set(["checkpoint_restore_failed", "checkpoint_download_fai
   "execution_first_boot_failed"]);
 const RECOVER_REPOSITORY = "Zeros can't confirm that this is still the same GitHub repository. The work is kept. Start it to try again.";
 const RECOVER_ERRORS: Record<string, string> = {
-  worker_boot_timeout: "The workspace computer did not start in time. Start it to try again.",
+  worker_boot_timeout: "The workspace computer did not start in time. The work is kept. Start it to try again.",
   cloud_source_checkout_failed: "The checkout couldn't be prepared and your files were kept. Start it to try again.",
   cloud_source_review_required: RECOVER_REPOSITORY,
   mcp_repository_identity_required: RECOVER_REPOSITORY,
@@ -145,7 +145,7 @@ const cloudV2Recoverable = (workspace: CloudV2Workspace) =>
 const startable = (workspace: CloudV2Workspace) => workspace.state === "stopped" ||
   (workspace.state === "failed" && (RETRYABLE.has(workspace.errorCode ?? "") || cloudV2Recoverable(workspace)));
 function errorMessage(workspace: CloudV2Workspace, code: string, sharing: CloudWorkspaceDocument["sharing"]): string {
-  if (!cloudV2Recoverable(workspace) || RETRYABLE.has(code)) return ERRORS[code] ?? "This cloud workspace is unavailable.";
+  if (!startable(workspace) || RETRYABLE.has(code)) return ERRORS[code] ?? "This cloud workspace is unavailable.";
   if (code === "workspace_creator_required" || code === "member_access_revoked") {
     const reason = "This workspace's Creator no longer has cloud access. The work is kept.";
     return sharing?.ownership && sharing.teamWriting && !workspace.privateOwnerUserId
@@ -154,6 +154,9 @@ function errorMessage(workspace: CloudV2Workspace, code: string, sharing: CloudW
   }
   return RECOVER_ERRORS[code] ?? RECOVER_ERROR;
 }
+/** With the sleep rules the button says "Wake workspace", and so do the sentences beside it. */
+const inButtonWords = (workspace: CloudV2Workspace, sentence: string) => workspace.wakesOnUseUntil === undefined ? sentence
+  : sentence.replace(/\bStart it\b/g, "Wake it").replace(/\bstart it\b/g, "wake it");
 
 export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocument {
   const [owner, name] = workspace.repository.split("/") as [string, string];
@@ -203,6 +206,7 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     ...topLevel("agentCost", CloudV2AgentCostSchema, (workspace as Record<string, unknown>).agentCost),
     ...topLevel("lostWork", CloudLostWorkSchema, (workspace as Record<string, unknown>).lostWork),
     ...topLevel("unrestoredSubmodules", CloudUnrestoredSubmodulesSchema, (workspace as Record<string, unknown>).unrestoredSubmodules),
+    ...topLevel("statusNote", ListedStatusNoteSchema, (workspace as Record<string, unknown>).statusNote),
     ...topLevel("preparing", z.literal("computer"), (workspace as Record<string, unknown>).preparing),
     ...retentionOf(workspace as Record<string, unknown>),
     ...(workspace.personStoppedAt !== undefined ? { personStoppedAt: workspace.personStoppedAt } : {}),
@@ -216,7 +220,7 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     },
     // The catalog orders observations by the server's workspace update time.
     version: Date.parse(workspace.updatedAt),
-    error: workspace.errorCode ? { code: workspace.errorCode, message: errorMessage(workspace, workspace.errorCode, sharing) } : null,
+    error: workspace.errorCode ? { code: workspace.errorCode, message: inButtonWords(workspace, errorMessage(workspace, workspace.errorCode, sharing)) } : null,
     createdAt: iso(workspace.createdAt),
     updatedAt: iso(workspace.updatedAt),
     deletedAt: workspace.state === "deleted" ? iso(workspace.updatedAt) : null,

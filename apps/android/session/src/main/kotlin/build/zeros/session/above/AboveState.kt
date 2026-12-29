@@ -11,6 +11,7 @@ import build.zeros.core.asks.Form
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.Question
 import build.zeros.core.asks.WaitingAsk
+import build.zeros.core.changes.Wakefulness
 import build.zeros.core.send.SendProblem
 import build.zeros.core.send.SendState
 import build.zeros.core.send.StopNotice
@@ -111,7 +112,10 @@ internal enum class AboveCard {
 internal const val MOST_CARDS = 2
 
 /** The cards for this. When there are more than [MOST_CARDS], what the person has to do something about comes first. */
-internal fun DeskState.cards(isNotSaved: Boolean): Set<AboveCard> {
+internal fun DeskState.cards(
+    isNotSaved: Boolean,
+    hasWakeRow: Boolean,
+): Set<AboveCard> {
     val urgency =
         buildMap {
             if (isNotSaved ||
@@ -122,7 +126,8 @@ internal fun DeskState.cards(isNotSaved: Boolean): Set<AboveCard> {
             if (asks.cards.isNotEmpty()) put(AboveCard.Asks, 1)
             if (send.stop == StopState.Unsure) put(AboveCard.NotSureIfStopped, 2)
             val trouble = trouble
-            if (trouble != null && trouble != Trouble.CloudIsOff && !send.says(trouble)) {
+            val isInRow = hasWakeRow && trouble is Trouble.DidNotStart
+            if (trouble != null && trouble != Trouble.CloudIsOff && !isInRow && !send.says(trouble)) {
                 put(AboveCard.Trouble, trouble.urgency)
             }
             if (send.rows.isNotEmpty()) put(AboveCard.Queue, if (send.rows.any { it.reason.isWrong }) 4 else 6)
@@ -132,6 +137,21 @@ internal fun DeskState.cards(isNotSaved: Boolean): Set<AboveCard> {
         .take(MOST_CARDS)
         .toSet()
 }
+
+/**
+ * Whether the row with [button] stands below the cards. A message that waits for the workspace says so itself, and its
+ * button wakes the workspace and sends it. So there is only ever one button, and one place that says what went wrong.
+ */
+internal fun DeskState.hasWakeRow(button: Wakefulness?): Boolean {
+    if (button == null || isCloudOff || send.rows.any { it.reason.isOfWorkspace }) return false
+    val trouble = trouble as? Trouble.DidNotStart ?: return true
+    return trouble.unsentId == null && (button == Wakefulness.Failed || button == Wakefulness.Closed)
+}
+
+private val WaitReason.isOfWorkspace: Boolean
+    get() =
+        this == WaitReason.Workspace ||
+            (this as? WaitReason.Problem)?.problem == SendProblem.WorkspaceDidNotStart
 
 private val Trouble.urgency: Int
     get() =

@@ -70,10 +70,12 @@ import {
   sidebarRowEndMark,
   sidebarRowLead,
   sidebarRowStatus,
+  sidebarStatusText,
   sidebarStatusDot,
 } from "./sidebar-workspace-row-meta";
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
 import { useAnyChatUnread, useRemoteWorkspaceUnread } from "../features/agent/chat-unread";
+import { useStatusNoteOf } from "../features/agent/chat-status-note";
 import { useAnyQueuedEdit } from "../features/agent/queued-edits";
 import { ComposerDraftIndicator } from "../features/agent/composer-draft-indicator";
 import {
@@ -359,6 +361,7 @@ export function SidebarWorkspaceRow({
   // An agent finished while its chat wasn't on screen (chat-unread.ts).
   const unread = useAnyChatUnread(chatIds);
   const editing = useAnyQueuedEdit(chatIds);
+  const note = useStatusNoteOf(chatIds, workspace.path);
   // Its chats usually aren't loaded here, so no chat id says it.
   const remoteUnread = useRemoteWorkspaceUnread(workspace.path);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
@@ -383,6 +386,7 @@ export function SidebarWorkspaceRow({
     compacting,
     editing,
     unread: unread || remoteUnread,
+    note,
   });
   const pulls = workspacePullRequests(workspace, islandKind);
   const updatedAt = workspaceUpdatedAt(workspace, activeAt);
@@ -392,7 +396,7 @@ export function SidebarWorkspaceRow({
   const dotLead = repositoryLead || (depth > 0 && sameProjectAsParent);
   const lead = sidebarRowLead({ archiving, working, dotLead, statusDot: !!statusDot, folder: localFolder, design: designWorkspace });
   const endMark = sidebarRowEndMark({ archiving, working, dotLead, statusDot: !!statusDot, folder: localFolder, design: designWorkspace });
-  const statusDotLabel = rowStatus && statusDot ? rowStatus.label : undefined;
+  const statusDotLabel = rowStatus && statusDot ? sidebarStatusText(rowStatus) : undefined;
   const leadMark =
     lead === "archiving" ? <ZerosSpinner size={16} label="Archiving workspace" />
     : lead === "working" ? <AgentActivityIndicator activity={activity} />

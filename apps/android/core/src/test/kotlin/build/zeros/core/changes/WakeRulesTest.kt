@@ -6,6 +6,7 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceResponse
 import build.zeros.core.WorkspaceState
 import build.zeros.core.link.LinkState
+import build.zeros.core.rooms.DetailsFailure
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -163,6 +164,68 @@ class WakeRulesTest {
             runCurrent()
 
             assertEquals(Wakefulness.Failed, sleep.button.value)
+        }
+
+    @Test
+    fun `the reason of the server stands there, asleep and failed, with and without the rules`() =
+        runTest {
+            for (until in listOf(null, "")) {
+                val phone = asleep(until)
+                phone.routes["recover"] = { phone.startingReply() }
+                val sleep = phone.sleep()
+                assertEquals(null, sleep.failure.value)
+
+                for (state in listOf(WorkspaceState.Stopped, WorkspaceState.Failed)) {
+                    phone.change { copy(state = ServerValue.Known(state), errorCode = "mcp_limit", recoverable = true) }
+                    assertEquals(DetailsFailure("mcp_limit", isRecoverable = true), sleep.failure.value, "$state")
+                    assertEquals(Wakefulness.Failed.takeIf { until != null }, sleep.button.value, "$state")
+                }
+                sleep.start()
+                runCurrent()
+                assertEquals(null, sleep.failure.value, "not while it starts")
+            }
+        }
+
+    @Test
+    fun `whoever can't start it again reads why, without a button`() =
+        runTest {
+            val phone = asleep("")
+            val sleep = phone.sleep()
+
+            phone.change { copy(state = ServerValue.Known(WorkspaceState.Failed), errorCode = "sandbox_missing") }
+            assertEquals(DetailsFailure("sandbox_missing", isRecoverable = false), sleep.failure.value)
+            assertEquals(Wakefulness.Closed, sleep.button.value)
+
+            phone.change { copy(archivedAt = LATER) }
+            assertEquals(null to null, sleep.failure.value to sleep.button.value)
+            phone.change { copy(archivedAt = null, readOnly = true) }
+            assertEquals(null to null, sleep.failure.value to sleep.button.value)
+        }
+
+    @Test
+    fun `trouble with the connection while it ran is no failed start`() =
+        runTest {
+            val phone = asleep("")
+            val sleep = phone.sleep()
+
+            phone.change { copy(errorCode = "live_connection_unavailable") }
+
+            assertEquals(null to Wakefulness.Asleep, sleep.failure.value to sleep.button.value)
+        }
+
+    @Test
+    fun `using the field still wakes it until the time, also with an older reason`() =
+        runTest {
+            val phone = asleep(TEN)
+            phone.routes["start"] = { phone.startingReply() }
+            phone.change { copy(errorCode = "worker_boot_timeout") }
+            val sleep = phone.sleep()
+            assertEquals(Wakefulness.Failed, sleep.button.value)
+
+            sleep.use()
+            runCurrent()
+
+            assertEquals(listOf("start"), phone.posted.map { it.first })
         }
 
     private fun TestScope.asleep(until: String?) =
