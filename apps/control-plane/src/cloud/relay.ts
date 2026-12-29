@@ -20,6 +20,7 @@ import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
 import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsAgentHandovers, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsMcpFormFields, workerSupportsContextCompact, workerSupportsSetupRerun, workerSupportsCutRevision, workerSupportsMergePreview, workerSupportsInteractionResults, workerSupportsFileSizes, workerSupportsAttachmentResume, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
+import { addressForgotten } from "./worker-reroute.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { WorkerDialBackoff } from "./worker-dial-backoff.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
@@ -59,9 +60,6 @@ const CONNECT_WINDOW_MS = 60_000;
 const BACKOFF_REASONS = new Set<WorkerConnectionFailure["reason"]>(["gateway", "server_unavailable", "refused", "transport", "timeout"]);
 /** Gateway refusals in one connect before its route is asked for again. */
 const REROUTE_AFTER_GATEWAY_FAILURES = 3;
-/** What a stored route may answer when the gateway no longer knows it or its key: Boat redirects some requests instead of
- * refusing them. A dial that hangs says the same. */
-const ROUTE_FORGOTTEN = new Set([301, 302, 303, 307, 308, 401, 403, 404]);
 /** A connect that keeps a route between dials reads it again after a failed dial once this has passed since its last
  * read, so a workspace that began stopping, or a boot that was replaced, is not dialed for the rest of the window. The
  * interval doubles with each such read, up to `ROUTE_REFRESH_MAX_MS`: a worker failing fast for a whole window costs a
@@ -832,8 +830,7 @@ export class CloudV2Relay implements PromptReceiptSink {
               // Once per connect window, after a few gateway refusals (about a second), well inside live recovery's
               // first window: the route is asked for again, and the next attempt reads and dials what came back. A stored
               // route that is refused or hangs is asked for at once, in the same once.
-              const forgotten = this.deps.rerouteStored === true && !room.stops.size &&
-                (error.reason === "timeout" || error.status !== undefined && ROUTE_FORGOTTEN.has(error.status));
+              const forgotten = this.deps.rerouteStored === true && !room.stops.size && addressForgotten(error);
               if ((forgotten || error.reason === "gateway" && gatewayFailures >= REROUTE_AFTER_GATEWAY_FAILURES) && !reroutes && this.deps.reroute
                   && route.workspace.state === "running") {
                 reroutes++;

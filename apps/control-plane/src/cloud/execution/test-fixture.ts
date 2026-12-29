@@ -28,6 +28,8 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   workerEventScheduling?: boolean;
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED. */
   silentWorkerStop?: boolean;
+  /** CLOUD_V2_FILE_LINKS, with connected computers. */
+  fileLinks?: boolean;
   /** CLOUD_V2_FAST_WAKE_ENABLED. */
   fastWake?: boolean;
   /** Let the builder make Zeros's shared base (one builder machine): off by default, so a suite's Boat calls are its own. */
@@ -43,7 +45,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
   const preview = options.preview && { kind: "preview" as const, slot: "zd-1", id: "ab12cd34", lease: "0123456789ab", commit: "a".repeat(40) };
   const config = {
     github: null, deploymentChannel: options.deploymentChannel ?? (preview ? "development" : "alpha"), ...(preview ? { development: preview } : {}), ...(options.workerEventScheduling ? { workerEventScheduling: true } : {}), inviteLinkBase: "https://app.example.test/invite",
-    cloudAgentCredentials: { settingsSecretKeyV1: keys.keys[1] }, ...(options.agentHandovers && !options.noComputers ? { remoteMachines: { secrets: [{ sequence: 1, secret: Buffer.alloc(32, 29) }] } } : {}),
+    cloudAgentCredentials: { settingsSecretKeyV1: keys.keys[1] }, ...((options.agentHandovers || options.fileLinks) && !options.noComputers ? { remoteMachines: { secrets: [{ sequence: 1, secret: Buffer.alloc(32, 29) }] } } : {}),
     cloudV2: { boat: preview ? { preview: { id: preview.id, proof: "c".repeat(64) } } : { apiKey: "synthetic-boat-credential" },
       apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test", promptOutbox: options.preview?.promptDelivery ?? true,
       ...(options.actingUserDefault === undefined ? {} : { actingUserDefault: options.actingUserDefault }),
@@ -54,6 +56,7 @@ export async function executionFixture(pool: pg.Pool, options: { cliMirrors?: bo
       ...(options.botsEnabled ? { botsEnabled: true } : {}),
       ...(options.silentWorkerStop ? { silentWorkerStop: true } : {}),
       ...(options.fastWake ? { fastWake: true } : {}),
+      ...(options.fileLinks ? { fileLinks: true } : {}),
       ...(options.historyGzip ? { historyGzip: true } : {}),
       ...(options.agentHandovers ? { agentHandovers: true } : {}), ...(options.agentHandoverResults === undefined ? {} : { agentHandoverResults: options.agentHandoverResults }),
       ...(options.environmentReloadQuiet ? { environmentReloadQuiet: true } : {}),

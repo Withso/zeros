@@ -31,6 +31,10 @@ export type FileLinkPassDeps = {
   /** The workspace's current worker route (cloud/composition.ts workerRoute), or null. */
   route(workspaceId: string): Promise<WorkerRoute | null>;
   dial: FileLinkDial;
+  /** Asks the machine provider for an address that refused the dial, and keeps another one for the next pass
+   * (worker-reroute.ts workerRouteQuestion). While nobody has the app open, nothing else asks. Only with
+   * CLOUD_V2_FAST_WAKE_ENABLED, whose wakes trust a stored address. */
+  confirm?(route: WorkerRoute): Promise<unknown>;
   mintLink(workspaceId: string, bootId: string, claims: { userId: string; linkId: string; role: FileLinkRole; accessEpoch: string;
     pathsSha256: string; repository: FileLinkSide["repository"] }): string;
   logger?: Pick<Console, "warn">;
@@ -99,6 +103,8 @@ export class CloudFileLinkPasses {
       const signal = AbortSignal.timeout(this.settings.passMs);
       const dialed = await Promise.allSettled(routes.map(route => this.deps.dial(route, signal)));
       for (const result of dialed) if (result.status === "fulfilled") connections.push(result.value);
+      await Promise.all(dialed.map((result, index) => result.status === "rejected" && result.reason instanceof FileLinkTransient && result.reason.address
+        ? this.deps.confirm?.(routes[index]!) : undefined));
       for (const result of dialed) if (result.status === "rejected") throw result.reason;
       const [source, destination] = connections as [FileLinkConnection, FileLinkConnection];
       const unsupported = (end: FileLinkRole) => store.finish(id, passId, { waiting: "worker_unsupported", waitingEnd: end, failures: link.failures, nextMs: this.settings.laterMs, passed: false });
