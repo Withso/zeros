@@ -8,7 +8,7 @@ export type Repository = { id: string; bases: string[]; branches: [string, strin
   objects: string[] };
 export type Omission = { repository: string; tree: string; path: string; reason: "file_limit" | "workspace_limit" | "unsafe" | "drive" | "dependency" };
 export type Payload = { type: string; bytes: Buffer };
-export type SmallBackup = { version: 2; project: { path: string; oid: string }[]; repositories: Repository[]; omitted: Omission[]; data: Map<string, Payload>; fingerprint: string };
+export type SmallBackup = { version: 2; project: { path: string; oid: string }[]; repositories: Repository[]; omitted: Omission[]; data: Map<string, Payload>; fingerprint: string; packed: Buffer };
 
 export const FILE_LIMIT = 5_000_000, WORKSPACE_LIMIT = 20_000_000;
 export const drive = (path: string) => /(?:^|\/)\.context\/drive(?:-private)?(?:\/|$)/.test(path);

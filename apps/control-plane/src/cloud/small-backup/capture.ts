@@ -34,7 +34,7 @@ async function collect({ items, shared }: Survey, signal: AbortSignal, limit: nu
   }
   const repositories: Repository[] = [];
   const contexts = items.map(({ source, branches, stashes, trees }) => {
-    const repo: Repository = { id: source.id, bases: source.bases, trees: [], branches: [], stashes: [], objects: [] };
+    const repo: Repository = { id: source.id, bases: [...source.bases], trees: [], branches: [], stashes: [], objects: [] };
     repositories.push(repo);
     const run = git(source.root, signal);
     const objects = new Set<string>();
@@ -104,7 +104,7 @@ async function collect({ items, shared }: Survey, signal: AbortSignal, limit: nu
   const manifest = { version: 2 as const, project, repositories, omitted };
   const header = Buffer.from(JSON.stringify({ ...manifest, parts: [...contents.data].map(([id, p]) => [id, p.type, p.bytes.length]) }) + "\n");
   const digest = createHash("sha256");
-  let size = 0;
+  const packed: Buffer[] = [];
   await pipeline(function* () {
     digest.update(header);
     yield header;
@@ -113,9 +113,9 @@ async function collect({ items, shared }: Survey, signal: AbortSignal, limit: nu
       yield part.bytes;
     }
   }, createGzip({ level: 1 }), async chunks => {
-    for await (const chunk of chunks) size += chunk.length;
+    for await (const chunk of chunks) packed.push(chunk);
   }, { signal });
-  return { save: { ...manifest, data: contents.data, fingerprint: digest.digest("hex") }, size };
+  return { ...manifest, data: contents.data, fingerprint: digest.digest("hex"), packed: Buffer.concat(packed) };
 }
 
 export async function captureSmallBackup(sources: Source[], { wake, projectRoot }: { wake?: AbortSignal; projectRoot?: string } = {}): Promise<SmallBackup> {
@@ -134,14 +134,14 @@ export async function captureSmallBackup(sources: Source[], { wake, projectRoot 
     for (let attempt = 0; attempt < 2; attempt++) {
       const before = await scan();
       let result = await collect(before, signal, WORKSPACE_LIMIT);
-      if (result.size > WORKSPACE_LIMIT) {
-        result = await collect(before, signal, WORKSPACE_LIMIT - (result.size - WORKSPACE_LIMIT) - 4096);
-        check(result.size <= WORKSPACE_LIMIT);
+      if (result.packed.length > WORKSPACE_LIMIT) {
+        result = await collect(before, signal, WORKSPACE_LIMIT - (result.packed.length - WORKSPACE_LIMIT) - 4096);
+        check(result.packed.length <= WORKSPACE_LIMIT);
       }
       if (isDeepStrictEqual(before, await scan())) {
         signal.throwIfAborted();
         check(performance.now() < deadline);
-        return result.save;
+        return result;
       }
     }
   } catch {

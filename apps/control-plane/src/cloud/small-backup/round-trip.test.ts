@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
+import type { SmallBackup } from "./format.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -5,6 +8,22 @@ import { fixture, git } from "./fixture.test-helper.js";
 import { captureSmallBackup } from "./capture.js";
 import { remember } from "./retention.js";
 import { restoreBranches, restoreEdits, restoreProjectFiles } from "./restore.js";
+
+// Decode only this fixture's compressed bytes, so a missing manifest field
+// can't be masked by restoring from the original in-memory objects.
+function unpack({ packed, fingerprint }: SmallBackup): SmallBackup {
+  const bytes = gunzipSync(packed);
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(fingerprint);
+  let offset = bytes.indexOf(10) + 1;
+  const { parts, ...manifest } = JSON.parse(bytes.toString("utf8", 0, offset));
+  const data: SmallBackup["data"] = new Map();
+  for (const [id, type, length] of parts) {
+    data.set(id, { type, bytes: bytes.subarray(offset, offset + length) });
+    offset += length;
+  }
+  expect(offset).toBe(bytes.length);
+  return { ...manifest, packed, data, fingerprint };
+}
 
 it("recovers two independent indexes and working folders, other branches and the whole stash log", async () => {
   const { main, second, fresh, source } = fixture();
@@ -28,7 +47,7 @@ it("recovers two independent indexes and working folders, other branches and the
     writeFileSync(join(tree, ".context", "note"), value);
   }
   const before = git(main, "show-ref");
-  const save = await captureSmallBackup([source]);
+  const save = unpack(await captureSmallBackup([source]));
   expect(save.version).toBe(2);
   expect(save.omitted).toEqual([]);
   expect(git(main, "show-ref")).toBe(before);
@@ -60,7 +79,7 @@ it("preserves a paused rebase's original tip, conflict bytes and all three index
   expect(() => git(second, "rebase", "main")).toThrow();
   const stages = git(second, "ls-files", "--unmerged");
   expect(stages.split("\n")).toHaveLength(3);
-  const save = await captureSmallBackup([source]);
+  const save = unpack(await captureSmallBackup([source]));
   const target = fresh();
   const recovery = await restoreBranches(save, "repo", target);
   const branch = "recovered/detached-" + git(second, "rev-parse", "HEAD").slice(0, 12);
@@ -74,7 +93,7 @@ it("preserves a paused rebase's original tip, conflict bytes and all three index
 
 it("stops before changing a destination with a missing prerequisite or existing work", async () => {
   const { source, fresh, root } = fixture();
-  const save = await captureSmallBackup([source]);
+  const save = unpack(await captureSmallBackup([source]));
   git(root, "init", "-q", "missing");
   await expect(restoreBranches(save, "repo", join(root, "missing"))).rejects.toThrow("backup_git_failed");
   expect(git(join(root, "missing"), "branch", "--list")).toBe("");
@@ -141,4 +160,18 @@ it("keeps project files separate from identically named repository files and ign
   expect(readFileSync(join(output, ".context/note"), "utf8")).toBe("project");
   expect(readFileSync(join(output, ".env"), "utf8")).toBe("project-only");
   await expect(restoreProjectFiles(save, output)).rejects.toThrow();
+});
+
+it("can open both recovered branches in one clone once the first edit has been committed", async () => {
+  const { main, second, source, fresh } = fixture();
+  writeFileSync(join(main, "file"), "one");
+  writeFileSync(join(second, "file"), "two");
+  const target = fresh();
+  const restored = await restoreBranches(await captureSmallBackup([source]), "repo", target);
+  await restoreEdits(restored, "recovered/main");
+  expect(readFileSync(join(target, "file"), "utf8")).toBe("one");
+  git(target, "commit", "-qam", "first edit");
+  await restoreEdits(restored, "recovered/topic");
+  expect(readFileSync(join(target, "file"), "utf8")).toBe("two");
+  expect(git(target, "show", "recovered/main:file")).toBe("one");
 });
