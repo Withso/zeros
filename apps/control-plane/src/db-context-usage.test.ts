@@ -47,7 +47,7 @@ const ALLOWED: Record<string, string> = {
   "src/manage-cloud-execution.ts#manageCloudExecution": "Migration-owner CLI; sets the central transaction-local system/protocol context before accessing tables.",
   "src/manage-cloud-workspace-entitlement.ts#manageCloudWorkspaceEntitlement":
     "Operator CLI; sets app.system in its own transaction.",
-  "src/manage-staff.ts#manageStaffRole": "Operator CLI; sets app.system in its own transaction.",
+  "src/manage-staff.ts#staffTransaction": "Both staff operations set app.system before reading accounts in their shared transaction helper.",
   "src/manage-workos-provider-erasure.ts#inspectWorkOSProviderErasureReadiness":
     "Operator CLI; sets app.system in its own transaction.",
   "src/manage-workos-provider-erasure.ts#manageWorkOSProviderErasureEvidenceUnlocked":
