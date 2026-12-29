@@ -65,6 +65,7 @@ async function until(check: () => boolean, what: string, timeoutMs = 5_000) {
 }
 
 async function connected(options: {
+  fixedDirectoryClock?: boolean;
   timeoutMs?: number; expiresIn?: number; shared?: "enrolled" | "unenrolled"; registrations?: ConstructorParameters<typeof RemoteHostsService>[0]["registrations"];
   handouts?: (service: () => RemoteHostsService, now: () => number) => HandoutCarrier;
   github?: ConstructorParameters<typeof RemoteHostsService>[0]["github"];
@@ -87,7 +88,11 @@ async function connected(options: {
       execFileSync("git", ["init", "-q", repo]);
       new HostRepositories(deps.db, { profileRoot: dir, desktopRoots: [] }).approve("web", repo);
       const plane = await enroll(deps.db, { ...deps.identity, hostKey: deps.signer.publicKey }, []);
-      const directory = HostDirectory.open(deps)!;
+      // Match the app's frozen clock when a test compares deadlines a few milliseconds apart.
+      const at = Date.now();
+      const directory = HostDirectory.open(options.fixedDirectoryClock
+        ? { ...deps, clock: { wall: () => at, awake: () => 0 } }
+        : deps)!;
       register = async (controllerKey, caps, { project, ...machine } = {}) => {
         plane.publish({ machine: { ...plane.facts.machine, ...machine }, members: controllerKey === null ? [] : [{
           accountId: identity.account, name: "Arun", role: "member", trusted: true, fullTerminal: false, git: null,
@@ -507,7 +512,7 @@ describe("chats kept on this device", () => {
   it.each([true, false])("explains the host limit on a cold start with the deadline already passed (%s)", async passed => {
     const told = vi.spyOn(SavedHistory.prototype, "access");
     onTestFinished(() => told.mockRestore());
-    const world = await kept({ shared: "enrolled" }), { service, h, chat } = world;
+    const world = await kept({ fixedDirectoryClock: true, shared: "enrolled" }), { service, h, chat } = world;
     expect(await world.save()).toEqual({ ok: true });
     const end = h.clock.now + told.mock.lastCall![1].expiresInMs!;
     world.away.on = true;
@@ -613,7 +618,7 @@ describe("chats kept on this device", () => {
   it("says when a computer's limit passed, also after a restart, and takes it back when the computer answers", async () => {
     const told = vi.spyOn(SavedHistory.prototype, "access");
     onTestFinished(() => told.mockRestore());
-    const world = await kept({ shared: "enrolled", registrations: registrations() }), { service, h, emitted } = world;
+    const world = await kept({ fixedDirectoryClock: true, shared: "enrolled", registrations: registrations() }), { service, h, emitted } = world;
     const expired = (events: RemoteHostsEvent[]) => events.filter(event => event.kind === "hosts").at(-1)?.hosts[0]?.expired;
     await world.save();
     service.disconnect(OWNER, HOST);
