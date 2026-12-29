@@ -1,6 +1,6 @@
-import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { nativeInvoke } from "../../platform/runtime";
-import { isLoopbackUrl } from "../../shell/workbench/tabs/localhost-url";
+import { leadsToThisComputer } from "../../shell/workbench/tabs/localhost-url";
 
 /** Mirrors `BrowserPreviewWindowResult` in apps/desktop/electron/browser-preview-window.ts. */
 type NativeOpenWindowResult =
@@ -21,7 +21,7 @@ export type OpenBrowserWindowResult =
   | { ok: false; reason: string; message: string };
 
 export interface BrowserWindowAvailabilityInput {
-  /** Persisted workbench scope of the tab (a `cloud://…` key for cloud workspaces). */
+  /** Persisted workbench scope of the tab (`cloud://…` or `remote://…` for a workspace elsewhere). */
   scope?: string;
   /** The tab's logical URL, as shown in the address bar. */
   url: string;
@@ -44,7 +44,7 @@ export function browserWindowUnavailableReason(
   if (input.agentPreview || input.previewRuntimeActive) {
     return BROWSER_WINDOW_PREVIEW_UNSUPPORTED;
   }
-  if (isCloudWorkspace(input.scope ?? "") && isLoopbackUrl(input.url)) {
+  if (!workspacePreviewAvailable(input.scope ?? "") && leadsToThisComputer(input.url)) {
     return BROWSER_WINDOW_PREVIEW_UNSUPPORTED;
   }
   return null;
