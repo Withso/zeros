@@ -316,7 +316,7 @@ if (archiveLoss) {
   rows[0] = { ...rows[0]!, title: "boston" };
   const { registerShellTabsActions } = await import("../shell/shell-tabs-actions");
   registerShellTabsActions({
-    closeTabsForWorkspace: () => null, showTabNumber: () => false, goBack: () => false, leaveSettings: () => false,
+    closeTabsForWorkspace: () => null, showTabNumber: () => false, goBack: () => false, keepSettings: () => {}, leaveSettings: () => false,
     openWorkspace: row => {
       useWorkspaceStore.getState().dispatch({ type: "OPEN_WORKSPACE", folder: row.path, repoRoot: row.repoRoot, chatId: chats[0]!.id });
       return true;

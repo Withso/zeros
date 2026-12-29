@@ -6,7 +6,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Me } from "../../team/control-plane";
 import { cloudWorkspaceAccountAccess } from "../../team/cloud-workspace-account-access";
-import { isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceKey, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { isSubmittedComposerDocument, sendClearsChatDraft } from "../composer-submission";
 import { deliverReply } from "../chat-selection";
 import * as lifecycle from "../session-reload-lifecycle";
@@ -154,6 +154,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
   const clear = vi.fn(() => { current = { ...draft, displayText: "", attachments: [], segments: [], json: {} }; });
   const dispatch = vi.fn(), localSend = vi.fn(async () => {}), cloudError = vi.fn();
   const composer: any = { ...lifecycle, getFollowUpBehavior, hasDesignFrameAttachmentSelection, chatId: "chat", readOnly: false, cloudComputerV2: cloud, chatThread: workspace.chats[0], workspaceProvisioning: false,
+    sleepRules: cloud, cloudWorkspaceKey, sentCloudDraft: vi.fn(),
     session: { transcriptState: resident ? "resident" : "loading", status: "reconnecting", agentId: "codex", startSession: vi.fn(async () => {}),
       sendPrompt: cloud ? (...args: unknown[]) => provider.actions.sendPrompt("chat", ...args.slice(0, 5), undefined, args[5], args[6], args[7], args[8], args[9]) : localSend },
     agentSessions: { getSendGeneration: () => cancellation }, cloudWorkspaceDocument: () => doc, parseCloudWorkspaceKey, isCloudWorkspace,
@@ -184,6 +185,14 @@ function harness(cloud = true, status = "stopped", resident = true) {
 }
 
 describe("cloud composer readiness queue", () => {
+  it.each([true, false])("releases the sent draft once when sleep rules are enabled (%s)", async enabled => {
+    const h = harness();
+    h.composer.sleepRules = enabled;
+    await h.send();
+    expect(h.composer.sentCloudDraft).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    if (enabled) expect(h.composer.sentCloudDraft).toHaveBeenCalledWith(h.composer.chatThread.folder, "chat");
+  });
+
   it("never prepares frame context or sends when the editor is empty", async () => {
     const h = harness(false, "ready");
     h.type(" ");

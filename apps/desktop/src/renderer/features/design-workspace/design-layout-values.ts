@@ -240,12 +240,16 @@ export function cssSize(
   details: DesignRuntimeNodeDetails,
   axis: DesignLayoutAxis,
   size: number,
+  /** Never smaller than what is drawn: a label a fraction too narrow breaks
+   * onto a second line. */
+  exact = false,
 ): string {
   const edges =
     style(details, "box-sizing") === "border-box"
       ? 0
       : AXES[axis].edges.reduce((sum, edge) => sum + numeric(details, edge), 0);
-  return px(Math.max(0, size - edges));
+  const inside = Math.max(0, size - edges);
+  return exact ? `${Math.max(0, Math.ceil(inside * 100 - 0.01)) / 100}px` : px(inside);
 }
 
 function ownRotation(details: DesignRuntimeNodeDetails): number {

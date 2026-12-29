@@ -13,7 +13,7 @@ vi.mock("../state/design-workspace-cache", () => ({
   hasPendingDesignEdits: () => false,
 }));
 
-import { readOpenedDesignFrame, useDesignFramesToRead } from "../state/design-frame-roots";
+import { readOpenedDesignFrame, useDesignFramesToRead, whileDesignFrameOpen } from "../state/design-frame-roots";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -22,6 +22,7 @@ describe("a frame that opens to be read", () => {
   beforeEach(() => {
     const runtime = new Promise((resolve) => { opened = resolve; });
     mocks.waitForDesignFrameRuntime.mockReset().mockReturnValue(runtime);
+    mocks.designFrameRuntime.mockReset().mockReturnValue(null);
   });
 
   it("stays open until everybody who reads from it is done", async () => {
@@ -55,6 +56,28 @@ describe("a frame that opens to be read", () => {
       let current = true;
       mocks.waitForDesignFrameRuntime.mockImplementation(async () => { current = false; return null; });
       await expect(readOpenedDesignFrame("workspace", "home.html", () => current, async () => "read")).resolves.toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("runs what needs it open once, closed when it takes too long, and not at all when nobody waits", async () => {
+    vi.useFakeTimers();
+    try {
+      const act = vi.fn(async () => {});
+      mocks.waitForDesignFrameRuntime.mockResolvedValue({});
+      const read = whileDesignFrameOpen("workspace", "home.html", () => true, act);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await read;
+      expect(act).toHaveBeenCalledTimes(1);
+      mocks.waitForDesignFrameRuntime.mockImplementation(async () => { await vi.advanceTimersByTimeAsync(1_000); return null; });
+      await whileDesignFrameOpen("workspace", "home.html", () => true, act);
+      expect(act).toHaveBeenCalledTimes(2);
+      await whileDesignFrameOpen("workspace", "home.html", () => false, act);
+      expect(act).toHaveBeenCalledTimes(2);
+      mocks.designFrameRuntime.mockReturnValue({});
+      mocks.waitForDesignFrameRuntime.mockClear();
+      await whileDesignFrameOpen("workspace", "home.html", () => true, act);
+      expect(act).toHaveBeenCalledTimes(3);
+      expect(mocks.waitForDesignFrameRuntime).not.toHaveBeenCalled();
     } finally { vi.useRealTimers(); }
   });
 });

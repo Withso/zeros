@@ -1057,7 +1057,7 @@ describe("the Archived toast", () => {
   // Every manual archive says so, with Undo, whether or not it had a tab.
   it("offers Undo after a manual archive, which restores the archived row and reopens the open workspace", async () => {
     const reopenTabs = vi.fn();
-    registerShellTabsActions({ closeTabsForWorkspace: () => reopenTabs, showTabNumber: () => false, goBack: () => false, openWorkspace: () => false, leaveSettings: () => false });
+    registerShellTabsActions({ closeTabsForWorkspace: () => reopenTabs, showTabNumber: () => false, goBack: () => false, openWorkspace: () => false, keepSettings: () => {}, leaveSettings: () => false });
     vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
     vi.mocked(workspaceRestore).mockResolvedValueOnce(restored());
     await archiveWorkspaceWithFeedback(target, dispatch);
@@ -1074,7 +1074,7 @@ describe("the Archived toast", () => {
 
   it("offers Undo without a tab and leaves the view where it is for a workspace that was not open", async () => {
     const openWorkspace = vi.fn(() => true);
-    registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber: () => false, goBack: () => false, openWorkspace, leaveSettings: () => false });
+    registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber: () => false, goBack: () => false, openWorkspace, keepSettings: () => {}, leaveSettings: () => false });
     vi.mocked(workspaceArchive).mockResolvedValueOnce(result(left));
     vi.mocked(workspaceRestore).mockResolvedValueOnce({ ...restored(), workspace: left });
     await archiveWorkspaceWithFeedback(left, dispatch);
@@ -1137,7 +1137,7 @@ describe("an archive that ends with the workspace live", () => {
   }
   beforeEach(() => {
     vi.mocked(toast.isShown).mockReturnValue(true);
-    registerShellTabsActions({ closeTabsForWorkspace: () => reopenTabs, showTabNumber: () => false, goBack: () => false, openWorkspace, leaveSettings: () => false });
+    registerShellTabsActions({ closeTabsForWorkspace: () => reopenTabs, showTabNumber: () => false, goBack: () => false, openWorkspace, keepSettings: () => {}, leaveSettings: () => false });
   });
   afterEach(() => {
     vi.mocked(toast.isShown).mockReturnValue(false);
@@ -1190,7 +1190,7 @@ describe("an archive that ends with the workspace live", () => {
   });
 
   it("opens a workspace that had no tab again", async () => {
-    registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber: () => false, goBack: () => false, openWorkspace, leaveSettings: () => false });
+    registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber: () => false, goBack: () => false, openWorkspace, keepSettings: () => {}, leaveSettings: () => false });
     await refused(submodules());
     expect(openWorkspace).toHaveBeenCalledExactlyOnceWith(target);
   });

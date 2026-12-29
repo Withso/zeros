@@ -88,6 +88,14 @@ it("knows the rules of a linked stylesheet from the layers they style", async ()
   expect(await kept("", ["b"], known)).toEqual({ b: { color: "red" } });
 });
 
+it("leaves alone what the wrap itself sets on a layer, part by part", async () => {
+  const child = ".row > .item", steps: DesignOperation[] = [...wrap("row", ["a"]),
+    { ...at, type: "node.set-styles", nodeId: "a", styles: { gap: "0px" }, scope: "inline", responsiveContext: "base", stateContext: "default" }];
+  const layer = node("a", { "column-gap": { value: "9px", selector: child }, color: { value: "red", selector: child } });
+  expect(await designKeepLookOperations(page(`${child}{column-gap:9px;color:red}`, items), steps, "wrapper", [layer], async () => null))
+    .toEqual([expect.objectContaining({ nodeId: "a", styles: { color: "red" } })]);
+});
+
 it("refuses more layers than one step can hold", async () => {
   const many = Array.from({ length: 300 }, (_, index) => `n${index}`);
   await expect(designKeepLookOperations(page(".row > .item{color:red}", many.map((id) => `<p data-oid="${id}" class="item"></p>`).join("")), wrap("row", ["n0"]).slice(0, 2).concat(wrap("row", many).slice(2)), "wrapper",

@@ -61,6 +61,9 @@ import { copyWorkspacePushTarget, setWorkspacePushTarget, workspacePushTarget } 
 import { isRepo, readOriginUrl, repoSlugFromOriginUrl } from "./repo";
 import {
   beginWorkspaceLifecycle,
+  branchConflict,
+  checkBranchReservation,
+  writeWorkspaceBranch,
   clearWorkspaceLifecycle,
   deleteWorkspaceRow,
   finishWorkspaceLifecycle,
@@ -127,7 +130,7 @@ import {
 } from "../settings/workspace-settings-backup";
 import { openZerosDb } from "../db/database";
 import { withSettingsTransaction } from "../settings/store";
-import { registeredRemovalRoot, moveRepoRoot, projectForRoot, isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db/projects";
+import { canonicalRepoRoot, workspaceRepoSlug, freeRepoSlug, registeredRemovalRoot, moveRepoRoot, projectForRoot, isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db/projects";
 import { getChat, rebindChatsFolder } from "../db/chats";
 import { deleteChatIfUnused, deleteReviewComments, hideChatsForErasure, workspaceChats } from "../db/chat-deletion";
 import {
@@ -1062,7 +1065,7 @@ function managedRepositoryDirectory(
     path.basename(repoRoot),
     repoSlug,
   );
-  const normalizedRoot = path.resolve(repoRoot);
+  const normalizedRoot = canonicalRepoRoot(repoRoot);
   // One root for every workspace regardless of mode. Design is a reversible
   // MODE of a workspace (see git/design-mode.ts), not a species with its own
   // placement; designWorktreesRoot() survives only for rows created by
@@ -1072,7 +1075,7 @@ function managedRepositoryDirectory(
   // durable identity. A second same-basename repository registered later must
   // not make future workspaces jump from `<basename>/…` to `<repoSlug>/…`.
   for (const workspace of listWorkspacesFromDb({ repoSlug })) {
-    if (path.resolve(workspace.repoRoot) !== normalizedRoot) continue;
+    if (canonicalRepoRoot(workspace.repoRoot) !== normalizedRoot) continue;
     // An adopted checkout is external placement, not a naming decision for
     // future Zeros-owned folders.
     if (isAdoptedWorkspace(workspace.id)) continue;
@@ -1099,7 +1102,7 @@ function managedRepositoryDirectory(
   ]);
   const collides = [...ownerRoots].some(
     (knownRoot) =>
-      path.resolve(knownRoot).toLocaleLowerCase() !==
+      canonicalRepoRoot(knownRoot).toLocaleLowerCase() !==
         normalizedRoot.toLocaleLowerCase() &&
       workspaceDirectorySegment(
         path.basename(knownRoot),
@@ -1175,10 +1178,8 @@ export function managedWorkspacePath(
  *  never arrives) must not hold a name out of the pool forever. The TTL is far
  *  longer than any real prepare→create gap, so it only ever collects garbage.
  *
- *  Keyed `<repoSlug>\u0000<lowercased display name>` — reservations are
- *  per-repo, exactly like the DB constraint. NUL is an unambiguous separator:
- *  it cannot occur in a repo slug (validated /^[a-z0-9][a-z0-9-]*$/) or in a
- *  branch name, so no pair of inputs can produce the same key.
+ *  Keyed by repository folder and lowercased display name. Neither a path
+ *  nor a branch name can contain the NUL separator.
  *
  *  Written as the ESCAPE `\u0000`, not a literal NUL byte. It was a literal
  *  until 2026-07-29, which made this whole 3.5k-line file read as binary:
@@ -1187,16 +1188,16 @@ export function managedWorkspacePath(
 const preparedNameReservations = new Map<string, number>();
 const PREPARED_NAME_TTL_MS = 10 * 60_000;
 
-function reservationKey(repoSlug: string, name: string): string {
-  return `${repoSlug}\u0000${name.toLowerCase()}`;
+function reservationKey(repoRoot: string, name: string): string {
+  return `${canonicalRepoRoot(repoRoot)}\u0000${name.toLowerCase()}`;
 }
 
 /** Atomically claim a prepared name after the allocator's async snapshot.
  * Concurrent prepares may all select the same candidate before any of them
  * reaches this synchronous compare-and-set; exactly one wins and the others
  * retry against the now-visible reservation. */
-function tryReservePreparedName(repoSlug: string, branch: string): boolean {
-  const key = reservationKey(repoSlug, branchDisplayName(branch));
+function tryReservePreparedName(repoRoot: string, branch: string): boolean {
+  const key = reservationKey(repoRoot, branchDisplayName(branch));
   const now = Date.now();
   const currentExpiry = preparedNameReservations.get(key);
   if (currentExpiry != null && currentExpiry > now) return false;
@@ -1205,15 +1206,15 @@ function tryReservePreparedName(repoSlug: string, branch: string): boolean {
 }
 
 /** Called once a DB row owns the name — the row is now the reservation. */
-function releasePreparedName(repoSlug: string, branch: string): void {
+function releasePreparedName(repoRoot: string, branch: string): void {
   preparedNameReservations.delete(
-    reservationKey(repoSlug, branchDisplayName(branch)),
+    reservationKey(repoRoot, branchDisplayName(branch)),
   );
 }
 
-function activePreparedNames(repoSlug: string): string[] {
+function activePreparedNames(repoRoot: string): string[] {
   const now = Date.now();
-  const prefix = `${repoSlug}\u0000`;
+  const prefix = `${canonicalRepoRoot(repoRoot)}\u0000`;
   const out: string[] = [];
   for (const [key, expiresAt] of preparedNameReservations) {
     if (expiresAt <= now) {
@@ -1254,10 +1255,10 @@ async function collectUsedWorkspaceNames(
 }> {
   const used = new Set<string>();
   const branches = new Set<string>();
-  for (const branch of listWorkspaceBranches(repoSlug)) {
+  for (const branch of listWorkspaceBranches(repoRoot)) {
     used.add(branchDisplayName(branch).toLowerCase());
   }
-  for (const name of activePreparedNames(repoSlug)) used.add(name);
+  for (const name of activePreparedNames(repoRoot)) used.add(name);
   // Refs. A failure here (corrupt repo, git missing) must not block creation:
   // the DB and filesystem checks still apply, and `git worktree add -b` is the
   // final authority — it refuses to clobber an existing branch.
@@ -1654,13 +1655,8 @@ export async function prepareWorkspaceCreate(input: {
   }
   // Unborn checkouts must prove a usable base before the renderer navigates.
   if (!(await refExists(input.repoRoot, "HEAD"))) await resolveWorktreeBase(input);
-  let repoSlug: string;
-  if (input.repoSlug) {
-    repoSlug = input.repoSlug;
-  } else {
-    const origin = await readOriginUrl(input.repoRoot);
-    repoSlug = repoSlugFromOriginUrl(origin);
-  }
+  const repoSlug = workspaceRepoSlug(input.repoRoot, input.repoSlug ||
+    projectForRoot(input.repoRoot)?.repoSlug || repoSlugFromOriginUrl(await readOriginUrl(input.repoRoot)));
   if (!/^[a-z0-9][a-z0-9-]*$/.test(repoSlug) || repoSlug.includes("..")) {
     throw new GitError({
       code: "VALIDATION_FAILED",
@@ -1701,13 +1697,13 @@ export async function prepareWorkspaceCreate(input: {
       candidate,
     );
     if (
-      !getWorkspaceByBranch(repoSlug, candidate) &&
+      !getWorkspaceByBranch(input.repoRoot, candidate) &&
       !(await refExists(input.repoRoot, `refs/heads/${candidate}`)) &&
       !existsSync(candidatePath)
     ) {
       // Everything above can overlap with another prepare. Claim only after
       // the final await, with no yield between this check and the map write.
-      if (!tryReservePreparedName(repoSlug, candidate)) continue;
+      if (!tryReservePreparedName(input.repoRoot, candidate)) continue;
       branch = candidate;
       workspacePath = candidatePath;
       // Hold the name until create inserts a row for it, so a second prepare
@@ -1814,16 +1810,9 @@ async function createWorkspaceInner(
       message: NO_COMMITS_MESSAGE,
     });
   }
-  // Derive repoSlug. If caller passed one, trust it; otherwise derive
-  // from origin URL. Mismatch would silently fragment worktrees on disk,
-  // so we don't auto-correct.
-  let repoSlug: string;
-  if (input.repoSlug) {
-    repoSlug = input.repoSlug;
-  } else {
-    const origin = await readOriginUrl(input.repoRoot);
-    repoSlug = repoSlugFromOriginUrl(origin);
-  }
+  const proposed = input.repoSlug || projectForRoot(input.repoRoot)?.repoSlug ||
+    repoSlugFromOriginUrl(await readOriginUrl(input.repoRoot));
+  const repoSlug = input.placement === "cloud" || automationOff ? proposed : workspaceRepoSlug(input.repoRoot, proposed);
   // repoSlug is joined into worktreesRoot(). A caller-supplied
   // "../../etc" (relay forwards it raw) would escape. Constrain to the same
   // shape repoSlugFromOriginUrl emits (lowercase alnum + hyphen) — rejecting
@@ -1900,7 +1889,7 @@ async function createWorkspaceInner(
   // Sanity: branch should be unique. The 4-char hex suffix means a
   // collision is ~1/65k per adj-noun pair — vanishingly rare, but
   // we'd rather catch it early than fail mid-`git worktree add`.
-  if (getWorkspaceByBranch(repoSlug, branch)) {
+  if (getWorkspaceByBranch(input.repoRoot, branch)) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
       message: `Generated branch ${branch} collides with an existing workspace. Retry.`,
@@ -1962,7 +1951,7 @@ async function createWorkspaceInner(
       message: "Cloud workspace copy identity was created concurrently",
     });
   }
-  if (getWorkspaceByBranch(repoSlug, branch)) {
+  if (getWorkspaceByBranch(input.repoRoot, branch)) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
       message: `Branch ${branch} was registered concurrently. Create again for a fresh name.`,
@@ -1986,7 +1975,7 @@ async function createWorkspaceInner(
     placement,
     number,
     title: null,
-    repoSlug,
+    repoSlug: placement === "cloud" || automationOff ? repoSlug : workspaceRepoSlug(input.repoRoot, repoSlug),
     repoRoot: input.repoRoot,
     branch,
     baseBranch,
@@ -2055,7 +2044,7 @@ async function createWorkspaceInner(
   // The row now owns the name; the in-memory hold is redundant. Released here
   // rather than in a finally: if this create fails later, rollback deletes the
   // row, and the TTL returns the name to the pool on its own.
-  releasePreparedName(repoSlug, branch);
+  releasePreparedName(input.repoRoot, branch);
 
   // Create the branch as its own atomic Git step. This proves ownership before
   // rollback is ever allowed to delete it: `worktree add -b` can fail because
@@ -4041,10 +4030,10 @@ async function firstFreeBranchName(
   branch: string,
 ): Promise<string> {
   const base = `${branch}-restored`;
-  if (!(await refExists(repoRoot, `refs/heads/${base}`))) return base;
+  if (!getWorkspaceByBranch(repoRoot, base) && !(await refExists(repoRoot, `refs/heads/${base}`))) return base;
   for (let n = 2; n < 100; n++) {
     const candidate = `${base}-${n}`;
-    if (!(await refExists(repoRoot, `refs/heads/${candidate}`)))
+    if (!getWorkspaceByBranch(repoRoot, candidate) && !(await refExists(repoRoot, `refs/heads/${candidate}`)))
       return candidate;
   }
   throw new GitError({
@@ -4361,7 +4350,16 @@ function publishMovedRepository(oldRoot: string, root: string, rows: Workspace[]
     const project = moveRepoRoot(oldRoot, root, rows[0].repoSlug);
     const update = openZerosDb().prepare("UPDATE workspaces SET repo_root = ?, repo_slug = ? WHERE id = ? AND repo_root = ?");
     for (const ws of rows) {
-      if (update.run(root, project.repoSlug || ws.repoSlug, ws.id, ws.repoRoot).changes !== 1)
+      // Only the live checkout needs the project's slug. An archive can
+      // retain a separate reservation until it is restored on a free branch.
+      let slug = project.repoSlug || ws.repoSlug;
+      const owner = getWorkspaceByBranch(root, ws.branch, ws.id);
+      if (owner && owner.repoSlug === slug) {
+        if (ws.archivedAt != null) slug = freeRepoSlug(slug);
+        else if (owner.archivedAt != null)
+          openZerosDb().prepare("UPDATE workspaces SET repo_slug = ? WHERE id = ?").run(freeRepoSlug(slug), owner.id);
+      }
+      if (writeWorkspaceBranch(ws.branch, () => update.run(root, slug, ws.id, ws.repoRoot)).changes !== 1)
         throw new Error("Workspace changed during repository repair");
       // Keep the first archive key across moves, in the same commit as the row.
       // The optional copy must never hold up checkout recovery.
@@ -4431,6 +4429,17 @@ async function reconnectRepositoryInner(
     if (!workspacePathIsAbsent(old)) return different;
     verified = true;
     repairingRepositories.add(newKey);
+    // Git may have switched branches externally. Check the saved claims
+    // before changing any pointer, including those of sibling worktrees.
+    if (!returning) {
+      const slug = projectForRoot(root)?.repoSlug;
+      for (const ws of rows) {
+        if (ws.archivedAt != null) continue;
+        const owner = getWorkspaceByBranch(root, ws.branch, ws.id);
+        if (owner && owner.archivedAt == null) throw branchConflict(ws.branch);
+        if (slug && owner?.repoSlug !== slug) checkBranchReservation(slug, ws.branch, ws.id);
+      }
+    }
     for (const pointer of changes) await replaceMovedPointer(pointer);
     const project = returning ? projectForRoot(root)! : publishMovedRepository(old, root, rows);
     for (const ws of rows) refreshWorktreeSeed(ws.id);
@@ -4816,7 +4825,11 @@ async function restoreWorkspaceInner(
     }
     targetBranch = ws.branch;
     createFrom = null;
-    if (!(await refExists(ws.repoRoot, `refs/heads/${ws.branch}`))) {
+    const other = getWorkspaceByBranch(ws.repoRoot, ws.branch, ws.id);
+    if (other) {
+      targetBranch = await firstFreeBranchName(ws.repoRoot, ws.branch);
+      createFrom = (await resolveRestoreAnchor(ws)).ref;
+    } else if (!(await refExists(ws.repoRoot, `refs/heads/${ws.branch}`))) {
       const anchor = await resolveRestoreAnchor(ws);
       createFrom = anchor.ref;
       adaptations.push(
@@ -4829,6 +4842,7 @@ async function restoreWorkspaceInner(
         `Branch "${ws.branch}" was checked out in another workspace, so this one was restored on a new branch "${targetBranch}".`,
       );
     }
+    checkBranchReservation(projectForRoot(ws.repoRoot)?.repoSlug || ws.repoSlug, targetBranch, ws.id);
     journal = {
       workspaceId,
       operation: "restore",
@@ -5178,6 +5192,7 @@ async function restoreWorkspaceInner(
       // Preserve the lifecycle `status` the workspace had before archiving —
       // restore is the exact inverse of archive. Clearing `archivedAt` alone
       // un-archives it (back onto the Dashboard, out of History).
+      repoSlug: projectForRoot(ws.repoRoot)?.repoSlug || ws.repoSlug,
       archivedAt: null,
       stashRef: null,
       archivedHead: journal.archivedHead ?? ws.archivedHead ?? null,
@@ -5586,7 +5601,7 @@ async function deleteWorkspaceInner(
     }
     updateWorkspaceLifecyclePhase(ws.id, "worktree-removed");
   }
-  if (journal.includeBranch && hasManagedWorkspaceLocation(ws)) {
+  if (journal.includeBranch && hasManagedWorkspaceLocation(ws) && !getWorkspaceByBranch(ws.repoRoot, ws.branch, ws.id)) {
     // Branch cleanup is subordinate to deletion. A protected/locked branch
     // must not strand a live DB row whose directory was already removed.
     try {

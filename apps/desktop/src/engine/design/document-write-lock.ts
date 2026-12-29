@@ -30,6 +30,8 @@ export async function withDesignWorkspaceMutation<T>(
 export async function withDesignDocumentWrite<T>(
   workspacePath: string,
   run: () => Promise<T>,
+  /** An agent names the directory it writes to. It need not be the open one. */
+  options: { anyDirectory?: boolean } = {},
 ): Promise<T> {
   return withDesignWorkspaceMutation(workspacePath, async () => {
     assertLegacyDesignDraftWritable(workspacePath);
@@ -51,7 +53,7 @@ export async function withDesignDocumentWrite<T>(
         resolved.effective,
         designDirectoryNameFor(workspacePath),
       );
-      const selection = designDirectoryFromSettings(
+      const selection = !options.anyDirectory && designDirectoryFromSettings(
         workspacePath,
         resolved.effective,
         designDirectoryNameFor(workspacePath),

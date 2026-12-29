@@ -22,7 +22,7 @@ vi.mock("../dispatcher/create-section", () => ({ openCreateSection }));
 import { setActiveOrganizationSelection } from "../../features/team/active-team";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import type { Workspace } from "../../platform/git";
-import { closeShellTabsForWorkspace, leaveSettingsInShellTab } from "../shell-tabs-actions";
+import { closeShellTabsForWorkspace, keepSettingsInShellTab, leaveSettingsInShellTab } from "../shell-tabs-actions";
 import { closeActiveShellTab, connectShellTabs, getShellTabs, openNewShellTab, resetShellTabsForTests, showShellTab } from "../shell-tabs-store";
 import { SHELL_TABS_STORAGE_PREFIX } from "../shell-tabs-storage";
 import type { SidebarHistoryScope } from "../sidebar-navigation-history";
@@ -77,6 +77,83 @@ it("opens Create without a section where a new tab or the last one closed asks f
   closeActiveShellTab();
   expect(useWorkspaceStore.getState().activePage).toBe("create");
   expect(openCreateSection).toHaveBeenCalledExactlyOnceWith();
+});
+
+it.each(["empty", "dashboard", "customize"])("keeps Settings on a switch to %s and goes Back in that organization", (active) => {
+  stubStore.clear();
+  resetShellTabsForTests();
+  const layout = { sidebarCollapsed: false, workbenchCollapsed: false, conversationRatio: 0.6 };
+  const tabs = ["dashboard", "customize"].map(kind => ({ id: kind, destination: { kind }, layout }));
+  const key = SHELL_TABS_STORAGE_PREFIX + "destination";
+  if (active !== "empty") stubStore.set(key, JSON.stringify({ tabs, activeId: active }));
+  connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  for (let round = 0; round < 2; round++) {
+    setActiveOrganizationSelection("destination", false);
+    keepSettingsInShellTab();
+    // Even dispatching Settings again is a no-op.
+    dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+    expect(strip()).toEqual(active === "empty"
+      ? { kinds: ["settings"], active: 0 }
+      : { kinds: tabs.map(tab => tab.id === active ? "settings" : tab.id), active: active === "dashboard" ? 0 : 1 });
+    if (active !== "empty") {
+      expect(getShellTabs().tabs.map(tab => tab.layout)).toEqual([layout, layout]);
+      expect(JSON.parse(stubStore.get(key)!)).toEqual({ tabs, activeId: active });
+    }
+    vi.runAllTimers();
+    if (round === 0) setActiveOrganizationSelection(null, null);
+  }
+  expect(leaveSettingsInShellTab()).toBe(true);
+  expect(useWorkspaceStore.getState().activePage).toBe(active === "empty" ? "dashboard" : active);
+});
+
+it("closes Settings to the other organization's neighbouring tab", () => {
+  stubStore.clear();
+  resetShellTabsForTests();
+  const tabs = ["customize", "dashboard"].map(kind => ({ id: kind, destination: { kind } }));
+  stubStore.set(SHELL_TABS_STORAGE_PREFIX + "destination", JSON.stringify({ tabs, activeId: "dashboard" }));
+  connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  setActiveOrganizationSelection("destination", false);
+  keepSettingsInShellTab();
+  vi.runAllTimers();
+  closeActiveShellTab();
+  expect(strip()).toEqual({ kinds: ["customize"], active: 0 });
+  expect(useWorkspaceStore.getState().activePage).toBe("customize");
+});
+
+it.each(["workspace", "settings"])("follows a Home restore from %s without replacing the saved Customize tab", (from) => {
+  stubStore.clear();
+  resetShellTabsForTests();
+  const tabs = ["customize", "dashboard"].map(kind => ({ id: kind, destination: { kind } }));
+  stubStore.set(SHELL_TABS_STORAGE_PREFIX + "destination", JSON.stringify({ tabs, activeId: "customize" }));
+  connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+  dispatch({ type: "OPEN_WORKSPACE", folder: "/old", repoRoot: "/old", chatId: null });
+  if (from === "settings") dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  setActiveOrganizationSelection("destination", false);
+  expect(strip().kinds).not.toContain("workspace");
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+  expect(strip()).toEqual({ kinds: ["customize", "dashboard"], active: 1 });
+});
+
+it("uses an open Settings tab when a paired workspace keeps the strip in memory", async () => {
+  const { publishRemoteProject, forgetRemoteProject } = await import("../../state/remote-workspace-catalog");
+  const folder = "remote://aaaaaaaa-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222223";
+  publishRemoteProject(folder, "web");
+  stubStore.clear();
+  resetShellTabsForTests();
+  connectShellTabs({ scope, workspaces: [], loading: false, navigator });
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  const settings = getShellTabs().activeId;
+  openNewShellTab();
+  dispatch({ type: "OPEN_WORKSPACE", folder, repoRoot: folder, chatId: null });
+  setActiveOrganizationSelection("destination", false);
+  dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  setActiveOrganizationSelection(null, null);
+  keepSettingsInShellTab();
+  expect(strip()).toEqual({ kinds: ["settings", "workspace"], active: 0 });
+  expect(getShellTabs().activeId).toBe(settings);
+  forgetRemoteProject(folder);
 });
 
 it("Back on a Settings tab returns that tab to its own page", () => {

@@ -183,6 +183,26 @@ it("starts with the star again once the workspace is created, on this Mac and in
   expect(chosen()).toEqual(star());
 });
 
+it("keeps Create named and reports busy only on the button while waiting", async () => {
+  s.settings.set("create:placement:v1", "cloud");
+  let fail!: (error: Error) => void;
+  s.createCloud.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  await show(null);
+  const submit = container.querySelector<HTMLButtonElement>("[data-create-submit]")!;
+  expect(submit.textContent).toBe("Create");
+  expect(submit.hasAttribute("aria-busy")).toBe(false);
+  await create();
+  expect(submit.disabled).toBe(true);
+  expect(submit.getAttribute("aria-label")).toBe("Create");
+  expect(submit.getAttribute("aria-busy")).toBe("true");
+  expect(submit.querySelector("[data-zeros-loader]")?.closest('[aria-hidden="true"]')).toBeTruthy();
+  await act(async () => fail(new Error("No space")));
+  expect(submit.disabled).toBe(false);
+  expect(submit.hasAttribute("aria-busy")).toBe(false);
+  expect(submit.textContent).toBe("Create");
+  expect(s.createCloud).toHaveBeenCalledOnce();
+});
+
 it("keeps the choice when the workspace could not be created", async () => {
   s.createLocal.mockRejectedValueOnce(new Error("No space"));
   await show();
