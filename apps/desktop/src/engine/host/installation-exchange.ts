@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readPrivateFile, removePrivateFile } from "./private-file";
@@ -132,14 +132,10 @@ export async function stageExchange(root: string, files: ExchangeFile[], release
   let required = 1024 * 1024;
   removePrivateFile(root, waitingFile("transition"));
   for (const file of files) {
-    const path = join(root, installed(file.name));
-    const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error("Invalid installation file.");
-    if (!stat || stat.size !== file.bytes || digest(readFileSync(path)) !== file.digest) missing.add(file.name);
-    const waiting = join(root, waitingFile(file.name));
-    if (lstatSync(waiting, { throwIfNoEntry: false })) {
-      try { candidate(root, file); ready.add(file.name); } catch { unlinkSync(waiting); }
-    }
+    if (!matches(join(root, installed(file.name)), file)) missing.add(file.name);
+    const waiting = waitingFile(file.name);
+    try { if (matches(join(root, waiting), file)) ready.add(file.name); } catch { /* Not ours to reuse. Removed below. */ }
+    if (!ready.has(file.name)) removePrivateFile(root, waiting);
     if (missing.has(file.name) && !ready.has(file.name)) required += file.bytes;
   }
   if (!missing.size) return false;
