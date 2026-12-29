@@ -16,6 +16,9 @@ public interface ComposerActions {
     /** The message, or the change of one that waits. Also the loader in the place of Send, which then stops waiting. */
     public fun send()
 
+    /** An insertion from the keyboard, including paste and dictated words. */
+    public fun inserted()
+
     public fun stopAgent()
 
     /** The message that waits stays as it was. */
