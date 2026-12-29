@@ -106,7 +106,7 @@ async function checks() {
   await wait(16);
   check(`another program grows, and only the build gives way: ${before - programs().length} more`, programs().length < before && other.exitCode === null && other.signalCode === null && others.every(lives), others.map(lives));
   process.kill(-other.pid!, "SIGKILL");
-  for (const pid of programs()) process.kill(Number(pid), "SIGKILL");
+  for (const pid of programs()) try { process.kill(Number(pid), "SIGKILL"); } catch { /* The kernel or the host was faster. */ }
   await until("afterwards all are as before", () => [...inside(now.groupA), ...inside(now.groupB)].every(pid => score(pid) === plain), 25, () => inside(now.groupA).map(score));
 
   writeFileSync(join("/sys/fs/cgroup", now.groupA, "cgroup.kill"), "1");
