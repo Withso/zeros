@@ -1,3 +1,9 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CursorBackgroundShells } from "../../../cloud-worker/src/drivers/cursor/background-shells.js";
+import { cursorProjectSlug } from "../../../cloud-worker/src/drivers/cursor/subagent-transcript.js";
+import { ProgramActivity } from "../../../cloud-worker/src/resources/program-activity.js";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
@@ -36,6 +42,44 @@ database("program activity while a cloud workspace is unattended", () => {
   }
   const rows = async () => (await pool.query("SELECT xmin,active_at FROM cloud_v2_program_activity WHERE workspace_id=$1", [f.workspace.id])).rows;
   const report = () => f.worker("program-activity", {});
+
+  it.each([false, true])("a Cursor shell without a recorded PID after its turn depends on program activity (working=%s)", async working => {
+    await running();
+    const home = await mkdtemp(join(tmpdir(), "cursor-program-"));
+    const shells = new CursorBackgroundShells(home, home, undefined, vi.fn());
+    try {
+      const folder = join(home, ".cursor", "projects", cursorProjectSlug(home), "terminals");
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "12345.txt"), '---\ncwd: "."\ncommand: "build"\nstatus: running\n---\n');
+      await shells.afterTurn();
+      expect(shells.busy).toBe(false);
+
+      // No terminal, live turn or other job. The driver still owns its child
+      // in the process tree, even though Cursor cannot identify it by PID.
+      let ticks = 0;
+      const progress = vi.fn(), reports: ReturnType<typeof report>[] = [];
+      const monitor = new ProgramActivity({
+        workspaceId: f.workspace.id, terminals: () => new Map(), turn: () => undefined,
+        progress, program: () => { reports.push(report()); },
+      }, async () => ({ agents: new Map([[20, "chat"]]), rows: [{ pid: 21, ppid: 20, start: "1", ticks }] }));
+      await monitor.sample();
+      await age("14 minutes");
+      await checkStop(false);
+      for (const elapsed of ["15 minutes", "23 hours 59 minutes", "24 hours"]) {
+        await age(elapsed);
+        ticks += working ? 400 : 1;
+        await monitor.sample();
+        expect(reports).toHaveLength(working ? 1 : 0);
+        if (working) expect((await reports.pop()!).status).toBe(200);
+        await checkStop(!working || elapsed === "24 hours");
+        if (!working) break;
+      }
+      expect(progress).not.toHaveBeenCalled();
+    } finally {
+      shells.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 
   it("protects a silent build after 20 minutes and 13 hours, never at 24 hours", async () => {
     await running();
