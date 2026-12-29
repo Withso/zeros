@@ -105,6 +105,9 @@ export function BrowserBottomCard({
   className,
 }: BrowserBottomCardProps) {
   const Icon = icon ?? TONE_ICON[tone];
+  // A question keeps its title and both answers whole: in a narrow pane the
+  // buttons move under the text.
+  const question = !description && !body && actions?.length === 2;
   const titleId = React.useId();
   const descriptionId = React.useId();
   return (
@@ -123,6 +126,7 @@ export function BrowserBottomCard({
       className={cn(
         "border-border2 text-fg1 pointer-events-auto flex w-full max-w-130 gap-2.5 border py-3 pr-2.5 pl-3 text-xs leading-4.5 shadow-[var(--shadow-dropdown)]",
         description || body ? "items-start" : "items-center",
+        question && "flex-wrap",
         FLOATING_SURFACE,
         MENU_SURFACE_RADIUS,
         className,
@@ -132,7 +136,7 @@ export function BrowserBottomCard({
         aria-hidden="true"
         className={cn("size-4 shrink-0", (description || body) && "mt-px", TONE_CLASS[tone])}
       />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div className={cn("flex min-w-0 flex-1 flex-col gap-0.5", question && "basis-45")}>
         {/* A long title wraps to a second line (frame 4, certificate card). */}
         <span id={titleId} dir="auto" className="text-fg1 line-clamp-2 font-medium break-words">
           {title}
@@ -145,7 +149,7 @@ export function BrowserBottomCard({
           ) : null)}
       </div>
       {actions?.length || onClose ? (
-        <div className="flex shrink-0 items-center gap-1.5 self-center">
+        <div className={cn("flex shrink-0 items-center gap-1.5 self-center", question && "ml-auto")}>
           {actions?.map((action) => (
             <Button
               key={action.label}

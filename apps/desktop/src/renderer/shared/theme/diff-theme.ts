@@ -215,6 +215,12 @@ const WORKBENCH_DIFF_CSS = `
   [data-column-number] { padding-inline: 12px; border-right-width: 0; }
   [data-line] { padding-inline: 4px 6px; }
   ::selection { background-color: color-mix(in srgb, var(--fg1) 18%, transparent); }
+  /* Side by side across files, the browser also selects the other side. */
+  :host([data-selected-side="additions"]) [data-deletions] [data-line],
+  :host([data-selected-side="deletions"]) [data-additions] [data-line] {
+    -webkit-user-select: none;
+    user-select: none;
+  }
   /* The editor hides native selection and paints its own from the theme's
      editor.selectionBackground, else the row colour, which leaves it invisible.
      Set below :host so it wins over the editor's own :host rule. */

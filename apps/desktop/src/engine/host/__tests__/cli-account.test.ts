@@ -44,6 +44,8 @@ it("polls Dev with backoff, verifies the Zeros account and revokes only that log
   expect(await run("login")).toBe(0);
   expect(times).toEqual([5000, 5000, 10000]);
   expect(lines.join(" ")).toContain(grant.user_code);
+  expect(lines.join(" ")).toContain("Enter it only if you started this sign-in yourself.");
+  expect(lines.join(" ")).not.toContain("Keep the code private.");
   expect(deps.client.verifyIssuedSession).toHaveBeenCalledOnce();
   expect(await run("whoami")).toBe(0);
   const notices = deps.send.mock.calls.filter(([url]) => url.endsWith("/v1/me")).map(([, options]) => new Headers(options.headers).has("x-zeros-computer-name"));

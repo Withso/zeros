@@ -34,6 +34,8 @@ struct SessionDockPlan: Equatable {
         case ask, error, background, queue
         /// Quiet lines, which wait until nothing asks and you don't write.
         case setup, pullRequest
+        /// Next to the field, whatever else stands there.
+        case wake
     }
 
     struct Item: Equatable, Identifiable {
@@ -54,6 +56,7 @@ struct SessionDockPlan: Equatable {
         if !writing, cards.count < 2, !cards.contains(.ask), let line = [Slot.setup, .pullRequest].first(where: shown.contains) {
             items.append(Item(slot: line, form: .full))
         }
+        if shown.contains(.wake) { items.append(Item(slot: .wake, form: .full)) }
         self.items = items
     }
 }
@@ -73,6 +76,7 @@ struct SessionDock: View {
         case .queue: SessionQueueCard.self
         case .setup: SessionSetupLine.self
         case .pullRequest: SessionPullRequestPill.self
+        case .wake: SessionWakeLine.self
         }
     }
 
@@ -87,6 +91,7 @@ struct SessionDock: View {
         }
         .animation(.snappy(duration: 0.25), value: plan)
         .modifier(SessionCardsSpoken(desk: model.desk))
+        .task(id: model.row?.wakesOnUseUntil) { await model.waitForUseToEnd() }
     }
 
     @ViewBuilder private func view(_ slot: SessionDockPlan.Slot) -> some View {
@@ -97,6 +102,7 @@ struct SessionDock: View {
         case .queue: SessionQueueCard(model: model)
         case .setup: SessionSetupLine(model: model)
         case .pullRequest: SessionPullRequestPill(model: model)
+        case .wake: SessionWakeLine(model: model)
         }
     }
 }

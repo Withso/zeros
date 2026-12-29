@@ -3,7 +3,8 @@ import Foundation
 import ZerosCore
 
 /// What a sample answers to the requests of `WorkspaceActions`, from its `answers`: pull requests by their operation
-/// ("gh.prGet"), "messages.prompts" for your messages, "members" for the organization's people, "repository-behavior".
+/// ("gh.prGet"), "messages.prompts" for your messages, "members" for the organization's people, "repository-behavior",
+/// "start" for the workspace's start.
 /// A change is taken as asked, unless the sample refuses it: an answer `["refused": "code"]`.
 extension SessionSampleTransport {
     private func answer<Answer: Decodable>(_ name: String) throws -> Answer {
@@ -29,6 +30,7 @@ extension SessionSampleTransport {
     }
 
     func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        if sample.answers["start"] != nil { let _: CloudJSONValue = try answer("start") }
         changes["state"] = "running"
         return try await detail(key)
     }

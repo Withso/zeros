@@ -18,7 +18,7 @@ import Testing
     }
 
     @Test func neverMoreThanTwoCards() {
-        #expect(plan(Set(SessionDockPlan.Slot.allCases)) == ["ask full", "error line"])
+        #expect(plan(Set(SessionDockPlan.Slot.allCases)) == ["ask full", "error line", "wake full"])
         #expect(plan([.error, .background, .queue, .pullRequest]) == ["error full", "queue line"])
     }
 
@@ -34,5 +34,11 @@ import Testing
         #expect(plan([.pullRequest, .ask]) == ["ask full"])
         #expect(plan([.pullRequest, .queue]) == ["queue full", "pullRequest full"])
         #expect(plan([.pullRequest], writing: true).isEmpty)
+    }
+
+    @Test func theWakeButtonStandsNextToTheFieldAlsoWhileYouWrite() {
+        #expect(plan([.wake], writing: true) == ["wake full"])
+        #expect(plan([.wake, .pullRequest]) == ["pullRequest full", "wake full"])
+        #expect(plan([.wake, .error, .background]) == ["error full", "background line", "wake full"])
     }
 }

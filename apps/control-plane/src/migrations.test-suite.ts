@@ -44,6 +44,7 @@ import { parseCodexNativeCache, sealCodexNativeCache } from "./agent-credentials
 import { rememberCodexRefreshSeed } from "./agent-credentials/codex-auth-renewal.js";
 import { seedCredentialOwner } from "./agent-credentials/test-fixtures.js";
 import { migrationPhase } from "./migration-phase.js";
+import { withPlanOperator } from "./test-organization-plan.js";
 import { sealMcpMaterial, openMcpMaterial } from "./mcp/envelope.js";
 import {
   migrationChecksum,
@@ -2828,6 +2829,88 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
       desired_state: "deleted",
       status: "deleting",
     });
+  });
+
+  it("seeds awake time only from migration and keeps the earliest send without guessing first activity", async () => {
+    const index = LADDER.findIndex(file => file.endsWith("_cloud_awake_periods.sql"));
+    expect(index).toBeGreaterThan(0);
+    await applyThrough(index);
+    const user = randomUUID(), org = randomUUID(), running = randomUUID(), stopped = randomUUID();
+    await pool.query("INSERT INTO users(id,email) VALUES($1,'creator@example.test')", [user]);
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES($1,'example','Example',$2)", [org, user]);
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state,running_at,machine_person_activity_at)
+      SELECT id,$1,$2,id::text,'example/project',id::text,'main',CASE WHEN id=$3 THEN 'running' ELSE 'stopped' END,
+        now()-interval '1 day',now()-interval '1 hour' FROM unnest($4::uuid[]) u(id)`, [org, user, running, [running, stopped]]);
+    await pool.query("INSERT INTO cloud_v2_prompt_chats(workspace_id,chat_id) VALUES($1,'chat')", [stopped]);
+    const messages = await pool.query(`INSERT INTO cloud_v2_prompt_outbox
+      (workspace_id,chat_id,user_message_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload_bytes,receipt,created_at)
+      SELECT $1,'chat',n::text,$2,n,0,0,repeat('a',64),0,'{}',now()-n*interval '1 minute' FROM generate_series(1,2) n
+      RETURNING created_at`, [stopped, user]);
+    const before = (await pool.query("SELECT clock_timestamp() AS at")).rows[0].at;
+    await applyAndRecord(LADDER[index]!);
+    expect((await pool.query("SELECT workspace_id,started_at >= $1 AS fresh,ended_at FROM cloud_awake_periods", [before])).rows)
+      .toEqual([{ workspace_id: running, fresh: true, ended_at: null }]);
+    expect((await pool.query("SELECT * FROM cloud_first_uses")).rows).toEqual([{
+      org_id: org, workspace_id: stopped, first_message_at: messages.rows[1].created_at, first_person_activity_at: null,
+    }]);
+  });
+
+  it("preserves account Pro, seats and Personal Cloud across organization plans", async () => {
+    const index = LADDER.findIndex(file => file.endsWith("_organization_plans.sql"));
+    expect(index).toBeGreaterThan(0);
+    await applyThrough(index);
+    const people = Array.from({ length: 7 }, () => randomUUID());
+    const owner = people[0]!, org = randomUUID();
+    await pool.query("INSERT INTO users(id,email) SELECT id,id::text||'@example.test' FROM unnest($1::uuid[]) u(id)", [people]);
+    await pool.query(`INSERT INTO organizations(slug,name,created_by,is_personal,cloud_workspaces_allowed)
+      SELECT 'personal-'||id::text,'Personal',id,true,false FROM unnest($1::uuid[]) u(id)`, [people]);
+    await pool.query(`INSERT INTO organization_members(org_id,user_id,role)
+      SELECT id,created_by,'owner' FROM organizations WHERE is_personal`);
+    await pool.query(`INSERT INTO account_entitlements(user_id,plan,status,cloud_workspaces_allowed,source,valid_until)
+      VALUES($1,'pro','active',true,'operator',now()+interval '1 day')`, [owner]);
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES($1,'shared','Shared',$2)", [org, owner]);
+    await pool.query(`INSERT INTO organization_members(org_id,user_id,role,created_at)
+      SELECT $1,id,CASE WHEN n=1 THEN 'owner' ELSE 'member' END::organization_role,now()-interval '1 day'+n*interval '1 hour'
+      FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id,n)`, [org, people]);
+
+    // This schema predates the current server. Exercise only the SQL available at this boundary.
+    const snapshot = async () => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN READ ONLY; SET LOCAL app.system='on'; SET LOCAL app.cloud_personal='1'");
+        return {
+          organizations: (await client.query("SELECT to_jsonb(o) AS data, cloud_organization_enabled(o) AS cloud FROM organizations o ORDER BY id")).rows,
+          members: (await client.query("SELECT to_jsonb(m) AS data, account_pro_active(user_id) AS pro FROM organization_members m ORDER BY org_id,user_id")).rows,
+          entitlements: (await client.query("SELECT to_jsonb(e) AS data FROM account_entitlements e ORDER BY user_id")).rows,
+          periods: (await client.query("SELECT * FROM organization_member_seat_periods ORDER BY org_id,user_id")).rows,
+          seats: (await client.query(`SELECT o.id,s.user_id,s.seat FROM organizations o
+            CROSS JOIN LATERAL organization_member_seats(o.id,10,5) s ORDER BY o.id,s.user_id`)).rows,
+          holds: (await client.query(`SELECT org_id,user_id,organization_member_on_hold(org_id,user_id,10,5) AS held
+            FROM organization_members ORDER BY org_id,user_id`)).rows,
+        };
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    };
+    const before = await snapshot();
+    const shared = new Map(before.seats.filter(row => row.id === org).map(row => [row.user_id, row.seat]));
+    expect(people.map(id => shared.get(id))).toEqual(["pro", "free", "free", "free", "free", "free", "hold"]);
+    expect(before.periods).toHaveLength(14);
+    expect(before.entitlements).toHaveLength(1);
+    expect(before.members.filter(row => row.pro).map(row => row.data.user_id)).toEqual([owner, owner]);
+    expect(before.organizations.filter(row => row.cloud).map(row => row.data.created_by)).toEqual([owner, owner]);
+    await applyAndRecord(LADDER[index]!);
+    expect((await pool.query("SELECT * FROM organization_plans")).rows).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+
+    // A server from before the plan setting keeps running beside a new one. It gets the same answers, even with plans assigned.
+    const access = LADDER.findIndex(file => file.endsWith("_organization_plan_access.sql"));
+    expect(access).toBeGreaterThan(index);
+    for (const file of LADDER.slice(index + 1, access + 1)) await applyAndRecord(file);
+    await withPlanOperator(pool, owner, client => client.query(
+      "INSERT INTO organization_plans(org_id,plan) SELECT id,CASE WHEN is_personal THEN 'max' ELSE 'free' END::organization_plan_id FROM organizations"));
+    expect(await snapshot()).toEqual(before);
   });
 });
 

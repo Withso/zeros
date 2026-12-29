@@ -173,7 +173,6 @@ import { rememberProject } from "./platform/recent-projects";
 import {
   dbReplaceAllChats,
   dbClearChatProviderIdentity,
-  dbDeleteChat,
 } from "./features/agent/agent-history-client";
 import {
   persistChatRowsWithBestEffortIdentityClears,
@@ -431,7 +430,6 @@ function ChatsPersistence() {
         } could not be confirmed; chat metadata was still saved.`,
       );
     },
-    deleteChat: dbDeleteChat,
     hasPendingEdit: hasPendingCloudChatEdit,
     hasPendingReopen: hasPendingCloudChatReopen,
     canSyncCloud: canBackgroundSyncCloudWorkspace,
@@ -480,6 +478,7 @@ function ChatsPersistence() {
             chats: reconciled.chats,
             confirmedCloudWorkspaces: snapshot.confirmedCloudWorkspaces ?? [],
             confirmedLocalChats: snapshot.confirmedLocalChats,
+            deletedChatIds: reconciled.removedIds,
             activeChatId: activeStillExists || isRemoteDestinationValue(before.lastWorkspaceFolder)
               ? before.activeChatId
               : resolveBootActiveChatId(reconciled.chats, before.activeChatId, {
@@ -519,9 +518,8 @@ function ChatsPersistence() {
   useEffect(() => {
     if (cacheGeneration !== accountPresentationGeneration()) return;
     persistWorkspaceChatCache(CHATS_STORAGE_KEY, chats, cacheGeneration, activeChatId);
-    // The bulk write below is a non-destructive MERGE, so a removed chat must be
-    // deleted explicitly or it reappears on reload. Never for an empty list: that
-    // is usually transient and must not mass-delete the engine copy.
+    // A chat that left the list is only forgotten here, never deleted: the list
+    // can be incomplete, or empty for a moment.
     const current = new Map(chats.map((c) => [c.id, c] as const));
     if (chats.length > 0 && prevChatsRef.current) {
       for (const [id, prior] of prevChatsRef.current) {

@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import build.zeros.composer.above.LocalWorkspaceSleep
 import build.zeros.core.rooms.DetailsState
 import build.zeros.core.rooms.SetupOutput
 import build.zeros.core.rooms.SetupRun
@@ -136,7 +137,10 @@ private fun NoLines(
     actions: SetupOutputActions,
 ) {
     val isRunning = run.state == SetupRun.State.Running
-    val start = stringResource(R.string.workspace_start).takeIf { state.rights?.mayStart == true }
+    val hasRules = LocalWorkspaceSleep.current?.hasRules == true
+    val start =
+        stringResource(if (hasRules) R.string.workspace_wake else R.string.workspace_start)
+            .takeIf { state.rights?.mayStart == true }
     when {
         state.output != null -> {
             val words = if (isRunning) R.string.workspace_setup_nothing_yet else R.string.workspace_setup_nothing

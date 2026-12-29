@@ -4,7 +4,7 @@ final class ComposerLabTests: XCTestCase {
     @MainActor private func launch(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-composer-lab"] + arguments
-        app.launch()
+        app.launchForTest()
         return app
     }
 

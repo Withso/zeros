@@ -5,7 +5,7 @@ import { diskSettled, stopKeepingWrites } from "./boat-disk.js";
 /** A running machine on the fake, and the sleeps a helper asked for, in order. */
 async function running() {
   const boat = new FakeBoat(() => 1_000), sleeps: number[] = [];
-  const { sandboxId } = await boat.create({ key: "k", name: "m", env: {} });
+  const { sandboxId } = await boat.create({ kind: "base-build", key: "k", name: "m", env: {} });
   return { boat, sandboxId, wait: { sleep: async (ms: number) => { sleeps.push(ms); } }, sleeps };
 }
 
@@ -46,6 +46,6 @@ describe("stopping a machine so its archive holds its writes", () => {
     boat.beginSnapshotAttempt(sandboxId, 3);
     expect(await stopKeepingWrites(boat, sandboxId, wait)).toMatchObject({ holds: true, failed: false });
     expect(sleeps.length).toBeGreaterThan(0);
-    expect(await diskSettled(boat, (await boat.create({ key: "k2", name: "m2", env: {} })).sandboxId, wait)).toBe("settled");
+    expect(await diskSettled(boat, (await boat.create({ kind: "base-build", key: "k2", name: "m2", env: {} })).sandboxId, wait)).toBe("settled");
   });
 });

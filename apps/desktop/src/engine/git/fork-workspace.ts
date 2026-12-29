@@ -12,11 +12,13 @@ import {
   rememberRecognizedDesignDirectories,
   stickyRecognizedDesignDirectories,
 } from "../design/recognition-store";
+import { driveFolders } from "../drive/folders";
 import { contextGraphArchivePaths } from "../files/context-graph";
 import { mapBounded } from "./bounded-parallel";
 import { allChangesFloor } from "./diff";
 import { GitError, isGitError } from "./errors";
 import { runGitRead } from "./git-exec";
+import { otherEntries, repositoryNames } from "./nested-repositories";
 import { foreignSubmodules } from "./git-programs";
 import { getInProgressState } from "./repo";
 import { copyFromRepo, pathExists } from "./setup-hooks";
@@ -27,6 +29,7 @@ import {
   forkSnapshotRef,
   restoreWorktreeFromSnapshot,
   snapshotWorkingTree,
+  unchangedFiles,
 } from "./turns-git";
 import { workspaceViewMode, type CreatedWorkspace, type Workspace } from "./types";
 import { addProvisionPaths, createWorkspace, workspaceFilesToCopy, type CreateWorkspaceInput } from "./worktree";
@@ -75,11 +78,10 @@ async function commitAt(source: Workspace): Promise<string> {
 /** The files that are new to the last commit, and the Git repositories inside the folder. Git lists such a repository as
  * one entry that ends in a slash. */
 async function newInFolder(root: string) {
-  const others = ["ls-files", "--others", "-z"];
   const [visible, context, kept, staged, index] = await Promise.all([
-    list(root, [...others, "--exclude-standard"]),
+    otherEntries(root, "visible"),
     // The .context folder comes along even where Git ignores it.
-    existsSync(path.join(root, CONTEXT_FOLDER)) ? list(root, [...others, "--", `:(literal)${CONTEXT_FOLDER}`]) : [],
+    existsSync(path.join(root, CONTEXT_FOLDER)) ? otherEntries(root, "context") : [],
     contextGraphArchivePaths(root),
     // Staged files, also those that Git would ignore.
     list(root, [...CHANGED, "--diff-filter=A", "HEAD"]),
@@ -97,7 +99,7 @@ async function newInFolder(root: string) {
       ]
     : [];
   const repositories = [...new Set([
-    ...[...visible, ...context].filter((entry) => entry.endsWith("/")).map((entry) => entry.slice(0, -1)),
+    ...repositoryNames([...visible, ...context]),
     ...submodules,
   ])].sort();
   const files = [...new Set([
@@ -129,12 +131,7 @@ export async function checkWorkspaceFork(workspaceId: string): Promise<Workspace
 /** Files that a Git filter stores in another form, such as large or encrypted ones, and that nobody changed. Zeros' Git
  * runs no filters, so it would save each as it reads here and then show it as a change. They arrive as Git stores them,
  * as in any new workspace. */
-async function unchangedFilteredFiles(root: string): Promise<string[]> {
-  const filtered = await list(root, ["ls-files", "-z", "--", ":(exclude,attr:!filter)"]);
-  if (filtered.length === 0) return [];
-  const changed = new Set(await list(root, [...CHANGED, "HEAD"]));
-  return filtered.filter((file) => !changed.has(file));
-}
+const FILTERED = ":(exclude,attr:!filter)";
 
 /** The ignored files that Files to copy covers, such as .env.local, as this workspace has them now. */
 async function copyFilesToCopy(from: string, to: string, files: readonly string[]): Promise<void> {
@@ -179,7 +176,7 @@ export async function forkWorkspace(input: CreateWorkspaceInput, fork: Workspace
   const originIsCommit = await runGitRead(source.path, ["merge-base", "--is-ancestor", origin, head]).then(() => true, () => false);
   let snapshot: string | null = null;
   let filesToCopy: string[] = [];
-  return createWorkspace(input, {
+  const created = await createWorkspace(input, {
     exactBaseCommit: head,
     ownFilesToCopy: true,
     baseBranch: source.baseBranch,
@@ -187,10 +184,12 @@ export async function forkWorkspace(input: CreateWorkspaceInput, fork: Workspace
     async capture({ workspaceId }) {
       let failure: unknown;
       snapshot = await snapshotWorkingTree(source.path, forkSnapshotRef(workspaceId), {
+        largeFiles: "keep",
         parent: head,
         keepContext: true,
+        storedDrive: await driveFolders()?.open(source.id, source.path, { archive: true, removing: true }) || undefined,
         newFiles: files,
-        unchangedPaths: await unchangedFilteredFiles(source.path),
+        unchangedPaths: await unchangedFiles(source.path, FILTERED),
         onError: (error) => { failure = error; },
       });
       if (!snapshot) throw copyFailure(failure, source.path);
@@ -215,4 +214,6 @@ export async function forkWorkspace(input: CreateWorkspaceInput, fork: Workspace
       await rememberRecognizedDesignDirectories(workspacePath, await stickyRecognizedDesignDirectories(source.path));
     },
   });
+  await driveFolders()?.open(created.workspaceId, created.path, { restore: true });
+  return created;
 }

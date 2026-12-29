@@ -11,7 +11,7 @@ struct SessionAsleep: View {
     var body: some View {
         Group {
             if model.canWrite {
-                QuietScreen(line: "The workspace is asleep", button: "Start", busy: model.work.starting || model.row?.state == .known(.starting)) {
+                QuietScreen(line: "The workspace is asleep", button: model.wakeTitle, busy: model.work.starting || model.row?.state == .known(.starting)) {
                     Task { if await model.wake() { await awake() } }
                 }
             } else {
@@ -23,14 +23,14 @@ struct SessionAsleep: View {
 }
 
 extension SessionModel {
-    /// Starts the workspace's computer and says when it runs.
-    func wake() async -> Bool {
+    /// Starts the workspace's computer and says when it runs. `alerts` where nothing else on the screen tells of a failure.
+    func wake(alerts: Bool = true) async -> Bool {
         do {
             if try await workspaces.start(workspace) { return true }
         } catch is CancellationError {
             return false
         } catch {}
-        work.problem = String(localized: "The workspace didn’t start. Try again.")
+        if alerts { work.problem = String(localized: "The workspace didn’t start. Try again.") }
         return false
     }
 }

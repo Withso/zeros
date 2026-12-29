@@ -965,6 +965,16 @@ export function chatPaletteEntries(
   ];
 }
 
+/** The chats on this computer that `chatPaletteEntries` lists, sorted by id.
+ * Message search looks in these only, so no place goes to a chat without a row. */
+export function openableLocalChatIds(entries: readonly PaletteEntry[]): string[] {
+  return entries.flatMap(({ target }) =>
+    target.type === "chat" && !isCloudWorkspace(target.folder) && !isRemoteDestinationValue(target.folder)
+      ? [target.chatId]
+      : [],
+  ).sort();
+}
+
 /** A message search hit, already resolved to a visible chat. */
 export interface PaletteMessageHit {
   chatId: string;
@@ -976,7 +986,8 @@ export interface PaletteMessageHit {
   chat?: ChatThread;
 }
 
-/** One row per chat: its newest matching message, newest chats first. */
+/** One row per chat, newest message first. A chat on this computer comes with
+ * its best match only; of one searched by its workspace, the newest hit shows. */
 export function messagePaletteEntries(
   hits: readonly PaletteMessageHit[],
   chats: readonly ChatThread[],

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { retainedAttachmentSourceIds } from "../attachment-source-retention";
-import { prepareAttachmentSource, startAttachmentSourceMaintenance } from "../attachment-sources";
+import { registerAttachmentSourceOwner, retainedAttachmentSourceIds } from "../attachment-source-retention";
+import { discardAttachmentSources, prepareAttachmentSource, startAttachmentSourceMaintenance } from "../attachment-sources";
 import type { ComposerAttachment } from "../composer-attachments";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -38,5 +38,36 @@ it("stops scheduled attachment maintenance when its document has been torn down"
   } finally {
     vi.stubGlobal("document", page);
     stop();
+  }
+});
+
+/** One store of the browser database, with the calls that saved files need. */
+function memoryDatabase(rows: Map<string, unknown>) {
+  const store = {
+    get: (key: string) => ({ result: rows.get(key) }),
+    put: (value: unknown, key: string) => { rows.set(key, value); return { result: key }; },
+    delete: (key: string) => { rows.delete(key); return { result: undefined }; },
+  };
+  return { open: () => {
+    const open: Record<string, unknown> = { result: { close: () => {}, transaction: () => {
+      const transaction: Record<string, unknown> = { objectStore: () => store };
+      setTimeout(() => (transaction.oncomplete as () => void)());
+      return transaction;
+    } } };
+    setTimeout(() => (open.onsuccess as () => void)());
+    return open;
+  } };
+}
+
+it("deletes the saved files of a deleted chat, except one that another draft still uses", async () => {
+  const gone = "a".repeat(36), shared = "b".repeat(36), other = "c".repeat(36);
+  const rows = new Map<string, unknown>([gone, shared, other].map(id => [id, new Blob([id])]));
+  vi.stubGlobal("indexedDB", memoryDatabase(rows));
+  const release = registerAttachmentSourceOwner(() => [{ sourceRecoveryId: shared }]);
+  try {
+    await discardAttachmentSources([gone, shared]);
+    expect([...rows.keys()]).toEqual([shared, other]);
+  } finally {
+    release();
   }
 });

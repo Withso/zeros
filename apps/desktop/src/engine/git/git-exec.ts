@@ -9,6 +9,7 @@ import {
   accessSync,
   closeSync,
   constants as fsConstants,
+  existsSync,
   fstatSync,
   lstatSync,
   openSync,
@@ -18,6 +19,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { gitReadSettings } from "@zeros/protocol/git-read-settings";
 import { redactSensitive } from "@zeros/protocol/scrub";
 import { GitError, type GitErrorCode } from "./errors";
 import {
@@ -53,6 +55,10 @@ const execFileAsync = promisify(execFile);
 
 export type GitProbeOperation = "policy_config" | "rev_parse" | "check_ignore" | "worktree_list" | "ls_files";
 
+/** Newer versions of Git have their own sentence for a `.git` file whose target is gone. */
+export const saysNoRepository = (stderr: string): boolean =>
+  /not a git repository|not a repository|gitfile does not point to a valid repository/i.test(stderr);
+
 /** Child-process errors include argv and stderr in their message/cause. Keep
  * probe diagnostics closed, including serialization and console inspection. */
 export function gitProbeFailure(operation: GitProbeOperation, cause: unknown): GitError {
@@ -60,7 +66,7 @@ export function gitProbeFailure(operation: GitProbeOperation, cause: unknown): G
   const stderr = String(error?.stderr ?? "");
   const reason = /dubious ownership|unsafe repository/i.test(stderr) ? "dubious_ownership"
     : error?.code === "EACCES" || error?.code === "EPERM" || /permission denied|operation not permitted/i.test(stderr) ? "permission_denied"
-    : /not a git repository|not a repository/i.test(stderr) ? "not_a_repository"
+    : saysNoRepository(stderr) ? "not_a_repository"
     : /must be run in a work tree|cannot be used without a working tree/i.test(stderr) ? "worktree_required"
     : /bad config|invalid config|invalid key|bad boolean config/i.test(stderr) ? "invalid_configuration"
     : error?.code === "ENOENT" ? "process_unavailable"
@@ -106,6 +112,7 @@ export function runGitProbeSync(
 
 export interface RunFileOptions {
   backgroundFetch?: boolean;
+  onProgress?: (chunk: string) => void;
   beforeSpawn?: () => void;
   cwd?: string;
   maxBufferBytes?: number;
@@ -284,7 +291,9 @@ async function runFileInner(command: string, args: string[], opts: RunFileOption
       : new DOMException("The operation was aborted", "AbortError");
   }
   opts.beforeSpawn?.();
-  if (opts.backgroundFetch && opts.signal) return runGitTransfer(command, args, opts.cwd, opts.env, opts.signal);
+  if ((opts.backgroundFetch || opts.onProgress) && opts.signal) {
+    return runGitTransfer(command, args, opts.cwd, opts.env, opts.signal, opts.onProgress);
+  }
   const bun = bunSubprocessRuntime();
   if (bun) {
     const maxBufferBytes = opts.maxBufferBytes ?? 16 * 1024 * 1024;
@@ -404,7 +413,9 @@ async function runFileInner(command: string, args: string[], opts: RunFileOption
 
 export interface RunGitOptions {
   retryLock?: false;
+  binary?: boolean;
   backgroundFetch?: boolean;
+  onProgress?: (chunk: string) => void;
   /** Revalidate at each dispatch, including retries after index lock contention. */
   beforeSpawn?: () => void;
   /** Treat the named git error categories as "expected" — they're
@@ -439,6 +450,9 @@ export interface RunGitOptions {
    * refreshed stat data back to the index; background UI reads opt out so they
    * cannot contend with agent/terminal writes or wake Git metadata watchers. */
   readOnly?: boolean;
+  /** Run Git LFS for this command, by itself: the program that Zeros found, and none that a repository names. With a
+   * `source` it gets files from there into a folder outside the checkout. */
+  lfs?: { program: string; source?: { remote: string; url?: string }; into?: { gitDir: string; folder: string } };
 }
 
 const SAFE_CALLER_GIT_ENV = new Set([
@@ -556,6 +570,7 @@ export function assertSafeGitRef(value: unknown, label: string): string {
 }
 
 export interface RunGitResult {
+  bytes?: Buffer;
   stdout: string;
   stderr: string;
   /** Present when an "expected" outcome was matched. Allows pull/rebase
@@ -596,7 +611,7 @@ export function classifyGitTransportError(
   if (
     // TLS/proxy/transport breakage is a network outcome, not a mystery command
     // failure: "you may be offline" is the honest thing to tell the user.
-    /could not resolve host|network is unreachable|failed to connect|connection (?:refused|reset)|operation timed out|connection timed out|couldn't connect to server|server certificate verification failed|ssl (?:certificate problem|connect error)|gnutls_handshake|early eof|rpc failed|(?:requested url returned error): (?:50\d|429)\b|proxy connect aborted|unexpected disconnect while reading sideband/i.test(
+    /could not resolve host|network is unreachable|failed to connect|connection (?:refused|reset)|operation timed out|connection timed out|couldn't connect to server|server certificate verification failed|ssl (?:certificate problem|connect error)|gnutls_handshake|early eof|empty reply from server|remote end hung up unexpectedly|connection closed by|rpc failed|(?:requested url returned error): (?:50\d|429)\b|proxy connect aborted|unexpected disconnect while reading sideband/i.test(
       stderr,
     )
   ) {
@@ -1053,7 +1068,7 @@ function pathInside(candidate: string, parent: string): boolean {
   );
 }
 
-function findWorktreeTerritory(cwd: string): {
+export function findWorktreeTerritory(cwd: string): {
   root: string;
   metadata: string[];
 } | null {
@@ -1249,10 +1264,13 @@ function neutralConfigValue(key: string): string | null {
   if (/^trailer\..+\.(?:cmd|command)$/.test(lower)) return "false";
   if (/^tar\..+\.command$/.test(lower)) return "false";
   if (/^pager\./.test(lower)) return "cat";
+  if (/^color\.[^.]+$/.test(lower)) return "false";
   if (/^gpg(?:\..+)?\.program$/.test(lower)) return "false";
   if (lower === "gpg.ssh.defaultkeycommand") return "false";
   if (/^submodule\..+\.update$/.test(lower)) return "checkout";
   if (/^remote\..+\.vcs$/.test(lower)) return "";
+  if (/^lfs\.(?:.+\.)?standalonetransferagent$/.test(lower) || /^lfs\.extension\..+\.(?:clean|smudge)$/.test(lower)) return "";
+  if (/^lfs\.customtransfer\..+\.path$/.test(lower)) return "false";
   if (/^remote\..+\.uploadpack$/.test(lower)) return "git-upload-pack";
   if (/^remote\..+\.receivepack$/.test(lower)) return "git-receive-pack";
   if (/^remote\..+\.proxy$/.test(lower)) return "none";
@@ -1350,6 +1368,17 @@ function engineExecutable(name: string, enginePath = process.env.PATH ?? ""): st
 
 export function engineGitBinary(): string {
   return engineExecutable("git");
+}
+
+/** Git LFS from the person's own programs, or null. Never one from inside `root`. */
+export function engineLfsBinary(root: string, searchPath = process.env.PATH ?? ""): string | null {
+  const folders = [...searchPath.split(path.delimiter).filter(folder => path.isAbsolute(folder)), path.dirname(engineGitBinary())];
+  try {
+    const program = engineExecutable(process.platform === "win32" ? "git-lfs.exe" : "git-lfs", folders.join(path.delimiter));
+    return existsSync(program) && !pathInside(program, root) ? program : null;
+  } catch {
+    return null;
+  }
 }
 
 function engineSshBinary(): string {
@@ -1563,9 +1592,18 @@ async function engineGitPolicyArgs(
   command: string,
   allowSsh: boolean,
   boundSshConnect = false,
+  cloneSsh?: string,
 ): Promise<string[]> {
   const dynamic = await dynamicEngineGitPolicy(cwd, callerGlobalArgs, env);
   const ssh = allowSsh ? engineSshBinary() : "";
+  const keepAliveHost = allowSsh && cloneSsh && !process.env.GIT_SSH_COMMAND && !process.env.GIT_SSH &&
+    !(await accountGitConnections(cwd)).some(([key]) => key.toLowerCase() === "core.sshcommand") ? cloneSsh : undefined;
+  // Probe the effective clone destination, including host aliases and URL rewrites.
+  const boundClone = keepAliveHost && await runFile(ssh, ["-G", "--", keepAliveHost], { timeoutMs: 5_000 })
+    .then(({ stdout }) => !/^connecttimeout\s+\d+/im.test(stdout), () => false);
+  const sshOptions = (boundClone ? " -o ConnectTimeout=30" :
+    boundSshConnect ? ` -o ConnectTimeout=${GITHUB_SSH_CONNECT_TIMEOUT_SECONDS}` : "") +
+    (keepAliveHost ? " -o ServerAliveInterval=15 -o ServerAliveCountMax=4" : "");
   return configArgs([
     ...dynamic,
     ["commit.gpgSign", "false"],
@@ -1582,8 +1620,8 @@ async function engineGitPolicyArgs(
       "core.sshCommand",
       !allowSsh
         ? "false"
-        : boundSshConnect
-          ? `'${ssh.replaceAll("'", `'\\''`)}' -o ConnectTimeout=${GITHUB_SSH_CONNECT_TIMEOUT_SECONDS}`
+        : sshOptions
+          ? `'${ssh.replaceAll("'", `'\\''`)}'${sshOptions}`
           : ssh,
     ],
     ["core.useReplaceRefs", "false"],
@@ -1661,11 +1699,26 @@ function firstNetworkRemote(
   return null;
 }
 
+/** Git LFS as the only filter. Its files come over HTTP from the server itself, never through a program that settings name. */
+function lfsArgs({ program, source }: NonNullable<RunGitOptions["lfs"]>): string[] {
+  const command = `'${program.replaceAll("\\", "/").replaceAll("'", `'\\''`)}'`;
+  return configArgs([
+    ["filter.lfs.process", `${command} filter-process`],
+    ["filter.lfs.smudge", `${command} smudge -- %f`],
+    ["filter.lfs.clean", `${command} clean -- %f`],
+    // Off for a download: one file that can't be had must not stop the others.
+    ["filter.lfs.required", source ? "false" : "true"],
+    ["lfs.basictransfersonly", "true"],
+    ["lfs.transfer.maxretries", "2"],
+    ...(source ? [["remote.lfsdefault", source.remote] as const] : []),
+  ]);
+}
+
 /** Resolve the remote Git itself will use for a no-argument pull. Pull's
  * positional repository is optional when the current branch has an upstream;
  * transport hardening still needs that remote before the child starts so SSH
  * and credential capabilities are scoped correctly. */
-async function configuredPullRemote(cwd: string): Promise<string | null> {
+export async function configuredPullRemote(cwd: string): Promise<string | null> {
   try {
     const branch = await runFile(
       "git",
@@ -1840,6 +1893,7 @@ interface NetworkTarget {
   transport: "http" | "ssh" | null;
   request: GitCredentialRequest | null;
   hasEmbeddedCredential: boolean;
+  cloneSsh?: string;
   github?: GithubSshRemote;
   /** This repository chose HTTPS for that remote. */
   githubHttps?: boolean;
@@ -1923,6 +1977,9 @@ async function networkCredentialRequest(
     return {
       network: true,
       transport: ssh ? "ssh" : null,
+      cloneSsh: command !== "clone" || !ssh ? undefined : ssh === "scp"
+        ? target.slice(0, target.indexOf(":"))
+        : `ssh://${ssh.username ? ssh.username + "@" : ""}${ssh.host}`,
       request: null,
       hasEmbeddedCredential,
       ...(github ? { github } : {}),
@@ -2047,7 +2104,8 @@ export async function runGit(
     parsedCommand.command,
     parsedCommand.commandArgs,
   );
-  const networkTarget = await networkCredentialRequest(cwd, args);
+  const lfsSource = opts.lfs?.source;
+  const networkTarget = await networkCredentialRequest(cwd, lfsSource ? ["fetch", lfsSource.url ?? lfsSource.remote] : args);
   if (networkTarget.hasEmbeddedCredential) {
     throw new GitError({
       code: "VALIDATION_FAILED",
@@ -2074,6 +2132,8 @@ export async function runGit(
           : {}),
       })
     : null;
+  const renewal = opts.onProgress && credentialInvocation?.renew
+    ? setInterval(credentialInvocation.renew, 60_000) : undefined;
   try {
     // Policy probes must share this release boundary: a config failure can
     // occur before the final Git command starts.
@@ -2094,12 +2154,17 @@ export async function runGit(
       parsedCommand.command,
       allowSsh,
       Boolean(githubSsh && !githubSsh.proxy && !githubSsh.connectTimeout),
+      opts.onProgress ? networkTarget.cloneSsh : undefined,
     );
     const childArgs = [
       ...parsedCommand.globalArgs,
       "--no-pager",
       ...policyArgs,
-      ...(opts.backgroundFetch ? ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"] : []),
+      ...(opts.lfs ? lfsArgs(opts.lfs) : []),
+      ...(opts.backgroundFetch || opts.onProgress ? ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"] : []),
+      // Even one object can be huge. Keep a pack so its growth suppresses the quiet hint.
+      ...(opts.onProgress ? ["-c", "fetch.unpackLimit=1"] : []),
+      ...configArgs(gitReadSettings([parsedCommand.command, ...parsedCommand.commandArgs], nullDevice)),
       ...(networkTarget.githubHttps ? githubHttpsRewriteArgs() : []),
       ...(credentialInvocation?.gitConfigArgs ?? []),
       parsedCommand.command,
@@ -2107,7 +2172,7 @@ export async function runGit(
     ];
     const controlledEnv: Record<string, string | undefined> = {
       ...(opts.readOnly ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
-      ...(opts.backgroundFetch ? { LC_ALL: "C" } : {}),
+      ...(opts.backgroundFetch || opts.onProgress ? { LC_ALL: "C" } : {}),
       ...(networkTarget.network ? { GIT_TERMINAL_PROMPT: "0" } : {}),
       ...(allowSsh &&
       process.env.SSH_AUTH_SOCK &&
@@ -2115,6 +2180,7 @@ export async function runGit(
       !process.env.SSH_AUTH_SOCK.includes("\0")
         ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK }
         : {}),
+      ...(opts.lfs?.into ? { GIT_DIR: opts.lfs.into.gitDir, GIT_WORK_TREE: opts.lfs.into.folder } : {}),
       ...credentialInvocation?.env,
     };
     let lockAttempt = 0;
@@ -2125,6 +2191,7 @@ export async function runGit(
           cwd,
           beforeSpawn: opts.beforeSpawn,
           backgroundFetch: opts.backgroundFetch,
+          onProgress: opts.onProgress,
           maxBufferBytes: opts.maxBufferBytes,
           timeoutMs: opts.timeoutMs,
           // The caller is filtered first; the engine-owned broker coordinates
@@ -2134,6 +2201,7 @@ export async function runGit(
           // Only the caller's own scratch index is passed on: in a host
           // profile an index inherited from the engine's environment is dropped.
           ...(opts.env?.GIT_INDEX_FILE ? { gitIndexFile: opts.env.GIT_INDEX_FILE } : {}),
+          binary: opts.binary,
           input: opts.input,
           signal: opts.signal,
         });
@@ -2161,6 +2229,7 @@ export async function runGit(
         };
         const stderr = String(e.stderr ?? "");
         const stdout = String(e.stdout ?? "");
+        opts.signal?.throwIfAborted();
         // Transient lock contention from a concurrent git process in the same
         // checkout → wait and retry (bounded). git didn't mutate anything (it
         // couldn't take the lock), so re-running is safe. Checked BEFORE the
@@ -2234,6 +2303,7 @@ export async function runGit(
       }
     }
   } finally {
+    clearInterval(renewal);
     credentialInvocation?.release?.();
   }
 }

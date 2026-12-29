@@ -29,6 +29,7 @@ import {
   forgetAdoptedWorktreesForRepo,
 } from "./adopted-worktrees";
 import {
+  commitProjectMove,
   loadProjects,
   normalizeProjectRoot,
   syncProjectsToEngine,
@@ -646,6 +647,29 @@ export function commitWorkspaceRestored(workspace: Workspace): void {
       ]);
     }
     patchArchivedCollections(workspace, "remove");
+  });
+}
+
+/** Publish all recovered siblings together, including a move into a project
+ * with a different slug. Preserve the other clones sharing either list. */
+export function commitReconnectedRepository(original: Workspace, result: import("../platform/git").ReconnectedRepository): void {
+  unstable_batchedUpdates(() => {
+    commitProjectMove(original.repoRoot, result.project);
+    const ids = new Set(result.workspaces.map(ws => ws.id));
+    for (const slug of new Set([original.repoSlug, ...result.workspaces.map(ws => ws.repoSlug)])) {
+      const prior = workspaceCache.peekSnapshot(slug).data;
+      if (!prior) continue;
+      const live = result.workspaces.filter(ws => ws.repoSlug === slug && ws.archivedAt == null);
+      ingestWorkspaceRows(slug, [...prior.filter(ws => !ids.has(ws.id)), ...live]
+        .sort((a, b) => b.createdAt - a.createdAt), true);
+    }
+    for (const ws of result.workspaces) {
+      if (original.repoSlug !== ws.repoSlug) patchArchivedCollections({ ...ws, repoSlug: original.repoSlug }, "remove");
+      patchArchivedCollections(ws, ws.archivedAt == null ? "remove" : "upsert");
+    }
+    notifyProjectsChanged();
+    notifyWorkspacesChanged(original.repoSlug);
+    if (result.project.repoSlug !== original.repoSlug) notifyWorkspacesChanged(result.project.repoSlug);
   });
 }
 

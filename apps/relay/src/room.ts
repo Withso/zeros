@@ -4,6 +4,7 @@ import {
   buckets,
   initialLedger,
   charge,
+  reachedDaily,
   openMeter,
   settle,
   spend,
@@ -50,6 +51,8 @@ const introduces = (scope: Pass["scope"]) => scope === "reentry" || scope === "r
 type Base = { slot: string; policy: number; epoch: number };
 type Host = Base & {
   role: "host";
+  /** Absent if this connection keeps the original daily close. */
+  slow?: boolean;
   nonce: string;
   published: number;
   since: number;
@@ -62,6 +65,7 @@ type Host = Base & {
 };
 type Client = Base & {
   role: "client";
+  pace?: true;
   hostNonce: string;
   ended?: boolean;
   flow: Flow;
@@ -261,10 +265,20 @@ export class Room extends DurableObject<Bindings> {
         deadline = Math.max(deadline, p.exp);
     return Math.min(deadline, r.deadline ?? Infinity);
   }
+  private pace(host: WebSocket, h: Host, slow: boolean, now: number) {
+    h.slow = slow;
+    host.serializeAttachment(h);
+    const notice = { kind: "pace", slow, ...(slow && { resetIn: untilReset(now) }) };
+    send(host, notice);
+    for (const client of this.clients()) if ((meta(client) as Client).pace) send(client, notice);
+  }
+
   private async schedule() {
     const r = this.binding();
     if (!r || r.retiring) return;
     let next = this.retention(r);
+    const host = this.host(), now = this.now();
+    if (host && (meta(host) as Host).slow) next = Math.min(next, now + untilReset(now));
     for (const ws of this.clients())
       next = Math.min(next, (meta(ws) as Client).until);
     if ((await this.ctx.storage.getAlarm()) !== next)
@@ -274,6 +288,8 @@ export class Room extends DurableObject<Bindings> {
     const r = this.binding();
     if (!r) return;
     const now = this.now();
+    const host = this.host(), h = host && meta(host) as Host;
+    if (host && h?.slow && !reachedDaily(this.usage(), h.progress, now)) this.pace(host, h, false, now);
     for (const ws of this.clients())
       if ((meta(ws) as Client).until <= now) end(ws, "pass-expired");
     if (!r.retiring && now < (r.deadline ?? Infinity) && now >= this.retention(r) && this.host()) {
@@ -363,6 +379,7 @@ export class Room extends DurableObject<Bindings> {
           progress,
           rates,
           ...split,
+          ...(this.env.SLOW_AFTER_DAILY === "1" && asked.has("slow") && { slow: reachedDaily(this.usage(), progress, now) }),
           ...(asked.has("recovery") ? { recovery: true as const } : {}),
         };
       } else {
@@ -432,6 +449,7 @@ export class Room extends DurableObject<Bindings> {
         attachment = {
           ...base,
           role: "client",
+          ...(asked.has("slow") && { pace: true as const }),
           hostNonce: (meta(this.host()) as Host).nonce,
           flow: flow(),
           passId: pass.passId,
@@ -450,8 +468,10 @@ export class Room extends DurableObject<Bindings> {
       ws.serializeAttachment(attachment);
       this.kv.put("binding", { ...r, lastUse: now });
       const rates = attachment.split ? { rates: "split" } : {};
+      const slow = attachment.role === "host" ? attachment.slow : attachment.pace && (meta(this.host()!) as Host).slow;
+      const pace = slow ? { slow: true, resetIn: untilReset(now) } : {};
       if (attachment.role === "host")
-        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce, ...rates,
+        send(ws, { kind: "ready", epoch: r.epoch, challenge: attachment.nonce, ...rates, ...pace,
           ...(attachment.recovery ? { features: ["recovery"] } : {}) });
       else {
         const { stream, generation, passId, scope } = attachment;
@@ -462,7 +482,7 @@ export class Room extends DurableObject<Bindings> {
           passId,
           scope,
         });
-        send(ws, { kind: "stream", stream, generation, ...rates });
+        send(ws, { kind: "stream", stream, generation, ...rates, ...pace });
       }
       await this.schedule();
       return new Response(null, { status: 101, webSocket: peer });
@@ -702,16 +722,20 @@ export class Room extends DurableObject<Bindings> {
     const rates = a.role === "client" ? (c.rates ??= buckets(now)) : h.rates;
     if (!lane || !spend(rates[lane], lane, now, packet.byteLength))
       return this.closeStream(client, "quota");
-    // The room's daily allowance, shared by every socket. It returns at 00:00 UTC.
-    if (
-      !charge(this.usage(), h.progress, now, packet.byteLength, (next) =>
-        this.kv.put("usage", next),
-      )
-    )
-      return this.closeStream(client, "quota-daily", c.split ? "quota-daily" : "quota");
-    host.serializeAttachment(h);
+    // Only an opted-in host can keep the room open. Older clients never receive a new notice.
+    const enabled = h.slow !== undefined && this.env.SLOW_AFTER_DAILY === "1";
+    let ledger = this.usage();
+    if (!charge(ledger, h.progress, now, packet.byteLength, next => {
+      this.kv.put("usage", next);
+      ledger = next;
+    }, enabled)) return this.closeStream(client, "quota-daily", c.split ? "quota-daily" : "quota");
+    const slow = enabled && reachedDaily(ledger, h.progress, now);
+    const changed = slow !== !!h.slow;
+    if (changed) this.pace(host, h, slow, now);
+    else host.serializeAttachment(h);
     client.serializeAttachment(c);
     (a.role === "client" ? host : client).send(packet);
+    if (changed) return this.schedule();
   }
   webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
     return this.ctx.blockConcurrencyWhile(async () => {
@@ -734,7 +758,7 @@ export class Room extends DurableObject<Bindings> {
         if (a.role === "host" && a.nonce !== this.kv.get("live"))
           return end(ws, "replaced");
         if (typeof data !== "string")
-          return this.forward(ws, a, data, this.now());
+          return await this.forward(ws, a, data, this.now());
         if (a.role !== "host") return this.closeStream(ws, "paused");
         if (
           data.length > 1024 ||

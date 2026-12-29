@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { withSystemTx, type Tx } from "../db.js";
 import type { CloudV2SharedBaseOverride } from "../config.js";
-import type { CloudV2Compute } from "./boat.js";
+import { deleteBoatMachine, type CloudV2Compute } from "./boat.js";
 import { installBase } from "./computer.js";
 import { cloudV2BoatSnapshotName, cloudV2ResourcePrefix, cloudV2SandboxName, cloudV2SharedBaseName, cloudV2SharedSnapshotReference, cloudV2SnapshotName, type CloudV2ResourceOwner } from "./resource-names.js";
 import { buildClaimAllowed } from "./runtime-build-drain.js";
@@ -25,12 +25,14 @@ export { installBase, type InstallBaseHooks } from "./computer.js";
 export const SHARED_BASE_CODES = [
   "shared_base_ready", "shared_base_exists", "shared_base_building", "shared_base_backoff", "shared_base_drain_held",
   "shared_base_off", "shared_base_planned", "shared_base_builder_refused", "worker_runtime_install_failed",
-  "computer_snapshot_failed", "computer_snapshot_timeout", "shared_base_readback_failed", "shared_base_interrupted",
+  "computer_snapshot_failed", "computer_snapshot_timeout", "computer_snapshot_credit_required", "computer_snapshot_plan_required",
+  "shared_base_readback_failed", "shared_base_interrupted",
   "shared_base_rebuilds_exhausted", "shared_base_build_failed", "shared_base_missing",
 ] as const;
 export type SharedBaseCode = typeof SHARED_BASE_CODES[number];
 const FAILURE_CODES: ReadonlySet<string> = new Set<SharedBaseCode>(["shared_base_builder_refused", "worker_runtime_install_failed",
-  "computer_snapshot_failed", "computer_snapshot_timeout", "shared_base_readback_failed", "shared_base_interrupted"]);
+  "computer_snapshot_failed", "computer_snapshot_timeout", "computer_snapshot_credit_required", "computer_snapshot_plan_required",
+  "shared_base_readback_failed", "shared_base_interrupted"]);
 function failureCode(error: unknown): SharedBaseCode {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === "string" && FAILURE_CODES.has(code) ? code as SharedBaseCode : "shared_base_build_failed";
@@ -395,7 +397,7 @@ export async function buildSharedBase(deps: SharedBaseBuildDeps, input: SharedBa
     try {
       // The same key and body replay an uncertain create. Nothing private reaches this machine: no environment,
       // no token, no source; the runtime arrives by its signed download URL, as every Computer build's does.
-      ({ sandboxId } = await compute.create(sharedBaseBuilderInput(input, buildId)));
+      ({ sandboxId } = await compute.create(sharedBaseBuilderInput(input, buildId, claim.row.created_at)));
     } catch (error) {
       throw Object.assign(new Error("builder refused"), { code: "shared_base_builder_refused", cause: error });
     }
@@ -420,13 +422,13 @@ export async function buildSharedBase(deps: SharedBaseBuildDeps, input: SharedBa
     return { code, name, runtime12, nextAttemptAt: nextAttemptAt?.toISOString() ?? null };
   } finally {
     clearInterval(beat);
-    if (sandboxId) await compute.delete(sandboxId).then(() => bases.builderGone(name)).catch(() => {});
+    if (sandboxId) await deleteBoatMachine(compute, sandboxId, { kind: "base-build" }).then(() => bases.builderGone(name)).catch(() => {});
   }
 }
 
-/** The builder's create, the same body for a replay: Computer builds' naming and kind, an empty environment. */
-export function sharedBaseBuilderInput(scope: SharedBaseScope, buildId: string) {
-  return { key: `shared-base:${buildId}`, name: cloudV2SandboxName(scope.channel, "build", buildId, scope.owner), env: {} };
+/** The builder's create, the same body for a replay: a stable name and an empty environment. */
+export function sharedBaseBuilderInput(scope: SharedBaseScope, buildId: string, requestedAt: Date) {
+  return { kind: "base-build" as const, requestedAt: requestedAt.toISOString(), key: `shared-base:${buildId}`, name: cloudV2SandboxName(scope.channel, "build", buildId, scope.owner), env: {} };
 }
 
 async function exists(compute: CloudV2Compute, name: string): Promise<boolean> {
@@ -471,10 +473,10 @@ export async function cleanupSharedBaseBuilders(deps: Pick<SharedBaseBuildDeps, 
     try {
       let sandboxId = row.builder_sandbox_id;
       if (!sandboxId && row.builder_create_pending) {
-        try { ({ sandboxId } = await compute.create(sharedBaseBuilderInput(scope, row.build_id))); }
+        try { ({ sandboxId } = await compute.create(sharedBaseBuilderInput(scope, row.build_id, row.created_at))); }
         catch (error) { if (!notFound(error)) throw error; }
       }
-      if (sandboxId && !row.builder_deleted_at) await compute.delete(sandboxId);
+      if (sandboxId && !row.builder_deleted_at) await deleteBoatMachine(compute, sandboxId, { kind: "base-build" });
       if (sandboxId || row.builder_create_pending) await bases.builderGone(row.name);
       if (row.state === "failed" && row.save_requested_at && !row.deleted_at) await removeSnapshot(deps, row.name);
     } catch { /* Tried again at the next pass. */ }

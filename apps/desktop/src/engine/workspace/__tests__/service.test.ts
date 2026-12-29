@@ -248,7 +248,7 @@ describe("WorkspaceService", () => {
   });
 
   it("keeps recovery and snapshot disposal local and validates the archive date", async () => {
-    for (const op of ["workspace.recover", "workspace.recoveryInfo", "workspace.locate", "workspace.deleteSnapshot", "workspace.deleteMissing"]) {
+    for (const op of ["workspace.recover", "workspace.recoveryInfo", "workspace.locate", "workspace.reconnectRepository", "workspace.deleteSnapshot", "workspace.deleteMissing"]) {
       expect(svc.isRemoteAllowed(op)).toBe(false);
     }
     await expect(
@@ -906,6 +906,23 @@ describe("WorkspaceService", () => {
       content: 'format = "zeros-design"\nversion = 2\nid = "design_new"\ncanvas = "canvas.json"\n',
     })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
     expect(fs.readFileSync(path.join(dir, "ordinary/design.toml"), "utf8")).toBe('name = "ordinary"\n');
+  });
+
+  it("file.read and file.write keep an older encoding, and an older client can't replace it", async () => {
+    const { upsertRepoByRoot } = await import("../../db/projects");
+    upsertRepoByRoot({ repoRoot: dir, repoSlug: "older-encoding" });
+    const file = path.join(dir, "latin.txt"), bytes = () => fs.readFileSync(file).toString("latin1");
+    fs.writeFileSync(file, Buffer.from("café", "latin1"));
+    const request = { workspaceId: dir, path: "latin.txt" };
+    await expect(svc.handle("file.read", request, { remote: false })).resolves.toMatchObject({ kind: "text", content: "café", encoding: "windows-1252" });
+    await expect(svc.handle("file.write", { ...request, content: "caf\ufffd " }, { remote: false })).resolves.toMatchObject({ kind: "error" });
+    await expect(svc.handle("file.write", { ...request, encodedText: "x", encoding: "windows-1252" }, { remote: false })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(bytes()).toBe("café");
+    await expect(svc.handle("file.write", { ...request, encodedText: "caf", encoding: "windows-1252", expectedContent: "café" }, { remote: false })).resolves.toEqual({ kind: "success", path: "latin.txt", bytes: 3 });
+    await expect(svc.handle("file.read", { ...request, encoding: "windows-1252" }, { remote: false })).resolves.toMatchObject({ content: "caf", encoding: "windows-1252" });
+    await expect(svc.handle("file.write", { ...request, encodedText: "è →", encoding: "windows-1252", expectedContent: "caf" }, { remote: false })).resolves.toMatchObject({ kind: "error", missingCharacter: "→" });
+    await expect(svc.handle("file.write", { ...request, encodedText: "è →", encoding: "windows-1252", expectedContent: "caf", convert: true }, { remote: false })).resolves.toMatchObject({ kind: "success" });
+    expect(fs.readFileSync(file, "utf8")).toBe("è →");
   });
 
   it("file.write replaces a file only while it holds the expected text", async () => {
@@ -5892,6 +5909,7 @@ describe("WorkspaceService", () => {
       "workspace.get",
       "workspace.lifecycleStatus",
       "workspace.baseRefresh",
+      "file.lfsState",
       "workspace.createFromBranchStatus",
       "design.frames",
       "design.frame",
@@ -6411,6 +6429,24 @@ describe("WorkspaceService", () => {
       query: "needle",
     })) as { hits: { chatId: string }[] };
     expect(local.hits.some((h) => h.chatId === "s1")).toBe(true);
+  });
+
+  it("answers messages.search with one message per chat when it names the chats, never for remote", async () => {
+    const message = (msgId: string) => ({
+      msgId, kind: "text", payload: JSON.stringify({ role: "user", text: "needle haystack" }), createdAt: 1,
+    });
+    for (const [chatId, count] of [["s1", 3], ["s2", 1], ["s3", 1]] as const) {
+      await svc.handle("chats.upsert", { chat: { id: chatId, title: "t" } });
+      await svc.handle("messages.import", { chatId, messages: Array.from({ length: count }, (_, n) => message(`${chatId}-${n}`)) });
+    }
+    const search = async (params: Record<string, unknown>, options?: { remote: boolean }) =>
+      ((await svc.handle("messages.search", { query: "needle", ...params }, options)) as { hits: { chatId: string }[] }).hits.map((hit) => hit.chatId).sort();
+    expect(await search({ chatIds: ["s1", "s2", 7] })).toEqual(["s1", "s2"]);
+    expect(await search({ chatIds: [] })).toEqual([]);
+    // A named chat keeps every message, as before.
+    expect(await search({ chatId: "s1", chatIds: ["s2"] })).toEqual(["s1", "s1", "s1"]);
+    expect(await search({})).toEqual(["s1", "s1", "s1", "s2", "s3"]);
+    expect(await search({ chatIds: ["s1", "s2"] }, { remote: true })).toEqual([]);
   });
 
   it("does not reap processes in a foreign folder that replaced a stale workspace path", async () => {

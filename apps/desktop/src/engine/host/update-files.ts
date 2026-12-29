@@ -1,11 +1,15 @@
 // What a host and the updater of its installation leave for each other, as private files in the installation's folder.
 import { HostUpdateOutcomeSchema, HostVersionSchema } from "@zeros/protocol/remote-host-update";
+import { join } from "node:path";
+import { installedServices, serviceCommand, type ServiceInventoryDeps } from "./service-inventory";
+import { HOST_SERVICE_PREFIX } from "./update-record";
 import { z } from "zod";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "./private-file";
 
 // The updater, and whatever starts the service, is the program of the first version installed here, until that is exchanged. Alpha's
 // first ones stop at a file they don't know in this folder, and at a field they don't know in these. So neither a name nor a field is
 // added while they're out. Production's, from its first package on, pass over a name that starts with `.zeros-` and over any field.
+export const READY = ".update-ready";
 export const UPDATE_REQUEST = "update-request";
 export const UPDATE_RESULT = "update-result";
 /** The newest release the signed feed had, and when it was asked. */
@@ -49,3 +53,11 @@ export function keepUpdatesOff(profileRoot: string, off: boolean): void {
 export const updatesOff = (profileRoot: string) => readPrivateFile(profileRoot, UPDATES_OFF, 16) !== null;
 
 export const removeUpdateFile = (installation: string, name: keyof typeof files) => removePrivateFile(installation, name);
+
+/** All hosts share an installation. Any one organization can disable automatic updates. */
+export function automaticUpdatesOff(root: string, inventory?: ServiceInventoryDeps): boolean {
+  return installedServices(HOST_SERVICE_PREFIX, inventory).some(service => {
+    const host = serviceCommand(service, ["host"], ["--profile"]);
+    return host?.launcher === join(root, "zeros.cjs") && updatesOff(host.selector[1]!);
+  });
+}

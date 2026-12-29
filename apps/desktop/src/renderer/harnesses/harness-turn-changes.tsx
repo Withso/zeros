@@ -35,6 +35,12 @@ const turn: TurnInfo = { chatId, turnId: "opening", folder: root, workspaceId: r
   preSnapshot: "pre", postSnapshot: "post", files: names.slice(0, count).map((name, index) => ({
     path: `docs/${name}`, status: index === 2 ? "modified" : "added", additions: 19, deletions: index === 2 ? 2 : 0,
   })) };
+if (params.has("movies")) turn.files = [
+  { path: "view-menu.tsx", status: "modified", additions: 41, deletions: 9 },
+  { path: "view-menu.test.tsx", status: "modified", additions: 23, deletions: 0 },
+  ...["filter-demo.mov", "take-2.mov", "demo.mov"].slice(0, Number(params.get("movies")))
+    .map(path => ({ path, status: "added" as const, additions: 0, deletions: 0, tooLarge: true })),
+];
 const nextTurn = { ...turn, turnId: "new-opening", ord: 2 };
 const latest = { ...turn, turnId: "latest", ord: 3, startedAt: turn.endedAt! + 1, summary: "A later, unrelated turn",
   files: [{ path: "later.ts", status: "added" as const, additions: 1, deletions: 0 }] };

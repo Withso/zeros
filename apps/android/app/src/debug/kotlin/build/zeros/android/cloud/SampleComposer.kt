@@ -18,6 +18,8 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.util.Base64
 
+internal const val SAMPLE_FIGMA = "33333333-3333-4333-8333-333333333333"
+
 /** What the message field asks: agents and models, files and skills to name, pull requests, uploads and tools. */
 internal class SampleComposer {
     /** By file, what arrived of it. */
@@ -45,6 +47,33 @@ internal class SampleComposer {
             "skills.list" to { _, _ -> SKILLS },
             "tools.session.repositoryInventory" to { _, _ -> TOOLS },
         )
+
+    val savedTools =
+        buildJsonObject {
+            putJsonArray("tools") {
+                for ((name, state) in listOf(
+                    "Docs" to "stale",
+                    "Figma" to "needs-auth",
+                    "Linear" to "unknown",
+                    "Sentry" to "off",
+                )) {
+                    addJsonObject {
+                        put("id", if (name == "Figma") SAMPLE_FIGMA else name.lowercase())
+                        put("name", name)
+                        put("enabled", state != "off")
+                        put("state", state)
+                        put("canToggle", false)
+                        put("canRetry", false)
+                        if (state == "stale") {
+                            put("observedAt", 1767323045000L)
+                            put("lastState", "connected")
+                        } else {
+                            put("observedAt", JsonNull)
+                        }
+                    }
+                }
+            }
+        }
 
     var offersSpeed = true
     var reportsUsage = false
@@ -213,7 +242,7 @@ internal class SampleComposer {
                 """
                 {"state": "ready", "entries": [
                   {"id": "linear", "name": "Linear", "status": "connected", "toolCount": 12},
-                  {"id": "figma", "name": "Figma", "status": "needs-auth"},
+                  {"id": "Figma_${SAMPLE_FIGMA.replace("-", "")}", "name": "Figma", "status": "needs-auth"},
                   {"id": "sentry", "name": "Sentry", "status": "connected", "toolCount": 8}
                 ]}
                 """,

@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.zeros.composer.above.LocalWorkspaceSleep
 import build.zeros.core.changes.Wakefulness
 import build.zeros.core.changes.WorkspaceSleep
 import build.zeros.design.ZerosLoader
@@ -37,24 +38,38 @@ public fun WorkspaceAsleep(
     /** What stands above this on the page, below its name. */
     above: Dp = 0.dp,
 ) {
+    val hasRules = LocalWorkspaceSleep.current?.hasRules == true
+    val isComing = wakefulness == Wakefulness.Starting || wakefulness == Wakefulness.Awake
     val line =
         when (wakefulness) {
-            Wakefulness.Asleep -> R.string.workspace_asleep
-            Wakefulness.Awake, Wakefulness.Starting -> R.string.workspace_changes_starting_line
-            Wakefulness.Failed -> R.string.workspace_changes_start_failed
-            Wakefulness.Closed -> closed
+            Wakefulness.Asleep -> {
+                R.string.workspace_asleep
+            }
+
+            Wakefulness.Awake, Wakefulness.Starting -> {
+                if (hasRules) R.string.workspace_waiting else R.string.workspace_changes_starting_line
+            }
+
+            Wakefulness.Failed -> {
+                R.string.workspace_changes_start_failed
+            }
+
+            Wakefulness.Closed -> {
+                closed
+            }
         }
     val action =
-        when (wakefulness) {
-            Wakefulness.Failed -> R.string.chat_try_again
-            Wakefulness.Closed -> null
+        when {
+            wakefulness == Wakefulness.Closed -> null
+            hasRules -> R.string.workspace_wake
+            wakefulness == Wakefulness.Failed -> R.string.chat_try_again
             else -> R.string.workspace_start
         }
     PageQuiet(
         text = stringResource(line),
         modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
         action = action?.let { stringResource(it) },
-        busy = wakefulness == Wakefulness.Starting || wakefulness == Wakefulness.Awake,
+        busy = isComing,
         above = above,
         onAction = onStart,
     )

@@ -97,7 +97,7 @@ public final class ComposerListLoader: Sendable {
             }
         }, state: { Self.state($1) })
         let reader = ToolsReader(live: live)
-        tools = ListLane(freshFor: .seconds(5), every: .seconds(5), now: now, sleep: sleep, load: { question in
+        tools = ListLane(freshFor: .seconds(5), every: .seconds(5), keepOnFailure: false, now: now, sleep: sleep, load: { question in
             try await reader.read(SessionToolList.params(workspaceID: id, agent: question.agent,
                                                          execution: question.execution))
         }, state: { $1.tools.isEmpty ? .empty($1) : .rows($1) })

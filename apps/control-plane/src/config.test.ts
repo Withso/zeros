@@ -51,6 +51,12 @@ describe("chat title credentials", () => {
 });
 
 describe("database authority configuration", () => {
+  it("requires explicit opt-in for organization plans", () => {
+    expect(loadConfig(baseEnv()).organizationPlans).toBe(false);
+    expect(loadConfig({ ...baseEnv(), ORGANIZATION_PLANS_ENABLED: "true" }).organizationPlans).toBe(true);
+    expect(() => loadConfig({ ...baseEnv(), ORGANIZATION_PLANS_ENABLED: "maybe" })).toThrow(/ORGANIZATION_PLANS_ENABLED/);
+  });
+
   it("supports a dedicated direct event listener using runtime privileges", () => {
     const config = loadConfig({...baseEnv(), DATABASE_URL: "postgres://app@primary.test:5432/zeros",
       DATABASE_LISTEN_URL: "postgres://app@primary.test:5432/zeros"});

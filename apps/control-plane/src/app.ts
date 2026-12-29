@@ -8,7 +8,7 @@ import { isIP } from "node:net";
 import type pg from "pg";
 
 import type { Config } from "./config.js";
-import { configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessOpen, configureRemoteAccessPaused } from "./db-context.js";
+import { configureOrganizationPlans, configureCloudPersonal, configureCloudTeamOwnership, configureRemoteAccessOpen, configureRemoteAccessPaused } from "./db-context.js";
 import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
@@ -140,6 +140,7 @@ export function createApp(
   dependencies: CreateAppDependencies = {},
 ): ControlPlaneApp {
   configureCloudTeamOwnership(pool, config.cloudV2?.teamOwnership === true);
+  configureOrganizationPlans(pool, config.organizationPlans === true);
   configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
   configureRemoteAccessPaused(pool, config.remoteMachines?.paused === true);
   configureRemoteAccessOpen(pool, config.remoteMachines?.everyone === true);

@@ -20,6 +20,7 @@ import build.zeros.composer.Composer
 import build.zeros.composer.ComposerLook
 import build.zeros.composer.above.ComposerAbove
 import build.zeros.composer.above.ComposerPill
+import build.zeros.composer.above.WakeRow
 import build.zeros.composer.field.ComposerField
 import build.zeros.composer.over.AddableChats
 import build.zeros.composer.over.ComposerOver
@@ -29,6 +30,7 @@ import build.zeros.core.WorkspaceState
 import build.zeros.core.above.DeskState
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.ChatPicker
+import build.zeros.core.composer.ConnectedTool
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.WritableChats
@@ -82,6 +84,9 @@ internal class SessionField(
         cards.Show(desk, composer, chat, workspace, model, creator, isHidden = look.list != null)
         val clear = look.list == null && !desk.isCloudOff && desk.cards(cards.above.isNotSaved).isEmpty()
         PlanHint(look.planHint.takeIf { clear }, composer)
+        // A list says it itself, and so does the card of a message that waits.
+        val isWaiting = desk.send.rows.any { it.reason == WaitReason.Workspace }
+        if (look.list == null && !desk.isCloudOff && !isWaiting) WakeRow()
         ComposerAbove(look, composer, composer.dictation)
     }
 
@@ -112,8 +117,8 @@ internal class SessionField(
     }
 
     @Composable
-    fun Over() {
-        ComposerOver(look, composer.state, composer, chats)
+    fun Over(onSignIn: (ConnectedTool) -> Unit) {
+        ComposerOver(look, composer.state, composer, chats, onSignIn = onSignIn)
         AboveMenuLayer(cards.above.menu)
     }
 

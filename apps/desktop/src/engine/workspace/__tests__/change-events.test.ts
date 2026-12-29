@@ -40,6 +40,20 @@ describe("dbChangedKinds", () => {
     expect(dbChangedKinds(op)).toEqual(["projects"]);
   });
 
+  it("tells every window, also the one that asked, which chats a removal took with it", () => {
+    for (const op of ["workspace.delete", "workspace.deleteFromRepository", "workspace.deleteMissing"]) {
+      expect(dbChangedKinds(op, { ok: true, chats: 2 })).toEqual(["workspaces", "chats"]);
+      expect(dbChangedIncludesOriginator(op, { ok: true, chats: 2 })).toBe(true);
+      expect(dbChangedKinds(op, { ok: true, chats: 0 })).toEqual(["workspaces"]);
+      expect(dbChangedIncludesOriginator(op, { ok: true, chats: 0 })).toBe(false);
+    }
+    expect(dbChangedKinds("project.remove", { ok: true, chats: 2 })).toEqual(["projects", "chats"]);
+    expect(dbChangedIncludesOriginator("project.remove", { ok: true, chats: 2 })).toBe(true);
+    // A tab that turned out to be used is archived: the window that closed it shows it in History.
+    expect(dbChangedIncludesOriginator("chats.delete", { ok: true, archived: true })).toBe(true);
+    expect(dbChangedIncludesOriginator("chats.delete", { ok: true })).toBe(false);
+  });
+
   it.each(["project.upsert", "project.bulkUpsert"])("refreshes reconciled workspace history for %s, including the caller", (op) => {
     expect(dbChangedKinds(op)).toEqual(["projects", "workspaces"]);
     expect(dbChangedIncludesOriginator(op)).toBe(true);
@@ -102,6 +116,14 @@ describe("dbChangedKinds", () => {
     "detach.stop",
   ])("classifies previously uncovered mutation %s as workspace state", (op) => {
     expect(dbChangedKinds(op)).toEqual(["workspaces"]);
+  });
+
+  it("only publishes a committed repository repair, including to a caller that timed out", () => {
+    const op = "workspace.reconnectRepository";
+    expect(dbChangedKinds(op, { status: "different" })).toBeNull();
+    expect(dbChangedKinds(op, { status: "working" })).toBeNull();
+    expect(dbChangedKinds(op, { status: "repaired" })).toEqual(["projects", "workspaces", "chats", "settings"]);
+    expect(dbChangedIncludesOriginator(op)).toBe(true);
   });
 
   it.each(["workspace.restore", "workspace.recover", "workspace.locate"])("publishes both workspace and chat state when %s can rebind folders", (op) => {
@@ -184,7 +206,8 @@ describe("dbChangedKinds", () => {
 
   it("keeps LONG_LIFECYCLE_OPS a strict subset of workspace mutations", () => {
     for (const op of LONG_LIFECYCLE_OPS) {
-      const result = op === "gh.prSync" ? { number: 191 } : op === "project.reconcileGithubRemote" ? { changed: true } : undefined;
+      const result = op === "workspace.reconnectRepository" ? { status: "repaired" }
+        : op === "gh.prSync" ? { number: 191 } : op === "project.reconcileGithubRemote" ? { changed: true } : undefined;
       expect(dbChangedKinds(op, result)).toContain("workspaces");
     }
   });

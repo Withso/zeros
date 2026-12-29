@@ -1,6 +1,9 @@
+import type { SkippedFile } from "./turn-copies";
+
 export interface TurnResetHost {
   snapshotAvailable(revision: string): Promise<boolean>;
   blobOid(revision: string, path: string): Promise<string | null>;
+  canReset?(path: string): Promise<boolean>;
   diskBlobOid(path: string): Promise<string | null>;
   indexBlobOid(path: string): Promise<string | null>;
   restore(path: string, revision: string | null, expectedOid?: string | null): Promise<void>;
@@ -12,7 +15,7 @@ export interface TurnResetHost {
   showText(revision: string, path: string): Promise<{ text: string; isBinary: boolean } | null>;
   mergeText(ours: string, base: string, theirs: string): Promise<{ merged: string; conflict: boolean }>;
   publishMerge(path: string, merged: string, expected: string): Promise<boolean>;
-  snapshot(phase: "pre" | "post"): Promise<string | null>;
+  snapshot(phase: "pre" | "post" | "check", omitted?: SkippedFile[]): Promise<string | null>;
   prune(): Promise<void>;
 }
 
@@ -22,19 +25,51 @@ export interface ResetFileOutcome {
   reason?: string;
 }
 
+/** A gitlink, tree or symlink cannot recover a regular file. An empty
+ * successful ls-tree is the only proof that a path did not exist. */
+export function regularTurnBlob(entry: string): string | null {
+  if (!entry) return null;
+  const match = /^100(?:644|755) blob ([0-9a-f]{40}(?:[0-9a-f]{24})?)\t/.exec(entry);
+  if (!match) throw new Error("Not a regular file in the snapshot");
+  return match[1];
+}
+
+type SafetyCopy = { revision: string | null; omitted: SkippedFile[] };
+
+async function safetyCopy(host: TurnResetHost, phase: "pre" | "check"): Promise<SafetyCopy> {
+  const omitted: SkippedFile[] = [];
+  return { revision: await host.snapshot(phase, omitted), omitted };
+}
+
+function omittedPath(path: string, omitted: SkippedFile[]) {
+  return omitted.some(file => !file.path || file.path === path || path.startsWith(file.path + "/"));
+}
+
 /** The authored post-image is the merge base, so later unrelated edits survive. */
 async function resetPath(
   host: TurnResetHost,
   path: string,
   targetCommit: string | null,
   baseCommit: string | null,
+  safety: SafetyCopy,
+  legacy = false,
 ): Promise<ResetFileOutcome> {
-  if (!targetCommit || !baseCommit || !await host.snapshotAvailable(targetCommit) || !await host.snapshotAvailable(baseCommit)) {
+  if (!targetCommit || !await host.snapshotAvailable(targetCommit) || (!legacy && (!baseCommit || !await host.snapshotAvailable(baseCommit)))) {
     return { path, result: "skipped", reason: "no snapshot available" };
   }
-  const targetOid = await host.blobOid(targetCommit, path);
-  const baseOid = await host.blobOid(baseCommit, path);
+  // The live file must be recoverable from this operation's own copy. An
+  // exclusion list alone cannot describe ignored paths or nested repositories.
+  const missing = { path, result: "skipped" as const, reason: "file not captured" };
+  if (!safety.revision || omittedPath(path, safety.omitted) || (host.canReset && !await host.canReset(path))) return missing;
+  const captured = await host.blobOid(safety.revision, path);
   const currentOid = await host.diskBlobOid(path);
+  if (captured !== currentOid) return missing;
+  const targetOid = await host.blobOid(targetCommit, path);
+  if (!baseCommit) {
+    await host.restore(path, targetOid ? targetCommit : null, currentOid);
+    return { path, result: targetOid ? "restored" : "deleted" };
+  }
+  const baseOid = await host.blobOid(baseCommit, path);
 
   if (currentOid === baseOid) {
     // Reverting the matching staged blob prevents resurrection on commit; preserve other partial staging.
@@ -83,6 +118,7 @@ async function resetPath(
   if (conflict) {
     return { path, result: "conflict", reason: "overlapping concurrent edit" };
   }
+  if (await host.diskBlobOid(path) !== captured) return missing;
   if (!await host.publishMerge(path, merged, cur.text))
     return { path, result: "conflict", reason: "file changed during merge" };
   return { path, result: "merged" };
@@ -90,6 +126,7 @@ async function resetPath(
 
 export interface TurnResetResult {
   applied: ResetFileOutcome[];
+  undoPaths?: string[];
   /** Overlapping edits stay untouched. */
   conflicts: ResetFileOutcome[];
   skipped: ResetFileOutcome[];
@@ -105,33 +142,7 @@ export async function applyTurnReset(
   targetCommit: string | null,
   baseCommit: string | null,
 ): Promise<TurnResetResult> {
-  const preResetSnapshot = await host.snapshot("pre");
-  await host.prune().catch(() => {});
-  const outcomes: ResetFileOutcome[] = [];
-  for (const path of paths) {
-    try {
-      outcomes.push(await resetPath(host, path, targetCommit, baseCommit));
-    } catch (err) {
-      outcomes.push({
-        path,
-        result: "skipped",
-        reason: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-  const postResetSnapshot = await host.snapshot("post");
-  return {
-    applied: outcomes.filter(
-      (o) =>
-        o.result === "restored" ||
-        o.result === "merged" ||
-        o.result === "deleted",
-    ),
-    conflicts: outcomes.filter((o) => o.result === "conflict"),
-    skipped: outcomes.filter((o) => o.result === "skipped"),
-    preResetSnapshot,
-    postResetSnapshot,
-  };
+  return applyTurnSpanReset(host, [{ paths, preSnapshot: targetCommit, postSnapshot: baseCommit }]);
 }
 
 export interface TurnResetStep {
@@ -147,7 +158,8 @@ export async function applyTurnSpanReset(
   host: TurnResetHost,
   steps: TurnResetStep[],
 ): Promise<TurnResetResult> {
-  const preResetSnapshot = await host.snapshot("pre");
+  const initial = await safetyCopy(host, "pre");
+  const preResetSnapshot = initial.revision;
   await host.prune().catch(() => {});
 
   const orderedPaths = [...new Set(steps.flatMap((step) => step.paths))];
@@ -170,7 +182,7 @@ export async function applyTurnSpanReset(
 
   for (const step of steps) {
     if (step.preSnapshot && step.postSnapshot && await host.snapshotAvailable(step.preSnapshot) && await host.snapshotAvailable(step.postSnapshot)) continue;
-    for (const path of step.paths) {
+    for (const path of orderedPaths) {
       blocked.add(path);
       outcomes.set(path, {
         path,
@@ -181,6 +193,9 @@ export async function applyTurnSpanReset(
   }
 
   for (const step of [...steps].reverse()) {
+    // A newer inverse may already have changed the same file. Share one
+    // fresh tree across such paths without replacing Undo's original copy.
+    let intermediate: SafetyCopy | undefined;
     for (const path of new Set(step.paths)) {
       if (blocked.has(path)) continue;
       let outcome: ResetFileOutcome;
@@ -190,6 +205,7 @@ export async function applyTurnSpanReset(
           path,
           step.preSnapshot,
           step.postSnapshot,
+          touched.has(path) ? intermediate ??= await safetyCopy(host, "check") : initial,
         );
       } catch (err) {
         outcome = {
@@ -228,14 +244,16 @@ export async function applyTurnSpanReset(
         reason: "nothing to do",
       },
   );
-  const postResetSnapshot = await host.snapshot("post");
+  return finishReset(host, final, preResetSnapshot);
+}
+
+async function finishReset(host: TurnResetHost, final: ResetFileOutcome[], preResetSnapshot: string | null): Promise<TurnResetResult> {
+  const omitted: SkippedFile[] = [];
+  const postResetSnapshot = await host.snapshot("post", omitted);
+  const applied = final.filter(o => o.result === "restored" || o.result === "merged" || o.result === "deleted");
   return {
-    applied: final.filter(
-      (o) =>
-        o.result === "restored" ||
-        o.result === "merged" ||
-        o.result === "deleted",
-    ),
+    applied,
+    undoPaths: postResetSnapshot ? applied.map(o => o.path).filter(path => !omittedPath(path, omitted)) : [],
     conflicts: final.filter((o) => o.result === "conflict"),
     skipped: final.filter((o) => o.result === "skipped"),
     preResetSnapshot,
@@ -251,32 +269,12 @@ export async function undoTurnReset(
   mergeBase?: string | null,
 ): Promise<ResetFileOutcome[]> {
   if (!await host.snapshotAvailable(snapshot)) return paths.map(path => ({ path, result: "skipped", reason: "no snapshot available" }));
-  if (mergeBase) {
-    const out: ResetFileOutcome[] = [];
-    for (const path of paths) {
-      try {
-        out.push(await resetPath(host, path, snapshot, mergeBase));
-      } catch (err) {
-        out.push({
-          path,
-          result: "skipped",
-          reason: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
-    return out;
-  }
+  if (!paths.length) return [];
+  const safety = await safetyCopy(host, "check");
   const out: ResetFileOutcome[] = [];
   for (const path of paths) {
     try {
-      const oid = await host.blobOid(snapshot, path);
-      if (oid) {
-        await host.restore(path, snapshot);
-        out.push({ path, result: "restored" });
-      } else {
-        await host.restore(path, null);
-        out.push({ path, result: "deleted" });
-      }
+      out.push(await resetPath(host, path, snapshot, mergeBase ?? null, safety, !mergeBase));
     } catch (err) {
       out.push({
         path,

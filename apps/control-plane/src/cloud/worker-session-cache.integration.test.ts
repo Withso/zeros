@@ -1,3 +1,4 @@
+import { crossBoundary, schedulePlan } from "../test-organization-plan.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -62,6 +63,20 @@ suite("worker session verdicts for environment reload", () => {
     await pool.query("DELETE FROM account_entitlements WHERE user_id=$1", [x.creator.id]);
   };
   const environments = () => new CloudEnvironments(pool, f.keys, async () => ({ repositoryId: "42", assertCurrent: async () => {}, assertReadable: async () => {} }));
+
+  it("rechecks a quiet poll on a plan write, start and end", async () => {
+    await setup("on");
+    expect((await poll()).transactions).toBe(1);
+    expect((await poll()).transactions).toBe(0);
+    const edges = await schedulePlan(pool, f);
+    await settle();
+    for (const edge of edges) {
+      expect((await poll()).transactions).toBe(1);
+      expect((await poll()).transactions).toBe(0);
+      await crossBoundary(edge);
+    }
+    expect((await poll()).transactions).toBe(1);
+  }, 30_000);
 
   it("reads on every poll with the flag off", async () => {
     expect(await setup("off")).toBeUndefined();
@@ -197,7 +212,7 @@ suite("worker session verdicts for environment reload", () => {
       expect(cache.size).toBe(0);
       expect((await poll()).transactions).toBe(1);
       expect((await poll()).transactions).toBe(1);
-      expect(errors.some(line => line.includes("worker-session-cache disabled: 8 of 9 worker session triggers"))).toBe(true);
+      expect(errors.some(line => line.includes("worker-session-cache disabled: 9 of 10 worker session triggers"))).toBe(true);
     } finally { await pool.query("ALTER TABLE staff_pro_benefits ENABLE TRIGGER zz_cloud_v2_worker_session"); }
     await vi.waitFor(() => expect(cache.healthy()).toBe(true), { timeout: 5_000 });
     expect((await poll()).transactions).toBe(1);
@@ -415,7 +430,9 @@ suite("worker session verdicts for environment reload", () => {
     // A Pro entitlement that is not cloud-enabled, so the plan may change.
     await grantTestPro(pool, f.creator.id);
     await pool.query("UPDATE account_entitlements SET cloud_workspaces_allowed=false WHERE user_id=$1", [f.creator.id]);
+    await schedulePlan(pool, f);
     const rows: Record<string, [string, unknown[]]> = {
+      organization_plans: ["org_id=$1", [f.organizationId]],
       cloud_v2_workspaces: ["id=$1", [f.workspace.id]],
       cloud_workspace_environment_current_pins: ["workspace_id=$1", [f.workspace.id]],
       cloud_v2_github_sources: ["workspace_id=$1", [f.workspace.id]],
@@ -431,6 +448,7 @@ suite("worker session verdicts for environment reload", () => {
       "cloud_v2_workspaces.state": "CASE WHEN state='running' THEN 'stopped' ELSE 'running' END",
       "cloud_v2_workspaces.execution_mode": "CASE WHEN execution_mode='legacy' THEN 'prepared' ELSE 'legacy' END",
       "cloud_v2_workspaces.bot_parent": "jsonb_build_object('id',gen_random_uuid(),'chatId',gen_random_uuid(),'agent','cursor')",
+      "organization_plans.valid_from": "valid_from - interval '1 minute'",
       "account_entitlements.plan": "CASE WHEN plan='pro' THEN 'free' ELSE 'pro' END",
       "account_entitlements.status": "CASE WHEN status='active' THEN 'paused' ELSE 'active' END",
       "cloud_v2_github_sources.source_repository": "source_repository || '-x'",
@@ -550,6 +568,6 @@ suite("worker session verdicts for environment reload", () => {
 /** The notice each table's trigger sends: its kind and the column holding the id. */
 const NOTICE_KEYS: Record<string, [string, string]> = {
   cloud_v2_workspaces: ["w", "id"], cloud_workspace_environment_current_pins: ["w", "workspace_id"], cloud_v2_github_sources: ["w", "workspace_id"],
-  organizations: ["o", "id"], organization_members: ["o", "org_id"], organization_member_seat_periods: ["o", "org_id"],
+  organizations: ["o", "id"], organization_plans: ["o", "org_id"], organization_members: ["o", "org_id"], organization_member_seat_periods: ["o", "org_id"],
   users: ["u", "id"], account_entitlements: ["u", "user_id"], staff_pro_benefits: ["u", "user_id"],
 };

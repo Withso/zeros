@@ -95,6 +95,7 @@ export class RelayConnector {
   private readonly replies = new Map<string, { command: string; waiting: Reply[] }>();
   private control?: Duplex;
   private session?: string;
+  private pendingPace?: { kind: "pace"; slow: boolean; resetIn?: number };
   private publisher?: PassPublisher;
   private heartbeat?: NodeJS.Timeout;
   private missed = 0;
@@ -201,6 +202,7 @@ export class RelayConnector {
       this.publisher = new PassPublisher(roomKey, roomId, notice.epoch, notice.challenge);
       const control = this.open("relay-control.sock", s =>
         sendLocal(s, { kind: "connect", token, roomId, epoch: notice.epoch, ...(notice.rates ? { rates: notice.rates } : {}),
+          ...(notice.slow && { slow: true, resetIn: notice.resetIn }),
           ...(notice.features ? { features: notice.features } : {}) }));
       this.control = control;
       control.once("close", this.stop);
@@ -209,6 +211,8 @@ export class RelayConnector {
         if (!this.session) {
           if (command.kind !== "connected" || this.stopped) throw unavailable();
           this.session = command.token;
+          if (this.pendingPace) sendLocal(control, this.pendingPace);
+          this.pendingPace = undefined;
           clearTimeout(deadline);
           this.heartbeat = setInterval(() => {
             if (this.missed >= 2) return this.stop();
@@ -245,6 +249,11 @@ export class RelayConnector {
       return;
     }
     if (notice.kind === "ready") throw unavailable();
+    if (notice.kind === "pace") {
+      if (this.session) sendLocal(this.control!, notice);
+      else this.pendingPace = notice;
+      return;
+    }
     if (notice.kind === "stream") {
       const { kind: _kind, ...info } = notice;
       if (!this.session) {

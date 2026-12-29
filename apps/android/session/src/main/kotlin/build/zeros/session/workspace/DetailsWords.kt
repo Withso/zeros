@@ -26,13 +26,31 @@ internal val DetailsState.word: Int
 /** Why a workspace failed and what helps, in the sentences of the Mac. */
 @get:StringRes
 internal val DetailsFailure.sentence: Int
-    get() =
-        when {
-            !isRecoverable -> SENTENCES[code] ?: R.string.workspace_details_failed_other
-            code == "worker_boot_timeout" -> R.string.workspace_details_failed_again_worker_boot
-            code == "cloud_source_checkout_failed" -> R.string.workspace_details_failed_again_checkout
-            else -> R.string.workspace_details_failed_again_other
+    get() {
+        if (!isRecoverable) return SENTENCES[code] ?: R.string.workspace_details_failed_other
+        if (code == "workspace_creator_required" || code == "member_access_revoked") {
+            return if (isTeamWorkspace) {
+                R.string.workspace_details_failed_again_creator_team
+            } else {
+                R.string.workspace_details_failed_again_creator
+            }
         }
+        return RECOVER_SENTENCES[code] ?: R.string.workspace_details_failed_again_other
+    }
+
+/** With the sleep rules the button wakes the workspace, and so does the sentence above it. */
+internal fun String.withWake(): String = replace("Start it", "Wake it").replace("start it", "wake it")
+
+private val RECOVER_SENTENCES =
+    mapOf(
+        "worker_boot_timeout" to R.string.workspace_details_failed_again_worker_boot,
+        "cloud_source_checkout_failed" to R.string.workspace_details_failed_again_checkout,
+        "cloud_source_review_required" to R.string.workspace_details_failed_again_repository,
+        "mcp_repository_identity_required" to R.string.workspace_details_failed_again_repository,
+        "cloud_repository_setup_review_required" to R.string.workspace_details_failed_again_setup,
+        "cloud_environment_not_found" to R.string.workspace_details_failed_again_environment,
+        "mcp_limit" to R.string.workspace_details_failed_again_mcp_limit,
+    )
 
 /** Why a tap in the details changed nothing. */
 @StringRes

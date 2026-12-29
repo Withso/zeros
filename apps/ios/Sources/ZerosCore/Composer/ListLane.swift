@@ -24,6 +24,7 @@ actor ListLane<Question: Hashable & Sendable, Answer: Sendable, List: Sendable &
     private let freshFor: Duration
     /// How often to ask again while the list is open.
     private let every: Duration?
+    private let keepOnFailure: Bool
     private let now: @Sendable () -> ContinuousClock.Instant
     private let sleep: @Sendable (Duration) async throws -> Void
     private let load: @Sendable (Question) async throws -> Answer
@@ -42,13 +43,14 @@ actor ListLane<Question: Hashable & Sendable, Answer: Sendable, List: Sendable &
     private var visits = 0
     private var runs = 0
 
-    init(freshFor: Duration, every: Duration? = nil, now: @escaping @Sendable () -> ContinuousClock.Instant,
+    init(freshFor: Duration, every: Duration? = nil, keepOnFailure: Bool = true, now: @escaping @Sendable () -> ContinuousClock.Instant,
          sleep: @escaping @Sendable (Duration) async throws -> Void,
          load: @escaping @Sendable (Question) async throws -> Answer,
          state: @escaping @Sendable (Question, Answer) -> State,
          guess: @escaping @Sendable (Question, [Answer]) -> List? = { _, _ in nil }) {
         self.freshFor = freshFor
         self.every = every
+        self.keepOnFailure = keepOnFailure
         self.now = now
         self.sleep = sleep
         self.load = load
@@ -110,6 +112,7 @@ actor ListLane<Question: Hashable & Sendable, Answer: Sendable, List: Sendable &
             order.append(run.question)
             if order.count > 64 { held[order.removeFirst()] = nil }
         }
+        if answer == nil && !keepOnFailure { held[run.question] = nil }
         if shown?.question == run.question { tell(hasFailed: answer == nil) }
         if let next = waiting {
             waiting = nil

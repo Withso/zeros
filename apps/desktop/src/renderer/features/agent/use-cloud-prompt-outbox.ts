@@ -199,7 +199,7 @@ export class CloudPromptRuntime {
     // survive unknown support and be refused rather than silently broadened.
     return exact && permissionModesAvailable(slot.cwd, slot.availableModes) ? "bypass" : undefined;
   }
-  async send(chatId: string, input: QueuedEditPayload, options: { id?: string; autoAction?: string; mode?: "prompt" | "steer"; accepted?: () => void; committed?: () => void; deferDelivery?: boolean; planReview?: CloudV2Prompt["planReview"] } = {}): Promise<void> {
+  async send(chatId: string, input: QueuedEditPayload, options: { id?: string; autoAction?: string; mode?: "prompt" | "steer"; accepted?: (sequence?: string) => void; committed?: () => void; deferDelivery?: boolean; planReview?: CloudV2Prompt["planReview"] } = {}): Promise<void> {
     const owner = this.context(chatId); if (!owner) throw new Error("Cloud message delivery is unavailable for this conversation.");
     const chat = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId), state = useSessionsStore.getState();
     const slot = state.sessions[chatId], agentId = chat?.agentId ?? slot?.agentId;
@@ -243,7 +243,8 @@ export class CloudPromptRuntime {
     // Only a committed receipt is cloud acceptance; a lost reply keeps the
     // exact private attempt visibly unconfirmed until same-id repair succeeds.
     await this.coordinator.flush(channel);
-    if (channel.snapshot.entries.find(entry => entry.payload.userMessageId === savedId)?.receipt) options.accepted?.();
+    const receipt = channel.snapshot.entries.find(entry => entry.payload.userMessageId === savedId)?.receipt;
+    if (receipt) options.accepted?.(receipt.sequence);
   }
   async stop(chatId: string): Promise<boolean> {
     const owner = this.context(chatId); if (!owner) return false;

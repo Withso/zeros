@@ -90,4 +90,19 @@ describe("owned engine activity", () => {
       activeWork: false,
     });
   });
+
+  it("keeps the number of working agents and says when it is too old to state", () => {
+    let now = 0;
+    const activity = createEngineHealthActivityTracker(() => now);
+    expect(activity.agents()).toBeNull();
+    activity.recordHeartbeat({ ...heartbeat, sequence: 1, activeTurns: 2 }, "owned-boot");
+    now = 10_000;
+    expect(activity.agents()).toEqual({ count: 2, recent: true });
+    now = 10_001;
+    expect(activity.agents()).toEqual({ count: 2, recent: false });
+    // A request alone is no agent, and an idle engine stops its heartbeat: zero stays true.
+    activity.recordHeartbeat({ ...heartbeat, sequence: 2, activeRequests: 1, activeTurns: 0 }, "owned-boot");
+    now = 10 * 60_000;
+    expect(activity.agents()).toEqual({ count: 0, recent: true });
+  });
 });

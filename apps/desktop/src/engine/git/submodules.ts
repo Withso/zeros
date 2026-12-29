@@ -25,8 +25,8 @@ import { getWorkspaceById } from "./state";
 
 /** The submodules of a checkout that Zeros doesn't look into, because their Git data lies somewhere else. They may hold
  * unsaved work: ask, or refuse, before the checkout goes. */
-export async function unseenSubmodules(checkout: string): Promise<string[]> {
-  const { stdout } = await runGitRead(checkout, ["ls-files", "--stage", "-z"], { timeoutMs: 30_000, maxBufferBytes: 256 * 1024 * 1024 });
+export async function unseenSubmodules(checkout: string, signal?: AbortSignal): Promise<string[]> {
+  const { stdout } = await runGitRead(checkout, ["ls-files", "--stage", "-z"], { signal, timeoutMs: 30_000, maxBufferBytes: 256 * 1024 * 1024 });
   return foreignSubmodules(checkout, stdout);
 }
 

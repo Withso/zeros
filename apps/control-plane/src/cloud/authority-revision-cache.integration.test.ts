@@ -1,3 +1,4 @@
+import { crossBoundary, schedulePlan } from "../test-organization-plan.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -68,6 +69,20 @@ suite("proxy token verdicts for the creator's model proxy", () => {
     ["cloud is turned off for the organization", x => pool.query("UPDATE organizations SET cloud_workspaces_allowed=false WHERE id=$1", [x.organizationId])],
     ["the organization is deleted", x => pool.query("UPDATE organizations SET deleted_at=clock_timestamp() WHERE id=$1", [x.organizationId])],
   ];
+
+  it("rechecks a proxy token on a plan write, start and end", async () => {
+    await setup("on");
+    const first = await request();
+    expect((await request()).transactions).toBe(first.transactions - 1);
+    const edges = await schedulePlan(pool, f);
+    await settle();
+    for (const edge of edges) {
+      expect(await request()).toEqual(first);
+      expect((await request()).transactions).toBe(first.transactions - 1);
+      await crossBoundary(edge);
+    }
+    expect(await request()).toEqual(first);
+  }, 30_000);
 
   it("reads the token's authority twice per request with the flag off", async () => {
     expect(await setup("off")).toBeUndefined();
@@ -198,7 +213,7 @@ suite("proxy token verdicts for the creator's model proxy", () => {
       await vi.waitFor(() => expect(cache.healthy()).toBe(false), { timeout: 5_000 });
       await request();
       expect((await request()).transactions).toBeGreaterThanOrEqual(3);
-      expect(errors.some(line => /authority-revision-cache disabled: \d+ of 8 proxy token authority triggers/.test(line))).toBe(true);
+      expect(errors.some(line => /authority-revision-cache disabled: \d+ of 9 proxy token authority triggers/.test(line))).toBe(true);
     } finally { await owner.query("ALTER TABLE cloud_v2_tokens ENABLE TRIGGER zz_cloud_v2_proxy_token"); owner.release(); }
   });
 

@@ -2,6 +2,38 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0386_organization_plan_access.sql": {},
+  "0385_cloud_awake_periods.sql": {
+    "awake-erasure": [
+      `CREATE FUNCTION erase_cloud_awake_organization() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  DELETE FROM public.cloud_awake_periods WHERE org_id=OLD.id;
+  DELETE FROM public.cloud_first_uses WHERE org_id=OLD.id;
+  RETURN NULL;
+END;
+$$;`,
+    ],
+    "privilege-tightening": [
+      `REVOKE ALL ON cloud_awake_periods, cloud_first_uses FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON FUNCTION record_cloud_awake_edge(), record_cloud_first_message(), record_cloud_first_person_activity(), erase_cloud_awake_person(), erase_cloud_awake_organization() FROM PUBLIC, zeros_app;`,
+    ],
+  },
+  "0384_organization_plan_notices.sql": {
+    "plan-membership": [`CREATE OR REPLACE TRIGGER zz_cloud_v2_worker_session AFTER INSERT OR DELETE OR UPDATE ON organization_members
+  FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_worker_session('o', 'org_id', 'org_id', 'user_id', 'role', 'created_at');`],
+  },
+  "0382_organization_plans.sql": {
+    "privilege-tightening": [
+      `REVOKE ALL ON organization_plans, organization_plan_changes FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON SEQUENCE organization_plan_changes_id_seq FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON FUNCTION organization_plan_at(uuid,timestamptz), record_organization_plan_change(), guard_organization_plan_history(), purge_organization_plan_actor(uuid) FROM PUBLIC;`,
+    ],
+    "truncate-guard": [
+      `CREATE TRIGGER organization_plan_history_no_truncate BEFORE TRUNCATE ON organization_plan_changes
+  FOR EACH STATEMENT EXECUTE FUNCTION guard_organization_plan_history();`,
+    ],
+  },
   "0376_cloud_v2_prompt_begun_interrupted.sql": {
     "prompt-fence-begun": [`CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
@@ -1451,6 +1483,20 @@ const cloudExecutionDigests: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 
+const organizationAccessDigests: Readonly<Record<string, readonly string[]>> = {
+  "organization-cloud": [
+    "898c01c4570e51a93794be0c035fa1f7e6f8def43a2ddfac6403023a1243f014",
+  ],
+  "organization-seats": [
+    "79a8a00bc1610194956c3e5f2cf24c63ec67165c2e7f4553d6297acbc186ec07",
+    "e2c3e24633e7c87f15aa6e2e6773871e0d5d9f526f3b052593549f56663d5063",
+  ],
+  "plan-recheck": [
+    "027931e8766834eeafe0b28f4c7a7fb327b12588bffd3e193a9bbd1bf6a6ddee",
+    "0eec2e6d8dacd1d1e86fd47a32d6594364c76b86055f3e27bda18acb844454bd",
+  ],
+};
+
 // 0262 redefines cloud_github_actor_fingerprint with the same signature and value; only its row filter admits an enabled Personal organization.
 const personalCloudDigests: Readonly<Record<string, readonly string[]>> = {
   "personal-cloud-fingerprint": ["f3cf0a0115ff2ba1d5284ef2fb814d7117579832d9a3564bddfd4143f9f423f0"],
@@ -1470,6 +1516,7 @@ export function applyReviewedExpandExceptions(file: string, sql: string): string
     const rule = annotations[0]![1]!;
     const statement = text.replace(/\r\n/g, "\n").trim();
     const allowed = exact[rule]?.includes(statement) ||
+      (file === "0386_organization_plan_access.sql" && organizationAccessDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
       (file === "0252_cloud_chat_cache.sql" && rule === "cache-count-transition" &&
         createHash("sha256").update(statement).digest("hex") === cloudHistoryCountTransitionDigest) ||
       (file === "0250_cloud_workspace_recovery.sql" && cloudWorkspaceRecoveryDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||

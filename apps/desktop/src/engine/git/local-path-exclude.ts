@@ -4,6 +4,7 @@ import {
   constants,
   fstatSync,
   mkdirSync,
+  lstatSync,
   openSync,
 } from "node:fs";
 import path from "node:path";
@@ -99,7 +100,7 @@ function excludeInAttachmentDirectory(repositoryRoot: string, relative: string):
   }
 }
 
-export function excludeLocalGitPath(workspaceRoot: string, workspacePath: string): void {
+export function excludeLocalGitPath(workspaceRoot: string, workspacePath: string, privateOnly = false): (() => boolean) | void {
   if (/[\0\r\n]/.test(workspacePath)) return;
   const root = path.resolve(workspaceRoot);
   const target = path.resolve(root, workspacePath);
@@ -113,7 +114,8 @@ export function excludeLocalGitPath(workspaceRoot: string, workspacePath: string
     }).trim();
   } catch (error) {
     const reason = probeFailureReason(error);
-    if (reason === "not_a_repository" || reason === "process_unavailable") return;
+    if (reason === "not_a_repository") return privateOnly ? () => true : undefined;
+    if (reason === "process_unavailable" && !privateOnly) return;
     throw error;
   }
 
@@ -155,6 +157,14 @@ export function excludeLocalGitPath(workspaceRoot: string, workspacePath: string
           `${content && !content.endsWith("\n") ? "\n" : ""}${rule}\n`,
         );
       }
+      if (privateOnly) {
+        const saved = fstatSync(descriptor);
+        return () => {
+          const current = lstatSync(excludePath, { throwIfNoEntry: false });
+          return !!current && current.dev === saved.dev && current.ino === saved.ino &&
+            current.size === saved.size && current.mtimeMs === saved.mtimeMs && current.ctimeMs === saved.ctimeMs;
+        };
+      }
     } finally {
       closeSync(descriptor);
     }
@@ -162,6 +172,7 @@ export function excludeLocalGitPath(workspaceRoot: string, workspacePath: string
     localExcludeFailed = true;
   }
 
+  if (privateOnly) return;
   if (localExcludeFailed || isUntrackedAndVisible(repositoryRoot, relative))
     excludeInAttachmentDirectory(repositoryRoot, relative);
 }

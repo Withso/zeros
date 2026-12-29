@@ -68,8 +68,10 @@ export class HostTextTurns {
     return true;
   }
 
-  get activeForUpdate(): boolean {
-    return this.active.size > 0;
+  get activeForUpdate(): boolean { return this.updateCount > 0; }
+
+  get updateCount(): number {
+    return this.active.size;
   }
 
   async stop(): Promise<void> {

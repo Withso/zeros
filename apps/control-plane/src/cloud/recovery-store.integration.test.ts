@@ -232,7 +232,7 @@ suite("checkpoint recovery fences with PostgreSQL", () => {
     }
   });
 
-  it("pins the replacement image, retains the source until setup/readiness, then purges only the reconciled 24-hour receipt", async () => {
+  for (const outcome of ["success", "partial", "stopped", "rollback"] as const) it(`keeps displaced machines after recovery and purges only the 24-hour receipt (${outcome})`, async () => {
     const f = await fixture(), a = (await f.recovery.begin(f.route))!;
     const computers = new CloudV2Computers(pool, pool, async (_org, _user, target) => ({ repository: target.repository, repositoryId: "42" }));
     const build = await computers.enqueue(f.org, f.user, { repositories: [{ repository: "fixture/repo", branch: "main", commit: "a".repeat(40) }] });
@@ -242,7 +242,7 @@ suite("checkpoint recovery fences with PostgreSQL", () => {
     await f.recovery.startCapture(a.id, lease); await f.recovery.stopped(a.id, lease);
     const object = cloudV2CheckpointObject(f.workspace.id, randomUUID());
     await f.recovery.upload(a.id, lease, { object, key: sealCheckpointKey(Buffer.alloc(32, 8), f.workspace.id, object, keys), until: new Date(Date.now() + 60000) });
-    await f.recovery.captured(a.id, lease, { object, sha256: "a".repeat(64), bytes: 16 });
+    await f.recovery.captured(a.id, lease, { object, sha256: "a".repeat(64), bytes: 16, partial: outcome === "partial" });
     const token = newCloudV2Token("worker");
     expect(await f.recovery.prepare(a.id, lease, { name: "fixture-recovery", env: {}, runtime: "a".repeat(64),
       tokenHash: token.hash, token: sealPortToken(token.token, f.workspace.id, keys) })).toBe(true);
@@ -254,28 +254,44 @@ suite("checkpoint recovery fences with PostgreSQL", () => {
     expect(await f.recovery.claimRestore(a.id, lease)).toBe(true);
     expect(await f.recovery.restored(a.id, lease)).toBe(true);
     expect(await f.recovery.publish(a.id, lease, { url: "https://replacement.example.test", token: sealPortToken("replacement-port-token", f.workspace.id, keys) })).toBe(true);
-    const boot = randomUUID();
-    expect(await f.recovery.hello(token.token, boot, "a".repeat(64), true, a.id)).toBe(true);
-    await pool.query("UPDATE cloud_v2_workspaces SET worker_boot_id=$2 WHERE id=$1", [f.workspace.id, boot]);
-    expect(await f.recovery.ready(a.id, lease, boot)).toBe(true);
-    expect(await f.recovery.succeed(a.id, lease)).toBe(false);
-    await f.recovery.setup(token.token, boot, a.id, { state: "succeeded", startedAt: 1, finishedAt: 2 });
-    expect(await f.recovery.succeed(a.id, lease)).toBe(true);
-    expect(await f.recovery.sourceDisposable(a.id)).toBe(true);
-    const after = await f.store.get(f.workspace.id, f.user);
-    expect(after).toMatchObject({ id: f.workspace.id, number: f.workspace.number, name: f.workspace.name,
-      boatSandboxId: "bx_replacementfixture", state: "running" });
-    const removeVm = vi.fn(), removeArchive = vi.fn();
-    const coordinator = new CloudRecovery({ store: f.recovery, compute: { delete: removeVm }, checkpoints: { storage: { delete: removeArchive } } } as never);
+    expect(await f.store.workerSession(f.token, f.boot)).toBeNull();
+    expect(await f.store.workerHelloIdentity(f.token)).toBeNull();
+    await expect(f.recovery.pull(f.token, f.boot, a.id)).rejects.toMatchObject({ code: "recovery_binding_changed" });
+    await expect(f.recovery.request(f.token, f.boot, { op: "status", id: a.id, generation: 4 })).rejects.toMatchObject({ code: "recovery_binding_changed" });
+    const kept = async () => (await pool.query("SELECT sandbox_id, reason FROM cloud_v2_kept_machines WHERE workspace_id=$1 AND removed_at IS NULL", [f.workspace.id])).rows;
+    const expected = [{ sandbox_id: outcome === "rollback" ? "bx_replacementfixture" : a.source_sandbox_id, reason: "recovery" }];
+    if (outcome === "stopped" || outcome === "rollback") {
+      if (outcome === "stopped") await pool.query("UPDATE cloud_v2_workspaces SET state='stopping',stop_generation=stop_generation+1 WHERE id=$1", [f.workspace.id]);
+      await f.recovery.fail(a.id, "binding_changed", lease);
+    } else {
+      const boot = randomUUID();
+      expect(await f.recovery.hello(token.token, boot, "a".repeat(64), true, a.id)).toBe(true);
+      await pool.query("UPDATE cloud_v2_workspaces SET worker_boot_id=$2 WHERE id=$1", [f.workspace.id, boot]);
+      expect(await f.recovery.ready(a.id, lease, boot)).toBe(true);
+      expect(await f.recovery.succeed(a.id, lease)).toBe(false);
+      await f.recovery.setup(token.token, boot, a.id, { state: "succeeded", startedAt: 1, finishedAt: 2 });
+      expect(await f.recovery.succeed(a.id, lease)).toBe(true);
+      const after = await f.store.get(f.workspace.id, f.user);
+      expect(after).toMatchObject({ id: f.workspace.id, number: f.workspace.number, name: f.workspace.name,
+        boatSandboxId: "bx_replacementfixture", state: "running" });
+      expect(after.lostWork?.restored).toBe(outcome === "partial" ? "earlier" : undefined);
+      expect(await kept()).toEqual(expected);
+    }
+    const removeVm = vi.fn(), stop = vi.fn().mockRejectedValue(new Error("synthetic stop failed")), removeArchive = vi.fn();
+    const coordinator = new CloudRecovery({ store: f.recovery, compute: { delete: removeVm, stop }, checkpoints: { storage: { delete: removeArchive } } } as never);
     await f.recovery.defer(a.id, lease, 0);
     await coordinator.run(a.id);
-    expect(removeVm).toHaveBeenCalledExactlyOnceWith(a.source_sandbox_id);
+    expect(removeVm).not.toHaveBeenCalled();
     expect(removeArchive).not.toHaveBeenCalled();
-    expect(await f.recovery.read(a.id)).toMatchObject({ phase: "succeeded", source_deleted_at: expect.any(Date) });
+    expect(await kept()).toEqual(expected);
+    expect(await f.recovery.read(a.id)).toMatchObject({ source_deleted_at: null, replacement_deleted_at: null });
     await pool.query("UPDATE cloud_v2_recovery_attempts SET completed_at=clock_timestamp()-interval '25 hours',next_attempt_at=clock_timestamp() WHERE id=$1", [a.id]);
     await coordinator.run(a.id);
     expect(await f.recovery.read(a.id)).toBeNull();
-    expect((await f.store.get(f.workspace.id, f.user)).boatSandboxId).toBe("bx_replacementfixture");
+    expect((await f.store.get(f.workspace.id, f.user)).boatSandboxId).toBe(outcome === "rollback" ? a.source_sandbox_id : "bx_replacementfixture");
+    expect(await kept()).toEqual(expected);
+    expect(removeVm).not.toHaveBeenCalled();
+    if (outcome === "rollback") expect(stop).toHaveBeenCalledExactlyOnceWith("bx_replacementfixture");
   });
 
   // Event scheduling lets the scan at rest wait the safety interval while LISTEN is up: every change that makes an
