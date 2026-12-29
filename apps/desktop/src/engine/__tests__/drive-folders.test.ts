@@ -560,3 +560,39 @@ it("attributes the end scan after a retry, even with another prompt queued, and 
   expect(await ask("second")).toMatchObject({ changes: [{ turnId: "second", kind: "changed" }] });
   expect(await ask()).toMatchObject({ changes: [{ turnId: "first" }, { turnId: "second" }] });
 });
+
+it.each(["same", "different", "interleaved"])("keeps additions separate by answer (%s)", async (scenario) => {
+  const { handleDrive } = await import("../drive/window");
+  const { randomUUID } = await import("node:crypto");
+  const folders = driveFolders()!;
+  await open(a);
+  await open(b);
+  const store = openDriveStore()!,
+    drive = await store.project(projectForRoot(a)!.canonicalId);
+  const add = async (chatId: string, line: string) =>
+    (await store.add(drive, "log.md", Buffer.from(line), { who: "agent", chatId }, randomUUID())).saved!;
+  const q = scenario === "same" ? "p" : "q";
+  const endP = await folders.begin(null, a, { chatId: "p", turnId: "one" });
+  const first = await add("p", "first");
+  if (q === "p") await endP!();
+  const endQ = await folders.begin(null, q === "p" ? a : b, { chatId: q, turnId: "two" });
+  const second = await add(q, "second");
+  if (scenario === "interleaved") await add("p", "third");
+  await endQ!();
+  if (q !== "p") await endP!();
+  const ask = async (chatId: string, turnId: string) => {
+    const r = await handleDrive("drive.chatChanges", { chatId, turnId }, true);
+    if (!("changes" in r)) throw Error("missing changes");
+    return r.changes;
+  };
+  const one = await ask("p", "one"),
+    two = await ask(q, "two");
+  expect(two).toMatchObject([{ before: first.id, after: second.id }]);
+  if (scenario === "interleaved") {
+    expect(one).toEqual([]);
+    return;
+  }
+  expect(one).toMatchObject([{ before: null, after: first.id }]);
+  expect(await handleDrive("drive.undoChange", { ...one[0] }, true)).toMatchObject({ available: true });
+  expect(String(await store.read(store.byPath(drive, "log.md")!.id))).toBe("second\n");
+});

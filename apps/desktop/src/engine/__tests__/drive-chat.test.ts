@@ -24,9 +24,9 @@ const edit = async (text: string, chatId = "one") =>
 const record = (chat: string, from: number, to: number) =>
   openZerosDb()
     .prepare(
-      "INSERT OR REPLACE INTO drive_turns SELECT ?, 'turn',file_id,number,? FROM drive_versions WHERE chat_id=? AND change BETWEEN ? AND ?",
+      "INSERT OR REPLACE INTO drive_turns SELECT ?, 'turn',file_id,number,?,? FROM drive_versions WHERE chat_id=? AND change BETWEEN ? AND ?",
     )
-    .run(chat, from + 1, chat, from + 1, to);
+    .run(chat, from + 1, to, chat, from + 1, to);
 const changes = async (chatId = "one") => {
   if (chatId !== "right") record(chatId, 0, store().details(drive)!.counter);
   const answer = await handleDrive("drive.chatChanges", { chatId, turnId: "turn" }, true);
@@ -85,7 +85,9 @@ it("reverses a creation and its deletion", async () => {
 it("does not assign a shared minute of additions to the last writer", async () => {
   for (const chatId of ["one", "two"])
     await store().add(drive, path, Buffer.from(chatId), { chatId, who: "agent" }, randomUUID());
-  expect(await changes("two")).toEqual([]);
+  const [second] = await changes("two");
+  expect(String(await store().read(second.before!))).toBe("one\n");
+  expect(String(await store().read(second.after))).toBe("one\ntwo\n");
 });
 
 it("uses the second writer's own save as the endpoint of a merge", async () => {
