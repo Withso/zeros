@@ -22,20 +22,6 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   expect(await legacyDrive()).toBe(false);
   await rail.click();
   await expect(entry).toBeVisible();
-  const place = folder => page.evaluate(async lastWorkspaceFolder => {
-    const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/store.tsx");
-    useWorkspaceStore.setState({ lastWorkspaceFolder });
-  }, folder);
-  await place("remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222");
-  await expect(rail).toHaveCount(0);
-  await expect(entry).toHaveCount(0);
-  const prior = await requests();
-  await page.evaluate(() => window.__drive.refreshDrive());
-  await expect(rail).toHaveCount(0);
-  expect(await requests()).toEqual(prior);
-  await place(null);
-  await expect(entry).toBeVisible();
-  check("A saved tab resumes on return to Personal Local without reading Drive while paired", true);
   await entry.click();
   await row("notes").click();
   await expect(page.locator('header [aria-label="Actions for notes"]')).toHaveCount(0);
@@ -241,11 +227,38 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   check("Narrow paths keep the last folder and file", true);
   for (const scene of ["remote", "cloud", "organization"]) {
     await open("scene=" + scene);
-    await expect(rail, scene).toHaveCount(0);
-    await expect(page.locator("[data-drive-entry]")).toHaveCount(0);
-    expect(await requests()).toHaveLength(0);
+    await expect(rail, scene).toBeVisible();
+    await expect(entry, scene).toBeVisible();
+    await entry.click();
+    await expect(row("notes")).toBeVisible();
+    const reads = await requests();
+    expect(reads.map(({ op }) => op)).toContain("drive.drives");
+    expect(reads.map(({ op }) => op)).toContain("drive.folder");
+    expect([...new Set(reads.map(({ placement }) => placement))]).toEqual(["local"]);
+    expect(JSON.stringify(reads)).not.toMatch(/cloud:|remote:|11111111-1111-4111-8111-111111111111/);
   }
-  check("Restored Drive tabs stay quiet outside Personal Local", true);
+  check("Restored Drive reads this Mac after a paired or Cloud workspace and in a unified organization", true);
+  await open("scene=organization&feature-off=unified-workspaces");
+  const later = page.getByText("Drives for organizations come later. Your own are under Local.");
+  await expect(rail).toBeVisible();
+  await expect(later).toBeVisible();
+  await expect(entry).toHaveCount(0);
+  expect(await requests()).toHaveLength(0);
+  const owner = personal => page.evaluate(async (personal) => {
+    const { setActiveOrganizationSelection } = await import("/apps/desktop/src/renderer/features/team/active-team.ts");
+    const { DEFAULT_ORGANIZATION_ID, TEAM_ORGANIZATION_ID } = await import("/apps/desktop/src/renderer/harnesses/default-organization-fixture.ts");
+    setActiveOrganizationSelection(personal ? DEFAULT_ORGANIZATION_ID : TEAM_ORGANIZATION_ID, personal);
+  }, personal);
+  await owner(true);
+  await expect(entry).toBeVisible();
+  await owner(false);
+  await expect(later).toBeVisible();
+  await expect(entry).toHaveCount(0);
+  const before = await requests();
+  await page.evaluate(() => window.__drive.refreshDrive());
+  await expect(later).toBeVisible();
+  expect(await requests()).toEqual(before);
+  check("A separate organization explains where Drive is and never reads this Mac's files", true);
   await open("scene=all");
   await rail.click();
   await expect(page.locator("[data-drive-limit]")).toContainText("11 MB of 10 GB");
