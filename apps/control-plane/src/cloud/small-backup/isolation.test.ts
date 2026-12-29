@@ -1,4 +1,4 @@
-import { readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { captureSmallBackup } from "./capture.js";
@@ -70,4 +70,41 @@ it("keeps symbolic link text even for an external or missing target, without cap
   expect(readlinkSync(join(first, ".env"))).toBe("../external");
   expect(readlinkSync(join(linked, ".env"))).toBe("../main/.env");
   expect(readlinkSync(join(linked, "broken"))).toBe("missing");
+});
+
+it("flattens local commits over the verified base when an oversized object is in history", async () => {
+  const { main, source, recover } = edited();
+  writeFileSync(join(main, "large"), Buffer.alloc(6_000_000));
+  writeFileSync(join(main, "beside"), "small committed bytes");
+  git(main, "add", "large", "beside");
+  git(main, "commit", "-qm", "with large file");
+  git(main, "rm", "-q", "removed");
+  git(main, "commit", "-qm", "remove another file");
+  writeFileSync(join(main, "new"), "also untracked");
+  const save = await captureSmallBackup([source]);
+  expect(save.omitted.some(o => o.reason === "history" && o.tree === "main")).toBe(true);
+  const target = await recover(save);
+  expect(git(target, "rev-parse", "HEAD")).toBe(source.bases[0]);
+  expect(readFileSync(join(target, "beside"), "utf8")).toBe("small committed bytes");
+  expect(readFileSync(join(target, "new"), "utf8")).toBe("also untracked");
+  expect(git(target, "ls-files", "removed", "large")).toBe("");
+});
+
+it("detects excluded content introduced in a merge, without losing a neighboring edit", async () => {
+  const { main, source, recover } = edited();
+  git(main, "switch", "-qc", "topic-diverged");
+  git(main, "commit", "--allow-empty", "-qm", "fork");
+  git(main, "switch", "-q", "main");
+  git(main, "commit", "--allow-empty", "-qm", "before");
+  git(main, "merge", "--no-commit", "--no-ff", "topic-diverged");
+  mkdirSync(join(main, ".context/drive"), { recursive: true });
+  writeFileSync(join(main, ".context/drive/private"), "excluded content");
+  git(main, "add", "-f", ".context/drive/private");
+  git(main, "commit", "-qm", "merge");
+  git(main, "rm", "-q", ".context/drive/private");
+  git(main, "commit", "-qm", "later");
+  const save = await captureSmallBackup([source]);
+  expect(save.omitted.some(o => o.reason === "drive")).toBe(true);
+  expect([...save.data.values()].some(p => p.bytes.includes("excluded content"))).toBe(false);
+  await recover(save);
 });

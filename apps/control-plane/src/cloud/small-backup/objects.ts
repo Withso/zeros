@@ -1,5 +1,6 @@
+import { isUtf8 } from "node:buffer";
 import { FILE_LIMIT, drive, type Omission, type Payload } from "./format.js";
-import { check, paths, type Git } from "./git.js";
+import { check, escapeBytes, type Git } from "./git.js";
 
 export class Contents {
   readonly data = new Map<string, Payload>();
@@ -19,7 +20,7 @@ export class Contents {
 
   async history(run: Git, tip: string, bases: string[], refuse: (path: string, reason: Omission["reason"]) => void) {
     if (bases.includes(tip)) return [];
-    const objects = (await run(["rev-list", "--objects", "--no-object-names", tip, "--not", ...bases])).toString().trim().split("\n").filter(Boolean);
+    const objects = (await run(["rev-list", "--reverse", "--topo-order", "--objects", "--no-object-names", tip, "--not", ...bases])).toString().trim().split("\n").filter(Boolean);
     if (!objects.length) return [];
     return this.importObjects(run, objects, refuse);
   }
@@ -35,19 +36,16 @@ export class Contents {
     const needed = details.filter(entry => !this.data.has(entry.id));
     const fits = needed.reduce((sum, entry) => sum + entry.size, 0) <= this.remaining;
     let allowed = true;
-    // A blob may occur under more than one name. rev-list's single path hint
-    // cannot establish that no commit or stash contains a Drive entry.
-    for (const entry of details) {
-      if (entry.type !== "commit") continue;
-      for (const item of paths(await run(["ls-tree", "-rz", entry.id]))) {
-        const split = item.indexOf("\t"), path = item.slice(split + 1);
-        const hash = item.slice(0, split).split(" ")[2]!;
-        const size = sizes.get(hash);
-        if (drive(path)) { refuse(path, "drive"); allowed = false; }
-        else if (size !== undefined && size > FILE_LIMIT) { refuse(path, "file_limit"); allowed = false; }
-        else if (!fits && size !== undefined && !this.data.has(hash)) refuse(path, "workspace_limit");
-      }
-    }
+    const inspect = (raw: Buffer, hash: string) => {
+      if (!isUtf8(raw)) { refuse(escapeBytes(raw), "encoding"); allowed = false; return; }
+      const path = raw.toString();
+      const size = sizes.get(hash);
+      if (drive(path)) { refuse(path, "drive"); allowed = false; }
+      else if (size !== undefined && size > FILE_LIMIT) { refuse(path, "file_limit"); allowed = false; }
+      else if (!fits && size !== undefined && !this.data.has(hash)) refuse(path, "workspace_limit");
+    };
+    const commits = details.filter(entry => entry.type === "commit").map(entry => entry.id);
+    if (commits.length) await inspectPaths(run, commits, inspect);
     if (details.some(entry => entry.type === "blob" && entry.size > FILE_LIMIT)) {
       if (allowed) refuse("", "file_limit");
       return null;
@@ -69,5 +67,29 @@ export class Contents {
       check(offset === bytes.length);
     }
     return ids;
+  }
+}
+
+// rev-list gives one path hint per object, but the same blob may also have
+// appeared under Drive. Walk one complete tree and every subsequent change,
+// including merge resolutions and additional roots, in parent-first order.
+async function inspectPaths(run: Git, commits: string[], inspect: (path: Buffer, hash: string) => void) {
+  const first = await run(["ls-tree", "-rz", commits[0]!]);
+  for (let start = 0; start < first.length;) {
+    const tab = first.indexOf(9, start), end = first.indexOf(0, start);
+    check(tab > start && end > tab);
+    inspect(first.subarray(tab + 1, end), first.toString("ascii", start, tab).split(" ")[2]!);
+    start = end + 1;
+  }
+  if (commits.length < 2) return;
+  const delta = await run(["diff-tree", "--stdin", "--no-commit-id", "-r", "-m", "--root", "--raw", "-z",
+    "--no-abbrev", "--no-renames"], commits.slice(1).join("\n") + "\n");
+  for (let start = 0; start < delta.length;) {
+    const separator = delta.indexOf(0, start), end = delta.indexOf(0, separator + 1);
+    check(separator > start && end > separator && delta[start] === 58);
+    const fields = delta.toString("ascii", start, separator).split(" ");
+    check(fields.length === 5);
+    if (fields[4] !== "D") inspect(delta.subarray(separator + 1, end), fields[3]!);
+    start = end + 1;
   }
 }

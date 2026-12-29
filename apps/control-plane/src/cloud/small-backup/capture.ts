@@ -7,7 +7,7 @@ import { setImmediate } from "node:timers/promises";
 import { projectFiles, readFile } from "./files.js";
 import { blobId, WORKSPACE_LIMIT, type Source, type SmallBackup, type Repository, type Tree, type Omission } from "./format.js";
 import { check, git } from "./git.js";
-import { inventory } from "./inventory.js";
+import { changes, inventory } from "./inventory.js";
 import { Contents } from "./objects.js";
 
 type Inventory = Awaited<ReturnType<typeof inventory>>;
@@ -62,15 +62,24 @@ async function collect({ items, shared, omitted: misses }: Survey, signal: Abort
     const { name, head, original } = tree;
     const { repo, include, run, objects } = context;
     const skip = context.refuse(name);
+    let files = tree.files, base = head;
     if (!await include(name, head)) {
-      for (const { path } of tree.files) skip(path, "dependency");
-      continue;
+      skip("", "history");
+      const ancestor = repo.bases.length && await run(["merge-base", head, ...repo.bases]).catch(() => null);
+      if (!ancestor) {
+        for (const { path } of tree.files) skip(path, "dependency");
+        continue;
+      }
+      // Comparing the live index against the last shared commit also includes
+      // the small files that were committed beside the excluded object.
+      base = ancestor.toString().trim();
+      files = await changes(tree.root, base, signal, skip);
     }
-    const saved: Tree = { name, head, edits: [] };
+    const saved: Tree = { name, head: base, edits: [] };
     if (original && await include(name, original)) saved.original = original;
     repo.trees.push(saved);
     let count = 0;
-    for (const { path, index, file } of tree.files) {
+    for (const { path, index, file } of files) {
       if (++count % 64 === 0) await setImmediate(undefined, { signal });
       signal.throwIfAborted();
       let staged = index;
@@ -95,9 +104,13 @@ async function collect({ items, shared, omitted: misses }: Survey, signal: Abort
         saved.edits.push({ path, index: staged, file: entry ? { oid: entry.oid, kind: entry.mode === "120000" ? "link" : "file", mode: parseInt(entry.mode, 8) & 0o777 } : null });
       }
     }
+    if (base !== head) check(isDeepStrictEqual(files, await changes(tree.root, base, signal, skip)));
   }
   for (const { repo, branches, stashes, objects, include } of contexts) {
-    for (const [name, hash] of branches) if (await include(name, hash)) repo.branches.push([name, hash]);
+    for (const [name, hash] of branches) {
+      if (repo.trees.some(tree => tree.name === name && tree.head !== hash)) continue;
+      if (await include(name, hash)) repo.branches.push([name, hash]);
+    }
     for (const [i, hash] of stashes.entries()) if (await include("stash@{" + i + "}", hash)) repo.stashes.push(hash);
     repo.objects = [...objects];
   }
