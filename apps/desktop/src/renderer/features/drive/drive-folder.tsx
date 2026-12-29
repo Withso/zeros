@@ -18,6 +18,7 @@ import { folderKey, loadMoreDriveBin, moreFiles, refreshDrive, useDriveBin, useF
 import { RetryRow, ROW, ItemMenu, itemActions, belongsTo, type DriveEntry, type Actions } from "./drive-list";
 import { deletionTitle, driveFileName, driveFileFolder, driveSize, fileCount, groupDriveBin } from "./drive-model";
 import { DriveRows } from "./drive-rows";
+import { FileDetail } from "./drive-cloud-state";
 import { useDriveScroll } from "./drive-navigation";
 
 const FolderRow = memo(function FolderRow({
@@ -74,7 +75,7 @@ const FolderRow = memo(function FolderRow({
       <span className="text-fg1 min-w-0 truncate text-sm">{name}</span>
       <span className="text-fg2 relative ml-auto flex shrink-0 items-center justify-end text-xs tabular-nums">
         <span className="group-focus-within/drive-row:opacity-0 group-hover/drive-row:opacity-0 group-has-[[data-state=open]]/drive-row:opacity-0">
-          {detail}
+          {file ? <FileDetail file={file} /> : detail}
         </span>
         <span
           className="absolute -right-1 flex opacity-0 group-focus-within/drive-row:opacity-100 group-hover/drive-row:opacity-100 has-[[data-state=open]]:opacity-100"

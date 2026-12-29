@@ -26,6 +26,7 @@ import { loadOlderDriveVersions, refreshDrive, useDriveHistory, useDrivePreview 
 import { driveFileName, driveSize, writerName } from "./drive-model";
 import { RetryRow, ItemMenu, PathHeader, itemActions, type Actions, type Item } from "./drive-list";
 import { useDriveEditor } from "./drive-editor";
+import { FileArriving } from "./drive-cloud-state";
 export function DriveHistory({
   listRef,
   fileId,
@@ -158,6 +159,7 @@ export function DrivePreviewBody({
     ) : (
       <DriveSourceView path={preview.path} content={preview.content ?? ""} revision={preview.versionId} />
     );
+  if (preview.kind === "away") return <FileArriving preview={preview} />;
   if (preview.kind === "image" || preview.kind === "video")
     return <DriveMedia preview={preview} kind={preview.kind} active={active} actions={actions} />;
   return (
@@ -310,6 +312,8 @@ export function FilePanel({
     onSaved(answer.file);
     listRef.current?.querySelector("button")?.focus();
   };
+  const gone = latest?.kind === "deleted" ? versions[1] : undefined;
+  const waits = file.waits === "sending" ? "sending…" : file.waits === "full" ? "not sent" : null;
   const text = preview.data?.kind === "text" && preview.data.encoding !== "unknown";
   return (
     <>
@@ -334,14 +338,34 @@ export function FilePanel({
           </>
         ) : (
           <>
-            <span className="text-fg3 flex items-center gap-1.5 text-xs tabular-nums @max-lg/drive-file:hidden">
+            <span
+              className={cn(
+                "text-fg3 flex items-center gap-1.5 text-xs tabular-nums",
+                gone || waits ? "text-fg2" : "@max-lg/drive-file:hidden",
+              )}
+            >
               {who !== "person" && who !== "app" && <AgentIcon agentId={who} iconUrl={null} size={14} />}
-              {writerName(who)} · {age}
+              <span>
+                {gone ? "Deleted" : writerName(who)}
+                {gone ? (
+                  <span className="@max-lg/drive-file:hidden"> by {who === "person" ? "you" : writerName(who)}</span>
+                ) : null}
+                {` · ${waits ?? age}`}
+              </span>
             </span>
-            {button}
+            {gone ? (
+              <Button size="compact" onClick={() => void restore(gone.versionId)}>
+                Restore
+              </Button>
+            ) : (
+              button
+            )}
           </>
         )}
-        <ItemMenu name={driveFileName(file.path)} items={itemActions(item, actions)} />
+        <ItemMenu
+          name={driveFileName(file.path)}
+          items={itemActions(item, actions).filter(({ label }) => !gone || /^(Download|History)$/.test(label))}
+        />
       </PathHeader>
       <div className="flex min-h-0 flex-1">
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">

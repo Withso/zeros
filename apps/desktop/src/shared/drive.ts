@@ -39,6 +39,10 @@ export interface DriveFile extends Change {
   fileId: string;
   path: string;
   versions: number;
+  /** On this Mac and not with the others yet. */
+  waits?: "sending" | "full";
+  /** On its way to this Mac: bytes that are here. */
+  received?: number;
   /** Present on deleted files. Group by groupId across pages. Times are Unix milliseconds. */
   groupId?: string;
   groupCount?: number;
@@ -59,7 +63,8 @@ export interface DriveStream {
   media: FileMediaDescriptor;
 }
 export interface DrivePreview extends DriveStream {
-  kind: "text" | "image" | "video" | "binary" | "too-large";
+  kind: "text" | "image" | "video" | "binary" | "too-large" | "away";
+  received?: number;
   content?: string;
   encoding?: string;
 }
@@ -85,6 +90,8 @@ export interface DriveEntry {
   bytes: number;
   changed: number | null;
   limit?: number;
+  /** The organization it lies in. The Mac's own have none. */
+  organization?: string;
 }
 export type DriveFolder = { path: string; files: number };
 export type DriveHit = { id: string; path: string; kind: "folder" | "file" };
@@ -102,7 +109,7 @@ export interface DriveChatChange {
   kind: "added" | "changed" | "deleted";
 }
 export interface DriveOperations {
-  drives: [Record<string, never>, { drives: DriveEntry[] }];
+  drives: [Record<string, never>, { drives: DriveEntry[]; offline?: boolean; full?: { upgrade: boolean }; ended?: { id: string; name: string } }];
   folder: [Location & { after?: string }, { folders: DriveFolder[]; files: DriveFile[]; after: string | null }];
   find: [{ search: string }, { hits: DriveHit[]; more: boolean; cancelled?: boolean }];
   rename: [Item & { name: string; fileId?: string }, { path: string; count: number }];

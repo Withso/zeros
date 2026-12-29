@@ -68,6 +68,8 @@ interface TreeProps {
   onQuery: (query: string) => void;
   onBin: () => void;
   onUpload: () => void;
+  /** The chosen drive is gone: nothing can be added. */
+  closed?: boolean;
 }
 function NameInput({ label, kind, onName }: { label: string; kind: string; onName: TreeProps["onName"] }) {
   const [busy, setBusy] = useState(false);
@@ -123,6 +125,8 @@ interface Node extends ListItem {
   entry?: DriveEntry;
   expanded?: boolean;
   kind?: Naming["kind"];
+  /** Another drive has the same name. */
+  twin?: boolean;
 }
 
 function outline(tree: TreeProps, matches: ReturnType<typeof useMatches>["data"]) {
@@ -219,6 +223,7 @@ function outline(tree: TreeProps, matches: ReturnType<typeof useMatches>["data"]
       expanded,
       position: i + 1,
       siblings: roots.length,
+      twin: roots.some((other) => other !== entry && other.name === entry.name),
     });
     if (expanded) visit(id, "", 1);
   });
@@ -249,6 +254,7 @@ const TreeRow = memo(function TreeRow({
   first,
   query,
   tree,
+  twin,
 }: Omit<Node, "key"> & {
   selected: boolean;
   first: boolean;
@@ -317,6 +323,7 @@ const TreeRow = memo(function TreeRow({
       ) : (
         <span className="ml-2 min-w-0 flex-1 truncate">
           <Hit text={label} query={query} />
+          {twin ? <span className="text-fg3 ml-2">{entry?.organization ?? "This Mac"}</span> : null}
         </span>
       )}
       {items ? (
@@ -397,6 +404,7 @@ export function DriveTree(tree: TreeProps) {
                 <Button
                   variant="ghost"
                   size="compact"
+                  disabled={tree.closed}
                   className="text-fg2 hover:bg-selected-bg data-[state=open]:bg-selected-bg px-1.5"
                 >
                   <Plus />
@@ -420,7 +428,7 @@ export function DriveTree(tree: TreeProps) {
             </DropdownMenu>
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
-                <IconButton size="compact" className={SIDEBAR_ROW_ACTION_CLS} label="More">
+                <IconButton size="compact" className={SIDEBAR_ROW_ACTION_CLS} label="More" disabled={tree.closed}>
                   <MoreHorizontal />
                 </IconButton>
               </DropdownMenuTrigger>

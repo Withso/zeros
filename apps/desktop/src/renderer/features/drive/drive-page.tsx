@@ -18,6 +18,7 @@ import { DriveTree, type Naming } from "./drive-tree";
 import { DriveBin, FolderContents, undo } from "./drive-folder";
 import { DriveNameDialog } from "./drive-name-dialog";
 import { FilePanel } from "./drive-file-page";
+import { DriveEnded, DriveOffline, StorageRow } from "./drive-cloud-state";
 
 export function useDriveTab(active: boolean, remote: boolean, personal: boolean | undefined) {
   const enabled = useInternalFeatureActive("drive");
@@ -29,6 +30,7 @@ export function useDriveTab(active: boolean, remote: boolean, personal: boolean 
     : !personal
       ? "Drives for organizations come later."
       : null;
+  const offline = !!useDrives().data?.offline;
   const known = remote || personal !== undefined;
   const open = active && enabled && known && !note && !!selection;
   return {
@@ -45,7 +47,9 @@ export function useDriveTab(active: boolean, remote: boolean, personal: boolean 
               </div>
             </>
           ) : (
-            <LocalDrives selection={selection} select={select} slot={slot} />
+            <DriveOffline.Provider value={offline}>
+              <LocalDrives selection={selection} select={select} slot={slot} />
+            </DriveOffline.Provider>
           )}
         </div>
       ) : null,
@@ -85,8 +89,10 @@ function LocalDrives({
     remember(selection, opened);
   }, [selection, opened]);
   useEffect(() => {
-    if (data && selection && !entry) select(null);
+    if (data && selection && !entry && data.ended?.id !== selection.id) select(null);
   }, [data, entry, selection, select]);
+  const ended = selection && data?.ended?.id === selection.id ? data.ended : null;
+  const full = data?.full ? <StorageRow upgrade={data.full.upgrade ? () => {} : undefined} /> : null;
   function expand(id: string, path: string, open = true) {
     setOpened((previous) => {
       const next = new Set(previous);
@@ -252,12 +258,38 @@ function LocalDrives({
     else if (refused.length) toast.error("Couldn’t upload " + refused.length + " files", { description: refused[0] });
     refreshDrive();
   }
+  const folder = selection?.folder ?? "";
+  const onUpload = () => picker.current?.click();
+  const tree = selection ? (
+    <DriveTree
+      entries={entries}
+      selection={selection}
+      opened={opened}
+      naming={naming}
+      query={query}
+      actions={actions}
+      onToggle={(id, folder, expand) => go({ id, folder }, expand)}
+      onCreate={(kind) => begin({ id, path: folder, kind, create: true })}
+      onName={onName}
+      onQuery={(value) => {
+        setQuery(value);
+        setNaming(null);
+      }}
+      onBin={() => setBin(true)}
+      onUpload={onUpload}
+      closed={!entry}
+    />
+  ) : null;
   const parts: { label: string; onOpen?: () => void }[] = [{ label: "Drive", onOpen: () => go(null) }];
   if (!selection || !entry)
     return (
       <>
+        {selection && ended && slot ? createPortal(tree, slot) : null}
         <PathHeader parts={parts} />
-        {error && !data ? (
+        {ended ? null : full}
+        {ended ? (
+          <DriveEnded name={ended.name} />
+        ) : error && !data ? (
           <RetryRow retry={refresh}>Couldn’t load drives.</RetryRow>
         ) : data && !entries.length ? (
           <div className="flex flex-1 items-center justify-center pb-12">
@@ -279,37 +311,16 @@ function LocalDrives({
         )}
       </>
     );
-  const { id, folder, file } = selection;
+  const { id, file } = selection;
   parts.push({ label: entry.name, onOpen: () => go({ id, folder: "" }) });
   const segments = folder ? folder.split("/") : [];
   segments.forEach((label, i) =>
     parts.push({ label, onOpen: () => go({ id, folder: segments.slice(0, i + 1).join("/") }) }),
   );
   if (file) parts.push({ label: driveFileName(file.path) });
-  const onUpload = () => picker.current?.click();
   return (
     <>
-      {slot &&
-        createPortal(
-          <DriveTree
-            entries={entries}
-            selection={selection}
-            opened={opened}
-            naming={naming}
-            query={query}
-            actions={actions}
-            onToggle={(id, folder, expand) => go({ id, folder }, expand)}
-            onCreate={(kind) => begin({ id, path: folder, kind, create: true })}
-            onName={onName}
-            onQuery={(value) => {
-              setQuery(value);
-              setNaming(null);
-            }}
-            onBin={() => setBin(true)}
-            onUpload={onUpload}
-          />,
-          slot,
-        )}
+      {slot && createPortal(tree, slot)}
       {file ? (
         <FilePanel
           key={file.fileId}
@@ -331,6 +342,7 @@ function LocalDrives({
       ) : (
         <>
           <PathHeader parts={parts} />
+          {full}
           <FolderContents entry={entry} folder={folder} actions={actions} onUpload={onUpload} />
         </>
       )}
