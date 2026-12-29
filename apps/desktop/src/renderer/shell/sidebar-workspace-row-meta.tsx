@@ -325,8 +325,8 @@ function useWidth<T extends HTMLElement>() {
 }
 
 /** Why another computer's row says no time. Null while it is connected. */
-export const machineAway = (machine?: { connected: boolean; paused?: true }) =>
-  !machine || machine.connected ? null : machine.paused ? PAUSED_BY_ZEROS : "Offline";
+export const machineAway = (machine?: { connected: boolean; paused?: true; recovering?: true }) =>
+  !machine || machine.connected || machine.recovering ? null : machine.paused ? PAUSED_BY_ZEROS : "Offline";
 
 export function SidebarPlacementIcon({ cloud, cloudStatus, machine }: { cloud: boolean; cloudStatus: string | null; machine?: boolean }) {
   if (machine) return <Server strokeWidth={1.5} className="size-3 shrink-0" aria-label="Another computer" role="img" />;

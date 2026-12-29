@@ -2427,7 +2427,20 @@ function AgentChatBody({
     connected: isCloudWorkspace(historyFolder) || historyConnection === "connected",
     retry: session.hydrateChat,
   });
-  const transcriptLoadingVisible = transcriptHistoryStatus === "loading";
+  // A connection can end in the middle of a read. Let the reason take the same row.
+  const loadingHistory = transcriptHistoryStatus === "loading" ? (
+    <div className={TRANSCRIPT_STATUS_ROW_CLS}>
+      <ZerosSpinner size={14} label="Loading conversation" className="shrink-0" />
+      <span aria-hidden="true">Loading conversation…</span>
+    </div>
+  ) : transcriptHistoryStatus === "waiting" ? (
+    <div role="status" aria-label="Waiting for conversation" className={TRANSCRIPT_STATUS_ROW_CLS}>
+      <span aria-hidden="true" className="inline-flex shrink-0">
+        <ZerosSpinner size={14} label="Waiting" />
+      </span>
+      Loading conversation…
+    </div>
+  ) : null;
   const { summaries: transcriptSummaries, loaded: transcriptsLoaded } =
     useChatTranscriptSummaries(
       chatThread?.folder,
@@ -5258,25 +5271,11 @@ function AgentChatBody({
             )}
             {/* Older history auto-pages in via the nearTop effect above, with
               no visible affordance: scrolling back should show everything. */}
-            {transcriptLoadingVisible && (
-              <div className={TRANSCRIPT_STATUS_ROW_CLS}>
-                <ZerosSpinner
-                  size={14}
-                  label="Loading conversation"
-                  className="shrink-0"
-                />
-                <span aria-hidden="true">Loading conversation…</span>
-              </div>
-            )}
-            {/* Waiting reads exactly like loading, so the hand-off never jumps. */}
-            {transcriptHistoryStatus === "waiting" && (
-              <div role="status" aria-label="Waiting for conversation" className={TRANSCRIPT_STATUS_ROW_CLS}>
-                <span aria-hidden="true" className="inline-flex shrink-0">
-                  <ZerosSpinner size={14} label="Waiting" />
-                </span>
-                Loading conversation…
-              </div>
-            )}
+            {chatThread && isRemoteDestinationValue(chatThread.folder) && transcriptHistoryStatus !== "unavailable" ? (
+              <RemoteChatOffline chat={chatThread} empty={session.messages.length === 0} active={surfaceActive}>
+                {loadingHistory}
+              </RemoteChatOffline>
+            ) : loadingHistory}
             {transcriptHistoryStatus === "unavailable" && (
               <div role="status" aria-label="Chat history unavailable" className={TRANSCRIPT_STATUS_ROW_CLS}>
                 <span>{session.transcriptReadError ?? "Chat history isn’t available yet."}</span>
@@ -5284,7 +5283,6 @@ function AgentChatBody({
                   retry={() => { void session.hydrateChat({ retry: true }).catch(() => {}); }} />
               </div>
             )}
-            {chatThread && transcriptHistoryStatus === "none" && session.messages.length === 0 && <RemoteChatOffline chat={chatThread} />}
             {/* Describes the workspace, not the session, so it is not gated on status
                 and a respawn cannot make it blink. Hidden on error. */}
             {readOnly &&

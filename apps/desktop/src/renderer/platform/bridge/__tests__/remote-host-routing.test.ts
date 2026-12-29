@@ -992,6 +992,8 @@ describe("routing follows the effective gate", () => {
       rt.emit({ kind: "hosts", enabled: true, hosts: [offline, hostView({ hostId: HOST_B, name: "studio", carrier: "local" })] });
       expect(remoteMachines()).toEqual([{ hostId: HOST_A, name: offline.name, pairing: offline.pairing, connected: false },
         { hostId: HOST_B, name: "studio", pairing: PAIRING, connected: true, local: true }]);
+      rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...offline, expired: true }] });
+      expect(remoteMachines()[0]?.expired).toBe(true);
       const first = remoteMachines()[0]!;
       rt.emit({ kind: "hosts", enabled: true, hosts: [{ ...offline, pairing: "different" }] });
       await connectMachine(first);

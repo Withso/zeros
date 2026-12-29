@@ -85,6 +85,8 @@ export interface RemoteHostView {
   repositoryLabels: Record<string, string>;
   connected: boolean;
   state: string | null;
+  cause?: string;
+  recovering?: true;
   /** With `relay-allowance-used`: when a Connect dials again. */
   retryAt?: number;
   grant: { repositories: Record<string, string[]>; expiresAt?: number };
