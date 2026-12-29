@@ -1,0 +1,19 @@
+import { createHash } from "node:crypto";
+
+export type Source = { id: string; root: string; workspaceRoot: string; bases: string[] };
+export type IndexEntry = { mode: string; oid: string; stage: number };
+export type Edit = { path: string; index?: IndexEntry[]; file: { oid: string; mode: number } | null };
+export type Tree = { name: string; head: string; edits: Edit[]; original?: string };
+export type Repository = { id: string; bases: string[]; branches: [string, string][]; stashes: string[]; trees: Tree[];
+  objects: string[] };
+export type Omission = { repository: string; tree: string; path: string; reason: "file_limit" | "workspace_limit" | "unsafe" | "drive" | "dependency" };
+export type Payload = { type: string; bytes: Buffer };
+export type SmallBackup = { version: 2; repositories: Repository[]; omitted: Omission[]; data: Map<string, Payload>; fingerprint: string };
+
+export const FILE_LIMIT = 5_000_000, WORKSPACE_LIMIT = 20_000_000;
+export const drive = (path: string) => /(?:^|\/)\.context\/drive(?:-private)?(?:\/|$)/.test(path);
+export const privateFile = (path: string) => /(?:^|\/)(?:\.env(?:\.[^/]*)?$|\.context\/)/.test(path);
+
+export function blobId(bytes: Buffer, head: string) {
+  return createHash(head.length === 64 ? "sha256" : "sha1").update("blob " + bytes.length + "\0").update(bytes).digest("hex");
+}
