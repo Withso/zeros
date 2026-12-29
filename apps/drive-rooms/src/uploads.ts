@@ -17,7 +17,8 @@ export class Uploads {
   reads = 0;
   writes = 0;
   private byId = new Map<string, Upload>();
-  private active = new Map<string, { token: string; done: Promise<void>; wake: () => void }>();
+  private active = new Map<string, { token: string; attempt: string; done: Promise<void>; wake: () => void }>();
+  private latest = new WeakMap<Upload, string>();
   constructor(
     private sql: SqlStorage,
     private quota: Quota,
@@ -94,23 +95,40 @@ export class Uploads {
   }
   async claim(u: Upload) {
     const { sha256, bytes } = u.op.content;
+    const attempt = crypto.randomUUID();
+    const retry = this.latest.has(u);
+    this.latest.set(u, attempt);
     const other = this.active.get(sha256);
-    if (other) {
-      if (other.token === u.token) return "busy" as const;
-      // One PUT per key. Followers can only reuse the completed object.
-      await other.done;
-      return { sha256, bytes, reuse: true };
+    if (other && !retry) {
+      // A lost Worker may never release its slot. A second machine gives
+      // it a short head start before trying the same conditional PUT.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          other.done,
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 2000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!this.current(u, attempt)) return;
+      if (this.active.get(sha256) !== other) return { sha256, bytes, attempt };
     }
     let wake!: () => void;
     const done = new Promise<void>((resolve) => {
       wake = resolve;
     });
-    this.active.set(sha256, { token: u.token, done, wake });
-    return { sha256, bytes, reuse: false };
+    this.active.set(sha256, { token: u.token, attempt, done, wake });
+    return { sha256, bytes, attempt };
   }
-  release(token: string, sha: string) {
+  current(u: Upload, attempt: string) {
+    return this.byId.get(u.op.saveId) === u && this.latest.get(u) === attempt;
+  }
+  release(attempt: string, sha: string) {
     const active = this.active.get(sha);
-    if (active?.token === token) {
+    if (active?.attempt === attempt) {
       this.active.delete(sha);
       active.wake();
     }
@@ -121,9 +139,13 @@ export class Uploads {
     this.byId.delete(id);
     this.writes += this.sql.exec("DELETE FROM uploads WHERE id=?", id).rowsWritten;
     this.quota.held -= u.held;
-    this.release(u.token, u.op.content.sha256);
   }
   expire(now: number) {
-    for (const u of this.byId.values()) if (u.expires <= now) this.remove(u);
+    for (const u of this.byId.values())
+      if (u.expires <= now) {
+        const active = this.active.get(u.op.content.sha256);
+        if (active?.token === u.token) this.release(active.attempt, u.op.content.sha256);
+        this.remove(u);
+      }
   }
 }

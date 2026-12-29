@@ -154,13 +154,13 @@ export class Room extends DurableObject<Env> {
     const grant = await this.uploads.claim(u);
     return this.permitted(ticket, id) === u ? grant : undefined;
   }
-  release(id: string, sha: string) {
-    this.uploads.release(id, sha);
+  release(attempt: string, sha: string) {
+    this.uploads.release(attempt, sha);
   }
-  async finish(ticket: Ticket, id: string) {
+  async finish(ticket: Ticket, id: string, attempt: string) {
     const u = this.permitted(ticket, id);
-    if (!u) return;
-    const { answers } = await this.batch({ ...ticket, drive: u.op.drive }, [{}], false, undefined, u);
+    if (!u || !this.uploads.current(u, attempt)) return;
+    const { answers } = await this.batch({ ...ticket, drive: u.op.drive }, [{}], false, undefined, u, attempt);
     return answers[0];
   }
   // Rotate before reopening admission, even when the old counter still looks valid.
@@ -569,6 +569,7 @@ export class Room extends DurableObject<Env> {
     starting: boolean,
     ws?: WebSocket,
     upload?: Upload,
+    attempt?: string,
   ) {
     let now = Date.now();
     const counter = this.store.counter;
@@ -645,7 +646,7 @@ export class Room extends DurableObject<Env> {
           (ws && ws.readyState !== 1) ||
           s.expires <= Date.now() ||
           this.revoked(s) ||
-          (upload && this.permitted(s, upload.token) !== upload)
+          (upload && (this.permitted(s, upload.token) !== upload || !this.uploads.current(upload, attempt!)))
         )
           break;
       }

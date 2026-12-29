@@ -67,6 +67,10 @@ in bytes (100,000,000), text merge limit (1,000,000) and inline limit
    name, writer and organization rules as for an inline save. It persists
    a reservation for growth, separate from actual usage, until the earlier
    of ten minutes or ticket expiry. Each Drive can hold 256 pending saves.
+   A retry of the same upload takes over immediately. Another machine
+   waits at most two seconds before trying to store the same content.
+   If the reservation expires during transfer, ask again with the same
+   saveId. If the bytes landed, the next PUT can reuse the checked object.
 2. For a result of `upload`, PUT the raw bytes to
    `/<drive>/upload/<upload>` with the exact Content-Length and the same
    ticket. The Worker checks the reservation and scans for keys while

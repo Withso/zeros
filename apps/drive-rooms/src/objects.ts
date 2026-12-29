@@ -54,14 +54,13 @@ export class Objects {
   }
 }
 
-async function upload(bucket: R2Bucket, drive: string, info: Content & { reuse: boolean }, body: ReadableStream) {
+async function upload(bucket: R2Bucket, drive: string, info: Content, body: ReadableStream) {
   const name = key(drive, info);
   const prior = await bucket.head(name);
   if (prior) {
     if (!matches(prior, info)) throw Error("object");
     return;
   }
-  if (info.reuse) throw Error("retry");
   // R2 needs a known length. Preserve backpressure and scan across
   // arbitrary network chunk boundaries without buffering the whole file.
   const stream = new FixedLengthStream(info.bytes);
@@ -144,14 +143,13 @@ export async function transfer(
     if (action !== "upload" || request.method !== "PUT" || !ticket.write || !request.body) return missing();
     const info = await room.claim(ticket, id);
     if (!info) return missing();
-    if (info === "busy") return retry();
     try {
       if (request.headers.get("Content-Length") !== String(info.bytes)) return new Response(null, { status: 400 });
       await upload(env.FILES, drive, info, request.body);
-      const answer = await room.finish(ticket, id);
+      const answer = await room.finish(ticket, id, info.attempt);
       return answer ? Response.json(answer) : missing();
     } finally {
-      await room.release(id, info.sha256);
+      await room.release(info.attempt, info.sha256);
     }
   } catch (e) {
     if (e instanceof Refusal) return Response.json({ result: "refused", code: e.code }, { status: 422 });

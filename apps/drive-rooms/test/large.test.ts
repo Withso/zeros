@@ -322,3 +322,52 @@ it("uses a machine's returned short base when the incoming edit is large", async
   );
   c.close();
 });
+
+it.each([true, false])(
+  "takes over a stalled PUT and accepts the late ending once (same machine %s)",
+  async (same) => {
+    const drive = same ? "again" : "follower",
+      bytes = Buffer.alloc(4_000_000, 42);
+    const a = await connect(h, drive, "one"),
+      b = same ? a : await connect(h, drive, "two");
+    const first = file("one.bin", bytes),
+      second = same ? first : file("two.bin", bytes);
+    const grant = await save(a, first);
+    const { request: put } = await import("node:http");
+    const slow = put(new URL("/" + drive + "/upload/" + grant.upload, await h.url()), {
+      method: "PUT",
+      headers: { Authorization: "Bearer " + ticket(drive, "one"), "Content-Length": bytes.length },
+    });
+    const late = new Promise<number>((resolve) => {
+      slow.once("response", (response) => {
+        response.resume();
+        response.on("end", () => resolve(response.statusCode!));
+      });
+      slow.on("error", () => resolve(0));
+    });
+    try {
+      slow.write(bytes.subarray(0, bytes.length / 2));
+      await expect.poll(() => h.inspect(drive).claimed()).toBe(true);
+      const retry = await save(b, second);
+      const response = await fetch(new URL("/" + drive + "/upload/" + retry.upload, await h.url()), {
+        method: "PUT",
+        body: new Uint8Array(bytes),
+        headers: { Authorization: "Bearer " + ticket(drive, same ? "one" : "two") },
+        signal: AbortSignal.timeout(same ? 2000 : 10000),
+      });
+      expect(response.status).toBe(200);
+      expect((await response.json()).result).toBe("saved");
+      slow.end(bytes.subarray(bytes.length / 2));
+      if (same) await late;
+      else expect(await late).toBe(200);
+      expect((await save(a, first)).result).toBe("saved");
+      expect((await h.inspect(drive).stats()).counter).toBe(same ? 1 : 2);
+      expect((await (await h.bucket()).list({ prefix: drive + "/" })).objects).toHaveLength(1);
+    } finally {
+      slow.destroy();
+      a.close();
+      if (!same) b.close();
+    }
+  },
+  20000,
+);
