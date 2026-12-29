@@ -190,6 +190,14 @@ describe("what a person or an agent does meanwhile", () => {
     expect(await git(folder, "status", "--porcelain")).toBe(" M src/1.txt\n");
   });
 
+  it("a setting that hides such an edit and comes while Git works on the copy counts, too", async () => {
+    const folder = await checkout(), index = await indexOf(folder), before = (await stat(index)).mtimeMs;
+    const done = around("after", () => git(folder, "config", "core.trustctime", "false"));
+    await refresh(folder);
+    done();
+    expect((await stat(index)).mtimeMs).toBe(before);
+  });
+
   it("a file staged after the copy was made is kept, and the list stays theirs", async () => {
     const folder = await checkout(), index = await indexOf(folder);
     let theirs: Buffer | undefined;
@@ -415,21 +423,29 @@ describe("an early end leaves nothing behind", () => {
     expect([looked, blocked.filter(file => String(file).startsWith(workdir))]).toEqual([["lstat", "readdir"], []]);
   });
 
-  it("a drive that doesn't answer holds up neither the others nor a quit, and with two of them it stops", async () => {
-    const folder = await checkout(), slow = (name: string) => path.join(workdir, name), asked: string[] = [];
+  it("a drive that doesn't answer is left behind, and with two of them the next repository waits until one does", async () => {
+    const folder = await checkout(), slow = (name: string) => path.join(workdir, name), asked = new Map<string, () => void>();
+    let open = 0, most = 0;
     await killed(folder);
     const restore = patchedFile(fs.promises, "lstat", real => (...args: unknown[]) => {
       if (!String(args[0]).startsWith(slow("slow"))) return real(...args);
-      asked.push(path.basename(path.dirname(String(args[0]))));
-      return new Promise(() => {});
+      most = Math.max(most, ++open);
+      return new Promise((_, reject) => { asked.set(path.basename(path.dirname(String(args[0]))), () => { open--; reject(Object.assign(new Error("gone"), { code: "ENOENT" })); }); });
     });
     try {
-      await clearLeftIndexLocks([slow("slow-1"), repoRoot, slow("slow-2"), slow("slow-3")]);
-      expect([asked, await leftovers()]).toEqual([["slow-1", "slow-2"], []]);
-      const quit = new AbortController(), from = performance.now(), ended = clearLeftIndexLocks([slow("slow-4"), repoRoot], quit.signal);
-      quit.abort();
+      const ended = clearLeftIndexLocks(["slow-1", "slow-2", "slow-3"].map(slow).concat(repoRoot));
+      await vi.waitFor(() => expect([...asked.keys()]).toEqual(["slow-1", "slow-2"]), { timeout: 5_000 });
+      asked.get("slow-1")!();
+      await vi.waitFor(() => expect([...asked.keys()]).toEqual(["slow-1", "slow-2", "slow-3"]), { timeout: 5_000 });
+      expect(await leftovers()).not.toEqual([]);
+      asked.get("slow-2")!();
       await ended;
-      expect(performance.now() - from).toBeLessThan(1_500);
+      expect([await leftovers(), most]).toEqual([[], 2]);
+      await clearLeftIndexLocks([slow("slow-4"), repoRoot]);
+      const quit = new AbortController(), stopped = clearLeftIndexLocks([slow("slow-5"), slow("slow-6"), repoRoot], quit.signal);
+      await vi.waitFor(() => expect(asked.has("slow-6")).toBe(true), { timeout: 5_000 });
+      quit.abort();
+      await stopped;
     } finally { restore(); }
   });
 

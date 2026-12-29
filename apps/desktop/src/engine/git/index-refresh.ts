@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { accountGitSetting, findWorktreeTerritory, runFile, runGit } from "./git-exec";
+import { accountGitSetting, findWorktreeTerritory, runFile, runGit, untilStopped } from "./git-exec";
 import { clearLeftIndexFolders, createIndexFolder, readIndex, removeIndexFolder, swapIndex } from "./index-swap";
 import { lfsProgram, usesLfs } from "./lfs-files";
 import { commonGitDirectory, withWorkspaceMutation } from "./mutation-lock";
@@ -31,15 +31,6 @@ export async function makingCheckout<T>(make: () => Promise<T>): Promise<T> {
   if (making++ === 0) made = new Promise(resolve => { allMade = resolve; });
   giveWay?.abort();
   try { return await make(); } finally { if (--making === 0) allMade(); }
-}
-
-/** Waits no longer than until the stop for something that can't be stopped itself. */
-async function untilStopped<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
-  let stop!: () => void;
-  const stopped = new Promise<never>((_, reject) => { stop = () => reject(signal.reason); });
-  signal.addEventListener("abort", stop, { once: true });
-  if (signal.aborted) stop();
-  try { return await Promise.race([stopped, work]); } finally { signal.removeEventListener("abort", stop); }
 }
 
 /** One at a time, as several workspaces can be made at once. Who is stopped while waiting leaves the queue as it is for the others. */
@@ -125,7 +116,7 @@ async function refresh(workspacePath: string, signal: AbortSignal): Promise<void
     if (Math.abs(now - Date.now()) > CLOCK_MS || early > CLOCK_MS) return;
     if (early > 0) await sleep(early + 50, undefined, { signal, ref: false });
     const swap = await inTurnTwice(signal, stop => renew(root, index, folder, stop));
-    if (swap) await withWorkspaceMutation(root, async () => { swap(); }, { signal });
+    if (swap && await seesChangeTime(root, signal)) await withWorkspaceMutation(root, async () => { swap(); }, { signal });
   } finally { await removeIndexFolder(folder); }
 }
 
@@ -196,17 +187,18 @@ export function indexRefreshSettled(workspaceId: string): Promise<void> {
 
 /** After a start: a lock that a killed Zeros left would stop every Git command in its workspace. */
 export async function clearLeftIndexLocks(repoRoots: Iterable<string>, signal?: AbortSignal): Promise<void> {
-  const cleared = new Set<string>();
-  let silent = 0;
+  const cleared = new Set<string>(), unanswered = new Set<Promise<void>>();
   for (const root of new Set(Array.from(repoRoots, root => path.resolve(root)))) {
-    // Each drive that doesn't answer keeps one of the few threads that every file of the engine is read with.
-    if (signal?.aborted || silent === 2) return;
-    const limit = AbortSignal.timeout(DRIVE_MS);
-    await untilStopped(signal ? AbortSignal.any([signal, limit]) : limit, (async () => {
+    if (signal?.aborted) return;
+    const lookup = (async () => {
       const common = await commonGitDirectory(root);
       if (!common || cleared.has(common)) return;
       cleared.add(common);
       await clearLeftIndexFolders(common);
-    })()).catch(() => { if (limit.aborted) silent++; });
+    })().catch(() => {}).finally(() => { unanswered.delete(lookup); });
+    unanswered.add(lookup);
+    // Each drive that doesn't answer keeps one of the few threads that every file of the engine is read with. So never more than two.
+    const limits = [...(signal ? [signal] : []), ...(unanswered.size < 2 ? [AbortSignal.timeout(DRIVE_MS)] : [])];
+    await untilStopped(AbortSignal.any(limits), Promise.race(unanswered)).catch(() => {});
   }
 }

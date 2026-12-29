@@ -196,6 +196,30 @@ describe("what a Zeros that is gone left behind", () => {
     expect([await text(lock()), await readdir(common)]).toEqual([theirs ? "theirs" : null, ["worktrees"]]);
   });
 
+  it.each([
+    ["the lock", fs.promises, "lstat", lock],
+    ["the lock, after the copy moved", fs, "lstatSync", lock],
+    ["where the list is", fs.promises, "realpath", () => index],
+    ["the workspaces", fs.promises, "readdir", () => path.join(common, "worktrees")],
+  ] as const)("a read error at %s isn't taken for a missing lock: the proof whose lock it is stays for the next start", async (_what, owner, name, broken) => {
+    await left();
+    const real = (owner as Record<string, unknown>)[name] as (...args: unknown[]) => unknown, change = (to: unknown) => { (owner as Record<string, unknown>)[name] = to; syncBuiltinESMExports(); };
+    let failed = 0;
+    change((...args: unknown[]) => {
+      if (args[0] !== broken()) return real(...args);
+      failed++;
+      const error = Object.assign(new Error("read error"), { code: "EIO" });
+      if (name === "lstatSync") throw error;
+      return Promise.reject(error);
+    });
+    try { await clearLeftIndexFolders(common); } finally { change(real); }
+    expect([failed, await text(lock()), (await readdir(common)).some(entry => entry.startsWith("zeros-index-"))]).toEqual([1, "copy", true]);
+    // Its own folder is this process's until it has quit.
+    for (const entry of await readdir(common)) if (entry.startsWith(`zeros-index-${process.pid}-`)) await fs.promises.rename(path.join(common, entry), path.join(common, "zeros-index-999999998-abcdef"));
+    expect(another().status).toBe(0);
+    expect([await text(lock()), await readdir(common)]).toEqual([null, ["worktrees"]]);
+  });
+
   it("a Zeros that dies while it cleans up leaves what the next one needs for it", async () => {
     await left();
     expect(another(true).signal).toBe("SIGKILL");

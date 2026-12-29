@@ -1513,6 +1513,15 @@ function policyCacheIsCurrent(entry: EngineGitPolicyCacheEntry): boolean {
   return true;
 }
 
+/** Waits no longer than until the stop for something that can't be stopped itself. */
+export async function untilStopped<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
+  let stop!: () => void;
+  const stopped = new Promise<never>((_, reject) => { stop = () => reject(signal.reason); });
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) stop();
+  try { return await Promise.race([stopped, work]); } finally { signal.removeEventListener("abort", stop); }
+}
+
 async function dynamicEngineGitPolicy(
   cwd: string,
   callerGlobalArgs: readonly string[],
@@ -2155,7 +2164,7 @@ export async function runGit(
             runFile(command, args, { timeoutMs: 5_000 }),
           )
         : null;
-    const policyArgs = await engineGitPolicyArgs(
+    const policy = engineGitPolicyArgs(
       cwd,
       parsedCommand.globalArgs,
       baseChildEnv,
@@ -2164,6 +2173,8 @@ export async function runGit(
       Boolean(githubSsh && !githubSsh.proxy && !githubSsh.connectTimeout),
       opts.onProgress ? networkTarget.cloneSsh : undefined,
     );
+    // Other commands can wait for the same lookup, so a cancel only ends this wait.
+    const policyArgs = await (opts.signal ? untilStopped(opts.signal, policy) : policy);
     const childArgs = [
       ...parsedCommand.globalArgs,
       "--no-pager",

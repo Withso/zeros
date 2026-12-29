@@ -51,6 +51,7 @@ import { isCuratedModel } from "./agents/adapters/shared/curated-models";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { openBoundedDirectorySync } from "./files/bounded-read-sync";
 
 import { DESIGN_DIRECTORIES_CAPABILITY } from "@zeros/design-runtime/directories";
@@ -3393,8 +3394,11 @@ export class ZerosEngine {
     // Recovery above owns readiness. Retention scans scale with every saved
     // repository and must not hold chat/history/Git reads behind old archives.
     this.startupMaintenance = startStartupMaintenance([
-      // First: while such a lock is there, every Git command in that workspace fails.
-      { name: "index-locks", run: (signal) => clearLeftIndexLocks([...listKnownRepoRoots(), ...listWorkspaces().map((workspace) => workspace.repoRoot)], signal) },
+      // First: while such a lock is there, every Git command in that workspace fails. The others don't wait for drives that don't answer.
+      { name: "index-locks", run: (signal) => Promise.race([
+        clearLeftIndexLocks([...listKnownRepoRoots(), ...listWorkspaces().map((workspace) => workspace.repoRoot)], signal),
+        sleep(5_000, undefined, { ref: false, signal }),
+      ]) },
       { name: "chat-erasures", run: () => this.workspace.chatErasures.start() },
       { name: "drive", run: async (signal) => {
         const { openDriveStore } = await import("./drive/store");

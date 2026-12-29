@@ -436,6 +436,13 @@ describe("engine startup readiness", () => {
     }
   });
 
+  it("goes on with other maintenance while drives don't answer the search for locks", async () => {
+    const engine = fixture();
+    maintenance.indexLocks.mockReturnValue(new Promise(() => {}));
+    await engine.start();
+    try { await vi.waitFor(() => expect(maintenance.archiveRefs).toHaveBeenCalledOnce(), { timeout: 10_000 }); } finally { await engine.stop(); }
+  });
+
   it("refreshes Git's list in new workspaces from its start until it stops", async () => {
     const engine = fixture(), begins = () => { refreshIndexLater("ws_local", "/unused/one"); return stopIndexRefresh("ws_local") !== undefined; };
     expect(begins()).toBe(false);

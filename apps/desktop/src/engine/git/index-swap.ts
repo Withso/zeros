@@ -93,11 +93,16 @@ function isLeft(folder: string, madeMs: number): boolean {
   return Number(pid) === process.pid || !isRunning(Number(pid));
 }
 
+/** Any other read error says nothing about whose lock it is, and the copy is the only proof of that. */
+function ifMissing(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+}
+
 async function indexLocks(common: string): Promise<string[]> {
-  const worktrees = path.join(common, "worktrees"), names = await readdir(worktrees).catch(() => []);
+  const worktrees = path.join(common, "worktrees"), names = await readdir(worktrees).catch(ifMissing) ?? [];
   return Promise.all([common, ...names.map(name => path.join(worktrees, name))].map(async gitDir => {
     const index = path.join(gitDir, "index");
-    return `${await realpath(index).catch(() => index)}.lock`;
+    return `${await realpath(index).catch(ifMissing) ?? index}.lock`;
   }));
 }
 
@@ -106,9 +111,11 @@ export async function clearLeftIndexFolders(common: string): Promise<void> {
   for (const name of await readdir(common)) {
     const folder = path.join(common, name), info = OWNED.test(name) ? await lstat(folder).catch(() => null) : null;
     if (!info?.isDirectory() || !isLeft(folder, info.mtimeMs)) continue;
-    const copies = await entriesOf((await readdir(folder)).map(file => path.join(folder, file)));
-    if (copies.size) for (const [entry, lock] of await entriesOf(await indexLocks(common))) if (copies.has(entry)) await removeLeftLock(common, copies.get(entry)!, lock);
-    await rm(folder, { recursive: true, force: true });
+    try {
+      const copies = await entriesOf((await readdir(folder)).map(file => path.join(folder, file)));
+      if (copies.size) for (const [entry, lock] of await entriesOf(await indexLocks(common))) if (copies.has(entry)) await removeLeftLock(common, copies.get(entry)!, lock);
+      await rm(folder, { recursive: true, force: true });
+    } catch { /* The folder stays for the next start. */ }
   }
 }
 
@@ -130,6 +137,6 @@ const entryOf = (info?: BigIntStats) => info?.isFile() ? `${info.dev}:${info.ino
 
 /** The files by what tells that two names stand for the same one. */
 async function entriesOf(files: string[]): Promise<Map<string, string>> {
-  const entries = await Promise.all(files.map(async file => [entryOf(await lstat(file, { bigint: true }).catch(() => undefined)), file] as const));
+  const entries = await Promise.all(files.map(async file => [entryOf(await lstat(file, { bigint: true }).catch(ifMissing)), file] as const));
   return new Map(entries.filter((entry): entry is [string, string] => entry[0] !== null));
 }
