@@ -8,6 +8,7 @@ import build.zeros.core.WorkspaceState
 import build.zeros.core.instantOf
 import build.zeros.core.known
 import build.zeros.core.link.LinkState
+import build.zeros.core.rooms.DetailsFailure
 import build.zeros.core.rooms.comesBack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -66,10 +67,16 @@ public class WorkspaceSleep(
     private val mutableButton = MutableStateFlow<Wakefulness?>(null)
 
     /**
-     * What stands above the message field: [Wakefulness.Asleep], [Wakefulness.Starting] or [Wakefulness.Failed]. Null
-     * without the sleep rules, while it runs, and while using the field still wakes it.
+     * What stands above the message field: [Wakefulness.Asleep], [Wakefulness.Starting] or [Wakefulness.Failed], and
+     * [Wakefulness.Closed] for a [failure] that no button helps. Null without the sleep rules, while it runs, and while
+     * using the field still wakes it.
      */
     public val button: StateFlow<Wakefulness?> = mutableButton.asStateFlow()
+
+    private val mutableFailure = MutableStateFlow<DetailsFailure?>(null)
+
+    /** Why it didn't start the last time. Null while it starts or runs, and where the server doesn't say why. */
+    public val failure: StateFlow<DetailsFailure?> = mutableFailure.asStateFlow()
 
     init {
         publish()
@@ -162,16 +169,26 @@ public class WorkspaceSleep(
 
     private fun update() {
         val state = wakefulness()
+        val failure = if (state in STILL && mayStart) DetailsFailure.ofStart(workspace.value) else null
         mutableState.value = state
+        mutableFailure.value = failure
         mutableButton.value =
             when (state) {
-                Wakefulness.Awake, Wakefulness.Closed -> {
+                Wakefulness.Awake -> {
                     null
+                }
+
+                Wakefulness.Closed -> {
+                    state.takeIf { failure != null }
                 }
 
                 Wakefulness.Asleep -> {
                     val isStopping = workspace.value.state.known == WorkspaceState.Stopping
-                    state.takeUnless { isStopping || wakesOnUseFor(Duration.ZERO) != null }
+                    when {
+                        failure != null -> Wakefulness.Failed
+                        isStopping || wakesOnUseFor(Duration.ZERO) != null -> null
+                        else -> state
+                    }
                 }
 
                 Wakefulness.Starting, Wakefulness.Failed -> {
@@ -180,10 +197,16 @@ public class WorkspaceSleep(
             }.takeIf { workspace.value.sleepsByRules }
     }
 
+    /** As far as it is up to this person. */
+    private val mayStart: Boolean
+        get() {
+            val access = workspace.value.access(viewerId) as? WorkspaceAccess.Available
+            return access?.canExecute == true && workspace.value.archivedAt == null
+        }
+
     private fun wakefulness(): Wakefulness {
         val workspace = workspace.value
-        val access = workspace.access(viewerId) as? WorkspaceAccess.Available
-        if (access?.canExecute != true || workspace.archivedAt != null) return Wakefulness.Closed
+        if (!mayStart) return Wakefulness.Closed
         if (link.value == LinkState.Open) return Wakefulness.Awake
         if (isStarting) return Wakefulness.Starting
         val asleep = if (didFail) Wakefulness.Failed else Wakefulness.Asleep
@@ -223,6 +246,7 @@ public class WorkspaceSleep(
         /** Waiting stands still while the phone sleeps, so a long wait looks at the clock on the way. */
         val LONGEST_WAIT: Duration = 30.seconds
         val LATE_USE: Duration = 2.seconds
+        val STILL = setOf(Wakefulness.Asleep, Wakefulness.Failed, Wakefulness.Closed)
         val COMING = setOf(WorkspaceState.Creating, WorkspaceState.Starting)
         val ENDS = setOf(WorkspaceState.Stopped, WorkspaceState.Failed, WorkspaceState.Deleted)
     }

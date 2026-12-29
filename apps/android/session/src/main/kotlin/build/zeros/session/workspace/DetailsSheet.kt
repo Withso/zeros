@@ -197,9 +197,8 @@ private fun StateRow(
     )
     val failure = details.failure ?: return
     val hasRules = LocalWorkspaceSleep.current?.hasRules == true
-    val sentence = stringResource(failure.sentence)
     Column(Modifier.padding(start = 48.dp, end = 16.dp, bottom = 8.dp)) {
-        Text(if (hasRules) sentence.withWake() else sentence, color = ZerosColors.fg2, style = ZerosType.small)
+        Text(stringResource(failure.sentence).withWake(hasRules), color = ZerosColors.fg2, style = ZerosType.small)
         if (details.rights.mayStart) {
             ZerosSmallButton(
                 stringResource(if (hasRules) R.string.workspace_wake else R.string.workspace_start),
