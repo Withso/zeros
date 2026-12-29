@@ -48,6 +48,7 @@ class ActingRelay extends FakeRelay {
   generation = 0; lastUser?: string;
   beginReply?: (body: any, reuseContextId?: string) => unknown;
   leaseReply?: (body: any) => unknown;
+  ackReply?: (body: any) => unknown;
   renewalRefusals = new Set<string>();
   leaseLifetime = 30_000;
   waiting?: (batch: { prompts: Delivery[]; stops: [] }) => void;
@@ -74,7 +75,7 @@ class ActingRelay extends FakeRelay {
         if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, { once: true });
       });
     }
-    if (op === "ack") return { state: "inboxed" };
+    if (op === "ack") return await this.ackReply?.(body) ?? { state: "inboxed" };
     if (op === "begin") {
       const custom = this.beginReply?.(body, reuseContextId);
       if (custom !== undefined) return custom;
@@ -488,6 +489,35 @@ it("joins a same-person steer to the running turn's context: its own receipt is 
   expect(f.relay.calls.some(call => call.op.endsWith("/retired"))).toBe(false);
   f.drivers[0]!.complete();
   await until(() => f.relay.calls.filter(call => call.op.endsWith("/retired")).length).toBe(1);
+});
+
+it.each(["accepts", "refuses"])("reports a steer that the turn did not take, once, and begins it as the next turn (the control plane %s the report)", async answer => {
+  const f = await setup();
+  const first = delivery(ALEX); f.relay.deliver(first);
+  await until(() => f.drivers[0]?.prompts.length ?? 0).toBe(1);
+  const parent = f.relay.calls.find(call => call.op === "turn-lease")!.body, second = steer(ALEX), id = second.receipt.userMessageId;
+  second.payload.prompt = [{ type: "text", text: "also this" }];
+  let steering = true;
+  f.relay.beginReply = body => body.userMessageId === id && steering ? { dispatch: true, state: "dispatching",
+    actingUser: { userId: ALEX, generation: parent.generation, userMessageId: first.receipt.userMessageId },
+    contextId: parent.contextId, mode: "steer", parentContextId: parent.contextId } : undefined;
+  f.relay.ackReply = body => { if (body.declinedDispatchId && answer === "refuses") throw Object.assign(new Error("invalid_request"), { status: 400 }); return undefined; };
+  f.drivers[0]!.steerResult = "queued";
+  f.relay.deliver(second);
+  const reports = () => f.relay.calls.filter(call => call.op === "ack" && call.body.declinedDispatchId).map(call => call.body);
+  const begins = () => f.relay.calls.filter(call => call.op === "begin" && call.body.userMessageId === id).map(call => call.body.dispatchId);
+  await until(() => reports().length).toBe(1);
+  expect(reports()[0]).toEqual({ userMessageId: id, deliveryId: second.deliveryId, declinedDispatchId: begins()[0] });
+  const saved = () => (f.worker as unknown as { store: SessionStore }).store.outboxEntries("chat").find(({ entry }) => entry.userMessageId === id)!.entry;
+  if (answer === "accepts") await until(() => saved().outbox!.dispatchId).toBeUndefined();
+  steering = false; f.drivers[0]!.complete();
+  await until(() => f.drivers.flatMap(driver => driver.prompts).length).toBe(2);
+  expect(f.drivers.flatMap(driver => driver.prompts)[1]).toEqual([{ type: "text", text: "also this" }]);
+  // Refused, as by an older control plane: the same dispatch again. Accepted: a new one.
+  expect(begins()).toHaveLength(2); expect(begins()[1] === begins()[0]).toBe(answer === "refuses");
+  expect(reports()).toHaveLength(1);
+  f.drivers.at(-1)!.complete();
+  await until(() => saved().state).toBe("completed");
 });
 
 it("lets another person's steer wait as their own turn while the first person's turn holds the chat", async () => {

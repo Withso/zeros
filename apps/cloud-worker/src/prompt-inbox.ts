@@ -61,7 +61,16 @@ export class PromptInbox {
       return reply.epoch;
     };
     agents.setOutboxDispatch((entry, reuseContextId) => this.dispatch(entry, reuseContextId),
-      (id, through, byPerson, sequence) => stop(id, through, byPerson, sequence, sequence !== undefined), stop);
+      (id, through, byPerson, sequence) => stop(id, through, byPerson, sequence, sequence !== undefined), stop,
+      (chatId, entry) => { void this.declined(chatId, entry).catch(() => {}); });
+  }
+
+  /** The running turn did not take this steer: the control plane lets it wait like any other message, so it outlives this
+   * process too. Asked once: without an answer, or from an older control plane, the next begin repeats the same dispatch. */
+  private async declined(chatId: string, entry: InboxEntry): Promise<void> {
+    const { deliveryId, dispatchId } = entry.outbox!;
+    const reply = ack.parse(await this.request("ack", { userMessageId: entry.userMessageId, deliveryId, declinedDispatchId: dispatchId }, this.lifetime.signal));
+    if (reply.state === "inboxed") await this.store.releaseOutboxDispatch(chatId, entry.requestId, dispatchId!);
   }
 
   start(): void {

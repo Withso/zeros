@@ -1426,6 +1426,10 @@ export class SessionStore {
             existing.senderUserId !== undefined && input.senderUserId !== undefined && existing.senderUserId !== input.senderUserId)
           throw new Error("That message was already submitted with different content.");
         if (!input.planReview && input.outbox) this.numbered(draft, input.outbox.epoch);
+        // Offered again after a restart ended it here: the control plane had taken this declined steer back, so no agent has it.
+        if (input.outbox && existing.state === "interrupted" && existing.outbox?.steerDeclined) {
+          existing.state = "queued"; existing.error = undefined; existing.outbox.dispatchId = undefined;
+        }
         if (input.outbox) existing.outbox = { ...input.outbox, ...existing.outbox, deliveryId: input.outbox.deliveryId,
           acknowledged: false, reported: undefined };
         if (input.senderUserId) existing.senderUserId ??= input.senderUserId;
@@ -1546,6 +1550,14 @@ export class SessionStore {
       else if (outcome === "queued") { entry.state = "queued"; entry.outbox.steerDeclined = true; }
       else if (outcome === "delivered") { entry.state = "completed"; entry.outbox.accepted = true; recordUser(draft, entry, turnId); }
       else entry.state = "interrupted";
+    });
+  }
+
+  /** The control plane holds no dispatch for this waiting message any more: its next begin gets a new one. */
+  async releaseOutboxDispatch(chatId: string, requestId: string, dispatchId: string): Promise<void> {
+    await this.update(chatId, draft => {
+      const entry = draft.inbox.find(value => value.requestId === requestId);
+      if (entry?.outbox && entry.state === "queued" && entry.outbox.dispatchId === dispatchId) entry.outbox.dispatchId = undefined;
     });
   }
 

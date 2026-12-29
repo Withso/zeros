@@ -159,8 +159,10 @@ export const CloudV2PromptPullReplySchema = z.object({ prompts: z.array(CloudV2P
   /** workspace-commands-v1: a command approved for this workspace waits to start. */
   commands: z.literal(true).optional() }).strict();
 export type CloudV2PromptPullReply = z.infer<typeof CloudV2PromptPullReplySchema>;
-export const CloudV2PromptAckSchema = z.object({ userMessageId: CloudV2PromptIdSchema, deliveryId: z.string().uuid() }).strict();
-export const CloudV2PromptBeginSchema = CloudV2PromptAckSchema.extend({ dispatchId: z.string().uuid() });
+const promptDelivery = z.object({ userMessageId: CloudV2PromptIdSchema, deliveryId: z.string().uuid() }).strict();
+/** declinedDispatchId: this steer's running turn did not take it, so the message waits in the worker's inbox again. */
+export const CloudV2PromptAckSchema = promptDelivery.extend({ declinedDispatchId: z.string().uuid().optional() });
+export const CloudV2PromptBeginSchema = promptDelivery.extend({ dispatchId: z.string().uuid() });
 export const CloudV2PromptOutcomeSchema = z.object({ userMessageId: CloudV2PromptIdSchema, dispatchId: z.string().uuid().optional(),
   deliveryId: z.string().uuid().optional(), state: z.enum(["accepted", "completed", "failed", "cancelled", "interrupted"]) }).strict()
   .refine(value => !!value.dispatchId || (!!value.deliveryId && value.state !== "accepted"));
