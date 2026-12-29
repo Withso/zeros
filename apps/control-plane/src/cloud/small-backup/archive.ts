@@ -4,7 +4,7 @@ import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import { z } from "zod";
 import { openCredentialBytes, sealCredentialBytes } from "../../agent-credentials/agent-credential-envelope.js";
-import { drive, FILE_LIMIT, privateFile, reasons, WORKSPACE_LIMIT, type SmallBackup } from "./format.js";
+import { drive, FILE_LIMIT, FRAME_BYTES, PACKED_LIMIT, privateFile, reasons, WORKSPACE_LIMIT, type SmallBackup } from "./format.js";
 import { check } from "./git.js";
 import { binding, type Address } from "./object.js";
 
@@ -32,10 +32,8 @@ const manifest = z.strictObject({
 
 // The date belongs to the sealed save, outside the fingerprint used to
 // recognize unchanged content. The outer frame is nonce | tag | ciphertext.
-export const MAX_SEALED = WORKSPACE_LIMIT + 12 + 16 + 8;
-
 export function sealArchive(packed: Buffer, address: Address, key: Buffer) {
-  check(packed.length <= WORKSPACE_LIMIT && key.length === 32);
+  check(packed.length <= PACKED_LIMIT && key.length === 32);
   const stamp = Buffer.alloc(8);
   stamp.writeBigUInt64BE(BigInt(address.madeAt));
   const box = sealCredentialBytes(Buffer.concat([stamp, packed]), binding(address), key);
@@ -44,7 +42,7 @@ export function sealArchive(packed: Buffer, address: Address, key: Buffer) {
 
 export async function openArchive(bytes: Buffer, address: Address, key: Buffer): Promise<SmallBackup> {
   try {
-    check(bytes.length > 36 && bytes.length <= MAX_SEALED && key.length === 32);
+    check(bytes.length > FRAME_BYTES && bytes.length <= WORKSPACE_LIMIT && key.length === 32);
     const plain = openCredentialBytes({
       nonce: bytes.subarray(0, 12), authTag: bytes.subarray(12, 28), ciphertext: bytes.subarray(28),
     }, binding(address), key);

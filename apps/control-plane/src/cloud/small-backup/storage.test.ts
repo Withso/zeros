@@ -13,11 +13,16 @@ function setup() {
   const workspace = randomUUID(), access = { workspace, accessEpoch: "1" };
   const stop = { machine: "fixture", generation: "1", attempt: randomUUID() };
   const row: Row = { workspace, authorized: true, accessEpoch: "1", lastUse: Date.now(), stop };
-  const objects = new Map<string, Buffer>();
+  const objects = new Map<string, Buffer>(), retired = new Set<string>();
+  const held = () => new Set([row.pending?.object, row.slots?.latest.object, row.slots?.older?.object]);
   const storage: Storage = {
     async atomic(id, signal, use) {
       signal.throwIfAborted();
-      return use(id === workspace ? row : undefined);
+      const before = held();
+      const result = use(id === workspace ? row : undefined);
+      const after = held();
+      for (const object of before) if (object && !after.has(object)) retired.add(object);
+      return result;
     },
     async put(object, bytes) {
       if (objects.has(object) || row.pending?.object !== object) throw new Error("unregistered upload");
@@ -28,6 +33,7 @@ function setup() {
       if (!bytes) throw new Error("missing object");
       return Buffer.from(bytes);
     },
+    async isRetired(id, object) { return id === workspace && retired.has(object); },
     async remove(object) { objects.delete(object); },
   };
   const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
@@ -295,4 +301,19 @@ it("refuses to publish when another server recorded a waiting wake before cancel
   pause.resume();
   await expect(writing).rejects.toThrow(/^backup_inconsistent$/);
   expect(f.row.slots).toBeUndefined();
+});
+
+it("only removes retired objects and never reflects removal errors", async () => {
+  const f = setup();
+  await f.write();
+  const first = f.row.slots!.latest.object;
+  f.next();
+  writeFileSync(join(f.main, "file"), "change");
+  await f.write();
+  const current = f.row.slots!.latest.object;
+  const remove = vi.spyOn(f.storage, "remove").mockRejectedValueOnce(new Error("private-name"));
+  await expect(removeRetired(f.storage, f.workspace, [first])).rejects.toThrow(/^backup_cleanup_failed$/);
+  remove.mockRestore();
+  await removeRetired(f.storage, f.workspace, [first, current]);
+  expect([...f.objects.keys()]).toEqual([current]);
 });

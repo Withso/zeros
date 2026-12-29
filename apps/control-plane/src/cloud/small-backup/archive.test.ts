@@ -79,3 +79,9 @@ it("refuses unsafe or malformed manifests and broken payloads without reflecting
     await expect(openArchive(sealArchive(gzipSync(raw), address, key), address, key)).rejects.toThrow(/^backup_invalid$/);
   }
 });
+
+it("includes the nonce, tag and sealed date in the workspace size limit", () => {
+  const { address, key } = setup();
+  expect(sealArchive(Buffer.alloc(20_000_000 - 36), address, key).length).toBe(20_000_000);
+  expect(() => sealArchive(Buffer.alloc(20_000_000 - 35), address, key)).toThrow();
+});

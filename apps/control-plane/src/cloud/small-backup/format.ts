@@ -12,6 +12,9 @@ export type Payload = { type: string; bytes: Buffer };
 export type SmallBackup = { version: 2; madeAt: number; project: { path: string; oid: string; kind: "file" | "link" }[]; repositories: Repository[]; omitted: Omission[]; data: Map<string, Payload>; fingerprint: string; packed: Buffer };
 
 export const FILE_LIMIT = 5_000_000, WORKSPACE_LIMIT = 20_000_000;
+// Nonce, authentication tag and the sealed timestamp are part of the cap.
+export const FRAME_BYTES = 12 + 16 + 8;
+export const PACKED_LIMIT = WORKSPACE_LIMIT - FRAME_BYTES;
 export const drive = (path: string) => /(?:^|\/)\.context\/drive(?:-private)?(?:\/|$)/.test(path);
 export const privateFile = (path: string) => /(?:^|\/)(?:\.env(?:\.[^/]*)?$|\.context\/)/.test(path);
 

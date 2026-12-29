@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { CloudAgentCredentialKeys } from "../../agent-credentials/agent-credential-envelope.js";
-import { MAX_SEALED } from "./archive.js";
+import { FRAME_BYTES, WORKSPACE_LIMIT } from "./format.js";
 import type { Budget } from "./deadline.js";
 import { check } from "./git.js";
 import { issueKey, unlockKey, type Envelope } from "./keys.js";
@@ -24,11 +24,12 @@ export interface Storage {
   atomic<T>(workspace: string, signal: AbortSignal, use: (row: Row | undefined) => T): Promise<T>;
   put(object: string, bytes: Buffer, signal: AbortSignal): Promise<void>;
   get(object: string, signal: AbortSignal): Promise<Buffer>;
+  isRetired(workspace: string, object: string): Promise<boolean>;
   remove(object: string): Promise<void>;
 }
 
 function verify(bytes: Buffer, pointer: Pointer) {
-  check(bytes.length === pointer.size && bytes.length <= MAX_SEALED &&
+  check(bytes.length === pointer.size && bytes.length <= WORKSPACE_LIMIT &&
     createHash("sha256").update(bytes).digest("hex") === pointer.digest);
 }
 
@@ -99,7 +100,7 @@ export function backupService(storage: Storage, keys: CloudAgentCredentialKeys) 
         address: addressOf(address), key: unlockKey(address, envelope, keys),
         async upload(bytes: Buffer, keep?: string) {
           budget.check();
-          check(bytes.length > 36 && bytes.length <= MAX_SEALED);
+          check(bytes.length > FRAME_BYTES && bytes.length <= WORKSPACE_LIMIT);
           const pointer = { ...address, envelope, size: bytes.length, digest: createHash("sha256").update(bytes).digest("hex") };
           await storage.put(address.object, bytes, signal);
           budget.check();
@@ -142,5 +143,9 @@ export type BackupService = ReturnType<typeof backupService>;
 // Only for immutable objects already retired by the authority. Never list
 // or delete by a shared prefix, even when the workspace itself is gone.
 export async function removeRetired(storage: Storage, workspace: string, retired: string[]) {
-  for (const object of retired) if (ownsObject(workspace, object)) await storage.remove(object);
+  try {
+    for (const object of retired) {
+      if (ownsObject(workspace, object) && await storage.isRetired(workspace, object)) await storage.remove(object);
+    }
+  } catch { throw new Error("backup_cleanup_failed"); }
 }

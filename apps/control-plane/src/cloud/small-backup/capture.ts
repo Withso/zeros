@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { setImmediate } from "node:timers/promises";
 import { withinBudget, type Budget } from "./deadline.js";
 import { projectFiles, readFile } from "./files.js";
-import { blobId, drive, WORKSPACE_LIMIT, type Source, type SmallBackup, type Repository, type Tree, type Omission } from "./format.js";
+import { blobId, drive, PACKED_LIMIT, WORKSPACE_LIMIT, type Source, type SmallBackup, type Repository, type Tree, type Omission } from "./format.js";
 import { check, escapeBytes, git } from "./git.js";
 import { changes, discover, scanTree, type Checkout } from "./inventory.js";
 import { changesIn, Contents } from "./objects.js";
@@ -272,9 +272,9 @@ export async function captureBefore(sources: Source[], projectRoot: string | und
   const collection = AbortSignal.any([budget.signal, AbortSignal.timeout(remaining)]);
   const capture = async (limit: number) => pack(await collect(sources, projectRoot, collection, limit), budget.signal);
   let result = await capture(WORKSPACE_LIMIT);
-  if (result.packed.length > WORKSPACE_LIMIT) {
-    result = await capture(WORKSPACE_LIMIT - (result.packed.length - WORKSPACE_LIMIT) - 4096);
-    check(result.packed.length <= WORKSPACE_LIMIT);
+  if (result.packed.length > PACKED_LIMIT) {
+    result = await capture(WORKSPACE_LIMIT - (result.packed.length - PACKED_LIMIT) - 4096);
+    check(result.packed.length <= PACKED_LIMIT);
   }
   budget.check();
   return result;
