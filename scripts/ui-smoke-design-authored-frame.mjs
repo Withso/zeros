@@ -41,8 +41,7 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
   await label.click();
   await waitFor(() => red.count(), "authored-frame-ready");
   const canvasRow = layers.locator('[data-design-frame-row="home.html"]');
-  if ((await canvasRow.getAttribute("aria-expanded")) !== "true")
-    await canvasRow.press("ArrowRight");
+  await openHomeLayers(page);
   await row.waitFor({ state: "visible" });
   check(
     "the visible red frame remains a separate layer under the canvas frame",

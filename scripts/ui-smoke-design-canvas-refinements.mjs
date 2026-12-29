@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { beginDesignSourceRefresh, designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
+import { beginDesignSourceRefresh, designFrameElementBox, editLayer, openHomeLayers, closeLayersCard, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 import { runDesignSavedEditingSmoke } from "./ui-smoke-design-saved-editing.mjs";
 import { runDesignNestingSmoke } from "./ui-smoke-design-nesting.mjs";
 import { runDesignCopySmoke } from "./ui-smoke-design-copy.mjs";
@@ -14,7 +14,6 @@ async function openCanvasFixture(page, query = "layoutGestures") {
     `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?${query}`,
     { waitUntil: "networkidle" },
   );
-  await openLayersDrawer(page);
   await page.evaluate(async () => {
     const { useDesignWorkspaceUiStore } =
       await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
@@ -29,6 +28,15 @@ async function openCanvasFixture(page, query = "layoutGestures") {
       '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
     ),
   ).toHaveCount(1);
+}
+
+// At this camera the floating Layers card covers the frame label and
+// several drag handles. Put it away before taking any pointer measurements.
+async function selectForGesture(page, id, other) {
+  await openHomeLayers(page);
+  await editLayer(page, page.locator(`[data-design-layer-id="${id}"]`));
+  if (other) await page.locator(`[data-design-layer-id="${other}"]`).click({ modifiers: ["Shift"] });
+  await closeLayersCard(page);
 }
 
 const canvasWrites = (page) =>
@@ -129,7 +137,7 @@ export async function runDesignFramePointerOwnershipSmoke({ page, check }) {
 
 export async function runDesignNodeResizeCaptureSmoke({ page, check }) {
   await openCanvasFixture(page);
-  await editLayer(page, page.locator('[data-design-layer-id="home-hero"]'));
+  await selectForGesture(page, "home-hero");
   const overlay = page.locator('[data-design-element-overlay="home-hero"]');
   const handle = overlay.locator('[data-design-resize-edge="e"]');
   const runtime = page.frameLocator(
@@ -191,11 +199,7 @@ export async function runDesignGroupResizePointerOwnershipSmoke({
   check,
 }) {
   await openCanvasFixture(page, "autoLayout");
-  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
-  await openLayersDrawer(page);
-  await page
-    .locator('[data-design-layer-id="home-copy"]')
-    .click({ modifiers: ["Shift"] });
+  await selectForGesture(page, "home-heading", "home-copy");
   const group = page.locator("[data-design-multi-selection]");
   await expect(group).toHaveCount(1);
   const handle = group.locator('[data-design-resize-edge="e"]');
@@ -227,6 +231,7 @@ export async function runDesignGroupResizePointerOwnershipSmoke({
   await expect.poll(widths).toEqual(baseline);
   await page.mouse.up();
   expect(await transactionWrites(page)).toBe(writesBefore);
+  await openHomeLayers(page);
   await expect(
     page.locator('[data-design-layer-id][aria-selected="true"]'),
   ).toHaveCount(2);
@@ -241,7 +246,7 @@ export async function runDesignLayoutDragPointerOwnershipSmoke({
   check,
 }) {
   await openCanvasFixture(page);
-  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await selectForGesture(page, "home-heading");
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   const runtime = page.frameLocator(
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
@@ -284,7 +289,7 @@ export async function runDesignLayoutDragPointerOwnershipSmoke({
  * "the bounding box is somewhere and the mouse cursor is somewhere"). */
 export async function runDesignFreeDragSyncSmoke({ page, check }) {
   await openCanvasFixture(page, "autoLayout=1");
-  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await selectForGesture(page, "home-heading");
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   await expect(overlay).toBeVisible();
   const runtime = page.frameLocator(
@@ -332,7 +337,7 @@ export async function runDesignFreeDragSyncSmoke({ page, check }) {
  * only discards that read. */
 export async function runDesignDragPrepareOnPressSmoke({ page, check }) {
   await openCanvasFixture(page, "autoLayout=1");
-  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await selectForGesture(page, "home-heading");
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   await expect(overlay).toBeVisible();
   await page.evaluate(async () => {
@@ -361,7 +366,7 @@ export async function runDesignDragPrepareOnPressSmoke({ page, check }) {
  * captures them, so the layer follows the pointer instead of an empty box. */
 export async function runDesignDragOutPixelsSmoke({ page, check }) {
   await openCanvasFixture(page, "autoLayout=1");
-  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await selectForGesture(page, "home-heading");
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   await expect(overlay).toBeVisible();
   const frame = await page.locator('[data-design-frame="home.html"]').boundingBox();
@@ -392,7 +397,7 @@ export async function runDesignDragOutPixelsSmoke({ page, check }) {
 
 export async function runDesignGestureReleasePositionSmoke({ page, check }) {
   await openCanvasFixture(page);
-  await editLayer(page, page.locator('[data-design-layer-id="home-hero"]'));
+  await selectForGesture(page, "home-hero");
   const handle = page.locator(
     '[data-design-element-overlay="home-hero"] [data-design-resize-edge="e"]',
   );
@@ -448,7 +453,7 @@ async function runDesignGestureReleasePreviewChecks({ page, check }) {
   // must still show the released size, not one sample short of it until the
   // save is adopted. The save stays held, so only the gesture can resize it.
   await openCanvasFixture(page, "layoutGestures&measureManipulation&engineDelayMs=0");
-  await editLayer(page, page.locator('[data-design-layer-id="home-hero"]'));
+  await selectForGesture(page, "home-hero");
   const handle = page.locator(
     '[data-design-element-overlay="home-hero"] [data-design-resize-edge="e"]',
   );
@@ -637,7 +642,7 @@ export async function runDesignCompletedCanvasGesturesSmoke({ page, check }) {
     .toMatchObject({ x: baseline.x + 100, y: baseline.y + 50 });
   await expect.poll(() => canvasWrites(page)).toBe(frameWritesBefore + 1);
 
-  await editLayer(page, page.locator('[data-design-layer-id="home-hero"]'));
+  await selectForGesture(page, "home-hero");
   const handle = page.locator(
     '[data-design-element-overlay="home-hero"] [data-design-resize-edge="e"]',
   );
@@ -670,7 +675,7 @@ export async function runDesignCompletedCanvasGesturesSmoke({ page, check }) {
 
 export async function runDesignNoopCanvasResizeSmoke({ page, check }) {
   await openCanvasFixture(page, "");
-  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await selectForGesture(page, "home-heading");
   // W shows the measured number live; its sizing word carries Fill.
   const width = page.getByRole("textbox", { name: "W", exact: true });
   const sizing = page.getByRole("combobox", { name: "Width sizing", exact: true });
@@ -729,11 +734,7 @@ export async function runDesignNoopFrameGestureSmoke({ page, check }) {
 
 export async function runDesignNoopGroupResizeSmoke({ page, check }) {
   await openCanvasFixture(page, "autoLayout");
-  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
-  await openLayersDrawer(page);
-  await page
-    .locator('[data-design-layer-id="home-copy"]')
-    .click({ modifiers: ["Shift"] });
+  await selectForGesture(page, "home-heading", "home-copy");
   const group = page.locator("[data-design-multi-selection]");
   const handle = group.locator('[data-design-resize-edge="e"]');
   const baseline = await group.boundingBox();
@@ -887,7 +888,7 @@ export async function runDesignLayoutAffineCameraSmoke({ page, check }) {
       },
     });
   });
-  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await selectForGesture(page, "home-heading");
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   await expect(overlay).toHaveCount(1);
   const runtime = page.frameLocator(
@@ -988,7 +989,7 @@ export async function runDesignWorldNudgeSmoke({ page, check }) {
       });
     }
   });
-  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+  await selectForGesture(page, "home-heading");
   await page.locator('[data-design-element-overlay="home-heading"]').click();
   const child = page
     .frameLocator(
@@ -1080,6 +1081,7 @@ async function runDesignFrameNudgeWithoutRuntimeChecks({ page, check }) {
       await page.keyboard.press(key);
       await expect.poll(confirmedX).toBe(before.x + offset);
     }
+    await openLayersDrawer(page);
     expect(await page.locator('[data-design-frame-row="pricing.html"]').count()).toBe(1);
     expect(await page.locator("[data-sonner-toast]").allTextContents()).toEqual([]);
     await page.evaluate(() => window.__zerosHarnessFoundation.release());
@@ -1089,7 +1091,7 @@ async function runDesignFrameNudgeWithoutRuntimeChecks({ page, check }) {
 
 export async function runDesignFreeRelocationSmoke({ page, check }) {
   await openCanvasFixture(page, "layoutGestures&freeRelocation");
-  await editLayer(page, page.locator('[data-design-layer-id="home-hero"]'));
+  await selectForGesture(page, "home-hero");
   const originalFrame = page.locator('[data-design-frame="home.html"]');
   const live = originalFrame.frameLocator(
     'iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
@@ -1326,7 +1328,7 @@ export async function runDesignRelativePinnedMovementSmoke({ page, check }) {
       }
     }, direction);
     for (const grouped of [false, true]) {
-      await openLayersDrawer(page);
+      await openHomeLayers(page);
       await page.locator('[data-design-layer-id="home-heading"]').click();
       if (grouped) await page.locator('[data-design-layer-id="home-copy"]').click({ modifiers: ["Shift"] });
       await page.getByLabel("Design canvas", { exact: true }).focus();
@@ -1354,7 +1356,7 @@ export async function runDesignCompletedNudgeRuntimeSmoke({ page, check }) {
     await openCanvasFixture(page, "layoutGestures&coldFoundation");
     // Start on the fixture's resolved page: a synthetic page_1 makes layer
     // selection refuse before any gesture exists, vacuously passing zero.
-    await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+    await selectForGesture(page, "home-heading");
     await expect(page.locator('[data-design-element-overlay="home-heading"][data-design-selected-element]')).toHaveCount(1);
     await page.getByLabel("Design canvas", { exact: true }).focus();
     await expect(page.getByLabel("Design canvas", { exact: true })).toBeFocused();
@@ -1471,7 +1473,7 @@ export async function runDesignCompletedNudgeRuntimeSmoke({ page, check }) {
 export async function runDesignFlowPendingSaveSmoke({ page, check }) {
   for (const cancelled of [false, true]) {
     await openCanvasFixture(page);
-    await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
+    await selectForGesture(page, "home-heading");
     await page.evaluate(() => {
       window.__zerosHarnessHoldTransactionReply = true;
     });
@@ -1555,14 +1557,11 @@ export async function runDesignFlowPendingSaveSmoke({ page, check }) {
 
 export async function runDesignMixedParentMovementSmoke({ page, check }) {
   await openCanvasFixture(page, "layoutGestures&mixedParents");
+  await openHomeLayers(page);
   await page
     .locator('[data-design-layer-id="home-panel"] [data-layer-disclosure]')
     .click();
-  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
-  await openLayersDrawer(page);
-  await page
-    .locator('[data-design-layer-id="home-copy"]')
-    .click({ modifiers: ["Shift"] });
+  await selectForGesture(page, "home-heading", "home-copy");
   const frame = page.locator('[data-design-frame="home.html"]');
   const runtime = frame.frameLocator(
     'iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
@@ -1602,14 +1601,11 @@ export async function runDesignMixedParentMovementSmoke({ page, check }) {
 
 export async function runDesignGroupDetachmentRefusalSmoke({ page, check }) {
   await openCanvasFixture(page, "layoutGestures&mixedParents");
+  await openHomeLayers(page);
   await page
     .locator('[data-design-layer-id="home-panel"] [data-layer-disclosure]')
     .click();
-  await editLayer(page, page.locator('[data-design-layer-id="home-heading"]'));
-  await openLayersDrawer(page);
-  await page
-    .locator('[data-design-layer-id="home-copy"]')
-    .click({ modifiers: ["Shift"] });
+  await selectForGesture(page, "home-heading", "home-copy");
   const frame = page.locator('[data-design-frame="home.html"]');
   const runtime = frame.frameLocator(
     'iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
