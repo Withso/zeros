@@ -26,7 +26,7 @@ let root: Root;
 let host: HTMLDivElement;
 let api: ComposerEditorApi;
 let suggestions: SuggestionStore;
-const submit = vi.fn();
+const submit = vi.fn(), userInsert = vi.fn();
 const seed = (text: string): ComposerInitialContent => ({
   json: { type: "doc", content: [{ type: "paragraph", content: text ? [{ type: "text", text }] : [] }] },
   attachments: [],
@@ -34,7 +34,7 @@ const seed = (text: string): ComposerInitialContent => ({
 function Composer({ cwd }: { cwd: string }) {
   api = useComposerEditor({
     agentId: null, agentName: null, agentSupportsImage: true, modelId: null, cwd,
-    originUrl: null, availableCommands: [], placeholder: "Message", onSubmit: submit,
+    originUrl: null, availableCommands: [], placeholder: "Message", onSubmit: submit, onUserInsert: userInsert,
     discoverSkills: false, stageIntoContextGraph: false,
     initialContent: seed("draft"),
   });
@@ -43,7 +43,7 @@ function Composer({ cwd }: { cwd: string }) {
 async function render(cwd: string) { await act(async () => root.render(createElement(Composer, { cwd }))); }
 beforeEach(() => {
   clearMentionFilesCache();
-  submit.mockClear();
+  submit.mockClear(); userInsert.mockClear();
   vi.mocked(listWorkspaceMentionPaths).mockClear();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   Object.defineProperties(Range.prototype, {
@@ -60,6 +60,18 @@ afterEach(() => {
 });
 
 describe.each(["/personal/a", "/organization/a", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])("real composer history in %s", cwd => {
+  it("reports a picked file but never a restored draft, an app edit or a deletion", async () => {
+    await render(cwd);
+    act(() => api.setContent(seed("saved")));
+    act(() => { api.editor!.commands.insertContent("generated"); });
+    act(() => { api.editor!.commands.selectAll(); api.editor!.commands.deleteSelection(); });
+    expect(userInsert).not.toHaveBeenCalled();
+    await act(async () => { await api.insertFiles([new File(["my file"], "notes.md", { type: "text/markdown" })]); });
+    expect(userInsert).toHaveBeenCalledOnce();
+    act(() => api.clear());
+    expect(userInsert).toHaveBeenCalledOnce();
+  });
+
   it("keeps web clipboard line breaks in the composer", async () => {
     await render(cwd);
     act(() => api.editor!.commands.selectAll());

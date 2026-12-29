@@ -10,7 +10,8 @@ import { requestCloudWorkspaceOpen, subscribeCloudWorkspaceOpens } from "./cloud
 import { watchFirstOrganization } from "./first-organization";
 import { startAccountStream } from "./cloud-account-stream";
 import type { AccountStreamLiveSnapshot, AccountStreamState } from "../../../shared/cloud-account-stream";
-import { cloudWakeAllowed, type CloudWakeBy } from "./cloud-wake-rules";
+import { claimDraftWake } from "./cloud-draft-wakes";
+import { cloudWakeAllowed, startError, type CloudWakeBy } from "./cloud-wake-rules";
 import { canOpenCloudWorkspace } from "./cloud-workspace-wake";
 import { getSession, getStoredAuthUser, onAuthStateChange, onStoredIdentityChange, type AuthSessionInfo } from "../features/auth/auth-store";
 import { getTeamStoreState, subscribeOrganizationSnapshots } from "../features/team/team-store";
@@ -295,6 +296,7 @@ function ActiveCloudWorkspaceLifecycle() {
           !canOpenCloudWorkspace(target) || !cloudWakeAllowed(cloudWorkspaceDocument(target), by, Date.now())) return;
       if (by !== "button" && document.hasFocus?.() === false) { deferred = { key, by }; return; }
       deferred = undefined;
+      if (typeof by === "object" && !claimDraftWake(key, by.draft, Date.now())) return;
       cancel();
       const intent = { key, target, account: cloudCatalogGeneration(), owner: cloudWorkspaceOwnerGeneration(target),
         stopVersion: cloudWorkspaceStopVersion(target), controller: new AbortController() };
@@ -312,6 +314,13 @@ function ActiveCloudWorkspaceLifecycle() {
       const key = event.target.closest("[data-cloud-workspace-surface]")?.getAttribute("data-cloud-workspace-surface");
       if (!key || !ownsView(key)) return;
       const used = event.target.closest("[data-workspace-use]")?.getAttribute("data-workspace-use");
+      if (used === "chat") {
+        const target = parseCloudWorkspaceKey(key), doc = target && cloudWorkspaceDocument(target);
+        // A keydown can delete text, move the cursor or be cancelled. The
+        // composer reports actual insertions, including those without a key.
+        if (doc?.wakesOnUseUntil !== undefined && (event instanceof KeyboardEvent ||
+            (doc.status === "stopped" && (!doc.capabilities.canStart || startError(doc))))) return;
+      }
       // Saving a file asks for the machine itself, however long it has slept.
       const saves = used === "tab" && event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s";
       requestCloudWorkspaceOpen(key, saves ? "button" : used ? "use" : "look");

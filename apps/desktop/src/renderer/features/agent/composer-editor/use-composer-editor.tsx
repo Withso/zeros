@@ -214,6 +214,8 @@ export interface UseComposerEditorOpts {
   onSlashOpen?: () => void;
   /** Terminal slash commands (returns true if it opened the terminal flow). */
   onTerminalCommand?: (name: string) => boolean;
+  /** A person entered text or added files. Restoring or clearing a document never calls this. */
+  onUserInsert?: () => void;
   /** Fired on every doc change (surfaces use it to mirror live drafts). */
   onChange?: () => void;
   /** Initial content (draft / edit-in-place). Applied once at mount. */
@@ -901,6 +903,8 @@ export function useComposerEditor(
           refuseFiles();
           return true;
         }
+        // Our paste handler can consume the event before the browser emits input.
+        if (event.isTrusted && event.clipboardData?.getData("text/plain")) optsRef.current.onUserInsert?.();
         if (!refuseFiles && pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current,
           placed => copyCloudAttachmentsRef.current(placed))) return true;
         const pasted = droppedItems(event.clipboardData);
@@ -1144,6 +1148,7 @@ export function useComposerEditor(
       for (const a of atts) {
         attachmentMapRef.current.set(a.id, a);
       }
+      if (!options?.atEnd) optsRef.current.onUserInsert?.();
       const content = attachmentNodeContent(atts, options?.groupName);
       if (options?.atEnd) {
         ed.chain().insertContentAt(TextSelection.atEnd(ed.state.doc).to, content, {
@@ -1586,6 +1591,11 @@ export function useComposerEditor(
         <EditorContent
           editor={editor}
           className="pb-1"
+          onInput={event => {
+            const input = event.nativeEvent;
+            if (input.isTrusted && input instanceof InputEvent && input.inputType.startsWith("insert") && input.data)
+              optsRef.current.onUserInsert?.();
+          }}
           onPointerEnter={loadWorkspaceFiles}
         />
       ) : (

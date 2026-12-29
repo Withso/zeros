@@ -59,6 +59,7 @@ beforeAll(async () => {
       import { createRoot } from "react-dom/client";
       import { flushSync } from "react-dom";
       import { EditorView } from "@codemirror/view";
+      import { sentCloudDraft } from "./state/cloud-draft-wakes";
       import { CloudWorkspaceLifecycle } from "./state/cloud-workspace-lifecycle";
       import { requestCloudWorkspaceOpen } from "./state/cloud-workspace-open-intent";
       import { useWorkspaceStore } from "./state/store";
@@ -69,13 +70,16 @@ beforeAll(async () => {
       const bridge = new WorkspaceRuntimeClient({ workspaces: () => [], canAccess: t => !!f.docs[key(t)],
         identity: t => f.account + ":" + f.docs[key(t)]?.owner,
         canReuseForWork: t => f.docs[key(t)]?.status === "ready",
-        open: (target, options) => new Promise(resolve => {
-          const call = { key: key(target), options, resolve }; f.opens.push(call);
+        open: (target, options) => new Promise((resolve, reject) => {
+          const call = { key: key(target), options, resolve, reject }; f.opens.push(call);
           call.finish = () => resolve({ scope: { ...target, root: "/workspace/repo", engineWorkspaceId: target.workspaceId },
             release: () => f.released.push(call.key), client: { status: "connected", on: () => () => {}, onStatusChange: () => () => {},
               request: async message => ({ type: "WORKSPACE_RESPONSE", op: message.op, result: { chats: [] } }) } });
         }) });
       setActiveBridge(bridge);
+      const insert = () => requestCloudWorkspaceOpen(f.state.folder, { draft: "chat" });
+      f.attach = insert;
+      f.sent = () => sentCloudDraft(f.state.folder, "chat");
       function Fixture() {
         const state = useWorkspaceStore(s => s), editor = useRef(null);
         useEffect(() => {
@@ -85,7 +89,9 @@ beforeAll(async () => {
         }, []);
         return <><CloudWorkspaceLifecycle /><button id="outside">Outside workspace</button>
           <div id="surface" data-cloud-workspace-surface={state.folder} aria-hidden={!state.active}>
-            <textarea id="composer" data-workspace-use="chat" aria-label="Composer" onKeyDown={event => event.stopPropagation()} />
+            <textarea id="composer" data-workspace-use="chat" aria-label="Composer" onInput={event => {
+              if (event.isTrusted && event.nativeEvent.inputType?.startsWith("insert")) insert();
+            }} onKeyDown={event => event.stopPropagation()} />
             <div id="files" data-workspace-use="tab" ref={editor} /><div id="empty" style={{ height: 50 }} />
             <div data-find-bar=""><input id="find" aria-label="Find" /><button id="find-next">Next match</button></div>
             <div aria-hidden="true"><button id="retained">Retained hidden surface</button></div>
@@ -123,7 +129,7 @@ async function fixture(folder = a, useMinutes?: number | null): Promise<Page> {
   await page.goto("http://localhost/cloud-wake");
   await page.evaluate(({ a, b, folder, useMinutes }) => {
     const rules = useMinutes === undefined ? {} : { wakesOnUseUntil: useMinutes === null ? null : new Date(Date.now() + useMinutes * 60_000).toISOString() };
-    const doc = (owner: number) => ({ owner, status: "stopped", stopVersion: 0, capabilities: { canWrite: true }, generation: { number: 1 }, ...rules });
+    const doc = (owner: number) => ({ owner, status: "stopped", stopVersion: 0, capabilities: { canWrite: true, canStart: true }, generation: { number: 1 }, ...rules });
     (window as any).cloudWake = { state: { folder, activePage: "workspace", active: true }, account: 1, access: true,
       docs: { [a]: doc(1), [b]: doc(2) }, selections: new Set(), catalog: new Set(), opens: [], failures: [], released: [] };
   }, { a, b, folder, useMinutes });
@@ -331,14 +337,74 @@ describe("with the sleep rules", () => {
   it.each(["#composer", ".cm-content"])("wakes at a click in %s while use still wakes it, and never afterwards", async selector => {
     const page = await fixture(a, null);
     try {
-      await page.locator(selector).click(); await page.keyboard.press("x");
+      await page.locator(selector).click();
+      if (selector !== "#composer") await page.keyboard.press("x");
       expect(await calls(page)).toEqual([]);
       await sleep(page, -1);
-      await page.locator(selector).click(); await page.keyboard.press("x");
+      await page.locator(selector).click();
+      if (selector !== "#composer") await page.keyboard.press("x");
       expect(await calls(page)).toEqual([]);
       await sleep(page, 10);
       await page.locator(selector).click();
       expect(await calls(page)).toEqual([{ key: a, wake: true, reason: "interaction", aborted: false }]);
+    } finally { await page.close(); }
+  });
+
+  it("wakes at the first insertion after eleven minutes, saving one wake even for an emptied draft", async () => {
+    const page = await fixture(a, -1);
+    try {
+      const box = page.locator("#composer");
+      await box.evaluate((element: HTMLTextAreaElement) => {
+        element.value = "restored";
+        element.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "restored", bubbles: true }));
+      });
+      await box.click();
+      await box.press("End");
+      await box.press("Backspace");
+      expect(await calls(page)).toEqual([]);
+      await page.keyboard.type("abcdefghij");
+      expect(await calls(page)).toHaveLength(1);
+      expect(await box.inputValue()).toBe("restoreabcdefghij");
+      expect(await box.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(17);
+      await page.evaluate(() => { const f = (window as any).cloudWake; f.opens[0].finish(); });
+      const now = await page.evaluate(() => Date.now());
+      await page.clock.setFixedTime(now + 59 * 60_000);
+      await box.press("Control+a"); await box.press("Backspace"); await page.keyboard.insertText("another");
+      expect(await calls(page)).toHaveLength(1);
+      await page.clock.setFixedTime(now + 61 * 60_000);
+      await page.keyboard.insertText(" word");
+      expect(await calls(page)).toHaveLength(2);
+    } finally { await page.close(); }
+  });
+
+  it("reports a refusal once, keeps typing, and allows a fresh draft after sending", async () => {
+    const page = await fixture(a, -1);
+    try {
+      const box = page.locator("#composer");
+      await box.press("a");
+      await page.evaluate(() => (window as any).cloudWake.opens[0].reject(new Error("No room")));
+      await page.waitForFunction(() => (window as any).cloudWake.failures.length === 1);
+      await page.keyboard.type("bcdefghij");
+      expect(await calls(page)).toHaveLength(1);
+      expect(await box.inputValue()).toBe("abcdefghij");
+      await page.evaluate(() => (window as any).cloudWake.sent());
+      await page.keyboard.press("x");
+      expect(await calls(page)).toHaveLength(2);
+    } finally { await page.close(); }
+  });
+
+  it("uses the same draft gate for attachments, respects access and never retries a failed start", async () => {
+    const page = await fixture(a, -1);
+    try {
+      const attach = () => page.evaluate(() => (window as any).cloudWake.attach());
+      const update = (patch: object) => page.evaluate(({ a, patch }) => (window as any).cloudWake.change(a, patch), { a, patch });
+      await update({ capabilities: { canWrite: true, canStart: false } }); await attach();
+      await update({ capabilities: { canWrite: false, canStart: true } }); await attach();
+      await update({ capabilities: { canWrite: true, canStart: true }, status: "failed" }); await attach();
+      await update({ status: "stopped", error: { code: "worker_boot_timeout" } }); await attach();
+      expect(await calls(page)).toEqual([]);
+      await update({ error: null }); await attach();
+      expect(await calls(page)).toHaveLength(1);
     } finally { await page.close(); }
   });
 
