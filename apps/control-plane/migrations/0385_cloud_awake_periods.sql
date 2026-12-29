@@ -24,7 +24,7 @@ CREATE TABLE cloud_awake_periods (
 );
 CREATE UNIQUE INDEX cloud_awake_open ON cloud_awake_periods(workspace_id) WHERE ended_at IS NULL;
 CREATE INDEX cloud_awake_previous_end ON cloud_awake_periods(workspace_id, ended_at) WHERE ended_at IS NOT NULL;
-CREATE INDEX cloud_awake_by_org ON cloud_awake_periods(org_id, started_at);
+CREATE INDEX cloud_awake_by_org ON cloud_awake_periods(org_id, ended_at);
 CREATE INDEX cloud_awake_by_user ON cloud_awake_periods(user_id) WHERE user_id IS NOT NULL;
 
 CREATE TABLE cloud_first_uses (
