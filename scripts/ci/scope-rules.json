@@ -285,6 +285,11 @@
       ]
     },
     {
+      "id": "drive-rooms-worker",
+      "include": ["apps/drive-rooms/**"],
+      "lanes": ["protocol", "repository-contracts"]
+    },
+    {
       "id": "relay-worker",
       "include": ["apps/relay/**"],
       "lanes": ["protocol", "repository-contracts"]
