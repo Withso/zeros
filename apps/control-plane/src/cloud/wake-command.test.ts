@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PIN, PREVIOUS, UNFINISHED, closeMachines, machine, token } from "./__fixtures__/wake-machine.js";
 import { WORKER_OFF_COMMAND } from "./checkpoint.js";
 import { wakeWorkerCommand } from "./lifecycle.js";
@@ -73,6 +73,26 @@ describe("a wake's one command", () => {
     expect(f.startedWith()).toBe(token("a"));
   });
 
+  it("signs in again when the machine carries this number for another sign-in, as a copy of a machine does", async () => {
+    const f = machine();
+    await f.exec(wake("b", 1)); await f.settled();
+    expect((await f.exec(wake("a", 1))).stdout).toBe("zeros-wake-started-pin\n");
+    expect(f.startedWith()).toBe(token("a"));
+  });
+
+  it("waits for an install or another sign-in to finish", async () => {
+    const f = machine();
+    f.write("home/holding");
+    const holder = f.exec("exec 9</opt/zeros/runtime/.install.lock; flock -x 9; : > /home/user/held; while [ -e /home/user/holding ]; do sleep 0.02; done; echo let go >> /home/user/order");
+    await vi.waitFor(() => expect(f.has("home/held")).toBe(true));
+    const command = f.exec(wake("a", 1));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect([f.calls(), f.read(TOKEN)]).toEqual([[], null]);
+    await f.exec("rm /home/user/holding");
+    await holder;
+    expect((await command).stdout).toBe("zeros-wake-started-pin\n");
+  });
+
   it("does nothing when a later sign-in is already there: of the same start, or of a later one", async () => {
     const f = machine();
     await f.signIn("b", false, later(1));
@@ -90,6 +110,13 @@ describe("a wake's one command", () => {
     expect(f.startedWith()).toBe(token("b"));
     expect(f.read("home/.config/zeros/sign-in-number")).toBe("3\n");
     expect((await f.exec(wake("c", 2))).stdout.split("\n")).toContain("zeros-wake-started-pin");
+  });
+
+  it.each(["", "not a number\n", "-1\n", `${"9".repeat(25)}\n`])("starts although the number on the machine cannot be read (%j)", async number => {
+    const f = machine();
+    f.write("home/.config/zeros/sign-in-number", number);
+    expect(await f.exec(wake("a", 1))).toEqual({ exitCode: 0, stdout: "zeros-wake-started-pin\n" });
+    expect(f.read("home/.config/zeros/sign-in-number")).toBe("2 started\n");
   });
 
   it("says when an earlier start left its services unfinished", async () => {

@@ -185,6 +185,27 @@ database("sign-in delivery on a wake with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     expect((await route()).url).toBe("https://stored-41783.on.boat.dev");
   });
 
+  it("forgets an address an earlier machine left behind when the next machine is recorded", async () => {
+    // As rows are today: the machine is gone from the row and its address is still there.
+    const attempt = randomUUID(), left = (extra: string, values: unknown[] = []) => pool.query(`UPDATE cloud_v2_workspaces SET boat_sandbox_id=NULL,
+      worker_route_url='https://stored-41783.on.boat.dev', worker_port_token=$2, ${extra} WHERE id=$1`, [id, sealed(KEY), ...values]);
+    await left("restore_pending=false, restore_attempt=NULL");
+    const { rows: [row] } = await pool.query<{ generation: string }>("SELECT stop_generation::text AS generation FROM cloud_v2_workspaces WHERE id=$1", [id]);
+    expect(await store.recordInitialSandbox(id, row!.generation, "bx_other1234", new Date())).not.toBeNull();
+    expect(await route()).toEqual({ url: null, token: null });
+    await left(`checkpoint_object=$4, checkpoint_key='{}', checkpoint_sha256=$5, checkpoint_bytes=1, checkpoint_saved_at=clock_timestamp(),
+      restore_pending=true, restore_attempt=$3, restore_create='{}'`, [attempt, `cloud-v2/checkpoints/${id}/${attempt}.zck`, "a".repeat(64)]);
+    expect(await store.replaceSandbox(id, attempt, "bx_third1234", new Date())).toBe("starting");
+    expect(await route()).toEqual({ url: null, token: null });
+  });
+
+  it("asks for the address when only its key is stored", async () => {
+    await pool.query("UPDATE cloud_v2_workspaces SET worker_route_url=NULL WHERE id=$1", [id]);
+    await look();
+    expect(calls).toEqual(TODAY);
+    expect((await route()).url).toBe("https://asked-41783.on.boat.dev");
+  });
+
   it("keeps an address asked for again only for the start and the machine it was asked for", async () => {
     await look(); expect(await hello()).toBe(true);
     const current = await store.workerRoute(id);

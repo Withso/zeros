@@ -449,9 +449,8 @@ export function wakeWorkerCommand(input: { token: string; number: string; sha256
     "set -eu",
     ...runtime.lock,
     `last=; started=; if [ -f ${SIGN_IN_NUMBER} ]; then read -r last started < ${SIGN_IN_NUMBER} || true; fi`,
-    // A number that cannot be read never blocks a start.
-    'case "$last" in ""|*[!0-9]*|???????????????????*) last=0 ;; esac',
-    `if [ "$last" -gt ${number} ]; then echo zeros-wake-late; exit 0; fi`,
+    // No number, or one that cannot be read, compares as an error and so never blocks a start.
+    `if [ "$last" -gt ${number} ] 2>/dev/null; then echo zeros-wake-late; exit 0; fi`,
     ...runtime.version,
     WORKER_RUNNING,
     `credential=$(printf %s '${credential}' | base64 -d)`,
