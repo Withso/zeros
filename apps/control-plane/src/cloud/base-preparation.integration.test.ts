@@ -311,6 +311,100 @@ d("ready copies: a safe switch-on", () => {
     expect((await copies().base(org))?.createdBy).toBeNull();
   });
 
+  describe("weekly base refresh", () => {
+    const next = { ...runtime, sha256: "d".repeat(64) };
+    const scope = { channel: "alpha", weeklyRefresh: true };
+    const weekly = () => new CloudV2Computers(pool, pool, resolveRepository, resolveRepository,
+      { readyCopies: true, weeklyRefresh: true, runtimeSha256: next.sha256 });
+
+    async function installed() {
+      const computers = weekly();
+      await computers.saveInstallScript(org, admin, "echo tools", 0);
+      await computers.ensureBase(org);
+      await builder(computers).tick();
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "succeeded", runtimeSha256: runtime.sha256 });
+      return computers;
+    }
+
+    it("starts no shared or organization builder for a second version and serves a new organization immediately", async () => {
+      const computers = await installed();
+      const bases = new CloudV2SharedBases(pool);
+      const deps = { pool, bases, compute: boat, scope, runtime };
+      const first = await claimSharedBaseBuild(deps);
+      expect(first.code).toBe("shared_base_ready");
+      const before = creates().length;
+      const sweep = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime: next,
+        refreshDelayMs: 0, cloneToken: async () => "synthetic-clone-token" });
+      await sweep.scheduleRefreshes();
+      await sweep.tick();
+      const claims = await Promise.all(Array.from({ length: 3 }, () => claimSharedBaseBuild({ ...deps, runtime: next })));
+      expect(claims.every(claim => claim.code === "shared_base_exists" && claim.name === first.name)).toBe(true);
+      expect((await computers.overview(org)).builds).toHaveLength(1);
+      const another = await organization();
+      const fresh = new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, {
+        ...computers.options,
+        sharedBase: new CloudV2SharedBaseResolver(bases, { ...scope, runtimeSha256: next.sha256 }),
+        sharedBaseAvailable: async name => !!name && boat.snapshots.has(name),
+      });
+      expect((await fresh.ensureBase(another)).state).toBe("ready");
+      expect((await fresh.overview(another)).snapshotName?.split("@")[0]).toBe(first.name);
+      expect(creates()).toHaveLength(before);
+    });
+
+    it("weekly base refresh and free starts wait on day seven, then start one builder of each kind", async () => {
+      const computers = await installed();
+      const bases = new CloudV2SharedBases(pool);
+      const deps = { pool, bases, compute: boat, scope, runtime };
+      const first = await claimSharedBaseBuild(deps);
+      expect(first.code).toBe("shared_base_ready");
+      const before = creates().length;
+      await pool.query("UPDATE cloud_v2_shared_bases SET ready_at=clock_timestamp()-interval '7 days' WHERE name=$1", [first.name]);
+      await pool.query("UPDATE cloud_v2_computer_builds SET finished_at=clock_timestamp()-interval '7 days' WHERE org_id=$1", [org]);
+      const allow = vi.fn(async () => false);
+      boat.freeStarts = { allow };
+      const sweep = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime: next,
+        refreshDelayMs: 0, cloneToken: async () => "synthetic-clone-token" });
+      const tick = async () => {
+        await claimSharedBaseBuild({ ...deps, runtime: next });
+        await sweep.scheduleRefreshes();
+        await sweep.tick();
+      };
+      await tick();
+      expect(creates()).toHaveLength(before);
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "queued" });
+      expect(allow).toHaveBeenCalledTimes(2);
+      allow.mockResolvedValue(true);
+      await tick();
+      await tick();
+      expect(await bases.state(scope, next.sha256)).toMatchObject({ state: "ready", runtimeSha256: next.sha256 });
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ state: "succeeded", runtimeSha256: next.sha256 });
+      expect(creates()).toHaveLength(before + 2);
+      expect(allow).toHaveBeenCalledTimes(4);
+    });
+
+    it("refreshes only a changed runtime from day seven and keeps the off behavior", async () => {
+      const computers = await installed();
+      expect(await computers.refreshCandidates(next.sha256)).toEqual([]);
+      expect(await computersWith().refreshCandidates(next.sha256)).toMatchObject([{ runtimeStale: true }]);
+      await pool.query("UPDATE cloud_v2_computer_builds SET finished_at=clock_timestamp()-interval '7 days' WHERE org_id=$1", [org]);
+      expect(await computers.refreshCandidates(runtime.sha256)).toEqual([]);
+      expect(await computers.refreshCandidates(next.sha256)).toMatchObject([{ runtimeStale: true }]);
+    });
+
+    it("does not delay a changed install script, a blocked version or a missing base", async () => {
+      const computers = await installed();
+      expect(await computers.refreshCandidates(next.sha256)).toEqual([]);
+      await pool.query("INSERT INTO cloud_v2_released_runtimes (sha256,blocked_at) VALUES ($1,now())", [runtime.sha256]);
+      expect(await computers.refreshCandidates(next.sha256)).toMatchObject([{ runtimeStale: true }]);
+      await pool.query("UPDATE cloud_v2_released_runtimes SET blocked_at=NULL WHERE sha256=$1", [runtime.sha256]);
+      await computers.saveInstallScript(org, admin, "echo changed", 1);
+      expect(await computers.refreshCandidates(next.sha256)).toMatchObject([{ runtimeStale: true }]);
+      const live = await computers.overview(org);
+      await computers.baseMissing(live.activeBuildId!, org, live.snapshotName!);
+      expect((await computers.ensureBase(org)).state).toBe("preparing");
+    });
+  });
+
   it("cancels an automatic base when its organization loses cloud, and never queues one for an organization without cloud", async () => {
     await project();
     const computers = computersWith();
