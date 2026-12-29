@@ -105,9 +105,20 @@ export class DriveFolders {
     const details = this.store.details(drive)!;
     return { key: "finder:" + drive, root: join(dirname(worktreesRoot()), "drive", details.finder_name), drive };
   }
-  // Hand over only an empty checkout, serialized with Local intake. A
-  // write in a turn, a pending Finder edit or anything in the bin wins.
-  async handoff(id: string, root: string, drive: string | undefined, current: () => boolean) {
+  // A turn can predate sign-in. Include its Local checkout even if this
+  // account hasn't opened it yet.
+  checkouts(drive: string) {
+    const peers: Target[] = [];
+    for (const place of this.places.values()) {
+      if (!place.workspace || place.drive !== drive) continue;
+      const ws = local(place.workspace, dirname(dirname(place.root)));
+      if (ws?.id === place.workspace) peers.push(ws);
+    }
+    return peers;
+  }
+  // Reserve every checkout in one step. A pending Local scan, a turn,
+  // a Finder edit or anything in the bin must win for the whole group.
+  async handoff(targets: { id: string; root: string; drive?: string }[], current: () => boolean) {
     const empty = (dir: string) => {
       try {
         const held = openBoundedDirectorySync(dir);
@@ -120,28 +131,42 @@ export class DriveFolders {
         return absent(error);
       }
     };
-    if (!drive) return !this.places.has(id) && !this.turns.has(id) && current() && empty(root);
-    const place = this.places.get(id) ?? { drive, root, key: id, workspace: id };
-    return this.exclusive(place, async () => {
-      if (place.drive !== drive || place.root !== root) return false;
-      const safe = () =>
-        current() &&
-        !this.turns.has(id) &&
-        !getWorkspaceLifecycle(id) &&
-        !this.db.prepare("SELECT 1 FROM drive_files WHERE drive_id=? LIMIT 1").get(drive) &&
-        empty(this.finder(drive).root) &&
-        empty(root);
+    const drives = new Set(targets.flatMap(({ drive }) => (drive ? [drive] : [])));
+    const ids = targets.map(({ id }) => id);
+    return this.exclusiveKeys(ids, async () => {
+      const safe = () => {
+        if (!current()) return false;
+        for (const { id, root, drive } of targets) {
+          const place = this.places.get(id);
+          if (place && (place.drive !== drive || place.root !== root)) return false;
+          if (this.turns.has(id) || getWorkspaceLifecycle(id) || !empty(root)) return false;
+        }
+        for (const drive of drives) {
+          if (
+            this.db.prepare("SELECT 1 FROM drive_files WHERE drive_id=? LIMIT 1").get(drive) ||
+            !empty(this.finder(drive).root)
+          )
+            return false;
+        }
+        return true;
+      };
       if (!safe()) return false;
-      const owner = await readMark(root).catch((error) => {
-        if (!absent(error)) throw error;
-      });
-      if (owner && owner.id !== drive) return false;
+      const owners = await Promise.all(
+        targets.map(({ root }) =>
+          readMark(root).catch((error) => {
+            if (!absent(error)) throw error;
+          }),
+        ),
+      );
+      if (owners.some((owner, i) => owner && owner.id !== targets[i].drive) || !safe()) return false;
+      // Removing a marker is synchronous within publish and still checks its inode.
+      await Promise.all(owners.map((owner, i) => owner && publish(targets[i].root, mark, null, owner.stat, current)));
       if (!safe()) return false;
-      if (owner) await publish(root, mark, null, owner.stat, safe);
-      if (!safe()) return false;
-      this.places.delete(id);
-      this.pending.delete(id);
-      this.syncer.release(id);
+      for (const id of ids) {
+        this.places.delete(id);
+        this.pending.delete(id);
+        this.syncer.release(id);
+      }
       return true;
     });
   }
@@ -200,18 +225,24 @@ export class DriveFolders {
       return this.inspect(place, options);
     });
   }
-  private async exclusive<T>(place: Place, task: () => Promise<T>) {
-    const previous = this.tails.get(place.key) ?? Promise.resolve();
+  private exclusive<T>(place: Place, task: () => Promise<T>) {
+    return this.exclusiveKeys([place.key], task);
+  }
+  private async exclusiveKeys<T>(keys: string[], task: () => Promise<T>) {
+    const previous =
+      keys.length === 1
+        ? (this.tails.get(keys[0]) ?? Promise.resolve())
+        : Promise.all(keys.map((key) => this.tails.get(key)));
     const work = previous.then(task);
     const done = work.then(
       () => {},
       () => {},
     );
-    this.tails.set(place.key, done);
+    for (const key of keys) this.tails.set(key, done);
     try {
       return await work;
     } finally {
-      if (this.tails.get(place.key) === done) this.tails.delete(place.key);
+      for (const key of keys) if (this.tails.get(key) === done) this.tails.delete(key);
     }
   }
   private async inspect(place: Place, options: Scan) {

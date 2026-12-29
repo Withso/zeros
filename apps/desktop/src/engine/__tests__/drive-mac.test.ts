@@ -697,3 +697,82 @@ it("holds edits after a denied renewal, then sends them on the next valid ticket
     await room.close();
   }
 }, 16000);
+
+it.each([true, false])(
+  "decides the handoff for both checkouts after the last turn (writes %s)",
+  async (writes) => {
+    const room = await projectRoom(),
+      two = add("second");
+    try {
+      result = "offline";
+      await runtime.configure(true, account);
+      const f = driveFolders()!,
+        dirs = [repo, two].map((path) => join(path, ".context/drive"));
+      await f.open(null, repo);
+      await f.open(null, two);
+      const end = await f.begin(null, two, { chatId: "busy" });
+      result = room.grant;
+      await vi.waitFor(() => expect(f.mac!.suggestion({ repository: "123" })).toMatchObject({ project }), {
+        timeout: 4000,
+      });
+      await f.open(null, repo);
+      const owners = () => dirs.map((dir) => read(join(dir, ".zeros-drive")));
+      expect(owners().every((id) => !id.startsWith("mac:"))).toBe(true);
+      if (writes) writeFileSync(join(dirs[1], "MEMORY.md"), "private");
+      await end?.();
+      if (writes) {
+        await f.open(null, repo);
+        expect(owners().every((id) => !id.startsWith("mac:"))).toBe(true);
+        expect(read(join(dirs[0], "MEMORY.md"))).toBe("private");
+        expect(await room.counter()).toBe(1);
+      } else {
+        await vi.waitFor(() => expect(dirs.map((d) => read(join(d, "report")))).toEqual(["shared", "shared"]), {
+          timeout: 4500,
+        });
+        expect(owners().every((id) => id.startsWith("mac:"))).toBe(true);
+      }
+    } finally {
+      await room.close();
+    }
+  },
+  13000,
+);
+
+it("includes a checkout opened before sign-in and keeps project delivery active during private attachment", async () => {
+  const room = await projectRoom(),
+    other = add("other");
+  const { DriveMachine } = await import("@zeros/drive-machine");
+  const attach = DriveMachine.prototype.attach;
+  const active = new Map<string, () => boolean>();
+  const states: boolean[] = [];
+  const probe = vi.spyOn(DriveMachine.prototype, "attach").mockImplementation(function (
+    this: InstanceType<typeof DriveMachine>,
+    place,
+  ) {
+    if (place.key && place.active) {
+      if (place.drive === drive) active.set(place.key, place.active);
+      else if (active.has(place.key)) states.push(active.get(place.key)!());
+    }
+    return attach.call(this, place);
+  });
+  try {
+    await runtime.configure(true);
+    const folders = driveFolders()!;
+    await folders.open(null, repo);
+    const end = await folders.begin(null, other, { chatId: "local" });
+    result = room.grant;
+    await runtime.configure(true, account);
+    await folders.open(null, repo);
+    expect(read(join(repo, ".context/drive/.zeros-drive"))).not.toContain("mac:");
+    await end?.();
+    expect(states).toEqual([true, true]);
+    await vi.waitFor(
+      () =>
+        expect([repo, other].map((root) => read(join(root, ".context/drive/report")))).toEqual(["shared", "shared"]),
+      { timeout: 4500 },
+    );
+  } finally {
+    probe.mockRestore();
+    await room.close();
+  }
+}, 12000);

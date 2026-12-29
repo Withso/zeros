@@ -25,6 +25,7 @@ export class MacDrives {
   private space = new FinderSpace();
   private sessions = new Map<string, DriveMachine>();
   private mounts = new Map<string, Mount[]>();
+  private joining = new Map<string, Promise<Set<string> | false>>();
   private opening = new Map<string, Promise<void>>();
   private queries = new Map<string, Slot>();
   private batch = new Map<Slot, (r: Resolution) => void>();
@@ -306,38 +307,97 @@ export class MacDrives {
     if (!current || identity(current) !== identity(q) || current.project !== q.project) return true;
     if (typeof row === "string") return !personal;
     if (personal && !this.has(ws.id)) {
-      const local = this.catalog.local(ws.repoRoot, q);
-      const root = join(ws.path, relativeDrive);
-      const owner = await readMark(root).catch(() => undefined);
+      const owner = await readMark(join(ws.path, relativeDrive)).catch(() => undefined);
       if (owner?.id.startsWith("mac:")) {
         if (owner.id !== this.owner(row.drive)) return true;
-      } else if (
-        local?.occupied ||
-        !(await driveFolders()?.handoff(
-          ws.id,
-          root,
-          local?.id,
-          () => !this.stopped && this.sessions.has(row.drive) && this.interested.get(ws.id)?.ws === ws,
-        ))
-      )
-        return false;
+      } else {
+        if (!(await this.join(ws, row, end))) return false;
+      }
     }
     if (this.stopped || this.interested.get(ws.id)?.ws !== ws) return true;
+    await this.ensureMount(ws, row);
+    if (end) await Promise.allSettled((this.mounts.get(ws.id) ?? []).map((m) => m.machine.scanPlace(m.drive, ws.id)));
+    return true;
+  }
+  private async join(ws: Target, row: Binding, end: boolean) {
+    while (!this.has(ws.id)) {
+      if (this.stopped || this.interested.get(ws.id)?.ws !== ws) return true;
+      const pending = this.joining.get(row.drive);
+      if (!pending) {
+        const work = this.joinEmpty(row).finally(() => this.joining.delete(row.drive));
+        this.joining.set(row.drive, work);
+        const joined = await work;
+        return joined && joined.has(ws.id);
+      }
+      // A checkout opened after the snapshot needs another check. So
+      // does a turn that finished during a previous, busy decision.
+      const joined = await pending;
+      if (joined && joined.has(ws.id)) return true;
+      if (!joined && !end) return false;
+    }
+    return true;
+  }
+  private async joinEmpty(row: Binding) {
+    const folders = driveFolders(),
+      session = this.sessions.get(row.drive);
+    if (!folders || !session) return false;
+    const peers: { ws: Target; drive?: string }[] = [];
+    const keys = new Set([identity(query(row))]);
+    for (const [key, match] of this.suggestions) {
+      if (match !== "ambiguous" && match.project === row.project) keys.add(key);
+    }
+    const checked = new Set<string>();
+    for (const { ws, key } of this.interested.values()) {
+      if (ws.organizationId || !keys.has(key) || this.has(ws.id)) continue;
+      const q = this.catalog.repository(ws.repoRoot);
+      if (!q || identity(q) !== key) return false;
+      const local = this.catalog.local(ws.repoRoot, q);
+      if (local?.occupied) return false;
+      peers.push({ ws, drive: local?.id });
+      if (!local || checked.has(local.id)) continue;
+      checked.add(local.id);
+      for (const peer of folders.checkouts(local.id)) {
+        if (this.interested.has(peer.id)) continue;
+        const other = this.catalog.repository(peer.repoRoot);
+        if (!other || identity(other) !== key) return false;
+        this.interested.set(peer.id, { ws: peer, key });
+      }
+    }
+
+    const current = () =>
+      !this.stopped &&
+      this.sessions.get(row.drive) === session &&
+      peers.every(({ ws }) => {
+        const other = this.interested.get(ws.id)?.ws;
+        return other?.path === ws.path && other.repoRoot === ws.repoRoot && !other.organizationId;
+      });
+    if (
+      !peers.length ||
+      !(await folders.handoff(
+        peers.map(({ ws, drive }) => ({ id: ws.id, root: join(ws.path, relativeDrive), drive })),
+        current,
+      )) ||
+      !current()
+    )
+      return false;
+    await Promise.all(peers.map(({ ws }) => this.ensureMount(ws, row)));
+    return new Set(peers.map(({ ws }) => ws.id));
+  }
+  private ensureMount(ws: Target, row: Binding) {
     this.catalog.touch(row);
     let work = this.opening.get(ws.id);
     if (!work) {
       work = this.mount(ws, row).finally(() => this.opening.delete(ws.id));
       this.opening.set(ws.id, work);
     }
-    await work;
-    if (end) await Promise.allSettled((this.mounts.get(ws.id) ?? []).map((m) => m.machine.scanPlace(m.drive, ws.id)));
-    return true;
+    return work;
   }
   private async mount(ws: Target, row: Binding) {
     const current = this.mounts.get(ws.id);
     if (current?.some((m) => m.drive !== row.drive && m.drive !== row.private_drive)) this.detach(ws.id);
     const list = this.mounts.get(ws.id) ?? [];
     this.mounts.set(ws.id, list);
+    const candidates: Mount[] = [];
     for (const personal of [false, true]) {
       const drive = personal ? row.private_drive : row.drive;
       const machine = this.sessions.get(drive);
@@ -351,18 +411,27 @@ export class MacDrives {
           this.mounts.get(ws.id) !== list
         )
           continue;
-        const shared = !personal && !!row.shared;
-        const active = () => this.mounts.get(ws.id) === list && !!place.exclusion?.() && !getWorkspaceLifecycle(ws.id);
+        candidates.push({ drive, machine, place, shared: !personal && !!row.shared, personal });
+      } catch {
+        /* Leave an unavailable folder untouched. */
+      }
+    }
+    // Both exclusions use the same Git file. Finish updating it before
+    // starting delivery, or a queued publication can see an inactive lease.
+    for (const m of [...list, ...candidates])
+      if (!m.place.exclusion?.()) await prepare(m.place, m.personal ? ".context/drive-private" : relativeDrive);
+    for (const m of candidates) {
+      const { machine, place, drive, shared } = m;
+      const active = () => this.mounts.get(ws.id) === list && !!place.exclusion?.() && !getWorkspaceLifecycle(ws.id);
+      if (this.sessions.get(drive) !== machine || !active()) continue;
+      try {
         await machine.attach({ drive, key: ws.id, root: place.root, owner: place.drive, shared, active });
-        if (this.mounts.get(ws.id) === list) list.push({ drive, machine, place, shared, personal });
+        if (this.mounts.get(ws.id) === list && this.sessions.get(drive) === machine) list.push(m);
         else machine.detach(drive, ws.id);
       } catch {
         /* Leave an occupied or unavailable folder untouched. */
       }
     }
-    // Adding the second exclusion also changes the first one's stat stamp.
-    for (const m of list)
-      if (!m.place.exclusion?.()) await prepare(m.place, m.personal ? ".context/drive-private" : relativeDrive);
   }
   private project(id: string) {
     return this.mounts.get(id)?.find((m) => !m.personal);
