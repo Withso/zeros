@@ -46,7 +46,7 @@ import { GitError } from "./errors";
 import { runFile, runGit, assertSafeGitRef, saysNoRepository } from "./git-exec";
 import { storedPaths, type ArchivedDrive } from "../drive/archive";
 import { isLfsStandIn, lfsContent, lfsContentId, usesLfs } from "./lfs-files";
-import { folderChoice, FullRead, prepareSnapshotIndex, snapshotLimits } from "./snapshot-index";
+import { folderChoice, prepareSnapshotIndex, snapshotLimits } from "./snapshot-index";
 
 // ── Identity for snapshot commits (commit-tree needs an author/committer; we
 //    don't want to depend on, or pollute, the user's git config). ──
@@ -464,8 +464,7 @@ async function takeSnapshot(
       try {
         await indexCache.validate();
       } catch (error) {
-        const later = await folderChoice(dir);
-        if (!earlier && (error instanceof FullRead || later.changing || later.choice !== folders.choice)) return new StartAgain(dir, null);
+        if (!earlier) return new StartAgain(dir, null);
         throw error;
       }
       const { stdout: treeOut } = await runGit(cwd, ["write-tree"], { env, signal: opts.signal });

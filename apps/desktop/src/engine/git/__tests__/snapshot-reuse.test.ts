@@ -99,6 +99,18 @@ describe("after a commit", () => {
     }
   });
 
+  it("reads what changed just before a copy once more, because clocks differ", async () => {
+    await put("a.txt", "new\n");
+    const runGit = gitCommands.runGit, sizes: number[] = [];
+    vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, opts) => {
+      if (args[0] === "add" && opts?.env?.GIT_INDEX_FILE?.includes("zeros-turns-index")) sizes.push(Number(/size: (\d+)/.exec((await runGit(cwd, ["ls-files", "--debug", "a.txt"], opts)).stdout)![1]));
+      return runGit(cwd, args, opts);
+    });
+    for (const wait of [1_500, 0, 2_600, 0]) { await new Promise((resolve) => setTimeout(resolve, wait)); await copy(); }
+    // Without its size Git reads a file again.
+    expect(sizes).toEqual([0, 0, 0, 4]);
+  });
+
   it.each([["and a commit", true], ["without a commit", false], ["in a list of version 4", true, "index.version=4"], ["in a SHA-256 repository", true, "sha256"]])(
     "sees an edit in the second of a copy that puts the old time back, %s", async (_name, commits, kind = "") => {
     if (kind === "sha256") {
@@ -161,6 +173,20 @@ describe("after a commit", () => {
     await rm(path.join(root, ".git/objects", last.slice(0, 2), last.slice(2)));
     expect(await reused()).toBe(false);
     expect(lines).toEqual(["[git] project: read every file for the Undo copy, because the commit of the last copy can't be compared"]);
+    expect(await reused()).toBe(true);
+  });
+
+  it.each([["a setting", () => git("config", "color.ui", "always")], ["a rule file", () => put(".git/info/attributes", "*.txt text\n")]])(
+    "starts again when %s changes during a copy", async (_name, change) => {
+    await copy();
+    await commit();
+    const runGit = gitCommands.runGit;
+    let changed = false;
+    vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, opts) => {
+      if (!changed && args[0] === "add" && opts?.env?.GIT_INDEX_FILE?.includes("zeros-turns-index")) { changed = true; await change(); }
+      return runGit(cwd, args, opts);
+    });
+    expect(await reused()).toBe(false);
     expect(await reused()).toBe(true);
   });
 

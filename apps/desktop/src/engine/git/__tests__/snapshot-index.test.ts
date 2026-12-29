@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as gitCommands from "../git-exec";
+import { snapshotLimits } from "../snapshot-index";
 import { snapshotWorkingTree, warmSnapshotIndex } from "../turns-git";
 
 const exec = promisify(execFile);
@@ -22,8 +23,8 @@ describe("snapshot index reuse", () => {
     (await exec("git", args, { cwd: root })).stdout;
   const capture = (name: string, forceAddPaths?: string[]) =>
     snapshotWorkingTree(root, `refs/zeros/test/${name}`, { largeFiles: "keep", forceAddPaths });
-  /** What changed in the second of a copy is read once more by the next one. */
-  const nextSecond = () => new Promise((resolve) => setTimeout(resolve, 1_050 - Date.now() % 1_000));
+  /** What changed just before a copy is read once more by the next one. */
+  const nextSecond = () => { snapshotLimits.doubtMs = 10; return new Promise((resolve) => setTimeout(resolve, 1_050 - Date.now() % 1_000)); };
   const contents = (commit: string | null, file: string) => {
     expect(commit).toMatch(/^[0-9a-f]{40,64}$/);
     return git("show", `${commit}:${file}`);
@@ -345,7 +346,7 @@ describe("snapshot index reuse", () => {
     expect(reused).toBe(false);
   });
 
-  it("rejects a cache whose ignore rules change during the final scan", async () => {
+  it("starts again when the ignore rules change during the final scan", async () => {
     await writeFile(path.join(root, "extra.txt"), "must not use stale rules\n");
     await capture("before");
     const runGit = gitCommands.runGit;
@@ -357,10 +358,9 @@ describe("snapshot index reuse", () => {
         return runGit(cwd, args, opts);
       },
     );
-    expect(await capture("racing")).toBeNull();
-    await expect(
-      git("rev-parse", "--verify", "refs/zeros/test/racing"),
-    ).rejects.toThrow();
+    const racing = await capture("racing");
+    expect(await contents(racing, ".gitignore")).toBe("extra.txt\n");
+    expect(await git("ls-tree", "--name-only", racing!)).not.toContain("extra.txt");
     expect(await readFile(path.join(root, "extra.txt"), "utf8")).toBe(
       "must not use stale rules\n",
     );

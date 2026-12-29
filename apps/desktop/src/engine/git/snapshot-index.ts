@@ -22,8 +22,8 @@ function gitHome(): string {
 }
 
 /** For one checkout, for all of them together, and the folders to look for rule files in. Then how long a copy waits for
- * Git to change the folders, and when a lock was left behind by a Git that ended early. */
-export const snapshotLimits = { indexBytes: 32 * 1024 * 1024, cacheBytes: 64 * 1024 * 1024, folders: 16_384, lockWaitMs: 3_000, lockForgottenMs: 10 * 60_000 };
+ * Git to change the folders, when a lock was left behind by a Git that ended early, and how much two clocks may differ. */
+export const snapshotLimits = { indexBytes: 32 * 1024 * 1024, cacheBytes: 64 * 1024 * 1024, folders: 16_384, lockWaitMs: 3_000, lockForgottenMs: 10 * 60_000, doubtMs: 3_000 };
 const MAX_CACHE_ENTRIES = 32;
 const MAX_LISTING_BYTES = 256 * 1024 * 1024;
 /** Where a branch is pushed to and who commits. No other setting is known not to matter for a copy. */
@@ -65,7 +65,7 @@ interface IndexContext {
 }
 
 /** Why a copy reads every file, in words for the log. */
-export class FullRead extends Error {}
+class FullRead extends Error {}
 
 const indices = new Map<string, CachedIndex>();
 const evicted = new Set<string>();
@@ -113,7 +113,7 @@ export async function folderChoice(gitDir: string): Promise<{ choice: string; ch
   // Turning Working folders on or off is a setting of this checkout alone.
   const [choice, setting, lock] = await Promise.all([look(file), look(path.join(gitDir, "config.worktree")), look(`${file}.lock`)]);
   return { choice: [choice, setting].map((info) => info && `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`).join(" "),
-    changing: !!lock && Math.abs(Date.now() - lock.mtimeMs) < snapshotLimits.lockForgottenMs };
+    changing: !!lock && Date.now() - lock.mtimeMs < snapshotLimits.lockForgottenMs };
 }
 
 async function readSettings(cwd: string) {
@@ -391,8 +391,10 @@ export async function prepareSnapshotIndex(
       lstat(gitDir),
       readSettings(cwd),
     ]);
-    cold.hidesFolders = settings.hidesFolders;
+    // Without files this only asks whether Git knows the option, which came with 2.34.
+    cold.hidesFolders = settings.hidesFolders && await runGit(root, ["add", "-n", "--sparse"]).then(() => true, () => false);
     key = `${root}\0${metadata}\0${rootStat.dev}:${rootStat.ino}:${gitStat.dev}:${gitStat.ino}`;
+    if (settings.hidesFolders && !cold.hidesFolders) throw new FullRead("this Git can't add files in hidden folders");
     const previous = fresh ? undefined : indices.get(key);
     const before = await context(
       root,
@@ -421,9 +423,9 @@ export async function prepareSnapshotIndex(
     // Git keeps a listed file that it wouldn't find by itself any more: in a folder that became a repository, or
     // renamed only in case on a disk that ignores case.
     const others = new Set(previous?.added.length ? (await listing)?.others : []);
-    // Git looks at the files after this. The clock of their disk counts, and that one can be some milliseconds late.
+    // Git looks at the files after this. They can lie on another disk, whose clock is late or counts in steps of two seconds.
     const clock = await open(`${scratch}.clock`, "wx");
-    const second = await clock.stat().then(({ mtimeMs }) => Math.floor((mtimeMs - 10) / 1_000)).finally(() => Promise.all([clock.close(), rm(`${scratch}.clock`)]));
+    const second = await clock.stat().then(({ mtimeMs }) => Math.floor((mtimeMs - snapshotLimits.doubtMs) / 1_000)).finally(() => Promise.all([clock.close(), rm(`${scratch}.clock`)]));
     let validated = false;
     let verified = before;
     return {

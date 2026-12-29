@@ -118,6 +118,20 @@ describe.each(["cone", "no cone"])("Working folders with %s", (kind) => {
   });
 });
 
+it("copies hidden folders with a Git that can't add in them on request", async () => {
+  await choose("cone", "a");
+  await put("b/new", "new\n");
+  const runGit = gitCommands.runGit;
+  vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, opts) => {
+    if (args[0] !== "add") return runGit(cwd, args, opts);
+    if (args.includes("--sparse")) throw new Error("error: unknown option `sparse'");
+    return runGit(cwd, ["add", "--sparse", ...args.slice(1)], opts); // what such a Git does by itself
+  });
+  for (const ref of ["refs/zeros/archive/work", undefined, undefined])
+    expect(await copy({ largeFiles: "keep", forceAddPaths: ["b/new"] }, ref)).toMatchObject({ reused: false, files: { "a/f": "a", "b/new": "new" } });
+  expect(lines).toEqual([expect.stringContaining("this Git can't add files in hidden folders")]);
+});
+
 describe("other folders are chosen during a copy", () => {
   /** As Git does it: a folder's files go first, and the choice is written last. In between, the copy looks at the files. */
   const hideDuringCopies = (...choices: string[][]) => {
@@ -196,6 +210,15 @@ describe("other folders are chosen during a copy", () => {
     vi.mocked(gitCommands.runGit).mockImplementation(runGit);
     expect(await copy()).toMatchObject({ files: committed });
   }, 20_000);
+
+  it("waits for a lock whose time lies ahead", async () => {
+    await choose("cone", "a", "b");
+    const lock = path.join(root, ".git/info/sparse-checkout.lock"), ahead = new Date(Date.now() + 11 * 60_000);
+    await writeFile(lock, "");
+    await utimes(lock, ahead, ahead);
+    await rm(path.join(root, "b"), { recursive: true });
+    expect(await copy()).toMatchObject({ made: null });
+  });
 
   it("isn't held up by a lock that was left behind", async () => {
     await choose("cone", "a");

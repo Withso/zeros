@@ -267,7 +267,8 @@ async function run(seed: number, counts: Counts): Promise<void> {
 describe("a remembered copy", () => {
   it("is the same as a full read after any work in the repository", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
-    snapshotLimits.lockWaitMs = 100;
+    // With the usual 3 s nearly every file here would be read again, and nothing would show.
+    Object.assign(snapshotLimits, { lockWaitMs: 100, doubtMs: 10 });
     const counts: Counts = { copies: 0, reused: 0, afterCommit: 0, hidden: 0, duringChange: 0 };
     await mapBounded(Array.from({ length: RUNS }, (_, index) => FIRST + index), 3, (seed) => run(seed, counts));
     process.stdout.write(`random copies ${JSON.stringify({ runs: RUNS, first: FIRST, ...counts })}\n`);
