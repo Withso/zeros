@@ -43,6 +43,23 @@ describe.each(["stable"])("%s renderer cloud boundary while its channel is pause
     expect(canCreateWorkspaceIn({ ...org, isPersonal: true }, "local")).toBe(true);
   });
 
+  it.each(["owner", "member"] as const)("shows this Mac's work to an organization %s without enabling Cloud", async role => {
+    const { canCreateWorkspaceIn, filterProjectsForOrganization, filterRowsForOrganization, localWorkspaceOwner } =
+      await import("../../features/team/organization-capabilities");
+    const owner = { ...org, role, seat: "free" as const };
+    const device = { id: "mac", placement: "local" as const, organizationId: null };
+    const legacy = { ...device, id: "legacy", organizationId: owner.id };
+    const rows = [device, legacy, { ...legacy, id: "remote", placement: "cloud" as const }];
+    expect(filterRowsForOrganization(rows, owner)).toEqual([device, legacy]);
+    expect(filterRowsForOrganization(rows, { ...owner, id: "another" })).toEqual([device]);
+    const local = { repoRoot: "/projects/site" };
+    expect(filterProjectsForOrganization([local], owner)).toEqual([local]);
+    expect(canCreateWorkspaceIn(owner, "local")).toBe(true);
+    expect(localWorkspaceOwner(owner)).toEqual({ organizationId: null, placement: "local" });
+    expect(canCreateWorkspaceIn(owner, "cloud")).toBe(false);
+    expect(fixture.fetch).not.toHaveBeenCalled();
+  });
+
   it("refuses cloud requests before resolving a session or touching the network", async () => {
     const { cloudAccountRequest } = await import("../cloud-workspaces");
     for (const endpoint of ["/v1/cloud-agent-credentials", `/v1/organizations/${org.id}/cloud-computer/v2`,
