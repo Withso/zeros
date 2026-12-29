@@ -129,7 +129,7 @@ it("takes several at one port for the worst of them, and asks again about one it
 
 it("lets nobody wait for a guess it made before", async () => {
   let asked = 0, owner: "guess" | "zeros" = "guess";
-  const ports = new PortListeners({ look: async () => [{ id: "a", port: 1, families: [4] }], owner: async () => { asked++; return owner; } });
+  const ports = new PortListeners({ look: async () => [{ id: "a", port: 1, families: [4] }], owner: async () => { asked++; return owner; }, inside: async () => [] });
   expect((await Promise.all([ports.look(1, 4), ports.look(1, 4)])).map(look => look?.owner)).toEqual(["theirs", "theirs"]);
   expect([asked, ports.known(1, 4)]).toEqual([1, null]);
   owner = "zeros";
