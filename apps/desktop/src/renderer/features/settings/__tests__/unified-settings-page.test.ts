@@ -154,7 +154,6 @@ vi.mock("../../../shell/add-project-provider", () => ({
 }));
 
 import { ShellFrame } from "../../../shell/shell-frame";
-import { setInternalFeatureEnabled } from "../internal-features";
 import { SettingsPage } from "../settings-page";
 import { clearScrollOffsets } from "../../../shell/scroll-memory";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
@@ -234,7 +233,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
-  setInternalFeatureEnabled("remoteWorkspaces", false);
+  localStorage.removeItem("zeros.internalFeatures");
   container.remove();
 });
 
@@ -254,7 +253,8 @@ describe("unified Settings rail", () => {
   });
 
   it("keeps Machines off the rail of an account that may not, staff or not, whatever an older version saved", () => {
-    setInternalFeatureEnabled("remoteWorkspaces", true);
+    localStorage.setItem("zeros.internalFeatures", JSON.stringify({ remoteWorkspaces: true }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "zeros.internalFeatures" }));
     render();
     expect(section("Internal")).toBeUndefined();
     expect(section("Machines")).toBeUndefined();

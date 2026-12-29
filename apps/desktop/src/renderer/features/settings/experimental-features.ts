@@ -5,13 +5,11 @@ import {
 } from "../../platform/personal-preferences";
 
 import { useCallback, useSyncExternalStore } from "react";
-import type { AgentControlFeature } from "@zeros/protocol/agent-control-rollout";
 
 export type ExperimentalFeature =
   | "terminalAgents"
   | "hideArchivedWorkspacesAfter15Days"
-  | "gibberishAgentThinking"
-  | AgentControlFeature;
+  | "gibberishAgentThinking";
 
 // This persisted key also identifies the preference in the shared cache.
 const STORAGE_KEY = "zeros.experimentalFeatures";

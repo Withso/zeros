@@ -1,7 +1,7 @@
 /* global window, document, requestAnimationFrame */
 import { expect } from "@playwright/test";
 
-// The new Design tab (a staff switch, off by default): while the canvas is only
+// The new Design tab: while the canvas is only
 // moved, the Layers card, the style card and the small tools stay in view and
 // go along with their frame, up to the edges of the window. Zooming still puts
 // them away. DESIGN_CARDS_ALONG_SHOTS=<dir> saves pictures.

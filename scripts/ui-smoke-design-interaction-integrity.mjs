@@ -654,7 +654,7 @@ async function runLostAnswersSmoke({ page, check, url, field, sign, again, layer
     await page.keyboard.press("Escape");
   };
   for (const tab of ["", "&newDesignTab&panelClosed"]) {
-    const name = tab ? "new tab" : "today's tab";
+    const name = tab ? "directory named" : "older directory";
     await page.goto(`${url}?layoutGestures&measureManipulation&engineDelayMs=80${tab}`, { waitUntil: "networkidle" });
     await page.evaluate(async () => {
       const { getActiveBridge } = await import("/apps/desktop/src/renderer/platform/bridge/active-bridge.ts");
@@ -722,7 +722,7 @@ export async function runDesignUnsavedWordsSmoke({ page, check }) {
     await expect(sign).toBeVisible();
   };
   for (const tab of ["", "&newDesignTab&panelClosed"]) {
-    const name = tab ? "new tab" : "today's tab";
+    const name = tab ? "directory named" : "older directory";
     await page.goto(`${url}?autoLayout&layoutGestures&measureManipulation&folders&engineDelayMs=80${tab}`, { waitUntil: "networkidle" });
     await leaveUnsaved(" one");
     await expect(refused).toBeVisible();

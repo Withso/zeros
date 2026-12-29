@@ -113,6 +113,6 @@ export async function runDesignComponentSignsSmoke({ page, check }) {
   await label("pricing.html").waitFor();
   await showVariant("compact");
   await expect(label("pricing.html")).toContainText("Chat composer/Compact");
-  check("without the switch the signs are today's",
-    await label("pricing.html").locator("svg.lucide-component").count() === 1 && await label("pricing.html").getByRole("img").count() === 0);
+  await expect(label("pricing.html").getByRole("img", sign("Variant"))).toHaveCount(1);
+  check("The variant has its sign without an opt-in", true);
 }

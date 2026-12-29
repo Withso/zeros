@@ -23,17 +23,17 @@ function takenOverText({ id, row, standard, now, change }: ShortcutState, states
 }
 
 /** What a row's keys do in a smaller place, where they belong to something else. */
-function elsewhereTexts({ row, now }: ShortcutState, states: ShortcutStates, newDesignTab: boolean): string[] {
+function elsewhereTexts({ row, now }: ShortcutState, states: ShortcutStates): string[] {
   if (!now || row.place || row.fixed) return [];
-  const design = DESIGN_SHORTCUTS.filter(({ keys, newTab }) =>
-    (!newTab || newDesignTab) && (keys === now.keys || shortcutAnswers({ keys }, shortcutPress(now)) === "yes"));
+  const design = DESIGN_SHORTCUTS.filter(({ keys }) =>
+    (keys === now.keys || shortcutAnswers({ keys }, shortcutPress(now)) === "yes"));
   const others = [...states.values()].filter((other) => other.row.place && other.now && sameShortcutKeys(now, other, other.now));
   return [...design.map(({ label }) => `In Design: ${label}`), ...others.map((other) => `${PLACES[other.row.place!]}: ${shortcutName(other.row)}`)];
 }
 
 /** The quiet words after a row's name about its keys and other rows. */
-export const keysTexts = (slots: readonly ShortcutState[], states: ShortcutStates, newDesignTab: boolean): string[] =>
-  [...new Set(slots.flatMap((slot) => [takenOverText(slot, states) ?? [], elsewhereTexts(slot, states, newDesignTab)].flat()))];
+export const keysTexts = (slots: readonly ShortcutState[], states: ShortcutStates): string[] =>
+  [...new Set(slots.flatMap((slot) => [takenOverText(slot, states) ?? [], elsewhereTexts(slot, states)].flat()))];
 
 /** The shortcut that has these keys in the same place. */
 export function shortcutOwner(id: string, keys: ShortcutKeys, states: ShortcutStates): ShortcutState | null {

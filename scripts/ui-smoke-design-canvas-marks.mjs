@@ -1,7 +1,7 @@
 /* global document, getComputedStyle, window */
 import { expect } from "@playwright/test";
 
-// The marks of the new Design tab (a staff switch, off by default) on what is
+// The marks of the new Design tab on what is
 // selected: corner points, and the spaces a card's row points at.
 // DESIGN_CANVAS_MARKS_SHOTS=<dir> saves pictures for review.
 const HARNESS = "apps/desktop/src/renderer/harnesses/harness-design-workspace.html";

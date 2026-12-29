@@ -71,13 +71,28 @@ it("names the Bot that is open, with its face, and says Bots in All Bots", async
   expect(tab("t2").textContent).toBe("Home");
 });
 
-it("says Bots where there are none to show, and reads nothing without a Bots tab", async () => {
+it("shows Home until the saved Bots tab is authorized and hides its contents on revocation", async () => {
   place.scope = null;
   await show();
-  expect(tab("t1").textContent).toBe("Bots");
+  expect(tab("t1").textContent).toBe("Home");
   expect(place.list).not.toHaveBeenCalled();
 
   place.scope = scope;
+  await show();
+  await act(async () => openBot(key, "b"));
+  expect(tab("t1").textContent).toBe("Herald");
+  place.list.mockClear();
+  place.scope = null;
+  await show();
+  expect(tab("t1").textContent).toBe("Home");
+  expect(tab("t1").querySelector("[data-slot='bot-avatar']")).toBeNull();
+  expect(place.list).not.toHaveBeenCalled();
+  place.scope = scope;
+  await show();
+  expect(tab("t1").textContent).toBe("Herald");
+});
+
+it("reads nothing without a Bots tab", async () => {
   place.tabs = [{ id: "t2", destination: { kind: "dashboard" } }] as ShellTab[];
   await show();
   expect(tab("t2").textContent).toBe("Home");

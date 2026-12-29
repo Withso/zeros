@@ -2,7 +2,7 @@ import type { AuthUser } from "../features/auth/auth-store";
 import { CONTROL_PLANE_URL } from "../features/team/control-plane";
 import { clearTeamStore, restoreOrganizationPresentation } from "../features/team/team-store";
 import { accountPresentationOwner, bindAccountPresentationOwner } from "../platform/account-presentation-cache";
-import { clearSidebarResourceSummaryHint } from "../shell/sidebar-resource-summary-eligibility";
+import { writePreferenceCache } from "../platform/personal-preferences";
 import { getActiveBridge } from "../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
@@ -35,7 +35,8 @@ export function installAccountPresentationIdentity(user: AuthUser | null): void 
   nativeCloudChatCache.bindOwner(owner, user?.sessionId);
   const replacement = owner !== null && previousOwner === owner && previousEpoch !== nativeCloudChatCache.epoch;
   const binding = bindAccountPresentationOwner(owner), retire = binding.retire || replacement;
-  if (retire) clearSidebarResourceSummaryHint();
+  // Retire hints left by versions that reserved the resource slot by account.
+  if (retire) writePreferenceCache("zeros:sidebar-resource-summary:v1", null);
   void retireLegacyCloudTranscriptStore();
   if (!binding.changed && !replacement) return;
   if (binding.changed) useSessionsStore.getState().retireCodexContext();

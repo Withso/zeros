@@ -42,7 +42,7 @@ const organization = (id: string, name: string, own = false): OrganizationSummar
   workspaceCapabilities: { local: true, cloud: !own }, teamCapabilities: { multiple: false, canCreate: false },
 });
 const account = (...organizations: OrganizationSummary[]): Me => ({
-  user: { id: "user", email: "ada@example.test", displayName: "Ada", staffRole: null }, organizations, teams: organizations,
+  user: { id: "user", email: "ada@example.test", displayName: "Ada", staffRole: "developer" }, organizations, teams: organizations,
 });
 const own = organization(OWN, "Ada", true), acme = organization(ACME, "Acme"), harbor = organization(HARBOR, "Harbor");
 
@@ -165,6 +165,33 @@ const line = () => host.querySelector("[data-bot-view] [data-bot-retry]");
 const input = () => host.querySelector<HTMLTextAreaElement>("[data-bot-input]")!;
 const message = () => host.querySelector("[data-bots-message]")?.textContent ?? null;
 const button = (label: string, within: ParentNode = host) => [...within.querySelectorAll("button")].find((entry) => entry.textContent === label);
+
+it("keeps a saved Bot quiet for an ordinary user and after staff access is revoked", async () => {
+  const role = async (staffRole: "developer" | null) => {
+    const me = account(own, acme, harbor);
+    vi.mocked(controlPlane.me).mockResolvedValue({ ...me, user: { ...me.user, staffRole } });
+    await act(async () => { await refreshTeams(); });
+    await wait(100);
+  };
+  const denied = async () => {
+    await wait(60_000);
+    expect(host.textContent).not.toContain("Scout");
+    expect(host.querySelector("[data-bot-input]")).toBeNull();
+    for (const request of [client.listBots, client.getBot, client.getBotMessages, client.watchBot]) {
+      expect(request).not.toHaveBeenCalled();
+    }
+  };
+  await role(null);
+  await open();
+  await denied();
+  await role("developer");
+  expect(host.textContent).toContain("Scout found it in ledger.");
+  vi.clearAllMocks();
+  await role(null);
+  await denied();
+  await role("developer");
+  expect(host.textContent).toContain("Scout found it in ledger.");
+});
 
 describe("a repository the owner can't read any more", () => {
   it("closes only the Bot that has read from it", async () => {
