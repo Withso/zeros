@@ -3,8 +3,9 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { Config } from "./config.js";
-import { configureCloudPersonal } from "./db-context.js";
-import { createPool, withSystemTx, withUserTx } from "./db.js";
+import { sql } from "./sql-fragment.js";
+import { configureCloudPersonal, configureOrganizationPlans } from "./db-context.js";
+import { createPool, withSystemStatement, withSystemTx, withUserTx } from "./db.js";
 import { createServerPools } from "./server-pools.js";
 
 const url = process.env.TEST_DATABASE_URL;
@@ -48,5 +49,35 @@ database("server pools and the Personal cloud switch", () => {
       expect(on.personal).toBe("1");
       expect(off).toEqual({ pid: on.pid, personal: "0" });
     } finally { await one.end(); }
+  });
+});
+
+database("organization plan settings", () => {
+  const settings = sql`SELECT current_setting('app.organization_plans',true) AS plans`;
+  const expected = {
+    free: { members: 1, cloud: false }, lite: { members: 3, cloud: true },
+    pro: { members: null, cloud: true }, max: { members: null, cloud: true },
+    ultra: { members: null, cloud: true }, internal: { members: null, cloud: true },
+  };
+  it("sets all plans for the API, workers, builders, leases and single-statement batches", async () => {
+    const server = createServerPools({ databaseUrl: url!, organizationPlans: true } as Config, "combined");
+    const pools = [server.pool, server.cloud, server.advisoryLockPool(), server.leasePool()];
+    try {
+      for (const pool of pools) {
+        expect(JSON.parse((await withUserTx(pool, randomUUID(), tx => tx.query(settings.text))).rows[0].plans)).toEqual(expected);
+        expect(JSON.parse((await withSystemTx(pool, tx => tx.query(settings.text))).rows[0].plans)).toEqual(expected);
+        expect(JSON.parse((await withSystemStatement(pool, settings)).rows[0].plans)).toEqual(expected);
+      }
+    } finally { await Promise.all([...pools, server.listenerPool].map(pool => pool.end())); }
+  });
+
+  it("explicitly clears a pooled connection on rollback to account rules", async () => {
+    const pool = createPool(url!, { workload: "worker", maxConnections: 1 });
+    try {
+      configureOrganizationPlans(pool, true);
+      expect(JSON.parse((await withSystemStatement(pool, settings)).rows[0].plans)).toEqual(expected);
+      configureOrganizationPlans(pool, false);
+      expect((await withSystemStatement(pool, settings)).rows[0].plans).toBe("");
+    } finally { await pool.end(); }
   });
 });

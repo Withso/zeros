@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0386_organization_plan_access.sql": {},
   "0385_cloud_awake_periods.sql": {
     "awake-erasure": [
       `CREATE FUNCTION erase_cloud_awake_organization() RETURNS trigger
@@ -1470,6 +1471,20 @@ const cloudExecutionDigests: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 
+const organizationAccessDigests: Readonly<Record<string, readonly string[]>> = {
+  "organization-cloud": [
+    "898c01c4570e51a93794be0c035fa1f7e6f8def43a2ddfac6403023a1243f014",
+  ],
+  "organization-seats": [
+    "79a8a00bc1610194956c3e5f2cf24c63ec67165c2e7f4553d6297acbc186ec07",
+    "e2c3e24633e7c87f15aa6e2e6773871e0d5d9f526f3b052593549f56663d5063",
+  ],
+  "plan-recheck": [
+    "027931e8766834eeafe0b28f4c7a7fb327b12588bffd3e193a9bbd1bf6a6ddee",
+    "0eec2e6d8dacd1d1e86fd47a32d6594364c76b86055f3e27bda18acb844454bd",
+  ],
+};
+
 // 0262 redefines cloud_github_actor_fingerprint with the same signature and value; only its row filter admits an enabled Personal organization.
 const personalCloudDigests: Readonly<Record<string, readonly string[]>> = {
   "personal-cloud-fingerprint": ["f3cf0a0115ff2ba1d5284ef2fb814d7117579832d9a3564bddfd4143f9f423f0"],
@@ -1489,6 +1504,7 @@ export function applyReviewedExpandExceptions(file: string, sql: string): string
     const rule = annotations[0]![1]!;
     const statement = text.replace(/\r\n/g, "\n").trim();
     const allowed = exact[rule]?.includes(statement) ||
+      (file === "0386_organization_plan_access.sql" && organizationAccessDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||
       (file === "0252_cloud_chat_cache.sql" && rule === "cache-count-transition" &&
         createHash("sha256").update(statement).digest("hex") === cloudHistoryCountTransitionDigest) ||
       (file === "0250_cloud_workspace_recovery.sql" && cloudWorkspaceRecoveryDigests[rule]?.includes(createHash("sha256").update(statement).digest("hex"))) ||

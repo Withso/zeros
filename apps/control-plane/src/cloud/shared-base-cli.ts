@@ -47,7 +47,7 @@ function resultLines(result: SharedBaseBuildResult): string[] {
 }
 
 async function main(): Promise<void> {
-  const [{ loadConfig }, { createPool }, { configureCloudPersonal }, { BoatApiClient }, { BoatCloudV2Compute }, { cloudV2Runtime }, { CloudV2WorkerSigner },
+  const [{ loadConfig }, { createPool }, { configureOrganizationPlans, configureCloudPersonal }, { BoatApiClient }, { BoatCloudV2Compute }, { cloudV2Runtime }, { CloudV2WorkerSigner },
     { CloudV2SharedBases }, { CloudV2DeletionReceipts }] = await Promise.all([
     import("../config.js"), import("../db.js"), import("../db-context.js"), import("./boat-client.js"), import("./boat.js"), import("./runtime.js"),
     import("./worker-auth.js"), import("./shared-base.js"), import("./boat-deletions.js")]);
@@ -58,6 +58,7 @@ async function main(): Promise<void> {
   if (!v2 || v2.boat.preview) { console.error("code: shared_base_cloud_disabled"); process.exitCode = 1; return; }
   const owner = localDevelopmentOwner(config.development);
   const pool = createPool(config.databaseUrl, { workload: "worker", applicationName: "zeros-shared-base", maxConnections: 2 });
+  configureOrganizationPlans(pool, config.organizationPlans === true);
   configureCloudPersonal(pool, v2.personalCloud === true);
   try {
     const deletions = new CloudV2DeletionReceipts(pool);

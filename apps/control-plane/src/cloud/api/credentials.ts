@@ -146,7 +146,7 @@ export class CloudApiCredentials {
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Name must contain 1 to 80 characters");
     return withSystemTx(this.pool, async tx => {
       await this.member(tx, org, user, true);
-      if (!(await tx.query("SELECT 1 FROM organizations WHERE id=$1 AND cloud_workspaces_allowed", [org])).rowCount)
+      if (!(await tx.query("SELECT 1 FROM organizations o WHERE id=$1 AND cloud_organization_enabled(o)", [org])).rowCount)
         throw new HttpError(409, "cloud_workspaces_not_enabled", "Cloud workspaces are not enabled for this organization");
       const count = (await tx.query<{ n: number }>("SELECT count(*)::int AS n FROM cloud_api_keys WHERE org_id=$1 AND owner_user_id=$2 AND revoked_at IS NULL", [org, user])).rows[0]!.n;
       if (count >= 20) throw new HttpError(409, "api_key_limit", "At most 20 active API keys are allowed per organization");
