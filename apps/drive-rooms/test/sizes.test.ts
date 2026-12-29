@@ -79,7 +79,7 @@ it("reports all heads in one snapshot, retries after five minutes and repairs a 
   await h.inspect("two").trigger(start + 86500000);
   const fixed = await account.trigger(start + 86600000);
   expect(fixed).toHaveLength(3);
-  expect(fixed[2].drives).toEqual(snapshot);
+  expect(fixed[2].drives).toEqual([snapshot[1]]);
 });
 
 it("counts a conflict sibling, a restore and a deletion at their actual sizes after a restart", async () => {
@@ -149,4 +149,124 @@ it("leaves refused space and deleted bytes available immediately to another Driv
   expect((await a.next("answers")).answers[0].newest?.bytes).toBe(100);
   a.close();
   b.close();
+});
+
+it("keeps the whole quarter available to the only Drive with history", async () => {
+  const options = { org: "pooled", limit: 10_000_000 };
+  const c = await connect(h, "busy", "machine", options);
+  const room = h.inspect("busy");
+  let base: string | null = null;
+  for (let i = 0; i < 30; i++) {
+    await room.setTime(Date.now() - (30 - i) * 60000);
+    c.send("save", { entries: [entry("log", String.fromCharCode(65 + i).repeat(40000), base)] });
+    base = (await c.next("answers")).answers[0].newest.id;
+  }
+  for (let i = 0; i < 49; i++) {
+    const other = await connect(h, "tiny" + i, "machine", options);
+    other.send("save", { entries: [entry("x", "1")] });
+    await other.next("answers");
+    other.close();
+  }
+  await room.trigger(Date.now() + 70000);
+  while ((await room.trim()).more) {
+    /* finish the sweep */
+  }
+  c.send("history", { fileId: base!.split(":")[0] });
+  expect((await c.next("history")).versions).toHaveLength(30);
+  c.close();
+}, 30000);
+
+it("uses edit headroom for a conflict with a verified base, up to 105 percent", async () => {
+  const c = await connect(h, "beside", "mac", { org: "edit-grace", limit: 1000 });
+  const write = async (input: ReturnType<typeof entry>) => {
+    c.send("save", { entries: [input] });
+    return (await c.next("answers")).answers[0];
+  };
+  const first = await write(entry("a", "x".repeat(50)));
+  await write(entry("b", "x".repeat(950)));
+  await write(entry("a", "y".repeat(50), first.newest.id));
+  expect((await write(entry("a", "z".repeat(51), first.newest.id))).code).toBe("full");
+  const conflict = await write(entry("a", "z".repeat(50), first.newest.id));
+  expect(conflict.saved).toBeTruthy();
+  c.send("list", {});
+  expect((await c.next("list")).files.reduce((n, file) => n + file.bytes, 0)).toBe(1050);
+  expect((await write(entry("a", "q", first.newest.id))).code).toBe("full");
+  c.close();
+});
+
+it("makes one request and no repeated writes for a full batch, then backs off", async () => {
+  const c = await connect(h, "blocked", "mac", { org: "burst", limit: 1000 });
+  const account = h.organization("burst");
+  c.send("save", { entries: [entry("file", "x".repeat(1000))] });
+  await c.next("answers");
+  await h.inspect("blocked").trigger(Date.now() + 70000);
+  const before = await account.calls();
+  for (let n = 0; n < 2; n++) {
+    c.send("save", { entries: Array.from({ length: 200 }, (_, i) => entry("n" + i, "1")) });
+    expect((await c.next("answers")).answers.every((a) => a.code === "full")).toBe(true);
+    const after = await account.calls();
+    expect(after.n - before.n).toBe(1);
+    expect(after.rows - before.rows).toBe(0);
+  }
+  c.send("list", {});
+  const base = (await c.next("list")).files[0].id;
+  c.send("save", { entries: [entry("file", "z".repeat(1051), base), entry("new-file", "1")] });
+  expect((await c.next("answers")).answers.map((a) => a.code)).toEqual(["full", "full"]);
+  expect((await account.calls()).n - before.n).toBe(1);
+  c.close();
+});
+
+it("shares excess history among the biggest Drives, preserving small histories", async () => {
+  const org = "pressure";
+  const account = h.organization(org);
+  for (const drive of ["p1", "p2", "p3"]) {
+    const c = await connect(h, drive, "mac", { org, limit: 1200 });
+    c.send("save", { entries: [entry("f", "a")] });
+    await c.next("answers");
+    c.close();
+  }
+  expect(await account.historyBudget("p1", 20)).toBeGreaterThanOrEqual(20);
+  expect(await account.historyBudget("p2", 270)).toBeGreaterThanOrEqual(270);
+  expect(await account.historyBudget("p3", 180)).toBe(140);
+  expect(await account.historyBudget("p2", 270)).toBe(140);
+});
+
+it("reports changed Drives only, drops unknown ones, and refreshes the rest daily", async () => {
+  const start = Date.now(),
+    org = "partial",
+    account = h.organization(org);
+  const save = async (drive: string, path: string) => {
+    const c = await connect(h, drive, "machine", { org, limit: 10000 });
+    c.send("save", { entries: [entry(path, "1234")] });
+    await c.next("answers");
+    await h.inspect(drive).trigger(start + 70000);
+    c.close();
+  };
+  for (const name of ["known", "quiet", "unlisted"]) await save(name, "note");
+  expect((await account.trigger(start + 100000, ["unlisted"]))[0].drives).toHaveLength(3);
+  await save("known", "new");
+  expect((await account.trigger(start + 400000))[1].drives).toEqual([{ drive: "known", used: 8 }]);
+  expect((await account.trigger(start + 86500000))[2].drives).toEqual([
+    { drive: "known", used: 8 },
+    { drive: "quiet", used: 4 },
+  ]);
+});
+
+it("backs off failed reports up to an hour and stops on organization deletion", async () => {
+  const now = Date.now(),
+    org = "backoff",
+    account = h.organization(org);
+  const c = await connect(h, "backoff-drive", "mac", { org, limit: 100 });
+  c.send("save", { entries: [entry("x", "x")] });
+  await c.next("answers");
+  await h.inspect("backoff-drive").trigger(now + 70000);
+  let at = now + 80000;
+  for (const [index, minutes] of [5, 10, 20, 40, 60, 60].entries()) {
+    expect(await account.trigger(at, true)).toHaveLength(index + 1);
+    at += minutes * 60000;
+    expect(await account.trigger(at - 1, true)).toHaveLength(index + 1);
+  }
+  expect(await account.trigger(at, "gone")).toHaveLength(7);
+  expect(await account.trigger(at + 2 * 86400000)).toHaveLength(7);
+  c.close();
 });

@@ -36,6 +36,7 @@ export type Inspector = {
   example: (name: string) => Promise<void>;
   stats: () => Promise<{
     counter: number;
+    keys: { reads: number; rows: number };
     reads: number;
     writes: number;
     size: number;
@@ -118,9 +119,11 @@ export async function start(configured = true) {
       }),
     organization: (org: string) =>
       groups.get(groups.idFromName(org)) as unknown as {
+        historyBudget(drive: string, bytes: number): Promise<number>;
+        calls(): Promise<{ n: number; rows: number; reads: number; reports: number }>;
         trigger(
           now: number,
-          reject?: boolean,
+          reject?: boolean | "gone" | string[],
         ): Promise<{ org: string; observed: number; drives: { drive: string; used: number }[] }[]>;
       },
     inspect: (drive: string) => ns.get(ns.idFromName(drive)) as unknown as Inspector,

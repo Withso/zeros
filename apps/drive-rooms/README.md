@@ -59,20 +59,31 @@ Only refusal codes cross the wire. Use the welcome limits for display.
 The private `ORGANIZATIONS` binding selects an organization from the verified
 ticket. Its room accounts for the full space granted to each Drive, including
 unused space. A Drive can grow within its reservation without another call.
-Only edits to existing texts can use the additional five percent. A refusal
-returns `full` and stores neither a version nor a receipt. The text exception
-ends at 1 MB and the current inline transport still ends at 64 KiB.
+An edit to an existing text may use the additional five percent, including
+a conflict copy with a verified base. The text exception ends at 1 MB and
+the current inline transport still ends at 64 KiB. On `full` or `unavailable`,
+**keep the file on the originating computer** and keep its pending save.
+Retry `unavailable` with backoff and `full` when space is available. Reuse
+the save ID. Neither refusal consumes a receipt.
 
-Each Drive counts final live heads. Replaced versions, intermediate merge
-parents and the bin contribute zero. A batch that shrinks the Drive returns
-space immediately. Otherwise the Drive settles after a minute and recounts
-its heads the next day. The organization divides the separate history quarter
-evenly among registered Drives at settlement. Each Drive trims its oldest
-eligible versions first. Existing protections for bulk deletion still apply.
+Each Drive counts live heads. A batch that shrinks a Drive returns space
+immediately. Otherwise the Drive settles after a minute and recounts the
+next day. A project entering or leaving the bin queues a separate signed
+`POST /space` through the removal worker, even with no active grant.
+The room closes prior connections before releasing its reservation.
+Restore waits for space to charge its live heads before accepting writers.
 
-A changed organization sends one signed snapshot of all its Drives at most
-once every five minutes, including retries. The server checks the entire set
-before recording it through `record_usage` in one statement. The room needs
+During cleanup each Drive reports the surviving history bytes counted in
+the bounded sweep. History shares a quarter of the plan. Small histories
+keep their bytes and the larger histories split what remains. A Drive
+over its share trims the oldest eligible versions first. Existing bulk
+deletion protections still apply.
+
+The organization reports changed Drives at most once every five minutes
+and refreshes the full snapshot daily. The server records known Drives
+in one statement and names unknown IDs for removal. HTTP 410 ends reports
+for a deleted organization. Other failures, including missing settings,
+back off from five minutes to one hour. The room needs
 `USAGE_URL` for the server's `POST /drive/usage` route and `USAGE_KEY`, the
 base64url HMAC-SHA256 of `drive-usage-key-v1` under the server signing seed.
 Only the server holds the seed. Tests use disposable local keys and a local
@@ -208,3 +219,29 @@ transaction cut one read per save but changed total workerd CPU only
 from 45.82 to 45.38 seconds. Neither this extra buffer nor a second file
 cache was retained. The longer run includes more time under the brake
 and a longer shared log, so these proportions are approximate.
+
+## One active Drive with storage accounting
+
+Run `pnpm exec tsx apps/drive-rooms/load/parallel.ts 60 1 --sizes` locally.
+Two aligned one-minute runs used 50 machines, 1,000 agents and a 10 GB
+limit. Each started with one million versions and two million receipts,
+restarted workerd halfway through, and delivered all 1,000 saves to the
+other 49 machines. No save was lost or counted twice.
+
+| Per active Drive in one minute | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| Incoming WebSocket messages, including 100 hellos | 4,150 | 4,050 |
+| Calls to the organization for reservations and returns | 19 | 22 |
+| Drive SQL rows read / written | 45,904 / 4,000 | 45,922 / 4,000 |
+| Drive key reads / writes | 1,059 / 22 | 1,062 / 22 |
+| Organization SQL rows and keys read / written | 166 / 55 | 190 / 61 |
+| Total reads / writes | 47,129 / 4,077 | 47,174 / 4,083 |
+| Delivery p95 / p99 in milliseconds | 1,248 / 1,393 | 1,965 / 4,074 |
+| Restart in milliseconds | 891 | 3,609 |
+
+The measurements include the restart and recount. For longer projections,
+count that cost per restart. The initial upload, final audit, alarm operations
+and test probes are outside the row counts. The harness issued 50 local
+tickets once and reused them on restart. No five-minute report came due.
+Budget one server request and one statement per changed organization per
+five minutes plus the daily refresh, which uses the same reporting window.

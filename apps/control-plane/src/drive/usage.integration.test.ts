@@ -4,6 +4,7 @@ import { afterAll, beforeEach, describe, it, expect } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { withSystemTx } from "../db.js";
 import { organizationUsage } from "../organization-usage.js";
+import { DriveRemovals } from "./removals.js";
 import { usageRoutes } from "./usage.js";
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)("signed Drive usage", () => {
@@ -53,13 +54,90 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("signed Drive usage", () => {
     ).toBe(204);
     expect((await size()).storageBytes).toBe(980n);
   });
-  it("rejects forged, duplicate, old and cross-organization reports without a partial charge", async () => {
+  it("rejects invalid reports and keeps only valid Drives in a mixed report", async () => {
     const row = { drive: drives[0], used: 5 };
     expect((await send([row], Date.now(), false)).status).toBe(403);
     expect((await send([row, row])).status).toBe(400);
     expect((await send([row], Date.now() - 600000)).status).toBe(400);
     await pool.query("UPDATE drives SET org_id=$1 WHERE id=$2", [other, drives[1]]);
-    expect((await send([row, { drive: drives[1], used: 20 }])).status).toBe(403);
-    expect((await size()).storageBytes).toBe(0n);
+    const unknown = randomUUID();
+    const response = await send([row, { drive: drives[1], used: 20 }, { drive: unknown, used: 30 }]);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ unknown: [drives[1], unknown] });
+    expect((await size()).storageBytes).toBe(5n);
   });
+  it("ends reporting for a deleted organization", async () => {
+    await pool.query("UPDATE organizations SET deleted_at=now() WHERE id=$1", [org]);
+    expect((await send([{ drive: drives[0], used: 10 }])).status).toBe(410);
+  });
+  it("releases and recharges an offline Drive through the outbox without another save", async () => {
+    const harness = await import(new URL("../../../drive-rooms/test/harness.ts", import.meta.url).href);
+    const h = await harness.start();
+    const config = { key: Buffer.from(harness.key.secretKey), origin: (await h.url()).replace(/\/$/, "") };
+    let sends = 0;
+    const job = new DriveRemovals(pool, config, async (url, opts) => {
+      if (++sends === 1) throw Error("lost delivery");
+      return fetch(url, opts);
+    });
+    const drive = drives[0]!;
+    try {
+      const { revision } = (await pool.query("SELECT nextval('drive_revision')::int revision")).rows[0];
+      const options = { org, limit: 1000, revision };
+      const c = await harness.connect(h, drive, "mac", options);
+      c.send("save", { entries: [harness.entry("one", "x".repeat(1000))] });
+      await c.next("answers");
+      c.close();
+      await h.inspect(drive).trigger(Date.now() + 70000);
+      const account = h.organization(org);
+      expect((await account.trigger(Date.now()))[0].drives[0].used).toBe(1000);
+      await pool.query("DELETE FROM cloud_projects WHERE id=$1", [drive]);
+      job.notify();
+      const waiting = async () =>
+        (await pool.query("SELECT 1 FROM drive_space_events WHERE drive_id=$1", [drive])).rowCount;
+      await expect.poll(waiting, { timeout: 5000 }).toBe(0);
+      expect(sends).toBe(2);
+      expect((await h.upgrade(drive, harness.ticket(drive, "mac", options))).status).toBe(403);
+      expect((await account.trigger(Date.now() + 310000)).at(-1).drives[0].used).toBe(0);
+      const second = await harness.connect(h, drives[1], "mac", options);
+      second.send("save", { entries: [harness.entry("other", "z".repeat(1000))] });
+      const newHead = (await second.next("answers")).answers[0].newest;
+      expect(newHead.bytes).toBe(1000);
+      await pool.query("INSERT INTO cloud_projects(id,org_id,name,level) VALUES($1,$2,'restored','organization')", [
+        drive,
+        org,
+      ]);
+      await pool.query("UPDATE drives SET project_id=id,deleted_at=NULL,purge_after=NULL WHERE id=$1", [drive]);
+      job.notify();
+      // Restore waits for capacity without polling a full organization every second.
+      await expect
+        .poll(
+          async () =>
+            (
+              await pool.query(
+                "SELECT 1 FROM drive_space_events WHERE drive_id=$1 AND due_at>now()+interval '20 seconds'",
+                [drive],
+              )
+            ).rowCount,
+          { timeout: 4000 },
+        )
+        .toBe(1);
+      expect(
+        (await h.upgrade(drive, harness.ticket(drive, "mac", { ...options, revision: revision + 5 }))).status,
+      ).toBe(403);
+      second.send("save", {
+        entries: [{ operation: "delete", fileId: newHead.file_id, base: newHead.id, saveId: randomUUID() }],
+      });
+      await second.next("answers");
+      await pool.query("UPDATE drive_space_events SET due_at=now() WHERE drive_id=$1", [drive]);
+      job.notify();
+      await expect.poll(waiting, { timeout: 5000 }).toBe(0);
+      expect((await account.trigger(Date.now() + 620000)).at(-1).drives).toContainEqual({ drive, used: 1000 });
+      second.send("save", { entries: [harness.entry("over", "1")] });
+      expect((await second.next("answers")).answers[0].code).toBe("full");
+      second.close();
+    } finally {
+      await job.stop();
+      await h.close();
+    }
+  }, 15000);
 });

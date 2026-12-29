@@ -44,6 +44,7 @@ export interface Sweep {
   hours: Record<number, number>;
   total: number;
   border?: number;
+  retained?: number;
 }
 
 export class Storage implements DriveView {
@@ -251,7 +252,12 @@ export class Storage implements DriveView {
           if (v.kind !== "deleted") delta += v.bytes;
           if (v.bytes > 1_000_000) text = false;
         }
-        charge(delta, create, text);
+        const conflictEdit =
+          op.operation === "save" &&
+          prepared.start &&
+          prepared.start.kind !== "deleted" &&
+          current?.deleted_at === null;
+        charge(delta, create && !conflictEdit, text);
       }
       // Include the lookup key in each opaque version id. No secondary index
       // on versions is needed, even for an immutable prefix of an append.
@@ -396,6 +402,7 @@ export class Storage implements DriveView {
             s.total += v.bytes;
           } else if (hour < s.border || (hour === s.border && s.total > 0)) {
             remove = true;
+            if (s.retained !== undefined) s.retained -= v.bytes;
             if (hour === s.border) s.total -= v.bytes;
           }
           if (!remove)
@@ -429,6 +436,9 @@ export class Storage implements DriveView {
     }
     if (rows.length === 80) return { cursor: s, next };
     finish();
+    return { cursor: this.trimPlan(s, limit), next, measured: s };
+  }
+  trimPlan(s: Sweep, limit: number) {
     // Only one second pass if necessary. The hourly histogram is bounded
     // by the thirty-day retention window, independent of version count.
     if (s.border === undefined && overBudget(s.total, limit)) {
@@ -437,13 +447,13 @@ export class Storage implements DriveView {
         .map(Number)
         .sort((a, b) => a - b)) {
         if (excess <= s.hours[hour]) {
-          const trim: Sweep = { file: "~", seq: 0, hours: {}, total: excess, border: hour };
-          return { cursor: trim, next };
+          const trim: Sweep = { file: "~", seq: 0, hours: {}, total: excess, border: hour, retained: s.total };
+          return trim;
         }
         excess -= s.hours[hour];
       }
     }
-    return { cursor: undefined, next };
+    return undefined;
   }
   collectReceipts(now: number, offset = "") {
     const page = this.run<{ lower: string; items: ArrayBuffer }>(

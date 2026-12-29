@@ -69,10 +69,10 @@ export class Server {
   railway = 0;
   planetScale = 0;
   last = -Infinity;
-  grant(drive: string, machine: string) {
+  grant(drive: string, machine: string, limit: number | null = null) {
     if (!this.grants.has(machine)) {
       this.railway++;
-      this.grants.set(machine, ticket(drive, machine));
+      this.grants.set(machine, ticket(drive, machine, { limit }));
     }
     return this.grants.get(machine)!;
   }

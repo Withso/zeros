@@ -34,24 +34,27 @@ export function usageRoutes(pool: pg.Pool, settings: DriveSettings) {
     const parsed = snapshot.safeParse(value);
     if (!parsed.success || Math.abs(Date.now() - parsed.data.observed) > 300000) return c.body(null, 400);
     const { org, observed, drives } = parsed.data;
-    const count = await withSystemTx(
+    const rows = await withSystemTx(
       pool,
       async (tx) =>
         (
-          await tx.query(
+          await tx.query<{ drive: string; known: boolean }>(
             `
-      WITH checked AS MATERIALIZED (
-        SELECT d.id,CASE WHEN d.deleted_at IS NULL THEN s.used ELSE 0 END AS bytes
-        FROM unnest($2::uuid[],$3::bigint[]) s(id,used) JOIN drives d ON d.id=s.id AND d.org_id=$1
-      )
-      SELECT record_usage($1,'storage_bytes',id,bytes,$4) FROM checked
-      WHERE (SELECT count(*) FROM checked)=cardinality($2::uuid[])
-      ORDER BY id`,
+      SELECT s.id AS drive,d.id IS NOT NULL AS known,
+        CASE WHEN d.id IS NOT NULL THEN record_usage(o.id,'storage_bytes',d.id,
+          CASE WHEN d.deleted_at IS NULL THEN s.used ELSE 0 END,$4) END
+      FROM organizations o CROSS JOIN unnest($2::uuid[],$3::bigint[]) s(id,used)
+      LEFT JOIN drives d ON d.id=s.id AND d.org_id=$1
+      WHERE o.id=$1 AND o.deleted_at IS NULL ORDER BY s.id`,
             [org, drives.map((r) => r.drive), drives.map((r) => r.used), new Date(observed)],
           )
-        ).rowCount,
+        ).rows,
     );
-    return c.body(null, count === drives.length ? 204 : 403);
+    if (!rows.length) return c.body(null, 410);
+    const missing = new Set(rows.filter((r) => !r.known).map((r) => r.drive));
+    return missing.size
+      ? c.json({ unknown: drives.map((r) => r.drive).filter((id) => missing.has(id)) })
+      : c.body(null, 204);
   });
   return app;
 }

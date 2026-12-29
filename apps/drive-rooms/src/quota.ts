@@ -1,9 +1,9 @@
 import { Refusal } from "@zeros/protocol/drive/names";
 import type { Account, Organization, Share } from "./organization";
-import type { Storage } from "./storage";
+import type { Storage, Sweep } from "./storage";
 
 const day = 86400000;
-type State = { account: Account; recount?: number; report?: number; history: number };
+type State = { account: Account; recount?: number; report?: number };
 export class NeedSpace {
   constructor(
     readonly need: number,
@@ -17,19 +17,72 @@ export class Quota {
   private state?: State;
   private share?: Share;
   private used?: number;
-  private asked = false;
+  private barrier?: { revision: number; blocked: boolean };
+  private refused?: { until: number; ordinary: number; grace: number };
   private reduced = false;
   constructor(
     private storage: DurableObjectStorage,
     private organizations: DurableObjectNamespace<Organization>,
   ) {
+    this.barrier = storage.kv.get("barrier");
     this.state = storage.kv.get<State>("account");
   }
+  forget(org: string) {
+    const account = this.state?.account;
+    if (!account || account.org !== org) return false;
+    this.share = undefined;
+    this.barrier = { blocked: false, revision: Math.max(this.barrier?.revision ?? 0, account.revision) };
+    this.storage.kv.put("barrier", this.barrier);
+    this.storage.kv.delete("account");
+    this.state = undefined;
+    return true;
+  }
+  denied(revision: number) {
+    return !!this.barrier && (this.barrier.blocked || revision <= this.barrier.revision);
+  }
+  fence(org: string, revision: number) {
+    if (
+      (this.state && (org !== this.state.account.org || this.state.account.revision > revision)) ||
+      (this.barrier && this.barrier.revision > revision)
+    )
+      return false;
+    this.barrier = { revision, blocked: true };
+    this.storage.kv.put("barrier", this.barrier);
+    this.share = undefined;
+    this.reduced = false;
+    return true;
+  }
+  async transition(store: Storage, binned: boolean) {
+    const s = this.state;
+    if (s) {
+      this.used = store.liveBytes();
+      const ok = await this.organizations
+        .getByName(s.account.org)
+        .transition(s.account, this.barrier!.revision, binned, this.used);
+      if (!ok) return false;
+      delete s.report;
+      if (!binned) s.recount = Date.now() + day;
+      this.persist();
+    }
+    if (!binned) {
+      this.barrier!.blocked = false;
+      this.storage.kv.put("barrier", this.barrier);
+    }
+    return true;
+  }
   get next() {
+    if (this.barrier?.blocked) return Infinity;
     return Math.min(this.state?.report ?? Infinity, this.state?.recount ?? Infinity);
   }
-  get history() {
-    return this.state?.history ?? Number.MAX_SAFE_INTEGER;
+  async collect(store: Storage, now: number, cursor?: Sweep) {
+    const result = this.storage.transactionSync(() => store.collect(now, cursor, undefined, Number.MAX_SAFE_INTEGER));
+    const s = this.state,
+      page = result.measured;
+    if (!s || s.account.limit === null || this.barrier?.blocked || !page) return result;
+    const limit = await this.organizations
+      .getByName(s.account.org)
+      .historyBudget(s.account.drive, page.retained ?? page.total);
+    return { next: result.next, cursor: store.trimPlan(page, limit) };
   }
   private persist() {
     this.storage.kv.put("account", this.state);
@@ -38,9 +91,9 @@ export class Quota {
     if (this.state && this.state.account.org !== org) throw Error("Drive organization changed");
     if (this.state && this.state.account.revision >= revision) return;
     if (this.state?.account.limit !== limit) this.share = undefined;
+    this.refused = undefined;
     this.state = {
       recount: now + day,
-      history: limit === null ? Number.MAX_SAFE_INTEGER : Math.floor(limit / 4),
       ...this.state,
       account: { drive, org, revision, limit },
     };
@@ -48,25 +101,34 @@ export class Quota {
   }
   start(store: Storage) {
     this.used ??= store.liveBytes();
-    this.asked = false;
   }
   charge(delta: number, create: boolean, text: boolean) {
     const next = this.used! + delta;
     const edit = !create && text;
     const cap = this.share && (edit ? this.share.maximum : this.share.normal);
     if ((create || delta > 0) && (cap === undefined || next > cap || (create && !delta && next === cap))) {
-      if (!this.asked) throw new NeedSpace(Math.max(next, this.used! + 1), edit);
+      const need = Math.max(next, this.used! + 1);
+      if (
+        !this.refused ||
+        Date.now() >= this.refused.until ||
+        need <= (edit ? this.refused.grace : this.refused.ordinary)
+      )
+        throw new NeedSpace(need, edit);
       throw new Refusal("full", "Organization storage is full.");
     }
-    if (delta < 0) this.reduced = true;
+    if (delta < 0) {
+      this.reduced = true;
+      this.refused = undefined;
+    }
     this.used = next;
   }
   async reserve({ need, edit }: NeedSpace) {
     const s = this.state!;
     this.share = undefined;
-    this.asked = true;
+
     this.share = await this.organizations.getByName(s.account.org).reserve(s.account, this.used!, need, edit);
-    s.history = this.share.history;
+    this.refused =
+      this.share.available === undefined ? undefined : { ...this.share.available, until: Date.now() + 3000 };
   }
   changed(now: number) {
     const state = this.state!;
@@ -87,11 +149,9 @@ export class Quota {
     if (recount || this.used === undefined) this.used = store.liveBytes();
     const corrected = recount && previous !== undefined && previous !== this.used;
     this.share = undefined;
-    const result = await this.organizations
-      .getByName(s.account.org)
-      .reserve(s.account, this.used!, 0, false, corrected);
+    await this.organizations.getByName(s.account.org).reserve(s.account, this.used!, 0, false, corrected);
     this.reduced = false;
-    s.history = result.history;
+
     if (recount) delete s.recount;
     delete s.report;
     this.persist();

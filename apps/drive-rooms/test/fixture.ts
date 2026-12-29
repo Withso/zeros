@@ -6,14 +6,57 @@ import type { Version } from "@zeros/protocol/drive/decide";
 export { default } from "../src/index";
 import { Organization as RealOrganization } from "../src/organization";
 
+// Fixture-only counters include the quota keys, which don't pass through Storage.run.
+function countKeys(kv: DurableObjectStorage["kv"]) {
+  const counts = { reads: 0, rows: 0 };
+  for (const method of ["get", "put", "delete"] as const) {
+    const run = kv[method];
+    Object.assign(kv, {
+      [method]: (...args: unknown[]) => {
+        if (method === "get") counts.reads++;
+        else counts.rows++;
+        return Reflect.apply(run, kv, args);
+      },
+    });
+  }
+  return counts;
+}
+
 export class Organization extends RealOrganization {
   private deliveries: string[] = [];
-  private reject = false;
+  private reject: boolean | "gone" | string[] = false;
+  private n = 0;
+  private counts = countKeys(this.ctx.storage.kv);
+  private cursors: { rowsRead: number; rowsWritten: number }[] = [];
+  constructor(ctx: DurableObjectState, env: ConstructorParameters<typeof RealOrganization>[1]) {
+    super(ctx, env);
+    const sql = ctx.storage.sql,
+      exec = sql.exec.bind(sql);
+    Object.assign(sql, {
+      exec: (...args: Parameters<typeof exec>) => {
+        const cursor = exec(...args);
+        this.cursors.push(cursor);
+        return cursor;
+      },
+    });
+  }
+  calls() {
+    for (const cursor of this.cursors) {
+      this.counts.rows += cursor.rowsWritten;
+      this.counts.reads += cursor.rowsRead;
+    }
+    this.cursors = [];
+    return { n: this.n, ...this.counts, reports: this.deliveries.length };
+  }
+  async reserve(...args: Parameters<RealOrganization["reserve"]>) {
+    this.n++;
+    return super.reserve(...args);
+  }
   protected async publish(body: string) {
     this.deliveries.push(body);
-    return !this.reject;
+    return this.reject === true ? false : this.reject === false ? true : this.reject;
   }
-  async trigger(now: number, reject = false) {
+  async trigger(now: number, reject: boolean | "gone" | string[] = false) {
     this.reject = reject;
     await this.report(now);
     return this.deliveries.map((body) => JSON.parse(body));
@@ -22,6 +65,7 @@ export class Organization extends RealOrganization {
 
 // Only the Miniflare harness bundles this subclass. No network admin route.
 export class Room extends Real {
+  private keys = countKeys(this.ctx.storage.kv);
   private writes = 0;
   miscount(used: number) {
     // Simulate a drifting incremental counter, leaving the real heads intact.
@@ -40,6 +84,7 @@ export class Room extends Real {
   async stats() {
     return {
       counter: this.store.counter,
+      keys: this.keys,
       reads: this.store.reads,
       writes: this.writes + this.store.writes,
       size: this.ctx.storage.sql.databaseSize,
@@ -48,10 +93,14 @@ export class Room extends Real {
     };
   }
   private cursor?: Sweep;
-  trim(bytes = this.quota.history) {
+  async trim(bytes?: number) {
     const start = this.store.reads;
     const phase = this.cursor?.border === undefined ? "count" : "trim";
-    this.cursor = this.store.collect(Date.now(), this.cursor, undefined, bytes).cursor;
+    this.cursor = (
+      bytes === undefined
+        ? await this.quota.collect(this.store, Date.now(), this.cursor)
+        : this.store.collect(Date.now(), this.cursor, undefined, bytes)
+    ).cursor;
     return { phase, more: !!this.cursor, reads: this.store.reads - start };
   }
   trigger(now: number) {

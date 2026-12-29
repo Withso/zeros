@@ -3,7 +3,7 @@ import { checkPath, pathKey, Refusal } from "@zeros/protocol/drive/names";
 import type { Entry, Writer } from "@zeros/protocol/drive/decide";
 import type { Operation } from "@zeros/protocol/drive/rules";
 import { Storage, limits, content, type Sweep, type Start } from "./storage";
-import { maxTicket, removal, verify, type Ticket } from "./ticket";
+import { maxTicket, removal, spaceChange, verify, type Ticket } from "./ticket";
 
 import { Organization } from "./organization";
 import { NeedSpace, Quota } from "./quota";
@@ -28,6 +28,16 @@ function authorize(request: Request, env: Env) {
 }
 export default {
   async fetch(request: Request, env: Env) {
+    if (request.method === "POST" && new URL(request.url).pathname === "/space") {
+      const r = spaceChange(
+        env.TICKET_KEY,
+        request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? null,
+        Date.now(),
+      );
+      if (!r) return deny();
+      const ok = await env.ROOMS.getByName(r.drive).space(r.org, r.revision, r.binned);
+      return new Response(null, { status: ok ? 204 : 409 });
+    }
     if (request.method === "POST" && new URL(request.url).pathname === "/revoke") {
       const r = removal(
         env.TICKET_KEY,
@@ -128,7 +138,22 @@ export class Room extends DurableObject<Env> {
     if (revision > prior) this.ctx.storage.kv.put(key, revision);
     for (const ws of this.ctx.getWebSockets(machine)) if (session(ws).revision <= revision) ws.close(4003, "removed");
   }
+  forget(org: string) {
+    if (this.quota.forget(org)) for (const ws of this.ctx.getWebSockets()) ws.close(4003, "removed");
+  }
+  async space(org: string, revision: number, binned: boolean) {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (!this.quota.fence(org, revision)) return true;
+      for (const ws of this.ctx.getWebSockets()) ws.close(4003, "removed");
+      try {
+        return await this.quota.transition(this.store, binned);
+      } catch {
+        return false;
+      }
+    });
+  }
   private revoked(ticket: Ticket) {
+    if (this.quota.denied(ticket.revision)) return true;
     return ticket.revision <= (this.ctx.storage.kv.get<number>("revoked:" + ticket.machine) ?? 0);
   }
   protected writeTime(now: number) {
@@ -173,9 +198,12 @@ export class Room extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) if (session(ws).expires <= now) ws.close(4003, "expired");
     if (this.quota.next <= now) await this.ctx.blockConcurrencyWhile(() => this.quota.settle(this.store, now));
     if (this.cleanupAt <= now) {
+      const files =
+        this.page === null
+          ? null
+          : await this.ctx.blockConcurrencyWhile(() => this.quota.collect(this.store, now, this.page ?? undefined));
       this.ctx.storage.transactionSync(() => {
-        if (this.page !== null) {
-          const files = this.store.collect(now, this.page, undefined, this.quota.history);
+        if (files) {
           this.page = files.cursor ?? null;
           this.cleanupNext = Math.min(this.cleanupNext, files.next);
         }
@@ -463,7 +491,6 @@ export class Room extends DurableObject<Env> {
                   answers.push(refused("invalid"));
                 else throw e;
               }
-              this.quota.start(this.store);
             }
             this.store.flush();
             if (this.store.counter !== counter) this.quota.changed(now);
@@ -479,7 +506,6 @@ export class Room extends DurableObject<Env> {
               await this.quota.reserve(request);
             } catch {
               answers.push(refused("unavailable"));
-              this.quota.start(this.store);
             }
           });
           // Any prefix already committed still needs fan-out and maintenance,
