@@ -126,6 +126,10 @@ describe("dbChangedKinds", () => {
     expect(dbChangedIncludesOriginator(op)).toBe(true);
   });
 
+  it("refreshes an open Setup tab when restore invalidates its previous result", () => {
+    expect(dbChangedKinds("workspace.restore", { setupRestoreId: "new" })).toEqual(["workspaces", "chats", "setup"]);
+  });
+
   it.each(["workspace.restore", "workspace.recover", "workspace.locate"])("publishes both workspace and chat state when %s can rebind folders", (op) => {
     expect(dbChangedKinds(op)).toEqual([
       "workspaces",

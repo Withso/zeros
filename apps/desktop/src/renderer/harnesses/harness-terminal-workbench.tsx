@@ -172,7 +172,7 @@ let pendingAttach: { resolve(): void; reject(error: Error): void } | null =
   null;
 const setupStates = new Map<
   string,
-  { state: "running" | "passed" | "failed" | "stopped"; log: string }
+  { state: "running" | "passed" | "failed" | "stopped" | null; log: string; setupRestoreId?: string }
 >();
 const setupRunCounts = new Map<string, number>();
 const pendingSetupRuns = new Map<
@@ -489,11 +489,11 @@ Object.assign(window, {
     pendingRun: () => pendingRuns.size > 0,
     setupSnapshot: (
       workspaceId: string,
-      state: "running" | "passed" | "failed" | "stopped",
+      state: "running" | "passed" | "failed" | "stopped" | null,
       log: string,
       notify = true,
     ) => {
-      setupStates.set(workspaceId, { state, log });
+      setupStates.set(workspaceId, { state, log, ...(state === null && { setupRestoreId: crypto.randomUUID() }) });
       if (notify)
         emit("DB_CHANGED", {
           kinds: ["setup", "workspaces"],

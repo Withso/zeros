@@ -1601,7 +1601,9 @@ export class RemoteHostBridge implements RemoteRouter {
 
   async restoreWorkspace(key: string): Promise<RemoteWorkspaceRestoreResult> {
     const target = workspaceTarget(key);
-    const result = await this.followed(target, "workspace.restore", {}, RemoteWorkspaceRestoreResultSchema);
+    const listed = await this.deps.commands.operations(target.hostId).catch(() => ({ ok: false }));
+    const includeSetup = ["workspace.restore", "workspace.setupInfo", "workspace.rerunSetup"].every(op => takesRevision(listed, op, 2));
+    const result = await this.followed(target, "workspace.restore", includeSetup ? { includeSetup: true } : {}, RemoteWorkspaceRestoreResultSchema);
     this.rows.restored(target.hostId, target.workspaceId, result.branch);
     return result;
   }

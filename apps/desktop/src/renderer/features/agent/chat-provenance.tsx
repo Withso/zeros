@@ -119,6 +119,7 @@ export type SetupRowState =
 export function setupRowState(summary: WorkspaceSetupSummary): SetupRowState {
   if (summary.hasCommand === null) return "unknown";
   if (!summary.hasCommand) return "not-configured";
+  if (summary.state == null) return "unknown";
   return summary.state === "running" ? "running" : "completed";
 }
 

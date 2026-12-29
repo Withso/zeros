@@ -25,7 +25,7 @@
 import type { PtyService } from "../pty/service";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { getWorkspaceById, updateWorkspace, listWorkspaces } from "./state";
+import { getWorkspaceById, getWorkspaceMeta, updateWorkspace, listWorkspaces, recordSetupStart, SETUP_RESTORE_KEY } from "./state";
 import type { SetupState } from "./types";
 import { buildSetupCommandEnv } from "./setup-hooks";
 import type {
@@ -397,11 +397,12 @@ export class SetupManager {
    *  ROWLESS trunk run has) and persisted on the workspace row when one exists.
    *  Nudges clients either way — the trunk's state changes matter to the Setup
    *  tab too, and DB_CHANGED is the tab's refresh signal. */
-  private setState(id: string, state: SetupState): void {
+  private setState(id: string, state: SetupState, resetRestore = false): void {
     const entry = this.entries.get(id);
     if (entry) entry.state = state;
     const workspace = getWorkspaceById(id);
-    if (workspace) updateWorkspace(id, { setupState: state });
+    if (workspace && resetRestore) recordSetupStart(id, () => updateWorkspace(id, { setupState: state }));
+    else if (workspace) updateWorkspace(id, { setupState: state });
     this.onChange(workspace ? id : null);
     if (state !== "running") {
       const waiters = this.settledWaiters.get(id);
@@ -451,11 +452,16 @@ export class SetupManager {
     workspaceId: string;
     command: string;
     target?: SetupTarget;
+    setupRestoreId?: string;
     /** Called once if this run PASSES (see SetupEntry.onPassed). */
     onPassed?: () => void;
   }): Promise<void> {
     const ws = getWorkspaceById(args.workspaceId);
     if (!ws && !args.target) return;
+    const pending = ws && ws.setupState == null && getWorkspaceMeta(ws.id, SETUP_RESTORE_KEY);
+    if (args.setupRestoreId && (!ws || ws.archivedAt != null || pending !== args.setupRestoreId ||
+        this.starting.has(ws.id) || this.entries.get(ws.id)?.state === "running")) return;
+    if (pending) this.notes.delete(args.workspaceId);
     const cwd = ws?.path ?? args.target!.cwd;
     const repoRoot = ws?.repoRoot ?? args.target!.repoRoot;
     const baseBranch = ws?.baseBranch ?? args.target!.baseBranch;
@@ -531,8 +537,8 @@ export class SetupManager {
         boundary,
         boundaryFinalized: false,
       });
-      this.setState(args.workspaceId, "running");
       try {
+        this.setState(args.workspaceId, "running", !!pending);
         this.pty.create({
           sessionId,
           resolvedCwd: cwd,
@@ -557,19 +563,23 @@ export class SetupManager {
           },
         });
       } catch (error) {
-        this.setState(args.workspaceId, "failed");
         const entry = this.entries.get(args.workspaceId)!;
         this.beginBoundaryRevocation(entry);
         try {
-          await this.finalizeBoundary(entry);
-        } catch (teardownError) {
-          throw new AggregateError(
-            [error, teardownError],
-            "setup spawn failed and containment teardown was not proven",
-          );
+          this.setState(args.workspaceId, "failed", !!pending);
+        } finally {
+          await this.finalizeBoundary(entry).catch((teardownError: unknown) => {
+            throw new AggregateError([error, teardownError], "setup spawn failed and containment teardown was not proven");
+          });
         }
         throw error;
       }
+    } catch (error) {
+      // Environment and boundary admission can fail before there is a PTY to report an exit.
+      if (pending && !flight.cancelled && getWorkspaceMeta(args.workspaceId, SETUP_RESTORE_KEY) === pending) {
+        this.setState(args.workspaceId, "failed", true);
+      }
+      throw error;
     } finally {
       if (this.starting.get(args.workspaceId) === flight) {
         this.starting.delete(args.workspaceId);
@@ -685,6 +695,9 @@ export class SetupManager {
    *  engine restart — the user can Rerun to repopulate). */
   info(workspaceId: string): SetupInfo {
     const ws = getWorkspaceById(workspaceId);
+    if (ws && ws.setupState == null && getWorkspaceMeta(ws.id, SETUP_RESTORE_KEY)) {
+      return { state: null, command: null, log: "", truncated: false };
+    }
     const entry = this.entries.get(workspaceId);
     return {
       state: ws ? (ws.setupState ?? null) : (entry?.state ?? null),
