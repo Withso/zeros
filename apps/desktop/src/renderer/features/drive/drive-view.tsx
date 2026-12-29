@@ -4,25 +4,31 @@ import { Files, FolderOpen, Search, SearchX, Upload, X } from "lucide-react";
 import { revealInFinder } from "../../platform/app";
 import { drive, type DriveFile, type DriveSource, type DriveUnavailable, type DriveUpload } from "../../platform/drive";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
-import { Button, IconButton, Input } from "../../shared/ui/primitives";
+import { Button, IconButton, Input, Switch } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import { ZerosSpinner } from "../../shared/ui/loading";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import type { Project } from "../../state/projects-store";
-import { loadMoreDriveFiles, refreshDrive, useDriveListing, useDriveSearch, type DriveListing } from "./drive-data";
+import { loadMoreDriveBin, loadMoreDriveFiles, refreshDrive, useDriveBin, useDriveListing, useDriveSearch, type DriveListing } from "./drive-data";
 import {
   answeredUploads,
+  deletionTitle,
   driveFileName,
   driveSize,
   fileCount,
+  groupDriveBin,
   groupDriveFiles,
   refusalText,
   unavailableText,
   uploadFailureText,
+  writerName,
 } from "./drive-model";
 import { DriveNameDialog } from "./drive-name-dialog";
-import { DriveFileRow, type DriveFileActions } from "./drive-row";
+import { DriveDeletionRow, DriveFileRow, type DriveFileActions } from "./drive-row";
+
+/** Deleting more than this at once is offered back as one. */
+const MANY_DELETED = 20;
 
 /** The project's files, for every agent and member. */
 export function DriveView({ project, active, onOpenFile }: {
@@ -55,12 +61,17 @@ function DriveFiles({ repoRoot, listing, active, onOpenFile }: {
   onOpenFile: (file: DriveFile) => void;
 }) {
   const [query, setQuery] = useState("");
+  const [showDeleted, setShowDeleted] = useState(false);
   const [adding, setAdding] = useState(0);
   const [asking, setAsking] = useState<DriveUpload[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const search = useDriveSearch(repoRoot, query.trim(), listing?.info.counter ?? 0, active);
+  const bin = useDriveBin(repoRoot, active);
   const searching = search.query !== "";
   const groups = useMemo(() => groupDriveFiles(listing?.files ?? [], Date.now()), [listing?.files]);
+  const deletions = useMemo(() => groupDriveBin(bin.data?.files ?? []), [bin.data]);
+  const many = deletions.find((entry) => entry.count > MANY_DELETED && Date.now() - entry.files[0]!.when < 86_400_000);
+
   /** The engine names a file after its last part, so an answer goes back to the file's own folder. */
   const upload = useCallback(async (batches: { folder?: string; sources: DriveSource[] }[]) => {
     const results: DriveUpload[] = [];
@@ -126,6 +137,7 @@ function DriveFiles({ repoRoot, listing, active, onOpenFile }: {
     files.map((file) => <DriveFileRow key={file.fileId} file={file} actions={actionsFor(file)} />);
 
   const empty = listing?.files.length === 0;
+  const untouched = empty && bin.data?.files.length === 0;
   const addButton = (
     <Button variant="secondary" loading={adding > 0} onClick={() => picker.current?.click()}>
       <Upload />
@@ -144,7 +156,7 @@ function DriveFiles({ repoRoot, listing, active, onOpenFile }: {
           event.target.value = "";
         }}
       />
-      {empty ? null : (
+      {untouched ? null : (
         <div className="mb-6 flex flex-wrap items-center gap-2">
           <div className="relative w-70 min-w-45 shrink">
             <Search className="text-fg3 pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2" aria-hidden />
@@ -168,6 +180,10 @@ function DriveFiles({ repoRoot, listing, active, onOpenFile }: {
             ) : null}
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-2">
+            <label className="text-fg2 mr-2 flex items-center gap-2 text-xs">
+              Deleted
+              <Switch checked={showDeleted} onCheckedChange={setShowDeleted} aria-label="Show deleted files" />
+            </label>
             {listing ? (
               <Button variant="ghost" className="text-fg2" onClick={() => void revealInFinder(listing.info.finder, { open: true })}>
                 <FolderOpen />
@@ -193,9 +209,33 @@ function DriveFiles({ repoRoot, listing, active, onOpenFile }: {
         ) : <EmptyState icon={SearchX} className="py-12">No files match “{search.query}”.</EmptyState>
       ) : !listing ? <DriveSkeleton /> : (
         <>
+          {many ? (
+            <MessageRow
+              className="mb-3"
+              actions={<Button variant="ghost" size="compact" onClick={() => void undoDeletion(many.groupId)}>Undo</Button>}
+            >
+              {writerName(many.files[0]!.who)} deleted {deletionTitle(many)}.
+            </MessageRow>
+          ) : null}
           <div className="flex flex-col">
+            {showDeleted && bin.data ? (
+              deletions.length ? (
+                <DriveSection label="Deleted" count={deletions.reduce((sum, entry) => sum + entry.count, 0)} hint="Kept for 30 days">
+                  {deletions.map((deletion) => (
+                    <DriveDeletionRow
+                      key={deletion.groupId}
+                      deletion={deletion}
+                      onRestore={() => void undoDeletion(deletion.groupId)}
+                    />
+                  ))}
+                  {bin.data.more ? (
+                    <ShowMore load={() => loadMoreDriveBin(repoRoot)} />
+                  ) : null}
+                </DriveSection>
+              ) : <p className="text-fg3 m-0 px-3 text-xs">No deleted files.</p>
+            ) : null}
             {empty ? (
-              <EmptyState icon={Files} title="No files yet" action={addButton} className="py-12">
+              <EmptyState icon={Files} title="No files yet" action={untouched ? addButton : undefined} className="py-12">
                 Drop files here to share them with every agent.
               </EmptyState>
             ) : null}
@@ -234,9 +274,10 @@ function DriveFiles({ repoRoot, listing, active, onOpenFile }: {
   );
 }
 
-function DriveSection({ label, count, busy = false, children }: {
+function DriveSection({ label, count, hint, busy = false, children }: {
   label: string;
   count: number;
+  hint?: string;
   busy?: boolean;
   children: ReactNode;
 }) {
@@ -246,6 +287,7 @@ function DriveSection({ label, count, busy = false, children }: {
         <span className="text-fg1 text-sm font-medium">{label}</span>
         {busy ? <ZerosSpinner size={12} label="Searching" className="self-center" />
           : <span className="text-fg2 text-xs tabular-nums">{count}</span>}
+        {hint ? <span className="text-fg3 ml-auto text-xs">{hint}</span> : null}
       </div>
       {children}
     </section>

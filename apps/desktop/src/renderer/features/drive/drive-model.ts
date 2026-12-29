@@ -56,6 +56,31 @@ export function mergeDriveChanges(listed: readonly DriveFile[], changed: readonl
   return [...changed.filter((file) => !file.groupId), ...listed.filter((file) => !ids.has(file.fileId))];
 }
 
+export interface DriveDeletion {
+  groupId: string;
+  /** All it deleted, more than the listed files when they run over a page. */
+  count: number;
+  files: DriveFile[];
+}
+
+export function groupDriveBin(files: readonly DriveFile[]): DriveDeletion[] {
+  const groups = new Map<string, DriveFile[]>();
+  for (const file of files) {
+    const group = groups.get(file.groupId!);
+    if (group) group.push(file);
+    else groups.set(file.groupId!, [file]);
+  }
+  return [...groups].map(([groupId, entries]) => ({
+    groupId,
+    count: entries[0]!.groupCount ?? entries.length,
+    files: entries,
+  }));
+}
+
+export function deletionTitle(deletion: DriveDeletion): string {
+  return deletion.count === 1 ? driveFileName(deletion.files[0]!.path) : fileCount(deletion.count);
+}
+
 const REFUSALS: Record<DriveCode, string> = {
   key: "looks like it holds a key or password",
   size: "is over 100 MB",

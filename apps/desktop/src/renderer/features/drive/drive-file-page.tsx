@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { CodeView, type CodeViewItem } from "@pierre/diffs/react";
-import { FileX2, FolderOpen } from "lucide-react";
+import { FileX2, FolderOpen, RotateCcw } from "lucide-react";
 
 import { revealInFinder } from "../../platform/app";
-import { drive, type DriveFile, type DrivePreview } from "../../platform/drive";
+import { drive, type DriveFile, type DrivePreview, type DriveVersion } from "../../platform/drive";
+import { cn } from "../../shared/ui/cn";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { Button, IconButton, Tooltip } from "../../shared/ui/primitives";
+import { toast } from "../../shared/ui/primitives/elements";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
+import { SegmentedControl } from "../../shared/ui/primitives/segmented-control";
 import { SideDrawer, SideDrawerHeader } from "../../shared/ui/primitives/side-drawer";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { useCodeFontRevision } from "../../shared/theme/code-font";
@@ -16,12 +19,21 @@ import { useChats, useWorkspaceDispatch } from "../../state/store";
 import { FileMediaPreview } from "../../shell/workbench/tabs/file-media-preview";
 import { MarkdownPreview } from "../../shell/workbench/tabs/markdown-preview";
 import { ReviewTextLink } from "../../shell/workbench/tabs/review-shared-components";
-import { useDriveListing, useDrivePreview } from "./drive-data";
-import { driveFileFolder, driveFileName, driveSize } from "./drive-model";
+import { formatCompactAge } from "../agent/format-age";
+import { DiffHoverPreview } from "../agent/renderers/diff-hover-preview";
+import { buildUnifiedDiffPatch } from "../agent/renderers/tool-edit";
+import {
+  loadOlderDriveVersions,
+  refreshDrive,
+  useDriveHistory,
+  useDriveListing,
+  useDrivePreview,
+} from "./drive-data";
+import { driveFileFolder, driveFileName, driveSize, writerName } from "./drive-model";
 import type { DriveFileRef } from "./drive-open";
 import { DriveWriterLabel } from "./drive-row";
 
-/** One Drive file over the project page. */
+/** One Drive file over the project page, with its older versions beside it. */
 export function DriveFilePage({ repoRoot, file, active, onClose }: {
   repoRoot: string;
   file: DriveFileRef | null;
@@ -51,11 +63,40 @@ function DriveFileContent({ repoRoot, opened, active }: { repoRoot: string; open
   const ready = listing?.available ? listing : null;
   const listed: DriveFile | undefined = ready?.files.find((entry) => entry.fileId === opened.fileId);
   const file: DriveFileRef = listed ?? opened;
-  const preview = useDrivePreview(file.versionId);
+  const history = useDriveHistory(file);
+  const versions = history.data?.versions ?? [];
+  const [picked, setPicked] = useState<string | null>(null);
+  const [view, setView] = useState<"file" | "changes">("file");
+  const index = Math.max(0, versions.findIndex((version) => version.versionId === picked));
+  const version = versions[index] as DriveVersion | undefined;
+  const before = versions[index + 1] as DriveVersion | undefined;
+  const versionId = version?.versionId ?? file.versionId;
+  const older = index > 0;
+  const preview = useDrivePreview(versionId);
+  const previous = useDrivePreview(view === "changes" && before ? before.versionId : null);
   const chats = useChats();
-  const chat = chats.find((entry) => entry.id === listed?.chatId);
+  const shown = version ?? listed;
+  const chat = chats.find((entry) => entry.id === shown?.chatId);
   const dispatch = useWorkspaceDispatch();
+  const comparable = preview.data?.kind === "text" && !!before;
+  const comparing = view === "changes" && comparable;
+  const [restoring, setRestoring] = useState(false);
+  const versionList = useRef<HTMLElement>(null);
   const [mediaActions, setMediaActions] = useState<HTMLElement | null>(null);
+  const restore = async (target: string) => {
+    if (restoring) return;
+    setRestoring(true);
+    const answer = await drive.restore({ versionId: target });
+    setRestoring(false);
+    if (!answer.available) {
+      toast.error("Couldn’t restore this version.");
+      return;
+    }
+    setPicked(null);
+    refreshDrive(repoRoot);
+    // The pressed Restore is gone; without a new place, Escape would no longer close the file.
+    versionList.current?.querySelector("button")?.focus({ preventScroll: true });
+  };
   const folder = driveFileFolder(file.path);
   return (
     <>
@@ -73,7 +114,7 @@ function DriveFileContent({ repoRoot, opened, active }: { repoRoot: string; open
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="text-fg2 border-border1 flex h-10 shrink-0 items-center gap-2 border-b pr-3 pl-4 text-xs">
-            {listed ? <DriveWriterLabel who={listed.who} /> : null}
+            {shown ? <DriveWriterLabel who={shown.who} /> : null}
             {chat ? (
               <ReviewTextLink
                 onClick={() => dispatch({ type: "OPEN_WORKSPACE", folder: chat.folder ?? repoRoot, repoRoot, chatId: chat.id })}
@@ -81,29 +122,148 @@ function DriveFileContent({ repoRoot, opened, active }: { repoRoot: string; open
                 {chat.title}
               </ReviewTextLink>
             ) : null}
-            {listed ? (
+            {shown ? (
               <span className="text-fg3 min-w-0 truncate tabular-nums">
-                {new Date(listed.when).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                {" · "}{driveSize(listed.bytes)}
+                {new Date(shown.when).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                {" · "}{driveSize(shown.bytes)}
               </span>
             ) : null}
             <span className="ml-auto flex shrink-0 items-center gap-2">
               <span ref={setMediaActions} className="contents" />
+              {comparable ? (
+                <SegmentedControl
+                  aria-label="Show"
+                  value={view}
+                  onValueChange={setView}
+                  options={[{ value: "file", label: "File" }, { value: "changes", label: "Changes" }]}
+                />
+              ) : null}
+              {older ? (
+                <Button size="compact" disabled={restoring} onClick={() => void restore(versionId)}>Restore</Button>
+              ) : null}
             </span>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {preview.data ? (
-              <DrivePreviewBody key={file.versionId} preview={preview.data} active={active} actions={mediaActions} />
+              comparing ? (
+                previous.data ? (
+                  <DiffHoverPreview
+                    embedded
+                    path={file.path}
+                    patch={buildUnifiedDiffPatch(file.path, previous.data.content ?? "", preview.data.content ?? "")}
+                  />
+                ) : <PreviewSkeleton />
+              ) : <DrivePreviewBody key={versionId} preview={preview.data} active={active} actions={mediaActions} />
             ) : preview.error ? (
               <MessageRow tone="error" actions={<Button variant="ghost" size="compact" onClick={preview.refresh}>Retry</Button>}>
-                Couldn’t open this file.
+                Couldn’t open this version.
               </MessageRow>
             ) : <PreviewSkeleton />}
           </div>
         </div>
+        <DriveHistory
+          listRef={versionList}
+          fileId={file.fileId}
+          versions={versions}
+          more={history.data?.before != null}
+          failed={!history.data && !!history.error}
+          onRetry={history.refresh}
+          shown={versionId}
+          titles={useMemo(() => new Map(chats.map((entry) => [entry.id, entry.title])), [chats])}
+          onPick={setPicked}
+          onRestore={(target) => void restore(target)}
+        />
       </div>
     </>
   );
+}
+
+function DriveHistory({ listRef, fileId, versions, more, failed, onRetry, shown, titles, onPick, onRestore }: {
+  fileId: string;
+  versions: DriveVersion[];
+  more: boolean;
+  failed: boolean;
+  onRetry: () => void;
+  shown: string;
+  titles: ReadonlyMap<string, string>;
+  onPick: (versionId: string) => void;
+  onRestore: (versionId: string) => void;
+  listRef: Ref<HTMLElement>;
+}) {
+  const contributors = versions[0]?.contributors ?? [];
+  return (
+    <aside ref={listRef} className="border-border1 flex w-72 shrink-0 flex-col overflow-y-auto border-l" aria-label="History">
+      {contributors.length > 1 ? (
+        <section className="flex flex-col px-1.5 pt-1.5">
+          <h3 className="text-fg3 text-3xxs m-0 flex h-7 items-center px-2 font-medium">Added by</h3>
+          {contributors.map((entry) => (
+            <div key={`${entry.who}:${entry.chatId}`} className="text-fg2 flex h-7 items-center gap-2 px-2 text-xs">
+              <DriveWriterLabel who={entry.who} className="shrink-0" />
+              <span className="text-fg3 min-w-0 truncate">{entry.chatId ? titles.get(entry.chatId) : null}</span>
+              <span className="text-fg3 ml-auto shrink-0 tabular-nums">{driveSize(entry.bytes)}</span>
+            </div>
+          ))}
+        </section>
+      ) : null}
+      <section className="flex flex-col px-1.5 py-1.5">
+        <h3 className="text-fg3 text-3xxs m-0 flex h-7 items-center px-2 font-medium">Versions</h3>
+        {failed ? (
+          <MessageRow tone="error" actions={<Button variant="ghost" size="compact" onClick={onRetry}>Retry</Button>}>
+            Couldn’t load versions.
+          </MessageRow>
+        ) : null}
+        {versions.map((version, index) => {
+          const chosen = version.versionId === shown;
+          return (
+            <div key={version.versionId} className="group/version relative">
+              <Button
+                variant="ghost"
+                aria-current={chosen || undefined}
+                onClick={() => onPick(version.versionId)}
+                className={cn("h-8 w-full justify-start gap-2 px-2 font-normal", chosen && "bg-selected-bg")}
+              >
+                <DriveWriterLabel who={version.who} className="shrink-0" />
+                <span className="text-fg3 min-w-0 truncate">{versionNote(version, titles)}</span>
+                <span className="text-fg3 ml-auto shrink-0 tabular-nums">
+                  {index === 0 ? "Now" : formatCompactAge(version.when)}
+                </span>
+              </Button>
+              {index > 0 && version.kind !== "deleted" ? (
+                <span className={cn("pointer-events-none absolute inset-y-0 right-1 flex items-center rounded-md pl-1 opacity-0 group-hover/version:opacity-100 focus-within:opacity-100", chosen ? "bg-selected-bg" : "bg-bg1-hover")}>
+                  <Tooltip label="Restore">
+                    <IconButton
+                      size="compact"
+                      className="pointer-events-auto"
+                      label={`Restore the version by ${writerName(version.who)}`}
+                      onClick={() => onRestore(version.versionId)}
+                    >
+                      <RotateCcw />
+                    </IconButton>
+                  </Tooltip>
+                </span>
+              ) : null}
+            </div>
+          );
+        })}
+        {more ? (
+          <Button
+            variant="ghost"
+            className="text-fg2 justify-start px-2 font-normal"
+            onClick={() => void loadOlderDriveVersions(fileId).catch(() => toast.error("Couldn’t load older versions."))}
+          >
+            Show more
+          </Button>
+        ) : null}
+      </section>
+    </aside>
+  );
+}
+
+function versionNote(version: DriveVersion, titles: ReadonlyMap<string, string>): string {
+  if (version.kind === "restored") return "Restored";
+  if (version.kind === "deleted") return "Deleted";
+  if (version.kind === "merged") return "Combined";
+  return (version.chatId && titles.get(version.chatId)) || (version.number === 1 ? "Created" : "");
 }
 
 function DrivePreviewBody({ preview, active, actions }: {

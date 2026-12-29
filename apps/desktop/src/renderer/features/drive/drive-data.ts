@@ -7,6 +7,7 @@ import {
   type DrivePreview,
   type DriveReply,
   type DriveUnavailable,
+  type DriveVersion,
 } from "../../platform/drive";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useCachedRead } from "../../state/use-cached-read";
@@ -27,6 +28,8 @@ interface DriveFiles {
 
 const listings = new KeyedAsyncCache<DriveListing | DriveUnavailable>(32);
 const searches = new KeyedAsyncCache<DriveFiles>(16);
+const bins = new KeyedAsyncCache<DriveFiles>(32);
+const histories = new KeyedAsyncCache<{ versions: DriveVersion[]; before: number | null }>(32);
 /** A version never changes, so its content is read once. */
 const previews = new KeyedAsyncCache<DrivePreview>(24);
 
@@ -67,6 +70,7 @@ export function useDriveListing(repoRoot: string, active: boolean) {
 
 export function refreshDrive(repoRoot: string): void {
   listings.invalidate(repoRoot);
+  bins.invalidate(repoRoot);
   for (const key of searches.keys()) if ((JSON.parse(key) as string[])[0] === repoRoot) searches.invalidate(key);
 }
 
@@ -137,6 +141,44 @@ export function useDriveSearch(repoRoot: string, query: string, revision: number
   const named = new Set(names.data?.files.map((file) => file.fileId));
   const lines = hits.key === key ? hits.files.filter((file) => !named.has(file.fileId)) : [];
   return { ...names, query: settled, lines, searching: hits.key !== key || hits.searching };
+}
+
+export function useDriveBin(repoRoot: string, active: boolean) {
+  return useCachedRead(bins, repoRoot, async () => {
+    const { files, more } = confirmed(await drive.bin({ repoRoot, page: 0 }));
+    return { files, more };
+  }, { enabled: active });
+}
+
+export async function loadMoreDriveBin(repoRoot: string): Promise<void> {
+  const last = bins.getSnapshot(repoRoot).data;
+  if (!last?.more) return;
+  const page = confirmed(await drive.bin({ repoRoot, page: Math.floor(last.files.length / DRIVE_PAGE) }));
+  const shown = new Set(last.files.map((file) => file.fileId));
+  bins.patchData(repoRoot, {
+    files: [...last.files, ...page.files.filter((file) => !shown.has(file.fileId))],
+    more: page.more,
+  });
+}
+
+export function useDriveHistory(file: Pick<DriveFile, "fileId" | "versionId">) {
+  const read = useCachedRead(histories, file.fileId, async () => {
+    const { versions, before } = confirmed(await drive.history({ fileId: file.fileId }));
+    return { versions, before };
+  });
+  // The listed file moved on: its history did too.
+  useEffect(() => {
+    if (read.data && read.data.versions[0]?.versionId !== file.versionId) histories.invalidate(file.fileId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new version is the only reason to read again
+  }, [file.fileId, file.versionId]);
+  return read;
+}
+
+export async function loadOlderDriveVersions(fileId: string): Promise<void> {
+  const last = histories.getSnapshot(fileId).data;
+  if (!last || last.before === null) return;
+  const older = confirmed(await drive.history({ fileId, before: last.before }));
+  histories.patchData(fileId, { versions: [...last.versions, ...older.versions], before: older.before });
 }
 
 export function useDrivePreview(versionId: string | null) {

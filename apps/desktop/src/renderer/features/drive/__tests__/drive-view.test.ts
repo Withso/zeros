@@ -14,7 +14,7 @@ HTMLElement.prototype.checkVisibility ??= () => true;
 const engine = vi.hoisted(() => {
   const answer = () => vi.fn();
   return {
-    get: answer(), list: answer(), search: answer(), changes: answer(), upload: answer(), delete: answer(), undoDelete: answer(), export: answer(),
+    get: answer(), list: answer(), search: answer(), bin: answer(), changes: answer(), upload: answer(), delete: answer(), undoDelete: answer(), export: answer(),
     changed: new Set<() => void>(),
   };
 });
@@ -63,6 +63,7 @@ beforeEach(async () => {
   engine.changed.clear();
   engine.get.mockResolvedValue(info);
   engine.list.mockResolvedValue(listed([file("a.md")]));
+  engine.bin.mockResolvedValue({ available: true, files: [], more: false });
   engine.changes.mockResolvedValue({ available: true, files: [], more: false, next: 1, reset: false });
   engine.search.mockResolvedValue({ available: true, files: [], after: null });
   ({ DriveView } = await import("../drive-view"));
@@ -160,6 +161,29 @@ describe("adding files", () => {
     await act(async () => wait.settle({ available: false, reason: "full" }));
     expect(button("Upload").getAttribute("aria-busy")).toBeNull();
     expect(toast.error).toHaveBeenCalledWith("Couldn’t add the files", { description: "The Drive holds up to 10,000 files." });
+  });
+});
+
+describe("deleted files", () => {
+  const gone = (path: string, groupId: string, groupCount: number, age = 0) =>
+    file(path, { groupId, groupCount, when: Date.now() - age, who: "codex" });
+
+  it("offers many files deleted at once back as one, for a day", async () => {
+    engine.undoDelete.mockResolvedValue({ available: true });
+    engine.bin.mockResolvedValue({ available: true, files: [gone("run-1.csv", "many", 34), gone("old.csv", "old", 40, 2 * 86_400_000)], more: false });
+    await show();
+    expect(host.textContent).toContain("Codex deleted 34 files.");
+    expect(host.textContent).not.toContain("40 files");
+    await act(async () => button("Undo").click());
+    expect(engine.undoDelete).toHaveBeenCalledWith({ groupId: "many" });
+  });
+
+  it("lists them only when asked, one entry for each deletion", async () => {
+    engine.bin.mockResolvedValue({ available: true, files: [gone("plan.md", "one", 1), gone("run-1.csv", "two", 2), gone("run-2.csv", "two", 2)], more: false });
+    await show();
+    expect(host.querySelector("[data-drive-deletion]")).toBeNull();
+    await act(async () => host.querySelector<HTMLElement>("[role=switch]")!.click());
+    expect([...host.querySelectorAll("[data-drive-deletion]")].map((row) => row.querySelector("span")!.textContent)).toEqual(["plan.md", "2 files"]);
   });
 });
 

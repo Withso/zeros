@@ -5,7 +5,7 @@ import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
 import "./isolated-editor-drafts";
 import { createRoot } from "react-dom/client";
-import type { DriveFile, DriveOperations, DrivePreview, DriveUpload } from "../platform/drive";
+import type { DriveFile, DriveOperations, DrivePreview, DriveUpload, DriveVersion } from "../platform/drive";
 import type { Workspace } from "../platform/git";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import type { SessionsActions } from "../features/agent/sessions-context";
@@ -53,25 +53,58 @@ const files = [
   file("research/trip-prices.csv", 91_300, 9 * DAY, "codex", 4, "lisbon"),
   file("Brand guide.pdf", 4_800_000, 12 * DAY, "person"),
 ];
+const deleted = (path: string, bytes: number, age: number, who: string, groupId: string, groupCount = 1): DriveFile =>
+  ({ ...file(path, bytes, age, who), groupId, groupCount, until: now - age + 30 * DAY });
+const bin = [
+  ...(scene === "many" ? [deleted("results/run-01.csv", 612_000, 12 * MIN, "codex", "many", 34)] : []),
+  deleted("notes/old-plan.md", 5_100, 2 * DAY, "person", "one"),
+  deleted("results/sign-up-test-draft.csv", 44_900, 8 * DAY, "codex", "two"),
+];
 const all = [...pinned, ...files];
 const refusal = ["cloud", "organization", "remote"].find((reason) => reason === scene);
 
-const memory = `# Memory
-
-What every agent should know about Lantern.
-
-- The app is called Lantern. Its first name was Compass.
-- Prices are compared in euros. The price list is \`research/trip-prices.csv\`.
-- Sign-up asks for an email address only. Name and home airport come later.
-- The map tiles are cached for seven days, so a new style shows up late.
-- Test the sign-up on a small window first. That is where it broke twice.
-`;
+const memory = (lines: string[]) => `# Memory\n\nWhat every agent should know about Lantern.\n\n${lines.map((line) => `- ${line}`).join("\n")}\n`;
+const facts = [
+  "The app is called Lantern. Its first name was Compass.",
+  "Prices are compared in euros. The price list is `research/trip-prices.csv`.",
+  "Sign-up asks for an email address only. Name and home airport come later.",
+  "The map tiles are cached for seven days, so a new style shows up late.",
+  "Test the sign-up on a small window first. That is where it broke twice.",
+];
+const memories = [
+  facts,
+  facts.slice(0, 4),
+  [facts[0]!, facts[1]!, "Sign-up asks for a name and an email address.", facts[3]!],
+  [facts[0]!, facts[1]!, "Sign-up asks for a name and an email address."],
+  [facts[0]!, "Prices are compared in dollars."],
+  ["The app is called Compass."],
+].map(memory);
+const version = (id: string, number: number, kind: DriveVersion["kind"], bytes: number, age: number, who: string, chat?: string): DriveVersion =>
+  ({ versionId: id, number, kind, bytes, when: now - age, who, chatId: chat ? `chat-ws-${chat}` : null });
+const histories: Record<string, DriveVersion[]> = {
+  "file:MEMORY.md": [
+    version("version:MEMORY.md", 6, "saved", memories[0]!.length, 24 * MIN, "claude", "oslo"),
+    version("memory-5", 5, "saved", memories[1]!.length, 3 * HOUR, "codex", "lisbon"),
+    version("memory-4", 4, "saved", memories[2]!.length, DAY, "claude", "kyoto"),
+    version("memory-3", 3, "saved", memories[3]!.length, 2 * DAY, "person"),
+    version("memory-2", 2, "saved", memories[4]!.length, 5 * DAY, "cursor", "oslo"),
+    version("memory-1", 1, "saved", memories[5]!.length, 12 * DAY, "claude", "lisbon"),
+  ],
+  "file:logs/price-checks.log": [
+    { ...version("version:logs/price-checks.log", 3, "added", 1_240, 5 * HOUR, "claude", "lisbon"), contributors: [
+      { who: "claude", chatId: "chat-ws-lisbon", bytes: 760 }, { who: "codex", chatId: "chat-ws-kyoto", bytes: 410 }, { who: "person", chatId: null, bytes: 70 }] },
+    version("log-2", 2, "saved", 640, DAY, "codex", "kyoto"),
+    version("log-1", 1, "saved", 210, 3 * DAY, "claude", "lisbon"),
+  ],
+  "file:pictures/sign-up-dark.png": [version("version:pictures/sign-up-dark.png", 1, "saved", 1_340_000, DAY + 2 * HOUR, "cursor", "oslo")],
+};
 const log = Array.from({ length: 14 }, (_, index) =>
   `2026-12-${String(16 + index).padStart(2, "0")} 08:00  ${["Lisbon", "Oslo", "Kyoto"][index % 3]}  ${212 + index * 7} EUR  ${index % 4 ? "unchanged" : "changed"}`).join("\n") + "\n";
 function preview(versionId: string): DrivePreview {
+  const at = histories["file:MEMORY.md"]!.findIndex((entry) => entry.versionId === versionId);
   const text = (path: string, content: string): DrivePreview => ({ kind: "text", path, versionId, content, bytes: content.length, media: { mimeType: "text/plain", version: "1" } });
-  if (versionId === "version:MEMORY.md") return text("MEMORY.md", memory);
-  if (versionId.endsWith(".log")) return text("logs/price-checks.log", log);
+  if (at >= 0) return text("MEMORY.md", memories[at]!);
+  if (versionId.startsWith("log-") || versionId.endsWith(".log")) return text("logs/price-checks.log", log.slice(0, versionId === "log-2" ? 400 : undefined));
   if (versionId.endsWith(".png")) return { kind: "image", path: versionId.slice(8), versionId, bytes: 1_340_000, media: { mimeType: "image/png", version: "1" } };
   return versionId.endsWith(".pdf") ? { kind: "binary", path: "Brand guide.pdf", versionId, bytes: 1, media: { mimeType: "application/pdf", version: "1" } }
     : text(versionId.slice(8), "Lantern\n");
@@ -114,9 +147,12 @@ const driveAnswers: Answers = {
     current: all.reduce((sum, entry) => sum + entry.bytes, 0), history: 0, bin: 0, counter: 1 }),
   "drive.list": listFiles,
   "drive.search": ({ search }) => ({ files: listFiles({ search }).lines ?? [], after: null }),
+  "drive.bin": () => ({ files: scene === "empty" ? [] : bin, more: false }),
   "drive.changes": () => ({ files: [], more: false, next: 1, reset: false }),
   "drive.upload": () => ({ results: uploads }),
   "drive.delete": () => ({ groupId: "deleted", count: 1, skipped: [] }),
+  "drive.history": ({ fileId }) => ({ versions: histories[fileId] ?? [version(`version:${fileId.slice(5)}`, 1, "saved", 1, HOUR, "person")], before: null }),
+  "drive.restore": () => ({ file: pinned[0]! }),
   "drive.undoDelete": () => ({ count: 1, besideCount: 0, beside: [] }),
   "drive.read": ({ versionId }) => preview(versionId),
 };

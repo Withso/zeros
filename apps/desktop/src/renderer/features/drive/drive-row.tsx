@@ -1,4 +1,4 @@
-import { CircleUser, Download, FolderOpen, MoreHorizontal, Trash2 } from "lucide-react";
+import { CircleUser, Download, Files, FolderOpen, MoreHorizontal, RotateCcw, Trash2 } from "lucide-react";
 
 import type { DriveFile } from "../../platform/drive";
 import { cn } from "../../shared/ui/cn";
@@ -15,10 +15,11 @@ import {
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { AgentIcon } from "../agent/agent-icon";
 import { FileTypeIcon } from "../agent/composer-editor/file-type-icon";
 import { formatCompactAge } from "../agent/format-age";
-import { driveFileFolder, driveFileName, driveSize, writerName } from "./drive-model";
+import { deletionTitle, driveFileFolder, driveFileName, driveSize, writerName, type DriveDeletion } from "./drive-model";
 
 const ROW =
   "flex min-w-0 cursor-pointer items-center gap-3 rounded-md px-3 py-2 transition-colors duration-fast select-none";
@@ -39,11 +40,11 @@ export function DriveWriterLabel({ who, className }: { who: string; className?: 
   );
 }
 
-function RowDetails({ who, bytes, when }: { who: string; bytes: number; when: number }) {
+function RowDetails({ who, bytes, when }: { who: string; bytes?: number; when: number }) {
   return (
     <span className="text-fg2 ml-auto flex shrink-0 items-center gap-4 text-xs tabular-nums">
       <DriveWriterLabel who={who} className="w-24 @max-xl/drive:w-auto @max-xl/drive:[&>span]:sr-only" />
-      <span className="w-14 text-right @max-md/drive:hidden">{driveSize(bytes)}</span>
+      <span className="w-14 text-right @max-md/drive:hidden">{bytes === undefined ? null : driveSize(bytes)}</span>
       <time dateTime={new Date(when).toISOString()} title={new Date(when).toLocaleString()} className="w-8 text-right">
         {formatCompactAge(when)}
       </time>
@@ -117,6 +118,39 @@ export function DriveFileRow({ file, actions }: { file: DriveFile; actions: Driv
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
+      </span>
+    </div>
+  );
+}
+
+export function DriveDeletionRow({ deletion, onRestore }: {
+  deletion: DriveDeletion;
+  onRestore: () => void;
+}) {
+  const title = deletionTitle(deletion);
+  const [first] = deletion.files;
+  const one = deletion.count === 1;
+  const folder = one ? driveFileFolder(first!.path) : "";
+  return (
+    <div className="group/drive-row relative" data-drive-deletion={deletion.groupId}>
+      <div className={cn(ROW, "cursor-default group-hover/drive-row:bg-bg2")}>
+        {one ? <FileTypeIcon name={first!.path} /> : <Files className="text-fg3 size-3.5 shrink-0" aria-hidden />}
+        <span className="flex min-w-0 items-baseline gap-3">
+          <span className="text-fg2 min-w-0 truncate text-sm font-medium">{title}</span>
+          {folder ? <span className="text-fg3 min-w-0 shrink-2 truncate text-xs">{folder}</span> : null}
+        </span>
+        <RowDetails
+          who={first!.who}
+          bytes={one ? first!.bytes : undefined}
+          when={first!.when}
+        />
+      </div>
+      <span className={ROW_ACTION}>
+        <Tooltip label="Restore">
+          <IconButton size="compact" className="pointer-events-auto" label={`Restore ${title}`} onClick={onRestore}>
+            <RotateCcw />
+          </IconButton>
+        </Tooltip>
       </span>
     </div>
   );

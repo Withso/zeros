@@ -29,8 +29,17 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "Memory", exact: true })).toBeVisible();
 
+  const history = page.getByRole("complementary", { name: "History" });
+  await history.getByRole("button", { name: /Offline maps/ }).click();
+  await page.getByRole("radio", { name: "Changes" }).click();
+  await expect(page.getByText("The map tiles are cached for seven days")).toBeVisible();
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  await expect.poll(() => requests("drive.restore")).toEqual([{ op: "drive.restore", params: { versionId: "memory-4" } }]);
+
+  await expect(history.getByRole("button", { name: /Now/ })).toBeFocused();
+
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("heading", { name: "Memory", exact: true })).toHaveCount(0);
+  await expect(history).toHaveCount(0);
   await expect(row("MEMORY.md")).toBeFocused();
   check("a file opens and closes from the keyboard, back on its row", true);
 
@@ -43,7 +52,11 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await expect(search).toHaveValue("");
   await expect(row("AGENTS.md")).toBeVisible();
 
-  check("search finds names and lines, and Escape clears it", true);
+  await page.getByRole("switch", { name: "Show deleted files" }).click();
+  await page.locator('[data-drive-deletion="one"]').hover();
+  await page.getByRole("button", { name: "Restore old-plan.md" }).click();
+  await expect.poll(() => requests("drive.undoDelete")).toEqual([{ op: "drive.undoDelete", params: { groupId: "one" } }]);
+  check("search and the deleted files work in the list", true);
 
   await open("scene=exists");
   await page.locator("[data-drive-view] input[type=file]").setInputFiles([{ name: "launch-plan.md", mimeType: "text/plain", buffer: Buffer.from("x") }]);

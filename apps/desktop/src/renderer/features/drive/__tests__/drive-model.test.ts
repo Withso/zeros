@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { DriveFile } from "../../../platform/drive";
 import {
   answeredUploads,
+  deletionTitle,
   driveSize,
+  groupDriveBin,
   groupDriveFiles,
   mergeDriveChanges,
   refusalText,
@@ -45,6 +47,20 @@ describe("the list", () => {
     expect(["person", "app", "claude", "someone-new"].map(writerName)).toEqual(["You", "Zeros", "Claude", "Agent"]);
     expect(driveSize(640)).toBe("640 B");
     expect(driveSize(48_200)).toBe("48 KB");
+  });
+});
+
+describe("the bin", () => {
+  it("keeps one entry for each deletion, with its whole count", () => {
+    const groups = groupDriveBin([
+      file("run-1.csv", 0, { groupId: "many", groupCount: 34 }),
+      file("run-2.csv", 0, { groupId: "many", groupCount: 34 }),
+      file("notes/plan.md", DAY, { groupId: "one", groupCount: 1 }),
+    ]);
+    expect(groups.map((group) => [group.groupId, group.count, deletionTitle(group)])).toEqual([
+      ["many", 34, "34 files"],
+      ["one", 1, "plan.md"],
+    ]);
   });
 });
 
