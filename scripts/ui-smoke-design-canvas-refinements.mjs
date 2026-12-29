@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { beginDesignSourceRefresh, designFrameElementBox, editLayer, openHomeLayers, closeLayersCard, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
+import { beginDesignSourceRefresh, designFrameElementBox, selectForGesture, editLayer, openHomeLayers, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 import { runDesignSavedEditingSmoke } from "./ui-smoke-design-saved-editing.mjs";
 import { runDesignNestingSmoke } from "./ui-smoke-design-nesting.mjs";
 import { runDesignCopySmoke } from "./ui-smoke-design-copy.mjs";
@@ -28,15 +28,6 @@ async function openCanvasFixture(page, query = "layoutGestures") {
       '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
     ),
   ).toHaveCount(1);
-}
-
-// At this camera the floating Layers card covers the frame label and
-// several drag handles. Put it away before taking any pointer measurements.
-async function selectForGesture(page, id, other) {
-  await openHomeLayers(page);
-  await editLayer(page, page.locator(`[data-design-layer-id="${id}"]`));
-  if (other) await page.locator(`[data-design-layer-id="${other}"]`).click({ modifiers: ["Shift"] });
-  await closeLayersCard(page);
 }
 
 const canvasWrites = (page) =>
@@ -1323,14 +1314,12 @@ export async function runDesignRelativePinnedMovementSmoke({ page, check }) {
     await page.evaluate(async (direction) => {
       const { designFrameRuntime } = await import("/apps/desktop/src/renderer/platform/bridge/design-frame-runtime.ts");
       const { updateDesignNodeStylesCached } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
-      for (const [nodeId, styles] of [["home-hero", { direction }], ["home-heading", { position: "relative", left: "auto", right: "10px" }], ["home-copy", { position: "relative", left: "auto", right: "10px" }]]) {
+      for (const [nodeId, styles] of [["home-hero", { direction, display: "block" }], ["home-heading", { position: "relative", left: "auto", right: "10px" }], ["home-copy", { position: "relative", left: "auto", right: "10px" }]]) {
         await updateDesignNodeStylesCached("ws_design_harness", { frame: "home.html", sourceVersion: designFrameRuntime("ws_design_harness", "home.html").sourceVersion, nodeId, styles });
       }
     }, direction);
     for (const grouped of [false, true]) {
-      await openHomeLayers(page);
-      await page.locator('[data-design-layer-id="home-heading"]').click();
-      if (grouped) await page.locator('[data-design-layer-id="home-copy"]').click({ modifiers: ["Shift"] });
+      await selectForGesture(page, "home-heading", grouped ? "home-copy" : undefined);
       await page.getByLabel("Design canvas", { exact: true }).focus();
       const ids = grouped ? ["home-heading", "home-copy"] : ["home-heading"];
       const read = () => page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]').locator("body").evaluate((body, ids) => ids.map((id) => {
@@ -1356,8 +1345,9 @@ export async function runDesignCompletedNudgeRuntimeSmoke({ page, check }) {
     await openCanvasFixture(page, "layoutGestures&coldFoundation");
     // Start on the fixture's resolved page: a synthetic page_1 makes layer
     // selection refuse before any gesture exists, vacuously passing zero.
-    await selectForGesture(page, "home-heading");
-    await expect(page.locator('[data-design-element-overlay="home-heading"][data-design-selected-element]')).toHaveCount(1);
+    // Arrows reorder children of a flex row. Nudge its free parent for
+    // the transient style preview whose acknowledgement we hold here.
+    await selectForGesture(page, "home-hero");
     await page.getByLabel("Design canvas", { exact: true }).focus();
     await expect(page.getByLabel("Design canvas", { exact: true })).toBeFocused();
     await page.evaluate(async () => {
@@ -1406,7 +1396,7 @@ export async function runDesignCompletedNudgeRuntimeSmoke({ page, check }) {
       const state = useDesignRuntimeStore.getState();
       const snapshot = state.byWorkspace[workspaceId].frames[file].snapshot;
       const folder = state.byWorkspace[workspaceId].folder;
-      if (action === "same-selection") useDesignWorkspaceUiStore.getState().setSelection(workspaceId, file, "home-heading");
+      if (action === "same-selection") useDesignWorkspaceUiStore.getState().setSelection(workspaceId, file, "home-hero");
       if (action === "directory-ABA") {
         const before = designWorkspaceView(workspaceId).directoryId;
         useDesignWorkspaceUiStore.getState().bindDirectory(workspaceId, "design_replacement");
@@ -1557,10 +1547,6 @@ export async function runDesignFlowPendingSaveSmoke({ page, check }) {
 
 export async function runDesignMixedParentMovementSmoke({ page, check }) {
   await openCanvasFixture(page, "layoutGestures&mixedParents");
-  await openHomeLayers(page);
-  await page
-    .locator('[data-design-layer-id="home-panel"] [data-layer-disclosure]')
-    .click();
   await selectForGesture(page, "home-heading", "home-copy");
   const frame = page.locator('[data-design-frame="home.html"]');
   const runtime = frame.frameLocator(
@@ -1601,10 +1587,6 @@ export async function runDesignMixedParentMovementSmoke({ page, check }) {
 
 export async function runDesignGroupDetachmentRefusalSmoke({ page, check }) {
   await openCanvasFixture(page, "layoutGestures&mixedParents");
-  await openHomeLayers(page);
-  await page
-    .locator('[data-design-layer-id="home-panel"] [data-layer-disclosure]')
-    .click();
   await selectForGesture(page, "home-heading", "home-copy");
   const frame = page.locator('[data-design-frame="home.html"]');
   const runtime = frame.frameLocator(

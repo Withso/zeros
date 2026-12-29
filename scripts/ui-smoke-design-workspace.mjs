@@ -4335,14 +4335,14 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       "design-loose-text-redo",
     ),
   );
-  await homeFrame.getByRole("button", { name: /^Launch home/ }).click();
   await openLayersDrawer(page);
+  await homeFrameRow.click();
   await page.locator('[data-design-layer-id="home-heading"]').click();
 
   await page.getByRole("button", { name: "Frame tool" }).click();
-  await page.mouse.move(canvasBounds.x + 40, canvasBounds.y + 80);
+  await page.mouse.move(canvasBounds.x + 420, canvasBounds.y + 180);
   await page.mouse.down();
-  await page.mouse.move(canvasBounds.x + 180, canvasBounds.y + 180);
+  await page.mouse.move(canvasBounds.x + 560, canvasBounds.y + 280);
   const frameCreationDraft = page.locator(
     '[data-design-creation-draft="frame"]',
   );
@@ -4387,6 +4387,11 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       "design-select-parent",
     ),
   );
+  // Keep the nested pointer targets between the floating Layers card and Properties.
+  const nestedCamera = { zoom: 0.5, panX: 350, panY: 130 };
+  await page.evaluate(view => window.__zerosHarnessDesignSurface.ui.getState()
+    .setViewport("ws_design_harness", view), nestedCamera);
+  await expect.poll(readCanvasTransform).toEqual(nestedCamera);
   const nestedHeadingBox = await runtimeElementBox(selectedHeading);
   if (!nestedHeadingBox) throw new Error("nested heading has no geometry");
   await page.mouse.dblclick(
@@ -5124,7 +5129,8 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     originOverlayBox.height < 108 && (await originHandle.count()) === 0,
     JSON.stringify(originOverlayBox),
   );
-  const originZoomSteps = 4;
+  // Clear the marker threshold without moving the corner behind Properties.
+  const originZoomSteps = 2;
   await zoomAboutSelection(originZoomAnchor, -40, originZoomSteps);
   originOverlayBox = await headingOverlay.boundingBox();
   check(

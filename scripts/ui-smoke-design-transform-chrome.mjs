@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, selectForGesture, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 // Selection chrome on turned, mirrored and deeply zoomed layers, driven through
 // the production canvas with real pointer input. Each check failed before the
@@ -24,7 +24,6 @@ const START_CAMERA = { zoom: 0.25, panX: 64, panY: 136 };
 async function openFixture(page, query) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(harness(page, query), { waitUntil: "networkidle" });
-  await openLayersDrawer(page);
   await setCamera(page, START_CAMERA);
   await expect(
     page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]'),
@@ -33,14 +32,6 @@ async function openFixture(page, query) {
 
 const runtime = (page) =>
   page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]');
-
-async function selectLayer(page, oid) {
-  await openLayersDrawer(page);
-  const row = page.locator(`[data-design-sidebar-panel] [data-design-layer-id="${oid}"]`);
-  if (!(await row.count())) await page.locator('[data-design-frame-row="home.html"]').click();
-  await row.click();
-  await expect(page.locator(`[data-design-element-overlay="${oid}"]`)).toBeVisible();
-}
 
 const near = (a, b, tolerance = 1.5) => Math.abs(a - b) <= tolerance;
 
@@ -76,7 +67,7 @@ const chromeOf = (page, oid) =>
 
 export async function runDesignMirroredSelectionChromeSmoke({ page, check }) {
   await openFixture(page, "mixedParents");
-  await selectLayer(page, "home-panel");
+  await selectForGesture(page, "home-panel");
   const painted = await designFrameElementBox(
     page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]'),
     runtime(page).locator('[data-oid="home-panel"]'),
@@ -101,7 +92,7 @@ export async function runDesignMirroredSelectionChromeSmoke({ page, check }) {
     String(chrome.readoutDisplay),
   );
   const upright = await (async () => {
-    await selectLayer(page, "home-hero");
+    await selectForGesture(page, "home-hero");
     return chromeOf(page, "home-hero");
   })();
   check(
@@ -112,7 +103,7 @@ export async function runDesignMirroredSelectionChromeSmoke({ page, check }) {
 
   // Dragging the handle at the mirrored layer's painted bottom-right grows it
   // toward the pointer: its painted top-left corner holds still.
-  await selectLayer(page, "home-panel");
+  await selectForGesture(page, "home-panel");
   const corner = await page.evaluate(() => {
     const handles = [...document.querySelectorAll('[data-design-element-overlay="home-panel"] .zd-design-selection-handle')]
       .map((handle) => handle.getBoundingClientRect())
@@ -232,7 +223,7 @@ export async function runDesignFrameResizeLayoutToolsSmoke({ page, check }) {
 
 export async function runDesignDeepZoomStrokeSmoke({ page, check }) {
   await openFixture(page, "layoutGestures");
-  await selectLayer(page, "home-heading");
+  await selectForGesture(page, "home-heading");
   await setCamera(page, { zoom: 8, panX: -400, panY: -500 });
   const overlay = page.locator('[data-design-element-overlay="home-heading"]');
   await expect.poll(() => page.evaluate(() => document.querySelector("[data-design-canvas-world]")?.style.transform ?? "")).toContain("scale(8)");
@@ -275,12 +266,11 @@ export async function runDesignDeepZoomHandleSmoke({ page: parent, check }) {
   const page = await parent.context().browser().newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
   try {
     await page.goto(harness(parent, "layoutGestures"), { waitUntil: "networkidle" });
-    await openLayersDrawer(page);
     await setCamera(page, { zoom: 1, panX: 0, panY: 0 });
     await expect(
       page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]'),
     ).toHaveCount(1);
-    await selectLayer(page, "home-heading");
+    await selectForGesture(page, "home-heading");
     // A black page leaves only the handles' white fill bright.
     await runtime(page).locator("body").evaluate(() => {
       const style = document.createElement("style");
