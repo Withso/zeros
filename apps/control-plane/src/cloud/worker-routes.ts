@@ -1,3 +1,4 @@
+import type { InstalledRuntime } from "./installed-runtime.js";
 import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE, MCP_KEEP_RUNNING_FEATURE, MCP_OFF_HERE_FEATURE, MCP_TOOL_PERMISSIONS_WORKER_FEATURE, REPOSITORY_RUN_ACTIONS_FEATURE, REVIEW_EFFORT_FEATURE, workerBehavior, type RuntimeMcpServer, MCP_MEMBER_TOOL_RULES_WORKER_FEATURE, MCP_ALWAYS_ALLOW_WORKER_FEATURE, MCP_TOOL_ACCOUNT_WORKER_FEATURE, AGENT_HANDOVERS_WORKER_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
@@ -87,6 +88,7 @@ export type CloudV2WorkerRouteDeps = {
   authority?: Pick<AuthorityPull, "reply">;
   /** The pin the channel's release replaced; a wake may start it from disk. */
   previousRuntimeSha256?: string;
+  installedRuntime?: InstalledRuntime;
   execution?: CloudExecutionContexts;
   /** `channel`: the workspace runs the channel runtime itself, not a pin that equals it. */
   runtimeSha256ForWorkspace?(workspace: CloudV2Workspace): Promise<string | { sha256: string; channel: boolean }>;
@@ -670,9 +672,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       runtimeSha256 = typeof selected === "string" ? selected : selected.sha256;
       channel = typeof selected === "string" ? selected === deps.runtimeSha256 : selected.channel;
     }
-    // A wake may start the release's previous pin from disk; never in place of
-    // a canary, activation, creation or recovery pin.
-    const previous = channel && !identity?.botParent?.projectless && input.runtimeSha256 === deps.previousRuntimeSha256;
+    // A block or feature requirement may have changed since the machine started.
+    const previous = channel && !identity?.botParent?.projectless && input.runtimeSha256 !== runtimeSha256 &&
+      (deps.installedRuntime
+        ? identity?.state === "starting" && !identity.executionTransitionId && !identity.recoveryAttemptId &&
+          identity.errorCode !== "worker_runtime_mismatch" &&
+          await deps.installedRuntime(identity.id, !!identity.botParent, { sha256: input.runtimeSha256, features }) === input.runtimeSha256
+        : input.runtimeSha256 === deps.previousRuntimeSha256);
     const outdated = async () => {
       // A start whose worker is refused installs the pin on its next step, now.
       await deps.store.refuseWorkerRuntime?.(token);
