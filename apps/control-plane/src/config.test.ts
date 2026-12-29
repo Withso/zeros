@@ -953,6 +953,8 @@ describe("enrolled hosts", () => {
     const alpha = { ...dev, RAILWAY_ENVIRONMENT_NAME: channel }, next = "ef".repeat(32);
     const relay = (REMOTE_RELAY_SECRET: string) => loadConfig({ ...alpha, REMOTE_RELAY_SECRET }).remoteMachines?.relaySecrets?.map(row => [row.sequence, row.secret.toString("hex")]);
     expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines?.secrets).toHaveLength(2);
+    expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret }).remoteMachines).not.toHaveProperty("countUsage");
+    expect(loadConfig({ ...alpha, REMOTE_RELAY_SECRET: secret, REMOTE_USAGE_ENABLED: "on" }).remoteMachines).toHaveProperty("countUsage", true);
     expect(relay(secret)).toEqual([[1, secret]]);
     expect(relay(`1:${secret}`)).toEqual([[1, secret]]);
     // A secret taken out of use may go, the first one never: it names every account to the Relay.

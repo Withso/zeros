@@ -53,13 +53,13 @@ export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable
     enabled: true, port, roomId, certificate: cert, pin, pass, signal: stop.signal, mayAct: () => true,
   });
 
-  async function open(pass: Pass) {
+  async function open(pass: Pass, controller = device) {
     const messages: Array<{ frame: unknown; lane: string }> = [];
     const input = opts(pass);
     input.certificate = await latestRelayCertificate(input);
     const link = await openDevRelay(input, (bytes, lane) => messages.push({ frame: decodeRelayFrame(bytes), lane }));
-    const take = async (lane = "control") => {
-      await expect.poll(() => messages.length, { interval: 5, timeout: 3000 }).toBeGreaterThan(0);
+    const take = async (lane = "control", timeout = 3000) => {
+      await expect.poll(() => messages.length, { interval: 5, timeout }).toBeGreaterThan(0);
       const entry = messages.shift()!;
       expect(entry.lane).toBe(lane);
       return entry.frame;
@@ -67,13 +67,13 @@ export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable
     const send = (frame: unknown) => relaySend(link, frame);
     const authenticate = async (given: Parameters<typeof introduce>[2]) => {
       const number = randomToken(32), identity = { ...given, number };
-      const intro = introduce(link.channel, device, identity);
+      const intro = introduce(link.channel, controller, identity);
       send(intro);
-      const request = answerChallenge(link.channel, room, cert.generation, pin, device, identity, intro, await take());
+      const request = answerChallenge(link.channel, room, cert.generation, pin, controller, identity, intro, await take());
       send(request.frame);
       return {
         verify: (reply: unknown) => verifyReply(pin, request.transcript, reply, Date.now()),
-        confirm: (offer: unknown) => respondToOffer(pin, device, request.transcript, offer, "confirm", Date.now(), number),
+        confirm: (offer: unknown) => respondToOffer(pin, controller, request.transcript, offer, "confirm", Date.now(), number),
       };
     };
     return { take, send, link, messages, authenticate };
@@ -106,5 +106,5 @@ export async function relayFixture(rotateSoon = false, harness: Pick<NonNullable
     await registerDevRoom(options, again.headers.Authorization.slice(7));
     return restartConnector();
   }
-  return { h, port, connector, restartConnector, registerAgain, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct, forget };
+  return { h, port, ingress, connector, restartConnector, registerAgain, publish: () => ingress.publish(), device, pin, cert, authority: ingress.authority, open, opts, direct, forget };
 }
