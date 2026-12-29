@@ -137,7 +137,7 @@ export interface SessionsActions {
      *  with the "sent by Zeros" treatment (icon + blue bubble, copy-only). */
     autoAction?: string,
     /** The provider now owns a pending message/queue entry; not turn completion. */
-    onAccepted?: () => void,
+    onAccepted?: (sequence?: string) => void,
     cloudQueue?: CloudQueuedPrompt,
     /** Retains lifecycle identity when a cloud action prepared before enqueueing. */
     wakeIntent?: CloudWorkspaceWakeIntent,
@@ -145,6 +145,7 @@ export interface SessionsActions {
     followUpBehavior?: import("../settings/follow-up-behavior").FollowUpBehavior,
     /** Durable cloud journal committed and its bubble published; not HTTPS acceptance. */
     onCommitted?: () => void,
+    admitEdit?: () => Promise<string>,
   ): Promise<void>;
   cancel(chatId: string): Promise<void>;
   /** Observe the original cloud command before an explicit Retry. False means

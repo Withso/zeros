@@ -397,7 +397,7 @@ export function cloudIncoming(
     const result = mapFields(scope, record(message.result), "in");
     if (message.op === "chats.titleSeeds" && Array.isArray(result.seeds))
       result.seeds = result.seeds.map((seed) => mapFields(scope, record(seed), "in"));
-    if (message.op === "turns.reset" && typeof result.resetId === "string")
+    if (message.op === "turns.reset" && typeof result.resetId === "string" && result.resetId)
       result.resetId = cloudScopedId(scope, result.resetId);
     if (message.op === "turns.get" && result.turn)
       result.turn = mapTurnIdentity(scope, result.turn, "in");

@@ -8,6 +8,7 @@ export function isBackgroundCommand(task: Pick<BackgroundTask, "taskType" | "com
     case "shell":
     case "codex_terminal":
     case "cursor_shell":
+    case "opencode_shell":
       return true;
     case "local_agent":
     case "local_workflow":

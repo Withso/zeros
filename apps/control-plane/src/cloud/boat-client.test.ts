@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { BoatApiClient, BoatBootPendingError, BoatSnapshotExpiredError } from "./boat-client.js";
+import { BoatApiClient, BoatBootPendingError, BoatNotReadyError, BoatSnapshotExpiredError } from "./boat-client.js";
 
 function fixture() {
   const fetcher = vi.fn<typeof fetch>();
@@ -59,7 +59,12 @@ describe("Boat API boundary", () => {
       .rejects.toMatchObject({ code: "provider_idempotency_conflict", retryable: true, httpStatus: 409 });
     expect(f.fetcher).toHaveBeenCalledOnce();
   });
-  it.each(["boat_starting", "boat_restoring", "sandbox_securing"])("retains only the closed boot classification for %s", async code => {
+  it("separates a stopped or failed machine from one still booting", async () => {
+    const f = fixture();
+    f.fetcher.mockResolvedValue(Response.json({ ok: false, code: "sandbox_not_ready" }, { status: 409 }));
+    await expect(f.client.request("/sandboxes/bx_23456789/commands", { method: "POST" })).rejects.toBeInstanceOf(BoatNotReadyError);
+  });
+  it.each(["boat_starting", "boat_restoring", "sandbox_securing", "sandbox_starting"])("retains only the closed boot classification for %s", async code => {
     const f = fixture();
     f.fetcher.mockResolvedValue(Response.json({ ok: false, code, message: "private-canary" }, { status: 409 }));
     const error = await f.client.request("/sandboxes/bx_23456789/commands", { method: "POST" }).catch(error => error);

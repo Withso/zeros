@@ -144,6 +144,9 @@ export const CloudWorkspaceDocumentSchema = z.object({
   pinned: lenient(z.boolean()),
   /** When a person last stopped or archived it, from any device; null for never. Absent from a server that doesn't say. */
   personStoppedAt: lenient(z.string().datetime().nullable()),
+  /** Sleep rules (CLOUD_V2_SLEEP_RULES_ENABLED): until when using a sleeping workspace wakes it; null when only its button
+   * does. Absent from a server without them, and before the workspace first slept: then opening it wakes it too. */
+  wakesOnUseUntil: lenient(z.string().datetime().nullable()),
   version: z.number().int().nonnegative(),
   error: z.object({ code: z.string(), message: z.string() }).nullable(),
   createdAt: z.string().datetime(),

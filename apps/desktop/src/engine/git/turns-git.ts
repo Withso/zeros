@@ -33,6 +33,7 @@ import { turnListing, newlyTracked, turnAdd, checkTurnFiles, regularTurnBlob, ty
   undoTurnReset as undoSharedTurnReset, type TurnResetHost, type TurnResetStep } from "@zeros/protocol/turns";
 export type { ResetFileOutcome, TurnResetResult, TurnResetStep } from "@zeros/protocol/turns";
 
+import { isUtf8 } from "node:buffer";
 import { constants, promises as fs } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { openLocalFile, openLocalDirectory } from "../local-orchestration/filesystem";
@@ -901,20 +902,24 @@ async function restoreTurnPath(cwd: string, path: string, revision: string | nul
   }
 }
 
-/** Text content of `path` in `rev`, or null if absent. `isBinary` flags a NUL
- *  byte (we won't 3-way-merge binary), or a stand-in whose file isn't here. */
+/** The text of a file. `isBinary` flags what we won't 3-way-merge: a NUL byte, letters that aren't UTF-8 and would
+ *  come back as �, or a stand-in whose file isn't here. */
+const mergeableText = (bytes: Buffer) => ({ text: bytes.toString("utf8"), isBinary: bytes.includes(0) || !isUtf8(bytes) || isLfsStandIn(bytes) });
+
+/** Text content of `path` in `rev`, or null if absent. A stand-in counts as the file it stands for when that is here. */
 async function showText(
   cwd: string,
   rev: string,
   path: string,
 ): Promise<{ text: string; isBinary: boolean } | null> {
   try {
-    const { stdout } = await runGit(cwd, ["show", `${rev}:${path}`], {
+    const { bytes } = await runGit(cwd, ["show", `${rev}:${path}`], {
       maxBufferBytes: 64 * 1024 * 1024,
+      binary: true,
     });
-    const real = await lfsContent(cwd, Buffer.from(stdout.slice(0, 1_024)), 64 * 1024 * 1024);
-    const text = real instanceof Buffer ? real.toString() : stdout;
-    return { text, isBinary: real === "missing" || text.includes("\0") };
+    if (!bytes) return null;
+    const real = await lfsContent(cwd, bytes, 64 * 1024 * 1024);
+    return mergeableText(real instanceof Buffer ? real : bytes);
   } catch {
     return null;
   }
@@ -926,9 +931,7 @@ async function readDiskText(
 ): Promise<{ text: string; isBinary: boolean } | null> {
   try {
     const buf = await readTurnFile(cwd, path);
-    if (!buf) return null;
-    const text = buf.toString("utf8");
-    return { text, isBinary: buf.includes(0) || isLfsStandIn(buf) };
+    return buf ? mergeableText(buf) : null;
   } catch {
     return null;
   }

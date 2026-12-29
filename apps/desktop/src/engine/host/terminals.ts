@@ -319,12 +319,14 @@ export class HostTerminals {
     return [...new Set([...this.running.values()].filter(shell => shell.directory === directory).map(shell => shell.controllerId))];
   }
 
-  get activeForUpdate(): boolean {
+  get activeForUpdate(): boolean { return this.updateCount > 0; }
+
+  get updateCount(): number {
     const now = performance.now();
     let idle = 0;
     for (const s of this.sessions.values())
       if ("pty" in s && !s.checking && s.checked >= s.activity && now - s.activity >= QUIET && now - s.checked < 2 * LOOK_MS) idle++;
-    return this.running.size > idle;
+    return Math.max(0, this.running.size - idle);
   }
 
   async stop() {

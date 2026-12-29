@@ -1,3 +1,4 @@
+import { startExchanges } from "./exchange-schedule";
 import type { HostUpdate as HostUpdateView } from "@zeros/protocol/remote-host-update";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -58,7 +59,9 @@ export class HostUpdate {
   /** The last one that was cancelled, or started as often as it may be. */
   private followed: { version: number; at: number } | null = null;
 
+  private readonly stopExchanges?: () => void;
   constructor(private readonly deps: HostUpdateDeps) {
+    this.stopExchanges = startExchanges(deps);
     if (this.waiting) this.look();
   }
 
@@ -103,6 +106,7 @@ export class HostUpdate {
   }
 
   stop(): void {
+    this.stopExchanges?.();
     clearTimeout(this.timer);
     clearTimeout(this.following?.timer);
     this.following = null;

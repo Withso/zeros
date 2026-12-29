@@ -16,7 +16,9 @@ import type { WorkbenchTabType } from "../tab-model";
 const fixture = vi.hoisted(() => ({
   availability: { cloud: true, connection: "connected", since: 0 } as WorkspaceAvailability,
   now: 60_000,
+  wake: null as "asleep" | "dozing" | "waiting" | null,
 }));
+vi.mock("../../../state/use-cloud-wake", () => ({ useCloudWake: (folder: string | null) => (folder ? fixture.wake : null) }));
 vi.mock("../../../state/workbench-availability", () => ({
   useWorkbenchAvailability: () => ({
     availability: fixture.availability,
@@ -41,6 +43,7 @@ afterEach(() => {
   stores.clear();
   fixture.availability = { cloud: true, connection: "connected", since: 0 };
   fixture.now = 60_000;
+  fixture.wake = null;
 });
 
 // Owner ruling 2026-11-13: one simple empty state, the tab's icon and one line, for every not-ready cloud case.
@@ -86,7 +89,24 @@ describe("cloud not-ready empty state", () => {
       children: createElement("span") }))).toContain("Retry to load files.");
   });
 
+  it.each(["asleep", "dozing", "waiting"] as const)("with the sleep rules an empty tab says how it wakes (%s), and never over content or a tab's own failure", wake => {
+    fixture.availability = { cloud: true, connection: "disconnected", since: 0, state: "stopped" };
+    fixture.wake = wake;
+    const markup = render("files");
+    expect(markup).toContain(wake === "waiting" ? "Waiting for workspace" : "The workspace is asleep");
+    expect(markup.includes("Wake workspace")).toBe(wake !== "waiting");
+    expect(markup).not.toContain(LINES.files);
+    const tab = { id: "not-ready-files", type: "files" as const, title: "files" }, sources = workbenchSourcesFor(workbenchStatusKey(cloud, tab), cloud);
+    const frame = () => renderToStaticMarkup(createElement(WorkbenchTabFrame, { tab, folder: cloud, active: true, children: createElement("span") }));
+    sources.update("body", { primary: true, pending: false, hasContent: true });
+    expect(frame()).not.toMatch(/data-workbench-empty|Wake workspace/);
+    fixture.availability = { cloud: true, connection: "connected", since: 0, state: "ready" };
+    sources.update("body", { primary: true, pending: false, hasContent: false, error: "EACCES: permission denied" });
+    expect(frame()).toContain("Retry to load files.");
+  });
+
   it("Local keeps its own empty states", () => {
+    fixture.wake = "asleep";
     fixture.availability = { cloud: false, connection: "disconnected", since: 0 };
     expect(render("terminal", "/local/repo")).toContain("Retry to reconnect the terminal.");
   });

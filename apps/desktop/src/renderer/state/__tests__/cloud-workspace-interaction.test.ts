@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { chromium, type Browser, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import path from "node:path";
@@ -85,8 +85,8 @@ beforeAll(async () => {
         }, []);
         return <><CloudWorkspaceLifecycle /><button id="outside">Outside workspace</button>
           <div id="surface" data-cloud-workspace-surface={state.folder} aria-hidden={!state.active}>
-            <textarea id="composer" aria-label="Composer" onKeyDown={event => event.stopPropagation()} />
-            <div id="files" ref={editor} /><div id="empty" style={{ height: 50 }} />
+            <textarea id="composer" data-workspace-use="chat" aria-label="Composer" onKeyDown={event => event.stopPropagation()} />
+            <div id="files" data-workspace-use="tab" ref={editor} /><div id="empty" style={{ height: 50 }} />
             <div data-find-bar=""><input id="find" aria-label="Find" /><button id="find-next">Next match</button></div>
             <div aria-hidden="true"><button id="retained">Retained hidden surface</button></div>
           </div></>;
@@ -98,6 +98,7 @@ beforeAll(async () => {
       });
       f.change = (folder, patch) => { Object.assign(f.docs[folder], patch); for (const cb of f.catalog) cb(); };
       f.navigate = folder => { f.select(folder); requestCloudWorkspaceOpen(folder); };
+      f.wake = folder => requestCloudWorkspaceOpen(folder, "button");
       f.retireAccount = () => { f.account++; for (const cb of f.catalog) cb(); };
       f.close = () => { flushSync(() => app.unmount()); bridge.dispose(); };
     ` }, bundle: true, write: false, platform: "browser", format: "iife", jsx: "automatic",
@@ -115,15 +116,17 @@ beforeAll(async () => {
 });
 afterAll(async () => { await browser?.close(); });
 
-async function fixture(folder = a): Promise<Page> {
+/** `useMinutes`: how long use still wakes A, null for never; without it the server sends no sleep rules. */
+async function fixture(folder = a, useMinutes?: number | null): Promise<Page> {
   const page = await browser.newPage();
   await page.route("http://localhost/cloud-wake", route => route.fulfill({ contentType: "text/html", body: '<div id="app"></div>' }));
   await page.goto("http://localhost/cloud-wake");
-  await page.evaluate(({ a, b, folder }) => {
-    const doc = (owner: number) => ({ owner, status: "stopped", stopVersion: 0, capabilities: { canWrite: true }, generation: { number: 1 } });
+  await page.evaluate(({ a, b, folder, useMinutes }) => {
+    const rules = useMinutes === undefined ? {} : { wakesOnUseUntil: useMinutes === null ? null : new Date(Date.now() + useMinutes * 60_000).toISOString() };
+    const doc = (owner: number) => ({ owner, status: "stopped", stopVersion: 0, capabilities: { canWrite: true }, generation: { number: 1 }, ...rules });
     (window as any).cloudWake = { state: { folder, activePage: "workspace", active: true }, account: 1, access: true,
       docs: { [a]: doc(1), [b]: doc(2) }, selections: new Set(), catalog: new Set(), opens: [], failures: [], released: [] };
-  }, { a, b, folder });
+  }, { a, b, folder, useMinutes });
   await page.addScriptTag({ content: source });
   return page;
 }
@@ -273,4 +276,116 @@ it("starts a workspace opened in an unfocused window only when the window gets f
     await focus(true);
     expect(await calls(page)).toEqual([]);
   } finally { await page.close(); }
+});
+
+// Sleep rules (CLOUD_V2_SLEEP_RULES_ENABLED): the server's `wakesOnUseUntil` decides what wakes a sleeping workspace.
+describe("with the sleep rules", () => {
+  const sleep = (page: Page, minutes: number | null) => page.evaluate(({ a, minutes }) => {
+    (window as any).cloudWake.change(a, { wakesOnUseUntil: minutes === null ? null : new Date(Date.now() + minutes * 60_000).toISOString() });
+  }, { a, minutes });
+
+  it("does not wake when the app starts on a sleeping workspace", async () => {
+    const page = await fixture(a, 10);
+    try {
+      await page.waitForTimeout(300);
+      expect(await calls(page)).toEqual([]);
+    } finally { await page.close(); }
+  });
+
+  it("does not wake when the window comes to the front, not even for a workspace opened while it was behind", async () => {
+    const page = await fixture(a, 10);
+    try {
+      const focus = (focused: boolean) => page.evaluate(focused => {
+        document.hasFocus = () => focused;
+        window.dispatchEvent(new Event(focused ? "focus" : "blur"));
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, focused);
+      await focus(false); await focus(true);
+      await focus(false);
+      await page.evaluate(a => (window as any).cloudWake.navigate(a), a);
+      await focus(true);
+      expect(await calls(page)).toEqual([]);
+    } finally { await page.close(); }
+  });
+
+  it("does not wake when a chat is restored with the cursor in its box, and wakes at the first real key", async () => {
+    const page = await fixture(a, 10);
+    try {
+      await page.evaluate(() => document.querySelector<HTMLElement>("#composer")!.focus());
+      expect(await page.evaluate(() => document.activeElement?.id)).toBe("composer");
+      expect(await calls(page)).toEqual([]);
+      await page.keyboard.press("x");
+      expect(await calls(page)).toEqual([{ key: a, wake: true, reason: "interaction", aborted: false }]);
+    } finally { await page.close(); }
+  });
+
+  it.each([10, null])("does not wake a sleeping workspace that is only opened or read (%s minutes left)", async minutes => {
+    const page = await fixture("/personal/project", minutes);
+    try {
+      await page.evaluate(a => (window as any).cloudWake.navigate(a), a);
+      await page.locator("#empty").click();
+      expect(await calls(page)).toEqual([]);
+    } finally { await page.close(); }
+  });
+
+  it.each(["#composer", ".cm-content"])("wakes at a click in %s while use still wakes it, and never afterwards", async selector => {
+    const page = await fixture(a, null);
+    try {
+      await page.locator(selector).click(); await page.keyboard.press("x");
+      expect(await calls(page)).toEqual([]);
+      await sleep(page, -1);
+      await page.locator(selector).click(); await page.keyboard.press("x");
+      expect(await calls(page)).toEqual([]);
+      await sleep(page, 10);
+      await page.locator(selector).click();
+      expect(await calls(page)).toEqual([{ key: a, wake: true, reason: "interaction", aborted: false }]);
+    } finally { await page.close(); }
+  });
+
+  it("does not lose a click that comes just as the time runs out", async () => {
+    const page = await fixture(a, 10);
+    try {
+      const until = await page.evaluate(a => Date.parse((window as any).cloudWake.docs[a].wakesOnUseUntil), a);
+      await page.clock.setFixedTime(until + 1_000);
+      await page.locator("#composer").click();
+      expect(await calls(page)).toHaveLength(1);
+    } finally { await page.close(); }
+  });
+
+  it("wakes at its button and at a file's save, however long it has slept", async () => {
+    const page = await fixture(a, null);
+    try {
+      await page.evaluate(a => (window as any).cloudWake.wake(a), a);
+      expect(await calls(page)).toEqual([{ key: a, wake: true, reason: "interaction", aborted: false }]);
+      await page.evaluate(() => { const f = (window as any).cloudWake; for (const call of f.opens) call.finish(); f.opens.length = 0; });
+      await page.locator("#composer").press("Meta+s");
+      expect(await calls(page)).toEqual([]);
+      for (const save of ["Meta+s", "Control+s"]) {
+        await page.locator(".cm-content").press(save);
+        expect(await calls(page)).toHaveLength(1);
+        await page.evaluate(() => { const f = (window as any).cloudWake; for (const call of f.opens) call.finish(); f.opens.length = 0; });
+      }
+    } finally { await page.close(); }
+  });
+
+  it("starts a new workspace at once when it is opened, as before", async () => {
+    const page = await fixture(a, null);
+    try {
+      await page.evaluate(a => { const f = (window as any).cloudWake; f.change(a, { status: "provisioning" }); f.navigate(a); }, a);
+      expect(await calls(page)).toHaveLength(1);
+    } finally { await page.close(); }
+  });
+});
+
+it("goes on waking by opening and by any click when the server sends no sleep rules", async () => {
+  const page = await fixture("/personal/project");
+  try {
+    await page.evaluate(a => (window as any).cloudWake.navigate(a), a);
+    expect(await calls(page)).toEqual([{ key: a, wake: true, reason: undefined, aborted: false }]);
+  } finally { await page.close(); }
+  const second = await fixture();
+  try {
+    await second.locator("#empty").click();
+    expect(await calls(second)).toEqual([{ key: a, wake: true, reason: "interaction", aborted: false }]);
+  } finally { await second.close(); }
 });

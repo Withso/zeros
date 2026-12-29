@@ -412,6 +412,8 @@ d("cloud v2 store", () => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      // A later trigger watches the column, so it goes first in this rolled-back rewind to before 0278.
+      await client.query("DROP TRIGGER cloud_first_person_activity ON cloud_v2_workspaces");
       await client.query("ALTER TABLE cloud_v2_workspaces DROP COLUMN machine_person_activity_at");
       await client.query(readFileSync(new URL("../../migrations/0278_cloud_v2_machine_person_activity.sql", import.meta.url), "utf8"));
       const { rows } = await client.query(`SELECT state, machine_person_activity_at = now() AS fresh

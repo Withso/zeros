@@ -301,12 +301,13 @@ export interface AgentSessionControls {
     /** Ordered composer content (text + inline pills) for the sent bubble. */
     segments?: MessageContentSegment[],
     /** Called once the session provider owns this pending submission. */
-    onAccepted?: () => void,
+    onAccepted?: (sequence?: string) => void,
     cloudQueue?: import("./sessions-context").CloudQueuedPrompt,
     wakeIntent?: import("../../state/cloud-workspace-wake").CloudWorkspaceWakeIntent,
     followUpBehavior?: import("../settings/follow-up-behavior").FollowUpBehavior,
     /** Durable cloud journal committed and its bubble published; not HTTPS acceptance. */
     onCommitted?: () => void,
+    admitEdit?: () => Promise<string>,
   ): Promise<void>;
   /** Cancel the in-flight prompt (if any). */
   cancel(): Promise<void>;

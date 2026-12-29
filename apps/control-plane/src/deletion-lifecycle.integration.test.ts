@@ -543,9 +543,21 @@ d("account, organization, and operator deletion lifecycle", () => {
     expect(hidden.deletions.map((item) => item.id)).not.toContain(deletion.id);
   });
 
+  async function previousCloudUse(org: string, user: string) {
+    const workspace = randomUUID();
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+      VALUES($1,$2,$3,'Usage','example/project','topic','main','running')`, [workspace, org, user]);
+    await pool.query("UPDATE cloud_v2_workspaces SET machine_person_activity_at=now(),state='deleting' WHERE id=$1", [workspace]);
+    await pool.query("DELETE FROM cloud_v2_workspaces WHERE id=$1", [workspace]);
+    expect((await pool.query("SELECT user_id FROM cloud_awake_periods WHERE workspace_id=$1", [workspace])).rows).toEqual([{ user_id: user }]);
+    expect((await pool.query("SELECT 1 FROM cloud_first_uses WHERE workspace_id=$1", [workspace])).rowCount).toBe(1);
+    return workspace;
+  }
+
   it("waits for WorkOS user deletion before final account erasure and completion notification", async () => {
     const customer = await signup("AccountPurge");
     const retainedOrg = await defaultOrganizationOf(await signup("Retained"));
+    const previous = await previousCloudUse(retainedOrg, customer.id);
     const operator = await pool.connect();
     try {
       await operator.query("BEGIN");
@@ -738,6 +750,8 @@ d("account, organization, and operator deletion lifecycle", () => {
         defaultOrganizationId,
       ]),
     ).resolves.toMatchObject({ rows: [] });
+    expect((await pool.query("SELECT org_id,user_id FROM cloud_awake_periods WHERE workspace_id=$1", [previous])).rows)
+      .toEqual([{ org_id: retainedOrg, user_id: null }]);
     expect((await pool.query("SELECT actor_user_id,next_plan FROM organization_plan_changes WHERE org_id=$1", [retainedOrg])).rows)
       .toEqual([{ actor_user_id: null, next_plan: "lite" }]);
     await expect(pool.query(`SELECT 1 FROM ios_push_installations WHERE user_id=$1
@@ -1427,6 +1441,7 @@ d("account, organization, and operator deletion lifecycle", () => {
       owner,
       "Provider Deleted Company",
     );
+    const previous = await previousCloudUse(organizationId, owner.id);
     const workosOrganizationId = `org_${randomUUID().replaceAll("-", "")}`;
     await pool.query(
       `INSERT INTO workos_organization_links (
@@ -1486,6 +1501,8 @@ d("account, organization, and operator deletion lifecycle", () => {
     await expect(
       pool.query(`SELECT 1 FROM organizations WHERE id = $1`, [organizationId]),
     ).resolves.toMatchObject({ rows: [] });
+    expect((await pool.query("SELECT 1 FROM cloud_awake_periods WHERE workspace_id=$1", [previous])).rowCount).toBe(0);
+    expect((await pool.query("SELECT 1 FROM cloud_first_uses WHERE workspace_id=$1", [previous])).rowCount).toBe(0);
   });
 
   it("fences a reclaimed same-worker deletion lease with a monotonic revision", async () => {

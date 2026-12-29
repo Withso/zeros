@@ -443,7 +443,7 @@ export class CloudV2PromptOutbox {
     const reply = await withSystemTx<StopReply>(this.pool, async tx => {
       await this.owned(tx, id, userId, true);
       if (target) {
-        // Pull only lets a steer overtake a running message. A later completed receipt therefore
+        // Pull lets a steer or an edit overtake a running message. A later completed receipt therefore
         // still belongs to that turn, even after compaction removes its payload. A retained turn
         // context also keeps its completed opening and any follow-ups stoppable until retirement.
         const current = (await tx.query<{ epoch: string; next_sequence: string; user_message_id: string | null;
@@ -558,7 +558,8 @@ export class CloudV2PromptOutbox {
             AND (p.worker_boot_id IS DISTINCT FROM $3 OR p.lease_until IS NULL OR p.lease_until<=clock_timestamp()))
           AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox older WHERE older.workspace_id=p.workspace_id
             AND older.chat_id=p.chat_id AND older.sequence<p.sequence AND older.state IN ${PENDING}
-            AND (p.payload->>'mode' IS DISTINCT FROM 'steer' OR older.state IN ('queued','inboxed')
+            -- A live edit can retire a running answer. Keep the same sender and FIFO guards as steering.
+            AND ((p.payload->>'mode' IS DISTINCT FROM 'steer' AND p.user_message_id NOT LIKE 'edit-v1-%') OR older.state IN ('queued','inboxed')
               OR $7 AND older.creator_user_id<>p.creator_user_id))
         ORDER BY p.created_at,p.chat_id,p.sequence LIMIT 16),
         bounded AS (SELECT user_message_id,sum(payload_bytes) OVER (ORDER BY created_at,chat_id,sequence) AS bytes FROM candidates),

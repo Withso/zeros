@@ -386,6 +386,13 @@ describe("changes before the workspace folders arrive", () => {
     expect(request.mock.calls[0]![0].params).toEqual({ workspaceId: key, repository: "example/web", path, content: "edit", expectedContent });
   });
 
+  it("names the second repository when saving a file in an older encoding", async () => {
+    api.read.mockResolvedValueOnce(project());
+    const save = { encoding: "windows-1252", expectedContent: "caf\u00e9" };
+    await expect(writeWorkspaceFile(`${key}/web`, "api/a.txt", "caf\u00e9 ", save)).resolves.toMatchObject({ kind: "success" });
+    expect(request.mock.calls[0]![0].params).toEqual({ workspaceId: key, repository: "example/web", path: "api/a.txt", encodedText: "caf\u00e9 ", ...save });
+  });
+
   it("returns a permanent save error if the target folder is still unknown after refresh", async () => {
     api.read.mockResolvedValueOnce(project());
     await expect(writeWorkspaceFile(`${key}/gone`, "a.txt", "edit")).resolves.toMatchObject({

@@ -1,3 +1,4 @@
+import { schedulePlan, withPlanOperator } from "../test-organization-plan.js";
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -32,13 +33,13 @@ suite("account stream wakes (A2): every input of the read announces the changes 
   afterAll(async () => pool.end());
 
   /** Hears the wake channels; `after` runs a write and returns what it notified, by channel, once a barrier arrives. */
-  const listen = async () => {
+  const listen = async (channels = CHANNELS) => {
     const client = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
     await client.connect();
     listeners.push(client);
     const heard: string[] = [];
     client.on("notification", notice => heard.push(`${notice.channel} ${notice.payload ?? ""}`));
-    for (const channel of CHANNELS) await client.query(`LISTEN ${channel}`);
+    for (const channel of channels) await client.query(`LISTEN ${channel}`);
     const after = async (write: () => Promise<unknown>) => {
       heard.length = 0;
       await write();
@@ -97,6 +98,22 @@ suite("account stream wakes (A2): every input of the read announces the changes 
         expect(triggers.some(row => row.relname === table && WAYS[way]!.includes(row.proname)), `${table} ${way}`).toBe(true);
       }
     }
+  });
+
+  it("sends one notice per channel for a plan or seat ordering change and none for routine writes", async () => {
+    const worker = "zeros_cloud_v2_worker_session";
+    const f = await teamSharingFixture(pool), after = await listen([AUTHORIZATION, worker]);
+    const pair = [AUTHORIZATION, worker].map(channel => `${channel} o:${f.organizationId}`);
+    const membership = [f.organizationId, f.viewer.id];
+    expect(await after(() => schedulePlan(pool, f))).toEqual(pair);
+    const change = (sql: string) => withPlanOperator(pool, f.creator.id, client => client.query(sql, [f.organizationId]));
+    expect(await after(() => change("UPDATE organization_plans SET plan='max' WHERE org_id=$1"))).toEqual(pair);
+    expect(await after(() => change("DELETE FROM organization_plans WHERE org_id=$1"))).toEqual(pair);
+    expect(await after(() => system("UPDATE organization_members SET role='admin' WHERE org_id=$1 AND user_id=$2", membership))).toEqual(pair);
+    expect(await after(() => system("UPDATE organization_members SET created_at=created_at-interval '1 day' WHERE org_id=$1 AND user_id=$2", membership))).toEqual(pair);
+    expect(await after(() => system("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [f.organizationId, f.outsider.id]))).toEqual(pair);
+    expect(await after(() => system("UPDATE organization_members SET role=role WHERE org_id=$1 AND user_id=$2", membership))).toEqual([]);
+    expect(await after(() => system("UPDATE organizations SET name='Renamed' WHERE id=$1", [f.organizationId]))).toEqual([]);
   });
 
   it("notifies each change that can end access, and not a wake, a stop, a rename or a no-op", async () => {

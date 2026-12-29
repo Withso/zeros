@@ -479,7 +479,7 @@ export class RemoteHostBridge implements RemoteRouter {
   });
   readonly hostUpdate = new RemoteHostUpdate({
     catalog: hostId => this.deps.commands.operations(hostId),
-    show: async hostId => (await this.prepareRead("hostUpdate.show", hostId, { kind: "host", hostId }))(),
+    show: async (hostId, details) => (await this.prepareRead("hostUpdate.show", hostId, { kind: "host", hostId }, details ? { includeBlockers: true } : {}))(),
     change: async (hostId, operation) => {
       const answer = await this.operate({ kind: "host", hostId }, operation, {});
       if (!answer.ok) throw refusedBy(answer);

@@ -118,6 +118,16 @@ describe("isInternalUser — the staff gate", () => {
     signedInAs(null);
     expect(store.isInternalFeatureActive("newDesignTab")).toBe(false);
   });
+  it.each(["remoteChatFocus", "remoteUpdateDetails"] as const)("keeps %s off until staff turn it on, and never for others", async feature => {
+    installLocalStorageStub();
+    const store = await freshStore();
+    signedInAs("developer");
+    expect(store.isInternalFeatureActive(feature)).toBe(false);
+    store.setInternalFeatureEnabled(feature, true);
+    expect(store.isInternalFeatureActive(feature)).toBe(true);
+    signedInAs(null);
+    expect(store.isInternalFeatureActive(feature)).toBe(false);
+  });
   it("is true for owners and developers, not a legacy support capability", async () => {
     const store = await freshStore();
 

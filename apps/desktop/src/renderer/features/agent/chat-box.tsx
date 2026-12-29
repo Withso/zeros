@@ -30,6 +30,8 @@ export interface ChatBoxPlace {
   beside?: ReactNode;
   /** Below them: what the chat asks of the person. */
   asks?: ReactNode;
+  /** Right above the field: how its workspace wakes. */
+  wake?: ReactNode;
   /** What floats above all of it. */
   toasts?: ReactNode;
   /** Why the choice of a model didn't take. */
@@ -106,7 +108,7 @@ export function ChatBox({
   const { attach, tools } = place;
   const stopKeys = useShortcutText("stop-agent"), stopAriaKeys = useShortcutAriaKeys("stop-agent");
   return (<>
-    <div ref={composerDockRef} className={cn("relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4", place.instead && "pb-0")}>
+    <div ref={composerDockRef} data-workspace-use="chat" className={cn("relative mx-auto box-border flex w-full max-w-(--chat-column) min-w-0 shrink-0 flex-col gap-2 border-t-0 bg-transparent px-7 pt-0 pb-4", place.instead && "pb-0")}>
       {/* pt-0 puts the column's top on its topmost card, so this one fade
           sits on the composer alone or on the highest docked card.
           Portaled pickers carry their own. */}
@@ -119,6 +121,7 @@ export function ChatBox({
           question card. ↑ from the composer walks the list. */}
       <QueuedMessagesCard {...place.queue} />
       {place.asks}
+      {!place.instead && !composerConcealed && place.wake}
       {/* Provider (not a DOM wrapper): tells popover-bearing pills inside
         the card (ModelPill) to close while the composer is concealed —
         their portaled content would otherwise strand at the viewport

@@ -908,6 +908,23 @@ describe("WorkspaceService", () => {
     expect(fs.readFileSync(path.join(dir, "ordinary/design.toml"), "utf8")).toBe('name = "ordinary"\n');
   });
 
+  it("file.read and file.write keep an older encoding, and an older client can't replace it", async () => {
+    const { upsertRepoByRoot } = await import("../../db/projects");
+    upsertRepoByRoot({ repoRoot: dir, repoSlug: "older-encoding" });
+    const file = path.join(dir, "latin.txt"), bytes = () => fs.readFileSync(file).toString("latin1");
+    fs.writeFileSync(file, Buffer.from("café", "latin1"));
+    const request = { workspaceId: dir, path: "latin.txt" };
+    await expect(svc.handle("file.read", request, { remote: false })).resolves.toMatchObject({ kind: "text", content: "café", encoding: "windows-1252" });
+    await expect(svc.handle("file.write", { ...request, content: "caf\ufffd " }, { remote: false })).resolves.toMatchObject({ kind: "error" });
+    await expect(svc.handle("file.write", { ...request, encodedText: "x", encoding: "windows-1252" }, { remote: false })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(bytes()).toBe("café");
+    await expect(svc.handle("file.write", { ...request, encodedText: "caf", encoding: "windows-1252", expectedContent: "café" }, { remote: false })).resolves.toEqual({ kind: "success", path: "latin.txt", bytes: 3 });
+    await expect(svc.handle("file.read", { ...request, encoding: "windows-1252" }, { remote: false })).resolves.toMatchObject({ content: "caf", encoding: "windows-1252" });
+    await expect(svc.handle("file.write", { ...request, encodedText: "è →", encoding: "windows-1252", expectedContent: "caf" }, { remote: false })).resolves.toMatchObject({ kind: "error", missingCharacter: "→" });
+    await expect(svc.handle("file.write", { ...request, encodedText: "è →", encoding: "windows-1252", expectedContent: "caf", convert: true }, { remote: false })).resolves.toMatchObject({ kind: "success" });
+    expect(fs.readFileSync(file, "utf8")).toBe("è →");
+  });
+
   it("file.write replaces a file only while it holds the expected text", async () => {
     const { upsertRepoByRoot } = await import("../../db/projects");
     upsertRepoByRoot({ repoRoot: dir, repoSlug: "expected-content" });

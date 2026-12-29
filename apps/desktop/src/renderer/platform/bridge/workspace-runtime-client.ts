@@ -1232,6 +1232,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return entry && !entry.retired ? entry.client.status : "disconnected";
   }
 
+  /** Somebody asked this app for the workspace's machine and it isn't connected yet; a passive attach doesn't count. */
+  isWakingWorkspace(folder: string): boolean {
+    const target = parseCloudWorkspaceKey(folder);
+    return !!target && this.opening.get(cloudWorkspaceKey(target))?.wake === true;
+  }
+
   private passivePeer(target: CloudWorkspaceTarget): PeerEntry | null {
     const entry = this.peers.get(cloudWorkspaceKey(target));
     if (this.closed || !entry || entry.retired || entry.epoch !== this.accountEpoch ||

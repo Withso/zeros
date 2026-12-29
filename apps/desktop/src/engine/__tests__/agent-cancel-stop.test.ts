@@ -732,16 +732,16 @@ describe("prompt start time continuity", () => {
 });
 
 describe("a Stop during the pre-dispatch window", () => {
-  it("tells Claude that Stop belongs to a follow-up still in engine preparation", async () => {
+  it.each(["claude", "opencode"])("tells %s that Stop belongs to a follow-up still in engine preparation", async agentId => {
     const { state } = testEngine(30_061);
     const { client } = testClient();
     state.router.register(client);
-    state.sessionAgent.set("session-1", "claude");
+    state.sessionAgent.set("session-1", agentId);
     const cancel = vi.spyOn(state.agents, "cancel").mockResolvedValue(undefined);
-    const preparing = state.handleMessage(promptMessage({ agentId: "claude" }), client);
-    await state.handleMessage(cancelMessage("claude"), client);
+    const preparing = state.handleMessage(promptMessage({ agentId }), client);
+    await state.handleMessage(cancelMessage(agentId), client);
     await preparing;
-    expect(cancel).toHaveBeenCalledWith("claude", "session-1", { foregroundPrompt: true });
+    expect(cancel).toHaveBeenCalledWith(agentId, "session-1", { foregroundPrompt: true });
   });
 
   it("protects prompt preparation from reload and clears the marker after Stop", async () => {

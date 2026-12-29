@@ -896,28 +896,39 @@ final class WorkspaceStore {
         confirm(row, order)
     }
 
-    /// Starts a workspace that sleeps, and says when its computer runs. Nil when that took too long or failed.
+    /// Starts a workspace that sleeps or failed, and says when its computer runs. False when that took too long or failed.
     func start(_ key: ChatCacheKey.Workspace, patience: Duration = .seconds(90), pause: Duration = .seconds(1)) async throws -> Bool {
         let work = work(key)
         guard !work.starting else { return false }
         work.starting = true
-        defer { work.starting = false }
+        var runs = false
+        defer {
+            work.starting = false
+            work.failedStart = runs ? nil : document(key)?.updatedAt
+        }
         func note(_ row: CloudWorkspaceDocument) {
             guard valid, !isRevoked(key.workspaceID) else { return }
             order += 1
             confirm(row, order)
         }
         let clock = ContinuousClock(), end = clock.now + patience
-        var asked = false
+        var asked: String?
         while clock.now < end {
             // One on its way to sleep takes no start until it sleeps.
-            if !asked, document(key)?.state != .known(.stopping) {
-                note(try await transport.startWorkspace(key).workspace)
-                asked = true
+            if asked == nil, document(key)?.state != .known(.stopping) {
+                let failed = document(key)?.state == .known(.failed)
+                let row = try await (failed ? transport.recoverWorkspace(key) : transport.startWorkspace(key)).workspace
+                note(row)
+                asked = row.updatedAt
             }
-            switch document(key)?.state {
-            case .known(.running): return true
+            let row = document(key)
+            switch row?.state {
+            case .known(.running):
+                runs = true
+                return true
             case .known(.failed): return false
+            // It began to start and sleeps again.
+            case .known(.stopped) where row?.updatedAt ?? "" > asked ?? "": return false
             default: break
             }
             try await Task.sleep(for: pause)

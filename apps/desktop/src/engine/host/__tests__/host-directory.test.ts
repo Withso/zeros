@@ -1776,3 +1776,23 @@ describe.skipIf(process.platform === "win32")("GitHub for git and gh on a person
     expect(host.settings()).toEqual(["me/web"]);
   });
 });
+
+it("shows update counts only while waiting, to a manager who asked for them", async () => {
+  const own = await enrolledHost({ kind: "personal" });
+  await answered(own);
+  const blockers = { terminals: 2, agents: 1, signIns: 1, installations: 0 };
+  const update = { version: "1", available: "2", state: "waiting" };
+  Object.assign(own.services.adapter["deps"], { update: { show: () => update } });
+  Object.assign(own.port, { updateBlockers: () => blockers });
+  const read = (params: object) => own.services.adapter.read(own.people.arun, {
+    principal: own.people.arun, operation: "hostUpdate.show", destination: { kind: "host", hostId: HOST }, params });
+  expect(await read({})).toEqual({ ok: true, result: update });
+  expect(await read({ includeBlockers: true })).toEqual({ ok: true, result: { ...update, blockers } });
+  update.state = "idle";
+  expect(await read({ includeBlockers: true })).toEqual({ ok: true, result: update });
+  const shared = await enrolledHost();
+  await answered(shared);
+  Object.assign(shared.services.adapter["deps"], { update: { show: () => update } });
+  expect(await shared.services.adapter.read(shared.people.priya, { principal: shared.people.priya, operation: "hostUpdate.show",
+    destination: { kind: "host", hostId: HOST }, params: { includeBlockers: true } })).toMatchObject({ ok: false, reason: "capability-not-granted" });
+});

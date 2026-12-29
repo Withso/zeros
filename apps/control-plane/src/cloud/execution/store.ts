@@ -89,7 +89,11 @@ const pending = (state: string) => ["queued", "inboxed", "dispatching", "accepte
 const notify = (tx: Tx, id: string) => tx.query("SELECT pg_notify('zeros_cloud_v2_prompts',$1)", [id]);
 const envelopeBinding = (row: ExecutionContext, kind = "material") => ({ id: row.id, workspaceId: row.workspace_id, organizationId: row.org_id, userId: row.user_id!, kind });
 
-export type CachedTokenContext = { readonly context: Readonly<Omit<ExecutionContext, "material"> & { token_id: string }>; readonly proof: ExecutionAdmission };
+function tokenDeadline(context: ExecutionContext & { plan_boundary: Date | null }): number {
+  return Math.min(context.expires_at.getTime(), context.client_token_expires_at?.getTime() ?? Infinity, context.plan_boundary?.getTime() ?? Infinity);
+}
+
+export type CachedTokenContext = { readonly expiresAt: number; readonly context: Readonly<Omit<ExecutionContext, "material"> & { token_id: string }>; readonly proof: ExecutionAdmission };
 
 export class CloudExecutionContexts {
   readonly clients = new CloudExecutionClients(this);
@@ -210,11 +214,13 @@ export class CloudExecutionContexts {
   /** tokenContext for a repeated check of one token, without a caller's transaction. Never returns login material. */
   async cachedTokenContext(kind: "api" | "proxy", value: { token: string } | { id: string }): Promise<CachedTokenContext> {
     const load = async () => {
-      const { context: { material: _material, ...context }, proof } = await this.tokenContext(kind, value);
+      const { context: live, proof } = await this.tokenContext(kind, value);
+      const { material: _material, plan_boundary: _boundary, ...context } = live;
       const payer = context.selection?.version === 2 ? context.selection.payer.userId : undefined;
-      return { value: Object.freeze({ context: Object.freeze(context), proof: Object.freeze(proof) }),
+      const expiresAt = tokenDeadline(live);
+      return { value: Object.freeze({ context: Object.freeze(context), proof: Object.freeze(proof), expiresAt }),
         scopes: { workspaceId: context.workspace_id, organizationId: context.org_id, userIds: [context.user_id, payer].filter((id): id is string => !!id) },
-        expiresAt: Math.min(context.expires_at.getTime(), context.client_token_expires_at?.getTime() ?? Infinity) };
+        expiresAt };
     };
     if (!this.authorizations) return (await load()).value;
     const key = `${kind}:${"token" in value ? hashCloudV2Token(value.token).toString("hex") : `id:${value.id}`}`;
@@ -232,7 +238,8 @@ export class CloudExecutionContexts {
   }
 
   private async tokenRow(kind: "api" | "proxy", value: { token: string } | { id: string }, tx: Tx) {
-    const result = await tx.query<ExecutionContext & { token_id: string }>(`SELECT c.*,t.id AS token_id FROM cloud_v2_execution_tokens t
+    const result = await tx.query<ExecutionContext & { token_id: string; plan_boundary: Date | null }>(
+      `SELECT c.*,t.id AS token_id,organization_plan_next_boundary(c.org_id) AS plan_boundary FROM cloud_v2_execution_tokens t
         JOIN cloud_v2_execution_contexts c ON c.id=t.context_id AND c.workspace_id=t.workspace_id
         JOIN cloud_v2_workspaces w ON w.id=c.workspace_id
         WHERE t.kind=$1 AND ($2::bytea IS NULL OR t.token_hash=$2) AND ($3::uuid IS NULL OR t.id=$3)
@@ -269,7 +276,8 @@ export class CloudExecutionContexts {
   async proxyAccess(token: string, verified?: (workspaceId: string) => void) {
     let checkedAt = performance.now();
     const first = await this.tokenContext("proxy", { token });
-    let { context } = first;
+    let context: ExecutionContext = first.context;
+    let expiresAt = tokenDeadline(first.context);
     if (context.kind !== "turn" || context.agent !== "codex" || !context.selection) throw actorChanged();
     verified?.(context.workspace_id);
     const selected = () => this.deps.logins.select(context.org_id, context.user_id!, "codex", context.selection!);
@@ -278,7 +286,8 @@ export class CloudExecutionContexts {
       if (current.context.id !== context.id) throw actorChanged();
       context = { ...current.context, material: context.material };
       checkedAt = started;
-      return context.expires_at.getTime();
+      expiresAt = current.expiresAt;
+      return expiresAt;
     };
     // The one-transaction check read the login before its final fence; only the replayed path needs the two reads.
     let login = first.login?.material;
@@ -293,7 +302,7 @@ export class CloudExecutionContexts {
     if (login.kind === "codex-chatgpt" && login.expiresAt * 1000 <= Date.now() + 30_000)
       throw new AgentLoginRequired("codex", context.selection.version === 2 && context.selection.payer.userId !== context.user_id ? "creator" : "self");
     /** renew: the vault's single-use refresh of the pinned selection, fenced like the first read. */
-    return { login, check, checkedAt, renew, workspaceId: context.workspace_id };
+    return { login, check, checkedAt, expiresAt, renew, workspaceId: context.workspace_id };
   }
 
   async assertToken(tx: Tx, tokenId: string, contextId: string, kind: "api" | "proxy", proof: ExecutionAdmission) {
