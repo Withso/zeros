@@ -12,12 +12,27 @@ function matches(object: R2Object | null, info: Content) {
   return object?.size === info.bytes && checksum && bytesToHex(new Uint8Array(checksum)) === info.sha256;
 }
 
-async function create(bucket: R2Bucket, name: string, info: Content, data: ReadableStream | Uint8Array) {
+export async function create(bucket: R2Bucket, name: string, info: Content, data: ReadableStream | Uint8Array) {
   const result = await bucket.put(name, data, {
     sha256: info.sha256,
     onlyIf: new Headers({ "If-None-Match": "*" }),
   });
   if (!matches(result ?? (await bucket.head(name)), info)) throw Error("object");
+}
+
+export const maxPack = 2 * 1024 * 1024;
+export type Packed = { key: string; size: number; offset: number; fragment: number };
+
+function checked(data: Uint8Array, info: Content) {
+  if (data.length !== info.bytes || bytesToHex(sha256(data)) !== info.sha256) throw Error("object");
+  return data;
+}
+
+export async function verified(bucket: R2Bucket, name: string, info: Content, offset?: number) {
+  if (!info.bytes) return checked(new Uint8Array(), info);
+  const object = await bucket.get(name, offset === undefined ? {} : { range: { offset, length: info.bytes } });
+  if (!object || !("body" in object) || (offset === undefined && object.size !== info.bytes)) throw Error("object");
+  return checked(new Uint8Array(await object.arrayBuffer()), info);
 }
 
 // The transaction stops before changing a head or its charge. After I/O
@@ -26,29 +41,27 @@ export class NeedObject {
   constructor(
     readonly info: Content,
     readonly output?: Uint8Array,
+    readonly packed?: Packed,
   ) {}
 }
 export class Objects {
   private loaded = new Map<string, Uint8Array>();
-  read(info: Content) {
+  read(info: Content, packed?: Packed) {
     const data = this.loaded.get(info.sha256);
-    if (!data) throw new NeedObject(info);
+    if (!data) throw new NeedObject(info, undefined, packed);
     return data;
   }
   ensure(info: Content, bytes: Uint8Array) {
     if (!this.loaded.has(info.sha256)) throw new NeedObject(info, bytes);
   }
-  async fetch(bucket: R2Bucket, drive: string, { info, output }: NeedObject) {
+  async fetch(bucket: R2Bucket, drive: string, { info, output, packed }: NeedObject) {
     if (this.loaded.size >= 8 || info.bytes > 2_000_000) throw Error("retry");
     const name = key(drive, info);
     if (output) {
       await create(bucket, name, info, output);
       this.loaded.set(info.sha256, output);
     } else {
-      const object = await bucket.get(name);
-      if (!object || object.size !== info.bytes) throw Error("object");
-      const data = new Uint8Array(await object.arrayBuffer());
-      if (bytesToHex(sha256(data)) !== info.sha256) throw Error("object");
+      const data = await verified(bucket, packed ? drive + "/" + packed.key : name, info, packed?.offset);
       this.loaded.set(info.sha256, data);
     }
   }
@@ -87,6 +100,59 @@ function parseRange(value: string, size: number) {
 }
 const missing = () => new Response(null, { status: 404 });
 const retry = () => new Response(null, { status: 503, headers: { "Retry-After": "1" } });
+const attachment = {
+  "Content-Type": "application/octet-stream",
+  "Content-Disposition": "attachment",
+  "X-Content-Type-Options": "nosniff",
+  "Content-Security-Policy": "default-src 'none'; sandbox",
+  "Cache-Control": "private, no-store",
+};
+export type Slice = Content & { ref: Packed };
+
+// Only the front Worker sees pack addresses. Return exactly the authorized
+// byte ranges in request order, even when the pack contains expired files.
+async function texts(request: Request, room: DurableObjectStub<Room>, bucket: R2Bucket, drive: string, ticket: Ticket) {
+  const length = Number(request.headers.get("Content-Length"));
+  if (!length || length > 34000) return missing();
+  const ids: unknown = await request.json().catch(() => null);
+  if (
+    !Array.isArray(ids) ||
+    !ids.length ||
+    ids.length > 256 ||
+    !ids.every((id) => typeof id === "string" && id.length <= 128)
+  )
+    return missing();
+  const slices = await room.locateTexts(ticket, ids);
+  if (!slices) return missing();
+  const groups = new Map<string, { slice: Slice; start: number }[]>();
+  let size = 0;
+  for (const slice of slices) {
+    const group = groups.get(slice.ref.key) ?? [];
+    group.push({ slice, start: size });
+    groups.set(slice.ref.key, group);
+    size += slice.bytes;
+  }
+  if (size > maxPack) return new Response(null, { status: 413 });
+  const result = new Uint8Array(size);
+  const jobs = groups.entries();
+  const run = async () => {
+    for (const [key, group] of jobs) {
+      const name = drive + "/" + key;
+      const { slice, start } = group[0];
+      if (group.length === 1) {
+        result.set(await verified(bucket, name, slice, slice.ref.offset), start);
+        continue;
+      }
+      const data = await verified(bucket, name, { bytes: slice.ref.size, sha256: key.slice("packs/".length) });
+      for (const { slice, start } of group) {
+        const offset = slice.ref.offset;
+        result.set(checked(data.subarray(offset, offset + slice.bytes), slice), start);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(groups.size, 4) }, run));
+  return new Response(result, { headers: attachment });
+}
 async function download(
   request: Request,
   room: DurableObjectStub<Room>,
@@ -107,11 +173,7 @@ async function download(
   const object = await bucket.get(key(drive, info), { range });
   if (!object || !("body" in object) || !matches(object, info)) return retry();
   const headers = new Headers({
-    "Content-Type": "application/octet-stream",
-    "Content-Disposition": "attachment",
-    "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "default-src 'none'; sandbox",
-    "Cache-Control": "private, no-store",
+    ...attachment,
     "Accept-Ranges": "bytes",
     "Content-Length": String(range?.length ?? info.bytes),
   });
@@ -126,7 +188,7 @@ export async function transfer(
     TICKET_KEY?: string;
   },
 ) {
-  const path = /^\/([\w-]+)\/(upload|content)\/([\w:-]{1,128})$/.exec(new URL(request.url).pathname);
+  const path = /^\/([\w-]+)\/(?:(upload|content)\/([\w:-]{1,128})|texts)$/.exec(new URL(request.url).pathname);
   if (!path || !env.FILES) return missing();
   const [, drive, action, id] = path;
   const ticket = verify(
@@ -138,6 +200,7 @@ export async function transfer(
   if (!ticket) return missing();
   const room = env.ROOMS.getByName(drive);
   try {
+    if (!action && request.method === "POST") return await texts(request, room, env.FILES, drive, ticket);
     if (action === "content" && request.method === "GET")
       return await download(request, room, env.FILES, drive, ticket, id);
     if (action !== "upload" || request.method !== "PUT" || !ticket.write || !request.body) return missing();
