@@ -245,6 +245,30 @@ database("start records", () => {
     expect(await read()).toMatchObject([{ result: "ready", steps: { token_delivery: { ms: 126, attempts: 1 } } }]);
   });
 
+  it("never keeps a start from its claim while the start's record is being written", async () => {
+    await create();
+    const writer = await pool.connect();
+    try {
+      // The record belongs to the workspace, so its insert holds the workspace's key until it commits.
+      await writer.query("BEGIN");
+      await writer.query("INSERT INTO cloud_v2_start_records(workspace_id,org_id,asked_at,kind) VALUES ($1,$2,now(),'new')", [id, org]);
+      expect((await store.claimPending(10, 60_000)).map(claimed => claimed.id)).toEqual([id]);
+    } finally { await writer.query("ROLLBACK"); writer.release(); }
+  });
+
+  it("still gives a start to one claim only", async () => {
+    await create();
+    const other = await pool.connect();
+    try {
+      // Another claim holds the row and has not committed: this one passes it by, and never waits.
+      await other.query("BEGIN");
+      await other.query("UPDATE cloud_v2_workspaces SET attempts=attempts+1 WHERE id=$1", [id]);
+      expect(await store.claimPending(10, 60_000)).toEqual([]);
+    } finally { await other.query("ROLLBACK"); other.release(); }
+    const claims = await Promise.all(Array.from({ length: 5 }, () => store.claimPending(10, 60_000)));
+    expect(claims.flat().map(claimed => [claimed.id, claimed.attempts])).toEqual([[id, 1]]);
+  });
+
   it("replays a workspace deletion missed by the listener even after a successful start", async () => {
     await begin();
     await store.transition(id, ["creating"], "running");

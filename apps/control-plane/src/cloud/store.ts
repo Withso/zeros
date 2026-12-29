@@ -2255,13 +2255,14 @@ export class CloudV2Store {
   }
 
   /** Leases up to `limit` workspaces in a transitional state to one lifecycle
-   * worker. A crashed worker's lease simply expires. */
+   * worker. A crashed worker's lease simply expires. NO KEY: a row being inserted for a workspace, such as its start
+   * record, holds the workspace's key until it commits, and never makes a claim pass the workspace by. */
   async claimPending(limit: number, leaseMs: number, excludeIds: readonly string[] = [],
     states: readonly CloudV2WorkspaceState[] = ["creating", "starting", "stopping", "deleting"]): Promise<(CloudV2LifecycleWorkspace & { attempts: number })[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<LifecycleRow & { attempts: number }>(
       `WITH claimed AS MATERIALIZED (
          SELECT id ${cloudV2ClaimableWorkspaces(sql`$4::text[]`, sql`$3::uuid[]`).text}
-         ORDER BY coalesce(next_attempt_at, updated_at) LIMIT $1 FOR UPDATE SKIP LOCKED)
+         ORDER BY coalesce(next_attempt_at, updated_at) LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED)
        UPDATE cloud_v2_workspaces w SET attempts = w.attempts + 1,
          next_attempt_at = clock_timestamp() + make_interval(secs => $2::double precision / 1000)
        FROM claimed WHERE w.id = claimed.id
