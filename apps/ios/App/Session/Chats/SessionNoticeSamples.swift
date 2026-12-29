@@ -20,6 +20,13 @@ nonisolated extension SessionSample {
         case "asleep-refused":
             sample.workspace = ["state": "stopped", "wakesOnUseUntil": .null]
             sample.answers["start"] = ["refused": "workspace_unavailable"]
+        case "asleep-failed", "asleep-failed-message":
+            // The longest reason of a workspace that can start again.
+            sample.workspace = ["state": "stopped", "wakesOnUseUntil": .null, "errorCode": "workspace_creator_required", "canExecute": true]
+            if name == "asleep-failed-message" {
+                sample.queued = ["Look at the total"]
+                sample.sends = [.refused(ChatSendQueue.startFailed)]
+            }
         case "archived": sample.workspace = ["archivedAt": "2026-01-01T09:00:00.000Z"]
         case "setup-running": sample = settingUp(["state": "running", "startedAt": .integer(Int64(time(ago: 42)))])
         case "setup-failed":

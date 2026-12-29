@@ -9,10 +9,12 @@ import ZerosCore
     @MainActor private final class Held { var app: AppDependencies? }
     private let held = Held()
 
-    private func open(_ fields: [String: CloudJSONValue], start: CloudJSONValue? = nil) async throws -> SessionModel {
+    private func open(_ fields: [String: CloudJSONValue], start: CloudJSONValue? = nil,
+                      sends: [CloudSendOutcome] = []) async throws -> SessionModel {
         var sample = try #require(SessionSample.chats("asleep"))
         sample.workspace.merge(fields) { $1 }
         if let start { sample.answers["start"] = start }
+        sample.sends = sends
         let app = AppDependencies(transport: SessionSampleTransport(sample, base: FixtureTransport()), credentials: { FixtureTransport.account },
                                   cache: GRDBChatCache.inMemory(), now: { .now }, uuid: UUID.init)
         await app.session.open()
@@ -106,6 +108,85 @@ import ZerosCore
         #expect(model.wakeStage == .waiting)
         try await change(model, ["state": "running"])
         #expect(model.wakeStage == nil)
+    }
+
+    // MARK: Why it didn't start
+
+    private var codes: [String] {
+        Array(SessionStartFailure.errors.keys) + Array(SessionStartFailure.kept.keys) + Array(SessionStartFailure.creatorIsGone) + ["of_a_newer_server"]
+    }
+
+    @Test func itSaysWhyAndNeverToGiveUpWorkThatIsKept() async throws {
+        let model = try await open([:])
+        let row = try JSONEncoder().encode(#require(model.row))
+        func words(_ fields: [String: CloudJSONValue]) throws -> String? {
+            let changed = try JSONDecoder().decode([String: CloudJSONValue].self, from: row).merging(fields) { $1 }
+            return SessionStartFailure.words(try JSONDecoder().decode(CloudWorkspaceDocument.self, from: JSONEncoder().encode(changed)))
+        }
+        #expect(codes.count > 35)
+        var all: Set<String> = []
+        for code in codes {
+            for rules in [[:], ["wakesOnUseUntil": .null]] as [[String: CloudJSONValue]] {
+                for team in [[:], ["canExecute": true]] as [[String: CloudJSONValue]] {
+                    let fields = rules.merging(team) { $1 }.merging(["errorCode": .string(code)]) { $1 }
+                    let asleep = try #require(try words(fields.merging(["state": "stopped"]) { $1 }))
+                    let failed = try words(fields.merging(["state": "failed", "recoverable": true]) { $1 })
+                    #expect(asleep == failed, "\(code)")
+                    #expect(asleep.range(of: "delete|new workspace|new one|unavailable", options: [.regularExpression, .caseInsensitive]) == nil, "\(code): \(asleep)")
+                    #expect(asleep.range(of: rules.isEmpty ? "wake it" : "start it", options: .caseInsensitive) == nil, "\(code): \(asleep)")
+                    #expect(!asleep.hasSuffix("to try again."), "\(code)")
+                    all.insert(asleep)
+                    #expect(try words(fields.merging(["state": "starting"]) { $1 }) == nil)
+                }
+            }
+        }
+        // Each of the known ones is a reason of its own, not only that it didn't start.
+        #expect(all.count > 12)
+        #expect(try words(["state": "stopped", "errorCode": "live_connection_unavailable"]) == nil)
+        #expect(try words(["state": "stopped"]) == nil)
+    }
+
+    @Test func theReasonStandsAboveTheFieldWithTheButton() async throws {
+        let model = try await open(["wakesOnUseUntil": .null, "errorCode": "worker_boot_timeout"])
+        #expect(model.wakeStage == .failed && SessionWakeLine.isShown(model) && model.startFailure != nil)
+        // Whoever can't help it reads why, without a button.
+        try await change(model, ["state": "failed", "recoverable": false])
+        #expect(model.wakeStage == .closed && SessionWakeLine.isShown(model) && model.startFailure != nil)
+        try await change(model, ["readOnly": true])
+        #expect(model.wakeStage == nil)
+    }
+
+    @Test func withAnOlderReasonUsingTheFieldStillWakesIt() async throws {
+        let model = try await open(["wakesOnUseUntil": time(in: 600), "errorCode": "worker_boot_timeout"])
+        #expect(model.wakeStage == .failed)
+        model.useField()
+        #expect(try await started(model))
+    }
+
+    @Test func aMessageThatWaitsSaysItItselfAndNothingElseDoes() async throws {
+        let model = try await open(["wakesOnUseUntil": .null, "errorCode": "worker_boot_timeout"], sends: [.refused(ChatSendQueue.startFailed)])
+        #expect(SessionWakeLine.isShown(model))
+        try? await model.store.sender.send("Look at the total", options: SendOptions(agent: .claude))
+        try await sessionWait { model.desk.queue?.isBad == true }
+        #expect(model.desk.queue?.wait == .refused(ChatSendQueue.startFailed) && model.desk.queue?.action != nil)
+        #expect(model.desk.why == model.startFailure && model.startFailure != nil)
+        #expect(model.wakeStage == .failed && !SessionWakeLine.isShown(model))
+    }
+
+    @Test func theLongestReasonLeavesRoomAtTheLargestTextSize() async throws {
+        let model = try await open(["wakesOnUseUntil": .null])
+        func height() -> CGFloat {
+            let line = SessionWakeLine(model: model).environment(\.dynamicTypeSize, .accessibility5)
+            return UIHostingController(rootView: line).sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude)).height
+        }
+        let button = height()
+        var longest = ""
+        for code in codes {
+            try await change(model, ["errorCode": .string(code), "canExecute": true])
+            if let words = model.startFailure, words.count > longest.count { longest = words }
+            #expect(height() - button <= 150, "\(code)")
+        }
+        #expect(longest.count > 100)
     }
 
     @Test func aFailedStartKeepsTheButton() async throws {
