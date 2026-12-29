@@ -48,6 +48,13 @@ describe("a failed cloud workspace's status line", () => {
     expect(creation).not.toContain("Start workspace");
   });
 
+  it("uses the wake's words once the server runs the sleep rules", () => {
+    const html = card(failed("cloud_environment_not_found", { recoverable: true, wakesOnUseUntil: null }));
+    expect(html).toContain("The work is kept. Wake it to try again.");
+    expect(html).toContain("Wake workspace");
+    expect(html).not.toContain("Start workspace");
+  });
+
   it("keeps the create wording and offers no Start when it is not recoverable", () => {
     const html = card(failed("cloud_source_checkout_failed"));
     expect(html).toContain("Check repository access and the base branch before creating a new workspace.");
