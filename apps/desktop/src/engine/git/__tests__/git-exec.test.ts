@@ -571,6 +571,31 @@ describe("runGit — transient lock retry", () => {
     }
   });
 
+  it("a cancel doesn't wait for Git's settings, and who else waits for the same lookup still gets them", async () => {
+    const bin = path.join(dir, "bin"), asked = path.join(dir, "asked"), answer = path.join(dir, "answer"), before = process.env.PATH;
+    const realGit = (await execFileAsync("which", ["git"])).stdout.trim();
+    await mkdir(bin);
+    await writeFile(path.join(bin, "git"), `#!/bin/sh
+case " $* " in *" --show-origin "*) echo asked >> "${asked}"; while [ ! -e "${answer}" ]; do sleep 0.02; done ;; esac
+exec "${realGit}" "$@"
+`);
+    await chmod(path.join(bin, "git"), 0o700);
+    process.env.PATH = `${bin}${path.delimiter}${before ?? ""}`;
+    try {
+      const cancel = new AbortController(), stopped = runGit(repo, ["rev-parse", "HEAD"], { signal: cancel.signal }).catch((error: unknown) => error);
+      await vi.waitFor(() => stat(asked), { timeout: 5_000 });
+      const other = runGit(repo, ["rev-parse", "HEAD"]), reason = new Error("no longer needed");
+      cancel.abort(reason);
+      expect(await stopped).toBe(reason);
+      await writeFile(answer, "");
+      expect((await other).stdout.trim()).toMatch(/^[0-9a-f]{40}$/);
+      expect(await readFile(asked, "utf8")).toBe("asked\n");
+    } finally {
+      await writeFile(answer, "");
+      process.env.PATH = before;
+    }
+  });
+
   it("keeps the original grant available when a clone needs it after six minutes", async () => {
     await execFileAsync("git", ["clone", "--bare", repo, path.join(dir, "remote.git")]);
     setAgentGitCredentials("own");

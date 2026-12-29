@@ -42,6 +42,7 @@ import {
   runWorktreeRegistryMutation,
   withWorktreeRegistryLock,
 } from "./worktree-registry";
+import { clearLeftIndexLocks, makingCheckout, refreshIndexLater, stopIndexRefresh } from "./index-refresh";
 import { isConflictEntry, parsePorcelainZ } from "./porcelain";
 import {
   allocatedNameSuffix,
@@ -378,7 +379,9 @@ function withWorkspaceLifecycleFlight<T>(
       }),
     );
   }
-  const promise = run().finally(() => {
+  // Its Git must not work in a folder that is about to go.
+  const refresh = operation === "create" ? undefined : stopIndexRefresh(workspaceId);
+  const promise = (refresh ? refresh.then(run) : run()).finally(() => {
     if (workspaceLifecycleFlights.get(workspaceId)?.promise === promise) {
       workspaceLifecycleFlights.delete(workspaceId);
     }
@@ -1736,7 +1739,7 @@ export function createWorkspace(
     const root = normalizePathForCompare(path.resolve(input.repoRoot));
     if (repairingRepositories.has(root))
       return Promise.reject(new GitError({ code: "VALIDATION_FAILED", message: "Workspace lifecycle operation in progress" }));
-    const pending = withGitActivity(() => createWorkspaceInner(input, internal), () => path.join(realpathSync(input.repoRoot), ".git"));
+    const pending = withGitActivity(() => makingCheckout(() => createWorkspaceInner(input, internal)), () => path.join(realpathSync(input.repoRoot), ".git"));
     creatingWorkspaces.set(pending, root);
     return pending.finally(() => creatingWorkspaces.delete(pending));
   };
@@ -2264,6 +2267,7 @@ async function createWorkspaceInner(
       `(base=${tBase - tStart}ms, add=${tAdd - tBase}ms, ` +
       `seed-scan=${tSeeds - tAdd}ms, hooks=${tEnd - tSeeds}ms)`,
   );
+  if (placement === "local") refreshIndexLater(workspaceId, workspacePath);
 
   return {
     workspaceId,
@@ -2332,6 +2336,7 @@ export async function recoverWorkspaceLifecycleEntry(
   row: Workspace,
   repoTaskBoundaryFactory?: RepoTaskBoundaryFactory,
 ): Promise<void> {
+  await clearLeftIndexLocks([row.repoRoot]);
   switch (entry.operation) {
     case "create": {
       const targetPath = entry.targetPath ?? entry.sourcePath;
@@ -4154,7 +4159,7 @@ export function restoreWorkspace(workspaceId: string): Promise<RestoreResult> {
   return withWorkspaceLifecycleFlight(workspaceId, "restore", async () => {
     const startedAt = Date.now();
     const timings: RestoreTimings = {};
-    const result = await restoreWorkspaceInner(workspaceId, false, timings);
+    const result = await makingCheckout(() => restoreWorkspaceInner(workspaceId, false, timings));
     console.log(
       `[worktree] restored ${workspaceId} in ${Date.now() - startedAt}ms ` +
         `(check=${timings.check ?? 0}ms, add=${timings.add ?? 0}ms, ` +
@@ -4595,7 +4600,7 @@ export function recoverMissingWorkspace(
             message:
               "No saved snapshot is available. Restore the original folder from Trash or a backup. Your chats and workspace record were kept.",
           });
-        return restoreWorkspaceInner(workspaceId, true);
+        return makingCheckout(() => restoreWorkspaceInner(workspaceId, true));
       }
       if (getWorkspaceLifecycle(ws.id))
         throw new GitError({
@@ -5239,6 +5244,7 @@ async function restoreWorkspaceInner(
   // Re-write the recovery seed (app-data; the worktree is fresh after `worktree add`).
   const refreshed = getWorkspace(workspaceId);
   writeWorktreeSeed(refreshed);
+  refreshIndexLater(workspaceId, targetPath);
   endPhase("finish");
   return {
     restoredAt,
@@ -5709,6 +5715,7 @@ export async function migrateWorktreesToNewRoot(
         continue;
       }
       await mkdir(path.dirname(newPath), { recursive: true });
+      await stopIndexRefresh(ws.id);
       await runWorktreeRegistryMutation(ws.repoRoot, [
         "worktree",
         "move",

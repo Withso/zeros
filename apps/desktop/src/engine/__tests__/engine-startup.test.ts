@@ -10,6 +10,7 @@ const maintenance = vi.hoisted(() => ({
   branchRefs: vi.fn(),
   cleanup: vi.fn(),
   cleanupDue: vi.fn((_path: string) => true),
+  indexLocks: vi.fn(),
   transition: vi.fn(),
   workspaces: [] as Workspace[],
 }));
@@ -39,6 +40,7 @@ vi.mock("../git/worktree", async original => ({ ...await original<object>(),
   migrateWorktreesToNewRoot: vi.fn(), pruneOrphanArchiveSnapshots: maintenance.archiveRefs, pruneOrphanWorkspaceBranchOwnershipRefs: maintenance.branchRefs,
 }));
 vi.mock("../git/cleanup", async original => ({ ...await original<object>(), pruneStaleHeavyDirTrash: async () => 0 }));
+vi.mock("../git/index-refresh", async original => ({ ...await original<object>(), clearLeftIndexLocks: maintenance.indexLocks }));
 vi.mock("../git/turn-recovery", () => ({ settleOrphanRunningTurns: async () => 0, repairUnattributedFinishedTurns: async () => 0 }));
 vi.mock("../git/design-mode", async original => ({ ...await original<object>(), reconcileDesignModeTransition: maintenance.transition }));
 vi.mock("../design/workspace-lock", async original => ({ ...await original<object>(), cleanupLegacyDesignFilesystemGuards: maintenance.cleanup,
@@ -51,6 +53,7 @@ import { McpGateway } from "../agents/gateway/server";
 import * as registry from "../agents/mcp-registry";
 import { RoutingExecutionBoundary } from "../agents/containment/routing-boundary";
 import * as mutations from "../git/mutation-lock";
+import { refreshIndexLater, stopIndexRefresh } from "../git/index-refresh";
 
 function fixture() {
   const local = { start: vi.fn(), stop: vi.fn(), actualPort: 39393 };
@@ -90,6 +93,7 @@ beforeEach(() => {
   maintenance.cleanup.mockReset().mockResolvedValue(undefined);
   maintenance.cleanupDue.mockReset().mockImplementation(() => true);
   maintenance.transition.mockReset().mockResolvedValue(undefined);
+  maintenance.indexLocks.mockReset().mockResolvedValue(undefined);
   maintenance.workspaces = [];
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -409,6 +413,42 @@ describe("engine startup readiness", () => {
       await started;
       await engine.stop();
     }
+  });
+
+  it("looks for locks that a killed engine left before other maintenance, without holding readiness", async () => {
+    const engine = fixture();
+    let release!: () => void;
+    maintenance.workspaces = [storedWorkspace("/unused/one")];
+    maintenance.indexLocks.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+    const started = engine.start();
+    try {
+      await vi.waitFor(() => expect(maintenance.indexLocks).toHaveBeenCalledOnce());
+      const [roots, signal] = maintenance.indexLocks.mock.calls[0]!;
+      expect([[...roots].includes("/unused/one"), signal]).toEqual([true, expect.any(AbortSignal)]);
+      expect(engine.running).toBe(true);
+      expect(maintenance.archiveRefs).not.toHaveBeenCalled();
+      release();
+      await vi.waitFor(() => expect(maintenance.archiveRefs).toHaveBeenCalledOnce());
+    } finally {
+      release();
+      await started;
+      await engine.stop();
+    }
+  });
+
+  it("goes on with other maintenance while drives don't answer the search for locks", async () => {
+    const engine = fixture();
+    maintenance.indexLocks.mockReturnValue(new Promise(() => {}));
+    await engine.start();
+    try { await vi.waitFor(() => expect(maintenance.archiveRefs).toHaveBeenCalledOnce(), { timeout: 10_000 }); } finally { await engine.stop(); }
+  });
+
+  it("refreshes Git's list in new workspaces from its start until it stops", async () => {
+    const engine = fixture(), begins = () => { refreshIndexLater("ws_local", "/unused/one"); return stopIndexRefresh("ws_local") !== undefined; };
+    expect(begins()).toBe(false);
+    await engine.start();
+    try { expect(begins()).toBe(true); } finally { await engine.stop(); }
+    expect(begins()).toBe(false);
   });
 
   it("retires maintenance on shutdown before starting another repository scan", async () => {
