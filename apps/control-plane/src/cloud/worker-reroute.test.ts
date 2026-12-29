@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { ROUTE_QUESTION_MS, workerReroute, workerRouteQuestion } from "./worker-reroute.js";
-import type { WorkerRoute } from "./worker-connection.js";
+import { ROUTE_QUESTION_MS, addressForgotten, workerReroute, workerRouteQuestion } from "./worker-reroute.js";
+import { WorkerConnectionFailure, type WorkerRoute } from "./worker-connection.js";
 
 const route = (state = "running"): WorkerRoute => ({
   workspace: { id: "00000000-0000-4000-8000-000000000001", boatSandboxId: "bx_fixture1234", state } as WorkerRoute["workspace"],
@@ -100,4 +100,13 @@ describe("the question before a machine counts as lost", () => {
     await expect(f.ask(asked as WorkerRoute)).resolves.toBe("unknown");
     expect(f.hostPort).not.toHaveBeenCalled();
   });
+});
+
+it.each([[301, true], [302, true], [303, true], [307, true], [308, true], [401, true], [403, true], [404, true], [400, false], [410, false], [502, false], [503, false]])(
+  "reads %i as an address the gateway forgot: %s", (status, forgotten) => {
+    expect(addressForgotten(new WorkerConnectionFailure("refused", "none", status))).toBe(forgotten);
+  });
+it("reads a dial that hangs the same way, and no other failure", () => {
+  expect(addressForgotten(new WorkerConnectionFailure("timeout"))).toBe(true);
+  for (const reason of ["transport", "cancelled", "route_invalid"] as const) expect(addressForgotten(new WorkerConnectionFailure(reason))).toBe(false);
 });

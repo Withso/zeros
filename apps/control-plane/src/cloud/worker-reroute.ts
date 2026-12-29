@@ -2,13 +2,21 @@ import { randomUUID } from "node:crypto";
 import type { CloudV2Compute } from "./boat.js";
 import { CLOUD_V2_WORKER_PORT } from "./contract.js";
 import type { CloudV2Store } from "./store.js";
-import type { WorkerRoute } from "./worker-connection.js";
+import type { WorkerConnectionFailure, WorkerRoute } from "./worker-connection.js";
 
 export type WorkerRerouteDeps = {
   compute: Pick<CloudV2Compute, "hostPort">;
   store: Pick<CloudV2Store, "replaceWorkerRoute">;
   sealPortToken(token: string, workspaceId: string): unknown;
 };
+
+/** What a stored address may answer when the gateway no longer knows it or its key: Boat redirects some requests instead
+ * of refusing them. */
+const FORGOTTEN = new Set([301, 302, 303, 307, 308, 401, 403, 404]);
+/** Whether a failed dial looks like that. One that hangs says the same. */
+export function addressForgotten(error: WorkerConnectionFailure): boolean {
+  return error.reason === "timeout" || error.status !== undefined && FORGOTTEN.has(error.status);
+}
 
 /** What the machine provider says of a stored address: still the same, another one (kept), or no answer. */
 export type RouteAnswer = "same" | "changed" | "unknown";
@@ -34,8 +42,8 @@ export function workerReroute(deps: WorkerRerouteDeps): (route: WorkerRoute) => 
   };
 }
 
-/** The question before a machine counts as lost: a stored address that leads nowhere refuses a dial just as a dead
- * worker's does. Never throws: whatever keeps it from an answer is "unknown". It has a key of its own each time, so the
+/** The question about a stored address that refused a dial: one that leads nowhere refuses just as a dead worker's does,
+ * so it is asked before a machine counts as lost, and before that address is dialed again and again. Never throws: whatever keeps it from an answer is "unknown". It has a key of its own each time, so the
  * answer cannot be a repeat of an earlier one. */
 export function workerRouteQuestion(deps: WorkerRerouteDeps): (route: WorkerRoute, signal?: AbortSignal) => Promise<RouteAnswer> {
   return async (route, signal) => {
