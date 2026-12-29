@@ -499,7 +499,7 @@ export type CloudV2Config = {
 const cloudFeatures = {
   // Fixed off
   smallBackup: false, // Saving on stop still needs qualification.
-  // Arun's 14 days aren't finished. The clocks keep running without showing dates.
+  // The 14-day rule isn't finished. The clocks keep running without showing dates.
   // Restart them before enabling removal so nobody is archived without notice.
   ageRemoval: false,
   weeklyBaseRefresh: false, // Wait for missing-image recovery before reusing older bases.
