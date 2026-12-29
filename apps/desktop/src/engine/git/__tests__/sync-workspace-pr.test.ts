@@ -228,7 +228,10 @@ describe("syncWorkspacePr", () => {
     // Somebody else's pull request from a branch that has the same name.
     const other = await octokitMock.octokit.pulls.create({ owner: "Acme", repo: "widgets", title: "Other", body: "", head: branch, base: "main", draft: false });
     Object.assign(other.data.head, { sha: "b".repeat(40) });
+    // Asked after every turn, so one request answers for open and merged ones.
+    const list = vi.spyOn(octokitMock.octokit.pulls, "list");
     expect(await syncWorkspacePr(workspaceId, { headSha: pushed })).toBeNull();
+    expect(list).toHaveBeenCalledTimes(1);
     expect(getWorkspace(workspaceId).prNumber).toBeNull();
     const own = await octokitMock.octokit.pulls.create({ owner: "Acme", repo: "widgets", title: "Own", body: "", head: branch, base: "main", draft: false });
     Object.assign(own.data.head, { sha: pushed });

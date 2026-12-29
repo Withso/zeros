@@ -136,7 +136,7 @@ describe("when GitHub is asked", () => {
     expect(h.discover).not.toHaveBeenCalled();
   });
 
-  it("finds a pull request the agent opened, asking once for each push", async () => {
+  it("finds a pull request the agent opened, also in a later turn than the one that pushed", async () => {
     const h = harness([workspace("a", null)]);
     (watch = h.make()).start();
     await minutes(1);
@@ -144,10 +144,10 @@ describe("when GitHub is asked", () => {
     await minutes(1);
     expect(h.discover).not.toHaveBeenCalled();
     h.state.pushed.set("a", sha("a"));
-    for (let turn = 0; turn < 3; turn++) { watch.turnEnded("a"); await minutes(1); }
+    watch.turnEnded("a");
+    await minutes(10);
     expect(h.discover.mock.calls).toEqual([["a", sha("a")]]);
-    // A moved branch alone (a fetch, another window) is no push of this workspace's turn.
-    h.state.pushed.set("a", sha("b"));
+    // A moved branch alone (a fetch, another window) is no turn of this workspace.
     watch.branchMoved(["a"]);
     await minutes(1);
     expect(h.discover).toHaveBeenCalledTimes(1);
@@ -157,6 +157,9 @@ describe("when GitHub is asked", () => {
     await minutes(1);
     expect(h.discover).toHaveBeenCalledTimes(2);
     expect(h.read.mock.calls.map(([request]) => request.numbers)).toEqual([[9]]);
+    watch.turnEnded("a");
+    await minutes(1);
+    expect(h.discover).toHaveBeenCalledTimes(2);
   });
 
   it("looks once at everything open after the computer slept", async () => {
@@ -295,7 +298,7 @@ describe("stopping quietly", () => {
     expect(watch.observations()).toHaveLength(1);
   });
 
-  it("asks again for a push whose lookup never got an answer", async () => {
+  it("asks again after a turn whose lookup never got an answer", async () => {
     const h = harness([workspace("a", null)]);
     h.state.pushed.set("a", sha("a"));
     h.discover.mockRejectedValueOnce(new GitError({ code: "NETWORK_ERROR", message: "offline" }));

@@ -1658,10 +1658,12 @@ export async function syncWorkspacePr(workspaceId: string, opts: { headSha?: str
       (p) => p.head?.ref === head && p.head.repo?.id === repositoryId &&
         (opts.headSha === undefined || p.head.sha === opts.headSha),
     );
-    const open = matches(await list("open")).find((p) => p.state === "open");
+    // One commit's PR is among the newest, so a single list answers for both.
+    const newest = opts.headSha === undefined ? null : matches(await list("all"));
+    const open = (newest ?? matches(await list("open"))).find((p) => p.state === "open");
     // A continued branch may carry an older, merged PR that never saw this
     // workspace's commits; only an open PR can be the one it continues.
-    const chosen = open ?? (continued ? undefined : matches(await list("all"))[0]);
+    const chosen = open ?? (continued ? undefined : (newest ?? matches(await list("all")))[0]);
     if (!chosen) return null;
     if (chosen.state === "open") {
       parsed = octoPrToPr({

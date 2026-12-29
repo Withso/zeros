@@ -111,7 +111,6 @@ export class PullRequestWatch {
   private readonly due = new Set<string>();
   private readonly told = new Set<string>();
   private readonly pushed = new Map<string, string>();
-  private readonly lookedUp = new Map<string, string>();
   private readonly endedTurns = new Set<string>();
   private readonly movedBranches = new Set<string>();
 
@@ -133,7 +132,7 @@ export class PullRequestWatch {
     this.working = false;
     this.connection = null;
     this.forgetRefusals();
-    for (const state of [this.observed, this.due, this.told, this.pushed, this.lookedUp, this.endedTurns, this.movedBranches]) state.clear();
+    for (const state of [this.observed, this.due, this.told, this.pushed, this.endedTurns, this.movedBranches]) state.clear();
   }
 
   /** GitHub was connected, disconnected, or its credential arrived. */
@@ -315,15 +314,14 @@ export class PullRequestWatch {
           this.due.add(target.key);
         }
         this.pushed.set(workspace.id, head);
-      } else if (workspace.prNumber === null && this.lookedUp.get(workspace.id) !== head) {
-        this.lookedUp.set(workspace.id, head);
+      } else if (workspace.prNumber === null) {
+        // After every turn, not only one that pushed: a pull request is often opened later than its branch.
         try {
           await this.deps.discover(workspace.id, head);
         } catch (error) {
           if (session !== this.session) return false;
           if (!this.goesOnAfter(error)) {
-            // Not an answer yet, so this push keeps its one lookup, and so do the others.
-            this.lookedUp.delete(workspace.id);
+            // Not an answer yet, so this turn keeps its lookup, and so do the others.
             for (const id of ended) this.endedTurns.add(id);
             for (const id of moved) this.movedBranches.add(id);
             return false;
