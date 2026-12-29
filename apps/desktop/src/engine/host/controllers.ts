@@ -416,11 +416,12 @@ export class HostControllers implements ControllerAuthority {
     return grant && grant.revokedAt === undefined ? grant : undefined;
   }
 
-  activeControllerIds(): string[] {
+  activeControllerIds(kind?: "device"): string[] {
     const now = this.now();
     const rows = this.db.prepare("SELECT * FROM host_controllers WHERE host_id = ? AND profile_id = ? AND revoked_at IS NULL ORDER BY issued_at, controller_id")
       .all(this.identity.hostId, this.identity.profileId) as Row[];
     return rows.flatMap(row => {
+      if (kind && row.credential_kind !== kind) return [];
       const grant = this.fromRow(row, false);
       return grant && remoteGrantStanding(grant, principalOf(grant), now).ok ? [grant.controllerId] : [];
     });

@@ -6,7 +6,7 @@ import type { Pass } from "@zeros/protocol/relay/passes";
 import type { RelayChildLink } from "./relay-child";
 import { preparePrivateSocket, assertPrivateSocket } from "./remote-host";
 import {
-  connectorReply, controlHello, dataHello, relayChannels, relayStreams, keyOf, localFrames, packetRoute, records, RelayRestoreRefused,
+  connectorReply, controlHello, dataHello, relayChannels, relayStreams, keyOf, localFrames, packetRoute, records, RelayRestoreRefused, RelayPassLimit, type HeldPair,
   sendLocal, sendPacket, streamInfo, type StreamInfo,
 } from "./relay-link";
 import { type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
@@ -16,8 +16,8 @@ export interface EngineStream {
   readonly closed: boolean;
   readonly bufferedAmount?: number;
   send(packet: Uint8Array): void;
-  /** Only the engine, after verifying the encrypted device or invitation proof, can promote a stream. */
-  promote(stage: "pairing-verified" | "admitted"): Promise<void>;
+  /** After verifying the device or invitation. Only pairing in a larger room also returns its live pass count. */
+  promote(stage: "pairing-verified" | "admitted"): Promise<number | void>;
   close(): void;
 }
 export interface RelayReceiver {
@@ -40,8 +40,9 @@ export interface HostLinkOptions {
   /** Each connector run: the registration's epoch, and whether its room keeps recovery passes. */
   connected?(room: { epoch: number; recovery: boolean }): void;
 }
+type Answer = { pass?: Pass; pair?: { session: Pass; reentry: Pass }; livePasses?: number };
 type Question = {
-  resolve(pass?: Pass): void;
+  resolve(answer: Answer): void;
   reject(error: Error): void;
   timer: NodeJS.Timeout;
 };
@@ -55,7 +56,7 @@ export class HostRelaySockets {
   private readonly sockets = new Set<Duplex>();
   private readonly streams = new Map<string, { socket: Duplex; info: StreamInfo }>();
   private readonly questions = new Map<string, Question>();
-  private control?: { socket: Duplex; dataToken: string; epoch: number; recovery: boolean; many: boolean };
+  private control?: { socket: Duplex; dataToken: string; epoch: number; recovery: boolean; many: boolean; manyPasses: boolean };
   private running = false;
   private constructor(private readonly options: HostLinkOptions) {}
 
@@ -119,7 +120,7 @@ export class HostRelaySockets {
         const dataToken = randomToken(32);
         const recovery = hello.features?.includes("recovery") ?? false;
         const many = hello.features?.includes("many") ?? false;
-        this.control = { socket, dataToken, epoch: hello.epoch, recovery, many };
+        this.control = { socket, dataToken, epoch: hello.epoch, recovery, many, manyPasses: !!hello.features?.includes("many-passes") };
         this.options.slow?.(hello.slow === true);
         this.options.rates?.(hello.rates === "split", many);
         sendLocal(socket, { kind: "connected", token: dataToken });
@@ -132,8 +133,9 @@ export class HostRelaySockets {
       if (!question) throw offline();
       this.questions.delete(reply.id);
       clearTimeout(question.timer);
-      if (reply.kind === "refused") question.reject(reply.reason ? new RelayRestoreRefused(reply.reason) : offline());
-      else question.resolve(reply.pass);
+      if (reply.kind === "pass-limit") question.reject(this.control.manyPasses ? new RelayPassLimit() : offline());
+      else if (reply.kind === "refused") question.reject(reply.reason ? new RelayRestoreRefused(reply.reason) : offline());
+      else question.resolve(reply);
     });
   }
 
@@ -179,8 +181,9 @@ export class HostRelaySockets {
               (stage === "pairing-verified" ? route.scope !== "pairing" : route.scope !== "session")) throw offline();
             if (this.questions.size >= MAX_QUESTIONS) throw offline();
             promoted = true;
-            await this.ask({ kind: stage, stream: route.stream, generation: route.generation });
+            const answer = await this.ask({ kind: stage, stream: route.stream, generation: route.generation });
             if (socket.destroyed || socket.writableEnded || this.control !== control) throw offline();
+            if (stage === "pairing-verified" && control.manyPasses) return answer.livePasses;
           },
           close: () => socket.end(),
         });
@@ -192,11 +195,12 @@ export class HostRelaySockets {
     socket.on("data", consume);
   }
 
-  private async ask(command: object) {
+  private async ask(command: { kind: string; [key: string]: unknown }) {
     const c = this.control;
-    if (!c || c.socket.destroyed || this.questions.size >= MAX_QUESTIONS) throw offline();
+    const limit = c?.manyPasses && command.kind !== "revoke" ? MAX_QUESTIONS - 1 : MAX_QUESTIONS;
+    if (!c || c.socket.destroyed || this.questions.size >= limit) throw offline();
     const id = randomUUID();
-    return new Promise<Pass | undefined>((resolve, reject) => {
+    return new Promise<Answer>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.questions.delete(id);
         reject(offline());
@@ -212,12 +216,27 @@ export class HostRelaySockets {
 
   async issue(scope: Pass["scope"], until?: number): Promise<Pass> {
     const control = this.control;
-    const pass = await this.ask({ kind: "issue", scope, until });
+    const { pass } = await this.ask({ kind: "issue", scope, until });
     if (!pass || !control || this.control !== control || pass.scope !== scope || pass.epoch !== control.epoch ||
       pass.roomId !== this.options.roomId || pass.exp <= Date.now() || (until !== undefined && pass.exp > until)) throw offline();
     const { signature, ...body } = pass;
     if (!validSignature(this.options.roomKey, signedBytes("room-pass", body), signature)) throw offline();
     return pass;
+  }
+
+  /** Reconstruct the pair already in use, without publishing or extending either pass. */
+  async keep(held: HeldPair) {
+    const control = this.control;
+    if (!control?.manyPasses) throw offline();
+    const { pair } = await this.ask({ kind: "keep", pair: held });
+    if (this.control !== control || !pair) throw offline();
+    for (const scope of ["session", "reentry"] as const) {
+      const { signature, ...body } = pair[scope];
+      if (body.scope !== scope || body.roomId !== this.options.roomId || body.epoch !== control.epoch ||
+        body.passId !== held[scope].passId || body.exp !== held[scope].exp || body.exp <= Date.now() ||
+        !validSignature(this.options.roomKey, signedBytes("room-pass", body), signature)) throw offline();
+    }
+    return pair;
   }
 
   async revoke(passId: string) {
