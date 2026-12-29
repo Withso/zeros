@@ -7,6 +7,8 @@ import { ArrowLeftRight, FileText, GitBranch, Lock, RotateCw, SquareTerminal } f
 
 import type { BotMessage, BotResult } from "../../platform/cloud-bots";
 import { cn } from "../../shared/ui/cn";
+import { ActivityScope } from "../../shared/ui/loading/activity-scope";
+import { SweepText } from "../../shared/ui/loading/sweep-text";
 import { Button } from "../../shared/ui/primitives/button";
 import { PROMPT_SURFACE_RADIUS } from "../agent/composer-shell";
 import { LocalLinkHtml } from "../agent/local-links/text";
@@ -270,9 +272,11 @@ function LiveLine({ name, avatar, live }: { name: string; avatar: BotAvatarConfi
   return (
     <div className="flex min-h-8 items-center gap-2" data-bot-activity={live.phase}>
       <BotAvatar avatar={avatar} size={24} motion={live.phase} />
-      <span role="status" aria-label={`${name}: ${live.label}`} className="zeros-working-shimmer text-xs leading-4.5" data-bot-activity-label="">
-        {live.label}
-      </span>
+      <ActivityScope.Provider value={true}>
+        <SweepText role="status" aria-label={`${name}: ${live.label}`} className="zeros-working-shimmer text-xs leading-4.5" data-bot-activity-label="">
+          {live.label}
+        </SweepText>
+      </ActivityScope.Provider>
     </div>
   );
 }

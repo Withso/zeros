@@ -17,7 +17,12 @@
   animation: zeros-gibberish-thinking 2s linear infinite;
 }
 
-/* Reduced motion: the word holds still in fg3. */
+/* At rest (SweepText) and with reduced motion the word holds still in fg3. */
+.zeros-working-shimmer[data-resting] {
+  animation: none;
+  color: var(--fg3);
+  background: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .zeros-working-shimmer {
     animation: none;
