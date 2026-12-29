@@ -285,8 +285,7 @@ export type PreconditionFacts = {
   /** Its Cloud Computer's base as the overview reports it (#1260: ready, preparing, failed, unavailable, none), "absent"
    * from a server before #1260, or the read's closed code (404 while cloud is off for it). */
   computer: string | null;
-  /** Organizations whose live build is the shared base: evidence that CLOUD_V2_SHARED_BASE_SNAPSHOT is configured (the
-   * variable is Railway's and not read). Null when unread. */
+  /** Organizations whose live build uses the shared base. Null when unread. */
   sharedBaseInUse: number | null;
   /** The shared base for the pinned runtime (cloud_v2_shared_bases, 0268): absent before that migration; its state, whether
    * Boat has it, and which organizations ride which shared base. Null when unread. */
@@ -294,7 +293,7 @@ export type PreconditionFacts = {
     perName: { name: string; organizations: number }[]; ownBases: number } | null;
 };
 
-/** The preconditions block: what each switch needs and what is unset on Alpha, checked live where it can be. */
+/** The preconditions block: server policy and capabilities, checked live where it can be. */
 export function preconditionLines(facts: PreconditionFacts): string[] {
   const yes = (value: boolean) => value ? "yes" : "no";
   const shared = facts.sharedBase;
@@ -303,7 +302,7 @@ export function preconditionLines(facts: PreconditionFacts): string[] {
     // First: the switch must not go on before the shared base for the pinned runtime is ready, or every organization
     // without an install script would start its own build in the first minute.
     `  shared base for the pinned runtime: ${shared === undefined || shared === null ? "unread" : !shared.table ? "not built (no cloud_v2_shared_bases table: the server predates the shared base)"
-      : !shared.pinned ? "none for this runtime yet: do not turn ready copies on" : `${shared.pinned.name} ${shared.pinned.state}${shared.pinned.state === "ready" ? "" : ": do not turn ready copies on"},` +
+      : !shared.pinned ? "none for this runtime yet: check the active shared base before rehearsing" : `${shared.pinned.name} ${shared.pinned.state}${shared.pinned.state === "ready" ? "" : ": check the active shared base before rehearsing"},` +
         ` at Boat ${shared.atBoat === null ? "unread" : shared.atBoat ? "yes" : "no"}`}`,
     ...(shared && shared.table ? [`  organizations per shared base: ${shared.perName.length ? shared.perName.map(row => `${row.name} ${row.organizations}`).join(", ") : "none"};` +
       ` organizations on their own base: ${shared.ownBases}`] : []),
@@ -312,30 +311,23 @@ export function preconditionLines(facts: PreconditionFacts): string[] {
       : !facts.runtime.found ? "  runtime qualification: no capability record for the active runtime in ZEROS_R2_ALPHA_BUCKET (it may not be Alpha's runtime store; checkpoints live there too)"
         : `  runtime qualification: capability record found (so ZEROS_R2_ALPHA_BUCKET is Alpha's runtime store, where checkpoints also live); acting-user-v1 ${yes(facts.runtime.actingUser)},` +
           ` sync-context-v1 ${yes(facts.runtime.syncContext)}; the release receipt (CLOUD_V2_RUNTIME_RELEASE) is Railway's and not checked`,
-    `  projects routes: ${facts.projectsRead === null ? "unread" : facts.projectsRead === "200" ? "mounted (CLOUD_V2_READY_COPIES_ENABLED on)"
-      : facts.projectsRead.endsWith(":route_or_resource") ? "not mounted (CLOUD_V2_READY_COPIES_ENABLED off)"
-        : facts.projectsRead.endsWith(":organization") ? "mounted, but the Personal organization has no cloud (CLOUD_V2_PERSONAL_CLOUD_ENABLED off, or no Pro yet)" : facts.projectsRead}`,
+    `  projects routes: ${facts.projectsRead === null ? "unread" : facts.projectsRead === "200" ? "mounted"
+      : facts.projectsRead.endsWith(":route_or_resource") ? "not mounted"
+        : facts.projectsRead.endsWith(":organization") ? "mounted, but the Personal organization has no cloud" : facts.projectsRead}`,
     `  Personal organization's base: ${facts.computer === null ? "unread" : facts.computer === "absent" ? "not reported: the server predates the safe switch-on (#1260); setup refuses"
       : ["ready", "preparing", "failed", "unavailable", "none"].includes(facts.computer) ? facts.computer
         : `not readable yet (${facts.computer}): it has no cloud before setup's Pro and the personal switch`}`,
     `  shared base: ${facts.sharedBaseInUse === null ? "unread" : facts.sharedBaseInUse > 0 ? `in use by ${facts.sharedBaseInUse} organization(s), so configured`
-      : "in use by no organization (CLOUD_V2_SHARED_BASE_SNAPSHOT likely unset; the variable itself is Railway's and not read)"}`,
+      : "in use by no organization"}`,
     "  base (#1260): nobody presses Build. A project (or a create) makes Zeros prepare the organization's automatic base: with no install script and the",
     "    shared base at Boat, at once with no machine; otherwise one builder machine from Boat's stock image (4 an hour and 30 a day across Alpha, and a",
     "    base a create waits on goes first). A create made meanwhile waits for it (document field preparing: computer); 409 cloud_computer_preparing, or",
     "    cloud_computer_preparation_failed during a failed base's backoff (15 minutes, doubling, at most 6 hours); a waiting create stopped: cloud_create_stopped;",
     "    archived or its creator's cloud gone meanwhile: cloud_create_archived, cloud_creator_access_lost",
-    "  unset on Alpha, and what that means here:",
-    "    CLOUD_V2_SHARED_BASE_SNAPSHOT: each organization's base takes one builder machine; the rehearsal checks nothing that depends on the shared snapshot",
-    "    CLOUD_V2_CHECKPOINT_RETRY_ENABLED: nothing for retention; retention runs the checkpoint retry scan itself (lifecycle.ts: checkpointRetry || retention)",
-    "    CLOUD_V2_ASYNC_CREATE_ENABLED: unset means on (creates return before their GitHub checks)",
-    "    CLOUD_V2_RETENTION_BACKUP_FORKS_PER_HOUR: default 20; CLOUD_V2_RETENTION_MAINTENANCE_PER_HOUR and _PER_DAY: defaults 20 and 120",
-    "  set for the run, in one Railway change after no release is running (one redeploy):",
-    "    CLOUD_V2_READY_COPIES_ENABLED=true, CLOUD_V2_PERSONAL_CLOUD_ENABLED=true, CLOUD_V2_RETENTION_ENABLED=true",
-    "  while on, Alpha-wide: retention starts for every Alpha workspace (a dirty stop takes a backup fork after an hour, its object in R2);",
-    "    every Pro user's Personal organization gets cloud; Cloud Computer builds are base only",
-    "  to put Alpha back: unset the same three in one change; left behind by design: retention stamps, backups and checkpoint objects of other",
-    "    workspaces stopped while it was on (nothing removes them with retention off); the run's own resources are removed by --cleanup",
+    "  The server enables projects, Personal Cloud for Pro accounts and asynchronous creation.",
+    "  A dirty stop can take a backup fork after an hour. Maintenance defaults to 9 starts a day.",
+    "  From day 12, wakes may exceed that budget. At most 5 wakes per hour and 40 expired disks per day.",
+    "  Age-based removal and Keep are unavailable. Skip the full retention rehearsal.",
   ];
   return lines.map(safeLine);
 }

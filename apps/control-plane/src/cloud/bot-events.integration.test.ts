@@ -31,6 +31,17 @@ database("owner activity and verified Bot results", () => {
     base = root + "/" + bot.id;
   });
 
+  it.each([null, "support_admin"])("ends an open wait after the owner becomes %s", async role => {
+    const path = base + "/events";
+    const { cursor } = await (await f.call(path)).json();
+    const waiting = f.call(path + "?cursor=" + cursor);
+    await expect.poll(() => f.cp.routes.botEvents?.hasWaiters).toBe(true);
+    await pool.query("UPDATE users SET staff_role=$1 WHERE id=$2", [role, f.creator.id]);
+    f.cp.routes.botEvents!.wakeAll();
+    expect((await waiting).status).toBe(404);
+    expect((await send("new")).status).toBe(404);
+  });
+
   it("signals a committed change without returning private content or waking on subscribe", async () => {
     const path = base + "/events";
     const first = await f.call(path);

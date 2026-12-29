@@ -159,7 +159,7 @@ suite("durable cloud prompt delivery", () => {
     const sent = await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, { method: "POST",
       headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" }, body: JSON.stringify(input) });
     expect(sent.status).toBe(201);
-    const released = JSON.parse(readFileSync(new URL("../client-contracts/released/worker-0.1.32.json", import.meta.url), "utf8"));
+    const released = JSON.parse(readFileSync(new URL("../client-contracts/released/worker-0.1.33.json", import.meta.url), "utf8"));
     const features = released.headers["X-Zeros-Worker-Features"];
     expect(features).toContain("prompt-outbox-v1");
     expect(features).not.toContain("prompt-speed-v1");

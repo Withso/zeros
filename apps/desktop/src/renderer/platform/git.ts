@@ -331,6 +331,7 @@ export interface WorkspaceRepository {
 }
 
 export interface WorkspaceSetupInfo {
+  setupRestoreId?: string;
   operationId?: string;
   mayStop?: boolean;
   blocked?: string;
@@ -1200,6 +1201,7 @@ export interface ArchiveResult {
 }
 
 export interface RestoreResult {
+  setupRestoreId?: string;
   restoredAt: number;
   /** Checkpoint conflicts are reported as paths even when restore succeeds. */
   conflicts: string[];
@@ -1340,6 +1342,7 @@ export async function workspaceSetupInfo(args: {
 
 /** Pass repoRoot for rowless trunk setup; hasCommand=false means no configured command ran. */
 export async function workspaceRerunSetup(args: {
+  setupRestoreId?: string;
   workspaceId: string;
   repoRoot?: string;
 }): Promise<{ ok: boolean; hasCommand: boolean }> {

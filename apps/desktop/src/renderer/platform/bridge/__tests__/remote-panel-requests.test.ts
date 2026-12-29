@@ -1067,6 +1067,38 @@ describe("changes through a paired workspace", () => {
     expect(requested).toEqual([undefined, TURN(1), undefined, undefined, undefined]);
   });
 
+  it("drops a cached setup cursor the restored host no longer has", async () => {
+    const operationId = TURN(1), setupRestoreId = TURN(2);
+    let restored = false;
+    setup((op, params) => {
+      if (op !== "workspace.setupInfo") return read(op);
+      if (restored) return params.operationId ? { ok: false, reason: "not-available" } :
+        ok({ hasCommand: true, latest: null, setupRestoreId });
+      return ok({ hasCommand: true, latest: { operationId, state: "passed", mayStop: false },
+        output: { operationId, cursor: 0, nextCursor: 3, more: false, truncated: false, log: "old" } });
+    }, undefined, { ...scripts, "workspace.setupInfo": 2 });
+    const show = () => workspaceOp(runtime, "workspace.setupInfo", { workspaceId: key });
+    expect(await show()).toMatchObject({ state: "passed", log: "old" });
+    restored = true;
+    expect(await show()).toMatchObject({ setupRestoreId, state: null, log: "" });
+  });
+
+  it.each([1, 2])("negotiates restored setup with a revision %i computer", async revision => {
+    const setupRestoreId = TURN(4);
+    const { commands, reads } = setup(op => op === "workspace.setupInfo"
+      ? ok({ hasCommand: true, latest: null, ...(revision === 2 && { setupRestoreId }) }) : read(op),
+      undefined, { ...scripts, "workspace.setupInfo": revision, "workspace.rerunSetup": revision });
+    const info = await workspaceOp(runtime, "workspace.setupInfo", { workspaceId: key });
+    expect(info).toMatchObject({ state: null, hasCommand: true });
+    expect(reads).toHaveBeenCalledWith(HOST, "workspace.setupInfo", expect.anything(),
+      { statusOnly: false, omitLog: false, ...(revision === 2 && { includeRestore: true }) });
+    if (revision === 1) return;
+    expect(info).toMatchObject({ setupRestoreId });
+    commands.operate = vi.fn(async () => ok({ alreadyRunning: false, operationId: TURN(1) }));
+    await workspaceOp(runtime, "workspace.rerunSetup", { workspaceId: key, setupRestoreId });
+    expect(commands.operate).toHaveBeenCalledExactlyOnceWith(HOST, "workspace.rerunSetup", { kind: "workspace", ...target }, { setupRestoreId });
+  });
+
   it("pages only one setup operation and stops the reviewed instance, never its replacement", async () => {
     const operationId = TURN(1);
     const { commands, reads } = setup((op, params) => op === "workspace.setupInfo" ? ok({
