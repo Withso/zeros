@@ -441,6 +441,10 @@ describe("limitStop", () => {
     expect(module.limitStop(session([...stopped, row({ provider: "claude", fromModeId: "auto", toModeId: "default" })]))).toMatchObject({ resetsAt: RESET });
     // A message that still waits in the queue is not the last one.
     expect(module.limitStop(session([...stopped, prompt("queued", { queued: true })]))).toMatchObject({ prompt: { id: "turn" } });
+    // A note about a failed check that joined the turn doesn't take its place.
+    const note = prompt("note", { localNote: { chatId: "chat", title: "Fix", agentId: "claude", link: "zeros://chat/chat", event: "check" } });
+    expect(module.limitStop(session([prompt("turn"), answer, { ...note, steeredTurnId: "turn" }, limit("turn", RESET)]))).toMatchObject({ prompt: { id: "turn" } });
+    expect(module.limitStop(session([...stopped, note, limit("note", RESET)]))).toMatchObject({ prompt: { id: "note" } });
     // The opening of a long turn can lie outside the loaded window.
     expect(module.limitStop(session([answer, limit("turn", RESET)], { leadingPrompt: prompt("turn") as never }))).toMatchObject({ prompt: { id: "turn" } });
   });

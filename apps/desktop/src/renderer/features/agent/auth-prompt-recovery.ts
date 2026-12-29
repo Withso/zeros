@@ -41,12 +41,18 @@ export class AuthPromptRecovery {
   }
 }
 
+/** Written by Zeros about a failed check. Only Auto-fix sends it, and it asks before every send whether it still counts. */
+export const isAutoFixNote = (message: AgentMessage | undefined): message is AgentTextMessage =>
+  message?.kind === "text" && message.localNote?.event === "check";
+/** In the middle of a turn, the message that opened the turn stays the one to send again. */
+const joinedAsNote = (message: AgentTextMessage): boolean => isAutoFixNote(message) && !!message.steeredTurnId;
+
 export function lastUserPrompt(
   messages: readonly AgentMessage[],
 ): AgentTextMessage | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message.kind === "text" && message.role === "user" && !message.queued)
+    if (message.kind === "text" && message.role === "user" && !message.queued && !joinedAsNote(message))
       return message;
   }
   return undefined;
@@ -169,6 +175,7 @@ export function pendingAuthenticationPrompts(
       message.kind !== "text" ||
       message.role !== "user" ||
       message.queued ||
+      joinedAsNote(message) ||
       message.id === currentMessageId
     )
       continue;
@@ -176,7 +183,7 @@ export function pendingAuthenticationPrompts(
       ? terminal.kind === "auth-required"
       : !!message.authRecovery || legacyFailure;
     if (!blocked) break;
-    pending.push(
+    if (!isAutoFixNote(message)) pending.push(
       message.authRecovery
         ? message
         : {

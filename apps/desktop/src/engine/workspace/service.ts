@@ -5786,7 +5786,7 @@ export class WorkspaceService {
         if (remote || !opts.autoFix) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Auto-fix stays on its own computer." });
         if (op === "gh.setAutoFix")
           await opts.autoFix.set({ workspaceId: reqStr(params, "workspaceId"), prNumber: Number(params.prNumber), chatId: optStr(params, "chatId") ?? null, on: params.on === true });
-        if (op === "gh.autoFixAgain") await opts.autoFix.again(reqStr(params, "chatId"));
+        if (op === "gh.autoFixAgain") opts.autoFix.again(reqStr(params, "chatId"));
         return opts.autoFix.list();
 
       // ── The remaining database-touching operations moved off

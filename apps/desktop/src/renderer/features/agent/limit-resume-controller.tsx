@@ -8,6 +8,7 @@ import type { ChatThread } from "../../state/store";
 import { useArchivedWorkspaceRows, useLiveWorkspaces, useProjects } from "../../state/use-projects";
 import { readOnlyWorkspaceForFolder } from "../../state/workspace-history";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/workspace-store";
+import { askAutoFix } from "../../shell/pr/auto-fix";
 import { getTeamStoreState } from "../team/team-store";
 import { getResumeAtLimitReset, subscribeResumeAtLimitReset } from "../settings/resume-at-limit-reset";
 import { LIMIT_RESUME_TICK_MS, LimitResumes, setLimitResumes } from "./limit-resume";
@@ -77,7 +78,7 @@ export function LimitResumeController() {
         return true;
       },
       retry: (chatId, stop, resumeAs) => retryAgentTurn({ chatId, prompt: stop.prompt, events: stop.events, newChat: false, resumeAs }, {
-        sessions: current.current.sessions, getChat, publishChat: (chat) => current.current.dispatch({ type: "ADD_CHAT", chat }),
+        sessions: current.current.sessions, getChat, askAutoFix, publishChat: (chat) => current.current.dispatch({ type: "ADD_CHAT", chat }),
       }),
     });
     setLimitResumes(resumes);

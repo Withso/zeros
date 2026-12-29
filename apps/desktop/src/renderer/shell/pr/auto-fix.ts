@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import { AUTO_FIX_WORDS, type AutoFixState } from "../../../../shared/auto-fix";
-import { bridgeGhAutoFix, bridgeGhSetAutoFix, type AutoFixChange } from "../../platform/bridge/workspace-bridge";
+import { bridgeGhAutoFix, bridgeGhAutoFixAgain, bridgeGhSetAutoFix, type AutoFixChange } from "../../platform/bridge/workspace-bridge";
 import type { RuntimeClient } from "../../platform/bridge/runtime-client";
 import { isGitErrorShape } from "../../platform/git";
 import { toast } from "../../shared/ui/primitives/elements";
@@ -12,6 +12,7 @@ import { isRemoteDestinationValue } from "../../state/remote-destination";
 interface Calls {
   list(): Promise<AutoFixState[]>;
   set(change: AutoFixChange): Promise<AutoFixState[]>;
+  again(chatId: string): Promise<void>;
 }
 
 let calls: Calls | null = null;
@@ -77,8 +78,14 @@ export async function setAutoFix(change: AutoFixChange): Promise<void> {
   }
 }
 
+/** Retry and Resume of a note about a failed check. The engine decides whether it still counts, and writes it. */
+export async function askAutoFix(chatId: string): Promise<void> {
+  if (!calls) throw new Error("No engine is connected.");
+  await calls.again(chatId);
+}
+
 export function startAutoFix(bridge: RuntimeClient, to: Calls = {
-  list: () => bridgeGhAutoFix(bridge), set: (change) => bridgeGhSetAutoFix(bridge, change),
+  list: () => bridgeGhAutoFix(bridge), set: (change) => bridgeGhSetAutoFix(bridge, change), again: (chatId) => bridgeGhAutoFixAgain(bridge, chatId),
 }): () => void {
   if (bridge.executionIdentity.kind !== "local") return () => {};
   let stopped = false, running = false, wanted = false;

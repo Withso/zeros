@@ -162,16 +162,19 @@ export class AutoFix {
     });
   }
 
-  /** The person wants the last note of this chat again. It is the same try, under every rule of the first. */
-  async again(chatId: string): Promise<void> {
-    for (const row of this.rowsOf(chatId)) {
-      if (row.pausedAt !== null || (row.toldTurnId !== null && this.deps.chat(chatId).turnId === row.toldTurnId)) continue;
-      if (row.toldHead !== null && !changeAutoFix(row, {
-        toldHead: null, toldState: null, toldTurnId: null, tries: row.toldState === "skipped" ? row.tries : Math.max(0, row.tries - 1),
-      })) continue;
-      this.failedStarts.delete(row.pullRequest);
-      await this.tell(row.pullRequest);
-    }
+  /** Retry or Resume of this chat's last note. For the same commit it is the same try, under every rule of the first. */
+  again(chatId: string): void {
+    this.quietly(() => {
+      for (const row of this.rowsOf(chatId)) {
+        if (row.pausedAt !== null || (row.toldTurnId !== null && this.deps.chat(chatId).turnId === row.toldTurnId)) continue;
+        const newest = this.seen.get(row.pullRequest)?.headSha ?? row.toldHead;
+        if (row.toldHead !== null && row.toldHead === newest && !changeAutoFix(row, {
+          toldHead: null, toldState: null, toldTurnId: null, tries: row.toldState === "skipped" ? row.tries : Math.max(0, row.tries - 1),
+        })) continue;
+        this.failedStarts.delete(row.pullRequest);
+        void this.tell(row.pullRequest);
+      }
+    });
   }
 
   /** The person pressed Stop in this chat. */

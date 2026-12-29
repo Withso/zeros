@@ -90,6 +90,7 @@ import {
   type ChatEffort,
 } from "../../state/store";
 import { newChatId } from "../../state/chat-id";
+import { askAutoFix } from "../../shell/pr/auto-fix";
 import { compactAndRetryAgentTurn, retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
 import { cloudPromptAccepted, cloudPromptTurnActivity } from "./cloud-prompt-presentation";
 import { shouldRenderTranscriptTurnInitially } from "./transcript-content-policy";
@@ -1198,6 +1199,7 @@ function AgentChatBody({
       return retryAgentTurn({ chatId, prompt, events, newChat }, {
         sessions: agentSessions,
         getChat: (id) => useWorkspaceStore.getState().chats.find((chat) => chat.id === id),
+        askAutoFix,
         publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }),
       }).catch((error) => {
         // The source card is hidden after navigation to the fresh chat.
@@ -1213,6 +1215,7 @@ function AgentChatBody({
       return compactAndRetryAgentTurn({ chatId, prompt, events }, {
         sessions: agentSessions,
         getChat: (id) => useWorkspaceStore.getState().chats.find((chat) => chat.id === id),
+        askAutoFix,
         publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }),
       });
     },

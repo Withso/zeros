@@ -442,20 +442,22 @@ describe("three tries", () => {
 });
 
 describe("the note again, after Retry or Resume", () => {
+  const again = async (h: Harness, chatId = "chat") => { h.fix.again(chatId); await vi.advanceTimersByTimeAsync(1_000); };
+
   it("goes out as Auto-fix's own once more, and is the same try", async () => {
     const h = await fixing();
     await h.turnEnds({ kind: "rate-limited" });
-    await h.fix.again("chat");
+    await again(h);
     expect(h.sent).toHaveLength(2);
     expect(h.row()).toMatchObject({ tries: 1, toldState: "told" });
     await h.turnEnds({ kind: "provider-error" });
     expect(h.row()).toMatchObject({ tries: 1, toldState: "ended" });
-    await h.fix.again("chat");
+    await again(h);
     expect(h.sent).toHaveLength(3);
     expect(h.row()).toMatchObject({ tries: 1 });
     // Its turn runs.
-    await h.fix.again("chat");
-    await h.fix.again("other");
+    await again(h);
+    await again(h, "other");
     expect(h.sent).toHaveLength(3);
   });
 
@@ -469,15 +471,40 @@ describe("the note again, after Retry or Resume", () => {
     const h = await fixing();
     await h.turnEnds({ kind: "rate-limited" });
     await change(h);
-    await h.fix.again("chat");
+    await again(h);
     await minutes(10);
     expect(h.sent).toHaveLength(1);
+  });
+
+  it("doesn't get a try back when the agent had pushed before the limit", async () => {
+    const h = await fixing();
+    await h.turnEnds({ push: sha("b"), kind: "rate-limited" });
+    await again(h);
+    expect(h.sent).toHaveLength(1);
+    expect(h.row()).toMatchObject({ tries: 1 });
+    h.fail();
+    await minutes(3);
+    expect(h.sent).toHaveLength(2);
+    expect(h.row()).toMatchObject({ tries: 2 });
+  });
+
+  it("waits for GitHub's answer and isn't lost over a restart", async () => {
+    const h = await fixing();
+    await h.turnEnds({ kind: "rate-limited" });
+    h.down = true;
+    await again(h);
+    expect(h.sent).toHaveLength(1);
+    h.restart();
+    h.down = false;
+    await minutes(5);
+    expect(h.sent).toHaveLength(2);
+    expect(h.row()).toMatchObject({ tries: 1 });
   });
 
   it("isn't sent while it is paused", async () => {
     const h = await fixing();
     for (const head of ["b", "c", "d"]) { await h.turnEnds({ push: sha(head) }); h.fail(); await minutes(3); }
-    await h.fix.again("chat");
+    await again(h);
     await minutes(10);
     expect(h.sent).toHaveLength(3);
   });

@@ -97,6 +97,15 @@ describe("authentication recovery", () => {
     expect(authenticationTurnState({ userPrompt: blocked, events: [legacy, nativeFailure], failureKind: "rate-limited", isTail: true, inFlight: false })).toBeNull();
     expect(pendingAuthenticationPrompts([blocked, legacy, nativeFailure, next], next.id)).toEqual([]);
   });
+  it("carries the person's own message, never a note about a failed check", () => {
+    const refused = (turnId: string) => ({ id: `notice-${turnId}`, kind: "error_notice", severity: "error", recoverable: false, message: "Sign in", turnFailure: { turnId, kind: "auth-required" } }) as AgentMessage;
+    const own = { ...blocked, id: "own", authRecovery: undefined }, next = { ...own, id: "next", text: "Continue" };
+    const note = { ...own, id: "note", text: "Check failed: test on #42", localNote: { chatId: "chat", title: "Fix", agentId: "claude", link: "zeros://chat/chat", event: "check" } } as AgentTextMessage;
+    const carried = (...messages: AgentMessage[]) => pendingAuthenticationPrompts([...messages, next], next.id).map((message) => message.id);
+    expect(carried(own, refused("own"), note, refused("note"))).toEqual(["own"]);
+    expect(carried(own, { ...note, steeredTurnId: "own" }, refused("own"))).toEqual(["own"]);
+    expect(carried(own, refused("own"), note)).toEqual([]);
+  });
   it("retains the exact expanded prompt and attachments only for the matching chat, agent, and turn", () => {
     const recovery = new AuthPromptRecovery();
     const payload: Parameters<

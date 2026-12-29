@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AutoFixState } from "../../../../../shared/auto-fix";
-import { chatForAutoFix, getAutoFix, resetAutoFixForTesting, setAutoFix, startAutoFix } from "../auto-fix";
+import { askAutoFix, chatForAutoFix, getAutoFix, resetAutoFixForTesting, setAutoFix, startAutoFix } from "../auto-fix";
 
 const toast = vi.hoisted(() => ({ error: vi.fn() }));
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast }));
@@ -28,6 +28,7 @@ function engine(rows: AutoFixState[] = []) {
         fail: reject,
       });
     })),
+    again: vi.fn(async (_chatId: string) => {}),
   };
   return { calls, held, become: (next: AutoFixState[]) => { rows = next; } };
 }
@@ -194,4 +195,12 @@ describe("the chat that gets the notes", () => {
     expect(chatForAutoFix(chats, "a")).toBe("a");
     for (const id of ["terminal", "closed", "gone", null]) expect(chatForAutoFix(chats, id)).toBeNull();
   });
+});
+
+it("asks this Mac's engine for a note again, and says so when none is connected", async () => {
+  await expect(askAutoFix("chat")).rejects.toThrow();
+  const to = engine([row()]);
+  await start(to);
+  await askAutoFix("chat");
+  expect(to.calls.again).toHaveBeenCalledExactlyOnceWith("chat");
 });
