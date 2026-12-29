@@ -32,7 +32,7 @@ export class RemoteMentionFiles {
 
   private start(folder: string) {
     this.clear();
-    const router = remoteRouter(), key = router?.fileListKey?.(folder);
+    const router = remoteRouter(), key = router?.fileListKey(folder);
     const connected = !!key && !!router?.connected(folder);
     const menu = this.open = {
       refreshing: connected,
@@ -41,14 +41,14 @@ export class RemoteMentionFiles {
       stop: onRemoteRouterChange(frame => {
         if (frame || this.open !== menu) return;
         const current = remoteRouter();
-        if (current?.fileListKey?.(folder) !== key || (!menu.listing && !current?.connected(folder))) this.dismiss();
+        if (current?.fileListKey(folder) !== key || (!menu.listing && !current?.connected(folder))) this.dismiss();
       }),
     };
     this.status = connected ? "loading-files" : "unavailable";
     if (!connected) return;
     const show = (listing: WorkspaceFileListing | null) => {
       if (this.open !== menu) return;
-      if (remoteRouter()?.fileListKey?.(folder) !== key || !listing) return this.dismiss();
+      if (remoteRouter()?.fileListKey(folder) !== key || !listing) return this.dismiss();
       menu.listing = listing;
       menu.refreshing = false;
       this.refresh();

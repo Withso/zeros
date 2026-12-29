@@ -52,7 +52,7 @@ let offCloudCacheAccess: (() => void) | undefined;
 
 function listingKey(cwd: string): string | undefined {
   const folder = workspaceCacheKey(cwd);
-  if (isRemoteDestinationValue(folder)) return remoteRouter()?.fileListKey?.(folder);
+  if (isRemoteDestinationValue(folder)) return remoteRouter()?.fileListKey(folder);
   return isCloudWorkspace(folder) ? cloudFileListAccess(folder)?.key : folder;
 }
 

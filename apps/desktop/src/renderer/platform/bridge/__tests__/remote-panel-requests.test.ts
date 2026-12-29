@@ -17,7 +17,8 @@ import { bridgePtyTerminals } from "../pty-bridge";
 import { setActiveBridge } from "../active-bridge";
 import { readWorkspaceFile, readWorkspaceImageThumbnail, writeWorkspaceFile } from "../../files";
 import { listIgnoredEntries, listWorkspaceFiles } from "../../git";
-import { setRemoteRouter } from "../remote-router";
+import { onRemoteRouterChange, setRemoteRouter } from "../remote-router";
+import { loadWorkspaceFileListing, loadWorkspaceFiles, peekWorkspaceFileListing, primeWorkspaceFiles } from "../../../shell/workspace-files-cache";
 import { diff, readFile, remoteWorkspaceRow, status as gitStatus } from "../remote-panel-requests";
 import type { gitDiff, StatusResult, Workspace } from "../../git";
 import type { ReadFileResult } from "../../files";
@@ -666,6 +667,30 @@ describe("one connection to one workspace", () => {
 });
 
 describe("the app's own file calls", () => {
+  it("shares the project and workspace listing from the first connected notification", async () => {
+    const { bridge, reads } = setup(() => ok({ paths: ["favicon.png"], truncated: false }));
+    setActiveBridge(runtime);
+    const { repoRoot, path } = remoteWorkspaceRow(target, row);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ connected: false })] });
+    expect(bridge.fileListKey(repoRoot)).toBeUndefined();
+    let iconFiles: Promise<string[]> | undefined;
+    const stop = onRemoteRouterChange(() => {
+      if (bridge.connected(repoRoot)) iconFiles = loadWorkspaceFiles(repoRoot);
+    });
+    try {
+      bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
+    } finally {
+      stop();
+    }
+    expect(await iconFiles).toEqual(["favicon.png"]);
+    expect((await loadWorkspaceFileListing(path)).files).toBe(peekWorkspaceFileListing(repoRoot)?.files);
+    expect(reads.mock.calls.filter(([, operation]) => operation === "checkout.list")).toHaveLength(1);
+    primeWorkspaceFiles(path, ["new.ts"]);
+    expect(peekWorkspaceFileListing(repoRoot)?.files).toEqual(["new.ts"]);
+    bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ noAccess: true })] });
+    expect(peekWorkspaceFileListing(repoRoot)).toBeNull();
+  });
+
   it("read a remote folder from its host, and still refuse to write there or to leave the workspace", async () => {
     setup((operation, { path }) => operation === "checkout.list" ? ok({ paths: ["a.ts"], truncated: false })
       : ok({ path, digest, encoding: "base64", base64: Buffer.from("hi").toString("base64") }));
