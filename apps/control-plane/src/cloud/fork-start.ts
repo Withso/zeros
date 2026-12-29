@@ -14,22 +14,40 @@ const FOLDER_SECONDS = 15 * 60;
 
 const FOLDER = /^\/tmp\/zeros-command-input-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const FETCHABLE_BRANCH = /^(?!-)[A-Za-z0-9._/-]{1,255}$/;
+function branchName(branch: string): string {
+  if (!FETCHABLE_BRANCH.test(branch)) throw new Error("Invalid base branch");
+  return branch;
+}
 function folder(path: string): string {
   if (!FOLDER.test(path)) throw new Error("Invalid command folder");
   return path;
 }
 export const forkTokenPath = (path: string) => `${folder(path)}/tokens`;
 
-/** `install` first, whose exit code and output stay. Behind it, and never in its way: the warm-up of the checkout, and a
- * folder only this user can open, which removes itself later with whatever a server that died left in it. The same
- * command may run twice, after a lost answer. */
-export function forkFirstCommand(install: string, path: string, warmup: string | null): string {
+/** `install` first, whose exit code and output stay. Behind it, and never in its way: the warm-up of the checkout, a
+ * folder only this user can open, which removes itself later with whatever a server that died left in it, and `look`
+ * (`forkBasesCommand`). The same command may run twice, after a lost answer. */
+export function forkFirstCommand(install: string, path: string, warmup: string | null, look = ":"): string {
   const dir = folder(path);
   return [`{ ${install}`, "} && {",
     ...(warmup ? [`( ${warmup} )`] : []),
     `( { mkdir -m 700 -- ${dir} 2>/dev/null || { [ -d ${dir} ] && [ ! -L ${dir} ] && [ -O ${dir} ]; }; } && ` +
       `{ setsid nohup sh -c 'sleep ${FOLDER_SECONDS}; rm -rf -- ${dir}' >/dev/null 2>&1 </dev/null & } && echo ${FORK_FOLDER_READY} )`,
-    ":", "}"].join("\n");
+    look, ":", "}"].join("\n");
+}
+
+/** Tells the commit each base has on this machine, then goes on with `look` (`readyCopyCheckoutsCommand`). Reads only. */
+export function forkBasesCommand(bases: readonly { dir: string; branch: string }[], look: readonly string[]): string {
+  return asZeros([...bases.map(({ dir, branch }, index) =>
+    `echo "zeros-base-at ${index} $(git -C ${shellQuote(dir)} rev-parse --verify -q ${shellQuote(`refs/remotes/origin/${branchName(branch)}^{commit}`)} 2>/dev/null || echo none)"`), ...look]);
+}
+
+/** What `forkBasesCommand` told for each base; null when it did not get to its end. */
+export function readForkBases(stdout: string, count: number): (string | null)[] | null {
+  const lines = stdout.split(/\r?\n/);
+  if (!lines.includes("zeros-checkouts-read")) return null;
+  const told = lines.map(line => /^zeros-base-at (\d+) ([0-9a-f]{40}(?:[0-9a-f]{24})?)$/.exec(line));
+  return Array.from({ length: count }, (_, index) => told.find(match => Number(match?.[1]) === index)?.[2] ?? null);
 }
 
 /** One line for each fetch of `forkFetchCommand`, in its order. It travels over the provider's file endpoint, never in a
@@ -46,7 +64,6 @@ export function forkTokenFile(tokens: readonly string[]): string {
 export function forkFetchCommand(path: string, fetches: readonly { dir: string; branch: string }[], look: readonly string[],
   seconds = { each: EACH_SECONDS, together: TOGETHER_SECONDS }): string {
   const dir = folder(path), file = forkTokenPath(path);
-  for (const { branch } of fetches) if (!FETCHABLE_BRANCH.test(branch)) throw new Error("Invalid base branch");
   return asZeros([
     "set -e",
     ...(fetches.length ? [
@@ -66,11 +83,10 @@ export function forkFetchCommand(path: string, fetches: readonly { dir: string; 
       "}",
       ...fetches.flatMap(({ dir: checkout, branch }, index) => [
         ...(index >= AT_ONCE ? ["wait -n || true"] : []),
-        `zeros_fetch ${index} ${shellQuote(checkout)} ${shellQuote(branch)} &`,
+        `zeros_fetch ${index} ${shellQuote(checkout)} ${shellQuote(branchName(branch))} &`,
       ]),
       "wait",
     ] : []),
-    "set +e",
     ...look,
   ]);
 }

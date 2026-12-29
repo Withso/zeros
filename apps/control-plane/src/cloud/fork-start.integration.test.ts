@@ -1,13 +1,14 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
 import { timedCommand } from "./command-time.js";
-import { forkFirstCommand } from "./fork-start.js";
+import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import { forkBasesCommand, forkFirstCommand } from "./fork-start.js";
 import { CloudV2Lifecycle, checkoutWarmupCommand, type CloudV2LifecycleDeps } from "./lifecycle.js";
-import { CloudV2ReadyCopies, CloudV2ReadyCopyForks } from "./ready-copies.js";
+import { CloudV2ReadyCopies, CloudV2ReadyCopyForks, readyCopyCheckoutsCommand } from "./ready-copies.js";
 import { installRuntimeCommand, switchOnLater } from "./runtime.js";
 import { CloudV2Store } from "./store.js";
 
@@ -19,7 +20,7 @@ const ONE = ["withso/app"], THREE = ["withso/app", "withso/web", "acme/docs"];
 /** What a create does between "the provider copies" and the worker's sign-in, call by call, with the real store and copies. */
 database("a new workspace on a fork with CLOUD_V2_FAST_WAKE_ENABLED", () => {
   let pool: pg.Pool, store: CloudV2Store, boat: FakeBoat, copy: string, id: string, log: string[], warnings: string[];
-  let refuse: Set<string>, lose: string | null, hold: Promise<void> | null;
+  let tokens: Promise<void> | null, refuse: Set<string>, lose: string | null, hold: Promise<void> | null, heads: Map<string, string | null | Promise<string | null>>;
   const org = randomUUID(), user = randomUUID(), project = randomUUID();
   const publicKeys = [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()];
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 6 }); });
@@ -46,7 +47,7 @@ database("a new workspace on a fork with CLOUD_V2_FAST_WAKE_ENABLED", () => {
         ON CONFLICT (workspace_id, position) DO UPDATE SET repository_id=excluded.repository_id, folder=excluded.folder`,
         [id, position, repository, repositoryId(repository), name(repository), bases[repository] ?? "main"]);
     if (!recorded) await pool.query("UPDATE cloud_v2_ready_copies SET result=(SELECT jsonb_agg(e - 'checkoutFolder') FROM jsonb_array_elements(result) e)");
-    log = []; warnings = []; refuse = new Set(); lose = null; hold = null;
+    log = []; warnings = []; tokens = null; refuse = new Set(); lose = null; hold = null; heads = new Map();
     store = new CloudV2Store(pool);
     vi.spyOn(store, "workspaceImage").mockResolvedValue({ from: "base", prune: [], checkout: false });
     const rotate = store.rotateWorkerToken.bind(store), route = store.setWorkerRoute.bind(store);
@@ -75,11 +76,13 @@ database("a new workspace on a fork with CLOUD_V2_FAST_WAKE_ENABLED", () => {
       githubToken: async (_workspace, repository) => {
         const asked = repository ?? "first"; log.push(`token ${asked}`);
         if (refuse.has(asked)) throw new Error("refused");
+        await tokens;
         return { token: `synthetic-${asked.replace("/", "-")}-${log.filter(entry => entry === `token ${asked}`).length}` };
-      } });
+      },
+      newestCommit: async (_workspace, repository, branch) => { log.push(`newest ${repository ?? "first"} ${branch}`); return heads.get(repository ?? "first") ?? null; } });
     await new CloudV2Lifecycle({ store, compute, readyCopies: forks, publicKeys, runtime: { sha256: "b".repeat(64), url: async () => "https://r2.example.test/runtime.tar.gz?sig=1" },
       fastWake: options.fast !== false, sleep: async () => {}, logger: { warn: line => warnings.push(line) }, authorizeWorkspace: async () => { log.push("right"); },
-      prepareRepository: async () => { log.push("clone"); }, remoteHead: async () => NEWEST,
+      prepareRepository: async () => { log.push("clone"); }, remoteHead: async () => { log.push("newest"); return NEWEST; },
       sealPortToken: () => ({ version: 1, keyVersion: 1, ciphertext: "fixture" }), stopWorker: async () => true, bootEnv: () => ({ ZEROS_WORKSPACE_ID: id }), sandboxName: () => "fixture", ...options.deps }).tick();
   }
   const CALLS = ["fork", "first", "install", "file", "fetch", "look", "sign-in", "warm-up", "clean"];
@@ -97,6 +100,129 @@ database("a new workspace on a fork with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     expect(log.filter(entry => entry.startsWith("token "))).toEqual(["token first", ...repositories.slice(1).map(repository => `token ${repository}`)]);
     expect(await workspace()).toMatchObject({ state: "creating", base_commit: NEWEST, worker_route_url: expect.stringContaining("on.boat.dev"), worker_token_hash: expect.anything() });
     expect(warnings).toEqual([]); expect(filesWithTokens()).toEqual([]);
+  });
+
+  /** What the machine has as `origin/<branch>` once it is copied: the copy's own fetch. */
+  const has = (repository: string, commit: string, branch = "main") => {
+    for (const machine of boat.machines.values()) machine.files.set(`/home/user/${folder(repository)}/.git/refs/remotes/origin/${branch}`, commit);
+  };
+
+  describe("with every base already on the machine", () => {
+    it.each([["one repository", ONE], ["three", THREE]] as const)("needs two calls in a row after the copying, for %s, and sends no token", async (_name, repositories) => {
+      await made([...repositories]);
+      for (const repository of repositories) { has(repository, NEWEST); heads.set(repository, NEWEST); }
+      await create();
+      expect(inARow()).toEqual(["fork", "first", "sign-in"]);
+      expect(log.filter(entry => entry.startsWith("newest"))).toEqual(["newest", ...repositories.slice(1).map(repository => `newest ${repository} main`)]);
+      expect(log.filter(entry => entry === "right")).toHaveLength(2);
+      expect(boat.calls.some(call => call.op === "writeFile")).toBe(false); expect(boat.commands.some(entry => entry.input)).toBe(false);
+      expect(await workspace()).toMatchObject({ base_commit: NEWEST, worker_token_hash: expect.anything() });
+      expect(warnings).toEqual([]);
+    });
+
+    it("does not wait for the tokens it does not need", async () => {
+      await made(ONE); has("withso/app", NEWEST);
+      let answer!: () => void;
+      const waiting = new Promise<void>(resolve => { answer = resolve; });
+      tokens = waiting;
+      await create();
+      expect(inARow()).toEqual(["fork", "first", "sign-in"]);
+      answer();
+    });
+
+    it("fetches only the repositories that are behind, with only their tokens", async () => {
+      await made(THREE);
+      has("withso/app", NEWEST); has("withso/web", COPIED); has("acme/docs", NEWEST);
+      heads.set("withso/web", NEWEST).set("acme/docs", NEWEST);
+      const seen: string[][] = []; boat.forkFetch = (...args) => { seen.push(args); return 0; };
+      const write = vi.spyOn(boat, "writeFile");
+      await create();
+      expect(inARow()).toEqual(["fork", "first", "file", "fetch", "sign-in"]);
+      expect(seen).toEqual([["/home/user/app/web", "main", "synthetic-withso-web-1"]]);
+      expect(write.mock.calls[0]![2].trim().split("\n")).toHaveLength(1);
+    });
+
+    it.each([["says nothing", null], ["has not answered yet", new Promise<null>(() => {})]])("fetches a repository whose newest commit GitHub %s about", async (_name, answer) => {
+      await made(THREE);
+      for (const repository of THREE) { has(repository, NEWEST); heads.set(repository, NEWEST); }
+      heads.set("acme/docs", answer);
+      const seen: string[] = []; boat.forkFetch = dir => { seen.push(dir); return 0; };
+      await create();
+      expect(seen).toEqual(["/home/user/app/docs"]);
+    });
+
+    it("compares the base this workspace asked for, not the branch the copy was made from", async () => {
+      await made(["withso/app", "withso/web"], { "withso/app": "release", "withso/web": "next" });
+      has("withso/app", NEWEST, "main"); has("withso/app", COPIED, "release"); has("withso/web", NEWEST, "main"); has("withso/web", NEWEST, "next");
+      heads.set("withso/web", NEWEST);
+      const seen: string[][] = []; boat.forkFetch = (...args) => { seen.push(args.slice(0, 2)); return 0; };
+      await create();
+      expect(seen).toEqual([["/home/user/app/app", "release"]]);
+      expect(log).toContain("newest withso/web next");
+    });
+
+    it("asks for the base itself when the commit it already knows is that of a continued branch or of an earlier look", async () => {
+      for (const known of ["source_existing=true", `base_commit='${"f".repeat(40)}'`]) {
+        await made(ONE); has("withso/app", "f".repeat(40)); heads.set("first", NEWEST);
+        await pool.query(`UPDATE cloud_v2_workspaces SET ${known}`);
+        await create({ deps: { remoteHead: async () => "f".repeat(40) } });
+        expect(log).toContain("newest first main");
+        expect(inARow()).toEqual(["fork", "first", "file", "fetch", "sign-in"]);
+      }
+    });
+
+    it("starts from the commit it asked for when the branch moved on meanwhile: that one is on the machine", async () => {
+      await made(ONE); has("withso/app", NEWEST);
+      let asked = 0;
+      await create({ deps: { remoteHead: async () => asked++ ? "9".repeat(40) : NEWEST } });
+      expect(inARow()).toEqual(["fork", "first", "sign-in"]);
+      expect(asked).toBe(1); expect((await workspace()).base_commit).toBe(NEWEST);
+    });
+
+    it.each(["missing", "e".repeat(40)])("clones at once when a checkout is not whole (%s), without any fetch", async head => {
+      await made(THREE);
+      for (const repository of THREE) { has(repository, NEWEST); heads.set(repository, NEWEST); }
+      for (const machine of boat.machines.values()) machine.files.set("/home/user/app/web/.git/HEAD", head);
+      await create();
+      expect(log.filter(entry => entry === "clone" || CALLS.includes(entry))).toEqual(["fork", "first", "clone", "sign-in"]);
+      expect((await pool.query("SELECT stale FROM cloud_v2_ready_copies WHERE id=$1", [copy])).rows[0].stale).toBe(true);
+    });
+
+    it("never believes a machine that did not finish its look", async () => {
+      await made(ONE); has("withso/app", NEWEST);
+      boat.script = (_machine, command) => command.includes("echo zeros-fork-folder-ready") ? { exitCode: 0, stdout: `zeros-fork-folder-ready\nzeros-base-at 0 ${NEWEST}\n`, timedOut: false } : undefined;
+      await create();
+      expect(inARow()).toEqual(["fork", "first", "file", "fetch", "sign-in"]);
+      expect(boat.commands.find(entry => kind(entry.command) === "fetch")!.command).toContain("zeros-checkout-at");
+    });
+
+    it("looks at the checkouts once", async () => {
+      await made(ONE);
+      await create();
+      expect(boat.commands.filter(entry => entry.command.includes("zeros-checkout-at"))).toHaveLength(1);
+    });
+  });
+
+  it("asks for four tokens at once and no more, and waits for those it needs", async () => {
+    const six = [...THREE, "withso/api", "withso/ops", "withso/lab"], asked = () => log.filter(entry => entry.startsWith("token ")).length;
+    await made(six);
+    let answer!: () => void; tokens = new Promise(resolve => { answer = resolve; });
+    const seen: string[] = []; boat.forkFetch = (_dir, _branch, token) => { seen.push(token); return 0; };
+    const creating = create();
+    await vi.waitFor(() => expect(log).toContain("address stored"));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(asked()).toBe(4); expect(inARow()).toEqual(["fork", "first"]);
+    answer(); await creating;
+    expect(seen).toEqual(["first", ...six.slice(1)].map(repository => `synthetic-${repository.replace("/", "-")}-1`));
+    expect(inARow()).toEqual(["fork", "first", "file", "fetch", "sign-in"]);
+  });
+
+  it.each([COPIED, "missing"])("still looks at the checkouts when no token came and the first look did not end (%s)", async head => {
+    await made(ONE); refuse.add("first");
+    for (const machine of boat.machines.values()) machine.files.set("/home/user/app/app/.git/HEAD", head);
+    boat.script = (_machine, command) => command.includes("echo zeros-fork-folder-ready") ? { exitCode: 0, stdout: "zeros-fork-folder-ready\n", timedOut: false } : undefined;
+    await create();
+    expect(boat.calls.some(call => call.op === "writeFile")).toBe(false); expect(log.includes("clone")).toBe(head === "missing");
   });
 
   it("asks for every token before the provider's copy is there, and for the sign-in only behind the last right and the address", async () => {
@@ -169,7 +295,7 @@ database("a new workspace on a fork with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     expect(warnings).toEqual([expect.stringContaining("opens on the copy's commit")]);
   });
 
-  it("fetches the others when one token is refused, and asks for no file when all are", async () => {
+  it("fetches the others when one token is refused, and sends nothing more when all are", async () => {
     await made(THREE); refuse.add("withso/web");
     const seen: string[] = []; boat.forkFetch = dir => { seen.push(dir); return 0; };
     await create();
@@ -177,8 +303,9 @@ database("a new workspace on a fork with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     expect(warnings).toEqual([expect.stringContaining("opens on the copy's commit")]);
     await made(ONE); refuse.add("first");
     await create();
-    expect(inARow()).toEqual(["fork", "first", "fetch", "sign-in"]);
+    expect(inARow()).toEqual(["fork", "first", "sign-in"]);
     expect(log.filter(entry => entry === "token first")).toHaveLength(1);
+    expect(warnings).toEqual([expect.stringContaining("opens on the copy's commit")]);
   });
 
   it.each([["file", ["fork", "first", "file", "clean"]], ["fetch", ["fork", "first", "file", "fetch", "clean"]]] as const)(
@@ -203,7 +330,7 @@ database("a new workspace on a fork with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     const [first, signIn] = ["first", "sign-in"].map(which => boat.commands.find(entry => kind(entry.command) === which)!.command) as [string, string];
     const folder = /\/tmp\/zeros-command-input-[0-9a-f-]+/.exec(first)![0];
     expect(first).toBe(timedCommand(forkFirstCommand(installRuntimeCommand({ sha256: "b".repeat(64), url: "https://r2.example.test/runtime.tar.gz?sig=1", publicKeys }, { restart: false, watchdog: "later" }),
-      folder, checkoutWarmupCommand("/home/user/app/app"))));
+      folder, checkoutWarmupCommand("/home/user/app/app"), forkBasesCommand([{ dir: "/home/user/app/app", branch: "main" }], readyCopyCheckoutsCommand(["/home/user/app/app"], false)))));
     expect(signIn).toContain(switchOnLater("/home/user/.config/zeros/services-pending", workerWatchdog));
     expect(signIn.indexOf("restart zeros-worker.service")).toBeLessThan(signIn.indexOf("enable zeros-worker.service"));
   });
@@ -228,9 +355,10 @@ database("a new workspace on a fork with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     expect(inARow()).toEqual(["first", "file", "fetch", "sign-in"]);
   });
 
-  it.each(["missing", "e".repeat(40)])("clones and never trusts the copy again when a checkout is not whole (%s)", async head => {
+  it.each(["missing", "e".repeat(40)])("clones and never trusts the copy again when only the second look tells that a checkout is not whole (%s)", async head => {
     await made(THREE);
-    boat.script = (machine, command) => { if (command.includes("echo zeros-fork-folder-ready")) machine.files.set("/home/user/app/web/.git/HEAD", head); return undefined; };
+    for (const machine of boat.machines.values()) machine.files.set("/home/user/app/web/.git/HEAD", head);
+    boat.script = (_machine, command) => command.includes("echo zeros-fork-folder-ready") ? { exitCode: 0, stdout: "zeros-fork-folder-ready\n", timedOut: false } : undefined;
     boat.forkFetch = dir => dir.endsWith("web") ? 128 : 0;
     await create();
     expect(log.filter(entry => entry === "clone" || CALLS.includes(entry) || entry.startsWith("fetch "))).toEqual(["fork", "first", "file", "fetch", "clone", "sign-in"]);
@@ -250,5 +378,43 @@ database("a new workspace on a fork with CLOUD_V2_FAST_WAKE_ENABLED", () => {
     boat.script = (_machine, command) => command.includes("zeros_fetch() {") ? pool.query("UPDATE cloud_v2_workspaces SET state='deleting'").then(() => ({ exitCode: 0, stdout: "zeros-base 0 0\nzeros-checkout 0 " + COPIED + "\nzeros-checkouts-read\n", timedOut: false })) : undefined;
     await create();
     expect(log).not.toContain("sign-in");
+  });
+});
+
+/** The server's own wiring: GitHub is the only thing replaced. */
+database("the newest commit a fork is compared with", () => {
+  let pool: pg.Pool, f: ExecutionFixture, asked: string[];
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
+  afterAll(async () => { await pool.end(); });
+  beforeEach(async () => {
+    await resetMigratedTestDatabase(pool);
+    f = await executionFixture(pool, { lifecycle: true, readyCopies: true, fastWake: true });
+    asked = [];
+    const github = f.fetcher.getMockImplementation()!;
+    f.fetcher.mockImplementation(async (value, init) => {
+      const { pathname } = new URL(String(value));
+      asked.push(pathname);
+      return pathname.includes("/branches/") ? Response.json({ commit: { sha: (pathname.startsWith("/repositories/43/") ? "b" : "a").repeat(40) } }) : github(value, init);
+    });
+  });
+  afterEach(async () => { await f.close(); });
+  const newest = async (repository: string | undefined, branch: string, change: object = {}) => {
+    const forks = (f.cp.lifecycle as unknown as { deps: { fastWake: boolean; readyCopies: { deps: { newestCommit(...args: unknown[]): Promise<string | null> } } } }).deps;
+    expect(forks.fastWake).toBe(true);
+    return forks.readyCopies.deps.newestCommit({ ...await f.cp.store.lifecycleWorkspace(f.workspace.id), ...change }, repository, branch);
+  };
+
+  it("is the head of the base in the workspace's own repository, asked for as its creator", async () => {
+    await pool.query("INSERT INTO cloud_v2_github_sources (workspace_id, source_repository, repository_id) VALUES ($1,'example/snapshot',43)", [f.workspace.id]);
+    await pool.query("INSERT INTO cloud_v2_workspace_repositories (workspace_id, position, repository, repository_id, folder, branch, base_branch) VALUES ($1,1,'example/snapshot',43,'snapshot','work','next')", [f.workspace.id]);
+    expect(await newest(undefined, "main")).toBe("a".repeat(40));
+    expect(await newest("example/snapshot", "next")).toBe("b".repeat(40));
+    expect(asked.filter(path => path.includes("/branches/"))).toEqual(["/repositories/42/branches/main", "/repositories/43/branches/next"]);
+  });
+
+  it("is not asked for a repository the workspace does not hold, or without its creator", async () => {
+    expect(await newest("example/snapshot", "main")).toBeNull();
+    expect(await newest(undefined, "main", { creatorUserId: null })).toBeNull();
+    expect(asked).toEqual([]);
   });
 });

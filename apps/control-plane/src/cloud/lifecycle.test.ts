@@ -339,7 +339,7 @@ describe("ready copies at create", () => {
 
   it.each([["with the switch off", {}, {}], ["for an active create", { fastWake: true }, { executionIntent: "create" }], ["for a fixture's image", { fastWake: true, fixtureImage: () => ({ from: "cv2-alpha-org-1", prune: [], checkout: true }) }, {}]] as const)(
     "asks for nothing ahead %s", async (_name, options, extra) => {
-      const w = workspace("creating", extra as never), readyCopies = { ...copies({ sandboxId: "bx_copyfork1" }), needs: vi.fn(), bring: vi.fn() };
+      const w = workspace("creating", extra as never), readyCopies = { ...copies({ sandboxId: "bx_copyfork1" }), needs: vi.fn(), look: vi.fn(), bring: vi.fn() };
       const f = setup([w], { ...options as never, readyCopies, stock: true });
       await f.lifecycle.tick();
       if (!("fixtureImage" in options)) { expect(readyCopies.prepare).toHaveBeenCalledExactlyOnceWith(w); expect(readyCopies.fetchBase).toHaveBeenCalledOnce(); }

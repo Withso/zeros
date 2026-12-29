@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { timedCommand } from "./command-time.js";
-import { FORK_FOLDER_READY, forkFetchCommand, forkFirstCommand, forkTokenFile, readForkFetches } from "./fork-start.js";
+import { FORK_FOLDER_READY, forkBasesCommand, forkFetchCommand, forkFirstCommand, forkTokenFile, readForkBases, readForkFetches } from "./fork-start.js";
 import { readyCopyCheckoutsCommand } from "./ready-copies.js";
 import { installRuntimeCommand } from "./runtime.js";
 
@@ -68,7 +68,7 @@ function machine(names: string[]) {
   return m;
 }
 const dir = (name: string) => `/home/user/${name}`;
-const look = (names: string[]) => readyCopyCheckoutsCommand(names.map(dir));
+const look = (names: string[]) => readyCopyCheckoutsCommand(names.map(dir), false);
 const main = (names: string[]) => names.map(name => ({ dir: dir(name), branch: "main" }));
 const header = (token: string) => `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
 
@@ -91,6 +91,27 @@ describe("the first command on a fork", () => {
       const result = await m.exec(timedCommand(forkFirstCommand(`bash -c 'set -eu; exit ${code}'`, FOLDER, WARMUP)));
       expect(result.exitCode).toBe(code); expect(result.stdout).toMatch(/^zeros-ran-\d+$/m); expect(result.stdout.includes(FORK_FOLDER_READY)).toBe(folder);
     }
+  });
+
+  it("tells each base as the machine has it, then every checkout, behind the install and before the end", async () => {
+    const m = machine(["app", "web", "docs"]), release = m.move("web", "release");
+    m.git("-C", m.at("home/web"), "fetch", "-q"); m.move("app"); rmSync(m.at("home/docs"), { recursive: true });
+    const bases = [{ dir: dir("app"), branch: "main" }, { dir: dir("web"), branch: "release" }, { dir: dir("web"), branch: "gone" }, { dir: dir("docs"), branch: "main" }];
+    const result = await m.exec(forkFirstCommand("bash -c 'echo runtime-changed; exit 0'", FOLDER, WARMUP, forkBasesCommand(bases, look(["app", "web", "docs"]))));
+    expect(result.exitCode).toBe(0); expect(result.stderr).not.toContain("fatal");
+    // The copy's own commit, although the remote has moved on; a branch or a checkout that is not there has none.
+    expect(readForkBases(result.stdout, 4)).toEqual([m.heads.app, release, null, null]);
+    expect(result.stdout.trim().split("\n").slice(-4)).toEqual([`zeros-checkout 0 ${m.heads.app}`, `zeros-checkout 1 ${m.heads.web}`, "zeros-checkout 2 missing", "zeros-checkouts-read"]);
+    expect(result.stdout).toContain(FORK_FOLDER_READY); expect(result.stdout).toContain("runtime-changed");
+    expect(readdirSync(m.at("seen"))).toEqual([]);
+  });
+
+  it("does not look when the install failed, and lets no look fail the install", async () => {
+    const m = machine(["app"]), bases = forkBasesCommand([{ dir: dir("app"), branch: "main" }], look(["app"]));
+    const failed = await m.exec(forkFirstCommand("bash -c 'exit 7'", FOLDER, null, bases));
+    expect(failed.exitCode).toBe(7); expect(readForkBases(failed.stdout, 1)).toBeNull();
+    const broken = await m.exec(forkFirstCommand(":", FOLDER, null, "bash -c 'exit 9'"));
+    expect(broken.exitCode).toBe(0); expect(broken.stdout).toContain(FORK_FOLDER_READY); expect(readForkBases(broken.stdout, 1)).toBeNull();
   });
 
   it("makes a folder nobody else can open, whatever the user's own setting, and takes the one of its own first try", async () => {
@@ -202,12 +223,13 @@ describe("the fetches of a fork in one command", () => {
   it("only reads the checkouts back when there is nothing to fetch, and tells one that is missing", async () => {
     const m = machine(["app", "web"]);
     rmSync(m.at("home/web"), { recursive: true });
-    // As today, a `sync` that fails does not end the look.
-    writeFileSync(m.at("bin/sync"), "#!/bin/bash\nexit 1\n", { mode: 0o755 });
+    // Nothing is written that a stop could lose, so nobody waits for the disk.
+    writeFileSync(m.at("bin/sync"), `#!/bin/bash\ntouch ${m.at("synced")}\n`, { mode: 0o755 });
     const result = await m.exec(forkFetchCommand(FOLDER, [], look(["app", "web"])));
     expect(result.exitCode).toBe(0);
     expect(readForkFetches(result.stdout, 0)).toEqual([]);
     expect(result.stdout).toContain(`zeros-checkout 0 ${m.heads.app}\nzeros-checkout 1 missing\nzeros-checkouts-read\n`);
+    expect(m.has("synced")).toBe(false);
   });
 
   it("fails a base that is gone at the remote and a checkout that is not there", async () => {
@@ -231,8 +253,17 @@ describe("what goes into and comes out of a fork's commands", () => {
     for (const folder of ["/tmp/x", `${FOLDER}/..`, `${FOLDER}'`, "/home/user/zeros-command-input-00000000-0000-4000-8000-000000000000"]) {
       expect(() => forkFirstCommand(":", folder, null)).toThrow(); expect(() => forkFetchCommand(folder, [], [])).toThrow();
     }
-    for (const branch of ["-x", "a b", "a;b", "", "a:b"]) expect(() => forkFetchCommand(FOLDER, [{ dir: dir("app"), branch }], [])).toThrow();
+    for (const branch of ["-x", "a b", "a;b", "", "a:b"]) {
+      expect(() => forkFetchCommand(FOLDER, [{ dir: dir("app"), branch }], [])).toThrow(); expect(() => forkBasesCommand([{ dir: dir("app"), branch }], [])).toThrow();
+    }
     for (const token of ["", "a\nb", "a b"]) expect(() => forkTokenFile([token])).toThrow();
+  });
+
+  it("reads a base only from its own whole line", () => {
+    const a = "a".repeat(40), b = "b".repeat(64);
+    expect(readForkBases(`zeros-base-at 0 ${a}\r\nzeros-base-at 1 ${b}\r\nzeros-checkouts-read\r\n`, 2)).toEqual([a, b]);
+    expect(readForkBases(`zeros-base-at 0 none\nzeros-base-at 1 ${a.slice(1)}\nzeros-base-at 2 ${a}x\nzeros-checkouts-read\n`, 4)).toEqual([null, null, null, null]);
+    expect(readForkBases(`zeros-base-at 0 ${a}\n`, 1)).toBeNull();
   });
 
   it("knows nothing without the last line, a line for each repository or a number it can read", () => {
