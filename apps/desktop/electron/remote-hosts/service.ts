@@ -604,8 +604,10 @@ export class RemoteHostsService {
     if (!account || !host || !queue) return refuse("not-connected");
     const chat = { accountId: account, hostId, profileId: host.profileId, workspaceId, chatId };
     try {
-      if (action.do === "keep-draft") await queue.keepDraft(chat, saysSomething(action.text, action.files) ? { text: action.text, files: action.files } : null, live);
-      if (action.do === "keep-draft") this.sweepFiles();
+      if (action.do === "keep-draft") {
+        await queue.keepDraft(chat, saysSomething(action.text, action.files) ? { text: action.text, files: action.files } : null, live);
+        this.sweepFiles();
+      }
       const kept = action.do === "draft" ? await queue.draft(chat) : null;
       return live() ? { ok: true, result: { text: null, ...kept } } : refuse("host-changed");
     } catch (error) {
