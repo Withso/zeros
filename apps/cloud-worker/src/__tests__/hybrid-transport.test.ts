@@ -18,7 +18,7 @@ import * as notifyProtocol from "@zeros/protocol/notify-user";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
-async function fixture(options: { firstWordsUntil?: number; hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
+async function fixture(options: { agentProgress?: boolean; firstWordsUntil?: number; hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
   eventResult?: (event: any) => unknown; batchStatus?: (body: any, encoding: string | null) => number | undefined; activityStatus?: (body: any) => number | undefined;
   wakeSample?: () => Promise<{ loadedMs: number }>;
   activityPrompts?: boolean; waitingConfirmed?: (body: any) => boolean;
@@ -44,7 +44,7 @@ async function fixture(options: { firstWordsUntil?: number; hello?: Promise<void
       ...(path === "batch" ? { bytes: typeof init!.body === "string" ? Buffer.byteLength(init!.body) : (init!.body as Uint8Array).byteLength } : {}) });
     if (options.down?.()) { requests.at(-1)!.down = true; return new Response(null, { status: 503 }); }
     if (path === "hello") await options.hello;
-    if (path === "hello" || path === "config") return Response.json({ firstWordsUntil: options.firstWordsUntil, config: { ...config, ...options.config, loginRevision: revision } });
+    if (path === "hello" || path === "config") return Response.json({ agentProgress: options.agentProgress, firstWordsUntil: options.firstWordsUntil, config: { ...config, ...options.config, loginRevision: revision } });
     const activityStatus = path === "activity" && options.activityStatus?.(body);
     if (activityStatus) return new Response(null, { status: activityStatus });
     if (path === "activity") return Response.json({ state: "running", loginRevision: revision,
@@ -1444,4 +1444,13 @@ describe("plan-usage-v1", () => {
     await expect.poll(() => f.requests.filter(r => r.path === "activity").map(r => r.body))
       .toEqual([{ idle: false, planUsage: [reading] }, { idle: false }]);
   });
+});
+
+it("offers agent progress only when invited, without transmitting content", async () => {
+  expect((await fixture()).transport.reportAgentProgress).toBeUndefined();
+  const { transport, requests } = await fixture({ agentProgress: true });
+  const deliveryId = randomUUID(), at = Date.now();
+  transport.reportAgentProgress!(deliveryId, at);
+  await expect.poll(() => requests.filter(r => r.path === "agent-progress"))
+    .toEqual([{ path: "agent-progress", body: { deliveryId, at }, authorized: true }]);
 });

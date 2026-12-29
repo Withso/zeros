@@ -1769,3 +1769,20 @@ it.each(["limit", "shutdown"])("does not remind after a blocked Bot turn (%s)", 
     expect(turn.relay.botReply).not.toHaveBeenCalled();
   } finally { await turn.client.close(); }
 });
+
+it("reports real progress for the current delivery without counting questions or each word", async () => {
+  const relay = new PullRelay(), item = delivery(), reportAgentProgress = vi.fn();
+  Object.assign(relay, { reportAgentProgress });
+  relay.enqueue({ prompts: [item], stops: [] });
+  const { driver } = await setup({ relay });
+  await until(() => driver.prompts.length).toBe(1);
+  driver.emit({ sessionUpdate: "tool_call", toolCallId: "question", title: "Waiting", kind: "question" });
+  driver.emit({ sessionUpdate: "tool_call_update", toolCallId: "question", status: "completed" });
+  driver.emit({ ...chunk, content: { type: "text", text: "  " } });
+  expect(reportAgentProgress).not.toHaveBeenCalled();
+  driver.emit({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
+  driver.emit(chunk);
+  driver.emit(chunk);
+  expect(reportAgentProgress).toHaveBeenCalledExactlyOnceWith(item.deliveryId, expect.any(Number));
+  driver.complete();
+});

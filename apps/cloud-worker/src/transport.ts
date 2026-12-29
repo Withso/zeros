@@ -45,6 +45,7 @@ export interface Transport {
   promptRequest?: PromptRequest;
   /** Server time, compared only with the server's receipt, never a VM or app clock. */
   readonly firstWordsUntil?: number;
+  reportAgentProgress?(deliveryId: string, at: number): void;
   reportFirstWords?(deliveryId: string): void;
   botSource?(body: BotSource, signal: AbortSignal): Promise<unknown>;
   botReply?(body: BotReply, signal: AbortSignal): Promise<void>;
