@@ -4,6 +4,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withSystemTx } from "../../db.js";
 import { resetMigratedTestDatabase } from "../../test-database.js";
 import { grantTestPro } from "../../test-pro.js";
+import { SmallBackupStops } from "./stop-store.js";
+import { withinBudget } from "./deadline.js";
+import { hashCloudV2Token } from "../tokens.js";
 import { scheduleCloudDeletion } from "../deletion.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -19,8 +22,8 @@ database("small saves on the stopping machine", () => {
     await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES ($1,$2,'Fixture',$3,false,true)", [org, "org-" + org, user]);
     await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'owner')", [org, user]);
     await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state,
-        boat_sandbox_id,worker_boot_id,worker_runtime_boot_id,worker_runtime_sha256,worker_token_hash,stop_generation,machine_person_activity_at)
-      VALUES($1,$2,$3,'Fixture','fixture/app','topic','main','stopping','bx_fixture',$4,$4,repeat('a',64),sha256('fixture'),3,now())`, [id, org, user, boot]);
+        boat_sandbox_id,worker_boot_id,worker_runtime_boot_id,worker_small_backup_boot_id,worker_runtime_sha256,worker_token_hash,stop_generation,machine_person_activity_at)
+      VALUES($1,$2,$3,'Fixture','fixture/app','topic','main','stopping','bx_fixture',$4,$4,$4,repeat('a',64),$5,3,now())`, [id, org, user, boot, hashCloudV2Token("fixture")]);
   });
   const read = async () => (await pool.query(`SELECT state,id,upload_until,retired_at, sealed_key IS NOT NULL AS keyed
     FROM cloud_v2_small_backups ORDER BY id`)).rows;
@@ -52,5 +55,63 @@ database("small saves on the stopping machine", () => {
       await client.query("SET LOCAL ROLE zeros_app");
       expect((await client.query("SELECT 1 FROM cloud_v2_small_backups")).rows).toEqual([]);
     } finally { await client.query("ROLLBACK"); client.release(); }
+  });
+
+  const stop = { id, boatSandboxId: "bx_fixture", stopGeneration: "3" };
+  const reserve = (supports = true) => withinBudget(undefined, budget =>
+    new SmallBackupStops(pool).reserve(stop, async pin => supports && pin === "a".repeat(64), budget));
+  it("requires matching evidence from the release and this boot before reserving a slot", async () => {
+    expect(await reserve(false)).toBeNull();
+    await pool.query("UPDATE cloud_v2_workspaces SET worker_small_backup_boot_id=gen_random_uuid()");
+    expect(await reserve()).toBeNull();
+    expect(await read()).toEqual([]);
+  });
+  it.each(["restart_stop_generation=3", "stop_generation=4", "access_epoch=access_epoch+1", "worker_boot_id=gen_random_uuid()",
+    "boat_sandbox_id='bx_new'", `restore_pending=true,restore_attempt=gen_random_uuid(),restore_create='{}',checkpoint_object='cloud-v2/checkpoints/'||id||'/'||gen_random_uuid()||'.zck',
+      checkpoint_bytes=1,checkpoint_sha256=repeat('a',64),checkpoint_saved_at=now(),checkpoint_key='{}',checkpoint_stop_generation=3`, "state='stopped'"])("rejects late publication after %s", async change => {
+    const store = new SmallBackupStops(pool), claim = (await reserve())!;
+    const auth = { token: "fixture", id: claim.id };
+    const ticket = await store.ticket(auth);
+    expect(ticket.address.workspace).toBe(id);
+    await expect(store.ticket({ ...auth, token: "wrong" })).rejects.toThrow();
+    await pool.query("UPDATE cloud_v2_workspaces SET " + change);
+    await expect(store.ticket(auth)).rejects.toThrow();
+    await expect(store.finish(auth, ticket.snapshot, pointer(ticket.address))).rejects.toThrow();
+    expect(await read()).toMatchObject([{ keyed: false, state: "pending" }]);
+  });
+
+  it("never publishes a late reply or removes an expired key on a timeout", async () => {
+    await seed();
+    await pool.query("UPDATE cloud_v2_small_backups SET stop_generation=2 WHERE state='pending'");
+    const store = new SmallBackupStops(pool), auth = { token: "fixture", id: (await reserve())!.id };
+    const ticket = await store.ticket(auth);
+    expect(ticket.snapshot.latest).toBeUndefined();
+    await pool.query("UPDATE cloud_v2_small_backups SET upload_until=made_at WHERE id=$1", [auth.id]);
+    await expect(store.finish(auth, ticket.snapshot, pointer(ticket.address))).rejects.toThrow();
+    expect((await read()).filter(row => row.keyed)).toHaveLength(2);
+    expect(await store.report()).toEqual({ expired: 2, pending: 1, retired: 0 });
+  });
+
+  function pointer(address: { workspace: string; object: string; madeAt: number; version: 2 }) {
+    return { ...address, size: 200, listBytes: 80, digest: "a".repeat(64),
+      envelope: { keyVersion: 1, authTag: Buffer.alloc(16), ciphertext: Buffer.alloc(32), nonce: Buffer.alloc(12) } };
+  }
+  it("publishes once, rotates only the requested supplement, then renews both without replacing either", async () => {
+    const store = new SmallBackupStops(pool);
+    async function save(generation: number, unchanged = false) {
+      await pool.query("UPDATE cloud_v2_workspaces SET stop_generation=$1,machine_person_activity_at=now()", [generation]);
+      const claim = await withinBudget(undefined, budget => store.reserve({ ...stop, stopGeneration: String(generation) }, async () => true, budget));
+      const auth = { token: "fixture", id: claim!.id };
+      const { address, snapshot } = await store.ticket(auth);
+      await store.finish(auth, snapshot, unchanged ? undefined : pointer(address), unchanged ? undefined : snapshot.latest);
+      await expect(store.finish(auth, snapshot, pointer(address))).rejects.toThrow();
+      return auth.id;
+    }
+    const a = await save(3), b = await save(4), c = await save(5), d = await save(6, true);
+    expect(await read()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: a, state: "retired", keyed: false }), expect.objectContaining({ id: b, state: "older", keyed: true }),
+      expect.objectContaining({ id: c, state: "latest", keyed: true }), expect.objectContaining({ id: d, state: "retired", keyed: false }),
+    ]));
+    expect((await pool.query("SELECT count(DISTINCT expires_at)::int AS n FROM cloud_v2_small_backups")).rows[0].n).toBe(1);
   });
 });
