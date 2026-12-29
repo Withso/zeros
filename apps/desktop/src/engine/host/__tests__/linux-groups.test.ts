@@ -409,7 +409,25 @@ it("acts where swap is as good as full", async () => {
   expect(c.ended).toEqual([25, 26]);
 });
 
-// Each happens when the host reads the program right before it would end it.
+// All programs were read before that. 24 held 40 MB then, 25 held 300 and 26 held 200.
+it.each<[string, number, Record<number, number>, number[]]>([
+  ["one has grown past the others", 260, { 24: 500 }, [24]],
+  ["one has shrunk", 260, { 25: 70 }, [26]],
+  ["one is small by now", 260, { 25: 10 }, [26]],
+  ["only one that has grown is enough", 10, { 24: 500, 25: 10, 26: 10 }, [24]],
+  ["the others aren't enough once one has ended by itself", 60, { 25: 0 }, []],
+])("chooses by what each command of the group holds now: %s", async (_name, available, now, ended) => {
+  const c = builds(), set = (pid: number, holds: number) => holds ? c.program(c.group, pid, 22, { holds, name: "cc1plus" }) : c.gone(pid);
+  set(24, 40);
+  c.memory(8_192, available);
+  await c.looks(1);
+  for (const [pid, holds] of Object.entries(now)) set(Number(pid), holds);
+  c.holds(c.group, 1_900);
+  await c.looks(1);
+  expect(c.ended).toEqual(ended);
+});
+
+// Each happens when the host has chosen, and reads the program once more right before it would end it.
 it.each<[string, (c: ReturnType<typeof builds>) => void, number[]]>([
   ["another program has the number", c => c.program(c.group, 25, 22, { holds: 300, start: 99 }), [26, 27]],
   ["it is in another service's group of the same name", c => put(join(c.proc, "25/cgroup"), `0::/other.service/work/${basename(c.group)}\n`), [26, 27]],
@@ -423,7 +441,7 @@ it.each<[string, (c: ReturnType<typeof builds>) => void, number[]]>([
   c.memory(8_192, 60);
   await c.looks(1);
   let reads = 0;
-  await c.fails(file => { if (file === join(c.proc, "25/stat") && ++reads === 1) change(c); }, () => c.looks(1));
+  await c.fails(file => { if (file === join(c.proc, "25/stat") && ++reads === 2) change(c); }, () => c.looks(1));
   expect(c.ended).toEqual(ended);
 });
 
@@ -443,7 +461,7 @@ it("ends them with few reads and with what it knows, when reading takes long bec
     await c.groups.look();
   });
   expect(c.ended).toEqual([25, 26]);
-  expect(reads.length).toBeLessThan(17);
+  expect(reads.length).toBeLessThan(25);
   expect(c.score(27)).toBe(800);
 });
 
@@ -486,7 +504,8 @@ it.each<[string, (c: ReturnType<typeof builds>) => void]>([
   const c = builds();
   c.memory(8_192, 60);
   await c.looks(1);
-  await c.fails(file => { if (file === join(c.proc, "26/stat")) change(c); }, () => c.looks(1));
+  let reads = 0;
+  await c.fails(file => { if (file === join(c.proc, "26/stat") && ++reads === 2) change(c); }, () => c.looks(1));
   expect(c.ended).toEqual([25]);
 });
 

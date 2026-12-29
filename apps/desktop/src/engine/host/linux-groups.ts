@@ -281,7 +281,8 @@ export class HostGroups {
     const size = (bytes: number) => `${Math.round(bytes / MB)} MB`, names: string[] = [];
     const holds = (one: string) => number(read(one, "memory.stat"), "anon") - (rest.get(one) ?? 0), now = holds(group);
     this.tried = this.tried.filter(one => this.same(one));
-    const big = commands.filter(one => one.holds >= LITTLE && !this.tried.some(({ id, start }) => id === one.id && start === one.start)).sort((a, b) => b.holds - a.holds);
+    // By what they hold now: one that was small when all were read can be the biggest.
+    const big = commands.filter(one => !this.tried.some(({ id, start }) => id === one.id && start === one.start)).flatMap(one => this.same(one) ?? []).filter(one => one.holds >= LITTLE).sort((a, b) => b.holds - a.holds);
     if (!(Math.min(now, big.reduce((sum, one) => sum + one.holds, 0)) >= lacks)) return false;
     // Another one may hold more by now. Also where a file can't be read.
     if (!this.groups().every(one => one === group || holds(one) <= now)) return false;
