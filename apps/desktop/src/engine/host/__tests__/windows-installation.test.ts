@@ -101,8 +101,19 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       signStandalone(from, { platform, arch, release, files: kept }, privateKey);
       return from;
     };
+    /**
+     * Windows soon gives the number of an ended process to another one. For two minutes that one passes for the owner
+     * of the lock which the ended one left. Whoever comes later sees that it started after the lock was made.
+     */
+    const minutesLater = () => {
+      for (const file of ["install.lock", "run.lock", "update.lock"].map(name => join(root, name)).filter(file => fs.existsSync(file))) {
+        const lock = JSON.parse(fs.readFileSync(file, "utf8"));
+        fs.writeFileSync(file, JSON.stringify({ ...lock, at: lock.at - 600_000 }));
+      }
+    };
     const install = (from: string, more?: NodeJS.ProcessEnv) => {
       const run = spawnSync(process.execPath, [join(from, "manager.cjs"), "install-user"], { cwd: home, env: { ...env, ...more }, encoding: "utf8", timeout: 100_000 });
+      if (run.status !== 0) minutesLater();
       return { status: run.status, said: (run.stdout + run.stderr).trim() };
     };
     const [first, second] = [packaged(7), packaged(8)];
@@ -185,6 +196,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     const running = () => ["a", "b", "c"].filter(id => fs.existsSync(at("service-" + id)) && alive(Number(fs.readFileSync(at("service-" + id), "utf8")))).join("");
     const worker = (...args: string[]) => {
       const run = spawnSync(slot("worker-node"), ["--no-global-search-paths", slot("worker-program"), ...args], { cwd: home, env: simulated, encoding: "utf8", timeout: 200_000, windowsHide: true });
+      if (run.status !== 0) minutesLater();
       return { status: run.status, said: run.stdout + run.stderr + read("why") };
     };
     /** As a person types it, in either window. */
@@ -280,6 +292,21 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       expect(pc.typed(other, "uninstall")).toEqual([expect.stringMatching(/^Uninstalled Zeros Alpha\./), "code 0"]);
       expect(fs.readdirSync(pc.base)).toEqual(["kept"]);
     });
+
+  it("answers while another process has the ended worker's number, and finishes with the next command after that", () => {
+    const pc = ready(), lock = join(pc.root, "update.lock");
+    pc.dieAt("6");
+    pc.worker("--exchange-installation");
+    const left = JSON.parse(fs.readFileSync(lock, "utf8")), unfinished = [...pc.next.slice(0, -1), hash(join(pc.root, NAMES.at(-1)!))];
+    expect(unfinished).not.toEqual(pc.next);
+    // This one has run since before the lock was made, so nothing tells it from the owner.
+    fs.writeFileSync(lock, JSON.stringify({ ...left, pid: process.pid }));
+    expect(pc.typed("cmd", ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
+    expect([pc.digests(), pc.read("why")]).toEqual([unfinished, expect.stringContaining("Another update or roll-back")]);
+    fs.writeFileSync(lock, JSON.stringify(left));
+    expect(pc.typed("cmd", ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
+    expect(pc.digests()).toEqual(pc.next);
+  });
 
   it.each(["stopped", "3", "before start"])("starts what it stopped, and nothing else, when only the worker is ended at step %s", point => {
     const pc = ready();
