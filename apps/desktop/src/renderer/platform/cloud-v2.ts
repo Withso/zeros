@@ -145,7 +145,7 @@ const cloudV2Recoverable = (workspace: CloudV2Workspace) =>
 const startable = (workspace: CloudV2Workspace) => workspace.state === "stopped" ||
   (workspace.state === "failed" && (RETRYABLE.has(workspace.errorCode ?? "") || cloudV2Recoverable(workspace)));
 function errorMessage(workspace: CloudV2Workspace, code: string, sharing: CloudWorkspaceDocument["sharing"]): string {
-  if (!cloudV2Recoverable(workspace) || RETRYABLE.has(code)) return ERRORS[code] ?? "This cloud workspace is unavailable.";
+  if (!startable(workspace) || RETRYABLE.has(code)) return ERRORS[code] ?? "This cloud workspace is unavailable.";
   if (code === "workspace_creator_required" || code === "member_access_revoked") {
     const reason = "This workspace's Creator no longer has cloud access. The work is kept.";
     return sharing?.ownership && sharing.teamWriting && !workspace.privateOwnerUserId

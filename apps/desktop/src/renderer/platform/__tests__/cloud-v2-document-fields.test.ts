@@ -89,6 +89,19 @@ describe("default activation: a refused first boot", () => {
       expect(document.capabilities).toMatchObject({ canStart: true, startUnavailableReason: null });
     }
   });
+  it("says the same for one that went back to sleep after a failed start, and never to delete it", () => {
+    const said = (state: string, errorCode: string, more: Record<string, unknown>) =>
+      cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, state, errorCode, ...more })).error?.message;
+    for (const code of ["worker_boot_timeout", "cloud_source_checkout_failed", "cloud_source_review_required", "cloud_environment_not_found", "mcp_limit",
+      "member_access_revoked", "checkpoint_restore_failed", "unknown_code"]) {
+      for (const rules of [{}, { wakesOnUseUntil: null }]) {
+        const asleep = said("stopped", code, rules);
+        expect(asleep).toBe(said("failed", code, { recoverable: true, ...rules }));
+        expect(asleep).not.toMatch(/delete|new workspace|unavailable/i);
+      }
+    }
+  });
+
   it("asks to wake it in every such sentence once the server runs the sleep rules", () => {
     const said = (errorCode: string, more: Record<string, unknown> = {}) =>
       cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, state: "failed", errorCode, recoverable: true, ...more })).error?.message;
