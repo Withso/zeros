@@ -8,15 +8,19 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleScenes
+import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WorkspaceState
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
 import build.zeros.core.trouble.TurnRecord
+import kotlinx.serialization.json.JsonNull
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.IOException
+import build.zeros.session.R as SessionR
 
 /** What a person can do with the messages that wait, up to what reaches the server. */
 @RunWith(AndroidJUnit4::class)
@@ -351,15 +355,53 @@ class QueueFlowTest : AboveFlow() {
         app.closeKeyboard()
         app.waitUntil { asleep.state == WorkspaceState.Starting }
         compose.runOnIdle { app.cloud.fail(asleep) }
-        waitFor(hasText("The workspace didn’t start"))
+        waitFor(hasText(reason))
         // First the card of the workspace, then the one of the message.
         compose.mainClock.advanceTimeBy(3_000)
         press("Try again")
         app.waitUntil { asleep.state == WorkspaceState.Starting }
         compose.runOnIdle { app.cloud.wake(asleep) }
-        waitUntilGone(hasText("The workspace didn’t start"))
+        waitUntilGone(hasText(reason))
         waitFor(row("Good morning"))
         app.waitUntil { asleep.chats.first().state == LiveState.Working }
+        assertEquals(1, prompts.count { it.state != "cancelled" })
+    }
+
+    private val reason: String
+        get() = compose.activity.getString(SessionR.string.workspace_details_failed_execution_first_boot_failed)
+
+    private fun count(words: String) = compose.onAllNodesWithText(words).fetchSemanticsNodes().size
+
+    @Test
+    fun whyItDidNotStartStandsInOnePlaceWithOneButton() {
+        val asleep = app.cloud.asleep
+        asleep.fields["wakesOnUseUntil"] = JsonNull
+        app.cloud.sleep(asleep)
+        val why = reason.replace("Start it", "Wake it")
+        open(asleep)
+        waitFor(hasText("Wake workspace"))
+        press("Wake workspace")
+        app.waitUntil { asleep.state == WorkspaceState.Starting }
+        compose.runOnIdle { app.cloud.fail(asleep) }
+        waitFor(hasText(why))
+        compose.mainClock.advanceTimeBy(3_000)
+        compose.waitForIdle()
+        assertEquals("the row", listOf(1, 1, 0), listOf(why, "Wake workspace", "Try again").map(::count))
+        Screenshots.save(compose.pictureWithDialogs(), "session-wake-reason")
+
+        send("Good morning")
+        app.closeKeyboard()
+        app.waitUntil { asleep.state == WorkspaceState.Starting }
+        compose.runOnIdle { app.cloud.fail(asleep) }
+        waitFor(hasText("Try again"))
+        compose.mainClock.advanceTimeBy(3_000)
+        compose.waitForIdle()
+        assertEquals("the message", listOf(1, 0, 1), listOf(why, "Wake workspace", "Try again").map(::count))
+        Screenshots.save(compose.pictureWithDialogs(), "session-wake-reason-message")
+        press("Try again")
+        app.waitUntil { asleep.state == WorkspaceState.Starting }
+        compose.runOnIdle { app.cloud.wake(asleep) }
+        waitFor(row("Good morning"))
         assertEquals(1, prompts.count { it.state != "cancelled" })
     }
 }

@@ -86,6 +86,8 @@ public fun AboveCards(
     names: AboveNames = AboveNames(),
     /** Someone looks for something to put into the message, and the list for that takes the place of the cards. */
     isHidden: Boolean = false,
+    /** The row between the cards and the message field has the button that wakes the workspace. */
+    hasWakeRow: Boolean = false,
     clock: () -> Instant = Instant::now,
 ) {
     // Until the workspace has told all that waits, one that isn't there can still come back.
@@ -100,7 +102,7 @@ public fun AboveCards(
         delay(STILL)
         above.seen = front?.ask?.id
     }
-    val cards = if (isHidden) emptySet() else state.cards(above.isNotSaved)
+    val cards = if (isHidden) emptySet() else state.cards(above.isNotSaved, hasWakeRow)
     // Two high cards would leave nothing of the chat and push the message field off the screen.
     val isListOpen = above.isQueueOpen && state.send.rows.size > 1 && AboveCard.Queue in cards
     val isShared = isListOpen && cards.size > 1
