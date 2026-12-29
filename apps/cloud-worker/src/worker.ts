@@ -255,6 +255,7 @@ export class CloudWorker {
   private chats?: ChatService;
   private history?: HistoryMirror;
   private promptInbox?: PromptInbox;
+  private readonly firstWordDeliveries = new Set<string>();
   private workspace?: WorkspaceService;
   private readonly attachmentBudget: AttachmentBudget;
   /** workspace-repositories-v1: the repositories after the first, each with its own checkout, services and setup. */
@@ -1135,6 +1136,11 @@ export class CloudWorker {
           const batch = CloudV2PromptPullReplySchema.safeParse(reply);
           if (batch.success && config.botParent && batch.data.chatEdits?.length) throw new Error("Unexpected Bot chat edit.");
           if (batch.success && batch.data.prompts.length) {
+            const until = this.options.transport.firstWordsUntil;
+            if (until !== undefined && this.agents?.firstWords) for (const { deliveryId, receipt } of batch.data.prompts) {
+              if (this.firstWordDeliveries.size < 1024 && Date.parse(receipt.acceptedAt) <= until)
+                this.firstWordDeliveries.add(deliveryId);
+            }
             await this.touchCheckout();
           }
         }
@@ -1365,6 +1371,13 @@ export class CloudWorker {
         config.botParent ? { directory: parentDirectory, mcp: this.workspaceMcp,
           ...(projectless ? { source: this.options.transport.botSource!.bind(this.options.transport) } : { scope }),
           send: (body, signal) => this.options.transport.botReply!(body, signal) } : undefined);
+      // A waiting send can be answered long after the first minute, with no relay connected.
+      if (this.options.transport.firstWordsUntil !== undefined) agents.firstWords = deliveryId => {
+        if (!this.firstWordDeliveries.has(deliveryId)) return;
+        this.firstWordDeliveries.clear();
+        agents!.firstWords = undefined;
+        this.options.transport.reportFirstWords?.(deliveryId);
+      };
       agents.reportPlanUsage = reading => this.options.transport.reportPlanUsage?.(reading);
       agents.instructions = () => workspaceAgentInstructions(scope, entry => (entry.checkoutPath === scope.workspace.checkoutPath ? workspace
         : repositories.get(entry.repository.toLowerCase())?.service)?.agentInstructionContext());

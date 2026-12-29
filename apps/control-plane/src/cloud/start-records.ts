@@ -119,6 +119,29 @@ export class CloudStartRecords {
     add(s, "boat_resume", ms, result === "failed" ? (outcome === "gone" ? "provider_not_found" : "maintenance_failed") : undefined);
     this.save(s, result, asked + (result === "ready" ? ms : elapsed));
   }
+  firstFile(id: string, boot: string, at: number) {
+    this.observed(id, boot, at, "first_file", null);
+  }
+  firstWords(id: string, boot: string, delivery: string, at: number) {
+    this.observed(id, boot, at, "first_words", delivery);
+  }
+
+  // The relay and worker API may be on different replicas. Compare arrival times,
+  // never transaction order. A finished start can gain a time but cannot change outcome.
+  private observed(id: string, boot: string, at: number, step: "first_file" | "first_words", delivery: string | null) {
+    this.queue(id, () => withSystemTx(this.pool, tx => tx.query(`
+      UPDATE cloud_v2_start_records r SET steps=r.steps || jsonb_build_object($4::text,
+        jsonb_build_object('ms',$3::bigint-(extract(epoch FROM r.asked_at)*1000)::bigint))
+      FROM cloud_v2_workspaces w WHERE w.id=$1 AND w.worker_boot_id=$2 AND w.state='running' AND w.archived_at IS NULL
+        AND r.workspace_id=w.id AND r.asked_at=w.start_requested_at AND r.maintenance_attempt IS NULL
+        AND $3::bigint >= extract(epoch FROM r.asked_at)*1000
+        AND (NOT r.steps ? $4 OR (r.steps->$4->>'ms')::bigint > $3::bigint-(extract(epoch FROM r.asked_at)*1000)::bigint)
+        AND ($5::uuid IS NULL OR EXISTS (
+          SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id AND p.worker_boot_id=w.worker_boot_id
+            AND p.delivery_id=$5 AND p.dispatch_id IS NOT NULL AND p.access_epoch=w.access_epoch
+            AND p.created_at <= r.asked_at + interval '1 minute'))`, [id, boot, at, step, delivery])));
+  }
+
   /** The relay can be on another replica. Only an open already waiting for this start
    * can move its ready time. The ordinary worker acknowledgement is the fallback. */
   waiting(id: string, opened: number) {
