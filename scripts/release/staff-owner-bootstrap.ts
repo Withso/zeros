@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { manageStaffRole, validateStaffRoleRequest } from "../../apps/control-plane/src/manage-staff.js";
+import { FirstStaffRefusal, firstStaffRefusals, manageFirstStaff, manageStaffRole, validateStaffRoleRequest } from "../../apps/control-plane/src/manage-staff.js";
 import { roleConnectionString, type PlanetScaleRequest, type ReleaseMigrationDeps } from "../../apps/control-plane/src/manage-release-migration.js";
 import { releaseSource, SHA } from "./contracts";
 import { poll, sleep } from "./io";
@@ -9,27 +9,44 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 const providerId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const counter = z.string().regex(/^[1-9]\d{0,19}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const failures = ["configuration", "intent", "source", "approval", "identity", "journal", "create", "role", "staff", "database", "cleanup", "recovery", "cancelled"] as const;
+const failures = ["configuration", "intent", "source", "approval", "identity", "journal", "create", "role", "staff", "database", "cleanup", "recovery", "cancelled",
+  "firstSecret", "secondSecret", "firstAccount", "secondAccount", "firstIdentity", "secondIdentity", "different", "outsideStaff", "secondOwner",
+  "removal", "approvalChanged", "identifiers", "operation"] as const;
+const messages: Partial<Record<typeof failures[number], string>> = {
+  ...firstStaffRefusals,
+  firstSecret: "The secret STAFF_EXPECTED_EMAIL is missing or isn't an address.",
+  secondSecret: "The secret STAFF_DEVELOPER_EMAIL is missing or isn't an address.",
+  identifiers: "Leave all three identifiers empty for first-owner.",
+  operation: "Removal requires first-owner.",
+};
 const sourceSchema = z.object({ repository: z.string(), channel: z.literal("production"), branch: z.string().regex(/^release\/\d+\.\d+\.\d+$/),
   sourceSha: z.string().regex(SHA), runId: counter, runAttempt: counter }).strict();
 const requestSchema = z.object({ subjectUserId: z.string().uuid(), actorUserId: z.string().uuid(), ownerOrganizationId: z.string().uuid(),
   role: z.literal("platform_owner"), reasonSha256: digest }).strict();
+const firstRequest = z.object({ basis: z.literal("first-owner"), change: z.enum(["grant", "remove"]) }).strict();
+const roleChange = z.object({
+  previousRole: z.enum(["platform_owner", "developer", "support_admin"]).nullable(),
+  nextRole: z.enum(["platform_owner", "developer"]).nullable(),
+}).strict();
+const firstResult = z.object({
+  state: z.enum(["planned", "changed", "unchanged"]), first: roleChange, second: roleChange,
+}).strict();
 const journalSchema = z.object({
-  version: z.literal(1), source: sourceSchema, mode: z.enum(["plan", "apply"]), request: requestSchema,
+  version: z.literal(1), source: sourceSchema, mode: z.enum(["plan", "apply"]), request: z.union([requestSchema, firstRequest]),
   target: z.object({ organization: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/), database: z.literal("zeros-control-plane-production"),
     branch: z.literal("main"), databaseId: providerId.nullable(), branchId: providerId.nullable() }).strict(),
   role: z.object({ name: z.string().regex(/^zeros-production-staff-[1-9]\d{0,19}$/), creatorSha256: digest, ttlSeconds: z.literal(3600),
     phase: z.enum(["planned", "requested", "owned", "deleted"]), id: providerId.nullable(), expiresAt: z.string().datetime({ offset: true }).nullable(),
     deleted: z.boolean(), absentObservedAt: z.string().datetime({ offset: true }).nullable() }).strict(),
-  staff: z.object({ state: z.enum(["planned", "changed", "unchanged"]), previousRole: z.enum(["platform_owner", "developer", "support_admin"]).nullable(),
+  staff: z.union([firstResult, z.object({ state: z.enum(["planned", "changed", "unchanged"]), previousRole: z.enum(["platform_owner", "developer", "support_admin"]).nullable(),
     nextRole: z.literal("platform_owner"), targetFingerprint: z.string().regex(/^[a-f0-9]{16}$/), accountRevision: z.number().int().positive(),
-    approval: z.string().nullable() }).strict().nullable(),
+    approval: z.string().nullable() }).strict()]).nullable(),
   staffApplyAttempted: z.boolean(), failure: z.enum(failures).nullable(),
 }).strict();
 export type StaffOwnerBootstrapJournal = z.infer<typeof journalSchema>;
 export class StaffOwnerBootstrapError extends Error {
   constructor(readonly code: typeof failures[number], readonly journal?: StaffOwnerBootstrapJournal) {
-    super(`Production staff bootstrap ${code} failed`);
+    super(messages[code] ?? `Production staff bootstrap ${code} failed`);
   }
 }
 export type StaffOwnerBootstrapConfig = ReturnType<typeof staffOwnerBootstrapConfig>;
@@ -50,31 +67,62 @@ export function staffOwnerBootstrapConfig(env: NodeJS.ProcessEnv, event: unknown
   const channel = source.channel;
   if (channel !== "production") return reject();
   const database = `zeros-control-plane-${channel}` as const;
+  // Read free-form inputs from the checked event file. GitHub prints job environment
+  // values even when a dispatch fails validation.
   const dispatch = z.object({ repository: z.object({ full_name: z.string(), fork: z.literal(false) }).passthrough(),
-    ref: z.string(), sender: z.object({ login: z.string().min(1) }).passthrough() }).passthrough().safeParse(event);
-  const inputs = z.object({ mode: z.enum(["plan", "apply"]), subjectUserId: z.string().uuid(), actorUserId: z.string().uuid(),
-    ownerOrganizationId: z.string().uuid(), expectedEmail: z.string().trim().email().max(320), reason: z.string().trim().min(16).max(512),
+    ref: z.string(), sender: z.object({ login: z.string().min(1) }).passthrough(),
+    inputs: z.object({
+      basis: z.enum(["organization", "first-owner"]).default("organization"),
+      change: z.enum(["grant", "remove"]).default("grant"),
+      subject_user_id: z.string().default(""), actor_user_id: z.string().default(""), owner_organization_id: z.string().default(""),
+      reason: z.string().trim().min(16).max(512), confirm: z.literal(database),
+    }),
+  }).safeParse(event);
+  if (!dispatch.success) return reject();
+  const { basis, change, subject_user_id: subjectUserId, actor_user_id: actorUserId,
+    owner_organization_id: ownerOrganizationId, reason } = dispatch.data.inputs;
+  if (basis === "first-owner" && (subjectUserId || actorUserId || ownerOrganizationId)) {
+    throw new StaffOwnerBootstrapError("identifiers");
+  }
+  if (basis === "organization" && change !== "grant") throw new StaffOwnerBootstrapError("operation");
+  const email = z.string().trim().email().max(320).toLowerCase();
+  const expectedEmail = email.safeParse(env.STAFF_EXPECTED_EMAIL);
+  if (!expectedEmail.success) {
+    if (basis === "first-owner") throw new StaffOwnerBootstrapError("firstSecret");
+    return reject();
+  }
+  const target = (() => {
+    if (basis === "organization") {
+      if (![subjectUserId, actorUserId, ownerOrganizationId].every(id => z.string().uuid().safeParse(id).success)) return reject();
+      return { basis, subjectUserId, actorUserId, ownerOrganizationId } as const;
+    }
+    const second = email.safeParse(env.STAFF_DEVELOPER_EMAIL);
+    if (!second.success) throw new StaffOwnerBootstrapError("secondSecret");
+    if (expectedEmail.data === second.data) throw new StaffOwnerBootstrapError("different");
+    return { basis, change, developerEmail: second.data } as const;
+  })();
+  const inputs = z.object({ mode: z.enum(["plan", "apply"]),
     organization: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/), runId: counter, runAttempt: counter }).safeParse({
-    mode: env.STAFF_BOOTSTRAP_MODE, subjectUserId: env.STAFF_SUBJECT_USER_ID, actorUserId: env.STAFF_ACTOR_USER_ID,
-    ownerOrganizationId: env.STAFF_OWNER_ORGANIZATION_ID, expectedEmail: env.STAFF_EXPECTED_EMAIL, reason: env.STAFF_REASON,
+    mode: env.STAFF_BOOTSTRAP_MODE,
     organization: env.PLANETSCALE_ORG, runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT,
   });
-  if (!inputs.success || !dispatch.success || env.CI !== "true" || env.GITHUB_ACTIONS !== "true" ||
+  if (!inputs.success || env.CI !== "true" || env.GITHUB_ACTIONS !== "true" ||
     env.GITHUB_EVENT_NAME !== "workflow_dispatch" || env.GITHUB_HEAD_REF || dispatch.data.repository.full_name !== source.repository ||
     ![source.branch, `refs/heads/${source.branch}`].includes(dispatch.data.ref) || dispatch.data.sender.login !== env.GITHUB_ACTOR || env.GITHUB_REF_NAME !== source.branch ||
     env.GITHUB_REF !== `refs/heads/${source.branch}` || env.GITHUB_WORKFLOW_SHA !== source.sourceSha ||
     env.GITHUB_WORKFLOW_REF !== `${source.repository}/.github/workflows/staff-owner-bootstrap.yml@refs/heads/${source.branch}` ||
     env.PLANETSCALE_DATABASE !== database || env.PLANETSCALE_BRANCH !== "main" ||
-    env.STAFF_BOOTSTRAP_CONFIRM !== database || env.STAFF_BOOTSTRAP_ROLE !== undefined ||
+    env.STAFF_BOOTSTRAP_ROLE !== undefined ||
     !env.PLANETSCALE_SERVICE_TOKEN_ID?.trim() || !env.PLANETSCALE_SERVICE_TOKEN?.trim()) return reject();
-  return { ...source, channel, ...inputs.data, expectedEmail: inputs.data.expectedEmail.toLowerCase(),
+  return { ...source, channel, target, reason, expectedEmail: expectedEmail.data, ...inputs.data,
     database, databaseBranch: "main" as const, creatorSha256: hash(env.PLANETSCALE_SERVICE_TOKEN_ID) };
 }
 
 export function prepareStaffOwnerBootstrap(config: StaffOwnerBootstrapConfig): StaffOwnerBootstrapJournal {
   return journalSchema.parse({ version: 1, source: { repository: config.repository, channel: config.channel, branch: config.branch,
     sourceSha: config.sourceSha, runId: config.runId, runAttempt: config.runAttempt }, mode: config.mode,
-    request: { subjectUserId: config.subjectUserId, actorUserId: config.actorUserId, ownerOrganizationId: config.ownerOrganizationId,
+    request: config.target.basis === "first-owner" ? { basis: config.target.basis, change: config.target.change } : {
+      subjectUserId: config.target.subjectUserId, actorUserId: config.target.actorUserId, ownerOrganizationId: config.target.ownerOrganizationId,
       role: "platform_owner", reasonSha256: hash(config.reason) },
     target: { organization: config.organization, database: config.database, branch: "main", databaseId: null, branchId: null },
     role: { name: `zeros-${config.channel}-staff-${config.runId}`, creatorSha256: config.creatorSha256, ttlSeconds: 3600,
@@ -97,6 +145,9 @@ export async function runStaffOwnerBootstrap(config: StaffOwnerBootstrapConfig, 
   const parsed = journalSchema.safeParse(retained), expected = prepareStaffOwnerBootstrap(config);
   if (!parsed.success) throw new StaffOwnerBootstrapError("intent");
   const journal = parsed.data;
+  if (journal.staff && ("approval" in journal.staff) !== (config.target.basis === "organization")) {
+    throw new StaffOwnerBootstrapError("intent");
+  }
   if (JSON.stringify(journal.source) !== JSON.stringify(expected.source) || JSON.stringify(journal.request) !== JSON.stringify(expected.request) ||
     journal.mode !== expected.mode || journal.role.name !== expected.role.name || journal.role.creatorSha256 !== expected.role.creatorSha256 ||
     journal.target.organization !== expected.target.organization || journal.target.database !== expected.target.database || journal.target.branch !== expected.target.branch ||
@@ -198,22 +249,34 @@ export async function runStaffOwnerBootstrap(config: StaffOwnerBootstrapConfig, 
         current.expires_at !== expiresAt.data) throw new StaffOwnerBootstrapError("role");
       return current.ready === true;
     }, { attempts: 12, timeoutMs: 120_000, sleep: deps.pause ?? sleep });
-    stage = "database"; checkCancelled(); pool = deps.createPool(roleConnectionString(login));
-    const request = { databaseUrl: roleConnectionString(login), channel: config.channel, railwayEnvironmentName: config.channel, execute: false,
-      subjectUserId: config.subjectUserId, expectedEmail: config.expectedEmail, actorUserId: config.actorUserId,
-      nextRole: "platform_owner", reason: config.reason, ownerOrganizationId: config.ownerOrganizationId };
+    stage = "database"; checkCancelled();
+    const databaseUrl = roleConnectionString(login), staffPool = deps.createPool(databaseUrl);
+    pool = staffPool;
+    const run = (approval?: string) => {
+      const common = { databaseUrl, channel: config.channel, execute: approval !== undefined, approval,
+        productionConfirmed: approval === undefined ? undefined : "true", expectedEmail: config.expectedEmail, reason: config.reason };
+      const target = config.target;
+      if (target.basis === "first-owner") return manageFirstStaff(staffPool, { ...common, ...target });
+      return manageStaffRole(staffPool, validateStaffRoleRequest({ ...common, railwayEnvironmentName: config.channel, subjectUserId: target.subjectUserId,
+        actorUserId: target.actorUserId, ownerOrganizationId: target.ownerOrganizationId, nextRole: "platform_owner" }));
+    };
     stage = "staff";
-    let result = await manageStaffRole(pool, validateStaffRoleRequest(request));
+    let result = await run();
     if (config.mode === "apply" && result.state === "planned") {
+      if (!result.approval) throw new StaffOwnerBootstrapError("staff");
       stage = "source"; checkCancelled(); await deps.verifySource();
       stage = "staff"; checkCancelled();
       journal.staffApplyAttempted = true; await save(); checkCancelled();
-      result = await manageStaffRole(pool, validateStaffRoleRequest({ ...request, execute: true, approval: result.approval!,
-        ...(config.channel === "production" ? { productionConfirmed: "true" } : {}) }));
+      result = await run(result.approval);
     }
-    journal.staff = { state: result.state, previousRole: result.previousRole, nextRole: "platform_owner", targetFingerprint: result.targetFingerprint,
-      accountRevision: result.accountRevision, approval: result.approval }; await save();
-  } catch (error) { failure = error instanceof StaffOwnerBootstrapError ? error.code : stage; }
+    journal.staff = "first" in result
+      ? firstResult.parse({ state: result.state, first: result.first, second: result.second })
+      : { state: result.state, previousRole: result.previousRole, nextRole: "platform_owner", targetFingerprint: result.targetFingerprint,
+          accountRevision: result.accountRevision, approval: result.approval };
+    await save();
+  } catch (error) {
+    failure = error instanceof StaffOwnerBootstrapError || error instanceof FirstStaffRefusal ? error.code : stage;
+  }
   finally {
     if (pool) {
       try { await pool.end(); } catch { failure ??= "database"; }

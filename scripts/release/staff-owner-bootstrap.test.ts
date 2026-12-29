@@ -13,17 +13,20 @@ const env = () => ({ RELEASE_CHANNEL: "production", RELEASE_BRANCH: "release/1.2
   GITHUB_ACTIONS: "true", CI: "true", GITHUB_EVENT_NAME: "workflow_dispatch",
   PLANETSCALE_ORG: "synthetic-org", PLANETSCALE_DATABASE: "zeros-control-plane-production", PLANETSCALE_BRANCH: "main",
   PLANETSCALE_SERVICE_TOKEN_ID: "synthetic-token-id", PLANETSCALE_SERVICE_TOKEN: "synthetic-provider-token",
-  STAFF_BOOTSTRAP_MODE: "apply", STAFF_BOOTSTRAP_CONFIRM: "zeros-control-plane-production", STAFF_SUBJECT_USER_ID: subjectUserId,
-  STAFF_ACTOR_USER_ID: actorUserId, STAFF_OWNER_ORGANIZATION_ID: ownerOrganizationId,
-  STAFF_EXPECTED_EMAIL: "owner@example.test", STAFF_REASON: "Bootstrap the reviewed active Production organization owner." });
-const event = () => ({ repository: { full_name: "example/zeros", fork: false }, ref: "release/1.2.3", sender: { login: "synthetic-operator" } });
+  STAFF_BOOTSTRAP_MODE: "apply", STAFF_EXPECTED_EMAIL: "owner@example.test" });
+const event = (inputs: Record<string, string> = {}) => ({ repository: { full_name: "example/zeros", fork: false },
+  ref: "release/1.2.3", sender: { login: "synthetic-operator" }, inputs: {
+    subject_user_id: subjectUserId, actor_user_id: actorUserId, owner_organization_id: ownerOrganizationId,
+    reason: "Bootstrap the reviewed active Production organization owner.", confirm: "zeros-control-plane-production", ...inputs,
+  } });
+const first = { basis: "first-owner", subject_user_id: "", actor_user_id: "", owner_organization_id: "" };
 const now = new Date("2026-10-02T05:00:00.000Z");
 
-function fixture(mode = "apply") {
-  const configuration = staffOwnerBootstrapConfig({ ...env(), STAFF_BOOTSTRAP_MODE: mode }, event());
+function fixture(mode = "apply", inputs: Record<string, string> = {}) {
+  const configuration = staffOwnerBootstrapConfig({ ...env(), STAFF_DEVELOPER_EMAIL: "developer@example.test", STAFF_BOOTSTRAP_MODE: mode }, event(inputs));
   const journal = prepareStaffOwnerBootstrap(configuration);
   const calls: string[] = [], saved: unknown[] = [], grants: unknown[][] = [];
-  const state = { exists: false, role: null as string | null, revision: 1, owner: true, organization: true,
+  const state = { exists: false, developerRole: null as string | null, role: null as string | null, revision: 1, owner: true, organization: true,
     subjectActive: true, actorActive: true, email: "owner@example.test", roleReady: true, foreign: false,
     lostCreate: false, lostDelete: false, retainDeleted: false, incomplete: false, missingActor: false, duplicate: false,
     createRejected: false, preexisting: false, invalidExpiry: false, closeFailure: false };
@@ -62,11 +65,22 @@ function fixture(mode = "apply") {
     if (sql.includes("owns_users")) return { rows: [{ principal: state.owner ? "postgres" : "zeros_app", owns_users: state.owner,
       owns_audit: state.owner, can_update_staff: state.owner, can_write_audit: state.owner }] };
     if (sql.includes("FROM organizations")) return { rows: state.organization ? [{ is_personal: false, lifecycle_status: "active", deleted_at: null, role: "owner" }] : [] };
+    if (sql.includes("WHERE (email=$1 OR email=$2)")) return { rows: [
+      { id: subjectUserId, email: state.email, staff_role: state.role, auth_revision: state.revision },
+      { id: actorUserId, email: "developer@example.test", staff_role: state.developerRole, auth_revision: 1 },
+    ] };
+    if (sql.includes("FROM user_identities")) return { rows: [{ id: "private-link", verified: "1234" }] };
+    if (sql.includes("FROM users WHERE staff_role IS NOT NULL")) return { rows: [] };
     if (sql.includes("FROM users")) return { rows: [
       { id: subjectUserId, email: state.email, staff_role: state.role, auth_status: state.subjectActive ? "active" : "suspended", auth_revision: state.revision },
       { id: actorUserId, email: "actor@example.test", staff_role: null, auth_status: state.actorActive ? "active" : "deleted", auth_revision: 1 },
     ] };
-    if (sql.startsWith("UPDATE users")) { grants.push(parameters!); state.role = String(parameters![1]); state.revision++; return { rows: [{ auth_revision: state.revision }] }; }
+    if (sql.startsWith("UPDATE users")) {
+      grants.push(parameters!);
+      if (parameters![0] === actorUserId) state.developerRole = parameters![1] as string | null;
+      else state.role = parameters![1] as string | null;
+      return { rows: [{ auth_revision: ++state.revision }] };
+    }
     return { rows: [] };
   });
   const client = { query, release: vi.fn() };
@@ -91,11 +105,11 @@ describe("closed channel staff bootstrap boundary", () => {
   it.each([
     ["retired Beta target", { RELEASE_CHANNEL: "beta", PLANETSCALE_DATABASE: "zeros-control-plane-beta", STAFF_BOOTSTRAP_CONFIRM: "zeros-control-plane-beta" }],
     ["main", { RELEASE_BRANCH: "main" }],
-    ["other database", { PLANETSCALE_DATABASE: "zeros-control-plane-alpha" }], ["wrong confirmation", { STAFF_BOOTSTRAP_CONFIRM: "production" }],
+    ["other database", { PLANETSCALE_DATABASE: "zeros-control-plane-alpha" }],
     ["non-main database branch", { PLANETSCALE_BRANCH: "development" }], ["other event", { GITHUB_EVENT_NAME: "pull_request" }],
     ["different SHA", { GITHUB_SHA: "b".repeat(40) }], ["other workflow", { GITHUB_WORKFLOW_REF: "example/zeros/.github/workflows/release.yml@refs/heads/release/1.2.3" }],
-    ["invalid owner UUID", { STAFF_OWNER_ORGANIZATION_ID: "not-a-uuid" }], ["missing expected email", { STAFF_EXPECTED_EMAIL: "" }],
-    ["arbitrary role", { STAFF_BOOTSTRAP_ROLE: "developer" }], ["short reason", { STAFF_REASON: "bootstrap" }],
+    ["missing expected email", { STAFF_EXPECTED_EMAIL: "" }],
+    ["arbitrary role", { STAFF_BOOTSTRAP_ROLE: "developer" }],
   ])("refuses %s before provider access", (_label, change) => {
     expect(() => staffOwnerBootstrapConfig({ ...env(), ...change }, event())).toThrow();
   });
@@ -120,7 +134,7 @@ describe("Production through the maintained staff operator", () => {
   });
   it.each([
     ["Alpha", { RELEASE_CHANNEL: "alpha", RELEASE_BRANCH: "main" }], ["unknown channel", { RELEASE_CHANNEL: "development" }],
-    ["Beta database", { PLANETSCALE_DATABASE: "zeros-control-plane-beta" }], ["Beta confirmation", { STAFF_BOOTSTRAP_CONFIRM: "zeros-control-plane-beta" }],
+    ["Beta database", { PLANETSCALE_DATABASE: "zeros-control-plane-beta" }],
     ["main ref", { RELEASE_BRANCH: "main" }], ["other event source", { GITHUB_SHA: "b".repeat(40) }],
     ["untrusted workflow source", { GITHUB_WORKFLOW_SHA: "b".repeat(40) }], ["different workflow", { GITHUB_WORKFLOW_REF: "example/zeros/.github/workflows/release.yml@refs/heads/release/1.2.3" }],
     ["different actor", { GITHUB_ACTOR: "other-operator" }], ["missing email", { STAFF_EXPECTED_EMAIL: "" }],
@@ -331,7 +345,7 @@ describe("one-time owner login and audited staff operation", () => {
     expect(test.grants).toEqual([]); expect(test.state.preexisting).toBe(false);
   });
   it("rejects changed retained scope without opening any provider connection", async () => {
-    const test = fixture(); test.journal.request.ownerOrganizationId = "44444444-4444-4444-8444-444444444444";
+    const test = fixture(); if (!("ownerOrganizationId" in test.journal.request)) throw new Error(); test.journal.request.ownerOrganizationId = "44444444-4444-4444-8444-444444444444";
     await expect(test.execute()).rejects.toThrow("intent"); expect(test.request).not.toHaveBeenCalled();
   });
   it("never retains emails, passwords, provider tokens, connection URLs, SQL or raw errors", async () => {
@@ -339,5 +353,97 @@ describe("one-time owner login and audited staff operation", () => {
     for (const forbidden of ["owner@example.test", "synthetic-provider-token", "synthetic-one-time-password", "postgresql://", "UPDATE users", "SELECT "]) {
       expect(serialized).not.toContain(forbidden);
     }
+  });
+});
+
+describe("first owner bootstrap", () => {
+  it("requires two distinct valid secrets only for the first pair", () => {
+    expect(() => staffOwnerBootstrapConfig(env(), event())).not.toThrow();
+    for (const name of ["STAFF_EXPECTED_EMAIL", "STAFF_DEVELOPER_EMAIL"]) {
+      for (const value of [undefined, "", "invalid"]) {
+        const secrets = { ...env(), STAFF_DEVELOPER_EMAIL: "developer@example.test", [name]: value };
+        expect(() => staffOwnerBootstrapConfig(secrets, event(first)))
+          .toThrow(`The secret ${name} is missing or isn't an address.`);
+      }
+    }
+    expect(() => staffOwnerBootstrapConfig({ ...env(), STAFF_DEVELOPER_EMAIL: " OWNER@example.test " }, event(first))).toThrow(/different/i);
+  });
+
+  it.each([
+    { owner_organization_id: "" }, { owner_organization_id: "invalid" }, { change: "remove" },
+    { confirm: "production" }, { confirm: "zeros-control-plane-beta" }, { reason: "short" },
+    { basis: "invalid" }, { ...first, change: "invalid" },
+    { ...first, subject_user_id: subjectUserId }, { ...first, actor_user_id: actorUserId },
+    { ...first, owner_organization_id: ownerOrganizationId },
+  ])("rejects incomplete or mixed inputs before touching the provider", inputs => {
+    expect(() => staffOwnerBootstrapConfig(env(), event(inputs))).toThrow();
+  });
+
+  it.each(["grant", "remove"])("keeps personal details out of a %s plan and each apply checkpoint", async change => {
+    for (const mode of ["plan", "apply"]) {
+      const test = fixture(mode, { ...first, change });
+      if (change === "remove") { test.state.role = "platform_owner"; test.state.developerRole = "developer"; }
+      const result = await test.execute();
+      const nextRole = change === "grant" ? "platform_owner" : null;
+      expect(result.request).toEqual({ basis: "first-owner", change });
+      const developer = change === "grant" ? "developer" : null;
+      expect(result.staff).toEqual({
+        state: mode === "apply" ? "changed" : "planned",
+        first: { previousRole: change === "grant" ? null : "platform_owner", nextRole },
+        second: { previousRole: change === "grant" ? null : "developer", nextRole: developer },
+      });
+      expect(test.grants).toEqual(mode === "apply" ? [[subjectUserId, nextRole], [actorUserId, developer]] : []);
+      expect(result.role.deleted).toBe(true);
+      const bytes = JSON.stringify([test.journal, ...test.saved, result]);
+      for (const value of [subjectUserId, actorUserId, ownerOrganizationId, "private-link", test.configuration.expectedEmail, "developer@example.test",
+        test.configuration.reason, "accountRevision", "targetFingerprint", "approval"]) expect(bytes).not.toContain(value);
+    }
+  });
+
+  it("retries an exact pair without executing an update", async () => {
+    const test = fixture("apply", first);
+    test.state.role = "platform_owner";
+    test.state.developerRole = "developer";
+    const result = await test.execute();
+    expect(result.staff?.state).toBe("unchanged");
+    expect(result.staffApplyAttempted).toBe(false);
+    expect(test.grants).toEqual([]);
+    expect(test.state.exists).toBe(false);
+  });
+
+  it("refuses a changed intent and refuses a retained organization result on this path", async () => {
+    const test = fixture("apply", first);
+    const changed = { ...test.journal, request: { basis: "first-owner", change: "remove" } };
+    await expect(runStaffOwnerBootstrap(test.configuration, changed, test.deps)).rejects.toThrow("intent");
+    const other = await fixture("plan").execute();
+    await expect(runStaffOwnerBootstrap(test.configuration, { ...test.journal, staff: other.staff }, test.deps)).rejects.toThrow("intent");
+    expect(test.request).not.toHaveBeenCalled();
+  });
+
+  it("reports an existing owner without personal details and cleans up", async () => {
+    const test = fixture("apply", first);
+    test.state.developerRole = "platform_owner";
+    const error = await test.execute().catch(error => error);
+    expect(error.message).toMatch(/second account.*owner/i);
+    expect(JSON.stringify(error)).not.toContain(subjectUserId);
+    expect(test.state.exists).toBe(false);
+    expect(test.grants).toEqual([]);
+  });
+
+  it("recovers the temporary role without attempting an apply on rerun", async () => {
+    const test = fixture("apply", first);
+    test.state.preexisting = true;
+    test.configuration.runAttempt = test.journal.source.runAttempt = "2";
+    await expect(test.execute()).rejects.toThrow("recovery");
+    expect(test.state.preexisting).toBe(false);
+    expect(test.deps.createPool).not.toHaveBeenCalled();
+  });
+
+  it("cleans up after cancellation at the final source check", async () => {
+    const test = fixture("apply", first), cancel = new AbortController();
+    test.deps.verifySource.mockImplementation(async () => { if (test.deps.createPool.mock.calls.length) cancel.abort(); });
+    await expect(runStaffOwnerBootstrap(test.configuration, test.journal, { ...test.deps, signal: cancel.signal })).rejects.toThrow("cancelled");
+    expect(test.grants).toEqual([]);
+    expect(test.state.exists).toBe(false);
   });
 });

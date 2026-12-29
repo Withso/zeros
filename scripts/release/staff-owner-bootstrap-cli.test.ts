@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { staffOwnerBootstrapMain } from "./staff-owner-bootstrap-cli";
+import { staffOwnerBootstrapMain, staffOwnerBootstrapSummary } from "./staff-owner-bootstrap-cli";
 
 const descriptorProbe = vi.hoisted(() => ({ file: null as string | null, afterStat: null as (() => Promise<void>) | null,
   readLengths: [] as number[], closed: 0, failure: null as "read" | "close" | null }));
@@ -55,12 +56,17 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
 });
 
-async function fixture() {
+const reason = "Bootstrap the reviewed active Production organization owner.";
+async function fixture(firstOwner = false) {
   const channel = "production";
   const directory = await mkdtemp(path.join(os.tmpdir(), `zeros-${channel}-staff-cli-`)); directories.push(directory);
   const eventPath = path.join(directory, "event.json");
   await writeFile(eventPath, JSON.stringify({ repository: { full_name: "example/zeros", fork: false },
-    ref: "release/1.2.3", sender: { login: "synthetic-operator" } }));
+    ref: "release/1.2.3", sender: { login: "synthetic-operator" }, inputs: {
+      reason, confirm: "zeros-control-plane-production",
+      ...(firstOwner ? { basis: "first-owner", change: "grant" }
+        : { subject_user_id: subject, actor_user_id: actor, owner_organization_id: organization }),
+    } }));
   const env: NodeJS.ProcessEnv = { RELEASE_CHANNEL: channel, RELEASE_BRANCH: "release/1.2.3", RELEASE_SHA: sourceSha,
     GITHUB_SHA: sourceSha, GITHUB_REPOSITORY: "example/zeros", GITHUB_REF: "refs/heads/release/1.2.3", GITHUB_REF_NAME: "release/1.2.3",
     GITHUB_WORKFLOW_REF: "example/zeros/.github/workflows/staff-owner-bootstrap.yml@refs/heads/release/1.2.3",
@@ -68,9 +74,7 @@ async function fixture() {
     GITHUB_ACTIONS: "true", CI: "true", GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_EVENT_PATH: eventPath,
     PLANETSCALE_ORG: "synthetic-org", PLANETSCALE_DATABASE: `zeros-control-plane-${channel}`, PLANETSCALE_BRANCH: "main",
     PLANETSCALE_SERVICE_TOKEN_ID: "synthetic-token-id", PLANETSCALE_SERVICE_TOKEN: "synthetic-provider-token",
-    STAFF_BOOTSTRAP_MODE: "plan", STAFF_BOOTSTRAP_CONFIRM: `zeros-control-plane-${channel}`, STAFF_SUBJECT_USER_ID: subject,
-    STAFF_ACTOR_USER_ID: actor, STAFF_OWNER_ORGANIZATION_ID: organization, STAFF_EXPECTED_EMAIL: "owner@example.test",
-    STAFF_REASON: "Bootstrap the reviewed active Production organization owner.", GH_TOKEN: "synthetic-github-token",
+    STAFF_BOOTSTRAP_MODE: "plan", STAFF_EXPECTED_EMAIL: "owner@example.test", STAFF_DEVELOPER_EMAIL: "developer@example.test", GH_TOKEN: "synthetic-github-token",
     STAFF_BOOTSTRAP_INTENT_ARTIFACT_ID: "456" };
   const approvalRun = { id: 123, run_attempt: 1, head_sha: sourceSha, head_branch: "release/1.2.3", event: "workflow_dispatch",
     path: ".github/workflows/staff-owner-bootstrap.yml", actor: { login: "synthetic-operator" },
@@ -79,7 +83,7 @@ async function fixture() {
     status: "completed", conclusion: "success", steps: [{ name: "Record the approved staff bootstrap", status: "completed", conclusion: "success" }] };
   const state = { exists: false, checkoutSha: sourceSha, branchSha: sourceSha, artifactSha: sourceSha, artifactExpired: false,
     artifactRun: 123, artifactName: `${channel}-staff-owner-intent-123-1`, preflight: "success", approvalRun, approvalJobs: [approvalJob],
-    subjectRole: "developer" as string | null, revision: 2 };
+    subjectRole: "developer" as string | null, developerRole: null as string | null, revision: 2 };
   const calls: string[] = [];
   const role = { id: "temporary-role", name: `zeros-${channel}-staff-123`, branch: { id: "main-branch", name: "main" },
     actor: { id: "synthetic-token-id" }, username: "synthetic_owner.mainbranch", password: "synthetic-one-time-password",
@@ -120,10 +124,21 @@ async function fixture() {
   });
   const client = { release: vi.fn(), query: vi.fn(async (sql: string, parameters?: unknown[]) => {
     if (sql.startsWith("UPDATE users")) {
-      expect(parameters).toEqual([subject, "platform_owner"]); state.subjectRole = "platform_owner"; state.revision++;
+      if (firstOwner && parameters?.[0] === actor) {
+        expect(parameters).toEqual([actor, "developer"]); state.developerRole = "developer";
+      } else {
+        expect(parameters).toEqual([subject, "platform_owner"]); state.subjectRole = "platform_owner";
+      }
+      state.revision++;
       return { rows: [{ auth_revision: state.revision }] };
     }
     return { rows: sql.includes("owns_users") ? [{ principal: "postgres", owns_users: true, owns_audit: true, can_update_staff: true, can_write_audit: true }]
+      : sql.includes("WHERE (email=$1 OR email=$2)") ? [
+        { id: subject, email: "owner@example.test", staff_role: state.subjectRole, auth_revision: state.revision },
+        { id: actor, email: "developer@example.test", staff_role: state.developerRole, auth_revision: 1 },
+      ]
+      : sql.includes("FROM user_identities") ? [{ id: "private-link", verified: "1234" }]
+      : sql.includes("FROM users WHERE staff_role IS NOT NULL") ? []
       : sql.includes("FROM organizations") ? [{ is_personal: false, lifecycle_status: "active", deleted_at: null, role: "owner" }]
       : sql.includes("FROM users") ? [{ id: subject, email: "owner@example.test", staff_role: state.subjectRole, auth_status: "active", auth_revision: state.revision },
         { id: actor, email: "actor@example.test", staff_role: "platform_owner",
@@ -136,6 +151,59 @@ async function fixture() {
 }
 
 describe("staff owner bootstrap real CLI boundary", () => {
+  it.each(["plan", "apply"])("keeps the first-owner %s private across the CLI and both artifacts", async mode => {
+    const test = await fixture(true);
+    test.env.STAFF_BOOTSTRAP_MODE = mode;
+    test.state.subjectRole = null;
+    const intent = await test.invoke(["--prepare"]);
+    const result = await test.invoke(["--run"]);
+    expect(result.request).toEqual({ basis: "first-owner", change: "grant" });
+    expect(result.staff).toEqual({ state: mode === "plan" ? "planned" : "changed",
+      first: { previousRole: null, nextRole: "platform_owner" }, second: { previousRole: null, nextRole: "developer" } });
+    expect(staffOwnerBootstrapSummary(result)).toBe(mode === "plan"
+      ? "The first account becomes platform owner. The second account becomes a developer."
+      : "The first account became platform owner. The second account became a developer.");
+    const audit = test.client.query.mock.calls.filter(([sql]) => sql.includes("INSERT INTO staff_role_changes"));
+    expect(audit.map(([,parameters]) => parameters?.slice(0, 4))).toEqual(mode === "apply" ? [
+      [subject, subject, null, "platform_owner"], [actor, subject, null, "developer"],
+    ] : []);
+    const retained = await Promise.all(["intent", "result"].map(name =>
+      readFile(path.join(test.directory, ".context/release", `production-staff-bootstrap-${name}.json`), "utf8")));
+    const output = JSON.stringify([...retained, staffOwnerBootstrapSummary(intent), staffOwnerBootstrapSummary(result), test.calls]);
+    for (const address of [test.env.STAFF_EXPECTED_EMAIL!, test.env.STAFF_DEVELOPER_EMAIL!]) {
+      expect(output).not.toContain(address);
+      expect(output).not.toContain(createHash("sha256").update(address).digest("hex"));
+    }
+    for (const value of [subject, actor, organization,
+      "private-link", reason, "accountRevision", "targetFingerprint", "approval\":"]) expect(output).not.toContain(value);
+    expect(test.state.exists).toBe(false);
+  });
+
+  it.each([
+    [null, "developer", "The first account becomes platform owner. The second account is already a developer."],
+    ["platform_owner", null, "The first account is already a platform owner. The second account becomes a developer."],
+    ["platform_owner", "developer", "Nothing to do."],
+  ])("explains a grant from %s and %s without identifiers", async (first, second, summary) => {
+    const test = await fixture(true);
+    test.state.subjectRole = first;
+    test.state.developerRole = second;
+    await test.invoke(["--prepare"]);
+    expect(staffOwnerBootstrapSummary(await test.invoke(["--run"]))).toBe(summary);
+    expect(test.client.query.mock.calls.some(([sql]) => sql.startsWith("UPDATE users"))).toBe(false);
+  });
+
+  it("withholds raw database errors from first-owner failures and cleanup artifacts", async () => {
+    const test = await fixture(true);
+    await test.invoke(["--prepare"]);
+    const detail = [subject, actor, test.env.STAFF_EXPECTED_EMAIL, test.env.STAFF_DEVELOPER_EMAIL, "private-link"].join(" ");
+    test.client.query.mockRejectedValueOnce(new Error(detail));
+    const error = await test.invoke(["--run"]).catch(error => error);
+    expect(error.message).toBe("Production staff bootstrap staff failed");
+    const retained = await readFile(path.join(test.directory, ".context/release/production-staff-bootstrap-result.json"), "utf8");
+    for (const value of detail.split(" ")) expect(JSON.stringify([error, retained])).not.toContain(value);
+    expect(test.state.exists).toBe(false);
+  });
+
   it("reads the checked descriptor even when the pathname is substituted after metadata validation", async () => {
     const test = await fixture(); descriptorProbe.file = test.eventPath;
     descriptorProbe.afterStat = async () => {
@@ -197,7 +265,7 @@ describe("staff owner bootstrap real CLI boundary", () => {
     const target = path.join(test.directory, ".context/release/production-staff-bootstrap-intent.json");
     const bytes = await readFile(target, "utf8");
     expect((await stat(target)).mode & 0o777).toBe(0o600);
-    for (const forbidden of ["owner@example.test", "synthetic-provider-token", "synthetic-token-id", "synthetic-github-token", test.env.STAFF_REASON!]) {
+    for (const forbidden of ["owner@example.test", "synthetic-provider-token", "synthetic-token-id", "synthetic-github-token", reason]) {
       expect(bytes).not.toContain(forbidden);
     }
     await expect(test.invoke(["--prepare"])).rejects.toThrow("intent");
@@ -267,7 +335,7 @@ describe("Production current-run human approval proof", () => {
     try {
       expect((await handle.stat()).mode & 0o777).toBe(0o600);
       const retained = await handle.readFile("utf8");
-      for (const forbidden of [test.env.STAFF_EXPECTED_EMAIL!, test.env.STAFF_REASON!, test.env.PLANETSCALE_SERVICE_TOKEN!, test.env.GH_TOKEN!]) expect(retained).not.toContain(forbidden);
+      for (const forbidden of [test.env.STAFF_EXPECTED_EMAIL!, reason, test.env.PLANETSCALE_SERVICE_TOKEN!, test.env.GH_TOKEN!]) expect(retained).not.toContain(forbidden);
     } finally { await handle.close(); }
     expect(descriptorProbe.closed).toBe(1);
   });
@@ -345,8 +413,8 @@ describe("Production current-run human approval proof", () => {
     await expect(test.invoke(["--run"])).rejects.toThrow("approval");
     expect(test.calls.some(call => call.startsWith("POST "))).toBe(false); expect(test.options.createPool).not.toHaveBeenCalled();
   });
-  it("cleans the owned Production role when source drifts after creation, without a staff grant", async () => {
-    const test = await fixture(); test.env.STAFF_BOOTSTRAP_MODE = "apply"; await test.invoke(["--prepare"]);
+  it.each([false, true])("cleans up when source drifts before apply (first-owner %s)", async firstOwner => {
+    const test = await fixture(firstOwner); test.env.STAFF_BOOTSTRAP_MODE = "apply"; await test.invoke(["--prepare"]);
     const fetcher = test.options.fetch;
     test.options.fetch = async (url, init) => {
       const result = await fetcher(url, init);
@@ -364,7 +432,7 @@ describe("Production current-run human approval proof", () => {
     expect(result.staff?.state).toBe("changed"); expect(result.staff?.accountRevision).toBe(3); expect(result.role.deleted).toBe(true);
     expect(test.client.query.mock.calls.filter(([sql]) => sql.startsWith("UPDATE users"))).toEqual([[expect.any(String), [subject, "platform_owner"]]]);
     const audit = test.client.query.mock.calls.find(([sql]) => sql.includes("INSERT INTO staff_role_changes"));
-    expect(audit?.[1]).toEqual([subject, actor, "developer", "platform_owner", 3, "production", result.staff?.targetFingerprint, "postgres", test.env.STAFF_REASON]);
+    expect(audit?.[1]).toEqual([subject, actor, "developer", "platform_owner", 3, "production", result.staff?.targetFingerprint, "postgres", reason]);
     expect(test.calls.filter(call => call.startsWith("POST "))).toHaveLength(1);
     expect(test.calls.filter(call => call.startsWith("DELETE "))).toHaveLength(1); expect(test.pool.end).toHaveBeenCalledOnce();
     const resultPath = path.join(test.directory, ".context/release/production-staff-bootstrap-result.json");
