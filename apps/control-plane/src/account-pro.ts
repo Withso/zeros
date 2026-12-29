@@ -1,4 +1,4 @@
-import { SYSTEM_DATABASE_CONTEXT, configuredDatabaseContext } from "./db-context.js";
+import { operatorDatabaseContext } from "./db-context.js";
 import {createHash} from "node:crypto";
 import type pg from "pg";
 import {z} from "zod";
@@ -46,7 +46,7 @@ export async function manageAccountPro(pool:pg.Pool,input:unknown,options:{datab
   const lost = (error: Error) => { connectionError = error; };
   client.on("error", lost);
   try {
-    await client.query(`BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s'; ${configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT)}`);
+    await client.query(`BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s'; ${operatorDatabaseContext(pool)}`);
     if (binding) await startDevDeadline(client, binding.deadline);
     const authority=(await client.query<{principal:string;database:string;allowed:boolean}>(`SELECT current_user AS principal,current_database() AS database,
       current_user<>'zeros_app' AND bool_and(pg_get_userbyid(relowner)=current_user) AS allowed FROM pg_class

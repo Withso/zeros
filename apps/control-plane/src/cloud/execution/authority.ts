@@ -47,7 +47,7 @@ export class CloudExecutionAuthority {
       w.access_epoch::text,w.stop_generation::text,w.worker_boot_id,encode(w.worker_token_hash,'hex') AS worker_token_hash,
       u.auth_revision::text AS account_revision,m.authorization_revision::text AS member_revision,m.created_at::text AS member_created_at,
       o.authorization_revision::text AS organization_revision,m.role,
-      jsonb_build_array(o.is_personal,o.cloud_workspaces_allowed,o.deleted_at IS NULL) AS organization_policy,
+      jsonb_build_array(o.is_personal,cloud_organization_enabled(o),o.deleted_at IS NULL) AS organization_policy,
       w.source_pending,w.source_repositories,
       coalesce((SELECT jsonb_agg(jsonb_build_object('repository',s.source_repository,'repositoryId',s.repository_id::text) ORDER BY s.source_repository)
         FROM cloud_v2_github_sources s WHERE s.workspace_id=w.id),'[]'::jsonb) AS sources,

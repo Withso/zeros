@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import { ensureUser, type AuthedUser } from "./auth.js";
-import { configureCloudPersonal } from "./db-context.js";
+import { configureCloudPersonal, configureOrganizationPlans } from "./db-context.js";
 import { createRoutes } from "./routes.js";
 import { grantTestPro } from "./test-pro.js";
 import { withSystemTx, withUserTx, type Tx } from "./db.js";
@@ -88,6 +88,65 @@ database("organization plans", () => {
       }
     } finally {
       configureCloudPersonal(pool, false);
+    }
+  });
+
+  it("uses the transaction setting even for a reused generic plan and leaves an older server unchanged", async () => {
+    await assign("free");
+    const client = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await client.connect();
+    const check = async (settings?: string) => {
+      await client.query("BEGIN; SET LOCAL ROLE zeros_app; SET LOCAL app.system='on'; SET LOCAL plan_cache_mode=force_generic_plan");
+      try {
+        if (settings !== undefined) await client.query("SELECT set_config('app.organization_plans',$1,true)", [settings]);
+        return (await client.query({ name: "plan_cloud", text: "SELECT cloud_organization_enabled(o) AS enabled FROM organizations o WHERE id=$1",
+          values: [org] })).rows[0].enabled;
+      } finally { await client.query("ROLLBACK"); }
+    };
+    try {
+      expect(await check()).toBe(true);
+      configureOrganizationPlans(pool, true);
+      const settings = await withSystemTx(pool, async tx =>
+        (await tx.query("SELECT current_setting('app.organization_plans') AS plans")).rows[0].plans);
+      configureOrganizationPlans(pool, false);
+      expect(await check(settings)).toBe(false);
+      expect(await check("")).toBe(true);
+      expect(await check()).toBe(true);
+      for (const invalid of ["bad", "{}", '{"free":{"members":1,"cloud":false}}',
+        ...[{ cloud: true }, { members: "bad", cloud: true }, { members: null }].map(free =>
+          JSON.stringify({ ...JSON.parse(settings), free }))]) {
+        await expect(check(invalid)).rejects.toThrow();
+      }
+    } finally { await client.end(); }
+  });
+
+  it("uses old seat words on /v1/me without changing personal account capabilities", async () => {
+    const id = randomUUID();
+    const person = await ensureUser(pool, { provider: "workos", providerSubject: id, displayName: "Member", email: `${id}@example.test` });
+    const app = new Hono();
+    app.use("*", async (c, next) => { c.set("user", person); await next(); });
+    app.route("/", createRoutes(pool));
+    const me = async () => (await app.request("/v1/me")).json();
+    const personal = (await me()).organizations[0].id;
+    configureCloudPersonal(pool, true);
+    configureOrganizationPlans(pool, true);
+    try {
+      for (const plan of PLAN_IDS) {
+        await change(`INSERT INTO organization_plans(org_id,plan) VALUES($1,$2)
+          ON CONFLICT(org_id) DO UPDATE SET plan=excluded.plan`, [personal, plan]);
+        const result = await me();
+        expect(result.capabilities).toMatchObject({ pro: false, createOrganization: false });
+        expect(result.organizations).toMatchObject([{ seat: plan === "free" ? "free" : "pro", workspaceCapabilities: { local: true, cloud: true } }]);
+        expect(result.teams).toEqual(result.organizations);
+      }
+      await grantTestPro(pool, person.id);
+      await change("UPDATE organization_plans SET plan='free' WHERE org_id=$1", [personal]);
+      expect(await me()).toMatchObject({ capabilities: { pro: true, createOrganization: true }, organizations: [{ seat: "free" }] });
+      configureCloudPersonal(pool, false);
+      expect((await me()).organizations[0]).not.toHaveProperty("seat");
+    } finally {
+      configureCloudPersonal(pool, false);
+      configureOrganizationPlans(pool, false);
     }
   });
 

@@ -966,7 +966,7 @@ export class CloudV2Store {
   /** Shared by insertion and a pending create's resolution. */
   private async admitCreator(tx: Tx, organizationId: string, creatorUserId: string, serializeCreates = false): Promise<{ personal: boolean }> {
     const member = await tx.query<{ pro: boolean; held: boolean; personal: boolean }>(
-      `SELECT account_pro_active(m.user_id) AS pro, ${memberOnHoldSql("m.org_id", "m.user_id")} AS held, o.is_personal AS personal
+      `SELECT organization_cloud_start_allowed(o,m.user_id,account_pro_active(m.user_id)) AS pro, ${memberOnHoldSql("m.org_id", "m.user_id")} AS held, o.is_personal AS personal
        FROM organization_members m JOIN organizations o ON o.id = m.org_id AND o.deleted_at IS NULL
        WHERE m.org_id = $1 AND m.user_id = $2 AND cloud_organization_enabled(o)
        FOR SHARE OF o ${serializeCreates ? "FOR UPDATE OF m" : "FOR SHARE OF m"}`,

@@ -43,7 +43,7 @@ export class CloudTeamAuthority {
     const rows = (await tx.query<Row>(`SELECT ${CLOUD_V2_WORKSPACE_COLUMNS.map(name => `w.${name}`).join(",")},
       w.execution_mode,w.created_by_user_id,w.access_epoch::text,w.login_revision::text,m.role,m.authorization_revision::text AS member_revision,m.created_at::text AS member_created_at,w.source_repositories,
       w.creator_revision::text,w.creator_absent_reason,
-      (SELECT jsonb_build_array(is_personal,cloud_workspaces_allowed,deleted_at IS NULL) FROM organizations WHERE id=w.org_id) AS organization_policy,
+      (SELECT jsonb_build_array(o.is_personal,cloud_organization_enabled(o),o.deleted_at IS NULL) FROM organizations o WHERE o.id=w.org_id) AS organization_policy,
       (SELECT authorization_revision::text FROM organizations WHERE id=w.org_id) AS org_revision,
       coalesce((SELECT jsonb_agg(jsonb_build_object('repository',s.source_repository,'repositoryId',s.repository_id::text) ORDER BY s.source_repository)
         FROM cloud_v2_github_sources s WHERE s.workspace_id=w.id),'[]'::jsonb) AS sources,

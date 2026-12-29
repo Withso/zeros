@@ -1,4 +1,4 @@
-import { SYSTEM_DATABASE_CONTEXT, configuredDatabaseContext, configureCloudTeamOwnership, readCloudTeamOwnership } from "./db-context.js";
+import { operatorDatabaseContext, configureCloudTeamOwnership, readCloudTeamOwnership } from "./db-context.js";
 import {parseDatabaseTarget} from "./database-target.js";
 import {createMigrationPool} from "./db.js";
 // Guarded database-owner utility for granting and revoking product-wide staff
@@ -217,7 +217,7 @@ export async function manageStaffRole(
     // transaction must explicitly enter the same bounded system context used
     // by server-side lifecycle work. Relation privileges and the exact table-
     // ownership checks below remain independently enforced.
-    await client.query(configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT));
+    await client.query(operatorDatabaseContext(pool));
 
     const privilege = await client.query<{
       principal: string;
