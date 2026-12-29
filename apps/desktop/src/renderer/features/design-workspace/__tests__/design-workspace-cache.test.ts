@@ -88,6 +88,7 @@ import type {
 import {
   designFrameVersionHolds,
   designFrameVersionSince,
+  applyDesignFramesChange,
   applyDesignWorkspaceRefreshVersion,
   appendDesignNodeHtmlCached,
   applyDesignHistoryCached,
@@ -1744,6 +1745,146 @@ describe("design workspace cache", () => {
       expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
       expect(platformMocks.readSnapshot).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ["ws_restored", "outside edit"],
+      ["ws_restored", "local save"],
+      ["cloud://org-a/workspace-a", "outside edit"],
+      ["cloud://org-a/workspace-a", "local save"],
+    ] as const)(
+      "opens the restored document before Delete in %s after %s",
+      async (owner, previous) => {
+        const original = lazySnapshot(["home.html"], "home.html"), frame = original.frames[0]!;
+        const key = designFoundationKey(owner, frame.file, frame.sourceVersion);
+        const sibling = designFoundationKey(owner, "other.html", frame.sourceVersion);
+        designWorkspaceSnapshotCache.setData(owner, original);
+        designFoundationCache.setData(sibling, opened("document:other", "other:1"));
+        const changed = structuredClone(original);
+        changed.frames[0]!.sourceVersion = "b".repeat(24);
+        if (previous === "local save") {
+          designFoundationCache.setData(key, opened("document:home", "home:1"));
+          platformMocks.applyTransaction.mockResolvedValueOnce({ snapshot: changed, result: {
+            revision: "home:2", receipt: { beforeRevision: "home:1", afterRevision: "home:2" },
+          } });
+          await applyDesignEditCached(owner, frame, draft());
+          platformMocks.applyTransaction.mockClear();
+        } else {
+          // The document read sees the outside edit before the canvas switches keys.
+          platformMocks.foundationOpen.mockResolvedValueOnce(opened("document:home", "home:2"));
+          await designFoundationCache.load(key, () => fetchDesignFoundation(key));
+          designWorkspaceSnapshotCache.setData(owner, changed);
+        }
+        platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:1"));
+        applyDesignFramesChange(owner, { directoryId: original.directoryId!, frames: [frame.file], sequence: 2, catalog: false, all: false });
+        designWorkspaceSnapshotCache.setData(owner, original);
+        platformMocks.applyTransaction.mockResolvedValue({ result: null });
+
+        await applyDesignEditCached(owner, frame, { ...draft(), operations: [
+          { type: "node.delete", nodeId: "heading", operationId: "delete" },
+        ] });
+
+        expect(platformMocks.applyTransaction.mock.calls.map(call => call[2].baseRevision)).toEqual(["home:1"]);
+        expect(designFoundationCache.peekSnapshot(sibling).invalidationVersion).toBe(0);
+      },
+    );
+
+    it("waits for the receipt when a notice overtakes a save, then retires the previous document", async () => {
+      const before = lazySnapshot(["home.html"], "home.html"), frame = before.frames[0]!;
+      const key = designFoundationKey(workspaceId, frame.file, frame.sourceVersion);
+      const saved = structuredClone(before);
+      saved.frames[0]!.sourceVersion = "b".repeat(24);
+      designWorkspaceSnapshotCache.setData(workspaceId, before);
+      designFoundationCache.setData(key, opened("document:home", "home:1"));
+      const release = deferred<void>();
+      platformMocks.applyTransaction.mockImplementationOnce(async () => {
+        await release.promise;
+        return { snapshot: saved, result: {
+          revision: "home:2", receipt: { beforeRevision: "home:1", afterRevision: "home:2" },
+        } };
+      });
+      const save = applyDesignEditCached(workspaceId, frame, draft());
+      await vi.waitFor(() => expect(platformMocks.applyTransaction).toHaveBeenCalledOnce());
+      applyDesignFramesChange(workspaceId, { directoryId: before.directoryId!, frames: [frame.file], sequence: 1, catalog: false, all: false });
+      const during = designFoundationCache.peekSnapshot(key);
+      release.resolve();
+      await save;
+      expect(during.invalidationVersion).toBe(0);
+      expect(designFoundationCache.peekSnapshot(key).invalidationVersion).toBe(1);
+    });
+
+    it.each([
+      ["save, read pending", false, "home:2", "home:2", 1],
+      ["save, read complete", true, "home:2", "home:2", 1],
+      ["save then outside restore", false, "home:2", "home:1", 2],
+      ["outside revision, read complete", true, "home:3", "home:3", 2],
+      ["outside revision, read pending", false, "home:3", "home:3", 2],
+      ["no receipt", true, "home:1", "home:3", 2],
+    ] as const)(
+      "checks one notice against the save receipt before Delete (%s)",
+      async (scenario, ready, readRevision, current, reads) => {
+        const before = lazySnapshot(["home.html"], "home.html"), frame = before.frames[0]!;
+        const saved = structuredClone(before), next = saved.frames[0]!;
+        next.sourceVersion = "b".repeat(24);
+        designWorkspaceSnapshotCache.setData(workspaceId, before);
+        designFoundationCache.setData(designFoundationKey(workspaceId, frame.file, frame.sourceVersion), opened("document:home", "home:1"));
+        platformMocks.applyTransaction.mockResolvedValueOnce({ snapshot: saved, result: scenario === "no receipt" ? null : {
+          revision: "home:2", receipt: { beforeRevision: "home:1", afterRevision: "home:2" },
+        } }).mockResolvedValue({ result: null });
+        await applyDesignEditCached(workspaceId, frame, draft());
+
+        const key = designFoundationKey(workspaceId, next.file, next.sourceVersion);
+        const pending = deferred<DesignFoundationOpenWire>();
+        // An outside write between the save and its notice can restore the old
+        // file, or change the revision under the same rendered source key.
+        const answer = opened("document:home", readRevision);
+        platformMocks.foundationOpen.mockReturnValueOnce(pending.promise)
+          .mockResolvedValue(opened("document:home", current));
+        const read = designFoundationCache.load(key, () => fetchDesignFoundation(key));
+        await vi.waitFor(() => expect(platformMocks.foundationOpen).toHaveBeenCalledOnce());
+        if (ready) {
+          pending.resolve(answer);
+          await read;
+        }
+        applyDesignFramesChange(workspaceId, { directoryId: saved.directoryId!, frames: [next.file], sequence: 1, catalog: false, all: false });
+        // Even a notice just after our save must still prepare the frame.
+        expect(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.preparation?.current).toEqual([]);
+        const shown = current === "home:1" ? before : saved;
+        designWorkspaceSnapshotCache.setData(workspaceId, shown);
+        pending.resolve(answer);
+        await read;
+        await applyDesignEditCached(workspaceId, shown.frames[0]!, { ...draft(), operations: [
+          { type: "node.delete", nodeId: "heading", operationId: "delete" },
+        ] });
+
+        expect(platformMocks.foundationOpen).toHaveBeenCalledTimes(reads);
+        expect(platformMocks.applyTransaction.mock.calls.map(call => call[2].baseRevision)).toEqual(["home:1", current]);
+      },
+    );
+
+    it.each(["ws_rejected", "cloud://org-a/workspace-a"])(
+      "reopens the document on a refused Delete even when the snapshot still shows the same source in %s",
+      async (owner) => {
+        const current = snapshot(), frame = current.frames[0]!;
+        designWorkspaceSnapshotCache.setData(owner, current);
+        const key = designFoundationKey(owner, frame.file, frame.sourceVersion);
+        designFoundationCache.setData(key, opened("document:home", "home:2"));
+        platformMocks.readSnapshot.mockResolvedValue(current);
+        platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:1"));
+        platformMocks.applyTransaction.mockImplementation(async (_workspace, _frame, edit) => {
+          if (edit.baseRevision !== "home:1")
+            throw new Error("Design document document:home changed: expected home:2, current home:1.");
+          return { result: null };
+        });
+
+        await applyDesignEditCached(owner, frame, { ...draft(), operations: [
+          { type: "node.delete", nodeId: "heading", operationId: "delete" },
+        ] });
+
+        expect(platformMocks.applyTransaction.mock.calls.map(call => call[2].baseRevision)).toEqual(["home:2", "home:1"]);
+        expect(platformMocks.foundationOpen).toHaveBeenCalledOnce();
+        expect(designFoundationCache.peekSnapshot(key).data?.summary.revision).toBe("home:1");
+      },
+    );
 
     it.each([
       ["ws_revision", "before"],

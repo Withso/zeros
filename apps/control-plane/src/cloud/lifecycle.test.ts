@@ -1262,7 +1262,7 @@ describe("cloud v2 lifecycle", () => {
       expect(await sent("creating", {}, true)).toEqual({ ...today, signIn: reporting });
       expect((await sent("starting", restoring, true)).signIn).toBe(reporting);
       expect(await sent("starting", woken, true)).toEqual({ install: timedCommand(installRuntimeCommand(runtime, { restart: false, watchdog: "later" })),
-        signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }, { watchdog: true, number: "5" }) });
+        signIn: deliverWorkerTokenCommand(token, { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS }, { watchdog: true, number: "5", wake: true }) });
     });
 
     it.each([true, false])("keeps unexpected restart output private (fast wake %s)", async fastWake => {
@@ -1311,7 +1311,7 @@ describe("cloud v2 lifecycle", () => {
     /** A machine whose first commands take these calls: held at the provider, then at work, on one clock. Later ones take no time. */
     async function start(row: Parameters<typeof workspace>, calls: Call[], options: Parameters<typeof setup>[1] = {}, wake = "zeros-wake-started-pin\n") {
       let clock = NOW;
-      const steps: unknown[][] = [], starts = { begin: vi.fn(), kind: vi.fn(), runtime: vi.fn(), phase: vi.fn(),
+      const steps: unknown[][] = [], starts = { begin: vi.fn(), kind: vi.fn(), runtime: vi.fn(), phase: vi.fn(), commandPressure: vi.fn(),
         step: (_workspace: unknown, phase: string, ms: number, failure?: string, _detail?: unknown, waited?: number) => { steps.push([phase, ms, waited, failure]); } };
       const f = setup([workspace(...row)], { now: () => clock, sleep: async ms => { clock += ms; }, ...options, starts: starts as never });
       const sent: string[] = [];
@@ -1431,7 +1431,7 @@ describe("cloud v2 lifecycle", () => {
       expect(f.store.rotateWorkerToken).toHaveBeenCalledExactlyOnceWith(WS, { state: "starting", sandboxId: "bx_test", stopGeneration: "7", first: { portKeyVersion: 3 } });
       expect(f.compute.exec).toHaveBeenCalledExactlyOnceWith("bx_test", timedCommand(wakeWorkerCommand({ token, number: "14", sha256: PIN, publicKeys, watchdog: false,
         bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS },
-        kept: { sha256: PREVIOUS, bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } } })), 120);
+        kept: { sha256: PREVIOUS, bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } } }), true), 120);
       expect(f.compute.hostPort).not.toHaveBeenCalled();
       expect(f.store.setWorkerRoute).not.toHaveBeenCalled();
       expect(f.store.defer).toHaveBeenLastCalledWith(WS, "starting", 30_000);
@@ -1544,7 +1544,7 @@ describe("cloud v2 lifecycle", () => {
       answering(f);
       await f.lifecycle.tick();
       expect(f.compute.exec).toHaveBeenCalledExactlyOnceWith("bx_test", timedCommand(wakeWorkerCommand({ token, number: "14", sha256: PIN, publicKeys, watchdog: true,
-        bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } })), 120);
+        bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS } }), true), 120);
     });
 
     it("reads an answer whose lines end as a terminal's do", async () => {

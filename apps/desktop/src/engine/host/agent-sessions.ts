@@ -1,3 +1,4 @@
+import { ChatSlots, type ChatShare } from "./chat-slots";
 import { RELAY_ALLOWANCE } from "@zeros/protocol/relay/allowance";
 import { HOST_NOTICE_PREFIX } from "../../../shared/remote-turn-notice";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
@@ -369,7 +370,7 @@ interface Turn {
   slowBatch?: { remaining: number; next: number };
   waiting: { bytes: number; updates: number };
   readyAt?: number;
-  streamView?: () => StreamView;
+  streamView?: (count?: (copies: number) => void) => StreamView;
   lastSentAt?: number;
   gathering?: StreamView;
   unattendedSince?: number;
@@ -461,7 +462,7 @@ export type HostPromptChoice = ReturnType<HostChatChoices["get"]>;
 export type HostSteerOutcome = "steered" | "queued" | "interrupted" | "turn-ended";
 
 export type HostSessionStart = {
-  streamView?: () => StreamView;
+  streamView?: (count?: (copies: number) => void) => StreamView;
   gitActor?: HostGitActor | null;
   /** Whose name commits get where Git there has none. Unlike `gitActor`, it leaves the account's own Git login to the agent. */
   gitAuthor?: GitAuthor;
@@ -522,13 +523,18 @@ export class HostAgentSessions {
   private stopped = false;
   private gateway: HostSessionGateway | null = null;
   /** The host-wide update budget left, when it was last worked out, its timer, and how many updates went out. */
-  private readonly pace: { messages: number; bytes: number; at: number } = { messages: HOST_UPDATE_RATE.burst, bytes: HOST_UPDATE_RATE.byteBurst, at: Date.now() };
+  private readonly pace: { messages: number; bytes: number; at: number } = { messages: HOST_UPDATE_RATE.burst, bytes: HOST_UPDATE_RATE.byteBurst, at: performance.now() };
   private paceTimer?: ReturnType<typeof setTimeout>;
   private scheduledAt = Infinity;
   private slow = false;
 
-  relaySlow(slow: boolean): void {
-    if (this.slow === slow) return;
+  private slots?: ChatSlots;
+
+  relaySlow(slow: boolean, share?: ChatShare): void {
+    if (this.slow === slow && !this.slots && !share) return;
+    if (!share) this.slots = undefined;
+    else if (this.slots) this.slots.set(share);
+    else this.slots = new ChatSlots(share);
     this.refill();
     this.slow = slow;
     if (slow) this.pace.messages = Math.min(1, this.pace.messages);
@@ -1277,7 +1283,7 @@ export class HostAgentSessions {
   private enqueue(turn: Turn, entry: Outgoing, size?: number): void {
     turn.outbox.push(entry);
     if (turn.readyAt === undefined) {
-      const now = Date.now(), view = turn.streamView?.() ?? "standard";
+      const now = performance.now(), view = turn.streamView?.() ?? "standard";
       turn.gathering = view;
       turn.unattendedSince = view === "hidden" ? now : undefined;
       const last = turn.lastPiece;
@@ -1313,8 +1319,8 @@ export class HostAgentSessions {
     }
     // Release the gathering delay while there is still room for a burst. The shared
     // message and byte buckets still decide when this turn can actually send.
-    if (pressure && turn.readyAt !== undefined && turn.readyAt > Date.now()) {
-      turn.readyAt = Date.now();
+    if (pressure && turn.readyAt !== undefined && turn.readyAt > performance.now()) {
+      turn.readyAt = performance.now();
       this.schedule();
     }
     if ((turn.waiting.bytes <= HOST_OUTBOX_MAX.bytes && turn.waiting.updates <= HOST_OUTBOX_MAX.updates) || turn.overflowed) return;
@@ -1325,7 +1331,7 @@ export class HostAgentSessions {
 
   /** Works out the host-wide budget left now. */
   private refill(): void {
-    const now = Date.now();
+    const now = performance.now();
     const seconds = Math.max(0, now - this.pace.at) / 1000;
     this.pace.at = now;
     this.pace.messages = Math.min(this.slow ? 1 : HOST_UPDATE_RATE.burst, this.pace.messages + seconds * this.updateRate);
@@ -1340,7 +1346,7 @@ export class HostAgentSessions {
 
   /** A new viewer should not have to wait for a hidden chat's full gathering window. */
   viewsChanged(resuming = false): void {
-    const ready = Date.now() + HOST_UPDATE_FLUSH_MS;
+    const ready = performance.now() + HOST_UPDATE_FLUSH_MS;
     for (const turn of this.turns.values()) {
       if (turn.readyAt === undefined || turn.readyAt <= ready) continue;
       const view = turn.streamView?.();
@@ -1351,15 +1357,21 @@ export class HostAgentSessions {
 
   /** Sends what waits once a turn's gathering window has passed and the host may send again. */
   private schedule(): void {
-    let ready = Infinity;
-    for (const turn of this.turns.values()) if (!turn.tripped && turn.readyAt !== undefined) ready = Math.min(ready, turn.readyAt);
+    let ready = Infinity, hidden = Infinity;
+    for (const turn of this.turns.values()) {
+      if (turn.tripped || turn.readyAt === undefined) continue;
+      if (this.slots && turn.streamView?.() === "hidden") hidden = Math.min(hidden, turn.readyAt);
+      else ready = Math.min(ready, turn.readyAt);
+    }
     // A new foreground turn may be due before an unseen turn that set the shared timer.
-    if (ready === Infinity || (this.paceTimer && this.scheduledAt <= ready)) return;
+    if (Math.min(ready, hidden) === Infinity || (this.paceTimer && this.scheduledAt <= Math.min(ready, hidden))) return;
     this.refill();
     const messages = this.pace.messages >= 1 ? 0 : (1 - this.pace.messages) * 1000 / this.updateRate;
     const bytes = this.pace.bytes > 0 ? 0 : (1 - this.pace.bytes) * 1000 / HOST_UPDATE_RATE.bytesPerSecond;
-    const wait = Math.max(ready - Date.now(), messages, bytes, 0);
-    const due = Date.now() + Math.ceil(wait);
+    const now = performance.now();
+    const earliest = Math.max(ready, now + messages, now + bytes);
+    const due = Math.min(hidden, this.slots && ready !== Infinity ? this.slots.next(earliest) : earliest);
+    const wait = Math.max(0, due - now);
     if (this.paceTimer && this.scheduledAt <= due) return;
     clearTimeout(this.paceTimer);
     this.scheduledAt = due;
@@ -1376,17 +1388,22 @@ export class HostAgentSessions {
   private drain(): void {
     this.paceTimer = undefined;
     this.refill();
-    const now = Date.now();
+    const now = performance.now();
     const order = [...this.turns.values()].filter(turn => !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now)
       .sort((a, b) => (a.served ?? 0) - (b.served ?? 0));
     // Check again at delivery: the viewer may have moved while we gathered.
     // Recording for absent readers must not compete with a visible chat.
     for (const turn of order) if (turn.streamView?.() === "hidden") this.flushAll(turn, true);
-    while (order.length && this.pace.messages >= 1 && this.pace.bytes > 0) {
+    while (order.length && this.pace.messages >= 1 && this.pace.bytes > 0 && (!this.slots || this.slots.next(now, now) <= now)) {
       const turn = order.shift()!;
       if (turn.readyAt === undefined) continue;
+      let copies = 1;
+      if (this.slots) turn.streamView?.(n => { copies = n; });
       const bytes = this.sendNext(turn);
-      if (bytes) this.spend(bytes);
+      if (bytes) {
+        this.spend(bytes);
+        this.slots?.sent(copies);
+      }
       turn.served = ++this.served;
       if (turn.outbox.length && turn.readyAt <= now) order.push(turn);
     }
@@ -1403,8 +1420,8 @@ export class HostAgentSessions {
   }
 
   private sendNext(turn: Turn): number {
-    if (turn.slowTail || (this.slow && cheaperFromHistory(turn))) return this.recordBatch(turn, false);
-    if (this.slow) turn.slowBatch ??= { remaining: turn.waiting.updates, next: Date.now() + RELAY_ALLOWANCE.slowTurnMs };
+    if (turn.slowTail || this.slots || (this.slow && cheaperFromHistory(turn))) return this.recordBatch(turn, false);
+    if (this.slow) turn.slowBatch ??= { remaining: turn.waiting.updates, next: performance.now() + RELAY_ALLOWANCE.slowTurnMs };
     const event = this.takeNext(turn);
     if (turn.slowBatch && (!this.slow || --turn.slowBatch.remaining <= 0 || !turn.outbox.length)) {
       if (this.slow && turn.outbox.length) turn.readyAt = turn.slowBatch.next;
@@ -1449,7 +1466,7 @@ export class HostAgentSessions {
   /** Take one transcript entry, omitting tool output that was already shown. */
   private takeNext(turn: Turn): PublishedUpdate | undefined {
     const entry = turn.outbox[0]!;
-    turn.lastSentAt = Date.now();
+    turn.lastSentAt = performance.now();
     // Count the gathering window once, even when the batch splits into several
     // entries. Waiting for the host's rate budget is not part of that window.
     const gathered = turn.unattendedSince === undefined ? 0 :

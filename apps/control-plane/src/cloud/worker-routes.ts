@@ -13,6 +13,7 @@ import { BotSourceSchema } from "./bot-source.js";
 import { BotReplySchema, type BotCompletion, type CloudBotConversations } from "./bot-conversations.js";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { WorkerLoaded } from "./command-time.js";
 import { HttpError } from "../authz.js";
 import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
@@ -23,6 +24,7 @@ import { SHARED_TURN_CONTEXT_HEADER, SHARED_TURN_FOLLOW_UPS_FEATURE, STOPPED_BY_
 import { workerRuntimeMcpServers } from "../mcp/model.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
 import { HotPathMetrics } from "./hot-path-metrics.js";
+import type { CloudStartRecords } from "./start-records.js";
 import type { CloudV2Store, CloudV2WorkerSession, CloudV2Workspace } from "./store.js";
 import { isCloudV2Token, hashCloudV2Token } from "./tokens.js";
 import type { LiveRecoveryProofBinding } from "./live-recovery-signals.js";
@@ -70,6 +72,7 @@ const targetsKey = createPrivateRateLimitKey();
 export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type CloudV2WorkerRouteDeps = {
+  starts?: Pick<CloudStartRecords, "firstWords">;
   botConversations?: Pick<CloudBotConversations, "source" | "reply" | "assignment" | "advance">;
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
   /** One Boat read about 75 s after each hello (cloud/provider-stop.ts). */
@@ -108,6 +111,7 @@ export type CloudV2WorkerRouteDeps = {
   workspaceSync?: Pick<CloudWorkspaceSync, "advertise">;
   /** workspace-repositories-v1: a repository after the first reports its own setup status. */
   repositorySetup?: RepositorySetupReport;
+  wakeSamples?: { workerLoaded(id: string, boot: string, sample: z.infer<typeof WorkerLoaded>): void };
   timing?: (record: CloudV2TimingRecord) => void;
   appliedReady?(workspaceId: string, bootId: string): Promise<void>;
   helloTransaction?<T>(work: (tx?: Tx) => Promise<T>): Promise<T>;
@@ -758,7 +762,15 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       workerTokenHash: hashCloudV2Token(token).toString("hex"), accessEpoch: workspace.accessEpoch });
     if (ready.boatSandboxId) void deps.outboundProof?.({ workspaceId: ready.id, bootId: input.bootId,
       sandboxId: ready.boatSandboxId, accessEpoch: workspace.accessEpoch }).catch(() => {});
-    return c.json({ config });
+    // The envelope, outside the strict configuration, is ignored by older workers.
+    return c.json({ config, ...(deps.starts && ready.startRequestedAt && { firstWordsUntil: ready.startRequestedAt + 60_000 }) });
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/first-words`, async c => {
+    const at = Date.now();
+    const { workspace, bootId } = await session(c, deps);
+    const { deliveryId } = await body(c, z.object({ deliveryId: z.string().uuid() }).strict());
+    deps.starts?.firstWords(workspace.id, bootId, deliveryId, at);
+    return c.json({ ok: true });
   });
   app.post(`${CLOUD_V2_WORKER_API}/execution-leases/authority`, async c => {
     if (!workerFeatures(c).has(MESSAGE_AUTHORITY_FEATURE) || !deps.authority) throw new HttpError(404, "not_found", "Authority freshness is unavailable.");
@@ -779,6 +791,12 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       throw new HttpError(404, "not_found", "Recovery is unavailable.");
     const auth = await session(c, deps), input = await body(c, CloudRecoveryRequestSchema);
     return c.json(CloudRecoveryReplySchema.parse(await deps.recovery.request(auth.token, auth.bootId, input)));
+  });
+  app.post(`${CLOUD_V2_WORKER_API}/wake-sample`, async c => {
+    const { workspace, bootId } = await session(c, deps);
+    const sample = await body(c, WorkerLoaded);
+    deps.wakeSamples?.workerLoaded(workspace.id, bootId, sample);
+    return c.json({ ok: true });
   });
   app.post(`${CLOUD_V2_WORKER_API}/timing`, async c => {
     const auth = await session(c, deps), input = await body(c, CloudV2WorkerTimingRequestSchema);
