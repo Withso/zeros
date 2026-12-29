@@ -158,6 +158,24 @@ suite("computers people control from another device", () => {
     await look(w.owner, other);
   });
 
+  it.each(["nothing", "another room", "another slot"])("keeps a ticket when the first report names %s", async first => {
+    const w = await setup({ countUsage: true }), id = await w.enrolled(), room = w.room();
+    const { collectUsage } = await import("./usage.js");
+    const { admitMachineToRelay } = await import("./machines.js");
+    const { withSystemTx } = await import("../db.js");
+    await withSystemTx(pool, tx => admitMachineToRelay(tx, w.owner, w.host, room, true));
+    const other = w.room();
+    expect(await w.says(first === "nothing" ? null : first === "another room"
+      ? { ...room, roomId: other.roomId } : { ...room, slot: other.slot })).toBe(204);
+    expect(await w.says(room)).toBe(204);
+    const pending = await pool.query("SELECT pending_by, pending_room_id, pending_slot FROM remote_usage_rooms WHERE machine_id=$1", [id]);
+    expect(pending.rows).toEqual([{ pending_by: null, pending_room_id: null, pending_slot: null }]);
+    await pool.query("UPDATE remote_machines SET last_answered_at=clock_timestamp() WHERE id=$1", [id]);
+    const read = vi.fn(async () => ({ counterId: room.slot, messages: 1, bytes: 100 }));
+    await collectUsage(pool, read);
+    expect(read).toHaveBeenCalledExactlyOnceWith(w.owner, room);
+  });
+
   it.each(["deletion", "purge"])("erases only the deleted person's monthly sums during %s", async path => {
     const w = await setup({ countUsage: true });
     const { withSystemTx } = await import("../db.js");
@@ -181,7 +199,11 @@ suite("computers people control from another device", () => {
     expect(await w.says(room)).toBe(204);
     await pool.query("UPDATE remote_machines SET last_answered_at=clock_timestamp() WHERE id=$1", [id]);
     const read = vi.fn(async () => ({ counterId: room.slot, messages: 2, bytes: 4 }));
-    await collectUsage(pool, read);
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await collectUsage(pool, read);
+      expect(log).toHaveBeenCalledExactlyOnceWith("[remote-machines] missing_usage_rooms", 1);
+    } finally { log.mockRestore(); }
     expect(read).not.toHaveBeenCalled();
     await withSystemTx(pool, tx => admitMachineToRelay(tx, w.owner, w.host, room, true));
     expect(await w.says(room)).toBe(204);
@@ -227,6 +249,29 @@ suite("computers people control from another device", () => {
       }, usageStart() + minute * 60_000);
     }
     expect(times).toEqual([0, 10, 30, 70, 130, 140]);
+  });
+
+  it("brings the next read forward on a selection report without putting an earlier read back", async () => {
+    const w = await setup({ countUsage: true }), id = await w.enrolled(w.priya, null);
+    const report = async (organizationId: string | null) =>
+      expect((await w.as(w.priya, "POST", "/usage", { machineIds: [id], organizationId })).status).toBe(204);
+    await report(w.org);
+    await pool.query("UPDATE remote_usage_rooms SET delay_minutes=60, next_at=now()+interval '1 hour' WHERE machine_id=$1", [id]);
+    await report(w.org);
+    const { collectUsage } = await import("./usage.js");
+    const room = w.room(), read = vi.fn(async () => ({ counterId: room.slot, messages: 0, bytes: 0 }));
+    expect(await w.says(room)).toBe(204);
+    await pool.query("UPDATE remote_machines SET last_answered_at=clock_timestamp() WHERE id=$1", [id]);
+    // Ticks are ten minutes apart. Missing the one a minute from now would mean an eleven-minute wait.
+    const next = Date.now() + 60_000;
+    await collectUsage(pool, read, next);
+    expect(read).toHaveBeenCalledTimes(1);
+    const state = async () => (await pool.query("SELECT next_at,delay_minutes FROM remote_usage_rooms WHERE machine_id=$1", [id])).rows[0];
+    expect(await state()).toEqual({ delay_minutes: 10, next_at: new Date(next + 600_000) });
+    const earlier = new Date(Date.now() - 60_000);
+    await pool.query("UPDATE remote_usage_rooms SET next_at=$2 WHERE machine_id=$1", [id, earlier]);
+    await report(null);
+    expect(await state()).toEqual({ delay_minutes: 0, next_at: earlier });
   });
 
   it("stops after the current group of ten rooms", async () => {
