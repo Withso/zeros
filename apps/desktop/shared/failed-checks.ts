@@ -14,14 +14,13 @@ export interface FailedChecks {
 
 /** Every word a person reads about this outside the window. */
 export const failedChecksText = ({ prNumber, checks }: Pick<FailedChecks, "prNumber" | "checks">): string =>
-  checks.length === 1 ? `Check failed on #${prNumber}: ${checkName(checks[0]!)}` : `${checks.length} checks failed on #${prNumber}`;
+  checks.length === 1 ? `Check failed on #${prNumber}: ${oneLine(checks[0]!, 80)}` : `${checks.length} checks failed on #${prNumber}`;
 
-const NAME_CHARS = 80;
 /** A check's name is whatever its author typed: one line, without characters that reorder or hide text. */
-function checkName(name: string): string {
-  const line = name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim();
+export function oneLine(text: string, most: number): string {
+  const line = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").replace(/\s+/g, " ").trim();
   const characters = [...line];
-  return characters.length > NAME_CHARS ? `${characters.slice(0, NAME_CHARS - 1).join("").trimEnd()}…` : line;
+  return characters.length > most ? `${characters.slice(0, most - 1).join("").trimEnd()}…` : line;
 }
 
 const isText = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
