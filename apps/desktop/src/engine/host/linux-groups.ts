@@ -144,6 +144,8 @@ export class HostGroups {
       if (most?.group) {
         this.marked.add(most.group);
         await this.score(most.group, WORKLOAD_OOM_SCORE, FIRST_TO_GO, most.commands.map(one => one.id));
+        // Ends nothing. Once memory is gone, what runs for the first time takes half a minute or never gets through.
+        this.end(most, available, Infinity);
       }
     } catch { /* The next look is as good. */ } finally { this.short = short ? this.wait() : undefined; }
     return next;
@@ -291,8 +293,8 @@ export class HostGroups {
       // As it is now.
       const one: HostGroups["tried"][number] | undefined = this.program(id);
       if (one?.start !== start || one.holds < LITTLE || !this.may(one) || !this.inside(id, group)) continue;
-      // Also where a number can't be read.
-      if (!(this.memory([]).lacks > freed)) break;
+      // What was freed can show already, so it is taken off only from what was missing before. Also where a number can't be read.
+      if (!(lacks > freed && this.memory([]).lacks > 0)) break;
       this.tried.push(one);
       this.deps.kill(id, "SIGKILL");
       one.sent = this.deps.now();

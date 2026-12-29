@@ -226,6 +226,30 @@ it("ends as many commands of one group as it takes, the biggest first, and waits
   expect(c.ended).toHaveLength(2);
 });
 
+// 350 MB are missing. What the first one held can show as available before the next one is chosen, or only later.
+it.each([[60, [25, 26]], [360, [25, 26]], [409, [25, 26]], [411, [25]]])("ends another one only where still too little is available after the first: %d MB", async (available, ended) => {
+  const c = builds();
+  c.memory(8_192, 60);
+  await c.looks(1);
+  await c.fails(file => { if (file.endsWith("meminfo") && c.ended.length) c.memory(8_192, available); }, () => c.looks(1));
+  expect(c.ended).toEqual(ended);
+});
+
+it("has run the choice before memory is gone, and ends nothing with that", async () => {
+  const c = builds(), end = vi.spyOn(HostGroups.prototype as unknown as { end: () => boolean }, "end");
+  onTestFinished(() => end.mockRestore());
+  c.memory(8_192, 1_000);
+  await c.looks(1);
+  expect(end.mock.results).toEqual([{ type: "return", value: false }]);
+  // Also where nothing was short a moment ago.
+  c.memory(8_192, 6_000);
+  await c.looks(1);
+  c.memory(8_192, 60);
+  await c.looks(1);
+  expect(end.mock.results).toEqual(Array(2).fill({ type: "return", value: false }));
+  expect(c.ended).toEqual([]);
+});
+
 // The highest that was measured between two looks, except for one of 288 where programs read files. All finish by themselves.
 it.each<[string, number, number]>([
   ["another service is stuck at a limit of its own", 0, 0.94],
