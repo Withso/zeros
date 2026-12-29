@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Tx } from "../db.js";
 import { HttpError } from "../authz.js";
+import { turnGroups } from "./bot-turn-groups.js";
 
 type Turn = { message: string; reply: string | null; file_name: string | null };
 type Report = { name: string; markdown: string };
@@ -71,20 +72,29 @@ export async function earlierAgent(tx: Tx, id: string, chat: string, before: num
     ORDER BY t.ordinal DESC LIMIT 1`, [id, chat, before])).rows[0]?.agent;
 }
 
-export async function previousTurns(tx: Tx, id: string, before: number, from: string) {
-  // A minimum-size JSON turn takes over 20 bytes. Bound both the number of
-  // candidates and the bytes fetched even for a series of very large answers.
-  const rows = (await tx.query<Turn>(`SELECT message,reply,file_name FROM (
-    SELECT message,reply,file_name,ordinal,
-      sum(octet_length(message)+coalesce(octet_length(reply),0)) OVER
-        (ORDER BY ordinal DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior
-    FROM (SELECT ordinal,message,reply,file_name FROM cloud_v2_bot_turns
-      WHERE bot_id=$1 AND ordinal<$2 ORDER BY ordinal DESC LIMIT 2048) recent
-    ) sized WHERE prior IS NULL OR prior<=$3 ORDER BY ordinal DESC`, [id, before, limit])).rows;
+export async function previousTurns(tx: Tx, id: string, before: number, from: string,
+  saved?: { handoff: string | null; message: string }) {
   const report = (await tx.query<Report>(`SELECT file_name AS name,file_markdown AS markdown
     FROM cloud_v2_bot_turns WHERE bot_id=$1 AND ordinal<$2 AND file_markdown IS NOT NULL
     ORDER BY ordinal DESC LIMIT 1`, [id, before])).rows[0];
-  return handoffText(from, rows, report);
+  // Keep the byte bound even for large reports and long chains of retries.
+  const build = async (legacy: boolean) => {
+    const recent = legacy
+      ? "SELECT ordinal,message,reply,file_name FROM cloud_v2_bot_turns WHERE bot_id=$1 AND ordinal<$2"
+      : `SELECT t.ordinal,t.message,t.reply,t.file_name FROM (${turnGroups("handoff")}) g
+        JOIN cloud_v2_bot_turns t ON t.bot_id=$1 AND t.id=g.id WHERE g.last_ordinal<$2`;
+    const rows = (await tx.query<Turn>(`SELECT message,reply,file_name FROM (
+      SELECT message,reply,file_name,ordinal,
+        sum(octet_length(message)+coalesce(octet_length(reply),0)) OVER
+          (ORDER BY ordinal DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior
+      FROM (${recent} ORDER BY ordinal DESC LIMIT 2048) recent
+      ) sized WHERE prior IS NULL OR prior<=$3 ORDER BY ordinal DESC`, [id, before, limit])).rows;
+    return handoffText(from, rows, report);
+  };
+  const prefix = await build(false);
+  // Deliveries pinned before grouping must reproduce their exact original
+  // bytes. The caller checks the fingerprint again before releasing anything.
+  return saved?.handoff && pin(from, prefix, saved.message) !== saved.handoff ? build(true) : prefix;
 }
 
 // A failed wake clears the outbox. Pin the text without retaining a second
