@@ -183,7 +183,7 @@ database("stable migration owner with rotating NOINHERIT logins", () => {
           VALUES($1,$2,$3,'Saved','demo/project','saved','main','stopped')`, [saved, org, person]);
         await tx.query(`INSERT INTO cloud_v2_small_backups(workspace_id,state,boat_sandbox_id,stop_generation,access_epoch,attempt_id,
             upload_until,made_at,expires_at,confirmed_at,key_version,sealed_key,nonce,auth_tag,ciphertext_sha256,ciphertext_bytes,list_bytes)
-          SELECT $1,slot,'bx_fixture',1,0,gen_random_uuid(),now(),now(),now()+interval '14 days',
+          SELECT $1,slot,'bx_fixture',1,0,gen_random_uuid(),now()+interval '1 minute',now(),now()+interval '14 days',
             now(),1,sha256('fixture'),substr(sha256('fixture'),1,12),substr(sha256('fixture'),1,16),sha256('fixture'),200,80
           FROM unnest(ARRAY['latest','older']) slot`, [saved]);
       });
