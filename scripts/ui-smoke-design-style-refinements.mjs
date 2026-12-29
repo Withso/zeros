@@ -324,8 +324,12 @@ export async function runDesignEffectKeyboardDraftSmoke({ page, check }) {
   await slider.press("Shift+ArrowUp");
   await expect(slider).toHaveAttribute("aria-valuenow", "11");
   await expect.poll(() => styleWrites(page)).toBe(3);
+  await expect.poll(() => runtimeStyle(page, "home-heading", "textShadow")).toContain("11px");
   await slider.press("Enter");
-  await field.fill("10");
+  await expect(field).toHaveValue("11");
+  await field.press("ControlOrMeta+a");
+  await field.pressSequentially("10");
+  await expect(field).toHaveValue("10");
   await field.press("Enter");
   await expect(slider).toHaveAttribute("aria-valuenow", "10");
   await expect.poll(() => styleWrites(page)).toBe(4);

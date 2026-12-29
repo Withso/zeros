@@ -262,7 +262,8 @@ export async function runDesignFieldStatesSmoke({ page, check }) {
   const singleScrub = await scrub.boundingBox();
   await page.mouse.move(singleScrub.x + singleScrub.width / 2, singleScrub.y + singleScrub.height / 2);
   await page.mouse.down();
-  await page.mouse.move(singleScrub.x + singleScrub.width / 2 + 8, singleScrub.y + singleScrub.height / 2, { steps: 4 });
+  // Pull beyond the grip's dead zone and the first rounded pixel.
+  await page.mouse.move(singleScrub.x + singleScrub.width / 2 + 28, singleScrub.y + singleScrub.height / 2, { steps: 4 });
   await expect.poll(single).toBeGreaterThan(singleStart);
   const singleDragged = await single();
   const nextGeneration = await page.evaluate(() => window.__zerosHarnessCommitStyleGeneration("home-note", { "letter-spacing": "2px" }));
