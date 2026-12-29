@@ -44,6 +44,7 @@ function pointer(row: Entry): Pointer {
 }
 
 async function locked(tx: Tx, { id, token }: Claim) {
+  await tx.query("SET LOCAL lock_timeout = '100ms'; SET LOCAL statement_timeout = '1s'");
   const current = (await tx.query<{ workspace: string; last_use: Date }>(`SELECT w.id AS workspace, ${lastUseSql} AS last_use
     FROM cloud_v2_workspaces w JOIN cloud_v2_small_backups b ON b.live_workspace_id=w.id
     WHERE b.id=$1 AND b.state='pending' AND b.boat_sandbox_id=w.boat_sandbox_id AND b.stop_generation=w.stop_generation
@@ -67,27 +68,35 @@ export class SmallBackupStops {
   async reserve(stop: Stop, supports: (pin: string) => Promise<boolean>, budget: Budget) {
     const params = [stop.id, stop.boatSandboxId, stop.stopGeneration];
     const select = `SELECT w.worker_runtime_sha256 AS pin, w.worker_boot_id AS boot, w.access_epoch::text AS epoch,
-        ${lastUseSql} AS last_use FROM cloud_v2_workspaces w
+        ${lastUseSql} AS last_use, statement_timestamp() AS observed FROM cloud_v2_workspaces w
       WHERE w.id=$1 AND w.boat_sandbox_id=$2 AND w.stop_generation=$3 AND ${eligible}`;
-    type Candidate = { pin: string; boot: string; epoch: string; last_use: Date };
+    type Candidate = { pin: string; boot: string; epoch: string; last_use: Date; observed: Date };
     const candidate = await withSystemTx(this.pool, async tx => (await tx.query<Candidate>(select, params)).rows[0]);
     budget.check();
     if (!candidate || !await supports(candidate.pin)) return null;
     budget.check();
     return withSystemTx(this.pool, async tx => {
       budget.check();
+      await tx.query("SET LOCAL lock_timeout = '100ms'; SET LOCAL statement_timeout = '1s'");
       const live = (await tx.query<Candidate>(select + " FOR NO KEY UPDATE OF w NOWAIT", params)).rows[0];
       if (!live || candidate.boot !== live.boot || candidate.pin !== live.pin || candidate.epoch !== live.epoch) return null;
       // A later stop may displace an unfinished upload. Never retry this stop.
       await tx.query(`${retire} WHERE live_workspace_id=$1 AND state='pending' AND stop_generation<$2`, [stop.id, stop.stopGeneration]);
+      // Carry the workspace's actual use forward even if this upload fails.
+      // Never revive an expired slot or use the time of the stop as activity.
+      const expiry = new Date(expiresAfterUse(live.last_use.getTime()));
+      await tx.query(`UPDATE cloud_v2_small_backups SET expires_at=$3 WHERE live_workspace_id=$1
+        AND state IN ('latest','older') AND expires_at>$2 AND expires_at<$3`, [stop.id, live.last_use, expiry]);
       budget.check();
+      // Count from a database timestamp already observed, so a delayed
+      // reservation cannot add a round trip to the publication deadline.
+      const until = new Date(live.observed.getTime() + GRANT_SECONDS * 1000 + Math.floor(budget.end - performance.now()));
       const result = await tx.query<{ id: string }>(`INSERT INTO cloud_v2_small_backups
         (workspace_id, state, boat_sandbox_id, stop_generation, attempt_id, access_epoch, made_at, upload_until, expires_at)
-        SELECT $1, 'pending', $2, $3, $4, $5, clock_timestamp(),
-          statement_timestamp()+make_interval(secs=>$6::double precision), $7
+        SELECT $1, 'pending', $2, $3, $4, $5, clock_timestamp(), $6, $7
         WHERE NOT EXISTS(SELECT 1 FROM cloud_v2_small_backups WHERE live_workspace_id=$1 AND stop_generation >= $3)
         ON CONFLICT DO NOTHING RETURNING id`,
-        [...params, live.boot, live.epoch, GRANT_SECONDS + (budget.end - performance.now()) / 1000, new Date(expiresAfterUse(live.last_use.getTime()))]);
+        [...params, live.boot, live.epoch, until, expiry]);
       budget.check();
       return result.rows[0] ? { id: result.rows[0].id, pin: live.pin } : null;
     });
@@ -142,7 +151,12 @@ export class SmallBackupStops {
       const workspace = now.address.workspace, expiry = new Date(expiresAfterUse(snapshot.lastUse));
       if (!save) {
         check(snapshot.latest && !keep);
-        await tx.query("UPDATE cloud_v2_small_backups SET expires_at=$2 WHERE live_workspace_id=$1 AND state IN ('latest','older')", [workspace, expiry]);
+        // The original date and envelope stay bound to the existing bytes.
+        // Record which stop confirmed them so the same claim cannot repeat.
+        check((await tx.query(`UPDATE cloud_v2_small_backups saved SET confirmed_at=clock_timestamp(),
+            stop_generation=p.stop_generation, attempt_id=p.attempt_id, boat_sandbox_id=p.boat_sandbox_id, access_epoch=p.access_epoch
+          FROM cloud_v2_small_backups p WHERE p.id=$1 AND p.state='pending' AND saved.state='latest'
+            AND saved.live_workspace_id=p.live_workspace_id`, [auth.id])).rowCount);
         check((await tx.query(`${retire} WHERE id=$1 AND state='pending' AND ${inTime}`, [auth.id])).rowCount);
         return;
       }

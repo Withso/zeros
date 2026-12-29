@@ -136,6 +136,19 @@ database("small saves on the stopping machine", () => {
     return { ...address, size: 200, listBytes: 80, digest: "a".repeat(64),
       envelope: { keyVersion: 1, authTag: Buffer.alloc(16), ciphertext: Buffer.alloc(32), nonce: Buffer.alloc(12) } };
   }
+  it("keeps a confirmed save current after real use even if the next upload fails", async () => {
+    const store = new SmallBackupStops(pool);
+    const auth = { token: "fixture", id: (await reserve())!.id };
+    const first = await store.ticket(auth);
+    await store.finish(auth, first.snapshot, pointer(first.address));
+    await pool.query("UPDATE cloud_v2_small_backups SET expires_at=now()+interval '1 day' WHERE id=$1", [auth.id]);
+    await pool.query("UPDATE cloud_v2_workspaces SET machine_person_activity_at=now(),stop_generation=4 WHERE id=$1", [id]);
+    await withinBudget(undefined, budget => store.reserve({ ...stop, stopGeneration: "4" }, async () => true, budget));
+    const result = await pool.query(`SELECT expires_at>now()+interval '13 days' AS renewed, made_at
+      FROM cloud_v2_small_backups WHERE id=$1 AND state='latest'`, [auth.id]);
+    expect(result.rows).toEqual([{ renewed: true, made_at: new Date(first.address.madeAt) }]);
+  });
+
   it("publishes once, rotates only the requested supplement, then renews both without replacing either", async () => {
     const store = new SmallBackupStops(pool);
     async function save(generation: number, unchanged = false) {
@@ -152,6 +165,8 @@ database("small saves on the stopping machine", () => {
       expect.objectContaining({ id: a, state: "retired", keyed: false }), expect.objectContaining({ id: b, state: "older", keyed: true }),
       expect.objectContaining({ id: c, state: "latest", keyed: true }), expect.objectContaining({ id: d, state: "retired", keyed: false }),
     ]));
+    // Even an unchanged comparison consumes this stop. It cannot grant a second upload.
+    expect(await withinBudget(undefined, budget => store.reserve({ ...stop, stopGeneration: "6" }, async () => true, budget))).toBeNull();
     expect((await pool.query("SELECT count(DISTINCT expires_at)::int AS n FROM cloud_v2_small_backups")).rows[0].n).toBe(1);
   });
 });
