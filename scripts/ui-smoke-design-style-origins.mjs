@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 
-import { editLayer, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
+import { editLayer, openHomeLayers } from "./ui-smoke-design-helpers.mjs";
 
 // design-style-card.tsx: how long the card waits after the pointer leaves.
 const CARD_CLOSE_DELAY = 300;
@@ -18,7 +18,7 @@ export async function runDesignStyleOriginsSmoke({ page, check }) {
     `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?styleOrigins&layoutGestures`,
     { waitUntil: "networkidle" },
   );
-  await openLayersDrawer(page);
+  await openHomeLayers(page);
   const runtime = page.frameLocator(
     '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]',
   );
