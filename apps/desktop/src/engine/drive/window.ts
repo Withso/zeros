@@ -1,3 +1,4 @@
+import { chatChanges, undoChange } from "./chat";
 import { randomUUID } from "node:crypto";
 import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -34,8 +35,10 @@ const source = z.object({
   replace: id.optional(),
   keepBoth: z.boolean().optional(),
 });
-const selectHead =
-  "SELECT v.*,f.path,f.path_key,f.change AS path_change,f.deleted_at,(SELECT count(*) FROM drive_versions a WHERE a.file_id=f.id) AS versions FROM drive_files f JOIN drive_versions v ON v.id=f.newest_id WHERE f.drive_id=?";
+const headColumns =
+  "SELECT v.*,f.path,f.path_key,f.change AS path_change,f.deleted_at,(SELECT count(*) FROM drive_versions a WHERE a.file_id=f.id) AS versions";
+const joinVersion = "JOIN drive_versions v ON v.id=f.newest_id";
+const selectHead = `${headColumns} FROM drive_files f ${joinVersion} WHERE f.drive_id=?`;
 type Row = Entry & { versions: number; path_key: string; path_change: number };
 type Result = DriveReply<DriveOperations[keyof DriveOperations][1]>;
 function unavailable(reason: DriveUnavailable["reason"]): DriveUnavailable {
@@ -62,8 +65,19 @@ function file(row: Row): DriveFile {
     }),
   };
 }
-function pageOf(rows: Row[], limit = 200) {
-  return { files: rows.slice(0, limit).map(file), more: rows.length > limit };
+function pageOf(drive: string, rows: Row[], limit = 200) {
+  const files = rows.slice(0, limit).map(file);
+  if (files.some((f) => f.groupId)) {
+    const counts = openZerosDb()
+      .prepare(
+        `SELECT v.save_id AS id,count(*) AS n FROM drive_files f ${joinVersion}
+    WHERE f.drive_id=? AND f.deleted_at IS NOT NULL GROUP BY v.save_id`,
+      )
+      .all(drive) as { id: string; n: number }[];
+    const groups = new Map(counts.map((c) => [c.id, c.n]));
+    for (const f of files) if (f.groupId) f.groupCount = groups.get(f.groupId);
+  }
+  return { files, more: rows.length > limit };
 }
 function names(drive: string, search: string, skip: number) {
   const terms = pathKey(search).split(/\s+/);
@@ -72,7 +86,7 @@ function names(drive: string, search: string, skip: number) {
   const rows = openZerosDb()
     .prepare(selectHead + " AND f.deleted_at IS NULL AND " + filters + " ORDER BY f.path_key LIMIT 201 OFFSET ?")
     .all(drive, ...terms, skip) as Row[];
-  return { available: true as const, ...pageOf(rows) };
+  return { available: true as const, ...pageOf(drive, rows) };
 }
 
 // One request owns one slice of work. No search state survives cancellation.
@@ -235,6 +249,8 @@ export async function handleDrive(op: string, p: Record<string, unknown>, local:
   if (!store) return unavailable("off");
   const db = openZerosDb();
   try {
+    if (op === "drive.chatChanges")
+      return await chatChanges(store, id.parse(p.chatId), id.optional().parse(p.turnId));
     let drive: string;
     let selected: Version | undefined;
     let targets: { fileId: string; versionId: string }[] = [];
@@ -342,19 +358,27 @@ export async function handleDrive(op: string, p: Record<string, unknown>, local:
           .parse(p.search ?? "")
           .trim();
         if (search && op === "drive.list") return names(drive, search, skip);
-        const order =
-          op === "drive.list"
-            ? " IS NULL ORDER BY f.path_key"
-            : " IS NOT NULL ORDER BY f.deleted_at DESC,f.change DESC";
-        // Apply the offset on the ordered index before joining any version blobs.
+        const live = op === "drive.list";
+        const pins = "('memory.md','agents.md')";
+        const filter = live ? `f.deleted_at IS NULL AND f.path_key NOT IN ${pins}` : "f.deleted_at IS NOT NULL";
+        // Skip along the change index before joining any versions.
         const rows = db
           .prepare(
             `WITH page AS MATERIALIZED (
-          SELECT f.* FROM drive_files f WHERE f.drive_id=? AND f.deleted_at${order} LIMIT 201 OFFSET ?
-        ) ${selectHead.replace("FROM drive_files f", "FROM page f")} ORDER BY ${op === "drive.list" ? "f.path_key" : "f.deleted_at DESC,f.change DESC"}`,
+          SELECT f.* FROM drive_files f INDEXED BY drive_changes WHERE f.drive_id=? AND ${filter}
+          ORDER BY f.change DESC LIMIT 201 OFFSET ?
+        ) ${headColumns} FROM page f ${joinVersion} ORDER BY f.change DESC`,
           )
-          .all(drive, skip, drive) as Row[];
-        return { available: true, ...pageOf(rows) };
+          .all(drive, skip) as Row[];
+        const pinned =
+          live && skip === 0
+            ? (
+                db
+                  .prepare(selectHead + ` AND f.deleted_at IS NULL AND f.path_key IN ${pins} ORDER BY f.path_key DESC`)
+                  .all(drive) as Row[]
+              ).map(file)
+            : undefined;
+        return { available: true, ...pageOf(drive, rows), ...(pinned && { pinned }) };
       }
       case "drive.changes": {
         const since = index.parse(p.since);
@@ -364,7 +388,7 @@ export async function handleDrive(op: string, p: Record<string, unknown>, local:
           : (db.prepare(selectHead + " AND f.change>? ORDER BY f.change LIMIT 201").all(drive, since) as Row[]);
         return {
           available: true,
-          ...pageOf(rows),
+          ...pageOf(drive, rows),
           reset,
           next: rows.length > 200 ? rows[199].path_change : info.counter,
         };
@@ -445,6 +469,14 @@ export async function handleDrive(op: string, p: Record<string, unknown>, local:
             available: true,
             ...(await store.undoDetails(drive, 1, Number.MAX_SAFE_INTEGER, person, id.parse(p.groupId))),
           };
+        case "drive.undoChange":
+          return await undoChange(
+            store,
+            drive,
+            store.head(id.parse(p.fileId), drive),
+            id.nullable().parse(p.before),
+            id.parse(p.after),
+          );
         case "drive.restore": {
           if (!selected) return unavailable("gone");
           const answer = await store.restore(drive, selected.id, person, randomUUID());
