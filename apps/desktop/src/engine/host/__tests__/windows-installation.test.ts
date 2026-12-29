@@ -31,13 +31,53 @@ const TRIED = {
 };
 
 const lockNames = ["install.lock", "run.lock", "update.lock"];
+type ProcessInfo = { pid: number; name: string; start: string };
+type Observation = { owner: ProcessInfo | null; children: ProcessInfo[] };
+const inspectOwner = `
+  $ErrorActionPreference = 'Stop'
+  $workerId = WORKER_ID
+  $p = Get-Process -Id $workerId -ErrorAction SilentlyContinue
+  $owner = if ($p) { @{pid=$workerId; name=$p.ProcessName; start=$p.StartTime.ToUniversalTime().ToString('o')} }
+`;
+
+function observe(pid: number): Observation {
+  if (!Number.isSafeInteger(pid) || pid < 1) throw new Error("Missing worker PID");
+  const script = inspectOwner.replace("WORKER_ID", String(pid)) + `
+    $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $workerId" | ForEach-Object {
+      @{pid=$_.ProcessId; name=$_.Name; start=$_.CreationDate.ToUniversalTime().ToString('o')}
+    })
+    @{owner=$owner; children=$children} | ConvertTo-Json -Compress -Depth 3`;
+  const read = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", timeout: 15000 });
+  if (read.status !== 0) throw new Error("Could not read worker and child process times");
+  return JSON.parse(read.stdout);
+}
+
+function checkInterruption(worker: ProcessInfo, { owner, children }: Observation, lockTime: number) {
+  for (const child of children) {
+    if (Date.parse(child.start) >= Date.parse(worker.start) && (!owner || Date.parse(child.start) < Date.parse(owner.start)))
+      throw new Error(`Worker child still running: ${JSON.stringify(child)}`);
+  }
+  if (!owner) return "free";
+  if (!(Date.parse(owner.start) > lockTime)) throw new Error(`Lock owner still running: ${JSON.stringify(owner)}`);
+  return "reused";
+}
+
 // A power cut leaves files behind. Move only that process's locks beyond the two-minute margin for PID reuse.
-function minutesLater(root: string, ended: number, original = new Map<string, number>()) {
+function minutesLater(root: string, ended: number, original = new Map<string, number>(), worker?: ProcessInfo) {
+  const after = worker && observe(ended);
+  if (worker && after) {
+    console.log("Interrupted", worker, "after exit", after);
+    checkInterruption(worker, after, Date.parse(worker.start));
+  }
   for (const name of lockNames) {
     const file = join(root, name);
     if (!fs.existsSync(file)) continue;
     const lock = JSON.parse(fs.readFileSync(file, "utf8"));
     if (lock.pid !== ended) throw new Error(`${name} belongs to PID ${lock.pid}, expected the interrupted process ${ended}`);
+    if (worker && after) {
+      const made = new Date(lock.at).toISOString();
+      console.log(`${name} made ${made}, PID ${worker.pid} ${worker.name} started ${worker.start}, after exit ${checkInterruption(worker, after, lock.at)}`);
+    }
     const at = lock.at - 600_000;
     original.set(name + ":" + ended + ":" + at, lock.at);
     fs.writeFileSync(file, JSON.stringify({ ...lock, at }));
@@ -52,14 +92,22 @@ function reportLocks(root: string, original: Map<string, number>) {
       const { pid, at } = JSON.parse(fs.readFileSync(file, "utf8"));
       if (!Number.isSafeInteger(pid) || pid < 1) continue;
       const made = new Date(original.get(name + ":" + pid + ":" + at) ?? at).toISOString();
-      const command = `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
-        if ($p) { $p.ProcessName; $p.StartTime.ToUniversalTime().ToString('o') } else { 'no such process' }`;
-      const read = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", timeout: 5000 });
-      const [processName, start] = read.stdout?.trim().split(/\r?\n/) ?? [];
-      console.error(`${name} made ${made}, PID ${pid}, ${processName || "unknown"}, started ${start ?? "unknown"}`);
+      console.error(`${name} made ${made}, PID ${pid}`, observe(pid));
     } catch { console.error(`${name} could not be read`); }
   }
 }
+
+it("distinguishes a reused number from a surviving worker or child before moving a lock", () => {
+  const worker = { pid: 71, name: "worker", start: "2026-01-01T02:00:00.000Z" };
+  const later = { ...worker, name: "other", start: "2026-01-01T02:00:04.000Z" };
+  const lock = Date.parse("2026-01-01T02:00:01.000Z");
+  const evidence = (owner: typeof worker | null, children: (typeof worker)[] = []) =>
+    checkInterruption(worker, { owner, children }, lock);
+  expect(evidence(null)).toBe("free");
+  expect(evidence(later)).toBe("reused");
+  expect(() => evidence(worker)).toThrow("still running");
+  expect(() => evidence(null, [{ ...worker, name: "child", pid: 72 }])).toThrow("child");
+});
 
 it("ages only locks belonging to the ended worker", () => {
   const root = fs.mkdtempSync(join(tmpdir(), "exchange-locks-"));
@@ -150,9 +198,11 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     // The supervisor waits for its worker. The worker records its own PID immediately before the simulated cut.
     const interrupted = (run: ReturnType<typeof spawnSync>) => {
       if (run.error || run.status === 0 || !fs.existsSync(at("ended"))) return;
-      const { pid, parent } = JSON.parse(fs.readFileSync(at("ended"), "utf8"));
+      const { pid, parent, worker } = JSON.parse(fs.readFileSync(at("ended"), "utf8"));
       fs.rmSync(at("ended"));
-      if (pid === run.pid || parent === run.pid) minutesLater(root, pid, original);
+      expect(pid === run.pid || parent === run.pid).toBe(true);
+      expect(worker?.pid).toBe(pid);
+      minutesLater(root, pid, original, worker);
     };
     const install = (from: string, more?: NodeJS.ProcessEnv) => {
       const run = spawnSync(process.execPath, [join(from, "manager.cjs"), "install-user"], { cwd: home, env: { ...env, ...more }, encoding: "utf8", timeout: 100_000 });
@@ -204,7 +254,9 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       const die = point => {
         if (!fs.existsSync(at("point")) || fs.readFileSync(at("point"), "utf8") !== point) return;
         fs.rmSync(at("point"));
-        fs.writeFileSync(at("ended"), JSON.stringify({ pid: process.pid, parent: process.ppid }));
+        const script = ${JSON.stringify(inspectOwner + "$owner | ConvertTo-Json -Compress")}.replace("WORKER_ID", String(process.pid));
+        const read = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", timeout: 15000 });
+        fs.writeFileSync(at("ended"), JSON.stringify({ pid: process.pid, parent: process.ppid, worker: read.status === 0 ? JSON.parse(read.stdout) : null }));
         process.kill(process.pid, "SIGKILL");
       };
       let count = 0;
