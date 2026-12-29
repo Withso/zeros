@@ -42,9 +42,10 @@ export type Inspector = {
     alarm: number | null;
     timed: boolean;
   }>;
+  miscount: (used: number) => Promise<void>;
   setTime: (when: number) => Promise<void>;
   revoke: (machine: string, revision: number) => Promise<void>;
-  trim: (bytes: number) => Promise<{ phase: string; more: boolean; reads: number }>;
+  trim: (bytes?: number) => Promise<{ phase: string; more: boolean; reads: number }>;
   trigger: (when: number) => Promise<void>;
   cleanup: (when: number) => Promise<void>;
   rotate: () => Promise<void>;
@@ -86,16 +87,21 @@ export async function start(configured = true) {
               modules: { "worker.mjs": { type: "esm", contents: bundle.outputFiles[0].text } },
             },
             env: {
+              ORGANIZATIONS: { type: "durable-object", worker: "drive-rooms", exportName: "Organization" },
               ROOMS: { type: "durable-object", worker: "drive-rooms", exportName: "Room" },
               ...(configured ? { TICKET_KEY: { type: "text" as const, value: encode(key.publicKey) } } : {}),
             },
-            exports: { Room: { type: "durable-object", storage: "sqlite" } },
+            exports: {
+              Organization: { type: "durable-object", storage: "sqlite" },
+              Room: { type: "durable-object", storage: "sqlite" },
+            },
           },
         },
       ],
     });
   let mf = launch();
   await mf.ready;
+  let groups = await mf.getDurableObjectNamespace("ORGANIZATIONS");
   let ns = await mf.getDurableObjectNamespace("ROOMS");
   return {
     url: async () => (await mf.ready).href,
@@ -103,12 +109,20 @@ export async function start(configured = true) {
       await mf.dispose();
       mf = launch();
       await mf.ready;
+      groups = await mf.getDurableObjectNamespace("ORGANIZATIONS");
       ns = await mf.getDurableObjectNamespace("ROOMS");
     },
     upgrade: (drive: string, token: string) =>
       mf.dispatchFetch("http://drive.invalid/" + drive, {
         headers: { Upgrade: "websocket", Authorization: "Bearer " + token },
       }),
+    organization: (org: string) =>
+      groups.get(groups.idFromName(org)) as unknown as {
+        trigger(
+          now: number,
+          reject?: boolean,
+        ): Promise<{ org: string; observed: number; drives: { drive: string; used: number }[] }[]>;
+      },
     inspect: (drive: string) => ns.get(ns.idFromName(drive)) as unknown as Inspector,
     close: async () => {
       await mf.dispose();

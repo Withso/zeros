@@ -54,6 +54,30 @@ the original operation on retry. A need result asks for the missing starting
 version. A null start preserves competing files when that text is unavailable.
 Only refusal codes cross the wire. Use the welcome limits for display.
 
+## Storage limits
+
+The private `ORGANIZATIONS` binding selects an organization from the verified
+ticket. Its room accounts for the full space granted to each Drive, including
+unused space. A Drive can grow within its reservation without another call.
+Only edits to existing texts can use the additional five percent. A refusal
+returns `full` and stores neither a version nor a receipt. The text exception
+ends at 1 MB and the current inline transport still ends at 64 KiB.
+
+Each Drive counts final live heads. Replaced versions, intermediate merge
+parents and the bin contribute zero. A batch that shrinks the Drive returns
+space immediately. Otherwise the Drive settles after a minute and recounts
+its heads the next day. The organization divides the separate history quarter
+evenly among registered Drives at settlement. Each Drive trims its oldest
+eligible versions first. Existing protections for bulk deletion still apply.
+
+A changed organization sends one signed snapshot of all its Drives at most
+once every five minutes, including retries. The server checks the entire set
+before recording it through `record_usage` in one statement. The room needs
+`USAGE_URL` for the server's `POST /drive/usage` route and `USAGE_KEY`, the
+base64url HMAC-SHA256 of `drive-usage-key-v1` under the server signing seed.
+Only the server holds the seed. Tests use disposable local keys and a local
+receiver. There is no deployment configuration.
+
 ## What the load numbers cover
 
 The seeded agents use real local sockets. A shared initial snapshot models
@@ -70,7 +94,7 @@ the workerd process RSS on Linux, a periodic room round trip, the slowest
 save response and the generator event loop delay. Process RSS includes the
 runtime and its SQLite cache. It cannot measure the heap of an isolated room.
 Service counts model cached ticket issuance and one organization size report
-per five minutes. The future service's internal database queries are unknown.
+per five minutes. One business statement serves an ordinary ticket renewal and one serves a size report. Authentication and the removal worker are separate.
 
 Clock jumps, rollback and disconnect cases use a separate room, outside
 the latency sample. The test harness alone can seed tables, inspect original

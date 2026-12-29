@@ -4,10 +4,29 @@ import { Storage, content, type Sweep } from "../src/storage";
 import { example } from "./examples";
 import type { Version } from "@zeros/protocol/drive/decide";
 export { default } from "../src/index";
+import { Organization as RealOrganization } from "../src/organization";
+
+export class Organization extends RealOrganization {
+  private deliveries: string[] = [];
+  private reject = false;
+  protected async publish(body: string) {
+    this.deliveries.push(body);
+    return !this.reject;
+  }
+  async trigger(now: number, reject = false) {
+    this.reject = reject;
+    await this.report(now);
+    return this.deliveries.map((body) => JSON.parse(body));
+  }
+}
 
 // Only the Miniflare harness bundles this subclass. No network admin route.
 export class Room extends Real {
   private writes = 0;
+  miscount(used: number) {
+    // Simulate a drifting incremental counter, leaving the real heads intact.
+    Object.assign(this.quota, { used });
+  }
   private simulated?: number;
   setTime(time: number) {
     this.simulated = time;
@@ -29,7 +48,7 @@ export class Room extends Real {
     };
   }
   private cursor?: Sweep;
-  trim(bytes: number) {
+  trim(bytes = this.quota.history) {
     const start = this.store.reads;
     const phase = this.cursor?.border === undefined ? "count" : "trim";
     this.cursor = this.store.collect(Date.now(), this.cursor, undefined, bytes).cursor;

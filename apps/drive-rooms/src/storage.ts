@@ -84,6 +84,13 @@ export class Storage implements DriveView {
     this.sign = crypto.randomUUID();
     this.run("UPDATE state SET sign=?", this.sign);
   }
+  liveBytes() {
+    return Number(
+      this.run(
+        "SELECT coalesce(sum(json_extract(v.meta,'$.bytes')),0) total FROM files f CROSS JOIN versions v ON v.file=f.file AND v.seq=f.seq WHERE f.k IS NOT NULL",
+      )[0].total,
+    );
+  }
   count() {
     return this.live;
   }
@@ -203,7 +210,14 @@ export class Storage implements DriveView {
       limit,
     ).map((r) => JSON.parse(String(r.meta)) as Version);
   }
-  apply(op: Operation, bytes: Uint8Array, now: number, start?: Start, bulk = false): Answer {
+  apply(
+    op: Operation,
+    bytes: Uint8Array,
+    now: number,
+    start?: Start,
+    bulk = false,
+    charge?: (delta: number, create: boolean, text: boolean) => void,
+  ): Answer {
     this.supplied = start;
     try {
       if (bytes.length > limits.bytes) throw new Refusal("size", "Large file.");
@@ -224,6 +238,21 @@ export class Storage implements DriveView {
         fragment: combined?.fragment,
       });
       const { rows, paths, result, saved, receipt } = plan;
+      // The decision can leave two heads, or store a merge parent that
+      // never becomes a head. Charge just the live changes before any write.
+      if (charge && rows.length) {
+        let delta = 0,
+          create = false,
+          text = true;
+        for (const v of rows) {
+          if (v.replaced_at !== null) continue;
+          if (current && v.file_id === current.file_id && current.deleted_at === null) delta -= current.bytes;
+          else create = true;
+          if (v.kind !== "deleted") delta += v.bytes;
+          if (v.bytes > 1_000_000) text = false;
+        }
+        charge(delta, create, text);
+      }
       // Include the lookup key in each opaque version id. No secondary index
       // on versions is needed, even for an immutable prefix of an append.
       const ids = new Map(rows.map((v) => [v.id, v.file_id + ":" + v.change + ":" + v.sha256]));
