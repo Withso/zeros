@@ -305,6 +305,7 @@ export function FilePanel({
   const previous = useDrivePreview(comparing ? before.versionId : null);
   const listRef = useRef<HTMLElement>(null);
   const latest = versions[0];
+  const who = version?.who ?? file.who;
   const item: Item = { id, path: file.path, file: latest ? { ...file, ...latest } : file };
   const restore = async (target: string) => {
     const answer = await drive.restore({ versionId: target });
@@ -343,7 +344,8 @@ export function FilePanel({
         ) : (
           <>
             <span className="text-fg3 flex items-center gap-1.5 text-xs tabular-nums @max-lg/drive-file:hidden">
-              <DriveWriterLabel who={version?.who ?? file.who} /> · {formatCompactAge(version?.when ?? file.when)}
+              {who !== "person" && who !== "app" && <AgentIcon agentId={who} iconUrl={null} size={14} />}
+              {writerName(who)} · {formatCompactAge(version?.when ?? file.when)}
             </span>
             {button}
           </>

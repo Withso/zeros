@@ -118,6 +118,7 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await name.press("Enter");
   const editor = page.locator(".cm-content");
   await expect(editor).toBeFocused();
+  await expect(page.locator("header .lucide-circle-user")).toHaveCount(0);
   await page.keyboard.type("First note");
   await expect(page.getByRole("alert")).toContainText("Drive unavailable.");
   const saves = async () => (await requests()).filter((r) => r.op === "drive.save").map((r) => r.params.text);

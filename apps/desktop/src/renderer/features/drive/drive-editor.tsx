@@ -62,7 +62,7 @@ export function useDriveEditor(
   const button =
     active && markdown ? (
       <Tooltip label={label} shortcut={keys}>
-        <IconButton size="compact" label={label} onClick={toggle}>
+        <IconButton label={label} onClick={toggle}>
           {source ? <Eye /> : <Code />}
         </IconButton>
       </Tooltip>
