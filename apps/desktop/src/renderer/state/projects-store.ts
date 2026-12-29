@@ -546,7 +546,17 @@ export function applyNativeProjectOrigin(owner: Project, revision: number, nativ
   return true;
 }
 
-export function removeProject(projectId: string): void {
+/** Has the engine remove a repository, before the window forgets it: a refusal has to leave it in the list. With
+ *  `keepChats`, the engine also deletes the other chats in the folder for good. */
+export async function removeProjectFromEngine(project: Project, keepChats?: string[]): Promise<void> {
+  const bridge = getActiveBridge();
+  if (!bridge) throw new Error("The engine is not connected.");
+  const { repoRoot, registeredRoot: root = repoRoot } = loadProjects().find(p => p.id === project.id) ?? project;
+  await (keepChats ? bridgeProjectRemove(bridge, root, { folder: repoRoot, keep: keepChats }) : bridgeProjectRemove(bridge, root));
+}
+
+/** `engineDone`: removeProjectFromEngine has succeeded. */
+export function removeProject(projectId: string, engineDone = false): void {
   const projects = loadProjects();
   const target = projects.find((p) => p.id === projectId);
   if (!target) return;
@@ -565,7 +575,7 @@ export function removeProject(projectId: string): void {
   forgetSidebarRepositoryFilter(projectId);
   createComposerDrafts.removeLocalProject(root => folderIsOwnedByProject(root, projectId, projects, [target.repoRoot]));
   createComposerDrafts.flush();
-  pushRemove(target.registeredRoot ?? target.repoRoot);
+  if (!engineDone) pushRemove(target.registeredRoot ?? target.repoRoot);
 }
 
 // ── Worktree-path detection ──────────────────────────────

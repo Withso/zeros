@@ -41,7 +41,8 @@ import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-tempor
 import * as nodePath from "node:path";
 
 import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
-import { runFile, runGit, assertSafeGitRef } from "./git-exec";
+import { GitError } from "./errors";
+import { runFile, runGit, assertSafeGitRef, saysNoRepository } from "./git-exec";
 import { storedPaths, type ArchivedDrive } from "../drive/archive";
 import { isLfsStandIn, lfsContent, lfsContentId, usesLfs } from "./lfs-files";
 import { prepareSnapshotIndex } from "./snapshot-index";
@@ -524,20 +525,28 @@ async function listRefs(cwd: string, prefix: string): Promise<string[]> {
   }
 }
 
-/** Delete EVERY turn + reset snapshot ref belonging to a chat — used when the
- *  chat itself is deleted, so its hidden snapshot commits become gc-able. */
+/** Delete every turn and reset snapshot ref of these chats and of no other, all or none. Throws when Git refuses. */
+export async function deleteChatsSnapshotRefs(cwd: string, chatIds: readonly string[]): Promise<void> {
+  if (chatIds.length === 0) return;
+  const { stdout } = await runGit(cwd, [
+    "for-each-ref",
+    "--format=%(refname)",
+    ...chatIds.flatMap((id) => [`refs/zeros/turns/${sanitize(id)}/`, `refs/zeros/resets/${sanitize(id)}/`]),
+  ], { env: { LC_ALL: "C" } });
+  const refs = stdout.split("\n").filter(Boolean);
+  if (refs.length > 0) await runGit(cwd, ["update-ref", "--stdin"], { input: refs.map((ref) => `delete ${ref}\n`).join("") });
+}
+
+/** Whether `deleteChatsSnapshotRefs` failed because Git found no repository at all, not because it refused. */
+export const isNoRepository = (error: unknown): boolean =>
+  error instanceof GitError && (error.context?.reason === "not_a_repository" || saysNoRepository(String(error.context?.stderr ?? "")));
+
+/** Best-effort form for a chat that only leaves the list. */
 export async function deleteAllChatSnapshotRefs(
   cwd: string,
   chatId: string,
 ): Promise<void> {
-  const c = sanitize(chatId);
-  const refs = [
-    ...(await listRefs(cwd, `refs/zeros/turns/${c}/`)),
-    ...(await listRefs(cwd, `refs/zeros/resets/${c}/`)),
-  ];
-  for (const ref of refs) {
-    await runGit(cwd, ["update-ref", "-d", ref]).catch(() => {});
-  }
+  await deleteChatsSnapshotRefs(cwd, [chatId]).catch(() => {});
 }
 
 /** Keep only the newest `keep` pre-reset snapshots for a chat; drop older ones

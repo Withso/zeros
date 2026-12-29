@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { WORKER_SAFETY_POLL_MS } from "../worker-scheduler.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
-import { workspaceMachine, type CloudV2Compute } from "./boat.js";
+import { deleteBoatMachine, workspaceMachine, type CloudV2Compute } from "./boat.js";
 import { BoatBootPendingError, BoatCreateRejectedError } from "./boat-client.js";
 import { CHECKPOINT_PARTIAL, CLOUD_V2_CHECKPOINT_SECONDS, cloudV2CheckpointObject, parseCheckpointResult, parseRestoreResult,
   restoreCommand } from "./checkpoint.js";
@@ -296,7 +296,9 @@ export class CloudRecovery {
       if (action === "wait") return SCAN_MS;
       if (action === "stop") await compute.stop(sandbox).catch(() => {});
       if (action === "delete") {
-        await compute.delete(sandbox);
+        await deleteBoatMachine(compute, sandbox, {
+          kind: sandbox === a.source_sandbox_id ? "workspace" : "recovery", workspaceId: a.workspace_id, organizationId: a.org_id,
+        });
         await store.deletedSandbox(a.id, sandbox);
       }
     }

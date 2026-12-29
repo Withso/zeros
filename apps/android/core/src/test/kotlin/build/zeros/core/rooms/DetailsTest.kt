@@ -111,6 +111,21 @@ class DetailsTest {
     }
 
     @Test
+    fun `only a shared team workspace can suggest reassignment after a failed start`() {
+        val failed =
+            ownWorkspace(WorkspaceState.Failed).copy(
+                errorCode = "member_access_revoked",
+                recoverable = true,
+            )
+        val team = failed.copy(canExecute = false, readOnly = true)
+        assertFalse(Details.of(failed, "me").failure!!.isTeamWorkspace)
+        assertTrue(Details.of(team, "me").failure!!.isTeamWorkspace)
+        assertFalse(Details.of(team, "me").rights.mayStart)
+        assertFalse(Details.of(team.copy(privateOwnerUserId = "me"), "me").failure!!.isTeamWorkspace)
+        assertTrue(Details.of(failed, "me").rights.mayStart)
+    }
+
+    @Test
     fun `a failure that a start repairs says so, unless its own words do`() {
         val failed = ownWorkspace(WorkspaceState.Failed)
 

@@ -1,7 +1,5 @@
 import type { ChatSnapshotWire } from "../platform/bridge/workspace-bridge";
-import { isCloudWorkspace, type CloudWorkspaceTarget } from "../platform/bridge/cloud-workspace-key";
-import { cloudFolderForChatId } from "./boot-active-chat";
-import { isRemoteChatRow } from "./remote-destination";
+import type { CloudWorkspaceTarget } from "../platform/bridge/cloud-workspace-key";
 import { canMirrorChat, chatsAheadOfEngine, persistedChatDiff, reconcileChatSnapshot, type ReconciledChatSnapshot } from "./chat-reconciliation";
 import { rowToThread } from "./chat-row-wire";
 import type { ChatSyncMetrics } from "./chat-sync-metrics";
@@ -10,7 +8,6 @@ import type { ChatThread } from "./store";
 export interface ChatEngineMirrorIo {
   /** Durably writes rows; `previous` holds the engine copy each row replaces. */
   persist(rows: ChatThread[], previous: ReadonlyMap<string, ChatThread | undefined>): Promise<void>;
-  deleteChat(id: string): Promise<void>;
   /** A rename or archive held by the control plane reaches the worker through it. */
   hasPendingEdit(id: string): boolean;
   hasPendingReopen?(id: string): boolean;
@@ -24,7 +21,6 @@ export interface ChatEngineMirrorIo {
 export class ChatEngineMirror {
   revalidated = false;
   private rows = new Map<string, ChatThread>();
-  private deleted = new Set<string>();
   private confirmedCloud = new Set<string>();
   private confirmedLocal = false;
 
@@ -33,7 +29,6 @@ export class ChatEngineMirror {
   reset(): void {
     this.revalidated = false;
     this.rows = new Map();
-    this.deleted = new Set();
     this.confirmedCloud = new Set();
     this.confirmedLocal = false;
   }
@@ -63,7 +58,6 @@ export class ChatEngineMirror {
 
   private confirm(snapshot: ChatSnapshotWire, recovered: readonly ChatThread[]): void {
     this.rows = new Map(recovered.map((chat) => [chat.id, chat] as const));
-    this.deleted = new Set(snapshot.chatDeletions);
     this.confirmedCloud = new Set(snapshot.confirmedCloudWorkspaces ?? []);
     this.confirmedLocal = snapshot.confirmedLocalChats !== false;
     this.revalidated = true;
@@ -81,7 +75,6 @@ export class ChatEngineMirror {
     for (const row of rows) {
       previous.set(row.id, engineRows.get(row.id));
       engineRows.set(row.id, row);
-      this.deleted.delete(row.id);
     }
     this.io.metrics.pushed(rows.map((row) => {
       const prior = previous.get(row.id);
@@ -100,18 +93,10 @@ export class ChatEngineMirror {
     });
   }
 
-  /** A chat left the renderer's list. A tombstone-driven removal is already
-   *  durable; echoing the delete would mint a new revision and notify every
-   *  other client again. `prior` is the row as the renderer last held it: a
-   *  remote host owns its chats, so a row it owns (by id or by folder, here or
-   *  in the engine's copy) never becomes a Local delete. A Cloud chat is not
-   *  deleted either: its list is also dropped and loaded again, as when the same
-   *  account signs in again, and what a person deletes is asked for by name. */
-  removed(prior: ChatThread): void {
-    const { id } = prior;
-    const remote = isRemoteChatRow(prior) || isRemoteChatRow(this.rows.get(id) ?? {});
-    const cloud = isCloudWorkspace(prior.folder) || cloudFolderForChatId(id) !== null;
-    if (!this.deleted.has(id) && !remote && !cloud) void this.io.deleteChat(id).catch(() => {});
+  /** A chat left the renderer's list. That alone deletes nothing: the list is
+   *  also incomplete at times, or dropped and loaded again. What a person
+   *  deletes is asked for by name. */
+  removed({ id }: ChatThread): void {
     this.rows.delete(id);
   }
 

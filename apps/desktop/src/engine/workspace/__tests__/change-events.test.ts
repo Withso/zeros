@@ -40,6 +40,20 @@ describe("dbChangedKinds", () => {
     expect(dbChangedKinds(op)).toEqual(["projects"]);
   });
 
+  it("tells every window, also the one that asked, which chats a removal took with it", () => {
+    for (const op of ["workspace.delete", "workspace.deleteFromRepository", "workspace.deleteMissing"]) {
+      expect(dbChangedKinds(op, { ok: true, chats: 2 })).toEqual(["workspaces", "chats"]);
+      expect(dbChangedIncludesOriginator(op, { ok: true, chats: 2 })).toBe(true);
+      expect(dbChangedKinds(op, { ok: true, chats: 0 })).toEqual(["workspaces"]);
+      expect(dbChangedIncludesOriginator(op, { ok: true, chats: 0 })).toBe(false);
+    }
+    expect(dbChangedKinds("project.remove", { ok: true, chats: 2 })).toEqual(["projects", "chats"]);
+    expect(dbChangedIncludesOriginator("project.remove", { ok: true, chats: 2 })).toBe(true);
+    // A tab that turned out to be used is archived: the window that closed it shows it in History.
+    expect(dbChangedIncludesOriginator("chats.delete", { ok: true, archived: true })).toBe(true);
+    expect(dbChangedIncludesOriginator("chats.delete", { ok: true })).toBe(false);
+  });
+
   it.each(["project.upsert", "project.bulkUpsert"])("refreshes reconciled workspace history for %s, including the caller", (op) => {
     expect(dbChangedKinds(op)).toEqual(["projects", "workspaces"]);
     expect(dbChangedIncludesOriginator(op)).toBe(true);

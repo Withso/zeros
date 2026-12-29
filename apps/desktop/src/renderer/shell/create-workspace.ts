@@ -32,7 +32,7 @@ import { createComposerDraftKey } from "../state/create-composer-drafts";
 import { openCreateSection } from "./dispatcher/create-section";
 import { prepareProjectFolder } from "./project-folder-setup";
 import { createPreparedWorkspace } from "./create-prepared-workspace";
-import { dbDeleteChat } from "../features/agent/agent-history-client";
+import { dbDeleteUnusedChat } from "../features/agent/agent-history-client";
 import { discardQueuedContextGraphWrites } from "../features/agent/composer-editor/context-graph-staging";
 import { trackWorkspaceOpened } from "../platform/observability/analytics/agent-events";
 import {
@@ -195,7 +195,7 @@ export async function createWorkspaceForProject(args: {
       fork?.onRollback(chat);
       dispatch({ type: "CONSUME_AUTO_SEND", chatId: chat.id });
       dispatch({ type: "DELETE_CHAT", id: chat.id });
-      void dbDeleteChat(chat.id).catch(() => {});
+      void dbDeleteUnusedChat(chat.id).catch(() => {});
     }
     finishPendingCreate(pendingToken);
   };

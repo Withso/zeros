@@ -2,6 +2,7 @@
 
 import { openZerosDb } from "./index";
 import type { PersistedMessageRow } from "./messages";
+import { isChatErased } from "./sync";
 import type { TurnDbRow } from "./turns";
 
 export interface ResetUndoRecord {
@@ -57,7 +58,7 @@ function toRecord(r: ResetUndoDbRow): ResetUndoRecord {
 }
 
 export function saveResetUndo(rec: ResetUndoRecord): void {
-  if (!rec.resetId || !rec.chatId) return;
+  if (!rec.resetId || !rec.chatId || isChatErased(rec.chatId)) return;
   openZerosDb()
     .prepare(
       `INSERT OR REPLACE INTO reset_undo

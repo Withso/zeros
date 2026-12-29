@@ -28,6 +28,8 @@ import {
   status,
   updateWorkspace,
 } from "..";
+import { eraseNotedChat } from "../../db/chat-deletion";
+import { upsertChat } from "../../db/chats";
 import { openZerosDb } from "../../db/database";
 import { allChangesFloor } from "../diff";
 import { GitError } from "../errors";
@@ -577,9 +579,19 @@ it.each([true, false])(
       expect(tree(restored.path)[note]).toBe(enabled ? "newer" : "one");
       expect(tree(restored.path)[refused]).toBe("private");
       expect(copies(from.id)).toBe(enabled ? 1 : 0);
+      // The chat goes for good with its workspace. What it wrote belongs to the project and stays.
+      upsertChat({
+        id: "writer", folder: fork.path, agentId: "claude", agentName: "Claude", model: null, effort: "", permissionMode: "default",
+        lastModeId: null, prePlanModeId: null, fast: false, additionalDirectories: [], title: "writer", createdAt: 1, updatedAt: 1,
+        sessionId: null, pinned: false, archived: false, sourceChatId: null, kind: "chat",
+      });
+      await driveFolders()?.begin(fork.workspaceId, fork.path, { chatId: "writer" });
       write(fork.path, note, "final");
-      await deleteWorkspace({ workspaceId: fork.workspaceId, includeBranch: true });
+      await deleteWorkspace({ workspaceId: fork.workspaceId, includeBranch: true, eraseChats: { keep: [] } });
+      expect(eraseNotedChat("writer")).toMatchObject({ chatId: "writer" });
       expect(copies(fork.workspaceId)).toBe(0);
+      const written = openZerosDb().prepare("SELECT count(*) FROM drive_versions WHERE chat_id='writer'").pluck().get();
+      expect(written).toBe(enabled ? 1 : 0);
       await driveFolders()?.open(from.id, restored.path);
       expect(tree(restored.path)[note]).toBe(enabled ? "final" : "one");
     } finally {
