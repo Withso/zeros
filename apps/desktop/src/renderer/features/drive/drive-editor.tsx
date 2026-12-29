@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Code, Eye } from "lucide-react";
 import { drive, type DriveFile, type DrivePreview } from "../../platform/drive";
 import { IconButton, Tooltip } from "../../shared/ui/primitives";
@@ -17,6 +17,7 @@ export function useDriveEditor(
   latest: DrivePreview | undefined,
   current: boolean,
   created: boolean,
+  onSaved: (file: DriveFile) => void,
 ) {
   const [draft] = useState(
     () =>
@@ -26,9 +27,8 @@ export function useDriveEditor(
         if (!result.available) throw Error(result.message ?? "Couldn’t save this file.");
         if (result.beside) toast("Both edits were kept, with a second copy in " + result.beside + ".");
         refreshDrive();
-        if (result.file.fileId !== file.fileId)
-          throw Error("This file changed. Your copy is in " + result.file.path + ".");
-        return readSavedVersion(result.file.versionId);
+        if (result.file.path !== input.path) toast("Saved as " + result.file.path + ".");
+        return { ...(await readSavedVersion(result.file.versionId)), savedFile: result.file };
       }),
   );
   const { base, text, error } = useSyncExternalStore(draft.subscribe, draft.snapshot);
@@ -37,6 +37,13 @@ export function useDriveEditor(
   useLayoutEffect(() => {
     if (current && latest?.kind === "text" && latest.encoding !== "unknown") draft.receive(latest);
   }, [current, draft, latest]);
+  const adopted = useRef<string>();
+  useLayoutEffect(() => {
+    const saved = base?.savedFile;
+    if (!saved || saved.versionId === adopted.current || text !== base.content) return;
+    adopted.current = saved.versionId;
+    if (saved.fileId !== file.fileId || saved.path !== file.path) onSaved(saved);
+  }, [base, text, file, onSaved]);
   const markdown = /\.(md|mdx|markdown)$/i.test(file.path);
   const active = current && !!base && (!latest || (latest.kind === "text" && latest.encoding !== "unknown") || !!error);
   const toggle = () => setSource((previous) => !previous);

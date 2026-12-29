@@ -295,7 +295,11 @@ export function FilePanel({
   const version = versions[index];
   const versionId = version?.versionId ?? file.versionId;
   const preview = useDrivePreview(versionId);
-  const { button, editor, preview: shown } = useDriveEditor(id, file, preview.data, index === 0, edit);
+  const {
+    button,
+    editor,
+    preview: shown,
+  } = useDriveEditor(id, file, version?.kind === "deleted" ? undefined : preview.data, index === 0, edit, onSaved);
   const before = versions[index + 1];
   const comparing = index > 0 && view === "changes" && !!before;
   const previous = useDrivePreview(comparing ? before.versionId : null);

@@ -460,3 +460,20 @@ it("keeps both writers over 100 interleavings of typing, agent edits and delayed
     expect((await read(head.versionId)).content).toBe(lines.join("\n"));
   }
 }, 30000);
+
+it.each(["free", "taken", "expired"])("keeps edits after a delete with the original name %s", async (state) => {
+  const [{ id }] = await list();
+  const path = "draft.txt";
+  const { file } = await ask("create", { id, path, kind: "file" });
+  await ask("delete", { files: [file!] });
+  if (state !== "free") await ask("create", { id, path, kind: "file" });
+  if (state === "expired") openZerosDb().prepare("DELETE FROM drive_files WHERE id=?").run(file!.fileId);
+  const edit = { id, path, base: file!.versionId, text: "mine" };
+  const { file: saved } = await ask("save", edit);
+  expect(saved.fileId === file!.fileId).toBe(state !== "expired");
+  expect(saved.path === path).toBe(state === "free");
+  expect((await ask("read", { versionId: saved.versionId })).content).toBe("mine");
+  expect((await ask("history", { fileId: saved.fileId })).versions).toHaveLength(state === "expired" ? 1 : 3);
+  if (state !== "free")
+    expect((await ask("folder", { id, folder: "" })).files.find((f) => f.path === path)?.bytes).toBe(0);
+});

@@ -574,24 +574,26 @@ async function runDrive(op: string, p: Record<string, unknown>, local: boolean):
         }
         case "drive.save": {
           const base = store.lookup(id.parse(p.base));
-          if (!base) return unavailable("gone");
-          const current = store.head(base.file_id, drive);
-          if (current.deleted_at !== null) return unavailable("gone");
+          if (!base && !p.path) return unavailable("gone");
           const text = z.string().max(MAX_TEXT_BYTES).parse(p.text);
           const encoding = z.string().optional().parse(p.encoding);
           if (text.includes("\0") || encoding === "unknown") return unavailable("text");
           const encoded = encoding && encoding !== "utf-8" ? encodeText(text, encoding) : { bytes: Buffer.from(text) };
           if ("missing" in encoded) return unavailable("text");
-          const answer = await store.save(
-            drive,
-            current.path,
-            encoded.bytes,
-            base.id,
-            person,
-            randomUUID(),
-            undefined,
-            "explicit",
-          );
+          // An edit based on a tombstoned file revives its identity. Only
+          // after retention has dropped the base do we need a fresh file.
+          const answer = base
+            ? await store.save(
+                drive,
+                store.head(base.file_id, drive).path,
+                encoded.bytes,
+                base.id,
+                person,
+                randomUUID(),
+                undefined,
+                "explicit",
+              )
+            : await store.upload(drive, validPath(z.string().parse(p.path), false), encoded.bytes, undefined, true);
           if (answer.result === "refused") return unavailable(answer.code);
           if (!answer.newest) return unavailable("gone");
           return {

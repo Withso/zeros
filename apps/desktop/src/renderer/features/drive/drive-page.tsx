@@ -272,7 +272,11 @@ function LocalDrives({
           actions={actions}
           onClose={() => select({ ...selection, history: false })}
           onSaved={(next) =>
-            select((current) => (current?.file?.fileId === next.fileId ? { ...current, file: next } : current))
+            select((current) =>
+              current?.file?.fileId === file.fileId
+                ? { ...current, folder: driveFileFolder(next.path), file: next }
+                : current,
+            )
           }
         />
       ) : (

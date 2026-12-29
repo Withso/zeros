@@ -1,8 +1,9 @@
 import { mergeLines } from "@zeros/protocol/drive/merge";
-import type { DrivePreview } from "../../platform/drive";
+import type { DriveFile, DrivePreview } from "../../platform/drive";
 
-type Save = (value: { base: string; text: string; encoding?: string }) => Promise<DrivePreview>;
-type Snapshot = { base?: DrivePreview; text: string; error?: string };
+type Saved = DrivePreview & { savedFile?: DriveFile };
+type Save = (value: { path: string; base: string; text: string; encoding?: string }) => Promise<Saved>;
+type Snapshot = { base?: Saved; text: string; error?: string };
 const pending = new Map<string, DriveDraft>();
 export const pendingDraft = (fileId: string) => pending.get(fileId);
 
@@ -63,7 +64,7 @@ export class DriveDraft {
     if (this.saving || !base || text === base.content) return;
     this.saving = true;
     try {
-      const result = await this.save({ text, base: base.versionId, encoding: base.encoding });
+      const result = await this.save({ text, path: base.path, base: base.versionId, encoding: base.encoding });
       if (result.kind !== "text" || result.content === undefined) throw Error("Couldn’t read the saved version.");
       // The user can keep typing while the engine combines their save with
       // an agent's. Rebase those keystrokes on the actual returned contents.
