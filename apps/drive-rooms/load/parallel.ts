@@ -228,5 +228,5 @@ await run(
   Number(process.argv[2] ?? 300),
   Number(process.argv[3] ?? 1),
   !process.argv.includes("fresh"),
-  process.argv.includes("aligned"),
+  !process.argv.includes("spread"),
 );

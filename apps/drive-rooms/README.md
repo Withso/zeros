@@ -116,9 +116,9 @@ an empty room using the normal save path. This is separate from the direct
 seed and the timed run. It counts SQL work, without a fleet-wide download
 or an idle period waiting for retention.
 
-At ten times normal speed, each machine takes its own slot when the room
-asks for ten-second batches. Add `aligned` to keep their old schedule for
-comparison. The final tick flushes pending work in both cases. The run
+By default the clients keep the aligned schedule, including when the room
+asks for ten-second batches. Add `spread` to try a separate time slot for
+each group of machines. The final tick flushes pending work in both cases. The run
 checks two times against one minute. `catchupMs` starts when the last client
 sends its final batch, including time waiting for that answer. `drainMs`
 starts at the scheduled end, so a generator falling behind cannot mask
@@ -164,3 +164,13 @@ million reads per hour at the same rate of restarts. The separate initial
 upload took 40,343 writes and 50,784 reads. Budget for that upload once,
 plus retention, reconnects and any full comparisons. These are counts from
 local execution and estimates for longer runs. No hosted service was used.
+
+
+A separate 100-second CPU profile of 16,666 aligned rush saves sampled
+SQLite execution in 56% of active stacks. Receipt page lookup accounted
+for 28%, receipt flush for 22%, and delivery for 15%, including 10% in
+page construction. These overlap. Reusing each receipt page within the
+transaction cut one read per save but changed total workerd CPU only
+from 45.82 to 45.38 seconds. Neither this extra buffer nor a second file
+cache was retained. The longer run includes more time under the brake
+and a longer shared log, so these proportions are approximate.
