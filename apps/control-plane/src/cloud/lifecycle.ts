@@ -3,6 +3,7 @@
 // repeats it: creation uses the workspace id as Boat's idempotency key, and
 // the worker credential is delivered by command after boot, never in the
 // sandbox definition, so it can be rotated on any retry.
+import type { InstalledRuntime } from "./installed-runtime.js";
 import type { CloudStartRecords } from "./start-records.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -245,6 +246,7 @@ export type CloudV2LifecycleDeps = {
   /** The pin the channel's current release replaced. A wake may start it from
    * disk instead of installing the channel pin inside the wake. */
   previousRuntimeSha256?: string;
+  installedRuntime?: InstalledRuntime;
   /** An approved command waits for this workspace (CLOUD_V2_WORKSPACE_COMMANDS). */
   commandWaits?(workspaceId: string): Promise<boolean>;
   runtimeForWorkspace?(workspace: CloudV2Workspace): Promise<CloudV2Runtime>;
@@ -1035,8 +1037,24 @@ export class CloudV2Lifecycle {
         }
         const material = forked && await needs || null, quick = !!material, folder = `/tmp/zeros-command-input-${randomUUID()}`;
         const warmup = image.checkout ? checkoutWarmupCommand(workspaceCheckoutPath(workspace)) : null;
-        const installed = await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime, undefined, quick, true,
-          quick ? install => forkFirstCommand(install, folder, warmup, brings!.look!(material)) : undefined), result => ({ runtimeChanged: result.changed, waited: result.waited }));
+        const identify = !!this.deps.installedRuntime && !!(forked || image.from) && !fixtureImage && !projectless &&
+          !workspace.executionIntent && !workspace.executionTransitionId && !workspace.recoveryAttemptId &&
+          workspace.errorCode !== CLOUD_V2_RUNTIME_REFUSED && boot.runtime === this.deps.runtime;
+        const installed = await this.measure(workspace, "runtime_install", async () => {
+          const first = await this.ensureRuntime(sandboxId, boot.runtime, undefined, quick, true,
+            quick ? install => forkFirstCommand(install, folder, warmup, brings!.look!(material)) : undefined, identify);
+          if (!identify) return { ...first, selected: undefined };
+          const lines = first.stdout.split(/\r?\n/).filter(line => line.startsWith("runtime-selected"));
+          const found = lines.length === 1 ? /^runtime-selected ([a-f0-9]{64})$/.exec(lines[0]!)?.[1] : undefined;
+          if (found === boot.runtime.sha256) return { ...first, selected: undefined };
+          if (found && await this.deps.installedRuntime!(workspace.id, !!workspace.botParent, { installed: found }) === found &&
+              !await this.deps.commandWaits?.(workspace.id)) return { ...first, kept: true, selected: found };
+          // The first command has already read the checkouts. Preserve that result on fallback.
+          const current = await this.ensureRuntime(sandboxId, boot.runtime, undefined, quick, false);
+          return { ...first, changed: current.changed, selected: undefined };
+        }, result => ({ runtimeChanged: result.changed, waited: result.waited, ...(result.kept ? { runtimeKept: true } : {}) }));
+        const { selected } = installed;
+        if (selected) this.deps.starts?.runtime(workspace, selected);
         // Nothing listens on the route until token delivery below starts the worker. The route is asked for once the
         // machine has accepted a command (the install above): one asked for while a new machine is still starting can
         // answer gateway errors until it is asked for again. It still overlaps preparing the repository.
@@ -1064,7 +1082,9 @@ export class CloudV2Lifecycle {
         // The worker reads it with its configuration, after the token arrives.
         const commit = await baseCommit;
         if (commit) await store.setBaseCommit(workspace.id, commit);
-        await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, boot.env, quick));
+        const env = selected ? await this.keptBootEnv(workspace, boot.runtime, selected) : boot.env;
+        const delivered = await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, env, quick, selected));
+        if (selected && delivered) this.stageRuntime(sandboxId, boot.runtime);
         await store.defer(workspace.id, "creating", HELLO_POLL_MS);
         return;
       }
@@ -1156,11 +1176,9 @@ export class CloudV2Lifecycle {
             restoring = true;
           }
         }
-        // A runtime shipped while the VM slept is installed now, unless the VM
-        // already holds the release it replaced: that starts at once and the
-        // pin is staged after the worker starts, for the next wake.
-        const previous = restoring ? undefined : this.keepableRuntime(workspace, boot.runtime);
-        // The release before may not know the command this wake is for.
+        // A compatible installed release can start while the new pin is staged.
+        // An approved command can need the latest worker.
+        const previous = restoring ? undefined : await this.keepableRuntime(workspace, boot.runtime);
         const keep = previous && await this.deps.commandWaits?.(workspace.id) ? undefined : previous;
         // A plain wake starts the worker before it switches services on. A restore starts as it always has.
         const later = this.deps.fastWake === true && !restoring;
@@ -2227,7 +2245,7 @@ export class CloudV2Lifecycle {
     return version !== null;
   }
 
-  /** The boot settings of the release's previous pin, for a machine that keeps it. */
+  /** The boot settings for the verified release this machine keeps. */
   private async keptBootEnv(workspace: CloudV2LifecycleWorkspace, runtime: CloudV2Runtime, keep: string): Promise<Record<string, string>> {
     return this.deps.bootEnv(workspace, { sha256: keep, url: async (target = keep) => runtime.url(target) });
   }
@@ -2238,9 +2256,10 @@ export class CloudV2Lifecycle {
   }
 
   /** False when a worker already holds this start (hello bound its boot). */
-  private async deliverToken(workspace: CloudV2LifecycleWorkspace, sandboxId: string, bootEnv: Record<string, string>, later = false): Promise<boolean> {
+  private async deliverToken(workspace: CloudV2LifecycleWorkspace, sandboxId: string, bootEnv: Record<string, string>, later = false, creationRuntimeSha256?: string): Promise<boolean> {
     await this.deps.authorizeWorkspace?.(workspace);
-    const token = await this.deps.store.rotateWorkerToken(workspace.id, { state: workspace.state, sandboxId, stopGeneration: workspace.stopGeneration });
+    const token = await this.deps.store.rotateWorkerToken(workspace.id, { state: workspace.state, sandboxId, stopGeneration: workspace.stopGeneration,
+      ...(creationRuntimeSha256 ? { creationRuntimeSha256 } : {}) });
     if (!token) return false;
     await this.deps.assertExecution?.(workspace);
     const result = await this.execWhenReady(sandboxId, deliverWorkerTokenCommand(token, bootEnv,
@@ -2261,24 +2280,23 @@ export class CloudV2Lifecycle {
   /** Quick when the VM already has the runtime (or may keep `keep`); otherwise
    * downloads it. Token delivery restarts the worker, so this never does. */
   private async ensureRuntime(sandboxId: string, runtime: CloudV2Runtime, keep?: string, later = false, first = true,
-    around = (install: string) => install): Promise<{ changed: boolean; kept: boolean; waited?: number | undefined; stdout: string }> {
+    around = (install: string) => install, identify = false): Promise<{ changed: boolean; kept: boolean; waited?: number | undefined; stdout: string }> {
     const command = around(installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(), publicKeys: this.deps.publicKeys },
-      { ...(keep ? { keep } : {}), restart: false, watchdog: later ? "later" : this.deps.workerWatchdog === true }));
+      { ...(keep ? { keep } : {}), ...(identify ? { identify } : {}), restart: false, watchdog: later ? "later" : this.deps.workerWatchdog === true }));
     const result: CloudV2CommandResult & { waited?: number | undefined } = first ? await this.firstCommand(sandboxId, command, 300) : await this.execWhenReady(sandboxId, command, 300);
     if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("runtime install failed"), { code: "worker_runtime_install_failed", [WAITED]: result.waited });
     const lines = result.stdout.split(/\r?\n/);
     return { changed: lines.includes("runtime-changed"), kept: !!keep && lines.includes("runtime-kept"), waited: result.waited, stdout: result.stdout };
   }
 
-  /** The release's previous pin, for a workspace on the channel runtime itself
-   * (the same object, not an equal digest: canary, creation, activation and
-   * recovery pins are never replaced). A refused hello installs the pin. */
-  private keepableRuntime(workspace: CloudV2LifecycleWorkspace, runtime: CloudV2Runtime): string | undefined {
+  /** Only the channel runtime itself, by object identity. Other pins can share its digest.
+   * A refused hello makes the next attempt install the current pin. */
+  private async keepableRuntime(workspace: CloudV2LifecycleWorkspace, runtime: CloudV2Runtime): Promise<string | undefined> {
+    if (runtime !== this.deps.runtime || workspace.botParent?.projectless || workspace.executionTransitionId ||
+        workspace.recoveryAttemptId || workspace.errorCode === CLOUD_V2_RUNTIME_REFUSED || this.deps.fixtureImage?.(workspace)) return undefined;
+    if (this.deps.installedRuntime) return this.deps.installedRuntime(workspace.id, !!workspace.botParent);
     const previous = this.deps.previousRuntimeSha256;
-    if (!previous || previous === runtime.sha256 || runtime !== this.deps.runtime) return undefined;
-    if (workspace.botParent?.projectless || workspace.executionTransitionId || workspace.recoveryAttemptId || workspace.errorCode === CLOUD_V2_RUNTIME_REFUSED ||
-        this.deps.fixtureImage?.(workspace)) return undefined;
-    return previous;
+    return previous === runtime.sha256 ? undefined : previous;
   }
 
   /** Unpacks the pin beside the running worker without switching to it; the

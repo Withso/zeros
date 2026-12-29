@@ -81,7 +81,7 @@ export const PICKER_SCRIPT = `
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
   var PICK_COLORS = ${JSON.stringify(ANNOTATE_PICK_COLORS)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 18;
+  var PICKER_VERSION = 19;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -2772,7 +2772,18 @@ export const PICKER_SCRIPT = `
     var clone = cloneNodeWithShadow(el, { root: el, localDev: localDev && !unreadable, pseudoRules: pseudoRules });
     if (!clone) return null;
     inlineRasterMedia(el, clone);
-    prepareResponsiveClone(clone);
+    if (el === document.body) {
+      // Fragment parsing drops a body tag. Keep its computed background and
+      // padding inside the frame, and clear the padding on the host below.
+      var pageRoot = document.createElement("div");
+      pageRoot.style.cssText = clone.style.cssText;
+      pageRoot.style.boxSizing = "border-box";
+      pageRoot.style.minHeight = el.offsetHeight + "px";
+      while (clone.firstChild) pageRoot.appendChild(clone.firstChild);
+      clone = pageRoot;
+    } else {
+      prepareResponsiveClone(clone);
+    }
     var wrapped = wrapWithAncestorContext(el, clone);
     var mockData = extractMockData(el);
     var tempDiv = document.createElement("div");
@@ -2785,6 +2796,7 @@ export const PICKER_SCRIPT = `
     // failed capture and leaves the existing variant untouched.
     if (html.length > FORK_HTML_MAX_BYTES) return null;
     var cssBody = collectCssForFork(el);
+    if (el === document.body) cssBody += "\\nbody{margin:0!important;padding:0!important}";
     if (pseudoRules && pseudoRules.length) cssBody = pseudoRules.join("\\n") + "\\n" + cssBody;
     var externalLinks = collectExternalStylesheetLinks();
     var linkTags = externalLinks.map(function(href) {

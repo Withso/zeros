@@ -35,6 +35,18 @@ async function headRuntimeArchive(sha256: string, bucket: string, client: Runtim
 
 export async function readRuntimeCapabilities(sha256: string, store: CloudStorage, provided?: RuntimeCapabilitiesClient,
   signal?: AbortSignal, preview?: PreviewDevelopmentIdentity): Promise<RuntimeCapabilities | null> {
+  return readCapabilities(sha256, store, provided, signal, preview, true);
+}
+
+/** An installed release needs its immutable, digest-bound feature record even after archive cleanup.
+ * Downloads, qualification and preview leases still require the archive. */
+export function readInstalledRuntimeCapabilities(sha256: string, store: CloudStorage, provided?: RuntimeCapabilitiesClient,
+  signal?: AbortSignal): Promise<RuntimeCapabilities | null> {
+  return readCapabilities(sha256, store, provided, signal, undefined, false);
+}
+
+async function readCapabilities(sha256: string, store: CloudStorage, provided: RuntimeCapabilitiesClient | undefined,
+  signal: AbortSignal | undefined, preview: PreviewDevelopmentIdentity | undefined, requireArchive: boolean): Promise<RuntimeCapabilities | null> {
   const owned = provided ? undefined : runtimeStorageClient(store), client = provided ?? owned!;
   const request = signal ? { abortSignal: signal } : undefined;
   try {
@@ -58,7 +70,7 @@ export async function readRuntimeCapabilities(sha256: string, store: CloudStorag
     }
     const record = RuntimeCapabilitiesSchema.parse(JSON.parse(Buffer.concat(parts).toString("utf8")));
     if (record.sha256 !== sha256) throw new Error();
-    await headRuntimeArchive(sha256, store.bucket, client, request);
+    if (requireArchive) await headRuntimeArchive(sha256, store.bucket, client, request);
     return record;
   } catch (error) {
     if (runtimeObjectMissing(error)) return null;

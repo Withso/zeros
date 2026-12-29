@@ -238,7 +238,7 @@ export function runtimeVersionSteps(input: { sha256: string; keep?: string; publ
  * watchdog; without it the watchdog is removed, so every caller must pass it.
  * "later" leaves it to the sign-in that starts the worker (switchOnLater). */
 export function installRuntimeCommand(runtime: { sha256: string; url: string; publicKeys?: readonly string[] },
-  options: { keep?: string; restart?: boolean; watchdog?: boolean | "later" } = {}): string {
+  options: { keep?: string; identify?: boolean; restart?: boolean; watchdog?: boolean | "later" } = {}): string {
   if (options.keep !== undefined && (!SHA256.test(options.keep) || options.keep === runtime.sha256)) throw new Error("Invalid kept runtime");
   const prepare = runtimePreparation(runtime);
   const keys = runtime.publicKeys, expected = expectedInstall(keys);
@@ -249,6 +249,13 @@ export function installRuntimeCommand(runtime: { sha256: string; url: string; pu
     ...expected,
     // The watchdog converges before the runtime fast path, so a VM keeping its runtime never downloads the pin for it.
     ...(options.watchdog === "later" ? [] : watchdogSteps(options.watchdog === true)),
+    // On a new machine the base can be several releases behind. Report the link only
+    // after the same checks as a wake. No worker starts before the server approves it.
+    ...(options.identify ? [
+      `found=$(readlink ${CURRENT} 2>/dev/null) || found=; found=\${found##*/}`,
+      `if [[ "$found" =~ ^[a-f0-9]{64}$ ]] && [ "$found" != ${runtime.sha256} ] && ${runtimeInPlace("$found", !!keys, runtime.sha256)}; then echo "runtime-selected $found"; exit 0; fi`,
+      `echo runtime-selected ${runtime.sha256}`,
+    ] : []),
     ...[runtime.sha256, ...(options.keep ? [options.keep] : [])].map(sha =>
       `if ${runtimeInPlace(sha, !!keys, sha === runtime.sha256 ? undefined : runtime.sha256)}; then ${sha === runtime.sha256 ? "" : "echo runtime-kept; "}exit 0; fi`),
     ...prepare,

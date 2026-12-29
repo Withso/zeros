@@ -5,6 +5,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { HttpError } from "../authz.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
+import { installedRuntime, requiredWakeFeatures } from "./installed-runtime.js";
+import { recordReleasedRuntime } from "./released-runtimes.js";
+import { RuntimeHandoffStore } from "./runtime-handoff-store.js";
 import { CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2Store } from "./store.js";
 import { createCloudV2WorkerRoutes } from "./worker-routes.js";
@@ -17,7 +20,7 @@ database("configuration refusals on a bound cloud boot", () => {
   beforeEach(() => resetMigratedTestDatabase(pool));
   afterAll(() => pool.end());
 
-  async function fixture(kind: "new" | "wake" | "copy" | "restore" | "legacy" = "wake") {
+  async function fixture(kind: "new" | "wake" | "copy" | "restore" | "legacy" = "wake", fromDisk = false) {
     const store = new CloudV2Store(pool), org = randomUUID(), user = randomUUID(), project = randomUUID(), id = randomUUID();
     await pool.query("INSERT INTO users(id,email,display_name) VALUES ($1,$2,'Fixture')", [user, `${user}@example.test`]);
     await grantTestPro(pool, user);
@@ -59,9 +62,12 @@ database("configuration refusals on a bound cloud boot", () => {
     });
     const warn = vi.fn();
     app.route("/", createCloudV2WorkerRoutes({ store, compute, logger: { warn }, runtimeSha256: current, previousRuntimeSha256: previous,
+      ...(fromDisk ? { runtimeHandoffs: new RuntimeHandoffStore(pool), runtimeSha256ForWorkspace: async () => current,
+        installedRuntime: installedRuntime(pool, { sha256: current, previousSha256: previous }, async () => requiredWakeFeatures(false)) } : {}),
       config, githubToken: async () => { throw new Error("unexpected"); } }));
     const hello = (bootId = boot, runtimeSha256 = current, credential = token) => app.request("/v2/cloud/worker/hello", {
-      method: "POST", headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+      method: "POST", headers: { authorization: `Bearer ${credential}`, "content-type": "application/json",
+        ...(fromDisk ? { "x-zeros-worker-features": requiredWakeFeatures(false).join(",") } : {}) },
       body: JSON.stringify({ bootId, protocol: 2, runtimeSha256 }),
     });
     const read = () => store.get(id, user);
@@ -73,6 +79,58 @@ database("configuration refusals on a bound cloud boot", () => {
     };
     return { store, user, id, state, hello, read, compute, warn, timeout, config, boot, token, refuse: (code: string | null) => { reason = code; } };
   }
+
+  it.each([false, true])("binds the first hello to the installed release and checks a late block (%s)", async block => {
+    const f = await fixture("copy", true), older = "d".repeat(64);
+    f.refuse(null);
+    await recordReleasedRuntime(pool, older);
+    const { stop_generation: stopGeneration } = (await pool.query("SELECT stop_generation::text FROM cloud_v2_workspaces WHERE id=$1", [f.id])).rows[0];
+    const token = await f.store.rotateWorkerToken(f.id, { state: "creating", stopGeneration,
+      sandboxId: "bx_machine", creationRuntimeSha256: older });
+    expect(token).toBeTruthy();
+    if (block) await pool.query("UPDATE cloud_v2_released_runtimes SET blocked_at=now() WHERE sha256=$1", [older]);
+    expect((await f.hello(f.boot, older, token!)).status).toBe(block ? 409 : 200);
+    if (block) {
+      expect(await f.read()).toMatchObject({ state: "creating", errorCode: "worker_runtime_mismatch" });
+      const now = await f.store.rotateWorkerToken(f.id, { state: "creating", stopGeneration, sandboxId: "bx_machine" });
+      expect((await f.hello(randomUUID(), current, now!)).status).toBe(200);
+    }
+    expect((await f.read()).state).toBe("running");
+  });
+
+  it("admits a new boot and its replay after a service or VM restart, then replaces a blocked release at once", async () => {
+    const f = await fixture("wake", true), older = "d".repeat(64);
+    f.refuse(null);
+    await recordReleasedRuntime(pool, older);
+    await pool.query("UPDATE cloud_v2_workspaces SET worker_runtime_sha256=$2 WHERE id=$1", [f.id, older]);
+    expect((await f.hello(f.boot, older)).status).toBe(200);
+    const restarted = randomUUID();
+    expect((await f.hello(restarted, older)).status).toBe(200);
+    expect((await f.hello(restarted, older)).status).toBe(200);
+    expect((await f.read()).state).toBe("running");
+    await pool.query("UPDATE cloud_v2_released_runtimes SET blocked_at=now() WHERE sha256=$1", [older]);
+    expect((await f.hello(randomUUID(), older)).status).toBe(409);
+    const row = (await pool.query(`SELECT state,worker_boot_id,error_code,next_attempt_at<=now() AS due
+      FROM cloud_v2_workspaces WHERE id=$1`, [f.id])).rows[0];
+    expect(row).toEqual({ state: "starting", worker_boot_id: null, error_code: "worker_runtime_mismatch", due: true });
+    expect((await f.hello(restarted, older)).status).toBe(401);
+    const token = await f.store.rotateWorkerToken(f.id);
+    expect((await f.hello(randomUUID(), current, token)).status).toBe(200);
+    expect(await f.read()).toMatchObject({ state: "running", errorCode: null });
+  });
+
+  it("a stale refusal cannot disturb a newer boot of the same release or replace another runtime", async () => {
+    const f = await fixture("wake", true);
+    f.refuse(null);
+    await recordReleasedRuntime(pool, previous);
+    expect((await f.hello(f.boot, previous)).status).toBe(200);
+    const next = randomUUID();
+    expect((await f.hello(next, previous)).status).toBe(200);
+    await f.store.refuseWorkerRuntime(f.token, { bootId: f.boot, sha256: previous });
+    expect((await f.hello(randomUUID(), "d".repeat(64))).status).toBe(409);
+    expect((await f.read()).state).toBe("running");
+    expect(await f.store.workerSession(f.token, next)).not.toBeNull();
+  });
 
   it.each(["new", "wake", "copy", "restore"] as const)("fails only the second matching hello on a %s and stops once", async kind => {
     const f = await fixture(kind);
