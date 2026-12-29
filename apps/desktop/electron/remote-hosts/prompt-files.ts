@@ -4,6 +4,7 @@ import { open, statfs, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { ATTACHMENT_LIMITS, MessageFileSchema, type MessageFile } from "../../shared/remote-attachment-contract";
+import { noSpaceLeft } from "../../src/engine/host/file-problem";
 import { accountControllerRoot, accountControllerRoots, changeDirectory, CONTROLLER_FILE_LIMIT, ensurePrivateDirectory, type DeviceKeySealing } from "./controller-identity";
 import { createWorkspaceStorage, WorkspaceStorageError } from "./workspace-storage";
 
@@ -44,7 +45,7 @@ const codeOf = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?
 const isMissing = (error: unknown) => codeOf(error) === "ENOENT";
 /** Nothing that reaches a caller names a file or a path. */
 const failure = (error: unknown) =>
-  error instanceof WorkspaceStorageError ? error : new WorkspaceStorageError(["ENOSPC", "EDQUOT"].includes(codeOf(error)) ? "no-space" : "unavailable");
+  error instanceof WorkspaceStorageError ? error : new WorkspaceStorageError(noSpaceLeft(error) ? "no-space" : "unavailable");
 
 function remove(file: string): void {
   try { unlinkSync(file); }

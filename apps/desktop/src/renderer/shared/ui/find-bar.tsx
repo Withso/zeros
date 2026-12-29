@@ -27,6 +27,9 @@ export interface FindResult {
   /** Part of the content is not searched yet, so there may be more. */
   more?: boolean;
   searching?: boolean;
+  /** A surface that searches every line can show positions beyond the usual cap. */
+  exact?: boolean;
+  skipped?: number;
 }
 
 export const NO_FIND_RESULT: FindResult = { position: 0, total: 0 };
@@ -35,12 +38,13 @@ const formatCount = (count: number) => count.toLocaleString("en-US");
 
 /** "4 of 6", "6+" while more may follow, "1,000+", "No matches", and "No
  * matches so far" where the next step searches on. */
-export function findCountLabel(query: string, { position, total, more, searching }: FindResult): string {
+export function findCountLabel(query: string, { position, total, more, searching, exact }: FindResult): string {
   if (!query.trim()) return "";
   if (total === 0) return searching ? "" : more ? "No matches so far" : "No matches";
-  const capped = total > FIND_COUNT_LIMIT;
-  const count = `${formatCount(Math.min(total, FIND_COUNT_LIMIT))}${capped || more ? "+" : ""}`;
-  return position > 0 && position <= FIND_COUNT_LIMIT ? `${formatCount(position)} of ${count}` : count;
+  const limit = exact ? Infinity : FIND_COUNT_LIMIT;
+  const capped = total > limit;
+  const count = `${formatCount(Math.min(total, limit))}${capped || more ? "+" : ""}`;
+  return position > 0 && position <= limit ? `${formatCount(position)} of ${count}` : count;
 }
 
 type FindKeyEvent = Pick<
@@ -118,23 +122,28 @@ export function FindBar({ label, onQueryChange, result, onStep, onClose, keyActi
     onQueryChange(text);
   };
   const count = findCountLabel(searched, result);
+  const skipped = result.skipped ? `${formatCount(result.skipped)} ${result.skipped === 1 ? "file" : "files"} not searched` : "";
+  const status = [count, skipped].filter(Boolean).join(", ");
   // Read out when the answer changes, not each time a growing chat adds to it.
   const [spoken, setSpoken] = useState({ about: "", words: "" });
-  const about = slow ? "searching" : [result.position, result.total > 0 || count, searched].join();
-  if ((slow || !searching) && about !== spoken.about) setSpoken({ about, words: slow ? "Searching" : count });
+  const about = slow ? "searching" : [result.position, result.total > 0 || count, searched, skipped].join();
+  if ((slow || !searching) && about !== spoken.about) setSpoken({ about, words: slow ? "Searching" : status });
   const empty = result.total === 0 && !result.more;
   return (
     <Toolbar
       role="search"
       aria-label={label}
+      aria-busy={searching}
       data-find-bar=""
       className={cn("w-95 max-w-full bg-bg2", className)}
       onKeyDown={onKeyDown}
       onMouseDown={onMouseDown}
     >
-      <span className="text-fg3 flex size-7 shrink-0 items-center justify-center" aria-hidden="true">
-        {slow ? <ZerosSpinner size={14} /> : <Search className="size-3.5" />}
-      </span>
+      <Tooltip label={skipped}>
+        <span className="text-fg3 flex size-7 shrink-0 items-center justify-center" aria-hidden="true">
+          {slow ? <ZerosSpinner size={14} /> : <Search className="size-3.5" />}
+        </span>
+      </Tooltip>
       <Input
         ref={input}
         aria-label={label}
@@ -155,11 +164,18 @@ export function FindBar({ label, onQueryChange, result, onStep, onClose, keyActi
         autoComplete="off"
         autoCorrect="off"
         spellCheck={false}
-        className="-ml-2 flex-1"
+        className={cn("-ml-2 flex-1", result.exact && "min-w-18", skipped && "pr-0")}
       />
-      <span aria-hidden="true" data-find-count="" className="text-fg3 shrink-0 px-1.5 text-xs leading-4.5 whitespace-nowrap tabular-nums">
-        {count}
-      </span>
+      <Tooltip label={skipped}>
+        <span aria-hidden="true" data-find-count="" className={cn(
+          "text-fg3 px-1.5 text-xs leading-4.5 whitespace-nowrap tabular-nums",
+          result.exact ? "min-w-0 truncate" : "shrink-0",
+          skipped && "px-0.5",
+        )}>
+          {count}
+          {skipped && <span className="ml-1 @max-[23rem]/find:hidden"> {skipped}</span>}
+        </span>
+      </Tooltip>
       <span role="status" className="sr-only">
         {spoken.words}
       </span>

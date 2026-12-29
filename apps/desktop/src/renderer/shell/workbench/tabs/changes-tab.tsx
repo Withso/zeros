@@ -1151,6 +1151,7 @@ export function useChangesModel({
         files: turnFilter.files.map((f) => ({
           path: f.path,
           oldPath: f.oldPath,
+          tooLarge: f.tooLarge,
           status: f.status as FileChangeStatus,
           additions: f.additions,
           deletions: f.deletions,

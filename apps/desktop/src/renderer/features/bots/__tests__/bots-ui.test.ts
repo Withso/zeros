@@ -253,7 +253,7 @@ describe("recovery and retry surfaces", () => {
     expect(action!.className).not.toContain("text-fg2");
   });
 
-  it("puts Retry on the newest failed request's note only, from the wire shape", () => {
+  it("puts Retry on the newest failed request's card only, from the wire shape", () => {
     const onRetry = vi.fn();
     render(createElement(BotThread, {
       name: "Scout", avatar, pending: null, live: null, onOpenFile: vi.fn(), onOpenResult: vi.fn(), opening: new Set<string>(), denied: new Set<string>(),
@@ -263,9 +263,9 @@ describe("recovery and retry surfaces", () => {
       ],
       retry: { messageId: "t1", onRetry },
     }));
-    const notes = [...host.querySelectorAll("[data-bot-turn-outcome]")].map((note) => note.textContent);
-    expect(notes).toEqual(["Interrupted", "No answerRetry"]);
-    const buttons = host.querySelectorAll("[data-bot-turn-retry]");
+    const cards = [...host.querySelectorAll("[data-bot-turn-failure]")].map((card) => card.textContent!.trim());
+    expect(cards).toEqual(["The worker restarted before this turn finished.", "The agent could not complete this request.Retry"]);
+    const buttons = host.querySelectorAll<HTMLButtonElement>("[data-bot-turn-failure] button");
     expect(buttons).toHaveLength(1);
     click(buttons[0]!);
     expect(onRetry).toHaveBeenCalledTimes(1);

@@ -924,8 +924,26 @@ export class RemoteHostController {
     return this.now();
   }
 
+  private readonly unsavedSeen = new Map<string, number>();
+  private checkpointTimer: NodeJS.Timeout | undefined;
+
+  private checkpoint(sessions: Iterable<RemoteHostSession>): void {
+    const at = this.now();
+    const aliases = new Set(Array.from(sessions, s => s.host).filter(h => h.carrier !== "local").map(h => h.pairingAlias));
+    if (!aliases.size) return;
+    try {
+      this.deps.store.checkpoint(aliases, at);
+      for (const alias of aliases) this.unsavedSeen.delete(alias);
+    } catch {
+      for (const alias of aliases) this.unsavedSeen.set(alias, at);
+    }
+  }
+
   paired(): PairedHost[] {
-    return this.deps.store.list();
+    return this.deps.store.list().map(host => {
+      const lastSeen = this.unsavedSeen.get(host.pairingAlias);
+      return lastSeen === undefined ? host : { ...host, lastSeen };
+    });
   }
 
   pendingPairings(): RemotePendingPairingView[] {
@@ -1489,7 +1507,9 @@ export class RemoteHostController {
     this.attempts.get(hostId)?.close();
     this.attempts.delete(hostId);
     this.connecting.delete(hostId);
-    this.sessions.get(hostId)?.close();
+    const session = this.sessions.get(hostId);
+    if (session) this.checkpoint([session]);
+    session?.close();
     this.sessions.delete(hostId);
   }
 
@@ -1558,6 +1578,9 @@ export class RemoteHostController {
     const pairings = [...this.pairing];
     const links = [...this.attempts.values(), ...this.recoveries.values(), ...pairings.flatMap(run => (run.link ? [run.link] : []))];
     const sessions = [...this.sessions.values()];
+    clearInterval(this.checkpointTimer);
+    this.checkpointTimer = undefined;
+    this.checkpoint(sessions);
     this.attempts.clear();
     this.recoveries.clear();
     this.connecting.clear();
@@ -1765,6 +1788,7 @@ export class RemoteHostController {
         // A session that is no longer this host's current one never writes its state over a newer one's.
         if (this.sessions.get(hostId) !== session) return;
         this.sessions.delete(hostId);
+        if (current()) this.checkpoint([session]);
         if (current()) this.setReading(hostId, this.held(hostId, reading));
       });
       try {
@@ -1782,6 +1806,10 @@ export class RemoteHostController {
       // Cleared only once the session is live: a sync refused for a revalidation keeps the host's last reading.
       this.readings.delete(hostId);
       published = true;
+      this.unsavedSeen.delete(host.pairingAlias);
+      if (host.carrier !== "local") this.checkpointTimer ??= setInterval(() => {
+        this.checkpoint(this.sessions.values());
+      }, 5 * 60_000).unref();
       // In the background: a recovery pass never delays or fails the session.
       void session.keepRelayRecovery();
       return { ok: true, session };

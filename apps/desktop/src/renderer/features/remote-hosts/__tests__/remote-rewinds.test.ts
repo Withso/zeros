@@ -106,7 +106,7 @@ it("sets up the box in which a sent message is changed as its computer takes it 
   await show(CHAT, false);
   expect([box().stageIntoContextGraph, typeof box().without?.files, h.takes.mock.calls.length]).toEqual([false, "function", 0]);
   await show(CHAT);
-  expect(box()).toMatchObject({ stageIntoContextGraph: true, discoverSkills: false, without: { commands: true, mentions: true } });
+  expect(box()).toMatchObject({ stageIntoContextGraph: true, discoverSkills: false, without: {}, offersCommand: expect.any(Function) });
   expect(box().without).not.toHaveProperty("files");
   // One that was added and taken out again leaves its computer. Those of the sent message stay with it, and so does one that a box holds.
   box().onAttachmentsRemoved!([file("att-edit-1"), file(`att-${FILE}`, { contextAttachmentId: undefined })]);

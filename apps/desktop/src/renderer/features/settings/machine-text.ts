@@ -13,7 +13,11 @@ const ago = new Intl.RelativeTimeFormat("en");
 export function lastSeen(at: string | null, online?: boolean) {
   if (online) return " · Online";
   if (!at) return "";
-  const minutes = Math.floor((Date.now() - Date.parse(at)) / 60_000), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
-  if (online === undefined && minutes * 60_000 < ONLINE_MS) return " · Online";
-  return " · Last seen " + (days ? ago.format(-days, "day") : hours ? ago.format(-hours, "hour") : ago.format(-Math.max(minutes, 1), "minute"));
+  return " · " + lastSeenText(Date.parse(at), online);
+}
+
+export function lastSeenText(at: number, online: boolean | undefined) {
+  const minutes = Math.max(0, Math.floor((Date.now() - at) / 60_000)), hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
+  if (online === undefined && minutes * 60_000 < ONLINE_MS) return "Online";
+  return "Last seen " + (days ? ago.format(-days, "day") : hours ? ago.format(-hours, "hour") : ago.format(-Math.max(minutes, 1), "minute"));
 }

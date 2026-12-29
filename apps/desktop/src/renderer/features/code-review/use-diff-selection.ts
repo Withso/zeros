@@ -86,7 +86,7 @@ const isSide = (column: DiffColumn): column is DiffSide => column === "additions
 const samePosition = (a: Position, b: Position) => a.line === b.line && a.character === b.character;
 const clamp = (value: number, from: number, to: number) => Math.min(Math.max(value, from), to);
 const sourceOf = (item: Item) => (item.type === "diff" ? item.fileDiff : item.file);
-const rowPoint = (row: HTMLElement) => ({
+export const rowPoint = (row: HTMLElement) => ({
   side: row.dataset.lineType === "change-deletion" || row.closest("[data-deletions]") ? ("deletions" as const) : ("additions" as const),
   line: Number(row.dataset.line),
 });
@@ -132,7 +132,7 @@ function within(root: HTMLElement, node: Node | null): boolean {
 }
 
 /** The viewer keeps what it unfolded, and the diff its editor changes, to itself. */
-function drawnDiff(instance: unknown, diff: FileDiffMetadata): { diff: FileDiffMetadata; unfolded: UnfoldedLines } {
+export function drawnDiff(instance: unknown, diff: FileDiffMetadata): { diff: FileDiffMetadata; unfolded: UnfoldedLines } {
   const drawn = instance as {
     options?: { expandUnchanged?: boolean };
     hunksRenderer?: { getExpandedHunksMap?(): UnfoldedLines };

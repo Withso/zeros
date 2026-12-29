@@ -19,13 +19,18 @@ export const AGENT_NOTICE_ACTION =
 export const AGENT_NOTICE_NEUTRAL_ACTION =
   "text-accent-text hover:bg-transparent hover:text-fg1 -mx-1.5 -mb-1";
 
-export type AgentNoticeTone = "accent" | "neutral";
+export type AgentNoticeTone = "accent" | "neutral" | "outline";
 
 export function agentNoticeAction(tone: AgentNoticeTone = "accent"): string {
-  return tone === "neutral" ? AGENT_NOTICE_NEUTRAL_ACTION : AGENT_NOTICE_ACTION;
+  return tone === "accent" ? AGENT_NOTICE_ACTION : AGENT_NOTICE_NEUTRAL_ACTION;
 }
 
-const NOTICE_TONE: Record<AgentNoticeTone, string> = { accent: "bg-accent-bg", neutral: "bg-bg2" };
+const NOTICE_TONE: Record<AgentNoticeTone, string> = {
+  accent: "bg-accent-bg",
+  neutral: "bg-bg2",
+  // The cards of a Bot's conversation: a thin border on the raised surface.
+  outline: "border-border1 bg-bg1-raised border",
+};
 
 /** Provider prose is plain text; only explicit web URLs become links. */
 export function AgentNoticeText({ message }: { message: string }) {
@@ -70,7 +75,7 @@ export function AgentNotice({
     <div
       role="status"
       data-agent-notice
-      data-tone={tone === "neutral" ? tone : undefined}
+      data-tone={tone === "accent" ? undefined : tone}
       {...props}
       className={cn(
         NOTICE_TONE[tone],
