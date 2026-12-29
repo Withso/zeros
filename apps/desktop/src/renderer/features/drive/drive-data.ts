@@ -6,7 +6,33 @@ import { driveFileFolder } from "./drive-model";
 
 type Data<K extends keyof DriveOperations> = DriveOperations[K][1];
 const entries = new KeyedAsyncCache<Data<"drives">>(1);
-const directories = new KeyedAsyncCache<Data<"folder">>(64);
+const directories = new KeyedAsyncCache<Data<"folder">>({
+  maxEntries: 64,
+  reconcile(previous, next) {
+    if (!previous) return next;
+    const old = new Map(previous.files.map((file) => [file.fileId, file]));
+    const files = next.files.map((file) => {
+      const last = old.get(file.fileId);
+      return last && last.versionId === file.versionId && last.path === file.path && last.versions === file.versions
+        ? last
+        : file;
+    });
+    if (
+      previous.after === next.after &&
+      files.length === previous.files.length &&
+      files.every((file, i) => previous.files[i] === file) &&
+      previous.folders.length === next.folders.length &&
+      next.folders.every(
+        ({ path, files }, i) => previous.folders[i].path === path && previous.folders[i].files === files,
+      )
+    )
+      return previous;
+    return { ...next, files };
+  },
+});
+export const peekFolder = (key: string) => directories.peekSnapshot(key);
+export const retryFolder = (key: string) =>
+  void directories.load(key, () => readFolder(key), { force: true }).catch(() => {});
 const searches = new KeyedAsyncCache<Data<"find">>(12);
 const bins = new KeyedAsyncCache<Data<"bin">>(8);
 const histories = new KeyedAsyncCache<Data<"history">>(16);

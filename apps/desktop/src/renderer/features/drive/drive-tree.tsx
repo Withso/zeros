@@ -1,4 +1,13 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  memo,
+  useReducer,
+  useLayoutEffect,
+  type MutableRefObject,
+  type RefObject,
+} from "react";
 import {
   FilePlus,
   FileText,
@@ -25,8 +34,9 @@ import { SIDEBAR_GROUP_HEADER_CLS } from "../../shell/sidebar-group-header";
 import { SIDEBAR_ROW_ACTION_CLS } from "../../shell/sidebar-repository-header";
 import { cn } from "../../shared/ui/cn";
 import { toast } from "../../shared/ui/primitives/elements";
-import { ItemMenu, RightClick, itemActions, DriveIcon, type DriveEntry, type Item, type Actions } from "./drive-list";
-import { folderKey, moreFiles, resolveFile, useFolder, useMatches } from "./drive-data";
+import { ItemMenu, itemActions, DriveIcon, type DriveEntry, type Item, type Actions } from "./drive-list";
+import { DriveRows, type ListItem } from "./drive-rows";
+import { peekFolder, retryFolder, folderKey, moreFiles, resolveFile, useFolder, useMatches } from "./drive-data";
 import { driveFileName } from "./drive-model";
 import { useDriveScroll, type Selection } from "./drive-navigation";
 const TREE_ROW =
@@ -71,6 +81,9 @@ function NameInput({ label, kind, onName }: { label: string; kind: string; onNam
       size="compact"
       ref={ref}
       readOnly={busy}
+      onBlur={() => {
+        if (!busy) void onName(null);
+      }}
       autoFocus
       defaultValue={label}
       aria-label="Name"
@@ -95,85 +108,182 @@ function NameInput({ label, kind, onName }: { label: string; kind: string; onNam
     />
   );
 }
-function rowKeys(event: KeyboardEvent<HTMLDivElement>, onOpen: () => void, onRename?: () => void) {
-  if (event.target !== event.currentTarget) return;
-  const row = event.currentTarget,
-    tree = row.closest('[role="tree"]');
-  const rows = Array.from(tree?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []);
-  const index = rows.indexOf(row);
-  const expanded = row.getAttribute("aria-expanded");
-  switch (event.key) {
-    case "ArrowUp":
-      rows[index - 1]?.focus();
-      break;
-    case "ArrowDown":
-      rows[index + 1]?.focus();
-      break;
-    case "ArrowRight":
-      if (expanded === "false") onOpen();
-      else if (expanded === "true") rows[index + 1]?.focus();
-      break;
-    case "ArrowLeft":
-      if (expanded === "true") onOpen();
-      else
-        rows
-          .slice(0, index)
-          .reverse()
-          .find((r) => Number(r.ariaLevel) < Number(row.ariaLevel))
-          ?.focus();
-      break;
-    case "Enter":
-    case " ":
-      onOpen();
-      break;
-    case "F2":
-      onRename?.();
-      break;
-    default:
-      return;
-  }
-  event.preventDefault();
-  event.stopPropagation();
+// Subscribe once per expanded branch, independently of which rows are on screen.
+function Branch({ id, path, update }: { id: string; path: string; update: () => void }) {
+  const { data, error } = useFolder(id, path);
+  useLayoutEffect(update, [data, error, update]);
+  return null;
 }
-function TreeRow({
-  tree,
-  depth,
-  icon,
-  label,
+
+interface Node extends ListItem {
+  depth: number;
+  label: string;
+  position: number;
+  siblings: number;
+  entry?: DriveEntry;
+  expanded?: boolean;
+  kind?: Naming["kind"];
+}
+
+function outline(tree: TreeProps, matches: ReturnType<typeof useMatches>["data"]) {
+  const rows: Node[] = [];
+  const branches: Item[] = [];
+  const filter = !!tree.query.trim();
+  const children = new Map<string, Map<string, Naming["kind"]>>();
+  for (const hit of matches?.hits ?? []) {
+    let path = "";
+    for (const part of hit.path.split("/")) {
+      const key = folderKey(hit.id, path);
+      const group = children.get(key) ?? new Map();
+      path = path ? path + "/" + part : part;
+      group.set(path, path === hit.path ? hit.kind : "folder");
+      children.set(key, group);
+    }
+  }
+  function visit(id: string, folder: string, depth: number) {
+    const key = folderKey(id, folder);
+    const found = children.get(key);
+    const { data, error } = peekFolder(key);
+    const naming = tree.naming?.id === id ? tree.naming : null;
+    const create = naming?.create && naming.path === folder;
+    const count = filter
+      ? (found?.size ?? 0)
+      : (data?.folders.length ?? 0) + (data?.files.length ?? 0) + Number(!!create);
+    let position = 0;
+    function add(path: string, kind: Naming["kind"], file?: Item["file"]) {
+      const key = folderKey(id, path);
+      const expanded = kind === "folder" ? (filter ? children.has(key) : tree.opened.has(key)) : undefined;
+      rows.push({
+        id,
+        path,
+        key,
+        file,
+        depth,
+        kind,
+        expanded,
+        label: driveFileName(path),
+        position: ++position,
+        siblings: count,
+        naming: !naming?.create && naming?.path === path,
+      });
+      if (expanded) visit(id, path, depth + 1);
+    }
+    if (filter) {
+      found?.forEach((kind, path) => add(path, kind));
+      return;
+    }
+    branches.push({ id, path: folder });
+    if (create)
+      rows.push({
+        id,
+        path: folder + "/",
+        key: key + "new",
+        depth,
+        kind: naming.kind,
+        naming: true,
+        label: naming.kind === "folder" ? "New folder" : "Untitled.md",
+        position: ++position,
+        siblings: count,
+      });
+    data?.folders.forEach(({ path }) => add(path, "folder"));
+    data?.files.forEach((file) => add(file.path, "file", file));
+    if (error || data?.after)
+      rows.push({
+        id,
+        path: folder,
+        key: key + "more",
+        depth,
+        label: error ? "Retry" : "Show more",
+        position: 0,
+        siblings: 0,
+        command: error
+          ? () => retryFolder(key)
+          : () => void moreFiles(id, folder).catch(() => toast.error("Couldn’t load files.")),
+      });
+  }
+  const roots = tree.entries.filter((entry) => !filter || children.has(folderKey(entry.id, "")));
+  roots.forEach((entry, i) => {
+    const id = entry.id,
+      key = folderKey(id, "");
+    const expanded = filter || tree.opened.has(key);
+    rows.push({
+      id,
+      key,
+      path: "",
+      entry,
+      label: entry.name,
+      depth: 0,
+      expanded,
+      position: i + 1,
+      siblings: roots.length,
+    });
+    if (expanded) visit(id, "", 1);
+  });
+  return { rows, branches };
+}
+
+const TreeRow = memo(function TreeRow({
   id,
   path,
+  file,
+  entry,
+  kind,
+  depth,
+  label,
+  position,
+  siblings,
   expanded,
-  onOpen,
-  item,
   naming,
+  selected,
   first,
-}: {
-  tree: TreeProps;
-  depth: number;
-  icon: ReactNode;
-  label: string;
-  id: string;
-  path: string;
-  expanded?: boolean;
-  onOpen: () => void;
-  item?: Item;
-  naming?: boolean;
-  first?: boolean;
+  query,
+  tree,
+}: Omit<Node, "key"> & {
+  selected: boolean;
+  first: boolean;
+  query: string;
+  tree: MutableRefObject<TreeProps>;
 }) {
-  const items = item && itemActions(item, tree.actions);
-  const selected = tree.selection.id === id && (tree.selection.file?.path ?? tree.selection.folder) === path;
-  const row = (
+  const item = { id, path, file };
+  const actions = tree.current.actions;
+  const items = path && !query && !naming ? itemActions(item, actions) : undefined;
+  const open = async () => {
+    if (naming) return;
+    if (!query && expanded !== undefined) return tree.current.onToggle(id, path, !expanded);
+    if (query && kind === "file") {
+      const match = await resolveFile(id, path).catch(() => undefined);
+      if (tree.current.query.trim() !== query) return;
+      if (!match) return toast.error("Couldn’t open this file.");
+      item.file = match;
+    }
+    actions.open(item);
+  };
+  return (
     <div
       role="treeitem"
       aria-level={depth + 1}
       aria-expanded={expanded}
       aria-selected={selected}
+      aria-posinset={position}
+      aria-setsize={siblings}
       tabIndex={selected || first ? 0 : -1}
       data-selected={selected ? "" : undefined}
       data-tree-row={path || id}
       className={TREE_ROW}
-      onClick={naming ? undefined : onOpen}
-      onKeyDown={(e) => rowKeys(e, onOpen, items?.find((i) => i.label === "Rename")?.run)}
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "F2") items?.find((i) => i.label === "Rename")?.run();
+        else if (
+          event.key === "Enter" ||
+          event.key === " " ||
+          (!query && ((event.key === "ArrowRight" && expanded === false) || (event.key === "ArrowLeft" && expanded)))
+        )
+          void open();
+        else return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
     >
       {Array.from({ length: depth }, (_, level) => (
         <span key={level} className="flex w-4 shrink-0 justify-center self-stretch" aria-hidden>
@@ -181,16 +291,28 @@ function TreeRow({
         </span>
       ))}
       <span className="inline-flex size-4 shrink-0 items-center justify-center" aria-hidden>
-        {icon}
+        {entry ? (
+          <DriveIcon entry={entry} />
+        ) : kind === "folder" ? (
+          expanded ? (
+            <FolderOpen size={14} />
+          ) : (
+            <Folder size={14} />
+          )
+        ) : naming ? (
+          <FileText size={14} />
+        ) : (
+          <FileTypeIcon name={path} size={14} />
+        )}
       </span>
       {naming ? (
-        <NameInput label={label} kind={tree.naming!.kind} onName={tree.onName} />
+        <NameInput label={label} kind={kind!} onName={(name) => tree.current.onName(name)} />
       ) : (
         <span className="ml-2 min-w-0 flex-1 truncate">
-          <Hit text={label} query={tree.query} />
+          <Hit text={label} query={query} />
         </span>
       )}
-      {items && !naming ? (
+      {items ? (
         <span
           className="flex shrink-0 opacity-0 group-hover/tree-row:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100"
           onClick={(e) => e.stopPropagation()}
@@ -200,134 +322,60 @@ function TreeRow({
       ) : null}
     </div>
   );
-  return items && !naming ? <RightClick items={items}>{row}</RightClick> : row;
-}
-function Branch({ tree, id, folder, depth }: { tree: TreeProps; id: string; folder: string; depth: number }) {
-  const { data, error, refresh } = useFolder(id, folder);
-  const naming = tree.naming?.id === id ? tree.naming : null;
-  const editing = (path: string) => !naming?.create && naming?.path === path;
-  const create = naming?.create && naming.path === folder;
-  return (
-    <>
-      {create ? (
-        <TreeRow
-          tree={tree}
-          depth={depth}
-          icon={naming.kind === "folder" ? <Folder size={14} /> : <FileText size={14} />}
-          id={id}
-          path={folder + "/"}
-          label={naming.kind === "folder" ? "New folder" : "Untitled.txt"}
-          naming
-          onOpen={() => {}}
-        />
-      ) : null}
-      {error ? (
-        <Button variant="ghost" onClick={refresh}>
-          Retry
-        </Button>
-      ) : null}
-      {data?.folders.map(({ path }) => {
-        const open = tree.opened.has(folderKey(id, path));
-        return (
-          <div role="group" key={path}>
-            <TreeRow
-              tree={tree}
-              depth={depth}
-              id={id}
-              path={path}
-              label={driveFileName(path)}
-              expanded={open}
-              naming={editing(path)}
-              item={{ id, path }}
-              icon={open ? <FolderOpen size={14} /> : <Folder size={14} />}
-              onOpen={() => tree.onToggle(id, path, !open)}
-            />
-            {open ? <Branch tree={tree} id={id} folder={path} depth={depth + 1} /> : null}
-          </div>
-        );
-      })}
-      {data?.files.map((file) => {
-        const item = { id, path: file.path, file };
-        return (
-          <TreeRow
-            key={file.fileId}
-            tree={tree}
-            depth={depth}
-            id={id}
-            path={file.path}
-            label={driveFileName(file.path)}
-            item={item}
-            naming={editing(file.path)}
-            icon={<FileTypeIcon name={file.path} size={14} />}
-            onOpen={() => tree.actions.open(item)}
-          />
-        );
-      })}
-      {data?.after ? (
-        <Button
-          variant="ghost"
-          onClick={() => void moreFiles(id, folder).catch(() => toast.error("Couldn’t load files."))}
-        >
-          Show more
-        </Button>
-      ) : null}
-    </>
-  );
-}
-function Matches({ tree }: { tree: TreeProps }) {
-  const { data, error, refresh } = useMatches(tree.query.trim());
-  if (error) return <Button onClick={refresh}>Retry</Button>;
-  if (!data) return null;
-  if (!data.hits.length)
+});
+function Outline({ tree, scroll }: { tree: TreeProps; scroll: RefObject<HTMLDivElement> }) {
+  const query = tree.query.trim();
+  const { data, error, refresh } = useMatches(query);
+  const [, update] = useReducer((n) => n + 1, 0);
+  const latest = useRef(tree);
+  latest.current = tree;
+  if (error)
+    return (
+      <div className="text-fg2 text-xs">
+        Couldn’t find files. <Button onClick={refresh}>Retry</Button>
+      </div>
+    );
+  if (query && data && !data.hits.length)
     return (
       <p role="status" className="text-fg3 m-0 px-2 pt-1 text-xs">
-        No names match “{tree.query}”.
+        No names match “{query}”.
       </p>
     );
+  const { rows, branches } = outline(tree, data);
   return (
     <>
-      {tree.entries.map((entry) => {
-        const { id } = entry;
-        const hits = data.hits.filter((hit) => hit.id === id);
-        if (!hits.length) return null;
-        return (
-          <div key={id} role="group">
+      {branches.map(({ id, path }) => (
+        <Branch key={folderKey(id, path)} id={id} path={path} update={update} />
+      ))}
+      <DriveRows scroll={scroll} rows={rows} size={28} actions={tree.actions} search={!!query}>
+        {({ key, command, ...row }, index) =>
+          command ? (
+            <div className="text-fg2 flex h-7 items-center text-xs">
+              {row.label === "Retry" ? "Couldn’t load folder." : null}
+              <Button size="compact" variant="ghost" onClick={command}>
+                {row.label}
+              </Button>
+            </div>
+          ) : (
             <TreeRow
-              first
-              tree={tree}
-              id={id}
-              path=""
-              label={entry.name}
-              depth={0}
-              icon={<DriveIcon entry={entry} />}
-              onOpen={() => tree.actions.open({ id, path: "" })}
+              key={key}
+              {...row}
+              first={!index}
+              query={query}
+              tree={latest}
+              selected={
+                tree.selection.id === row.id && (tree.selection.file?.path ?? tree.selection.folder) === row.path
+              }
             />
-            {hits.map(({ path, kind }) => (
-              <TreeRow
-                key={path}
-                tree={tree}
-                depth={1}
-                id={id}
-                path={path}
-                label={path}
-                icon={kind === "folder" ? <Folder size={14} /> : <FileTypeIcon name={path} size={14} />}
-                onOpen={async () => {
-                  if (kind === "folder") return tree.actions.open({ id, path });
-                  const file = await resolveFile(id, path).catch(() => undefined);
-                  if (file) tree.actions.open({ id, path, file });
-                  else toast.error("Couldn’t open this file.");
-                }}
-              />
-            ))}
-          </div>
-        );
-      })}
-      {data.more ? <span className="text-fg3 px-2 text-xs">And more…</span> : null}
+          )
+        }
+      </DriveRows>
+      {data?.more && <span className="text-fg3 px-2 text-xs">And more…</span>}
     </>
   );
 }
 export function DriveTree(tree: TreeProps) {
-  const { entries, query, onQuery, onBin, onCreate } = tree;
+  const { query, onQuery, onBin, onCreate } = tree;
   const scroll = useDriveScroll("tree");
   return (
     <Surface
@@ -403,29 +451,7 @@ export function DriveTree(tree: TreeProps) {
       </div>
       <div role="tree" aria-label="All drives" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" ref={scroll}>
         <div>
-          {query.trim() ? (
-            <Matches tree={tree} />
-          ) : (
-            entries.map((entry, i) => {
-              const open = tree.opened.has(folderKey(entry.id, ""));
-              return (
-                <div key={entry.id} role="group">
-                  <TreeRow
-                    tree={tree}
-                    id={entry.id}
-                    path=""
-                    label={entry.name}
-                    depth={0}
-                    expanded={open}
-                    first={!i}
-                    icon={<DriveIcon entry={entry} />}
-                    onOpen={() => tree.onToggle(entry.id, "", !open)}
-                  />
-                  {open ? <Branch tree={tree} id={entry.id} folder="" depth={1} /> : null}
-                </div>
-              );
-            })
-          )}
+          <Outline tree={tree} scroll={scroll} />
         </div>
       </div>
     </Surface>

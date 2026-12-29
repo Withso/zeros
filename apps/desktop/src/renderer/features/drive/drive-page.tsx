@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { HardDrive } from "lucide-react";
 import { drive, type DriveSource, type DriveUpload } from "../../platform/drive";
@@ -230,6 +230,15 @@ function LocalDrives({
       );
     },
   };
+  const actions = useMemo<Actions>(
+    () => ({
+      open: (item, history) => handlers.current!.open(item, history),
+      rename: (item) => handlers.current!.rename(item),
+      download: (item) => handlers.current!.download(item),
+      remove: (item) => handlers.current!.remove(item),
+    }),
+    [],
+  );
   async function upload(id: string, folder: string, sources: DriveSource[]) {
     const answer = await drive.upload({ id, folder, sources });
     if (!answer.available) {
@@ -244,7 +253,12 @@ function LocalDrives({
     refreshDrive();
   }
   const parts: { label: string; onOpen?: () => void }[] = [{ label: "Drive", onOpen: () => go(null) }];
-  if (error && !data) return <Button onClick={refresh}>Retry</Button>;
+  if (error && !data)
+    return (
+      <div className="text-fg2 p-2 text-xs">
+        Couldn’t load drives. <Button onClick={refresh}>Retry</Button>
+      </div>
+    );
   if (!selection || !entry)
     return (
       <>

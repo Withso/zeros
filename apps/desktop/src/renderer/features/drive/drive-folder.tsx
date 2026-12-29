@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { memo, useState } from "react";
 import { Folder, HardDrive, Upload } from "lucide-react";
 import { drive, type DriveFile } from "../../platform/drive";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
@@ -15,10 +15,77 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { FileTypeIcon } from "../agent/composer-editor/file-type-icon";
 import { formatCompactAge } from "../agent/format-age";
 import { folderKey, loadMoreDriveBin, moreFiles, refreshDrive, useDriveBin, useFolder, warmFolder } from "./drive-data";
-import { ROW, RightClick, ItemMenu, itemActions, belongsTo, type DriveEntry, type Actions } from "./drive-list";
+import { ROW, ItemMenu, itemActions, belongsTo, type DriveEntry, type Actions } from "./drive-list";
 import { deletionTitle, driveFileName, driveFileFolder, driveSize, fileCount, groupDriveBin } from "./drive-model";
+import { DriveRows } from "./drive-rows";
 import { useDriveScroll } from "./drive-navigation";
 
+const FolderRow = memo(function FolderRow({
+  id,
+  path,
+  detail,
+  file,
+  index,
+  count,
+  actions,
+}: {
+  id: string;
+  path: string;
+  detail: string;
+  file?: DriveFile;
+  index: number;
+  count: number;
+  actions: Actions;
+}) {
+  const item = { id, path, file },
+    name = driveFileName(path),
+    items = itemActions(item, actions);
+  const warm = () => {
+    if (!file) warmFolder(id, path);
+  };
+  return (
+    <div
+      role="listitem"
+      aria-posinset={index + 1}
+      aria-setsize={count}
+      tabIndex={0}
+      className={ROW}
+      data-drive-item={path}
+      onPointerEnter={warm}
+      onFocus={warm}
+      onClick={() => actions.open(item)}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          actions.open(item);
+        }
+        if (event.key === "F2") {
+          event.preventDefault();
+          items.find((i) => i.label === "Rename")?.run();
+        }
+      }}
+    >
+      {file ? (
+        <FileTypeIcon name={file.path} size={14} />
+      ) : (
+        <Folder className="text-fg2 size-3.5 shrink-0" aria-hidden />
+      )}
+      <span className="text-fg1 min-w-0 truncate text-sm">{name}</span>
+      <span className="text-fg2 relative ml-auto flex shrink-0 items-center justify-end text-xs tabular-nums">
+        <span className="group-focus-within/drive-row:opacity-0 group-hover/drive-row:opacity-0 group-has-[[data-state=open]]/drive-row:opacity-0">
+          {detail}
+        </span>
+        <span
+          className="absolute -right-1 flex opacity-0 group-focus-within/drive-row:opacity-100 group-hover/drive-row:opacity-100 has-[[data-state=open]]:opacity-100"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <ItemMenu name={name} items={items} />
+        </span>
+      </span>
+    </div>
+  );
+});
 export function FolderContents({
   entry,
   folder,
@@ -33,52 +100,12 @@ export function FolderContents({
   const { id } = entry;
   const { data, error, refresh } = useFolder(id, folder);
   const ref = useDriveScroll(folderKey(id, folder));
-  const row = (path: string, icon: ReactNode, detail: string, file?: DriveFile) => {
-    const item = { id, path, file },
-      name = driveFileName(path),
-      items = itemActions(item, actions);
-    const warm = () => {
-      if (!file) warmFolder(id, path);
-    };
-    return (
-      <RightClick key={path} items={items}>
-        <div
-          role="button"
-          tabIndex={0}
-          className={ROW}
-          data-drive-item={path}
-          onPointerEnter={warm}
-          onFocus={warm}
-          onClick={() => actions.open(item)}
-          onKeyDown={(event) => {
-            if (event.target !== event.currentTarget) return;
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              actions.open(item);
-            }
-            if (event.key === "F2") {
-              event.preventDefault();
-              items.find((i) => i.label === "Rename")?.run();
-            }
-          }}
-        >
-          {icon}
-          <span className="text-fg1 min-w-0 truncate text-sm">{name}</span>
-          <span className="text-fg2 relative ml-auto flex shrink-0 items-center justify-end text-xs tabular-nums">
-            <span className="group-focus-within/drive-row:opacity-0 group-hover/drive-row:opacity-0 group-has-[[data-state=open]]/drive-row:opacity-0">
-              {detail}
-            </span>
-            <span
-              className="absolute -right-1 flex opacity-0 group-focus-within/drive-row:opacity-100 group-hover/drive-row:opacity-100 has-[[data-state=open]]:opacity-100"
-              onClick={(event) => event.stopPropagation()}
-            >
-              <ItemMenu name={name} items={items} />
-            </span>
-          </span>
-        </div>
-      </RightClick>
-    );
-  };
+  const rows = data
+    ? [
+        ...data.folders.map(({ path, files }) => ({ id, path, key: path, detail: fileCount(files), file: undefined })),
+        ...data.files.map((file) => ({ id, path: file.path, key: file.path, detail: driveSize(file.bytes), file })),
+      ]
+    : [];
   return (
     <div
       className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2"
@@ -87,13 +114,27 @@ export function FolderContents({
       aria-busy={!data && !error}
     >
       <div>
-        {error ? <Button onClick={refresh}>Retry</Button> : null}
-        {data?.folders.map(({ path, files }) =>
-          row(path, <Folder className="text-fg2 size-3.5 shrink-0" aria-hidden />, fileCount(files)),
-        )}
-        {data?.files.map((file) =>
-          row(file.path, <FileTypeIcon name={file.path} size={14} />, driveSize(file.bytes), file),
-        )}
+        {error ? (
+          <div className="text-fg2 text-xs">
+            Couldn’t load this folder. <Button onClick={refresh}>Retry</Button>
+          </div>
+        ) : null}
+        <div role="list" aria-label="Files">
+          <DriveRows scroll={ref} rows={rows} size={36} actions={actions}>
+            {({ id, path, detail, file, key }, index) => (
+              <FolderRow
+                key={key}
+                id={id}
+                path={path}
+                detail={detail}
+                file={file}
+                index={index}
+                count={rows.length}
+                actions={actions}
+              />
+            )}
+          </DriveRows>
+        </div>
         {data?.after ? (
           <Button
             variant="ghost"
@@ -148,7 +189,11 @@ export function DriveBin({ entry, onClose }: { entry: DriveEntry; onClose: () =>
         </DialogHeader>
         <DialogBody>
           <div className="-mx-2 flex flex-col">
-            {error ? <Button onClick={refresh}>Retry</Button> : null}
+            {error ? (
+              <div className="text-fg2 text-xs">
+                Couldn’t load deleted files. <Button onClick={refresh}>Retry</Button>
+              </div>
+            ) : null}
             {data && !data.files.length ? <span className="text-fg3 px-2 text-xs">No deleted files</span> : null}
             {groupDriveBin(data?.files ?? []).map((group) => {
               const file = group.files[0]!;

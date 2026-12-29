@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Bot,
   Building2,
@@ -19,12 +19,6 @@ import { formatCompactAge } from "../agent/format-age";
 import { driveSize, fileCount } from "./drive-model";
 import { RepositoryIcon } from "../repositories/repository-icon";
 import { cn } from "../../shared/ui/cn";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuTrigger,
-} from "../../shared/ui/primitives/context-menu";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -101,8 +95,21 @@ export function ItemMenu({
   items: ReturnType<typeof itemActions>;
   className?: string;
 }) {
+  const [open, setOpen] = useState(false);
+  if (!open)
+    return (
+      <IconButton
+        size="compact"
+        className={className}
+        label={`Actions for ${name}`}
+        aria-haspopup="menu"
+        onClick={() => setOpen(true)}
+      >
+        <MoreHorizontal />
+      </IconButton>
+    );
   return (
-    <DropdownMenu modal={false}>
+    <DropdownMenu modal={false} open onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <IconButton size="compact" className={className} label={`Actions for ${name}`}>
           <MoreHorizontal />
@@ -117,22 +124,6 @@ export function ItemMenu({
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
-  );
-}
-
-export function RightClick({ items, children: row }: { items: ReturnType<typeof itemActions>; children: ReactNode }) {
-  return (
-    <ContextMenu modal={false}>
-      <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
-      <ContextMenuContent onCloseAutoFocus={(event) => event.preventDefault()}>
-        {items.map(({ label, icon: Icon, run, destructive }) => (
-          <ContextMenuItem key={label} onSelect={run} variant={destructive ? "destructive" : undefined}>
-            <Icon />
-            {label}
-          </ContextMenuItem>
-        ))}
-      </ContextMenuContent>
-    </ContextMenu>
   );
 }
 
