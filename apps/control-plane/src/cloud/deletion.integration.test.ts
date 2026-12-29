@@ -117,6 +117,38 @@ suite("v2 account and organization deletion", () => {
     }
   });
 
+  it.each(["the request", "the final erasure"])("takes the account's unsent text out of a workspace that others keep, with %s", async by => {
+    configureCloudTeamOwnership(pool, true);
+    const other = await user();
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [org, other.id]);
+    const id = await workspace(other.id);
+    await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [id]);
+    await pool.query("INSERT INTO cloud_v2_prompt_chats(workspace_id,chat_id,next_sequence) VALUES($1,'chat',2)", [id]);
+    const slept = () => pool.query(`INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload,payload_bytes,receipt,
+        state,cancel_requested,cancel_cause,terminal_at)
+      SELECT $1,person::text,'chat',person,n,0,0,repeat('a',64),'{"text":"Private"}',18,'{}','cancelled',true,'idle_stop',now() FROM unnest($2::uuid[]) WITH ORDINALITY AS p(person,n)
+      ON CONFLICT(workspace_id,user_message_id) DO UPDATE SET payload=EXCLUDED.payload,payload_bytes=EXCLUDED.payload_bytes`, [id, [actor.id, other.id]]);
+    const left = async () => (await pool.query("SELECT creator_user_id AS who,payload_bytes AS bytes FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND payload IS NOT NULL", [id])).rows;
+    await slept();
+    expect(await left()).toHaveLength(2);
+    expect((await request("/v1/account/deletion", "POST", "DELETE MY ACCOUNT")).status).toBe(202);
+    if (by === "the final erasure") {
+      // Asked for before the request itself took it.
+      await slept();
+      const processor = new DeletionLifecycleProcessor(pool, { logger: { warn() {}, error() {} } });
+      for (let n = 0; n < 4; n++) {
+        await pool.query(`UPDATE deletion_requests SET requested_at=now()-interval '31 days',purge_after=now()-interval '1 day',
+          next_attempt_at=now(),lease_expires_at=NULL,lease_owner=NULL WHERE target_user_id=$1`, [actor.id]);
+        await processor.tick(10);
+        await pool.query(`UPDATE workos_command_outbox SET state='succeeded',completed_at=now(),updated_at=now(),lease_owner=NULL,lease_expires_at=NULL
+          WHERE user_id=$1 AND state IN ('queued','processing')`, [actor.id]);
+      }
+      expect((await pool.query("SELECT auth_status FROM users WHERE id=$1", [actor.id])).rows[0].auth_status).toBe("deleted");
+    }
+    expect(await left()).toEqual([{ who: other.id, bytes: 18 }]);
+    expect(await state(id)).toBe("running");
+  });
+
   it("retires the account's VM when WorkOS deletes its identity", async () => {
     const id = await workspace(), token = await store.rotateWorkerToken(id);
     const response = await applyWorkOSIdentityEvent(pool, {

@@ -1,5 +1,15 @@
 import type { Tx } from "../db.js";
 
+/** The text of the account's ended messages goes from every workspace, also from those that others keep: what no agent got
+ * is the account's alone. The messages in a chat stay, as everything in a shared workspace does. */
+export async function erasePromptTexts(tx: Tx, userId: string): Promise<void> {
+  // Workspaces first, in id order, as every writer of these rows does.
+  await tx.query(`WITH workspaces AS MATERIALIZED (SELECT id FROM cloud_v2_workspaces WHERE id IN (SELECT workspace_id FROM cloud_v2_prompt_outbox
+      WHERE creator_user_id=$1 AND payload IS NOT NULL AND terminal_at IS NOT NULL) ORDER BY id FOR UPDATE)
+    UPDATE cloud_v2_prompt_outbox p SET payload=NULL,payload_bytes=0 FROM workspaces w
+    WHERE p.workspace_id=w.id AND p.creator_user_id=$1 AND p.payload IS NOT NULL AND p.terminal_at IS NOT NULL`, [userId]);
+}
+
 /** Retain resource rows until the provider has confirmed deletion. */
 export async function scheduleCloudDeletion(
   tx: Tx,
@@ -54,4 +64,5 @@ export async function scheduleCloudDeletion(
          AND ($2::uuid IS NULL OR creator_user_id=$2 OR private_owner_user_id=$2))`,
     [organizationId, userId],
   );
+  if (userId) await erasePromptTexts(tx, userId);
 }

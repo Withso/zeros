@@ -840,6 +840,166 @@ suite("durable cloud prompt delivery", () => {
     expect((await pull()).prompts[0]?.payload.chatId).toBe("another-chat");
   });
 
+  describe("the text of a message that never reached an agent", () => {
+    const send = async (text: string, extra: object = {}) => {
+      const input = prompt(randomUUID(), { prompt: [{ type: "text", text }], ...extra });
+      expect((await submit(input)).status).toBe(201);
+      return input;
+    };
+    /** An agent has the next message, up to `outcome`. */
+    const reach = async (outcome?: "completed") => {
+      const item = await inbox(), sent = { userMessageId: item.receipt.userMessageId, dispatchId: randomUUID() };
+      expect((await worker("begin", { ...sent, deliveryId: item.deliveryId })).status).toBe(200);
+      if (outcome) expect((await worker("outcome", { ...sent, state: outcome })).status).toBe(200);
+    };
+    /** The machine's own stop after 12 hours without a person, and a later wake. */
+    const sleepAndWake = async () => {
+      await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '13 hours',machine_person_activity_at=NULL WHERE id=$1", [workspace.id]);
+      await store.stopIdle(workspace.id, new Date(Date.now() - 60_000));
+      expect((await store.get(workspace.id, creator)).state).toBe("stopping");
+      await store.transition(workspace.id, ["stopping"], "stopped");
+      await store.transition(workspace.id, ["stopped"], "starting");
+      token = await store.rotateWorkerToken(workspace.id); boot = randomUUID();
+      await store.acceptWorkerHello(token, boot);
+      expect((await pull()).prompts).toEqual([]);
+    };
+    const pass = (days: number) => pool.query(`UPDATE cloud_v2_prompt_outbox SET terminal_at=terminal_at-make_interval(days=>$2),
+      begun_at=begun_at-make_interval(days=>$2) WHERE workspace_id=$1`, [workspace.id, days]);
+    /** What is left once old text went, by the regular clean-up or as another message comes in. */
+    const texts = async (by: "the clean-up" | "a new message" = "the clean-up") => {
+      if (by === "the clean-up") await store.prompts.prune();
+      else {
+        await send("New", { chatId: "new-chat" });
+        await pool.query("DELETE FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id='new-chat'", [workspace.id]);
+      }
+      return stored();
+    };
+    const stored = async () => (await pool.query<{ text: string }>(`SELECT payload#>>'{prompt,0,text}' AS text FROM cloud_v2_prompt_outbox
+      WHERE workspace_id=$1 AND payload IS NOT NULL ORDER BY chat_id,sequence`, [workspace.id])).rows.map(row => row.text);
+
+    it.each(["the clean-up", "a new message"] as const)("stays for 45 days, and a retry never sends it again (%s)", async by => {
+      const slept = await send("Slept");
+      await send("Refused", { chatId: "refused-chat" });
+      const refused = (await pull()).prompts.find(item => item.payload.chatId === "refused-chat")!;
+      expect((await worker("outcome", { userMessageId: refused.receipt.userMessageId, deliveryId: refused.deliveryId, state: "failed" })).status).toBe(200);
+      await sleepAndWake();
+      await pass(8);
+      expect(await texts(by)).toEqual(["Slept", "Refused"]);
+      await pass(36);
+      expect(await texts(by)).toEqual(["Slept", "Refused"]);
+      expect((await (await status()).json()).items).toMatchObject([{ state: "cancelled", payload: slept }]);
+      for (const last of [false, true]) {
+        const again = await submit(slept);
+        expect(again.status).toBe(200);
+        expect(await again.json()).toMatchObject({ receipt: { userMessageId: slept.userMessageId, sequence: "1" } });
+        expect((await submit({ ...slept, model: "changed" })).status).toBe(409);
+        expect((await pull()).prompts).toEqual([]);
+        if (last) break;
+        await pass(2);
+        expect(await texts(by)).toEqual([]);
+      }
+    });
+
+    it.each(["the clean-up", "a new message"] as const)("goes after 7 days when an agent had the message or a person stopped it (%s)", async by => {
+      await send("Stopped"); await stop();
+      await send("Answered", { chatId: "answered-chat" }); await reach("completed");
+      await send("Cut off", { chatId: "cut-chat" }); await reach();
+      await sleepAndWake();
+      await send("Woke again", { chatId: "waiting-chat" });
+      await pass(6);
+      expect(await texts(by)).toEqual(["Answered", "Cut off", "Stopped", "Woke again"]);
+      await pass(2);
+      expect(await texts(by)).toEqual(["Woke again"]);
+    });
+
+    it.each(["the clean-up", "a new message"] as const)("goes 7 days after the chat went on, and never later than after 45 (%s)", async by => {
+      await send("Before"); await reach("completed");
+      await send("Day 30"); await send("Day 42", { chatId: "other-chat" }); await send("Never", { chatId: "quiet-chat" });
+      await sleepAndWake();
+      await pass(30);
+      expect(await texts(by)).toEqual(["Day 30", "Day 42", "Never"]);
+      await send("Goes on"); await reach("completed");
+      await pass(6);
+      expect(await texts(by)).toEqual(["Day 30", "Goes on", "Day 42", "Never"]);
+      await pass(2);
+      expect(await texts(by)).toEqual(["Day 42", "Never"]);
+      await pass(4);
+      await send("Goes on late", { chatId: "other-chat" }); await reach("completed");
+      await pass(2);
+      expect(await texts(by)).toEqual(["Day 42", "Goes on late", "Never"]);
+      await pass(2);
+      expect(await texts(by)).toEqual(["Goes on late"]);
+    });
+
+    it("goes 7 days after its end when the chat had gone on before", async () => {
+      // The queue's order doesn't let a later message overtake a waiting one, so this one is marked by hand.
+      await send("Waited"); const later = await send("Overtook");
+      await pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',begun_at=now(),terminal_at=now() WHERE user_message_id=$1", [later.userMessageId]);
+      await pass(3);
+      await sleepAndWake();
+      await pass(6);
+      expect(await texts()).toEqual(["Waited"]);
+      await pass(2);
+      expect(await texts()).toEqual([]);
+    });
+
+    it("is kept by no other unsent message of the chat, and ended by none", async () => {
+      await send("First"); await sleepAndWake();
+      await pass(20);
+      await send("Second"); await sleepAndWake();
+      await pass(24);
+      expect(await texts()).toEqual(["First", "Second"]);
+      await pass(2);
+      expect(await texts()).toEqual(["Second"]);
+      await pass(18);
+      expect(await texts()).toEqual(["Second"]);
+      await pass(2);
+      expect(await texts()).toEqual([]);
+    });
+
+    it("goes last when there is too much text, the oldest first", async () => {
+      const long = (name: string) => name.padEnd(1000, ".");
+      const size = Buffer.byteLength(JSON.stringify(prompt(randomUUID(), { prompt: [{ type: "text", text: long("") }] })));
+      // Twice the limit holds three of them and a bit.
+      const outbox = new CloudV2PromptOutbox(pool, { ...CLOUD_V2_PROMPT_LIMITS, bytes: Math.ceil(size * 1.6) });
+      const fill = (name: string) => outbox.enqueue(workspace.id, creator, prompt(randomUUID(), { chatId: name, prompt: [{ type: "text", text: long(name) }] }) as never);
+      const kept = async () => (await stored()).map(text => text.replaceAll(".", ""));
+      await fill("a-oldest"); await sleepAndWake(); await pass(1);
+      await fill("b-newer"); await sleepAndWake(); await pass(1);
+      await fill("c-answered"); await reach("completed");
+      expect(await kept()).toEqual(["a-oldest", "b-newer", "c-answered"]);
+      await fill("d-third");
+      expect(await kept()).toEqual(["a-oldest", "b-newer", "d-third"]);
+      await sleepAndWake(); await pass(1);
+      await fill("e-fourth");
+      expect(await kept()).toEqual(["b-newer", "d-third", "e-fourth"]);
+      expect((await pull()).prompts.map(item => item.payload.chatId)).toEqual(["e-fourth"]);
+    });
+
+    it("never keeps the clean-up from what may go", async () => {
+      await send("Unsent"); await sleepAndWake();
+      await send("Answered", { chatId: "answered-chat" }); await reach("completed");
+      // More than one round holds, all older than the answered one. Without the triggers, which would take seconds.
+      await pool.query(`BEGIN; SET LOCAL session_replication_role=replica;
+        INSERT INTO cloud_v2_prompt_outbox(workspace_id,user_message_id,chat_id,creator_user_id,sequence,epoch,access_epoch,payload_hash,payload,payload_bytes,receipt,state,terminal_at)
+        SELECT workspace_id,'unsent-'||n,chat_id,creator_user_id,sequence+n,epoch,access_epoch,payload_hash,payload,payload_bytes,receipt,state,terminal_at-interval '1 day'
+        FROM cloud_v2_prompt_outbox, generate_series(1,1000) n WHERE workspace_id='${workspace.id}' AND state='cancelled'; COMMIT`);
+      await pass(8);
+      const left = await texts();
+      expect(left).toHaveLength(1001);
+      expect(left).not.toContain("Answered");
+    });
+
+    it("goes at once with its chat and with its workspace", async () => {
+      await send("Its chat"); await send("Its workspace", { chatId: "other-chat" });
+      await sleepAndWake();
+      await store.writeHistory(workspace.id, { chatDeletions: ["native-chat"] });
+      expect(await stored()).toEqual(["Its workspace"]);
+      await store.revoke(workspace.id, true);
+      expect((await pool.query("SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rowCount).toBe(0);
+    });
+  });
+
   it("names a failed start's cancellation only to a reader that opted in, and never a Stop's", async () => {
     const stopped = prompt(); expect((await submit(stopped)).status).toBe(201);
     await stop();
