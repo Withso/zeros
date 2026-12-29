@@ -1,3 +1,4 @@
+import type { LocalMessageNote } from "@zeros/protocol/agent-messages";
 import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
 import type { SessionsActions } from "./sessions-context";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
@@ -42,7 +43,7 @@ export class AuthPromptRecovery {
 }
 
 /** Written by Zeros about a failed check. Only Auto-fix sends it, and it asks before every send whether it still counts. */
-export const isAutoFixNote = (message: AgentMessage | undefined): message is AgentTextMessage =>
+export const isAutoFixNote = (message: AgentMessage | undefined): message is AgentTextMessage & { localNote: LocalMessageNote } =>
   message?.kind === "text" && message.localNote?.event === "check";
 /** In the middle of a turn, the message that opened the turn stays the one to send again. */
 const joinedAsNote = (message: AgentTextMessage): boolean => isAutoFixNote(message) && !!message.steeredTurnId;

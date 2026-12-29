@@ -77,7 +77,7 @@ function fill(id: string, word: string) {
     VALUES (?, 'r', 'send', 'h', 'done', ?, 1, 1)`).run(id, JSON.stringify({ text: word }));
   db.prepare(`INSERT INTO local_orchestration_message_origins (chat_id, message_id, origin_kind, sender_chat_id, created_at) VALUES (?, 'm', 'agent', 'other', 1)`).run(id);
   recordHumanStop(id);
-  db.prepare("INSERT INTO pr_auto_fix (pull_request, workspace_id, chat_id, branch, tries, person_wrote, switched_on_at) VALUES (?, 'ws', ?, 'b', 0, 0, 1)").run(`o/r#${id}`, id);
+  db.prepare("INSERT INTO pr_auto_fix (pull_request, workspace_id, chat_id, branch, tries, told_checks, switched_on_at) VALUES (?, 'ws', ?, 'b', 0, '[]', 1)").run(`o/r#${id}`, id);
   upsertLocalFollow({ followerChatId: "watcher", targetChatId: id, events: ["done"] });
   insertLocalNotification({ followerChatId: id, sourceChatId: "other", event: "done", eventKey: "1", text: `${word} heard` });
   for (const [holder, target] of [[id, "other"], ["watcher", id]])

@@ -71,7 +71,7 @@ export function autoFixPorts(host: {
 async function madeAt(checkout: string, commit: string): Promise<number | null> {
   const { stdout } = await runGitRead(checkout, ["log", "--walk-reflogs", "--date=unix", "--format=%H %gd %gs", `--max-count=${REFLOG_ENTRIES}`, "HEAD"]);
   // Newest first: a later checkout or reset to the same commit says nothing about where it is from.
-  const first = stdout.split("\n").findLast((line) => line.startsWith(`${commit} `));
+  const first = stdout.split("\n").filter((line) => line.startsWith(`${commit} `)).at(-1);
   const [, at, action] = /^\S+ HEAD@\{(\d+)\} (.*)$/.exec(first ?? "") ?? [];
   return action !== undefined && MADE_COMMIT.test(action) ? Number(at) * 1_000 : null;
 }
