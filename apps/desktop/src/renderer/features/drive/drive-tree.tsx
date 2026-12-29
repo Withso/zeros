@@ -299,7 +299,7 @@ const TreeRow = memo(function TreeRow({
           ) : (
             <Folder size={14} />
           )
-        ) : naming ? (
+        ) : naming && !file ? (
           <FileText size={14} />
         ) : (
           <FileTypeIcon name={path} size={14} />

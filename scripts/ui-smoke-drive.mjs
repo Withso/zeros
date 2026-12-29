@@ -92,8 +92,11 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await press(tree("notes/interviews.md"), "F2");
   await filter.click();
   await expect(name).toHaveCount(0);
+  const fileIcon = tree("notes/launch-plan.md").locator("svg use");
+  const markdown = await fileIcon.getAttribute("href");
   await press(tree("notes/launch-plan.md"), "F2");
   await expect(name).toBeFocused();
+  await expect(fileIcon).toHaveAttribute("href", markdown);
   await name.fill("keys.md");
   await name.press("Enter");
   await expect(crumbs).toContainText("keys.md");
