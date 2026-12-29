@@ -106,7 +106,7 @@ export async function faults(h: Harness, seed = 318) {
   }
   c.close();
   const removed = await connect(h, drive, "removed", { expires: Date.now() + 350 });
-  await room.revoke("removed");
+  await room.revoke("removed", 1);
   assert.equal((await h.upgrade(drive, ticket(drive, "removed"))).status, 403);
   await removed.closed;
   const expires = await connect(h, drive, "expires", { expires: Date.now() + 250 });

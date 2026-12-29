@@ -13,11 +13,21 @@ extra time to drain outstanding work, compare folders and expire old versions.
 ## Connection
 
 The front Worker and the room both check the signed grant on a WebSocket
-upgrade for `/<drive>`. The grant covers its machine, allowed Drives, write
-permission, organization and person status, and expiry. No key means no
-admission. The only public entry point is the WebSocket. A trusted binding can
-revoke a machine or call `resetAfterRestore` before resuming admission after
-a database rollback. An ordinary runtime replacement preserves the sign.
+upgrade for `/<drive>`. A desktop session requests one hour of access from
+`POST /v1/drive/ticket`. A Cloud boot uses `POST /v2/cloud/worker/drive/ticket`
+for its own project. The body names up to 100 projects with a kind of
+`project`, `private` or `both`. Only the server can choose the person.
+Each grant covers the machine, revision, expiry and the organization,
+storage limit and shared rules for each Drive. No machine receives person
+authority. The issuer and removal worker stay off without `DRIVE_SIGNING_KEY`.
+When configured, the issuer also needs `DRIVE_ROOM_ORIGIN` and the room
+needs the corresponding Ed25519 public key in `TICKET_KEY`.
+
+`POST /revoke` accepts only a separately signed removal. A machine ticket
+cannot authorize it. Each room closes sockets through the removed revision
+and checks that bound at admission and renewal. A trusted binding calls
+`resetAfterRestore` before resuming admission after a database rollback.
+An ordinary runtime replacement preserves the sign.
 
 Frames carry `v: 1` and a `type`. One frame holds at most 256 entries and
 1,000,000 UTF-8 bytes. Bare ping and pong are the hibernation exception.
