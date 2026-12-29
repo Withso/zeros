@@ -249,12 +249,8 @@ export async function handleDrive(op: string, p: Record<string, unknown>, local:
   if (!store) return unavailable("off");
   const db = openZerosDb();
   try {
-    if (op === "drive.chatChanges") {
-      const from = index.parse(p.from),
-        to = index.parse(p.to);
-      if (from > to) return unavailable("invalid");
-      return await chatChanges(store, id.parse(p.chatId), from, to);
-    }
+    if (op === "drive.chatChanges")
+      return await chatChanges(store, id.parse(p.chatId), id.optional().parse(p.turnId));
     let drive: string;
     let selected: Version | undefined;
     let targets: { fileId: string; versionId: string }[] = [];

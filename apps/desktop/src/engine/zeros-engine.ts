@@ -5795,7 +5795,7 @@ export class ZerosEngine {
               const cwd = this.agents.sessionWorkspaceBinding(msg.sessionId)?.cwd ??
                 (activePrompt.chatId ? getChatLocation(activePrompt.chatId)?.folder : undefined);
               finishDrive = await drive.begin(lifecycleWorkspaceId, cwd ?? undefined, {
-                chatId: activePrompt.chatId ?? undefined, author: msg.agentId,
+                chatId: activePrompt.chatId ?? undefined, turnId: activePrompt.turnId, author: msg.agentId,
               }).catch(() => undefined);
             }
             // Record this turn: snapshot the work tree BEFORE the agent runs.

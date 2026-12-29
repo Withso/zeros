@@ -84,7 +84,7 @@ export interface DriveChatChange {
   kind: "added" | "changed" | "deleted";
 }
 export interface DriveOperations {
-  chatChanges: [{ chatId: string; from: number; to: number }, { changes: DriveChatChange[] }];
+  chatChanges: [{ chatId: string; turnId?: string }, { changes: (DriveChatChange & { turnId: string })[] }];
   undoChange: [Pick<DriveChatChange, "fileId" | "before" | "after">, { change: DriveChatChange }];
   get: [Project, DriveInfo];
   list: [Page & { search?: string }, Files & { pinned?: DriveFile[] }];

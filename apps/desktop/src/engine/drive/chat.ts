@@ -14,55 +14,53 @@ function describe(path: string, before: Version | undefined, after: Version): Dr
     kind: after.kind === "deleted" ? "deleted" : !before || before.kind === "deleted" ? "added" : "changed",
   };
 }
-// A shared minute of appends has only one public version. Suppress it if
-// anyone else contributed, or if part of it falls outside this answer.
+type Edit = Version & { turn_id: string; path: string; first_change: number };
 export async function chatChanges(
   store: DriveStore,
   chat: string,
-  from: number,
-  to: number,
-): Promise<DriveReply<{ changes: DriveChatChange[] }>> {
+  turn?: string,
+): Promise<DriveReply<{ changes: (DriveChatChange & { turnId: string })[] }>> {
   const db = openZerosDb();
-  const candidates = db
+  // Resolve the immutable save, not the merged head. A merge has two
+  // writers, while its second parent is exactly this writer's input.
+  const rows = db
     .prepare(
-      `SELECT DISTINCT f.id,f.path FROM drive_versions v
- JOIN drive_files f ON f.id=v.file_id JOIN drives d ON d.id=f.drive_id
- WHERE d.organization_id IS NULL AND v.chat_id=? AND v.created_at BETWEEN ? AND ?
- AND EXISTS(SELECT 1 FROM drive_projects p JOIN repos r ON r.canonical_id=p.canonical_id WHERE p.drive_id=d.id AND r.hidden=0)`,
+      `SELECT v.*,t.turn_id,t.first_change,f.path FROM drive_versions v
+    CROSS JOIN drive_files f ON f.id=v.file_id
+    CROSS JOIN drives d ON d.id=f.drive_id AND d.organization_id IS NULL
+    CROSS JOIN drive_turns t ON t.chat_id=v.chat_id AND t.drive_id=d.id
+      AND t.first_change=(SELECT max(first_change) FROM drive_turns
+        WHERE chat_id=v.chat_id AND drive_id=d.id AND first_change<=v.change)
+      AND t.last_change>=v.change
+    WHERE v.chat_id=? AND (? IS NULL OR t.turn_id=?) AND v.kind NOT IN ('merged','beside')
+    AND EXISTS (SELECT 1 FROM drive_projects p JOIN repos r ON r.canonical_id=p.canonical_id WHERE p.drive_id=d.id AND r.hidden=0)
+    ORDER BY t.first_change,t.turn_id,v.file_id,v.change`,
     )
-    .all(chat, from, to) as { id: string; path: string }[];
-  const changes: DriveChatChange[] = [];
-  const rows = db.prepare(
-    "SELECT * FROM drive_versions WHERE file_id=? AND chat_id=? AND created_at BETWEEN ? AND ? ORDER BY number",
-  );
-  for (const [position, { id, path }] of candidates.entries()) {
-    if (position % 50 === 0) await setImmediate();
+    .all(chat, turn ?? null, turn ?? null) as Edit[];
+  const changes: (DriveChatChange & { turnId: string })[] = [];
+  const mixed = db.prepare(`SELECT 1 FROM drive_additions WHERE file_id=? AND number=? AND
+    (json_extract(snapshot,'$.chat_id') IS NOT ? OR json_extract(snapshot,'$.change')<?) LIMIT 1`);
+  for (let i = 0; i < rows.length; ) {
+    if (i % 64 === 0) await setImmediate();
     if (openDriveStore() !== store) return { available: false, reason: "off" };
-    const edits = rows.all(id, chat, from, to) as Version[];
-    const first = edits[0],
-      last = edits.at(-1);
-    if (
-      !first ||
-      !last ||
-      edits.some(
-        (v) =>
-          v.chat_id !== chat ||
-          v.kind === "beside" ||
-          v.kind === "merged" ||
-          (v.kind === "added" &&
-            store
-              .contributors(v)
-              .some((c) => c.chat !== chat || c.additions.some((a) => a.when < from || a.when > to))),
-      )
-    )
+    const first = rows[i];
+    let end = i + 1;
+    while (end < rows.length && rows[end].file_id === first.file_id && rows[end].turn_id === first.turn_id) end++;
+    const edits = rows.slice(i, end);
+    i = end;
+    const last = edits.at(-1)!;
+    if (edits.some((v) => v.kind === "added" && mixed.get(v.file_id, v.number, chat, v.first_change))) continue;
+    if (edits.some((v, j) => j > 0 && (v.number !== edits[j - 1].number + 1 || v.parent_id !== edits[j - 1].id)))
       continue;
-    const before = first.number > 1 ? store.byNumber(id, String(first.number - 1)) : undefined;
-    // A gap could be a different writer, pruned history or a concurrent branch.
-    if ((first.number > 1 && !before) || last.number - first.number + 1 !== edits.length) continue;
-    if (edits.some((row, i) => row.kind === "saved" && row.parent_id !== ((i ? edits[i - 1] : before)?.id ?? null)))
-      continue;
+    const before =
+      first.kind === "restored"
+        ? store.byNumber(first.file_id, String(first.number - 1))
+        : first.parent_id
+          ? store.lookup(first.parent_id)
+          : undefined;
+    if (first.number > 1 && (!before || before.file_id !== first.file_id)) continue;
     if ((!before || before.kind === "deleted") && last.kind === "deleted") continue;
-    changes.push(describe(path, before, last));
+    changes.push({ ...describe(first.path, before, last), turnId: first.turn_id });
   }
   return { available: true, changes };
 }

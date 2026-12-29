@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
-import { setZerosDbPathForTesting } from "../db/database";
+import { openZerosDb, setZerosDbPathForTesting } from "../db/database";
 import { projectForRoot, upsertRepoByRoot } from "../db/projects";
 import { openDriveStore } from "../drive/store";
 import { handleDrive } from "../drive/window";
@@ -21,8 +21,13 @@ const edit = async (text: string, chatId = "one") =>
       randomUUID(),
     )
   ).newest!;
+const record = (chat: string, from: number, to: number) =>
+  openZerosDb()
+    .prepare("INSERT OR REPLACE INTO drive_turns VALUES (?, 'turn', ?, ?, ?)")
+    .run(chat, drive, from + 1, to);
 const changes = async (chatId = "one") => {
-  const answer = await handleDrive("drive.chatChanges", { chatId, from: 0, to: Date.now() }, true);
+  if (chatId !== "right") record(chatId, 0, store().details(drive)!.counter);
+  const answer = await handleDrive("drive.chatChanges", { chatId, turnId: "turn" }, true);
   if (!("changes" in answer)) throw Error("missing changes");
   return answer.changes;
 };
@@ -79,4 +84,23 @@ it("does not assign a shared minute of additions to the last writer", async () =
   for (const chatId of ["one", "two"])
     await store().add(drive, path, Buffer.from(chatId), { chatId, who: "agent" }, randomUUID());
   expect(await changes("two")).toEqual([]);
+});
+
+it("uses the second writer's own save as the endpoint of a merge", async () => {
+  const original = await edit("heading\nbody\n", "seed");
+  await edit("heading\nbody\nleft\n", "left");
+  const result = await store().save(
+    drive,
+    path,
+    Buffer.from("title\nbody\n"),
+    original.id,
+    { who: "agent", chatId: "right" },
+    randomUUID(),
+  );
+  expect(result.result).toBe("merged");
+  record("right", 2, 4);
+  const list = await changes("right");
+  expect(list).toMatchObject([{ before: original.id, after: result.saved!.id }]);
+  await undo(list[0]);
+  expect(await read()).toBe("heading\nbody\nleft\n");
 });

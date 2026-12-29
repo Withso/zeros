@@ -527,3 +527,36 @@ it("leaves a folder alone when its mark is a link or a pipe", async () => {
   for (const workspace of [a, b]) expect(text(note(folder(workspace)))).toBe("mine");
   expect(existsSync(note(finder))).toBe(false);
 });
+
+it("attributes the end scan after a retry, even with another prompt queued, and remembers both turns", async () => {
+  const { handleDrive } = await import("../drive/window");
+  const { Reconciler } = await import("../drive/reconcile");
+  const turns = driveFolders()!;
+  await open(a);
+  const finish = await turns.begin(null, a, { chatId: "chat", turnId: "first" });
+  write(join(folder(a), "MEMORY.md"), "one\n");
+  const original = Reconciler.prototype.sync;
+  let failed = false;
+  const sync = vi.spyOn(Reconciler.prototype, "sync").mockImplementation(function (
+    this: InstanceType<typeof Reconciler>,
+    place,
+    options,
+  ) {
+    if (options.end && !failed) {
+      failed = true;
+      return Promise.reject(Error("retry"));
+    }
+    return original.call(this, place, options);
+  });
+  const closing = finish!();
+  const next = await turns.begin(null, a, { chatId: "chat", turnId: "second" });
+  await closing;
+  expect(failed).toBe(true);
+  sync.mockRestore();
+  write(join(folder(a), "MEMORY.md"), "one\ntwo\n");
+  await next!();
+  const ask = (turnId?: string) => handleDrive("drive.chatChanges", { chatId: "chat", turnId }, true);
+  expect(await ask("first")).toMatchObject({ changes: [{ turnId: "first", kind: "added", path: "MEMORY.md" }] });
+  expect(await ask("second")).toMatchObject({ changes: [{ turnId: "second", kind: "changed" }] });
+  expect(await ask()).toMatchObject({ changes: [{ turnId: "first" }, { turnId: "second" }] });
+});

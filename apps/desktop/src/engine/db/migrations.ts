@@ -2164,6 +2164,23 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 61,
+  name: "local drive turn boundaries",
+  older: "works",
+  up: `
+    CREATE TABLE drive_turns (
+      chat_id TEXT NOT NULL,
+      turn_id TEXT NOT NULL,
+      drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+      first_change INTEGER NOT NULL,
+      last_change INTEGER NOT NULL,
+      PRIMARY KEY(chat_id, turn_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX drive_chat_changes ON drive_turns(chat_id, drive_id, first_change);
+  `,
+});
+
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/
  *  `policies` tables. They're empty in every known build, but a DROP is
  *  irrecoverable — so if any of them actually holds rows, RENAME it to
