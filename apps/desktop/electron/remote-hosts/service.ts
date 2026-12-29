@@ -1,6 +1,6 @@
 import type { ConsentDecision, DeviceQuestion } from "../../src/engine/host/admin-channel";
 import { saysSomething, type AttachmentPiece, type AttachmentRead } from "../../shared/remote-attachment-contract";
-import { readPiece, sendPiece } from "./checkout-transfer";
+import { readPiece, readTerminal, sendPiece } from "./checkout-transfer";
 import type { GithubDialog } from "./github-dialog";
 import type { ComputersFollow, ComputersFollowDeps } from "./computers-follow";
 import type { GithubStandings, GithubStandingsDeps } from "./github-standings";
@@ -2255,6 +2255,7 @@ export class RemoteHostsService {
   ): Promise<RemoteCallResult> {
     const result = await this.on(caller, hostId, destination, operation === "workspace.list" ? "list" : "read", session => operation === "messages.window"
       ? session.read(operation, destination, params, "confirm-transcript")
+      : operation === "PTY_LIST" ? readTerminal(session, destination!, params)
       : operation === "chats.attachment" ? readPiece(session, operation, destination!, params as AttachmentRead) : session.read(operation, destination, params));
     if (result.ok && operation === "workspace.list") {
       const { workspaces } = result.result as RemoteWorkspaceList;

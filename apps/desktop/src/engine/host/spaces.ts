@@ -230,8 +230,10 @@ export class HostSpaces {
       const exit = () => { if (gone) return; gone = true; clearTimeout(timer); for (const hear of exits) hear(); };
       // The app asks for what a terminal says, and one that is gone says nothing.
       const last = (line: string) => { note(line); timer = setTimeout(exit, 10_000); };
+      let paused = false, pending: (() => void) | undefined;
+      const readNext = (resume: () => void) => { if (paused) pending = resume; else resume(); };
       const [shell, args] = linuxWorkload("/bin/bash", []);
-      const ready = this.job(native, account, checkout, [shell, ...args], { size: [cols, rows], onData: bytes => emit(decoder.decode(bytes, { stream: true })) }, () => !killed && authorized(), note).then(found => {
+      const ready = this.job(native, account, checkout, [shell, ...args], { size: [cols, rows], readNext, onData: bytes => emit(decoder.decode(bytes, { stream: true })) }, () => !killed && authorized(), note).then(found => {
         running = found;
         void found.over.then(({ why }) => { if (why && !killed) last(why); else exit(); });
       }).catch((error: unknown) => {
@@ -241,6 +243,8 @@ export class HostSpaces {
       ready.catch(exit);
       return {
         ready, onData: hear => { data.push(hear); }, onExit: hear => { if (gone) hear(); else exits.push(hear); },
+        pause() { paused = true; },
+        resume() { paused = false; pending?.(); pending = undefined; },
         write: text => running?.job.write(text), resize: (width, height) => running?.job.resize(width, height),
         kill() { killed = true; if (timer) exit(); else running?.stop(); },
       };
