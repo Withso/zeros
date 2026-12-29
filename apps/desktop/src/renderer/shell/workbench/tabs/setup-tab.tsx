@@ -87,6 +87,7 @@ import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 /** How often to re-pull the setup buffer while a run is live. The buffer is the
  *  source of truth; we delta-append, so polling is exact (no dup/gap). */
 const LIVE_POLL_MS = 900;
+const REMOTE_RESTORE_POLL_MS = 5_000;
 
 /** A run outcome — every terminal state the outcome badge can show. */
 export type SetupOutcome = "passed" | "failed" | "stopped";
@@ -356,10 +357,11 @@ function WorkspaceSetup({
 
   // While a run is live, poll the buffer for new output + the terminal state.
   useEffect(() => {
-    if (!visible || info?.state !== "running") return;
-    const id = window.setInterval(() => void refetch(), LIVE_POLL_MS);
+    // A second person can accept the offer on the host without a local setup event.
+    if (!visible || (info?.state !== "running" && !(info?.setupRestoreId && isRemoteDestinationValue(workspaceId)))) return;
+    const id = window.setInterval(() => void refetch(), info.state === "running" ? LIVE_POLL_MS : REMOTE_RESTORE_POLL_MS);
     return () => window.clearInterval(id);
-  }, [visible, info?.state, refetch]);
+  }, [visible, info?.state, info?.setupRestoreId, workspaceId, refetch]);
 
   // The initial fetch can fail while the engine bridge is still coming up
   // (refetch swallows the error). Without a retry the tab would sit on the
@@ -384,8 +386,9 @@ function WorkspaceSetup({
     if (busyRef.current) return;
     updateBusy(true);
     try {
-      const res = await workspaceRerunSetup({ workspaceId, repoRoot });
-      if (!res.hasCommand) {
+      const setupRestoreId = info?.setupRestoreId;
+      const res = await workspaceRerunSetup({ workspaceId, repoRoot, ...(setupRestoreId && { setupRestoreId }) });
+      if (!res.hasCommand && !setupRestoreId) {
         toast.error("No setup command configured for this repo.");
         return;
       }
@@ -399,7 +402,7 @@ function WorkspaceSetup({
     } finally {
       updateBusy(false);
     }
-  }, [refetch, workspaceId, repoRoot, updateBusy]);
+  }, [refetch, workspaceId, repoRoot, updateBusy, info?.setupRestoreId]);
 
   useImperativeHandle(controlRef, () => ({ run }), [run]);
 
@@ -455,7 +458,7 @@ function WorkspaceSetup({
             <SetupLoading />
           ) : !info.hasCommand && isRemoteDestinationValue(workspaceId) ? (
             <SetupEmptyLayout icon={FileCode} action={null} description="No setup script on this computer." />
-          ) : info.blocked ? (
+          ) : info.blocked && !info.setupRestoreId ? (
             <SetupRunEmpty busy={false} blocked={info.blocked} />
           ) : !info.hasCommand ? (
             <SetupAddEmpty
@@ -466,10 +469,10 @@ function WorkspaceSetup({
             // Run accepted but no output yet (auto-run on a fresh worktree, or
             // the user just pressed Run) — an honest "starting" beat.
             <SetupStarting />
-          ) : outcome ? (
+          ) : outcome || info.setupRestoreId ? (
             // The last run's result survived a restart; the streamed log didn't.
             <SetupLastRunEmpty
-              outcome={outcome}
+              outcome={outcome ?? "restored"}
               busy={busy}
               onRun={canRun ? run : undefined}
               onFix={() => onAskAgent(buildFixSetupPrompt({ command: info.command, log: "" }))}
@@ -676,7 +679,8 @@ function SetupRunEmpty({ busy, onRun, blocked }: { busy: boolean; onRun?: () => 
   );
 }
 
-const LAST_RUN_COPY: Record<SetupOutcome, string> = {
+const LAST_RUN_COPY: Record<SetupOutcome | "restored", string> = {
+  restored: "Not run since this workspace came back.",
   passed: "Last run finished successfully.",
   failed: "Last run failed.",
   stopped: "Last run was stopped before it finished.",
@@ -690,7 +694,7 @@ function SetupLastRunEmpty({
   onRun,
   onFix,
 }: {
-  outcome: SetupOutcome;
+  outcome: SetupOutcome | "restored";
   busy: boolean;
   /** Omitted where setup cannot be run again (cloud). */
   onRun?: () => void;

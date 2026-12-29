@@ -3612,6 +3612,8 @@ export class HostAdapter {
       const { launch } = REMOTE_SCRIPT_CHANGES[operation as keyof typeof REMOTE_SCRIPT_CHANGES];
       const scope = await this.scriptScope(session, target, workspaceId, launch, !previous);
       if (!scripts || !scope) throw new HostFailure("access-changed");
+      const restoreId = (params as { setupRestoreId?: string }).setupRestoreId;
+      if (restoreId) return scripts.startRestored(scope, operationId, restoreId);
       return previous ? scripts.stop(scope, previous, actionId) : scripts.start(scope, operationId, actionId);
     }
 
@@ -4112,10 +4114,21 @@ export class HostAdapter {
     if (!archives || !binding || target.kind !== "workspace") throw new HostFailure("host-operation-failed");
     const allowed = () => this.mayArchive(session, binding);
     if (!allowed()) throw new HostFailure("archive-not-yours");
-    if (operation === "workspace.restore")
-      return RemoteWorkspaceRestoreResultSchema.parse(await archives.restore({
+    if (operation === "workspace.restore") {
+      const { setupRestoreId, ...restored } = await archives.restore({
         binding, allowed, full: () => access?.full?.(binding) === true, alone: !this.seenIn(session, binding.repositoryId),
-      }));
+      });
+      if (setupRestoreId && scripts && (params as { includeSetup?: true }).includeSetup) {
+        try {
+          const scope = await this.scriptScope(session, target, binding.workspaceId, "setup", true);
+          if (scope && scripts.offersSetup(scope, setupRestoreId))
+            return RemoteWorkspaceRestoreResultSchema.parse({ ...restored, setupRestoreId });
+        } catch {
+          // The checkout is already live even if its settings could not be read.
+        }
+      }
+      return RemoteWorkspaceRestoreResultSchema.parse(restored);
+    }
     const { confirmed = [], keepBranch, details, checkOnly } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.archive"]>;
     const accountId = access?.member(session.controllerId, binding.repositoryId)?.accountId;
     return RemoteWorkspaceArchiveResultSchema.parse(await archives.archive({

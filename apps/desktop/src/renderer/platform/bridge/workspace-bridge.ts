@@ -28,6 +28,8 @@ import { WorkspaceRuntimeClient, type ChatSnapshotRefresh } from "./workspace-ru
 import type {
   Workspace,
   WorkspaceRecoveryInfo,
+  RestoreResult,
+  WorkspaceSetupInfo,
   StatusResult,
   ChangeCounts,
   ChangeLineCounts,
@@ -2374,28 +2376,14 @@ export async function bridgeWorkspaceContinueOnNewBranch(
 export async function bridgeWorkspaceRestore(
   bridge: RuntimeClient,
   args: { workspaceId: string },
-): Promise<{
-  restoredAt: number;
-  conflicts: string[];
-  path: string;
-  branch: string;
-  adaptations: string[];
-  workspace?: Workspace;
-}> {
+): Promise<RestoreResult> {
   // Restore applies its checkpoint or legacy stash after recreating the checkout, so use the create budget.
   return (await workspaceOp(
     bridge,
     "workspace.restore",
     { ...args },
     60_000,
-  )) as {
-    restoredAt: number;
-    conflicts: string[];
-    path: string;
-    branch: string;
-    adaptations: string[];
-    workspace?: Workspace;
-  };
+  )) as RestoreResult;
 }
 
 export async function bridgeWorkspaceRecover(
@@ -2486,28 +2474,16 @@ export async function bridgeWorkspaceSetupInfo(
     statusOnly?: boolean;
     omitLog?: boolean;
   },
-): Promise<{
-  hasCommand: boolean;
-  command: string | null;
-  state: "running" | "passed" | "failed" | "stopped" | null;
-  log: string;
-  truncated: boolean;
-}> {
+): Promise<WorkspaceSetupInfo> {
   return (await workspaceOp(bridge, "workspace.setupInfo", {
     ...args,
-  })) as {
-    hasCommand: boolean;
-    command: string | null;
-    state: "running" | "passed" | "failed" | "stopped" | null;
-    log: string;
-    truncated: boolean;
-  };
+  })) as WorkspaceSetupInfo;
 }
 
 /** Synthetic trunk workspaces pass repoRoot because they have no engine workspace row. */
 export async function bridgeWorkspaceRerunSetup(
   bridge: RuntimeClient,
-  args: { workspaceId: string; repoRoot?: string },
+  args: { workspaceId: string; repoRoot?: string; setupRestoreId?: string },
 ): Promise<{ ok: boolean; hasCommand: boolean }> {
   return (await workspaceOp(bridge, "workspace.rerunSetup", {
     ...args,

@@ -48,8 +48,9 @@ export const RemoteWorkspaceArchiveResultSchema = z.union([
 ]);
 export type RemoteWorkspaceArchiveResult = z.infer<typeof RemoteWorkspaceArchiveResultSchema>;
 
-export const RemoteWorkspaceRestoreParamsSchema = z.strictObject({});
+export const RemoteWorkspaceRestoreParamsSchema = z.strictObject({ includeSetup: z.literal(true).optional() });
 export const RemoteWorkspaceRestoreResultSchema = z.strictObject({
+  setupRestoreId: z.uuid().optional(),
   workspaceId: uuid, branch: z.string().max(255),
   /** Files whose saved changes met others on the branch, with Git's marks in them. */
   conflicts: z.int().nonnegative(),

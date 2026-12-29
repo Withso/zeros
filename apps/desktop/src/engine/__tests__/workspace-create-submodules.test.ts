@@ -13,6 +13,7 @@ vi.mock("../git/submodules", () => ({
   fetchCreatedWorkspaceSubmodules: submoduleStep.fetch,
 }));
 
+import * as gitState from "../git/state";
 import { ZerosEngine } from "../index";
 
 interface Internals {
@@ -108,6 +109,30 @@ describe("workspace.create post-create chain", () => {
       "setup",
       "run-on-create",
     ]);
+  });
+
+  it.each(["pnpm install", null])("drops delayed creation work after restore (setup %s)", async command => {
+    let release!: () => void;
+    submoduleStep.fetch.mockImplementation(() => new Promise(resolve => { release = () => resolve(null); }));
+    const { state, order } = engine(command);
+    await create(state);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    vi.spyOn(gitState, "getWorkspaceMeta").mockReturnValue("restored");
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(order).toEqual([]);
+  });
+
+  it("drops a late run-on-create callback even after somebody used the restore offer", async () => {
+    const { state, order } = engine("make deps");
+    submoduleStep.fetch.mockResolvedValue(null);
+    let passed: (() => void) | undefined;
+    vi.mocked(state.setup.start).mockImplementation(async args => { passed = args.onPassed; });
+    await create(state);
+    await vi.waitFor(() => expect(passed).toBeDefined());
+    vi.spyOn(gitState, "getWorkspaceById").mockReturnValue({ archivedHead: "saved" } as import("../git/types").Workspace);
+    passed!();
+    expect(order).toEqual([]);
   });
 
   it("still runs setup when the submodule step fails", async () => {

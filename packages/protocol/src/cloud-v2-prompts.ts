@@ -86,6 +86,7 @@ export const CLOUD_PROMPT_BEGUN_FEATURE = "prompt-begun-v1";
 export const CLOUD_MODEL_OVERLOAD_FEATURE = "model-overload-v1";
 /** On an individual failed outcome only. Older control planes reject extra body fields. */
 export const MODEL_OVERLOADED_HEADER = "x-zeros-model-overloaded";
+export const BOT_FAILURE_REASON_HEADER = "x-zeros-bot-failure-reason";
 /** startFailed: cancelled because the workspace failed to start, not by a Stop. cancelCause: a cancelled message's
  * recorded cause; absent when none was recorded, which reads as a Stop. begun: a failed message whose turn began, so
  * an agent ran it; absent for one refused before any agent ran (never delivered). */
@@ -159,8 +160,11 @@ export const CloudV2PromptPullReplySchema = z.object({ prompts: z.array(CloudV2P
   /** workspace-commands-v1: a command approved for this workspace waits to start. */
   commands: z.literal(true).optional() }).strict();
 export type CloudV2PromptPullReply = z.infer<typeof CloudV2PromptPullReplySchema>;
-export const CloudV2PromptAckSchema = z.object({ userMessageId: CloudV2PromptIdSchema, deliveryId: z.string().uuid() }).strict();
-export const CloudV2PromptBeginSchema = CloudV2PromptAckSchema.extend({ dispatchId: z.string().uuid() });
+const promptDelivery = z.object({ userMessageId: CloudV2PromptIdSchema, deliveryId: z.string().uuid() }).strict();
+/** declinedDispatchId: this steer's running turn did not take it, so the message waits in the worker's inbox again. An
+ * "inboxed" answer to it also makes that id the message's deliveryId, and the declined dispatch is refused from then on. */
+export const CloudV2PromptAckSchema = promptDelivery.extend({ declinedDispatchId: z.string().uuid().optional() });
+export const CloudV2PromptBeginSchema = promptDelivery.extend({ dispatchId: z.string().uuid() });
 export const CloudV2PromptOutcomeSchema = z.object({ userMessageId: CloudV2PromptIdSchema, dispatchId: z.string().uuid().optional(),
   deliveryId: z.string().uuid().optional(), state: z.enum(["accepted", "completed", "failed", "cancelled", "interrupted"]) }).strict()
   .refine(value => !!value.dispatchId || (!!value.deliveryId && value.state !== "accepted"));
