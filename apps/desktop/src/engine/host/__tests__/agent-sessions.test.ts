@@ -3333,3 +3333,24 @@ it("keeps the one-second chat limit when the server changes the share", async ()
   }
   expect(h.texts(turnId).map(text => text.length)).toEqual([20, 20]);
 });
+
+it("charges each receiving connection at delivery across ten chats", async () => {
+  const h = harness();
+  let readers = 1;
+  const turns = Array.from({ length: 10 }, (_, i) => h.start({ chatId: "chat-" + i, streamView: count => {
+    count?.(readers);
+    return "visible";
+  } }));
+  await Promise.all(turns.map(t => t.started));
+  const ids = await Promise.all(turns.map((_, i) => h.session(i)));
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true, { count: 1, position: 0, server: 0 });
+  for (const id of ids) h.gateway.text(id, "hello");
+  vi.advanceTimersByTime(999);
+  readers = 5;
+  for (let i = 1; i <= 5; i++) {
+    vi.advanceTimersByTime(1000);
+    expect(h.events.filter(e => e.kind === "update")).toHaveLength(2 * i);
+  }
+  for (const { turnId } of turns) expect(h.texts(turnId)).toEqual(["hello"]);
+});

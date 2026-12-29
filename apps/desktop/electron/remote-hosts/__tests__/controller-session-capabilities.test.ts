@@ -638,7 +638,8 @@ it("keeps the original cadence for an older viewer alongside a focused one", asy
   const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
   const chatId = crypto.randomUUID();
   await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
-  const view = () => h.transport.streamView({ hostId: HOST, profileId: session.host.profileId, repositoryId: "web", kind: "transcript" }, workspaceId, chatId);
+  const count = vi.fn();
+  const view = () => h.transport.streamView({ hostId: HOST, profileId: session.host.profileId, repositoryId: "web", kind: "transcript" }, workspaceId, chatId, count);
   expect(h.transport.showingChat()).toBe(false);
   expect(view()).toBe("hidden");
   await session.focus([{ workspaceId, chatId }]);
@@ -650,8 +651,10 @@ it("keeps the original cadence for an older viewer alongside a focused one", asy
   if (!older.ok) throw new Error("second device refused");
   sessions.push(older.session);
   expect(view()).toBe("standard");
+  expect(count).toHaveBeenLastCalledWith(2);
   await session.focus([]);
   expect(view()).toBe("standard");
+  expect(count).toHaveBeenLastCalledWith(1);
   expect(h.transport.showingChat()).toBe(true);
   const changes: boolean[] = [];
   h.transport.onChatView = () => changes.push(h.transport.showingChat());

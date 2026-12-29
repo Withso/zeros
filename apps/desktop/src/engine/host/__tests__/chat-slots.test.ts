@@ -79,3 +79,13 @@ it.each([false, true])("settles within thirty seconds after 200 computers join o
   const steady = times.filter(t => t >= 55_000);
   expect(steady).toEqual(Array.from({ length: 200 }, (_, i) => 55_000 + i * 100));
 });
+
+it("waits whole rounds for all copies, including when the answer has expired", () => {
+  let now = 0;
+  const slots = new ChatSlots({ position: 0, count: 20, server: 0 }, () => now);
+  slots.sent(3);
+  expect(slots.next(now)).toBe(6000);
+  now = 46_000;
+  slots.sent(3);
+  expect(slots.next(now)).toBe(106_000);
+});

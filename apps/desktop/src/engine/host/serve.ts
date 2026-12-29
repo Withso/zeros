@@ -441,7 +441,7 @@ export function composeHostServices(
     noteMissing: (id, consent) => controllers.noteMissing(id, consent),
     workspaceScope: controllerId => controllers.workspaceScope(controllerId),
     publish: (scope, event, routing) => sink.transport?.publish(scope, event, routing),
-    streamView: (scope, workspaceId, chatId) => sink.transport?.streamView(scope, workspaceId, chatId) ?? "standard",
+    streamView: (scope, workspaceId, chatId, count) => sink.transport?.streamView(scope, workspaceId, chatId, count) ?? "standard",
     showsQuestions: may => sink.transport?.showsQuestions(may) ?? null,
     now, diskFull: () => diskFull(profile.layout.root),
     transcript: new HostTranscript(db, now, new SqliteTranscriptSenders(db)), rewinds: new HostRewinds(db, new SqliteTranscriptSenders(db), now),

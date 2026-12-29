@@ -370,7 +370,7 @@ interface Turn {
   slowBatch?: { remaining: number; next: number };
   waiting: { bytes: number; updates: number };
   readyAt?: number;
-  streamView?: () => StreamView;
+  streamView?: (count?: (copies: number) => void) => StreamView;
   lastSentAt?: number;
   gathering?: StreamView;
   unattendedSince?: number;
@@ -462,7 +462,7 @@ export type HostPromptChoice = ReturnType<HostChatChoices["get"]>;
 export type HostSteerOutcome = "steered" | "queued" | "interrupted" | "turn-ended";
 
 export type HostSessionStart = {
-  streamView?: () => StreamView;
+  streamView?: (count?: (copies: number) => void) => StreamView;
   gitActor?: HostGitActor | null;
   /** Whose name commits get where Git there has none. Unlike `gitActor`, it leaves the account's own Git login to the agent. */
   gitAuthor?: GitAuthor;
@@ -1397,10 +1397,12 @@ export class HostAgentSessions {
     while (order.length && this.pace.messages >= 1 && this.pace.bytes > 0 && (!this.slots || this.slots.next(now, now) <= now)) {
       const turn = order.shift()!;
       if (turn.readyAt === undefined) continue;
+      let copies = 1;
+      if (this.slots) turn.streamView?.(n => { copies = n; });
       const bytes = this.sendNext(turn);
       if (bytes) {
         this.spend(bytes);
-        this.slots?.sent();
+        this.slots?.sent(copies);
       }
       turn.served = ++this.served;
       if (turn.outbox.length && turn.readyAt <= now) order.push(turn);

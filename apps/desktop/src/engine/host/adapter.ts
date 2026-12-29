@@ -564,7 +564,7 @@ export interface HostAdapterDeps {
   noteMissing?: (controllerId: string, consent: "full-terminal" | "untracked-files") => void;
   /** Receives every event before any grant filtering; the transport filters with remoteEventVisible. */
   publish?: (scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting) => void;
-  streamView?: (scope: RemoteEventScope, workspaceId: string, chatId: string) => import("./agent-sessions").StreamView;
+  streamView?: (scope: RemoteEventScope, workspaceId: string, chatId: string, count?: (copies: number) => void) => import("./agent-sessions").StreamView;
   /** Whether an open app of somebody who `may` answer shows several questions at once; null while none is open. */
   showsQuestions?: (may: (session: RemotePrincipal) => boolean) => boolean | null;
   /** Zeros' own updates, where an updater manages this installation. */
@@ -3963,9 +3963,9 @@ export class HostAdapter {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
           nativeWorkspaceId: native, chatId, turnId, prompt: this.deps.attachments?.told(prompt, { operationId }) ?? prompt, choice: admitted?.choice, exactModel: !!admitted && this.origins(admitted.sender.operationId).some(id => this.deps.handovers?.sentTo(chatId, id)), sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
-          streamView: () => this.deps.streamView?.({
+          streamView: count => this.deps.streamView?.({
             hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
-          }, workspaceId, chatId) ?? "standard",
+          }, workspaceId, chatId, count) ?? "standard",
           room: () => this.room(sender, turnId),
           said: () => this.deps.transcript?.said?.({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId, limit: SAID_BEFORE }) ?? { messages: [], older: false },
           dispatch: dispatch && (() => dispatch(() => {

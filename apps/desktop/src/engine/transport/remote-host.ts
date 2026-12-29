@@ -1353,17 +1353,21 @@ export class RemoteHostTransport {
   }
 
   /** No eligible reader needs a live stream. Any eligible reader without a selection keeps the original cadence. */
-  streamView(scope: RemoteEventScope, workspaceId: string, chatId: string): import("../host/agent-sessions").StreamView {
-    let view: "hidden" | "visible" = "hidden";
+  streamView(scope: RemoteEventScope, workspaceId: string, chatId: string, count?: (copies: number) => void): import("../host/agent-sessions").StreamView {
+    let copies = 0, standard = false;
     for (const peers of this.sessions.values()) for (const session of peers) {
       if (!session.live || session.ended) continue;
       const { principal } = session;
       if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, scope, this.now()).ok ||
         this.deps.adapter.eventAllowed?.(principal, scope, workspaceId) === false) continue;
-      if (!session.focused) return "standard";
-      if (session.focused.has(workspaceId + "/" + chatId)) view = "visible";
+      if (!session.focused) {
+        if (!count) return "standard";
+        standard = true;
+      } else if (!session.focused.has(workspaceId + "/" + chatId)) continue;
+      copies++;
     }
-    return view;
+    count?.(copies);
+    return standard ? "standard" : copies ? "visible" : "hidden";
   }
 
   /** Whether somebody who `may` answer has an app open that shows several questions at once. Null while none of theirs is open. */
