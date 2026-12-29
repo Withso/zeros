@@ -374,6 +374,75 @@ d("cloud v2 ready copies", () => {
     expect(await copies.list(org)).toHaveLength(1);
   });
 
+  it("free starts holds a weekly renewal without losing the old copy or a try", async () => {
+    await liveBase();
+    await copyBuilder().tick();
+    clock += 7 * DAY + 60_000;
+    boat.freeStarts = { allow: async () => false };
+    await copyBuilder().tick();
+    expect(await row(1)).toMatchObject({ state: "ready" });
+    expect(await row(2)).toMatchObject({ state: "building", startedAt: null, machinePending: false });
+    expect(boat.calls.filter(call => call.op === "fork")).toHaveLength(0);
+    boat.freeStarts = { allow: async () => true };
+    await copyBuilder().tick();
+    expect(await row(2)).toMatchObject({ state: "ready" });
+    expect(boat.calls.filter(call => call.op === "fork")).toHaveLength(1);
+  });
+
+  it("free starts lets Build now join a renewal while the price is still being read", async () => {
+    await liveBase();
+    await copyBuilder().tick();
+    clock += 7 * DAY + 60_000;
+    const price = Promise.withResolvers<boolean>(), reading = Promise.withResolvers<void>();
+    boat.freeStarts = { allow: async () => { reading.resolve(); return price.promise; } };
+    const builder = copyBuilder(), checking = builder.tick();
+    await reading.promise;
+    const requested = await builder.buildNow(org, zeros, admin);
+    price.resolve(false);
+    await checking;
+    expect(requested?.startedAt).toBeNull();
+    await builder.tick();
+    expect(await row(2)).toMatchObject({ id: requested!.id, state: "ready", trigger: "manual" });
+  });
+
+  it("free starts lets a person request a deferred renewal", async () => {
+    await liveBase();
+    await copyBuilder().tick();
+    clock += 7 * DAY + 60_000;
+    boat.freeStarts = { allow: async () => false };
+    await copyBuilder().tick();
+    const job = await copyBuilder().buildNow(org, zeros, admin);
+    await copyBuilder().tick();
+    expect(await row(2)).toMatchObject({ id: job!.id, state: "ready" });
+  });
+
+  it("free starts lets a creating workspace waiting for its first copy go first", async () => {
+    await liveBase();
+    await workspace();
+    const allow = vi.fn(async () => false);
+    boat.freeStarts = { allow };
+    await copyBuilder().tick();
+    expect(await row(1)).toMatchObject({ state: "ready" });
+    expect(allow).not.toHaveBeenCalled();
+  });
+
+  it("free starts asks again for the verification fork and resumes it without rebuilding", async () => {
+    await liveBase();
+    await copyBuilder().tick();
+    clock += 7 * DAY + 60_000;
+    const allow = vi.fn(async () => true).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    boat.freeStarts = { allow };
+    const builder = copyBuilder({ verifyArchiveByFork: true });
+    await builder.tick();
+    const deferred = await row(2);
+    expect(deferred).toMatchObject({ state: "building", startedAt: null, machineId: expect.any(String) });
+    expect(await row(1)).toMatchObject({ state: "ready" });
+    await builder.tick();
+    expect(await row(2)).toMatchObject({ state: "ready", machineId: deferred.machineId });
+    expect(allow).toHaveBeenCalledTimes(3);
+    expect(boat.calls.filter(call => call.op === "fork")).toHaveLength(2);
+  });
+
   it("keeps the previous generation ready when a refresh fails, and records why", async () => {
     await liveBase();
     await copyBuilder().tick();

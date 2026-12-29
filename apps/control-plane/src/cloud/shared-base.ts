@@ -24,7 +24,7 @@ export { installBase, type InstallBaseHooks } from "./computer.js";
 /** Every outcome a shared base build reports; operators see these and names, nothing else. */
 export const SHARED_BASE_CODES = [
   "shared_base_ready", "shared_base_exists", "shared_base_building", "shared_base_backoff", "shared_base_drain_held",
-  "shared_base_off", "shared_base_planned", "shared_base_builder_refused", "worker_runtime_install_failed",
+  "shared_base_off", "shared_base_waiting_for_free_start", "shared_base_planned", "shared_base_builder_refused", "worker_runtime_install_failed",
   "computer_snapshot_failed", "computer_snapshot_timeout", "computer_snapshot_credit_required", "computer_snapshot_plan_required",
   "shared_base_readback_failed", "shared_base_interrupted",
   "shared_base_rebuilds_exhausted", "shared_base_build_failed", "shared_base_missing",
@@ -91,6 +91,17 @@ export type SharedBaseClaim =
 /** The rows of cloud_v2_shared_bases. Every statement runs as the system and touches only this deployment's names. */
 export class CloudV2SharedBases {
   constructor(private readonly pool: pg.Pool) {}
+
+  /** Only the first usable shared base can be on a create's path. Its
+   * organization has a queued base without an install script held for it. */
+  async waitedOn(scope: SharedBaseScope, sha256: string): Promise<boolean> {
+    return withSystemTx(this.pool, async tx => (await tx.query<{ waiting: boolean }>(
+      `SELECT ${currentReady(sql`$1`, sql`$2`, sql`$3`).text} IS NULL AND EXISTS (
+         SELECT 1 FROM cloud_v2_workspaces w JOIN cloud_v2_computer_builds b ON b.org_id=w.org_id AND b.id=w.computer_build_id
+         WHERE w.state='creating' AND w.waiting_for_base_at IS NOT NULL AND b.state='queued' AND b.automatic AND b.base_only
+           AND b.install_script IS NULL AND b.created_at > clock_timestamp() - interval '30 minutes') AS waiting`,
+      [sharedBasePrefix(scope), scope.channel, sha256])).rows[0]?.waiting === true);
+  }
 
   /** What the next build for this runtime would be named, and whether one is due, changing nothing. */
   async plan(scope: SharedBaseScope, runtimeSha256: string, now = new Date()): Promise<SharedBaseClaim> {
@@ -367,7 +378,7 @@ export const SHARED_BASE_STEPS = [
  * script, saves and reads back the snapshot, and always deletes the builder. A failure keeps every earlier base.
  */
 export async function buildSharedBase(deps: SharedBaseBuildDeps, input: SharedBaseScope & {
-  runtime: SharedBaseRuntime; mode: "plan" | "execute"; now?: Date;
+  runtime: SharedBaseRuntime; mode: "plan" | "execute"; now?: Date; automatic?: "pinned" | "shared";
 }): Promise<SharedBaseBuildResult> {
   const { bases, compute } = deps;
   const sha256 = input.runtime.sha256, runtime12 = sha256.slice(0, 12);
@@ -379,7 +390,12 @@ export async function buildSharedBase(deps: SharedBaseBuildDeps, input: SharedBa
     if (decided.kind !== "claimed") return { code: "shared_base_rebuilds_exhausted", name: null, runtime12 };
     return { code: "shared_base_planned", name: decided.row.name, runtime12, exists: await exists(compute, decided.row.name), steps: SHARED_BASE_STEPS };
   }
-  const claim = await bases.claim(input, sha256, input.now);
+  // Look before claiming so a price wait creates no row, heartbeat or failure.
+  const price = input.automatic && compute.freeStarts;
+  const planned = price ? await bases.plan(input, sha256, input.now) : null;
+  if (price && planned?.kind === "claimed" && (input.automatic === "pinned" || !await bases.waitedOn(input, sha256)) && !await price.allow())
+    return { code: "shared_base_waiting_for_free_start", name: null, runtime12 };
+  const claim = planned && planned.kind !== "claimed" ? planned : await bases.claim(input, sha256, input.now);
   if (claim.kind === "exists") return { code: "shared_base_exists", name: claim.name, runtime12 };
   if (claim.kind === "building") return { code: "shared_base_building", name: claim.name, runtime12 };
   if (claim.kind === "backoff") return { code: "shared_base_backoff", name: claim.name, runtime12, nextAttemptAt: claim.nextAttemptAt.toISOString() };
@@ -473,6 +489,7 @@ export async function cleanupSharedBaseBuilders(deps: Pick<SharedBaseBuildDeps, 
     try {
       let sandboxId = row.builder_sandbox_id;
       if (!sandboxId && row.builder_create_pending) {
+        if (compute.freeStarts && !await compute.freeStarts.allow()) continue;
         try { ({ sandboxId } = await compute.create(sharedBaseBuilderInput(scope, row.build_id, row.created_at))); }
         catch (error) { if (!notFound(error)) throw error; }
       }
@@ -509,7 +526,8 @@ export async function claimSharedBaseBuild(deps: SharedBaseSweepDeps, now?: Date
   if (deps.override?.kind === "off") return { code: "shared_base_off", name: null, runtime12 };
   await deps.bases.interrupted(deps.scope);
   await cleanupSharedBaseBuilders(deps, deps.scope);
-  const result = await buildSharedBase(deps, { ...deps.scope, runtime: deps.runtime, mode: "execute", ...(now ? { now } : {}) });
+  const result = await buildSharedBase(deps, { ...deps.scope, runtime: deps.runtime, mode: "execute",
+    automatic: deps.override?.kind === "name" ? "pinned" : "shared", ...(now ? { now } : {}) });
   const current = await deps.bases.state(deps.scope, deps.runtime.sha256);
   if (current.state === "ready") await deps.bases.supersede(deps.scope, current.name);
   return result;

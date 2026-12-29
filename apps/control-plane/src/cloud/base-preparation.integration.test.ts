@@ -11,9 +11,9 @@ import { BoatCloudV2Compute } from "./boat.js";
 import { CloudProviderError } from "./provider-error.js";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
 import { CloudV2ComputerBuilder, CloudV2Computers, type CloudV2BaseState, type CloudV2ComputerOptions } from "./computer.js";
-import { CloudV2SharedBaseSweeper, CloudV2SharedBaseResolver, CloudV2SharedBases, sharedBaseBuilds, type SharedBaseState } from "./shared-base.js";
+import { claimSharedBaseBuild, CloudV2SharedBaseSweeper, CloudV2SharedBaseResolver, CloudV2SharedBases, sharedBaseBuilds, type SharedBaseState } from "./shared-base.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
-import { CloudV2Lifecycle } from "./lifecycle.js";
+import { CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder } from "./ready-copies.js";
 import { CloudV2Store } from "./store.js";
 import { CloudProjects, migrateProjects } from "./projects.js";
@@ -239,6 +239,59 @@ d("ready copies: a safe switch-on", () => {
       .toEqual([{ base_shared: true, automatic: true, created_by: null }]);
   });
 
+  it("free starts leaves a queued base untouched without waking the lifecycle again", async () => {
+    const computers = computersWith(), builds = builder(computers);
+    await computers.ensureBase(org);
+    const versions = async () => (await pool.query("SELECT xmin::text, state FROM cloud_v2_computer_builds WHERE org_id=$1", [org])).rows;
+    const queued = await versions();
+    const allow = vi.fn(async () => false), sweeps = vi.spyOn(builds, "tick");
+    boat.freeStarts = { allow };
+    const listener = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await listener.connect();
+    const loop = lifecycle(undefined, builds);
+    let notices = 0;
+    listener.on("notification", notice => {
+      if (notice.channel === CLOUD_V2_LIFECYCLE_CHANNEL) { notices++; loop.notice(); }
+    });
+    await listener.query(`LISTEN ${CLOUD_V2_LIFECYCLE_CHANNEL}`);
+    const stop = loop.start();
+    try {
+      loop.notice();
+      await vi.waitFor(() => expect(allow).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      await listener.query("SELECT 1");
+      expect({ notices, sweeps: sweeps.mock.calls.length, rows: await versions() }).toEqual({ notices: 0, sweeps: 1, rows: queued });
+    } finally { await stop(); await listener.end(); }
+  });
+
+  it("free starts takes a person's build before an older runtime refresh with a creator", async () => {
+    const old = await preSwitchBuild();
+    const computers = computersWith({ readyCopies: false });
+    const refresh = await computers.enqueueAutomatic(org, old.id, "runtime", "c".repeat(64));
+    expect(refresh).toMatchObject({ state: "queued", createdBy: admin, reason: "runtime" });
+    const second = await organization();
+    const request = await computers.enqueue(second, admin, RECIPE, { configure: true });
+    const allow = vi.fn(async () => false);
+    boat.freeStarts = { allow };
+    await builder(computers).tick();
+    expect((await computers.overview(second)).builds[0]).toMatchObject({ id: request.id, state: "succeeded" });
+    expect((await computers.overview(org)).builds[0]).toMatchObject({ id: refresh!.id, state: "queued", startedAt: null });
+    expect(allow).not.toHaveBeenCalled();
+  });
+
+  it("free starts leaves an automatic base queued without a try until free", async () => {
+    const computers = computersWith();
+    await computers.ensureBase(org);
+    boat.freeStarts = { allow: async () => false };
+    await builder(computers).tick();
+    expect(creates()).toHaveLength(0);
+    expect((await computers.overview(org)).builds).toMatchObject([{ state: "queued", startedAt: null }]);
+    boat.freeStarts = { allow: async () => true };
+    await builder(computers).tick();
+    expect(creates()).toHaveLength(1);
+    expect((await computers.overview(org)).builds).toMatchObject([{ state: "succeeded", version: 1 }]);
+  });
+
   it("runs an automatic base with no creator, no source and no token: an empty builder environment, its install script, nothing cloned", async () => {
     await pool.query("INSERT INTO cloud_v2_computers (org_id, recipe_revision, install_script) VALUES ($1, 1, 'echo tools')", [org]);
     const computers = computersWith();
@@ -279,11 +332,12 @@ d("ready copies: a safe switch-on", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_computer_builds WHERE org_id=$1", [personal])).rows[0].n).toBe(0);
   });
 
-  const lifecycle = (authorizeWorkspace?: () => Promise<void>) => new CloudV2Lifecycle({ store, compute: boat, runtime,
+  const lifecycle = (authorizeWorkspace?: () => Promise<void>, builds?: CloudV2ComputerBuilder) => new CloudV2Lifecycle({ store, compute: boat, runtime,
+    ...(builds ? { builds } : {}),
     ...(authorizeWorkspace ? { authorizeWorkspace } : {}),
     publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
     sealPortToken: () => ({ encrypted: true }), stopWorker: async () => true, bootEnv: () => ({}),
-    sandboxName: () => `zeros-fixture-${randomUUID()}`, sleep: async () => {}, now: () => clock });
+    sandboxName: () => `zeros-fixture-${randomUUID()}`, sleep: async () => {}, now: () => clock }, builds ? 30_000 : undefined);
   const due = (id: string) => pool.query("UPDATE cloud_v2_workspaces SET next_attempt_at=clock_timestamp() WHERE id=$1", [id]);
   const creates = () => boat.calls.filter(call => call.op === "create").map(call => call.args[0] as { from?: string; name: string });
   /** Workspace machines only (the lifecycle names them zeros-fixture-…), not the builder that makes a base. */
@@ -332,6 +386,16 @@ d("ready copies: a safe switch-on", () => {
         sharedBase: { state: async () => holder.state }, sharedBaseAvailable: async (name?: string) => !!name && boat.snapshots.has(name) });
       return { holder, computers };
     };
+
+    it("free starts lets a workspace request a missing shared base, but not an unrelated release", async () => {
+      await waiting();
+      boat.freeStarts = { allow: async () => false };
+      const deps = { bases: new CloudV2SharedBases(pool), compute: boat, pool, scope: { channel: "alpha" as const }, runtime };
+      expect(await claimSharedBaseBuild(deps)).toMatchObject({ code: "shared_base_ready" });
+      expect(await claimSharedBaseBuild({ ...deps, runtime: { ...runtime, sha256: "c".repeat(64) } }))
+        .toMatchObject({ code: "shared_base_waiting_for_free_start" });
+      expect(creates()).toHaveLength(1);
+    });
 
     it("waits on its organization's base row, held unclaimed; when the shared base is ready that row goes live on it with no machine", async () => {
       const { holder, computers } = resolved({ state: "building" });
@@ -532,6 +596,25 @@ d("ready copies: a safe switch-on", () => {
       expect(boat.calls.some(call => call.op === "deleteSnapshot")).toBe(false);
     });
 
+    it("keeps the automatic replacement queued while starts cost money, then serves a waiting workspace", async () => {
+      const { computers, projectId, scan } = await lost();
+      await scan();
+      await later();
+      await scan();
+      const allow = vi.fn(async () => false);
+      boat.freeStarts = { allow };
+      const before = creates().length;
+      await builder(computers).tick();
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ automatic: true, state: "queued" });
+      expect(allow).toHaveBeenCalledTimes(1);
+      expect(creates()).toHaveLength(before);
+      await create(computers, member, { projectId });
+      await builder(computers).tick();
+      expect(creates()).toHaveLength(before + 1);
+      expect((await computers.overview(org)).builds[0]).toMatchObject({ automatic: true, state: "succeeded" });
+      expect(allow).toHaveBeenCalledTimes(1);
+    });
+
     it("leaves just one automatic replacement for two servers", async () => {
       const { computers, scan } = await lost();
       await scan();
@@ -544,6 +627,17 @@ d("ready copies: a safe switch-on", () => {
   });
 
   describe("a workspace waiting for its base", () => {
+    it("free starts lets a new workspace and the base it needs start immediately", async () => {
+      const allow = vi.fn(async () => false);
+      boat.freeStarts = { allow };
+      const { computers, id } = await waiting("echo tools");
+      await builder(computers).tick();
+      await due(id);
+      await lifecycle().tick();
+      expect(creates()).toHaveLength(2);
+      expect(allow).not.toHaveBeenCalled();
+    });
+
     it("waits while the base is prepared, then boots from it, its boot deadline counted from when the base went live", async () => {
       const { computers, id, buildId } = await waiting();
       // Created long ago as far as the deadline is concerned: still waits, never times out while its base is coming.

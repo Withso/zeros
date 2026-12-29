@@ -1092,7 +1092,7 @@ export class CloudV2Computers {
    * (which will be that shared base, at no machine) waits for it, for at most 30 minutes from its queueing; after that,
    * or once the shared build has failed, it is claimed and builds the organization's own. A create bound to it waits
    * through the ordinary waiting path meanwhile (waiting_for_base_at), and is never re-bound. */
-  async claim(runtimeSha256?: string, options: { holdShared?: boolean } = {}): Promise<CloudV2Build | null> {
+  async claim(runtimeSha256?: string, options: { holdShared?: boolean; sharedReady?: boolean; freeStarts?: CloudV2Compute["freeStarts"] } = {}): Promise<CloudV2Build | null> {
     const budget = this.options.automaticBaseBudget ?? CLOUD_V2_AUTOMATIC_BASE_BUDGET;
     // Old claimers lock build rows before the drain; cancellation must precede it.
     await withSystemTx(this.pool, async tx => {
@@ -1103,16 +1103,29 @@ export class CloudV2Computers {
       if (this.options.readyCopies) await tx.query(`UPDATE cloud_v2_computer_builds SET state='cancelled', error_code='computer_refresh_superseded',
         finished_at=clock_timestamp() WHERE ${SUPERSEDED_REFRESH.text}`);
     });
-    const { rows } = await withSystemTx(this.pool, async tx => {
-      if (!await buildClaimAllowed(tx)) return { rows: [] };
-      return tx.query<Row>(
-      `UPDATE cloud_v2_computer_builds SET state = 'building', started_at = clock_timestamp(), heartbeat_at = clock_timestamp(),
-         runtime_sha256=coalesce(runtime_sha256,$1)
-       WHERE id = (SELECT b.id ${queuedBuilds(sql`$4`, sql`$2`, sql`$3`).text}
-         ORDER BY (b.automatic AND NOT ${AUTOMATIC_WAITED_ON}), b.created_at LIMIT 1 FOR UPDATE OF b SKIP LOCKED)
-       RETURNING ${COLUMNS}`, [runtimeSha256 ?? null, budget.perHour, budget.perDay, options.holdShared === true]);
-    });
-    return rows[0] ? build(rows[0]) : null;
+    // A claim and a return both wake every lifecycle. Leave deferred work
+    // untouched and release the drain lock before asking for a price.
+    const foreground = sql`((NOT b.automatic AND b.reason NOT IN ('runtime','refresh')) OR ${AUTOMATIC_WAITED_ON_SQL}
+      OR (${SqlFragment.boolean(!!options.sharedReady)} AND b.base_only AND b.install_script IS NULL))`;
+    const take = async (onlyForeground: boolean): Promise<CloudV2Build | null> => {
+      const row = await withSystemTx(this.pool, async tx => {
+        if (!await buildClaimAllowed(tx)) return null;
+        const filter = onlyForeground ? sql`AND ${foreground}` : sql``;
+        const claimed = (await tx.query<Row>(
+          `UPDATE cloud_v2_computer_builds SET state = 'building', started_at = clock_timestamp(), heartbeat_at = clock_timestamp(),
+             runtime_sha256=coalesce(runtime_sha256,$1)
+           WHERE id = (SELECT b.id ${queuedBuilds(sql`$4`, sql`$2`, sql`$3`).text} ${filter.text}
+             ORDER BY (b.automatic AND NOT ${AUTOMATIC_WAITED_ON}), b.created_at LIMIT 1 FOR UPDATE OF b SKIP LOCKED)
+           RETURNING ${COLUMNS}`, [runtimeSha256 ?? null, budget.perHour, budget.perDay, options.holdShared === true])).rows[0];
+        if (claimed || !onlyForeground) return claimed;
+        const due = queuedBuilds(sql`$3`, sql`$1`, sql`$2`);
+        return (await tx.query(`SELECT 1 ${due.text} LIMIT 1`, [budget.perHour, budget.perDay, options.holdShared === true])).rowCount
+          ? "price" as const : null;
+      });
+      if (row === "price") return await options.freeStarts!.allow() ? take(false) : null;
+      return row ? build(row) : null;
+    };
+    return take(!!options.freeStarts);
   }
 
   async returnUnstarted(buildId: string): Promise<void> {
@@ -1577,16 +1590,22 @@ export class CloudV2ComputerBuilder {
       .catch(() => this.deps.logger?.warn("[cloud-v2] Computer refresh scan will retry"))
       .finally(() => { this.refreshing = null; });
     if (!options.candidates) return;
-    const jobs: CloudV2Build[] = [];
+    const jobs: { job: CloudV2Build; shared?: string }[] = [];
     for (let index = 0; index < BUILD_CONCURRENCY; index++) {
       if (this.closed) break;
-      const job = await computers.claim(this.deps.runtime.sha256, { holdShared: (await computers.sharedBaseNow().catch(() => ({ building: false }))).building });
+      const shared = await computers.sharedBaseNow().catch(() => ({ name: null, building: false }));
+      const { freeStarts } = this.deps.compute;
+      const name = computers.options.sharedBase ? shared.name : computers.options.sharedBaseSnapshot;
+      const job = await computers.claim(this.deps.runtime.sha256, { holdShared: shared.building,
+        ...(freeStarts ? { freeStarts, sharedReady: !!name } : {}) });
       if (!job) break;
       if (this.closed) { await computers.returnUnstarted(job.id); break; }
-      jobs.push(job);
+      // Keep a no-machine claim on its chosen snapshot, even if the resolver
+      // changes in between. run() still checks the snapshot at Boat.
+      jobs.push({ job, ...(freeStarts && name ? { shared: name } : {}) });
     }
     if (!jobs.length) return;
-    await Promise.all(jobs.map(job => this.runLocked(job)));
+    await Promise.all(jobs.map(({ job, shared }) => this.runLocked(job, shared)));
     await this.cleanup();
   }
 
@@ -1629,13 +1648,13 @@ export class CloudV2ComputerBuilder {
     }
   }
 
-  private async runLocked(job: CloudV2Build): Promise<void> {
+  private async runLocked(job: CloudV2Build, shared?: string): Promise<void> {
     const { computers } = this.deps;
     await computers.withBuildLock(job.id, async assertHeld => {
       if (this.closed) { await computers.returnUnstarted(job.id); return; }
       const beat = setInterval(() => { void computers.heartbeat(job.id).catch(() => {}); }, HEARTBEAT_MS);
       beat.unref();
-      try { await this.run(job, assertHeld); }
+      try { await this.run(job, assertHeld, shared); }
       catch (error) {
         const code = (error as { code?: unknown } | null)?.code;
         await computers.append(job.id, `\n[zeros] build failed: ${typeof code === "string" ? code : "error"}\n`);
@@ -1721,6 +1740,7 @@ export class CloudV2ComputerBuilder {
     let sandboxId = resource.builder_sandbox_id;
     if (resource.builder_create_pending) {
       assertHeld();
+      if (compute.freeStarts && !await compute.freeStarts.allow()) return;
       // Same key resolves an uncertain create; its response is never discarded.
       await computers.retryCreate(id);
       assertHeld();
@@ -1755,7 +1775,7 @@ export class CloudV2ComputerBuilder {
     }
   }
 
-  private async run(job: CloudV2Build, assertHeld: () => void): Promise<void> {
+  private async run(job: CloudV2Build, assertHeld: () => void, chosenShared?: string): Promise<void> {
     const { compute, computers } = this.deps;
     // Old queued work cannot become a new trusted build during a rolling deploy.
     // An automatic base has no creator and no source: it clones nothing, so nothing is resolved and no token is minted.
@@ -1767,14 +1787,14 @@ export class CloudV2ComputerBuilder {
       await computers.resolveSourceTargets(job.organizationId, job.createdBy, await computers.buildSourceTargets(job.organizationId, job.id));
     }
     const log = (text: string) => computers.append(job.id, text);
-    if (job.automatic) await log("[zeros] prepared automatically by Zeros: Boat's stock image and this organization's install script, no repository\n");
-    await log(`[zeros] building Cloud Computer v${job.version}${REASON_LABEL[job.reason]}\n`);
     const base = await computers.buildBase(job.id);
     // The shared base the builder made for the pinned runtime (present at Boat), else a pinned name. With the builder's
     // shared base configured but not ready (failed, off, missing, or held past its 30 minutes), this organization's own
     // base is built instead, on this same row: a create waiting on it is never re-bound.
-    const resolved = base.baseOnly && !base.installScript && computers.options.sharedBase ? await computers.sharedBaseNow().catch(() => ({ name: null })) : null;
+    const resolved = chosenShared ? { name: chosenShared } : base.baseOnly && !base.installScript && computers.options.sharedBase ? await computers.sharedBaseNow().catch(() => ({ name: null })) : null;
     const shared = resolved ? resolved.name : computers.options.sharedBaseSnapshot;
+    if (job.automatic) await log("[zeros] prepared automatically by Zeros: Boat's stock image and this organization's install script, no repository\n");
+    await log(`[zeros] building Cloud Computer v${job.version}${REASON_LABEL[job.reason]}\n`);
     if (resolved && !resolved.name) await log("[zeros] Zeros's shared base is not ready, so this organization's own base is built\n");
     if (base.baseOnly && !base.installScript && shared) {
       // Nothing of the organization's own to install: no machine at all.
