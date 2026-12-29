@@ -118,3 +118,14 @@ it("looks up the chat's versions without scanning other writers", async () => {
   expect(steps).toContainEqual(expect.stringMatching(/SEARCH t USING PRIMARY KEY .*chat_id=/));
   expect(steps).toContainEqual(expect.stringMatching(/SEARCH v USING INDEX .*file_id=.*number=/));
 });
+
+it("recognizes a repeated conditional restore before checking the new head", async () => {
+  const old = await edit("first");
+  const current = await edit("second");
+  const key = randomUUID();
+  const restore = () => store().restore(drive, old.id, { who: "person" }, key, current.id);
+  const first = await restore();
+  expect(first.result).toBe("saved");
+  expect(await restore()).toMatchObject({ result: "saved", saved: { id: first.saved!.id } });
+  expect(store().historyCount(old.file_id)).toBe(3);
+});

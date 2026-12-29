@@ -73,7 +73,7 @@ database("program activity while a cloud workspace is unattended", () => {
     await report();
     expect(await rows()).toHaveLength(1);
     await checkStop(false, true, true);
-    const withoutAgent = new CloudV2Store(pool, undefined, undefined, false, true);
+    const withoutAgent = new CloudV2Store(pool, undefined, undefined, undefined, false, true);
     expect((await withoutAgent.idleSince(new Date())).some(w => w.id === f.workspace.id)).toBe(true);
     await progressAge("24 hours");
     await checkStop(true, true, true);

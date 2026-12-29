@@ -1,5 +1,5 @@
-import type { Entry } from "./store";
-import { pathKey } from "./names";
+import type { Entry } from "@zeros/protocol/drive/decide";
+import { pathKey } from "@zeros/protocol/drive/names";
 
 export function lengthWarning(entries: Entry[]) {
   const opening = entries.filter((entry) => ["memory.md", "agents.md"].includes(pathKey(entry.path)));

@@ -33,6 +33,7 @@ export interface Bindings {
   SLOW_AFTER_DAILY?: string;
   /** "1": more computers for an account, and more devices for a computer that can serve them. */
   MANY_DEVICES?: string;
+  MANY_PASSES?: string;
   RUN_UNTIL?: string;
 }
 type Slot = Reservation & {

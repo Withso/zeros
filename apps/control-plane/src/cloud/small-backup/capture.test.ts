@@ -64,13 +64,13 @@ it("drops the attempt when a wake is already waiting or arrives during capture",
   await expect(captureSmallBackup([source], { wake: pending.signal })).rejects.toThrow(/^backup_wake$/);
 });
 
-it("enforces the 15 second budget over the entire capture", async () => {
+it("enforces the 5 second budget over the entire capture", async () => {
   const { source } = fixture();
   const expired = new AbortController();
   const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(expired.signal);
   try {
     const result = captureSmallBackup([source]);
-    expect(timer).toHaveBeenCalledWith(15_000);
+    expect(timer).toHaveBeenCalledWith(5_000);
     expired.abort();
     await expect(result).rejects.toThrow(/^backup_timeout$/);
   } finally { timer.mockRestore(); }

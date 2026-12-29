@@ -18,7 +18,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openZerosDb, setZerosDbPathForTesting } from "../db/database";
 import { projectForRoot, upsertRepoByRoot, removeRepoByRoot, prepareGithubRemoteIdentities } from "../db/projects";
-import { openDriveStore, type Answer, changesQuery } from "../drive/store";
+import type { Answer } from "@zeros/protocol/drive/rules";
+import { openDriveStore, changesQuery } from "../drive/store";
 
 function accepted(answer: Answer) {
   if (answer.result === "refused" || !answer.newest || !answer.saved) throw new Error("Expected a published save");
@@ -371,7 +372,7 @@ it("lists 10,000 files and updates one at capacity", async () => {
   const listed = performance.now();
   await save("next", first.id);
   const done = performance.now();
-  console.log("Drive 10k list/save ms", listed - start, done - listed);
+  process.stdout.write(`Drive 10k list/save ms ${listed - start} ${done - listed}\n`);
   expect(list).toHaveLength(10000);
   await expect(store.save(drive, "extra", Buffer.from("more"), null, person, randomUUID())).resolves.toMatchObject({
     result: "refused",
