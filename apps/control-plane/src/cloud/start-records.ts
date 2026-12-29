@@ -24,9 +24,9 @@ const Notice = z.object({ id: z.string().uuid(), asked: z.number().int().nullabl
   refusal: z.string().nullish(), event: z.enum(["new", "wake", "restart", "ready", "failed", "given_up", "deleted", "refusal"]) });
 type Kind = "new" | "ready_copy" | "wake" | "warm_wake" | "restore" | "maintenance" | "restart";
 type Result = "ready" | "failed" | "given_up" | "replaced";
-export type WorkerRestart = { restart?: "worked" | "failed" | "unknown"; restartFailure?: `systemctl_exit_${number}` };
+export type WorkerRestart = { restartAttempts?: number; restartFirstExit?: number; restart?: "worked" | "failed" | "unknown"; restartFailure?: `systemctl_exit_${number}` };
 export type WakeFallback = "install" | "late" | "restart_failed" | "exit" | "timeout" | "unknown";
-type WakeCommand = Pick<WorkerRestart, "restartFailure"> & { reason: WakeFallback; firstWaited: number | null; secondWaited?: number | null };
+type WakeCommand = Pick<WorkerRestart, "restartFailure" | "restartAttempts" | "restartFirstExit"> & { reason: WakeFallback; firstWaited: number | null; secondWaited?: number | null };
 type Details = { runtimeChanged?: boolean; runtimeKept?: boolean };
 type Steps = Partial<Record<Step, WorkerRestart & { attempts: number; ms: number; waited?: number; failure?: string }>>;
 type Start = Details & { id: string; asked: number; kind: Kind; steps: Steps; unknown: boolean; runtime?: string;
@@ -121,8 +121,12 @@ export class CloudStartRecords {
     add(s, phase as Step, ms, failure, waited);
     // Both calls can count toward runtime_install. Keep their split across a failed restart's early save.
     if (detail?.wakeFallback) {
-      s.wakeCommand = { reason: detail.wakeFallback, firstWaited: waited ?? null,
-        ...(detail.wakeFallback === "restart_failed" && detail.restartFailure ? { restartFailure: detail.restartFailure } : {}) };
+      s.wakeCommand = { reason: detail.wakeFallback, firstWaited: waited ?? null };
+      if (detail.wakeFallback === "restart_failed") {
+        if (detail.restartFailure) s.wakeCommand.restartFailure = detail.restartFailure;
+        if (detail.restartAttempts) s.wakeCommand.restartAttempts = detail.restartAttempts;
+        if (detail.restartFirstExit) s.wakeCommand.restartFirstExit = detail.restartFirstExit;
+      }
     } else if (phase === "runtime_install" && s.wakeCommand && s.wakeCommand.secondWaited === undefined) {
       s.wakeCommand.secondWaited = waited ?? null;
     }
@@ -136,6 +140,8 @@ export class CloudStartRecords {
     if (detail?.restart) {
       const step = s.steps[phase as Step]!;
       step.restart = detail.restart;
+      if (detail.restartAttempts) step.restartAttempts = (step.restartAttempts ?? 0) + detail.restartAttempts;
+      if (detail.restartFirstExit) step.restartFirstExit ??= detail.restartFirstExit;
       // Keep evidence of an earlier failure even if the next delivery worked.
       if (detail.restartFailure) step.restartFailure = detail.restartFailure;
     }
@@ -325,6 +331,9 @@ export class CloudStartRecords {
             (coalesce(r.steps->k,'{}'::jsonb) || v || jsonb_build_object(
               'attempts',coalesce((r.steps->k->>'attempts')::int,0)+(v->>'attempts')::int,
               'ms',coalesce((r.steps->k->>'ms')::bigint,0)+(v->>'ms')::bigint)) - 'waited' ||
+            CASE WHEN v ? 'restartAttempts' THEN jsonb_build_object('restartAttempts',
+              coalesce((r.steps->k->>'restartAttempts')::int,0)+(v->>'restartAttempts')::int) ELSE '{}' END ||
+            CASE WHEN r.steps->k ? 'restartFirstExit' THEN jsonb_build_object('restartFirstExit',r.steps->k->'restartFirstExit') ELSE '{}' END ||
             CASE WHEN k='runtime_install' AND NOT (v ? 'waited' AND (r.steps->k IS NULL OR r.steps->k ? 'waited')) THEN '{}'
               WHEN v ? 'waited' OR r.steps->k ? 'waited' THEN jsonb_build_object('waited',
                 coalesce((r.steps->k->>'waited')::bigint,0)+coalesce((v->>'waited')::bigint,0)) ELSE '{}' END END)
