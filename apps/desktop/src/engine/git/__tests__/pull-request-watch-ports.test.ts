@@ -111,7 +111,7 @@ describe("the newest pushed commit", () => {
 });
 
 it("records a merge and leaves a row in review to the check that archives", () => {
-  const merged = { number: 1, state: "merged", url: "https://github.com/o/r/pull/1", title: "PR 1", baseBranch: "main", mergeableState: null, isMergeable: null, mergedAt: "2026-01-01T00:00:00Z" } as const;
+  const merged = { number: 1, state: "merged", url: "https://github.com/o/r/pull/1", title: "PR 1", baseBranch: "main", mergeableState: "unknown", isMergeable: null, mergedAt: 1 } as const;
   for (const status of ["in-review", "in-progress"] as const) {
     insertWorkspace(row(status, { path: `${repo}/${status}`, branch: status, status, prNumber: 1, prState: "ready" }));
     pullRequestWatchPorts(host()).record(getWorkspaceById(status)!, merged);
