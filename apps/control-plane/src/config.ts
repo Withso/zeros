@@ -1,3 +1,4 @@
+import { driveSettings, type DriveSettings } from "./drive/settings.js";
 import type { CodexFingerprintKeys } from "./agent-credentials/codex-fingerprint-keys.js";
 import { CloudAgentCredentialEnvSchema, loadCloudAgentCredentialConfig, type CloudAgentCredentialConfig } from "./agent-credentials/agent-credential-config.js";
 // Authentication is WorkOS. Deployments supply the exact issuer/JWKS contract
@@ -276,6 +277,7 @@ export type WorkOSBackendConfig = {
 };
 
 export type Config = {
+  drive?: DriveSettings;
   databaseUrl: string;
   databaseListenUrl?: string;
   /** Optional for embedders; loadConfig always supplies resolved defaults. */
@@ -1570,6 +1572,7 @@ export function loadConfig(
     throw new Error(`Invalid environment: the "${channel}" Railway environment is retired`);
   const deploymentChannel = channel === "alpha" || channel === "production" ? channel : "development";
   const cloudChannel = cloudWorkspaceChannelEnabled(deploymentChannel);
+  const drive = driveSettings(env);
   const remoteMachines = loadRemoteMachines(env, deploymentChannel, routerProof);
   const previewGithub = loadPreviewGithub(env, deploymentChannel, development, remoteMachines);
   validateDatabaseConnections(e);
@@ -1676,6 +1679,7 @@ export function loadConfig(
     ...(routerProof ? { previewRouterProof: routerProof } : {}),
     signInNotices: e.SIGN_IN_NOTICES === "on",
     ...(remoteMachines ? { remoteMachines } : {}),
+    ...(drive ? { drive } : {}),
     ...(previewGithub ? { previewGithub } : {}),
     isProduction: e.NODE_ENV === "production",
     desktopReleaseLedgerUrl: validateReleaseLedgerUrl(e.DESKTOP_RELEASE_LEDGER_URL),

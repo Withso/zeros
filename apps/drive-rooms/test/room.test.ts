@@ -345,3 +345,18 @@ it("bounds combined read traffic per machine without stopping saves or peers", a
   c.close();
   d.close();
 }, 15000);
+
+it("closes old grants, allows an immediate rejoin and ignores delayed removal on a newer grant", async () => {
+  const id = "return";
+  const room = h.inspect(id);
+  const old = await connect(h, id, "mac", { revision: 10 });
+  await room.revoke("mac", 10);
+  await old.closed;
+  expect((await h.upgrade(id, ticket(id, "mac", { revision: 10 }))).status).toBe(403);
+  const fresh = await connect(h, id, "mac", { revision: 11 });
+  await room.revoke("mac", 10);
+  fresh.send("renew", { ticket: ticket(id, "mac", { revision: 11 }) });
+  await fresh.next("renewed");
+  fresh.send("renew", { ticket: ticket(id, "mac", { revision: 10 }) });
+  await fresh.closed;
+});
