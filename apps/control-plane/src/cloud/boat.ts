@@ -87,6 +87,8 @@ export interface CloudV2Compute {
   exec(sandboxId: string, command: string, timeoutSeconds: number, signal?: AbortSignal): Promise<CloudV2CommandResult>;
   /** Runs past the per-command limit: starts a detached job, then polls it. */
   execLong(sandboxId: string, command: string, timeoutSeconds: number, input?: string, signal?: AbortSignal): Promise<CloudV2CommandResult>;
+  /** Writes a text file as the machine's user over Boat's file endpoint, so its content is in no command. */
+  writeFile?(sandboxId: string, path: string, content: string, signal?: AbortSignal): Promise<void>;
   /** Saves the sandbox's disk under a name and returns once it can deploy. */
   saveSnapshot(sandboxId: string, name: string): Promise<void>;
   deleteSnapshot(name: string): Promise<void>;
@@ -341,10 +343,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
       const prepared = await this.exec(sandboxId, `umask 077; mkdir -m 700 -- '${directory}'`, 30, signal);
       if (prepared.exitCode !== 0 || prepared.timedOut) throw new Error("Command input could not be prepared");
       try {
-        const written = await this.client.request(`/sandboxes/${this.id(sandboxId)}/files`, {
-          method: "PUT", body: { path: file, content: input, encoding: "utf8" }, ...(signal ? { signal } : {}),
-        });
-        if (!z.object({ success: z.literal(true) }).safeParse(written).success) throw new Error("Command input could not be delivered");
+        await this.writeFile(sandboxId, file, input, signal);
         return await this.execLong(sandboxId, `set -e; exec 3<'${file}'; rm -f -- '${file}'; ${command} <&3 3<&-`, timeoutSeconds, undefined, signal);
       } finally {
         await this.exec(sandboxId, `rm -f -- '${file}'; rmdir -- '${directory}'`, 30).catch(() => {});
@@ -378,6 +377,13 @@ export class BoatCloudV2Compute implements CloudV2Compute {
         return { exitCode: -1, stdout: "", timedOut: true };
       }
     }
+  }
+
+  async writeFile(sandboxId: string, path: string, content: string, signal?: AbortSignal): Promise<void> {
+    const written = await this.client.request(`/sandboxes/${this.id(sandboxId)}/files`, {
+      method: "PUT", body: { path, content, encoding: "utf8" }, ...(signal ? { signal } : {}),
+    });
+    if (!z.object({ success: z.literal(true) }).safeParse(written).success) throw new Error("Command input could not be delivered");
   }
 
   /** Boat answers the save at once and finishes it in the background. */

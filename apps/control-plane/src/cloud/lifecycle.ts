@@ -15,10 +15,11 @@ import { CloudProviderError } from "./provider-error.js";
 import { CLOUD_V2_BREAKER_WINDOW_MS, CloudV2WakeBreaker } from "./wake-breaker.js";
 import { SERVICES_UNFINISHED, WORKER_RUNNING, installRuntimeCommand, prepareRuntimeCommand, runtimeVersionSteps, switchOnLater, type CloudV2Runtime } from "./runtime.js";
 import { timedCommand, waitedMs } from "./command-time.js";
+import { FORK_FOLDER_READY, forkFirstCommand } from "./fork-start.js";
 import { GIT_LFS_INSTALL_COMMAND } from "./computer.js";
 import { pruneCloudRepositories } from "./source-authority.js";
 import type { PendingSourceOutcome } from "./pending-create.js";
-import type { CloudV2ReadyCopyForks } from "./ready-copies.js";
+import type { CloudV2ReadyCopyForks, ReadyCopyForkNeeds } from "./ready-copies.js";
 import type { CloudV2CheckpointFork, CloudV2CheckpointReuse, CloudV2CheckpointRetry, CloudV2CheckpointScope, CloudV2Store, CloudV2Workspace,
   CloudV2LifecycleWorkspace, CloudV2RestoreCreate, CloudV2WorkspaceState } from "./store.js";
 import { CLOUD_V2_WORKER_PORT, type CloudV2WorkerTiming, type CloudV2WorkerBootTiming } from "./contract.js";
@@ -285,7 +286,7 @@ export type CloudV2LifecycleDeps = {
   /** Ready copies (CloudV2Config.readyCopies): creates fork a repository's
    * stopped, set-up machine; their builds run beside Cloud Computer builds. */
   readyCopies?: Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "prepare" | "fetchBase">
-    & Partial<Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "verify" | "verifyMachine">>;
+    & Partial<Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "verify" | "verifyMachine" | "needs" | "look" | "bring">>;
   readyCopyBuilds?: { tick(options?: { ifDue?: boolean }): Promise<void>; close?(): void };
   runtimeUpdates?: { tick(): Promise<void>; close(): void };
   recovery?: { start(): () => Promise<void> };
@@ -982,8 +983,14 @@ export class CloudV2Lifecycle {
         }
         // A fork of the repository's ready copy already holds the base, the
         // checkout and its setup. Without one the create clones directly.
-        const forked = !projectless && this.deps.readyCopies && !fixtureImage
-          ? await this.measure(workspace, "boat_create", () => this.deps.readyCopies!.prepare(workspace), undefined, true) : null;
+        const copies = !projectless && !fixtureImage ? this.deps.readyCopies : undefined;
+        // CLOUD_V2_FAST_WAKE_ENABLED: what the fork's fetches need is asked for while the provider copies, and its commands
+        // take all repositories at once. An active create takes the commands one by one.
+        const brings = this.deps.fastWake && !workspace.executionIntent && copies?.needs && copies.look && copies.bring ? copies : undefined;
+        // The newest commit of a continued branch says nothing about its base.
+        let needs: Promise<ReadyCopyForkNeeds | null> | undefined;
+        const forked = copies ? await this.measure(workspace, "boat_create", () => brings
+          ? copies.prepare(workspace, () => { needs = brings.needs!(workspace, workspace.sourceExisting ? undefined : baseCommit ?? undefined); }) : copies.prepare(workspace), undefined, true) : null;
         if (forked && "waitMs" in forked) { await store.defer(workspace.id, "creating", forked.waitMs); return; }
         if (forked) {
           this.deps.starts?.kind(workspace, "ready_copy");
@@ -1018,7 +1025,10 @@ export class CloudV2Lifecycle {
             return;
           }
         }
-        await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime), installed => ({ runtimeChanged: installed.changed, waited: installed.waited }));
+        const material = forked && await needs || null, quick = !!material, folder = `/tmp/zeros-command-input-${randomUUID()}`;
+        const warmup = image.checkout ? checkoutWarmupCommand(workspaceCheckoutPath(workspace)) : null;
+        const installed = await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime, undefined, quick, true,
+          quick ? install => forkFirstCommand(install, folder, warmup, brings!.look!(material)) : undefined), result => ({ runtimeChanged: result.changed, waited: result.waited }));
         // Nothing listens on the route until token delivery below starts the worker. The route is asked for once the
         // machine has accepted a command (the install above): one asked for while a new machine is still starting can
         // answer gateway errors until it is asked for again. It still overlaps preparing the repository.
@@ -1026,13 +1036,16 @@ export class CloudV2Lifecycle {
         routed.catch(() => {});
         // Boat exec waited ~6 s for a 6 s child with trailing "&"; braces + echo returned in ~120 ms.
         // Still unawaited so a slow or failed launch cannot hold up worker startup.
-        const warmup = image.checkout ? checkoutWarmupCommand(workspaceCheckoutPath(workspace)) : null;
-        if (warmup) void this.deps.compute.exec(sandboxId, warmup, 30).catch(() => undefined);
+        if (warmup && !quick) void this.deps.compute.exec(sandboxId, warmup, 30).catch(() => undefined);
         if (!forked && (image.prune.length || !image.from)) await this.measure(workspace, "image_prepare", () => this.prepareImage(sandboxId, image));
-        if (forked) await this.measure(workspace, "repository_prepare", () => this.deps.readyCopies!.fetchBase(workspace, sandboxId));
+        const brought = forked ? await this.measure(workspace, "repository_prepare", async () => {
+          const done = material && installed.stdout.split(/\r?\n/).includes(FORK_FOLDER_READY) ? await brings!.bring!(workspace, sandboxId, folder, material, installed.stdout) : null;
+          if (!done) await copies!.fetchBase(workspace, sandboxId);
+          return done;
+        }) : null;
         // Never on a copy's word: a fork whose checkout is missing, or at another
         // commit, clones directly, and that copy is rebuilt.
-        const intact = !forked || await (this.deps.readyCopies!.verify?.(workspace, sandboxId) ?? Promise.resolve(true));
+        const intact = !forked || (brought?.intact ?? await (copies!.verify?.(workspace, sandboxId) ?? Promise.resolve(true)));
         // An active create obtains the initiator's repository material through
         // its bootstrap lease, after the worker has proved boot cleanup.
         if (!projectless && this.deps.prepareRepository && (!image.checkout || !intact) && !workspace.executionIntent) {
@@ -1043,7 +1056,7 @@ export class CloudV2Lifecycle {
         // The worker reads it with its configuration, after the token arrives.
         const commit = await baseCommit;
         if (commit) await store.setBaseCommit(workspace.id, commit);
-        await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, boot.env));
+        await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, boot.env, quick));
         await store.defer(workspace.id, "creating", HELLO_POLL_MS);
         return;
       }
@@ -2238,13 +2251,14 @@ export class CloudV2Lifecycle {
 
   /** Quick when the VM already has the runtime (or may keep `keep`); otherwise
    * downloads it. Token delivery restarts the worker, so this never does. */
-  private async ensureRuntime(sandboxId: string, runtime: CloudV2Runtime, keep?: string, later = false, first = true): Promise<{ changed: boolean; kept: boolean; waited?: number | undefined }> {
-    const command = installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(), publicKeys: this.deps.publicKeys },
-      { ...(keep ? { keep } : {}), restart: false, watchdog: later ? "later" : this.deps.workerWatchdog === true });
+  private async ensureRuntime(sandboxId: string, runtime: CloudV2Runtime, keep?: string, later = false, first = true,
+    around = (install: string) => install): Promise<{ changed: boolean; kept: boolean; waited?: number | undefined; stdout: string }> {
+    const command = around(installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(), publicKeys: this.deps.publicKeys },
+      { ...(keep ? { keep } : {}), restart: false, watchdog: later ? "later" : this.deps.workerWatchdog === true }));
     const result: CloudV2CommandResult & { waited?: number | undefined } = first ? await this.firstCommand(sandboxId, command, 300) : await this.execWhenReady(sandboxId, command, 300);
     if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("runtime install failed"), { code: "worker_runtime_install_failed", [WAITED]: result.waited });
     const lines = result.stdout.split(/\r?\n/);
-    return { changed: lines.includes("runtime-changed"), kept: !!keep && lines.includes("runtime-kept"), waited: result.waited };
+    return { changed: lines.includes("runtime-changed"), kept: !!keep && lines.includes("runtime-kept"), waited: result.waited, stdout: result.stdout };
   }
 
   /** The release's previous pin, for a workspace on the channel runtime itself
