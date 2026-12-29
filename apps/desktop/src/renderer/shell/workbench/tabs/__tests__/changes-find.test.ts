@@ -48,7 +48,7 @@ it("counts only real git diff -U3 hunk text once in either layout", async () => 
     git("mv", "old", "renamed");
     write("renamed", "same\n".repeat(8) + "needle new");
     rmSync(join(cwd, "gone"));
-    write("needle-new", "Needle new file\n[a.$] Café");
+    write("needle-new", "++ Needle new file\n[a.$] Café");
     for (let i = 0; i < 36; i++) write(`sample-${i}`, `unrelated ${i}\n`);
     git("add", "-A");
     const patch = git("diff", "--cached", "--no-color", "-M", "-U3", tree);
@@ -218,4 +218,73 @@ it("rejects a late read from the previous list and keeps the query", async () =>
   expect(result()).toMatchObject({ total: 1, searching: false });
   expect(scan.current?.id).toBe("new");
   expect(reveal).not.toHaveBeenCalled();
+});
+
+it("wraps backwards only after the last file has been counted", async () => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(gitDiff).mockImplementation(async () => {
+    await held;
+    return { hunks: [], patch: patch("last") };
+  });
+  const { scan, result, reveal } = start(source([...parseUnifiedDiffFiles(patch("first", "needle needle")), lazy("last")]));
+  scan.find("needle");
+  await vi.waitFor(() => expect(result()).toMatchObject({ total: 2, searching: true }));
+  scan.step(-1);
+  expect(result().position).toBe(1);
+  release();
+  await vi.waitFor(() => expect(result()).toMatchObject({ position: 3, total: 3, searching: false }));
+  expect(reveal.mock.lastCall?.[0].id).toBe("last");
+});
+
+it("finishes a slow recount with no hits before starting the latest queued edit", async () => {
+  vi.useFakeTimers();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(gitDiff).mockImplementation(async ({filePath}) => {
+    if (filePath === "empty") await held;
+    return { hunks: [], patch: patch(filePath!, filePath === "empty" ? "gone" : "needle needle") };
+  });
+  const { scan, result, reveal } = start(source(parseUnifiedDiffFiles(patch("initial"))));
+  scan.find("needle");
+  await vi.advanceTimersByTimeAsync(10);
+  expect(result().total).toBe(1);
+  scan.update(source([lazy("empty")]));
+  await vi.advanceTimersByTimeAsync(1000);
+  for (const name of ["middle", "latest"]) {
+    scan.update(source([lazy(name)]));
+    await vi.advanceTimersByTimeAsync(350);
+  }
+  release();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(result()).toMatchObject({ total: 0, position: 0, more: false, searching: false });
+  scan.step(1);
+  expect(reveal).toHaveBeenCalledTimes(1);
+  expect(gitDiff).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(scan.current?.id).toBe("latest");
+  expect(result().total).toBe(2);
+  expect(gitDiff).toHaveBeenCalledTimes(2);
+});
+
+it("does not restart a running count even after an entire refresh interval", async () => {
+  vi.useFakeTimers();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(gitDiff).mockImplementation(async ({filePath}) => {
+    if (filePath === "first") await held;
+    return { hunks: [], patch: patch(filePath!) };
+  });
+  const { scan, result } = start(source([lazy("first")]));
+  scan.find("needle");
+  await vi.advanceTimersByTimeAsync(550);
+  scan.update(source([lazy("second")]));
+  await vi.advanceTimersByTimeAsync(550);
+  scan.update(source([lazy("last")]));
+  expect(gitDiff).toHaveBeenCalledTimes(1);
+  release();
+  await vi.advanceTimersByTimeAsync(10);
+  expect(gitDiff).toHaveBeenCalledTimes(2);
+  expect(result()).toMatchObject({ total: 1, searching: false });
+  expect(scan.current?.id).toBe("last");
 });

@@ -59,7 +59,7 @@ const texts = new Map<string, [before: string, after: string]>([
   ["src/hebrew.ts", ["", source("greeting", 200).replaceAll("cents: number", 'words = "שלום לכל העולם"')]],
   ["src/conflict.ts", ["", `${source("mine", 2)}<<<<<<< HEAD\nconst rate = 2;\n=======\nconst rate = 3;\n>>>>>>> main\n${source("yours", 2)}`]],
 ]);
-const reads = { failing: false, held: false, waiting: [] as (() => void)[], count: 0 };
+const reads = { failing: params.has("fail"), held: false, waiting: [] as (() => void)[], count: 0 };
 
 /** The list of Changes. `src/refunds.ts` isn't in it with its lines: they are
  *  a read of their own. */
@@ -76,6 +76,7 @@ function changedFile(path: string): ChangedFile {
   } as ChangedFile;
 }
 const LISTS: Record<string, string[]> = {
+  retry: ["src/short.ts", "src/refunds.ts"],
   measures: ["src/prices.ts"],
   wrapped: ["src/wrapped.txt"],
   long: ["src/orders.ts", "src/prices.ts", "logo.png", "src/refunds.ts", "src/taxes.ts"],

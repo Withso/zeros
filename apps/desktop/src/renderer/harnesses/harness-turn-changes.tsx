@@ -107,7 +107,9 @@ for (const record of [turn, nextTurn]) turnRowCache.setData(turnRowKey(chatId, r
 const initial = defaultScopeFor(root);
 useWorkspaceStore.setState({ activeChatId: null, activePage: "workspace", newAgentFolder: root,
   workbenchByScope: { [root]: { ...initial, activeId: initial.tabs.find(tab => tab.type === (find ? "changes" : "files"))!.id } } });
+let removeFirst: () => void;
 Object.assign(window, { __turnChanges: {
+  removeFirst: () => removeFirst(),
   state: () => useWorkspaceStore.getState().workbenchByScope[root],
   filter: () => getChangesFilter(root), requests: () => requests,
 } });
@@ -143,10 +145,15 @@ function Fixture() {
   const state = useWorkspaceStore(value => value.workbenchByScope[root]);
   const changes = state.tabs.find(tab => tab.type === "changes")!;
   const reviewing = state.activeId === changes.id;
+  const [generation, setGeneration] = useState(0);
+  removeFirst = () => {
+    turn.files = turn.files.slice(1);
+    setGeneration(value => value + 1);
+  };
   if (find) return <TooltipProvider><DiffWorkerPoolProvider>
     <div data-zeros-root className="bg-bg1 text-fg1 flex h-screen justify-center">
       <div className="border-border1 flex w-full max-w-xl flex-col border-x">
-        <ChangesSurface tab={changes} active scope={root} cwd={root} workspaceId={root} folder={root} baseBranch="main" refreshKey={0} onChanged={noop} retryReview={async () => {}} />
+        <ChangesSurface tab={changes} active scope={root} cwd={root} workspaceId={root} folder={root} baseBranch="main" refreshKey={generation} onChanged={noop} retryReview={async () => {}} />
       </div>
     </div>
   </DiffWorkerPoolProvider></TooltipProvider>;

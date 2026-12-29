@@ -139,9 +139,11 @@ export function FindBar({ label, onQueryChange, result, onStep, onClose, keyActi
       onKeyDown={onKeyDown}
       onMouseDown={onMouseDown}
     >
-      <span className="text-fg3 flex size-7 shrink-0 items-center justify-center" aria-hidden="true">
-        {slow ? <ZerosSpinner size={14} /> : <Search className="size-3.5" />}
-      </span>
+      <Tooltip label={skipped}>
+        <span className="text-fg3 flex size-7 shrink-0 items-center justify-center" aria-hidden="true">
+          {slow ? <ZerosSpinner size={14} /> : <Search className="size-3.5" />}
+        </span>
+      </Tooltip>
       <Input
         ref={input}
         aria-label={label}
@@ -162,12 +164,18 @@ export function FindBar({ label, onQueryChange, result, onStep, onClose, keyActi
         autoComplete="off"
         autoCorrect="off"
         spellCheck={false}
-        className={cn("-ml-2 flex-1", skipped && "pr-0")}
+        className={cn("-ml-2 flex-1", result.exact && "min-w-18", skipped && "pr-0")}
       />
-      <span aria-hidden="true" data-find-count="" className={cn("text-fg3 shrink-0 px-1.5 text-xs leading-4.5 whitespace-nowrap tabular-nums", skipped && "px-0.5")}>
-        {count}
-        {skipped && <span className="ml-1"> {skipped}</span>}
-      </span>
+      <Tooltip label={skipped}>
+        <span aria-hidden="true" data-find-count="" className={cn(
+          "text-fg3 px-1.5 text-xs leading-4.5 whitespace-nowrap tabular-nums",
+          result.exact ? "min-w-0 truncate" : "shrink-0",
+          skipped && "px-0.5",
+        )}>
+          {count}
+          {skipped && <span className="ml-1 @max-[23rem]/find:hidden"> {skipped}</span>}
+        </span>
+      </Tooltip>
       <span role="status" className="sr-only">
         {spoken.words}
       </span>

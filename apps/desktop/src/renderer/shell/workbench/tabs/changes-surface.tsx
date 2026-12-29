@@ -420,8 +420,9 @@ export function ChangesSurface({
   // Find moves the list highlight without asking the viewer to navigate a
   // second time to the top of the file. A normal selection takes over again.
   const [foundPath, setFoundPath] = useState<string | null>(null);
-  useLayoutEffect(() => setFoundPath(null), [selected, selectionRequest, diffOwnerKey]);
+  useLayoutEffect(() => setFoundPath(null), [requestNonce, diffOwnerKey]);
   const listSelection = foundPath && diffFiles.some(file => file.path === foundPath) ? foundPath : selected;
+  if (foundPath && foundPath !== listSelection) setFoundPath(null);
   const queryForFile = useCallback(
     (file: ChangedFile): WorkspaceFileDiffQuery => {
       const intent = changeOpenIntent(model.scope, model.turnFilter, file);
@@ -686,6 +687,7 @@ export function ChangesSurface({
         openInWorkbench(inWorkspaceFolder(folder, file.path).path, intent);
         return;
       }
+      setFoundPath(null);
       applySelection(file.path, intent);
       setSelectionRequest((value) => value + 1);
     },
@@ -954,7 +956,7 @@ export function ChangesSurface({
                 key={diffOwnerKey}
                 active={active}
                 files={viewerFiles}
-                selected={selected}
+                selected={listSelection}
                 onFindFile={setFoundPath}
                 selectionRequest={selectionRequest}
                 requestedFile={tab.changesRequestedFile}

@@ -620,6 +620,98 @@ it("copies 20,000 lines without holding up the window", async () => {
 }, 90_000);
 
 describe("Find in Changes", () => {
+  async function openFind(width = 1200, skipped = 0) {
+    const page = await context.newPage();
+    await page.setViewportSize({ width, height: 800 });
+    await page.route("https://**", route => route.abort());
+    await page.goto(origin + PAGE.replace("diff-selection.html", "turn-changes.html?find&skipped=" + skipped));
+    await page.locator("[data-line]").first().click();
+    await page.keyboard.press("Meta+f");
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("deleteUser");
+    await expect.poll(() => page.locator("[data-find-count]").innerText()).toContain("1 of 12");
+    return page;
+  }
+
+  it("comments on the exact found line after Escape", async () => {
+    const page = await openFind();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => page.locator("[data-change-file][aria-current=true]").getAttribute("data-change-file")).toBe("src/jobs/inactive.ts");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Meta+Shift+m");
+    const composer = page.locator("[data-review-composer]");
+    await composer.waitFor({ timeout: 4000 });
+    expect(await composer.evaluate(node => [
+      node.closest("diffs-container")?.querySelector("[data-file-path]")?.getAttribute("data-file-path"),
+      node.getAttribute("aria-label"),
+    ])).toEqual(["src/jobs/inactive.ts", "Comment on New line 3"]);
+  });
+
+  it("keeps the last hit on screen when the old sidebar selection disappears", async () => {
+    const page = await openFind();
+    await page.keyboard.press("Shift+Enter");
+    const visible = () => page.evaluate(() => {
+      const mark = CSS.highlights.get("zeros-find-current")?.values().next().value;
+      const rect = mark?.startContainer.parentElement?.getBoundingClientRect();
+      return !!rect && rect.top > 100 && rect.bottom < innerHeight;
+    });
+    await expect.poll(visible).toBe(true);
+    await page.evaluate(() => (window as unknown as { __turnChanges: { removeFirst(): void } }).__turnChanges.removeFirst());
+    await expect.poll(() => page.locator("[data-find-count]").innerText(), { timeout: 4000 }).toBe("10 of 10");
+    await settle(page);
+    expect(await visible()).toBe(true);
+    expect(await page.locator("[data-change-file][aria-current=true]").getAttribute("data-change-file")).toBe("src/users/users.ts");
+  });
+
+  it("disables stepping when an edit removes the only hit", async () => {
+    const page = await open("files=short");
+    await page.locator("[data-line]").first().click();
+    await page.keyboard.press("Meta+f");
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("tiny6");
+    const count = page.locator("[data-find-count]");
+    await expect.poll(() => count.innerText()).toBe("1 of 1");
+    await page.evaluate(() => window.diffSelection.edit("src/tiny.ts", "inside", 6));
+    await expect.poll(() => count.innerText(), { timeout: 4000 }).toBe("No matches");
+    expect(await page.getByRole("button", { name: "Next match" }).isDisabled()).toBe(true);
+    await page.keyboard.press("Enter");
+    expect(await count.innerText()).toBe("No matches");
+  });
+
+  it("counts the file recovered by Retry without another keystroke", async () => {
+    const page = await open("files=retry&fail");
+    const retry = page.getByRole("button", { name: "Retry src/refunds.ts" });
+    await retry.waitFor({ timeout: 4000 });
+    await page.locator("[data-line]").first().click();
+    await page.keyboard.press("Meta+f");
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("refund");
+    const count = page.locator("[data-find-count]");
+    await expect.poll(() => count.textContent()).toContain("1 file not searched");
+    await page.evaluate(() => window.diffSelection.fail(false));
+    await retry.click();
+    await expect.poll(() => count.textContent(), { timeout: 4000 }).toBe("1 of 200");
+  });
+
+  it("keeps the input and controls usable when the skipped count cannot fit", async () => {
+    const page = await openFind(435, 2);
+    const bar = page.locator("[data-find-bar]");
+    await expect.poll(() => bar.locator('[role="status"]').textContent()).toContain("2 files not searched");
+    expect(await bar.evaluate(node => node.querySelector("input")!.clientWidth)).toBeGreaterThanOrEqual(64);
+    expect(await bar.evaluate(node => [...node.querySelectorAll("button")].every(button =>
+      button.getBoundingClientRect().right <= node.getBoundingClientRect().right))).toBe(true);
+    const count = bar.locator("[data-find-count]");
+    expect(await count.innerText()).toBe("1 of 12");
+    await count.hover();
+    await page.getByRole("tooltip", { name: /2 files not searched/ }).waitFor({ timeout: 3000 });
+    await page.mouse.move(0, 0);
+    await page.setViewportSize({ width: 360, height: 800 });
+    await expect.poll(() => count.isVisible()).toBe(false);
+    expect(await bar.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await bar.locator("span").first().hover();
+    await page.getByRole("tooltip", { name: /2 files not searched/ }).waitFor({ timeout: 3000 });
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await expect.poll(() => count.innerText()).toContain("2 files not searched");
+  });
+
   it("follows the found file in the list through Escape and still selects a different row", async () => {
     const page = await context.newPage();
     await page.route("https://**", route => route.abort());

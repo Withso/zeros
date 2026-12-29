@@ -16,6 +16,7 @@ import {
 } from "@pierre/diffs/react";
 import {
   DEFAULT_CODE_VIEW_LAYOUT,
+  type CodeViewLineSelection,
   type FileContents,
   type FileDiffMetadata,
 } from "@pierre/diffs";
@@ -807,6 +808,7 @@ export function ChangesDiffViewer({
     },
     [active, collapsed, cwd, scroller, scrollKey, setTrailingScrollRange],
   );
+  const commentAtHit = useRef<CodeViewLineSelection | null>(null);
   const lastNavigation = useRef<{ selected: string; request: number } | null>(
     null,
   );
@@ -1604,6 +1606,7 @@ export function ChangesDiffViewer({
       previous.request === selectionRequest
     )
       return;
+    commentAtHit.current = null;
     lastNavigation.current = { selected, request: selectionRequest };
     if (
       !previous &&
@@ -1757,7 +1760,10 @@ export function ChangesDiffViewer({
           active={active}
           collapsed={collapsed(file.path)}
           onToggle={() => toggle(file.path)}
-          onData={publish}
+          onData={(file, key, value, retry) => {
+            publish(file, key, value);
+            if (retry) redrawFind.current?.(true);
+          }}
           onConflictReadStart={onConflictReadStart}
           onConflictReadResolved={onConflictReadResolved}
           onConflictReadFailed={onConflictReadFailed}
@@ -1906,11 +1912,13 @@ export function ChangesDiffViewer({
         className="absolute inset-0 flex min-h-0 flex-col focus-visible:outline-none"
         tabIndex={active ? 0 : -1}
         aria-label="Changes diff. Press Command or Control Shift M to comment on lines."
+        onPointerDownCapture={() => { commentAtHit.current = null; }}
         onKeyDown={(event) =>
           inlineReview.onKeyDown(
             event,
             selected ?? shown[0]?.path,
             (selection) => view.current?.setSelectedLines(selection),
+            commentAtHit.current,
           )
         }
       >
@@ -1926,9 +1934,17 @@ export function ChangesDiffViewer({
           layout={diffStyle}
           queryForFile={queryForFile}
           refreshKey={refreshKey}
+          onCloseAt={hit => {
+            commentAtHit.current = hit && byPath.has(hit.id)
+              ? { id: hit.id, range: { start: hit.line, end: hit.line, side: hit.side } }
+              : null;
+          }}
           openFile={(path) => {
             const file = byPath.get(path);
             if (!file) return;
+            // Find positions the line itself. Consume its sidebar selection
+            // before reconciling the list can scroll to the file header.
+            lastNavigation.current = { selected: path, request: selectionRequest };
             onFindFile?.(path);
             if (collapsed(path)) {
               toggle(path);
@@ -2024,7 +2040,7 @@ function ChangesDiffHeader({
   active: boolean;
   collapsed: boolean;
   onToggle: () => void;
-  onData: (file: ChangedFile, key: string, value: ChangesDiffData) => void;
+  onData: (file: ChangedFile, key: string, value: ChangesDiffData, retry: boolean) => void;
   onConflictReadStart: (path: string) => void;
   onConflictReadResolved: (path: string) => void;
   onConflictReadFailed: (path: string) => void;
@@ -2117,7 +2133,7 @@ function ChangesDiffHeader({
         cached ??
         (await loadChangesDiffData(key, args.query, args.file, args.cwd, depth, retry));
       if (trackConflictRead) args.onConflictReadResolved(args.file.path);
-      args.onData(args.file, key, value);
+      args.onData(args.file, key, value, retry);
       setError(null);
       return value;
     } catch (failure) {

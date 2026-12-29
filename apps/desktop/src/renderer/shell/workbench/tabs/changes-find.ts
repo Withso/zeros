@@ -111,6 +111,8 @@ export class ChangesFind {
   private matches = empty();
   private index = 0;
   private searching = false;
+  private recount = false;
+  private wrapBack = false;
   query: FindQuery | null = null;
 
   constructor(
@@ -127,14 +129,19 @@ export class ChangesFind {
     this.query = parseFindQuery(text);
     this.matches = empty();
     this.index = 0;
+    this.wrapBack = false;
     this.start(true);
   }
 
   update(source: ChangesFindSource) {
     if (this.source.refreshKey !== source.refreshKey) this.patches.release();
     this.source = source;
-    this.pending?.abort();
     if (!this.query || this.refresh) return;
+    // Let a slow scan finish even if edits arrive faster than the file reads.
+    if (this.searching) {
+      this.recount = true;
+      return;
+    }
     const delay = Math.max(0, this.lastScan + REFRESH_MS - Date.now());
     this.refresh = setTimeout(() => this.start(false), delay);
   }
@@ -142,6 +149,7 @@ export class ChangesFind {
   private start(navigate: boolean) {
     clearTimeout(this.refresh);
     this.refresh = undefined;
+    this.recount = false;
     this.pending?.abort();
     this.searching = !!this.query;
     this.emit();
@@ -156,7 +164,8 @@ export class ChangesFind {
 
   step(direction: 1 | -1) {
     const { total } = this.matches;
-    if (!total) return;
+    this.wrapBack = this.searching && direction === -1 && this.index === 0;
+    if (this.wrapBack || !total) return;
     this.index = (this.index + direction + total) % total;
     this.emit();
     this.reveal(this.current!);
@@ -174,12 +183,15 @@ export class ChangesFind {
     let revealed = false;
     const publish = (done: boolean) => {
       if (!navigate && !done) return;
-      const first = navigate && !revealed && matches.total > 0;
-      if (!navigate) this.index = Math.max(0, relocate(matches, this.current));
+      const first = navigate && !revealed && !this.recount && !this.wrapBack && matches.total > 0;
+      const last = done && this.wrapBack && matches.total > 0;
+      if (last) this.index = matches.total - 1;
+      else if (!navigate) this.index = Math.max(0, relocate(matches, this.current));
+      if (done) this.wrapBack = false;
       this.matches = matches;
       this.searching = !done;
       this.emit();
-      if (first) {
+      if (first || last) {
         revealed = true;
         this.reveal(this.current!);
       }
@@ -226,6 +238,7 @@ export class ChangesFind {
       }
     }
     publish(true);
+    if (this.recount) this.update(this.source);
   }
 
   dispose() {

@@ -23,6 +23,7 @@ interface Props extends ChangesFindSource {
   redraw: MutableRefObject<((contextChanged: boolean) => void) | null>;
   shows(file: FileContents): string;
   openFile(path: string): void;
+  onCloseAt?(hit: ChangesHit | undefined): void;
 }
 
 function paint(find: ChangesFind, view: FindView, shows: Props["shows"], highlights: ReturnType<typeof createFindHighlights>) {
@@ -165,9 +166,9 @@ export function ChangesFindBar(props: Props) {
 
   if (!open) return null;
   return (
-    <div ref={frame} className="flex shrink-0 px-3 pt-2 pb-4">
+    <div ref={frame} className="@container/find flex shrink-0 px-3 pt-2 pb-4">
       <FindBar
-        className="w-full"
+        className="w-full @max-[15rem]/find:[&>[data-find-count]]:hidden"
         label="Find in Changes"
         onQueryChange={text => find.current?.find(text)}
         result={result}
@@ -178,7 +179,11 @@ export function ChangesFindBar(props: Props) {
           scroller.scrollTop -= frame.current?.offsetHeight ?? 0;
           setRequest(0);
           setResult(NO_FIND_RESULT);
-          if (back.current instanceof HTMLElement && back.current.isConnected) back.current.focus({ preventScroll: true });
+          const hit = find.current?.current;
+          props.onCloseAt?.(hit);
+          const target = hit && props.onCloseAt && !(back.current instanceof HTMLInputElement)
+            ? frame.current?.parentElement : back.current;
+          if (target instanceof HTMLElement && target.isConnected) target.focus({ preventScroll: true });
         }}
       />
     </div>
