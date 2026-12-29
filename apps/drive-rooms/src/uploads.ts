@@ -124,7 +124,9 @@ export class Uploads {
     return { sha256, bytes, attempt };
   }
   current(u: Upload, attempt: string) {
-    return this.byId.get(u.op.saveId) === u && this.latest.get(u) === attempt;
+    // The reservation survives hibernation. Only a known newer try supersedes it.
+    const latest = this.latest.get(u);
+    return this.byId.get(u.op.saveId) === u && (latest === undefined || latest === attempt);
   }
   release(attempt: string, sha: string) {
     const active = this.active.get(sha);

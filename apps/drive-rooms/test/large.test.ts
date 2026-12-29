@@ -371,3 +371,45 @@ it.each([true, false])(
   },
   20000,
 );
+
+it.each(["idle", "reload"])(
+  "accepts a checked upload after hibernation (%s)",
+  async (mode) => {
+    const drive = "sleeping-" + mode,
+      c = await connect(h, drive, "mac");
+    const bytes = Buffer.alloc(1_000_000, 42),
+      op = file("slow", bytes);
+    const grant = await save(c, op);
+    const { request: put } = await import("node:http");
+    const slow = put(new URL("/" + drive + "/upload/" + grant.upload, await h.url()), {
+      method: "PUT",
+      headers: { Authorization: "Bearer " + ticket(drive), "Content-Length": bytes.length },
+    });
+    const result = new Promise<number>((resolve, reject) => {
+      slow.on("response", (r) => {
+        r.resume();
+        r.on("end", () => resolve(r.statusCode!));
+      });
+      slow.on("error", reject);
+    });
+    try {
+      slow.write(bytes.subarray(0, 500000));
+      if (mode === "idle") {
+        // Leave a real HTTP transfer open across workerd's idle eviction.
+        await new Promise((resolve) => setTimeout(resolve, 25000));
+      } else {
+        const room = h.inspect(drive);
+        await expect.poll(() => room.claimed()).toBe(true);
+        await room.reloadUploads();
+      }
+      slow.end(bytes.subarray(500000));
+      expect(await result).toBe(200);
+      expect((await save(c, op)).result).toBe("saved");
+      expect((await h.inspect(drive).stats()).counter).toBe(1);
+    } finally {
+      slow.destroy();
+      c.close();
+    }
+  },
+  45000,
+);

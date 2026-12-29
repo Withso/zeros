@@ -34,6 +34,7 @@ export function entry(path: string, text: string, base: string | null = null, sa
 }
 export type Inspector = {
   claimed(): Promise<boolean>;
+  reloadUploads(): Promise<void>;
   pauseOutput(): Promise<void>;
   outputWaiting(): Promise<boolean>;
   resumeOutput(): Promise<void>;

@@ -1,3 +1,4 @@
+import { Uploads } from "../src/uploads";
 import { encodeReceipt } from "../src/receipts";
 import { Room as Real } from "../src/index";
 import { Storage, content, type Sweep } from "../src/storage";
@@ -79,6 +80,10 @@ export class Room extends Real {
     const result = await super.claim(...args);
     this.started = !!result;
     return result;
+  }
+  reloadUploads() {
+    this.quota.held = 0;
+    this.uploads = new Uploads(this.ctx.storage.sql, this.quota);
   }
   claimed() {
     return this.started;
