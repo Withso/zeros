@@ -111,11 +111,19 @@ test("a failed rerun of the selected Alpha commit still blocks", async () => {
     workflow_runs: [run, { ...run, run_attempt: 2, conclusion: "failure" }] };
   expect((await f.check()).text).toMatch(/Release \(alpha\).*latest attempt \(2\)[\s\S]*\nNO$/);
 });
-test("the newest matching Preflight overrides a previous success", async () => {
+test.each(["failure", "timed_out", "startup_failure", "action_required"])("reports the newest Preflight %s in the first lines", async conclusion => {
+  const outcome = conclusion === "failure" ? "failed" : conclusion;
   const f = fixture();
   f.replies[`/actions/workflows/preflight.yml/runs?head_sha=${sha}&per_page=100`] = { total_count: 2,
-    workflow_runs: [f.preflight, { ...f.preflight, id: 15, conclusion: "failure" }] };
-  expect((await f.check()).text).toMatch(/Preflight.*15[\s\S]*\nNO$/);
+    workflow_runs: [f.preflight, { ...f.preflight, id: 15, conclusion }] };
+  const report = await f.check();
+  expect(report.text.split("\n").slice(0, 3).join("\n")).toMatch(new RegExp(`Preflight.*15.*${outcome}.*13`));
+  expect(report.text).toMatch(/\nYES$/);
+  f.preflight.conclusion = "failure";
+  const stopped = await f.check();
+  expect(stopped.text.split("\n")[0]).toContain(outcome);
+  expect(stopped.text).toMatch(/^The newest Preflight run 15[\s\S]*\nNO$/);
+  expect(stopped.text.match(/Preflight/g)).toHaveLength(1);
 });
 test("unavailable proof fails closed and does not print upstream errors", async () => {
   const f = fixture();
