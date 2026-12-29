@@ -3230,12 +3230,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   const boundDelete = useDesignBoundDelete(workspaceId, active);
   const { ask: askBoundDelete, confirmable: boundDeleteConfirmable } = boundDelete;
-  const deleteSelectedNode = useCallback(async (confirmed?: DesignPendingDeletion) => {
+  const deleteSelectedNode = useCallback(async (confirmed?: DesignPendingDeletion, cut?: DesignWorkspaceViewState) => {
     if (!workspaceId || !folder) return;
     // Before any branch that deletes: a confirmation must be this
     // workspace's, for the selection it asked about, on the active surface.
     if (confirmed && !boundDeleteConfirmable(confirmed)) return;
-    const selected = designWorkspaceView(workspaceId);
+    const selected = cut ?? designWorkspaceView(workspaceId);
     const frame = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(candidate => candidate.file === selected.selectedFrame);
     if (frame?.kind === "text") {
       await deleteSelectedFrame(frame);
@@ -3247,6 +3247,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const tree = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file]?.snapshot?.tree ?? [];
       const nodeIds = selected.selectedNodeIds.length ? selected.selectedNodeIds : selected.selectedNodeId ? [selected.selectedNodeId] : [];
       const controls = designDeleteBoundControls(workspaceId, frame as never, tree, nodeIds);
+      // Confirmation belongs only to the selection it describes.
+      if (controls.length && cut && !designSelectionUnchangedSince(workspaceId, cut)) return;
       const pending = controls.length ? captureDesignPendingDeletion(workspaceId) : null;
       if (pending) {
         askBoundDelete(controls, pending);
@@ -3254,7 +3256,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       }
     }
     try {
-      const save = applyDesignNodeAction({ workspaceId, folder, signal: nodeCommands.current.signal, action: "delete", ...(confirmed ? { expect: confirmed } : {}) });
+      const save = applyDesignNodeAction({ workspaceId, folder, signal: nodeCommands.current.signal, action: "delete", cut, ...(confirmed ? { expect: confirmed } : {}) });
       savedEditingSession?.retain(save);
       await save;
     } catch (error) {
@@ -7345,7 +7347,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       return true;
     };
     keyboardCutRef.current = async () => {
-      const view = designWorkspaceView(workspaceId);
+      const view = designWorkspaceView(workspaceId), { signal } = nodeCommands.current;
       const clip = captureCopy(false);
       if (!clip) return false;
       const bridge = getActiveBridge();
@@ -7361,7 +7363,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         toast.error("Couldn’t cut the selection", { description: "It changed while it was being cut. Try again." });
         return false;
       }
-      if (!designSelectionUnchangedSince(workspaceId, view)) return false;
+      const currentCut = () => !signal.aborted && isCurrentDesignPageOwner(clip.owner) &&
+        (!!clip.nodeId || designSelectionUnchangedSince(workspaceId, view));
+      if (!currentCut()) return false;
       // Paste matches this token on the system clipboard: without it the cut
       // could not come back, so nothing is deleted.
       const written = await navigator.clipboard.writeText(`Zeros Design selection: ${clip.token}`).then(() => true, () => false);
@@ -7371,7 +7375,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       clipboardRef.current = { ...clip, cut: { source: document.source, sourceVersion: document.sourceVersion } };
       // A save that landed meanwhile would be deleted without being captured.
       const current = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(item => item.file === clip.frame.file);
-      if (current?.sourceVersion !== document.sourceVersion || !designSelectionUnchangedSince(workspaceId, view)) {
+      if (!currentCut()) return false;
+      if (current?.sourceVersion !== document.sourceVersion) {
         toast.error("Couldn’t cut the selection", { description: "It changed while it was being cut. Try again." });
         return false;
       }
@@ -7763,8 +7768,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (selectionShortcut === "cut") {
           const { signal } = nodeCommands.current;
           void keyboardCutRef.current().then(cut => {
-            if (!cut || signal.aborted || !workspaceId || !designSelectionUnchangedSince(workspaceId, shortcutView)) return;
-            if (selectedNodeIsTarget) void deleteSelectedNode();
+            if (!cut || signal.aborted) return;
+            if (selectedNodeIsTarget) void deleteSelectedNode(undefined, shortcutView);
             else if (shortcutFrame) void onDeleteFrame(shortcutFrame);
           });
         } else if (selectionShortcut === "delete") {

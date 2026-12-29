@@ -224,6 +224,29 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
     const doc = new DOMParser().parseFromString(window.__zerosHarnessHomeSource(), "text/html");
     return ["home-heading", "home-action"].map(id => !!doc.querySelector(`[data-oid="${id}"]`));
   });
+  const writes = () => page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.requests
+    .filter(request => request.op === "design.transaction.apply").length);
+  for (const held of [false, true]) {
+    await open("&autoLayout&measureManipulation&engineDelayMs=60");
+    await select("home-heading");
+    await holdRecheck();
+    if (held) {
+      await page.keyboard.down("Delete");
+      await page.keyboard.down("Delete");
+      await page.keyboard.up("Delete");
+    } else {
+      await page.keyboard.press("Delete");
+      await page.keyboard.press("Delete");
+    }
+    await releaseRecheck();
+    await expect.poll(remaining).toEqual([false, true]);
+    await quiet();
+    expect(await writes()).toBe(1);
+    await page.keyboard.press("Control+z");
+    await expect.poll(remaining).toEqual([true, true]);
+    check(`${held ? "Holding Delete" : "Pressing Delete twice"} during a recheck removes a layer once without a warning`, await page.locator("[data-sonner-toast]").count() === 0);
+  }
+
   await open("&autoLayout&measureManipulation&engineDelayMs=60");
   await select("home-heading");
   await holdRecheck();
@@ -267,11 +290,23 @@ export async function runDesignArrowOrderSmoke({ page, check }) {
   await holdRecheck();
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.evaluate(() => navigator.clipboard.writeText("Before Cut"));
+  await page.evaluate(() => {
+    const write = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = async text => {
+      await write(text);
+      await new Promise(resolve => { window.releaseCut = resolve; });
+    };
+  });
   await page.keyboard.press("Control+x");
+  await page.waitForFunction(() => !!window.releaseCut);
+  await pickAction();
+  await page.evaluate(() => window.releaseCut());
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("Zeros Design selection:");
   await releaseRecheck();
   await expect.poll(remaining).toEqual([false, true]);
-  check("Cut keeps the selected layer on the clipboard through a recheck", true);
+  await quiet();
+  check("Cut removes only the layer from the key press and keeps the later selection",
+    await page.evaluate(id => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id].selectedNodeId, ID) === "home-action");
 
   await open("&autoLayout&measureManipulation&engineDelayMs=60");
   await page.evaluate((id) => window.__zerosHarnessDesignSurface.ui.getState().setSelectedTargets(id, [

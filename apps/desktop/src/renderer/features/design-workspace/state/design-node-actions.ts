@@ -15,6 +15,7 @@ import { captureDesignPageOwner, designSelectionUnchangedSince, designWorkspaceV
 interface NodeCommandLane {
   pending: number;
   latest: number;
+  deleting?: Set<string>;
   copy?: { intent: number; frame: string; selectionEvent: number | undefined; nodeIds: string[]; owner: ReturnType<typeof captureDesignPageOwner> };
 }
 const commands = new Map<string, NodeCommandLane>();
@@ -104,6 +105,8 @@ interface DesignNodeActionInput {
   action: "duplicate" | "delete";
   copy?: boolean;
   signal?: AbortSignal;
+  /** Cut had to write the clipboard before it could submit this deletion. */
+  cut?: DesignCommandLayers["view"];
   /** A confirmed deletion: it deletes exactly these layers, or nothing once
    * anything it was asked about changed. */
   expect?: DesignPendingDeletion;
@@ -138,7 +141,7 @@ function layersAfterEarlier(workspaceId: string, copies: boolean): Promise<Desig
 }
 
 export async function applyDesignNodeAction(input: DesignNodeActionInput): Promise<DesignNodeActionDone | null> {
-  const { workspaceId } = input, waiting = input.layers ? undefined : layersAfterEarlier(workspaceId, false);
+  const { workspaceId } = input, waiting = input.layers || input.cut ? undefined : layersAfterEarlier(workspaceId, false);
   const done = waiting ? waiting.then((layers) => !layers ? null
     : runDesignNodeAction(layers.left && layers.view.selectedFrame ? { ...input, layers: { frame: layers.view.selectedFrame, nodeIds: layers.view.selectedNodeIds } } : input))
     : runDesignNodeAction(input);
@@ -197,7 +200,7 @@ export function waitForDesignNodeFrames(workspaceId: string, frames: readonly De
 async function runDesignNodeAction(input: DesignNodeActionInput): Promise<DesignNodeActionDone | null> {
   const { workspaceId, folder, action } = input;
   if (input.expect && !designPendingDeletionFor(input.expect, workspaceId)) return null;
-  const view = designWorkspaceView(workspaceId), { layers } = input;
+  const view = input.cut ?? designWorkspaceView(workspaceId), { layers } = input;
   const selection = layers ? { ...view, selectedFrame: layers.frame, selectedNodeIds: layers.nodeIds } : view;
   // Before any preview: an instance's part is read only.
   if (selection.selectedNodeIds.some(isDesignComponentPartNodeId)) throw new DesignComponentPartWriteError();
@@ -215,14 +218,19 @@ async function runDesignNodeAction(input: DesignNodeActionInput): Promise<Design
   // Duplicate may itself have been waiting on this read.
   const copy = lane.copy ?? copyingAtPress;
   const tree = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames[frame.file]?.snapshot?.tree ?? [];
-  const pendingCopy = action === "delete" && !layers && copy?.frame === frame.file && copy.selectionEvent === selection.selectionEvent &&
+  const pendingCopy = action === "delete" && !layers && !input.cut && copy?.frame === frame.file && copy.selectionEvent === selection.selectionEvent &&
     isCurrentDesignPageOwner(copy.owner) ? copy : undefined;
   const nodeIds = pendingCopy?.nodeIds ?? designLayerTopLevelSelectionIds(tree, selection.selectedNodeIds);
   if (!nodeIds.length) return null;
+  // While the check runs the layer still looks selected. Two presses for
+  // that same selection are one deletion, even after Duplicate.
+  const deletion = action === "delete" ? JSON.stringify([frame.file, frame.sourceVersion, selection.selectedNodeIds]) : null;
+  if (deletion && lane.deleting?.has(deletion)) return null;
   if (lane.pending >= 256 || (!commands.has(workspaceId) && commands.size >= 32))
     throw new Error("The pending edits are full. Let the current saves finish before adding more.");
   const intent = ++sequence;
   lane.latest = intent;
+  if (deletion) (lane.deleting ??= new Set()).add(deletion);
   lane.pending++;
   commands.set(workspaceId, lane);
   const duplicateNodeIds = action === "duplicate" ? nodeIds.map(id => `${id.slice(0, 210)}-copy-${crypto.randomUUID()}`) : [];
@@ -306,6 +314,7 @@ async function runDesignNodeAction(input: DesignNodeActionInput): Promise<Design
     // port owns cleanup even if this frame is now mounted somewhere else.
     if (placed) void placed.then(() => Promise.all([...placements.keys()].map(nodeId => runtime!.clearPreviewStyles(nodeId)))).catch(() => {});
     if (preview) void preview.then(() => runtime?.clearPreviewStructure?.(transactionId)).catch(() => {});
+    if (deletion) lane.deleting?.delete(deletion);
     lane.pending--;
     if (!lane.pending && commands.get(workspaceId) === lane) commands.delete(workspaceId);
   }
