@@ -2,6 +2,17 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0388_organization_usage.sql": {
+    "privilege-tightening": [
+      `REVOKE ALL ON organization_usage FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON FUNCTION record_usage(uuid,text,uuid,numeric,timestamptz) FROM PUBLIC;`,
+    ],
+  },
+  "0390_cloud_awake_observations.sql": {
+    "privilege-tightening": [
+      `REVOKE ALL ON FUNCTION cloud_awake_seen(uuid,uuid), cloud_awake_stopped(uuid,text,timestamptz), cloud_awake_cpus(uuid,text,integer) FROM PUBLIC;`,
+    ],
+  },
   "0387_ops_organization_plans.sql": {
     "privilege-tightening": [
       `REVOKE ALL ON FUNCTION organization_plan_revision(uuid), organization_internal_issue(uuid), set_organization_plan(uuid,organization_plan_id,timestamptz,bigint,text) FROM PUBLIC;`,
@@ -148,6 +159,18 @@ BEGIN
   RETURN NEW;
 END;
 $$;`],
+  },
+  "0389_sign_in_notice.sql": {
+    "widen-check": [`ALTER TABLE security_notification_outbox
+  DROP CONSTRAINT security_notification_outbox_template_check,
+  ADD CONSTRAINT security_notification_outbox_template_check CHECK (template IN (
+    'account_identity_disabled', 'account_recovered',
+    'sessions_revoked', 'organization_access_revoked',
+    'account_deletion_scheduled', 'account_deletion_restored',
+    'account_deletion_completed', 'organization_deletion_scheduled',
+    'organization_deletion_restored', 'organization_deletion_completed',
+    'signed_in'
+  )) NOT VALID;`],
   },
   "0370_agent_handover_results.sql": {
     "widen-check": [`ALTER TABLE cloud_v2_prompt_outbox

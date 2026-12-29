@@ -138,6 +138,9 @@ describe("cloud v2 runtime install", () => {
       const commands = () => existsSync(log) ? readFileSync(log, "utf8") : "";
       expect(run(installRuntimeCommand({ sha256: previous, url: source(previous) }))).toContain("runtime-changed");
       const installed = commands();
+      const create = installRuntimeCommand({ sha256: pin, url: source(pin) }, { identify: true, restart: false });
+      expect(run(create)).toContain(`runtime-selected ${previous}`);
+      expect(commands()).toBe(installed);
       const wake = installRuntimeCommand({ sha256: pin, url: source(pin) }, { keep: previous, restart: false });
       expect(run(wake)).toContain("runtime-kept");
       expect(link()).toBe(join(root, `opt/zeros/runtime/${previous}`));
@@ -156,6 +159,13 @@ describe("cloud v2 runtime install", () => {
       const settled = commands();
       expect(run(wake)).not.toMatch(/runtime-(?:kept|changed)/);
       expect(commands()).toBe(settled);
+      // Even plausible output from a failed link read cannot select the older installation.
+      const fresh = archive("fresh");
+      writeFileSync(join(root, "pin.tar.gz"), readFileSync(join(root, "fresh.tar.gz")));
+      writeFileSync(join(bin, "readlink"), `#!/bin/bash\necho "${link()}"\nexit 1\n`, { mode: 0o755 });
+      const fallback = run(installRuntimeCommand({ sha256: fresh, url: source(fresh) }, { identify: true, restart: false }));
+      expect(fallback).toContain(`runtime-selected ${fresh}`);
+      expect(link()).toBe(join(root, `opt/zeros/runtime/${fresh}`));
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

@@ -1,3 +1,4 @@
+import { queueSignIn } from "./sign-in-notice.js";
 import { devConnectionRuntime } from "./dev-connections/runtime.js";
 // JWTs prove identity; the database decides authorization (authz.ts).
 // Collaborative organizations require explicit creation or invitation.
@@ -119,7 +120,7 @@ export function createRequestAuthenticator(
   verdicts?: SignInVerdicts,
   sessions?: SessionVerdicts,
   jwks: JWTVerifyGetKey = createResilientJWKSet(new URL(config.auth.jwksUrl), { label: "auth" }),
-): (request: { authorization: string | undefined; method: string; path: string }) => Promise<RequestAuthentication> {
+): (request: { authorization: string | undefined; method: string; path: string; computerName?: string | undefined }) => Promise<RequestAuthentication> {
   const workosContract: AuthTokenContractConfig = { ...config.auth };
   const verifyOptions: JWTVerifyOptions = authTokenVerifyOptions(workosContract);
 
@@ -234,7 +235,8 @@ export function createRequestAuthenticator(
     }
 
     const allowDeletionPending = isDeletionRecoveryRequest(request.method, request.path);
-    const live = () => resolveAuthenticatedUser(pool, { ...identity }, { allowDeletionPending });
+    const live = () => resolveAuthenticatedUser(pool, { ...identity }, { allowDeletionPending,
+      ...(config.signInNotices && { signInNotices: true, computerName: request.computerName }) });
     // AUTH_SESSION_VERDICTS: a kept verdict carries this token's own session context, never the earlier token's, and
     // `until`, its check's own bound, which AUTH_SIGN_IN_CACHE's entry for this token must not outlive.
     const resolve = sessions && !allowDeletionPending
@@ -263,7 +265,8 @@ export function createAuthMiddleware(
 ): MiddlewareHandler {
   const authenticate = createRequestAuthenticator(config, pool, verdicts, sessions);
   return async (c, next) => {
-    const result = await authenticate({ authorization: c.req.header("authorization"), method: c.req.method, path: c.req.path });
+    const result = await authenticate({ authorization: c.req.header("authorization"), method: c.req.method, path: c.req.path,
+      ...(config.signInNotices && { computerName: c.req.header("x-zeros-computer-name") }) });
     if ("status" in result) {
       if (result.retryAfterSeconds !== undefined) c.header("Retry-After", String(result.retryAfterSeconds));
       return c.json(result.body, result.status);
@@ -686,10 +689,13 @@ async function withWorkOSAuthenticationTx<T>(
   }
 }
 
+type SignInOptions = { signInNotices?: boolean; computerName?: string | undefined };
+
 async function registerAuthenticatedSession(
   tx: Tx,
   user: AuthedUser,
   input: AuthenticatedIdentityInput,
+  options: SignInOptions = {},
 ): Promise<void> {
   const session = input.session;
   if (!session) return;
@@ -717,8 +723,9 @@ async function registerAuthenticatedSession(
     [session.id, user.id, session.tokenExpiresAt, user.accountRevision],
   );
   let current = await loadCurrent();
+  let inserted = false;
   if (!current.rows[0]) {
-    await tx.query(
+    const added = await tx.query(
       `INSERT INTO auth_sessions (
          provider, provider_session_id, provider_sub, user_id, client_kind,
          last_token_expires_at
@@ -732,6 +739,7 @@ async function registerAuthenticatedSession(
         session.tokenExpiresAt,
       ],
     );
+    inserted = added.rowCount === 1;
     current = await loadCurrent();
   }
   const observed = current.rows[0];
@@ -769,6 +777,8 @@ async function registerAuthenticatedSession(
        AND status = 'active'`,
     [session.id, user.id, session.tokenExpiresAt, session.clientKind],
   );
+  if (options.signInNotices && (inserted || observed.client_kind === "unknown"))
+    await queueSignIn(tx, user.id, session, options.computerName);
   // Browser credentials are independently opaque. Binding the provider sid to
   // the stable account lets a global account event remove every browser shell
   // without ever storing its bearer token.
@@ -788,7 +798,7 @@ async function registerAuthenticatedSession(
 export async function resolveAuthenticatedUser(
   pool: pg.Pool,
   input: AuthenticatedIdentityInput,
-  options: { allowDeletionPending?: boolean } = {},
+  options: SignInOptions & { allowDeletionPending?: boolean } = {},
 ): Promise<AuthedUser> {
   const existing = await withWorkOSAuthenticationTx(pool, input, async (tx) => {
     const result = await tx.query<PrincipalRow>(
@@ -807,17 +817,18 @@ export async function resolveAuthenticatedUser(
     const user = activePrincipal(result.rows[0], input, {
       allowDeletionPending: options.allowDeletionPending === true,
     });
-    await registerAuthenticatedSession(tx, user, input);
+    await registerAuthenticatedSession(tx, user, input, options);
     return user;
   });
   if (existing) return existing;
 
-  const created = await ensureUserWithoutProviderLock(pool, input);
+  const { user, created } = await ensureUserWithoutProviderLock(pool, input, options.signInNotices);
+  if (created && options.signInNotices) return user;
   await withWorkOSAuthenticationTx(pool, input, async (tx) => {
     await requireUnfencedWorkOSIdentity(tx, input);
-    await registerAuthenticatedSession(tx, created, input);
+    await registerAuthenticatedSession(tx, user, input, options);
   });
-  return created;
+  return user;
 }
 
 /** Provision identity, account, Personal organization and default team
@@ -826,15 +837,16 @@ export async function ensureUser(
   pool: pg.Pool,
   input: AuthenticatedIdentityInput,
 ): Promise<AuthedUser> {
-  return ensureUserWithoutProviderLock(pool, input);
+  return (await ensureUserWithoutProviderLock(pool, input)).user;
 }
 
 async function ensureUserWithoutProviderLock(
   pool: pg.Pool,
   input: AuthenticatedIdentityInput,
-): Promise<AuthedUser> {
+  registerOnCreation = false,
+): Promise<{ user: AuthedUser; created: boolean }> {
   const result = await withWorkOSAuthenticationTx<
-    | { kind: "active"; user: AuthedUser }
+    | { kind: "active"; user: AuthedUser; created: boolean }
     | { kind: "recovery_required"; publicCode: string | null }
   >(pool, input, async (tx) => {
     let linked = await tx.query<{
@@ -1041,24 +1053,26 @@ async function ensureUserWithoutProviderLock(
 
     await ensurePersonalOrganization(tx, row);
 
-    return {
-      kind: "active",
-      user: {
-        id: row.id,
-        identity: {
-          provider: input.provider,
-          subject: input.providerSubject,
-          verifiedEmail: input.email,
-        },
-        email: row.email,
-        displayName: row.display_name,
-        avatarUrl: row.avatar_url,
-        staffRole: row.staff_role,
-        accountRevision: Number(row.auth_revision),
-        accountStatus: row.auth_status,
-        authentication: authenticationContext(input),
+    const created = !linked.rows[0];
+    const user: AuthedUser = {
+      id: row.id,
+      identity: {
+        provider: input.provider,
+        subject: input.providerSubject,
+        verifiedEmail: input.email,
       },
+      email: row.email,
+      displayName: row.display_name,
+      avatarUrl: row.avatar_url,
+      staffRole: row.staff_role,
+      accountRevision: Number(row.auth_revision),
+      accountStatus: row.auth_status,
+      authentication: authenticationContext(input),
     };
+    // Publish the first session with the new account so a concurrent request
+    // cannot register it as a later sign-in.
+    if (created && registerOnCreation) await registerAuthenticatedSession(tx, user, input);
+    return { kind: "active", created, user };
   });
   if (result.kind === "recovery_required") {
     throw new HttpError(
@@ -1070,7 +1084,7 @@ async function ensureUserWithoutProviderLock(
         : undefined,
     );
   }
-  return result.user;
+  return result;
 }
 
 /** The rename route records every rename in the append-only audit log, so a

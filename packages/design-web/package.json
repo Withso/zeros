@@ -15,6 +15,7 @@
     "./component-states": "./src/component-states.ts",
     "./component-template": "./src/component-template.ts",
     "./css": "./src/css.ts",
+    "./document-body": "./src/document-body.ts",
     "./html": "./src/html.ts",
     "./model": "./src/model.ts",
     "./playwright": "./src/playwright.ts",

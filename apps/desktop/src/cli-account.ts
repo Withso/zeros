@@ -1,3 +1,4 @@
+import { computerName } from "../electron/local-commands/device-identity";
 import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -315,7 +316,9 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     config: auth,
     fetch: (input, init) => request(String(input), init ?? {}),
   });
-  const me = (access: string) => request(base + "/v1/me", { headers: { authorization: "Bearer " + access } });
+  const me = (access: string, nameHint?: string) => request(base + "/v1/me", {
+    headers: { authorization: "Bearer " + access, ...(nameHint && { "x-zeros-computer-name": nameHint }) },
+  });
   /** The Zeros account `/v1/me` confirmed, or a refusal with its service exit code. */
   const confirmed = async (reply: Response) => {
     if (reply.status === 503) throw new Refused("Zeros sign-in is temporarily unavailable. Retry shortly.", SERVICE_EXIT.retryLater);
@@ -330,7 +333,10 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     const ends = body.session?.expiresAt ? Date.parse(body.session.expiresAt) : undefined;
     return { id: body.user.id, ends };
   };
-  const identify = async (access: string) => (await confirmed(await me(access))).id;
+  const identify = async (access: string) => {
+    const name = await computerName().catch(() => "");
+    return (await confirmed(await me(access, Buffer.from(name).toString("base64url")))).id;
+  };
   /** Every use of a released program needs this, so somebody without it hears so before anything is kept here. */
   const mayConnect = async (access: string) => {
     const reply = await request(base + "/v1/remote-hosts/machines", { headers: { authorization: "Bearer " + access } });

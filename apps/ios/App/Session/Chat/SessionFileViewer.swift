@@ -100,7 +100,7 @@ struct SessionFileTrouble: View {
     @State private var refused = false
 
     var body: some View {
-        QuietScreen(line: "\(line)") {
+        QuietScreen(line: "\(startFailure ?? String(localized: line))") {
             if failure == .asleep {
                 if isStarting || model.canWrite {
                     QuietButton(title: refused ? "Try again" : model.wakeTitle, busy: isStarting) { Task { await start() } }
@@ -114,6 +114,8 @@ struct SessionFileTrouble: View {
 
     /// Someone can have started it elsewhere, too.
     private var isStarting: Bool { starting || model.row?.state == .known(.starting) }
+
+    private var startFailure: String? { failure == .asleep && !isStarting ? model.startFailure : nil }
 
     private var line: LocalizedStringResource {
         guard failure == .asleep else { return words }

@@ -71,7 +71,26 @@ export async function runDesignWarningsSmoke({ page, check }) {
   await canvas.focus();
   await page.keyboard.press("Shift+S");
   await expect(card).toHaveCount(0);
-  await expect(page.locator("[data-design-frame-lint]")).toBeVisible();
+  const icon = page.locator("[data-design-frame-lint]"), panel = page.locator("[data-design-floating-panel]");
+  await expect(icon).toBeVisible();
+  await page.waitForTimeout(400);
+  const count = await icon.textContent();
+  const [head, sign, close, first] = await Promise.all([panel.locator("[data-design-inspector-header]"), icon,
+    panel.getByRole("button", { name: "Close the full panel" }), panel.locator("[data-design-panel-group]").first()].map((part) => part.boundingBox()));
+  check("in the full panel they are an icon with their number beside the cross, and take no line", /^\d+$/.test(count) &&
+    sign.y >= head.y && sign.y + sign.height <= head.y + head.height && sign.x + sign.width <= close.x && first.y - head.y - head.height < 40,
+  JSON.stringify([count, head, sign, close, first]));
+  await icon.hover();
+  await expect(page.getByRole("tooltip")).toContainText(/warnings? to review/);
+  await icon.click();
+  const list = page.locator("[data-design-frame-lint-list]");
+  await expect(list).toBeVisible();
+  await expect.poll(async () => { const box = await list.boundingBox(); return box.x > 100 && box.x + box.width <= head.x; }).toBe(true);
+  check("a click opens the list beside the panel", await list.locator("[data-design-frame-lint-finding]").count() > 0);
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+  await expect(icon).toBeFocused();
+  await canvas.focus();
   await page.keyboard.press("Shift+S");
   await expect(card).toBeVisible();
   check("the full panel takes its place and leads to the warnings too", true);

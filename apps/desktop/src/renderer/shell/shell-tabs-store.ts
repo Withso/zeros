@@ -173,6 +173,7 @@ function followOrganization(): void {
   else left.delete(organizationKey);
   organizationKey = next;
   state = returnTo(next);
+  settingsReturnTabId = null;
   pendingOpenId = null;
   for (const listener of [...listeners]) listener();
   applyLayout(activeShellTab(state));
@@ -241,7 +242,7 @@ function startObserving(): void {
       publish(recordShellTabLayout(state, { conversationRatio: ratio }));
     }),
   ];
-  registerShellTabsActions({ closeTabsForWorkspace, showTabNumber, goBack, openWorkspace, leaveSettings });
+  registerShellTabsActions({ closeTabsForWorkspace, showTabNumber, goBack, openWorkspace, keepSettings, leaveSettings });
   stopObserving = () => {
     registerShellTabsActions(null);
     for (const stop of stops) stop();
@@ -470,6 +471,13 @@ function closeTabsForWorkspace(folder: string): ReopenTabs | null {
     }
     if (show) openWorkspace(show);
   };
+}
+
+// Only the switcher inside Settings keeps the current page. The rail
+// restores the destination itself, even when it starts on Settings.
+function keepSettings(): void {
+  const store = useWorkspaceStore.getState();
+  if (syncNextDestination && store.activePage === "settings") observe(store);
 }
 
 function leaveSettings(): boolean {

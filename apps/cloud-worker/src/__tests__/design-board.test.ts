@@ -188,6 +188,16 @@ it("checks all frame IDs before saving group geometry or stacking and undoes the
   expect(files).toEqual(initial);
 });
 
+it("numbers frame copies across a selection without changing their source", async () => {
+  const { apply, files } = fixture();
+  const one = await apply({ kind: "frames", operation: "duplicate", changes: [{ id: "first" }] });
+  const batch = await apply({ kind: "frames", operation: "duplicate", changes: [{ id: one.frameId! }, { id: "first" }] });
+  const { frames } = JSON.parse(files.get(file)!);
+  const copies = [one.frameId!, ...batch.frameIds!].map(id => frames[id]);
+  expect(copies.map(copy => copy.title)).toEqual(["first copy", "first copy 2", "first copy 3"]);
+  for (const copy of copies) expect(files.get("Design/" + copy.source)).toBe(markup);
+});
+
 it("duplicates from registered HTML, preserves original source on removal and rejects unsafe page operations", async () => {
   const { apply, files } = fixture();
   const canvas = () => JSON.parse(files.get(file)!);
