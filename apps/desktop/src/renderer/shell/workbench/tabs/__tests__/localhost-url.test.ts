@@ -102,6 +102,9 @@ describe("isLoopbackHost", () => {
       "[::1]",
       "127.0.0.1",
       "127.1.2.3",
+      "[::]",
+      "[::ffff:7f00:1]",
+      "[::ffff:0:0]",
     ]) {
       expect(isLoopbackHost(host)).toBe(true);
     }
@@ -118,6 +121,9 @@ describe("isLoopbackHost", () => {
       "10.0.0.1",
       "example.localhost.com",
       "app.local",
+      "[::ffff:c0a8:105]",
+      "[::2]",
+      "[2001:db8::]",
     ]) {
       expect(isLoopbackHost(host)).toBe(false);
     }
