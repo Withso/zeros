@@ -46,7 +46,7 @@ function parseInvitation(text: string) {
 
 function failure(reason: string) {
   switch (reason) {
-    case "device-limit": return "This computer can't add another device. Remove a device you no longer use, then try again.";
+    case "device-limit": return "This computer can’t add another device. Remove a device you no longer use, then try again.";
     case "invalid-invitation": return damaged;
     case "expired": return expired;
     case "already-paired": return "This machine is already on this Mac. To add it again, forget it first.";
