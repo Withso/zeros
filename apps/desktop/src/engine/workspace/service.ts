@@ -2075,7 +2075,12 @@ export class WorkspaceService {
 
   private readonly restoreSetupStarts = new Set<string>();
 
-  private async triggerWorkspaceSetup(ws: Workspace, setupRestoreId?: string): Promise<boolean> {
+  wasRestoredSinceCreation(id: string): boolean {
+    // The archive head outlives the offer, which a manual setup can already have consumed.
+    return !!getWorkspaceMeta(id, SETUP_RESTORE_KEY) || !!getWorkspaceById(id)?.archivedHead;
+  }
+
+  private async triggerWorkspaceSetup(ws: Workspace, { setupRestoreId, onCreate }: { setupRestoreId?: string; onCreate?: true } = {}): Promise<boolean> {
     this.assertWorkspaceProcessStartAllowed(ws);
     const options = {
       repoRoot: ws.repoRoot,
@@ -2089,6 +2094,7 @@ export class WorkspaceService {
     // Re-check after that await, immediately before the engine registers the
     // tracked SetupManager start.
     this.assertWorkspaceProcessStartAllowed(ws);
+    if (onCreate && this.wasRestoredSinceCreation(ws.id)) return false;
     if (setupRestoreId) {
       const current = getWorkspaceById(ws.id);
       if (!current || current.archivedAt != null || current.setupState != null ||
@@ -3402,7 +3408,7 @@ export class WorkspaceService {
               getWorkspaceMeta(workspaceId, SETUP_RESTORE_KEY) !== id) return { ok: false, hasCommand: false };
           this.restoreSetupStarts.add(workspaceId);
           try {
-            const started = await this.triggerWorkspaceSetup(ws, id);
+            const started = await this.triggerWorkspaceSetup(ws, { setupRestoreId: id });
             return { ok: started, hasCommand: started };
           } finally {
             this.restoreSetupStarts.delete(workspaceId);
@@ -6215,8 +6221,8 @@ export class WorkspaceService {
             .then(() => this.submoduleFetcher?.(result.workspaceId))
             .then(async () => {
               const ws = getWorkspaceById(result.workspaceId);
-              if (ws && ws.archivedAt == null) {
-                await this.triggerWorkspaceSetup(ws);
+              if (ws && ws.archivedAt == null && !this.wasRestoredSinceCreation(ws.id)) {
+                await this.triggerWorkspaceSetup(ws, { onCreate: true });
               }
             })
             .catch((err) => {

@@ -6783,6 +6783,25 @@ describe("WorkspaceService", () => {
     );
   }
 
+  it("drops a branch checkout's delayed setup when restore has replaced it", async () => {
+    commitSetupFixture();
+    execFileSync("git", ["branch", "topic"], { cwd: dir });
+    await svc.handle("settings.write", { layer: "repo", repoRoot: dir, patch: { scripts: { setup: "make deps" } } });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    svc.setSubmoduleFetcher(() => held);
+    const start = vi.fn();
+    svc.setSetupRunner(start);
+    const { workspaceId } = await svc.handle("workspace.createFromBranch", { repoRoot: dir, branchName: "topic", repoSlug: "svcrepo" }) as { workspaceId: string };
+    await svc.handle("workspace.archive", { workspaceId, stashUncommitted: true });
+    expect(await svc.handle("workspace.restore", { workspaceId })).toHaveProperty("setupRestoreId");
+    const fetch = vi.spyOn(svc as unknown as { triggerWorkspaceSetup(): Promise<boolean> }, "triggerWorkspaceSetup");
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it("does not run the repo setup script after restoring a workspace", async () => {
     // createWorkspace needs a base commit; repoSlug is passed explicitly since
     // the test repo has no origin. Configure a setup script via repo settings.

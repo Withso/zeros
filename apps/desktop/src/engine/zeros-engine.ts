@@ -9090,7 +9090,8 @@ export class ZerosEngine {
           void whenSeedingSettled(created.workspaceId)
             .then(() => this.fetchCreatedWorkspaceSubmodules(created.workspaceId))
             .then(() => {
-              if (!this.workspaceAllowsProcessStart(created.workspaceId)) {
+              if (!this.workspaceAllowsProcessStart(created.workspaceId) ||
+                  this.workspace.wasRestoredSinceCreation(created.workspaceId)) {
                 return;
               }
               if (created.setupCommand) {
@@ -9101,8 +9102,10 @@ export class ZerosEngine {
                     command: created.setupCommand,
                     // run-on-create actions start once the install PASSES — a
                     // dev server before node_modules exists would just crash.
-                    onPassed: () =>
-                      this.startRunOnCreateActions(created.workspaceId, true),
+                    onPassed: () => {
+                      if (!this.workspace.wasRestoredSinceCreation(created.workspaceId))
+                        this.startRunOnCreateActions(created.workspaceId, true);
+                    },
                   }),
                 );
               }

@@ -386,8 +386,9 @@ function WorkspaceSetup({
     if (busyRef.current) return;
     updateBusy(true);
     try {
-      const res = await workspaceRerunSetup({ workspaceId, repoRoot });
-      if (!res.hasCommand) {
+      const setupRestoreId = info?.setupRestoreId;
+      const res = await workspaceRerunSetup({ workspaceId, repoRoot, ...(setupRestoreId && { setupRestoreId }) });
+      if (!res.hasCommand && !setupRestoreId) {
         toast.error("No setup command configured for this repo.");
         return;
       }
@@ -401,7 +402,7 @@ function WorkspaceSetup({
     } finally {
       updateBusy(false);
     }
-  }, [refetch, workspaceId, repoRoot, updateBusy]);
+  }, [refetch, workspaceId, repoRoot, updateBusy, info?.setupRestoreId]);
 
   useImperativeHandle(controlRef, () => ({ run }), [run]);
 

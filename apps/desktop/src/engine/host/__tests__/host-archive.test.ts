@@ -102,6 +102,8 @@ describe("a workspace archived from an app", () => {
     await w.must(w.archive("arun"));
     const back = await w.must<{ setupRestoreId: string }>(w.operate("arun", "workspace.restore", w.id, { includeSetup: true }));
     expect(back.setupRestoreId).toEqual(expect.any(String));
+    const retry = () => w.must(w.operate("arun", "workspace.restore", w.id, { includeSetup: true }));
+    expect(await retry()).toMatchObject({ setupRestoreId: back.setupRestoreId });
     for (const who of ["arun", "priya"] as const)
       expect(await read(who)).toEqual({ hasCommand: true, latest: null, setupRestoreId: back.setupRestoreId });
     expect(await w.must(w.read("arun", "workspace.setupInfo", w.id, {}))).toEqual({ hasCommand: true, latest: null });
@@ -109,6 +111,7 @@ describe("a workspace archived from an app", () => {
     expect(await run()).toMatchObject({ alreadyRunning: false });
     await vi.waitFor(async () => expect(await read("arun")).toMatchObject({ latest: { state: "passed" } }), wait);
     expect(await run()).toEqual({ alreadyRunning: true });
+    expect(await retry()).not.toHaveProperty("setupRestoreId");
   });
   it("keeps the notes that Git ignores, and brings them back", async () => {
     const w = await world(), at = (name: string) => join(w.folder, ".context", name), plan = at("plan.md"), kept = join(w.running.profile.layout.root, "archived-contexts");

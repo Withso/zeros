@@ -161,7 +161,6 @@ import {
   type SnapshotTimings,
 } from "./turns-git";
 import { listTurnsForWorkspace } from "../db/turns";
-import { workspaceViewMode } from "./types";
 import type {
   ArchiveOptions,
   WorkspaceCleanupMode,
@@ -5071,7 +5070,7 @@ async function restoreWorkspaceInner(
       }
       // Journal before Git adds the checkout. A crash after add can leave a
       // registered target that the next attempt will reuse without adding it.
-      if (!recoverMissing && ws.placement !== "cloud" && workspaceViewMode(ws) === "code" && !journal.payload.setupRestoreId) {
+      if (!recoverMissing && ws.placement !== "cloud" && !journal.payload.setupRestoreId) {
         const payload = { ...journal.payload, setupRestoreId: randomUUID() };
         updateWorkspaceLifecycleDetails(workspaceId, { phase: journal.phase, adaptations, payload });
         journal = { ...journal, payload };
