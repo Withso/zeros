@@ -314,7 +314,7 @@ export function ChatTabs({
   // ── Render ───────────────────────────────────────────
 
   return (
-    <ActivityScope.Provider value={workspaceFolder && !isCloudWorkspace(workspaceFolder) ? true : undefined}>
+    <ActivityScope.Provider value={true}>
     <div className={CHAT_STRIP_SHELL_CLS}>
       {/* Fixed leading slot — outside the scrolling lane, so the mode toggle
           holds the strip's left edge no matter how far the tabs scroll. */}

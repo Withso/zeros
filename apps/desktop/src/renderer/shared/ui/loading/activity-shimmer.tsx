@@ -15,7 +15,7 @@ import { GIBBERISH_THINKING_MS, gibberishThinking } from "./gibberish-thinking";
 import { WorkingDuration } from "./live-duration";
 import { startLoaderRun } from "./loader-loop";
 import { ZerosSpinner } from "./zeros-spinner";
-import { ActivityScope } from "./activity-scope";
+import { ActivityScope, useElementActivity } from "./activity-scope";
 import { startElapsedDisplay } from "./elapsed-display";
 import { loaderTickDelay } from "./loader-ticker";
 import { SOFT_ENTER_DELAY_MS, SOFT_ENTER_TRAVEL_PX, softEnter, softExit } from "../motion/soft-motion";
@@ -166,36 +166,40 @@ const thinkingStep = (startedAt: number) =>
   Math.floor(Math.max(0, Date.now() - startedAt) / GIBBERISH_THINKING_MS);
 
 /** The turn's gibberish thinking phrase: a new one every
- *  GIBBERISH_THINKING_MS, on the shared loader frame loop (which skips
- *  hidden retained surfaces). The sweep's cycle is locked to the phrase's,
- *  so each phrase shimmers once and changes as the light leaves it. 13px.
+ *  GIBBERISH_THINKING_MS. The sweep's cycle is locked to the phrase's, so each
+ *  phrase shimmers once and changes as the light leaves it. At rest it keeps
+ *  its words in plain grey; a return starts that phrase's sweep, and with it
+ *  its time, from the left again. 13px.
  *  Decorative: screen readers hear "Agent working", not nonsense. */
 const GibberishThinking = memo(function GibberishThinking({ startedAt }: { startedAt: number }) {
-  const scope = useContext(ActivityScope);
-  const elRef = useRef<HTMLSpanElement | null>(null);
+  const owned = useContext(ActivityScope) !== undefined;
+  const elRef = useRef<HTMLSpanElement>(null);
+  const active = useElementActivity(elRef);
   const [step, setStep] = useState(() => thinkingStep(startedAt));
-  const [delay] = useState(() => -Math.round(Math.max(0, Date.now() - startedAt) % GIBBERISH_THINKING_MS));
+  // Only a line that appears mid-turn joins its phrase's sweep part-way.
+  const [phase, setPhase] = useState(() => Math.round(Math.max(0, Date.now() - startedAt) % GIBBERISH_THINKING_MS));
+  if (!active && phase) setPhase(0);
   useEffect(() => {
     const el = elRef.current;
-    if (!el || scope === false) return;
-    if (scope === true) return startElapsedDisplay({ host: el, startedAt, precision: () => GIBBERISH_THINKING_MS,
-      format: elapsed => Math.floor(elapsed / GIBBERISH_THINKING_MS), changed: setStep,
-      activity: active => {
-        el.style.animationPlayState = active ? "" : "paused";
-        // The phrase catches up to wall time on reveal. Resume its sweep at
-        // that same phase instead of showing a new phrase mid-sweep.
-        if (active) for (const animation of el.getAnimations())
-          animation.currentTime = Math.max(0, Date.now() - startedAt + delay);
-      } });
+    if (!el || !active) return;
     // Same step, same state: React skips the render.
-    return startLoaderRun({ host: el, tick: () => setStep(thinkingStep(startedAt)) });
-  }, [startedAt, scope, delay]);
+    if (!owned) return startLoaderRun({ host: el, tick: () => setStep(thinkingStep(startedAt)) });
+    let swept = 0;
+    return startElapsedDisplay({ host: el, startedAt: Date.now() - phase, precision: () => GIBBERISH_THINKING_MS,
+      format: elapsed => Math.floor(elapsed / GIBBERISH_THINKING_MS),
+      changed: sweeps => {
+        const more = sweeps - swept;
+        swept = sweeps;
+        if (more) setStep(value => value + more);
+      } });
+  }, [startedAt, owned, active, phase]);
   return (
     <span
       ref={elRef}
       aria-hidden="true"
+      data-resting={active ? undefined : ""}
       className="zeros-gibberish-thinking text-xs whitespace-nowrap"
-      style={{ animationDelay: `${delay}ms`, animationPlayState: scope === false ? "paused" : undefined }}
+      style={phase ? { animationDelay: `-${phase}ms` } : undefined}
     >
       {gibberishThinking(startedAt, step)}
     </span>
@@ -217,7 +221,7 @@ export const ActivityShimmer = memo(function ActivityShimmer({
   const timer = <WorkingDuration startedAt={startedAt} />;
   const idle = gibberish ? (
     <span className="flex min-w-0 items-center gap-2">
-      <GibberishThinking startedAt={startedAt} />
+      <GibberishThinking key={startedAt} startedAt={startedAt} />
       {timer}
     </span>
   ) : timer;

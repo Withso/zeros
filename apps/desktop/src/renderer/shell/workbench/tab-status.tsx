@@ -270,7 +270,7 @@ export function WorkbenchTabFrame({
   ]);
   return (
     <StatusContext.Provider value={context}>
-      <ActivityScope.Provider value={folder && !isCloudWorkspace(folder) ? visible : undefined}>
+      <ActivityScope.Provider value={visible}>
       <div
         data-workbench-frame={tab.type}
         data-workspace-use="tab"

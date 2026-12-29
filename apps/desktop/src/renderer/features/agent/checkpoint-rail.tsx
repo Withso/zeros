@@ -24,7 +24,6 @@ import { contentGlideOf } from "@/renderer/shared/ui/motion/soft-motion";
 import React, {
   memo,
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -37,7 +36,6 @@ import {
   HoverCardContent,
 } from "../../shared/ui/primitives";
 import { cn } from "../../shared/ui";
-import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import type { MessageNavigation } from "../../shared/lib/navigation-shortcuts";
 
 export interface Checkpoint {
@@ -167,7 +165,6 @@ export const CheckpointRail = memo(function CheckpointRail({
   jumpRef,
 }: CheckpointRailProps) {
   const [activeIndex, setActiveIndex] = useState(0);
-  const local = useContext(ActivityScope) !== undefined;
   // Track dispatches rather than render state: several measurements may run
   // before React renders. No-op updaters otherwise accumulate in its queue.
   const publishedIndexRef = useRef(0);
@@ -291,7 +288,7 @@ export const CheckpointRail = memo(function CheckpointRail({
       const staleAtBottom =
         !navigatingRef.current && atBottom && idx !== lastIdx;
       if (idx !== -1 && !staleAtBottom) {
-        if (!local || publishedIndexRef.current !== idx) {
+        if (publishedIndexRef.current !== idx) {
           publishedIndexRef.current = idx;
           setActiveIndex((prev) => (prev === idx ? prev : idx));
         }
@@ -306,11 +303,11 @@ export const CheckpointRail = memo(function CheckpointRail({
       spyAnchorPx(scrollEl.clientHeight),
       atBottom,
     );
-    if (!local || publishedIndexRef.current !== next) {
+    if (publishedIndexRef.current !== next) {
       publishedIndexRef.current = next;
       setActiveIndex((prev) => (prev === next ? prev : next));
     }
-  }, [scrollEl, measureTops, targetTopFor, onBottomSpacerChange, local]);
+  }, [scrollEl, measureTops, targetTopFor, onBottomSpacerChange]);
 
   // Recompute on scroll (rAF-coalesced) and on any size change of the container
   // or its content column. Real scroll input (wheel, pointerdown, touchmove)
@@ -422,7 +419,7 @@ export const CheckpointRail = memo(function CheckpointRail({
       pinnedIdRef.current = id;
       navigatingRef.current = true;
       const idx = checkpointsRef.current.findIndex((c) => c.id === id);
-      if (idx !== -1 && (!local || publishedIndexRef.current !== idx)) {
+      if (idx !== -1 && publishedIndexRef.current !== idx) {
         publishedIndexRef.current = idx;
         setActiveIndex(idx);
       }
@@ -488,7 +485,7 @@ export const CheckpointRail = memo(function CheckpointRail({
       };
       arm();
     },
-    [scrollEl, targetTopFor, onBottomSpacerChange, recompute, local],
+    [scrollEl, targetTopFor, onBottomSpacerChange, recompute],
   );
 
   const selectCheckpoint = useCallback(
@@ -497,13 +494,13 @@ export const CheckpointRail = memo(function CheckpointRail({
       // Light the selection while its history loads; scroll input releases the pin as usual.
       pinnedIdRef.current = checkpoint.id;
       const idx = checkpointsRef.current.findIndex((c) => c.id === checkpoint.id);
-      if (idx !== -1 && (!local || publishedIndexRef.current !== idx)) {
+      if (idx !== -1 && publishedIndexRef.current !== idx) {
         publishedIndexRef.current = idx;
         setActiveIndex(idx);
       }
       onLoadCheckpoint(checkpoint.id);
     },
-    [onLoadCheckpoint, scrollToCheckpoint, local],
+    [onLoadCheckpoint, scrollToCheckpoint],
   );
 
   useLayoutEffect(() => {
