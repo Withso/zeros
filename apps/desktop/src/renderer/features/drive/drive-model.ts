@@ -1,6 +1,6 @@
 import { AGENT_PROVIDERS, isAgentProviderId } from "@zeros/protocol/agent-providers";
 
-import type { DriveCode, DriveFile, DriveSource, DriveUnavailable, DriveUpload } from "../../platform/drive";
+import type { DriveChatChange, DriveCode, DriveFile, DriveSource, DriveUnavailable, DriveUpload } from "../../platform/drive";
 import { dayGroupLabel } from "../repositories/day-group";
 import { formatBytes } from "../settings/local-storage-format";
 
@@ -126,4 +126,16 @@ export function unavailableText(reason: DriveUnavailable["reason"]): string | nu
   if (reason === "cloud") return "This project is in the cloud. Its Drive isn’t ready yet.";
   if (reason === "remote") return "This project is on another computer. Open its Drive there.";
   return null;
+}
+
+/** What one answer did in the Drive, around the name of its one file. */
+export function chatChangeText(changes: readonly DriveChatChange[], undone: boolean): string {
+  const [first] = changes;
+  if (!first) return "";
+  if (changes.length > 1)
+    return undone ? `Undid ${changes.length} Drive changes` : `Changed ${changes.length} files in the Drive`;
+  const name = driveFileName(first.path);
+  if (undone) return `Undid the change to ${name}`;
+  if (first.kind === "added") return `Added ${name} to the Drive`;
+  return first.kind === "deleted" ? `Deleted ${name} from the Drive` : `Changed ${name} in the Drive`;
 }

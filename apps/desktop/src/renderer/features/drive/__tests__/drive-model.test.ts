@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import type { DriveFile } from "../../../platform/drive";
+import type { DriveChatChange, DriveFile } from "../../../platform/drive";
 import {
   answeredUploads,
+  chatChangeText,
   deletionTitle,
   driveSize,
   groupDriveBin,
@@ -94,4 +95,14 @@ it("says where a project has no Drive, and nothing for a failure", () => {
   expect(unavailableText("organization")).toContain("organization");
   expect(unavailableText("remote")).toContain("another computer");
   expect(unavailableText("io")).toBeNull();
+});
+
+it("puts one answer into one line", () => {
+  const change = (kind: DriveChatChange["kind"], path = "notes/MEMORY.md"): DriveChatChange => ({ fileId: path, path, before: "1", after: "2", kind });
+  expect(chatChangeText([change("changed")], false)).toBe("Changed MEMORY.md in the Drive");
+  expect(chatChangeText([change("added")], false)).toBe("Added MEMORY.md to the Drive");
+  expect(chatChangeText([change("deleted")], false)).toBe("Deleted MEMORY.md from the Drive");
+  expect(chatChangeText([change("changed")], true)).toBe("Undid the change to MEMORY.md");
+  expect(chatChangeText([change("changed"), change("added", "b")], false)).toBe("Changed 2 files in the Drive");
+  expect(chatChangeText([change("changed"), change("added", "b")], true)).toBe("Undid 2 Drive changes");
 });

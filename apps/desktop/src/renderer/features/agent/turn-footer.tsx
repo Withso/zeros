@@ -75,6 +75,7 @@ import { useForkToWorkspace } from "./fork-to-workspace";
 import { useWorkspaceStore } from "@/renderer/state/workspace-store";
 import { filesFromTurnOnward, resetFilesLabel } from "./turn-reset-files";
 import { useResetFileCount } from "./use-reset-file-count";
+import { DriveChatLine } from "../drive/drive-chat-line";
 import { useAgentSessions } from "./sessions-hooks";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import type { AgentMessage } from "./use-agent-session";
@@ -992,6 +993,15 @@ export const TurnFooter = memo(function TurnFooter({
             <span className="text-green-text">+{additions}</span>
             <span className="text-red-text">−{deletions}</span>
           </Button>
+        )}
+        {!readOnly && !provisional && !isCloudWorkspace(folder ?? undefined) && (
+          <DriveChatLine
+            chatId={chatId}
+            turnId={turnId}
+            folder={folder}
+            active={surfaceActive}
+            className="ml-auto"
+          />
         )}
       </div>
       {changesExpanded && files.length > 0 && turn && (

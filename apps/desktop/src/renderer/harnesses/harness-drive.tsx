@@ -142,7 +142,12 @@ Object.assign(window, { __ZEROS_NATIVE__: {
 } });
 
 type Answers = { [K in keyof DriveOperations as `drive.${K}`]?: (params: DriveOperations[K][0]) => DriveOperations[K][1] };
+const chatChange = { turnId: "ask", fileId: "file:MEMORY.md", path: "MEMORY.md", before: "memory-5", after: "version:MEMORY.md", kind: "changed" as const };
 const driveAnswers: Answers = {
+  "drive.chatChanges": () => ({ changes: params.has("today") ? [] : scene === "chat-many"
+    ? [chatChange, ...files.slice(0, 3).map((entry) => ({ turnId: "ask", fileId: entry.fileId, path: entry.path, before: "a", after: entry.versionId, kind: "added" as const }))]
+    : [chatChange] }),
+  "drive.undoChange": ({ fileId, before, after }) => ({ change: { ...chatChange, fileId, before: after, after: before! } }),
   "drive.get": () => ({ id: "drive", name: "Lantern", finder: "/Users/sam/Zeros/Drive/Lantern", files: scene === "empty" ? 0 : all.length,
     current: all.reduce((sum, entry) => sum + entry.bytes, 0), history: 0, bin: 0, counter: 1 }),
   "drive.list": listFiles,
@@ -156,10 +161,17 @@ const driveAnswers: Answers = {
   "drive.undoDelete": () => ({ count: 1, besideCount: 0, beside: [] }),
   "drive.read": ({ versionId }) => preview(versionId),
 };
+const turn = { chatId: "chat-ws-oslo", turnId: "ask", folder: rows[0]!.path, workspaceId: rows[0]!.id, agentId: "claude", ord: 1,
+  summary: "Ask for the email address only", startedAt: now - 27 * MIN, endedAt: now - 24 * MIN, status: "completed", stopReason: "end_turn",
+  preSnapshot: "pre", postSnapshot: "post", files: [
+    { path: "src/sign-up/form.tsx", status: "modified", additions: 12, deletions: 31 },
+    { path: "src/sign-up/form.test.tsx", status: "modified", additions: 18, deletions: 9 }] };
 const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
   ...Object.fromEntries(Object.entries(driveAnswers).map(([op, answer]) => [op, (given: Record<string, unknown>) =>
     refusal ? { available: false, reason: refusal } : { available: true, ...(answer as (value: unknown) => object)(given) }])),
   "workspace.list": (given) => ({ workspaces: given.archived === true ? [] : rows.filter((row) => !given.repoSlug || row.repoSlug === given.repoSlug) }),
+  "turns.get": () => ({ turn }),
+  "turns.list": () => ({ turns: [turn] }),
   "git.status": () => ({ staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null }),
   "git.changeCounts": () => ({ all: 2, uncommitted: 2, staged: 0, unstaged: 2 }),
   "git.diff": () => ({ diff: "" }),
@@ -190,6 +202,20 @@ const { useWorkspaceStore } = await import("../state/store");
 useWorkspaceStore.setState({ chats: rows.map((row) => ({ id: `chat-${row.id}`, folder: row.path, agentId: "claude", agentName: "Claude",
   model: null, effort: "high", title: row.title, createdAt: 1, updatedAt: row.lastActiveAt, archived: false, messages: [] }) as unknown as ChatThread) });
 useWorkspaceStore.getState().dispatch({ type: "OPEN_REPO_PAGE", projectId: projects[0]!.id, view: params.has("today") ? "workspaces" : "drive" });
+const inChat = scene.startsWith("chat");
+if (inChat) {
+  const { useSessionsStore, BLANK } = await import("../features/agent/sessions-store");
+  useSessionsStore.getState().setSession(turn.chatId, { ...BLANK, cwd: turn.folder, agentId: "claude", transcriptState: "resident", messages: [
+    { id: "ask", kind: "text", role: "user", text: "Ask for the email address only when somebody signs up. Name and home airport can come later.", createdAt: turn.startedAt },
+    { id: "answer", kind: "text", role: "agent", createdAt: turn.endedAt, text: [
+      "Sign-up now has one field: the email address. The name and the home airport moved to the first trip.",
+      "I also tried it on a small window, because the old form broke there twice. It fits now, and the tests for the form pass.",
+    ].join("\n\n") },
+  ] });
+  useWorkspaceStore.getState().dispatch({ type: "OPEN_WORKSPACE", folder: turn.folder, repoRoot: rows[0]!.repoRoot, chatId: turn.chatId });
+}
+const { ConversationPane } = await import("../shell/conversation/conversation-pane");
+const { useActiveWorkspace } = await import("../state/use-active-workspace");
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { ShellFrame } = await import("../shell/shell-frame");
 const { ShellTabStrip } = await import("../shell/shell-tab-strip");
@@ -212,12 +238,16 @@ function Window() {
   const { projects: registered } = useProjects();
   const id = useWorkspaceStore((value) => value.activeRepoId);
   const project = registered.find((entry) => entry.id === id);
+  const page = useWorkspaceStore((value) => value.activePage);
+  const { workspace } = useActiveWorkspace();
   return (
     <div data-zeros-root="" className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
       <Toaster />
       <ShellFrame sidebar={<AppSidebar hidden={false} />} sidebarNavActive={false} sidebarAvailable tabStrip={<ShellTabStrip />}>
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {project ? <RepoPage project={project} /> : null}
+          {page === "workspace" ? (
+            <div className="flex min-h-0 min-w-0 flex-1"><ConversationPane workspace={workspace} workbenchCollapsed /></div>
+          ) : project ? <RepoPage project={project} /> : null}
         </main>
       </ShellFrame>
     </div>

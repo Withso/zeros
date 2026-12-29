@@ -419,7 +419,7 @@ export const subscribeOrganizationSnapshots = subscribe;
 export function useTeams(): TeamStoreState & {
   reload: () => Promise<Me | null>;
 } {
-  const snapshot = useSyncExternalStore(subscribe, getTeamStoreState);
+  const snapshot = useSyncExternalStore(subscribe, getTeamStoreState, getTeamStoreState);
   useEffect(() => {
     if (!isLocalDevelopment() && snapshot.status === "idle" && CONTROL_PLANE_URL) {
       void refreshTeams();

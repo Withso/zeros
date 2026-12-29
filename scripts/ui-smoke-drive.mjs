@@ -14,7 +14,14 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await open("today");
   await expect(page.getByRole("tab", { name: "Workspaces" })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Drive" })).toHaveCount(0);
+  await open("today&scene=chat");
+  await expect(page.getByRole("button", { name: "Copy output" })).toBeVisible();
   check("a switched-off Drive shows nothing and asks nothing", (await requests("drive.")).length === 0);
+  const footer = () => page.getByRole("button", { name: "Copy output" }).evaluate((copy) => {
+    const box = copy.parentElement.getBoundingClientRect();
+    return [box.top, box.height];
+  });
+  const without = await footer();
 
   await open("scene=list");
   await expect(row("MEMORY.md")).toBeVisible();
@@ -65,4 +72,15 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await page.keyboard.press("Escape");
   await expect(question).toHaveCount(0);
   check("nothing is replaced when the question is closed", (await requests("drive.upload")).length === 1);
+
+  await open("scene=chat");
+  const line = page.locator("[data-drive-chat-line]");
+  await expect(line).toHaveText("Changed MEMORY.md in the DriveUndo");
+  const shown = await footer();
+  check("the chat line moves nothing", shown.every((value, index) => Math.abs(value - without[index]) < 0.5), JSON.stringify({ without, shown }));
+  await line.getByRole("button", { name: "Undo" }).click();
+  await expect(line).toHaveText("Undid the change to MEMORY.mdRedo");
+  await line.getByRole("button", { name: "Undid the change to MEMORY.md" }).click();
+  await expect(page.getByRole("heading", { name: "Memory", exact: true })).toBeVisible();
+  check("the chat line undoes and opens its file", true);
 }
