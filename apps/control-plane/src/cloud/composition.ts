@@ -35,7 +35,7 @@ import { cloudAgentCredentialKeys } from "../agent-credentials/agent-credentials
 import type { CloudAgentCredentialMaterial } from "../agent-credentials/agent-credential-envelope.js";
 import { createCloudV2AgentLogins, createCloudV2CodexRefresh } from "./agent-logins.js";
 import { BoatCloudV2Compute } from "./boat.js";
-import { CloudMachineSizes, internalMachinePlan } from "./machine-sizes.js";
+import { CloudMachineSizes, machineSizeByPlan } from "./machine-sizes.js";
 import { CloudV2DeletionReceipts } from "./boat-deletions.js";
 import type { CloudV2ControlFrame } from "./contract.js";
 import { CLOUD_V2_AUTOMATIC_BASE_BUDGET, CloudV2ComputerBuilder, CloudV2Computers } from "./computer.js";
@@ -252,7 +252,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, { channel: config.deploymentChannel, ...(previewScope ? { previewScope } : {}), cleanMachines: v2.cleanMachines ?? false,
     freeStartsOnly: v2.freeStartsOnly === true,
-    ...(largeMachines ? { largeMachines: largeMachines === "internal" ? internalMachinePlan(pool) : largeMachines } : {}),
+    ...(largeMachines ? { largeMachines: largeMachines === "plan" ? machineSizeByPlan(pool) : largeMachines } : {}),
     ...(deletions ? { recordDeletion: (op, machine) => deletions.record(op, machine) } : {}),
     unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
   const machineSizes = roles.lifecycle && largeMachines ? new CloudMachineSizes(pool, compute, largeMachines) : undefined;
