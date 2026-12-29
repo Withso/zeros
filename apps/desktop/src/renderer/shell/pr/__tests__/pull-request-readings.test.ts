@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrChecksResult, PullRequestReading } from "../../../platform/git";
 import { getPrIslandKind, publishPrIslandKind, resetPrIslandKindsForTesting } from "../pr-island-state-store";
-import { getPullRequestReading, resetPullRequestReadingsForTesting, startPullRequestReadings, withNewerReading } from "../pull-request-readings";
+import { getPullRequestReading, resetPullRequestReadingsForTesting, startPullRequestOrganizations, startPullRequestReadings, withNewerReading } from "../pull-request-readings";
 
 const checks = (outcome: string | null, count = 1): PrChecksResult => ({
   checks: Array.from({ length: count }, (_, at) => ({ name: `check-${at}`, status: outcome ? "completed" : "in_progress", conclusion: outcome,
@@ -72,7 +72,7 @@ describe("a sidebar row nobody looked at", () => {
     seen = [reading("ws_a", 5, checks("failure"))];
     stop = startPullRequestReadings(bridge as never, to);
     await flush();
-    publishPrIslandKind("ws_a", 1, "ready-to-merge", 9);
+    publishPrIslandKind("ws_a", 1, "ready-to-merge", { at: 9, derived: true });
     release();
     await flush();
     expect(getPrIslandKind("ws_a", 1)).toBe("ready-to-merge");
@@ -119,6 +119,49 @@ describe("a sidebar row nobody looked at", () => {
     bridge.changed(["ws_a"]);
     await flush();
     expect(to.list).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("whose organization workspaces the engine may read", () => {
+  const account = (organizations: string[] | null) => {
+    const listeners = new Set<() => void>();
+    return {
+      set: (next: string[] | null) => { organizations = next; for (const listener of listeners) listener(); },
+      organizations: () => organizations, send: vi.fn(async () => {}),
+      subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    };
+  };
+
+  it("are the signed-in person's: told once known, after each change, after a new connection, and none after a sign-out", () => {
+    const bridge = fakeBridge(), of = account(null);
+    stop = startPullRequestOrganizations(bridge as never, of);
+    // Not read yet: what the engine heard before the window was loaded anew stands.
+    bridge.reconnect();
+    expect(of.send).not.toHaveBeenCalled();
+    of.set(["b", "a"]);
+    of.set(["a", "b", "a"]);
+    expect(of.send.mock.calls).toEqual([[["a", "b"]]]);
+    bridge.reconnect();
+    of.set(null);
+    of.set(["c"]);
+    expect(of.send.mock.calls.slice(1)).toEqual([[["a", "b"]], [[]], [["c"]]]);
+    stop();
+    of.set(["d"]);
+    expect(of.send).toHaveBeenCalledTimes(4);
+  });
+
+  it("are told after a connection that wasn't there at the sign-out, and never to another computer's engine", () => {
+    const bridge = fakeBridge(), of = account(["a"]);
+    stop = startPullRequestOrganizations(bridge as never, of);
+    bridge.status = "disconnected";
+    of.set(null);
+    expect(of.send).toHaveBeenCalledTimes(1);
+    bridge.status = "connected";
+    bridge.reconnect();
+    expect(of.send).toHaveBeenLastCalledWith([]);
+    const other = account(["a"]);
+    startPullRequestOrganizations(fakeBridge("remote") as never, other)();
+    expect(other.send).not.toHaveBeenCalled();
   });
 });
 

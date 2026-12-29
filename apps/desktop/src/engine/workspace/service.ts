@@ -2929,6 +2929,7 @@ export class WorkspaceService {
       configureDrive?: (enabled: boolean) => Promise<unknown>;
       /** What the engine last read about each open pull request; this Mac's window only. */
       pullRequestReadings?: () => WorkspacePullRequest[];
+      setPullRequestOrganizations?: (organizationIds: readonly string[]) => void;
     } = {},
   ): Promise<unknown> {
     if (designReplyCarriesFrames(op) && !opts.designReplyShaped) {
@@ -5770,6 +5771,11 @@ export class WorkspaceService {
           throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
         return opts.pullRequestReadings().filter((reading) =>
           !Array.isArray(params.workspaceIds) || params.workspaceIds.includes(reading.workspaceId));
+      case "gh.prOrganizations":
+        if (remote || !opts.setPullRequestOrganizations)
+          throw new GitError({ code: "REMOTE_RESTRICTED", message: "Pull request readings stay on their own computer." });
+        opts.setPullRequestOrganizations(strArr(params, "organizationIds"));
+        return null;
 
       // ── The remaining database-touching operations moved off
       //    in-process Electron IPC onto the bridge. Their DB-touching handlers

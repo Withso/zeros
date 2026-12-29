@@ -3,7 +3,7 @@
 
 import type { Octokit } from "@octokit/rest";
 import { DEPLOYMENT_CONTEXT } from "../../../shared/pr-deployments";
-import { GitError } from "./errors";
+import { GitError, isGitError } from "./errors";
 import type { PrCheck, PrChecksResult } from "./github";
 import { prCheckCounts } from "./pr-check-counts";
 import { projectPrMergeState } from "./pr-merge-state";
@@ -12,6 +12,8 @@ import type { PR, PrState } from "./types";
 export const PULL_REQUESTS_PER_REQUEST = 20;
 /** A hundred checks each: GitHub's own limit for one page. */
 const MAX_CHECK_PAGES = 4;
+/** More requests, at most, to find out which pull request a failed one can't be answered for. */
+const MAX_SPLITS = 6;
 
 export type ObservedPullRequest = Pick<PR, "number" | "url" | "title" | "state" | "headSha" | "baseBranch" | "mergeableState" |
   "isMergeable" | "mergedAt" | "reviewDecision" | "mergeQueue" | "autoMerge" | "canEnableAutoMerge" | "canDisableAutoMerge">;
@@ -29,6 +31,20 @@ export interface PullRequestReading extends Omit<HeadChecks, "checks"> {
   checks: PrChecksResult | null;
 }
 
+/** What came for some of the pull requests asked about. A null reading: it no longer exists. */
+export type PullRequestAnswer =
+  /** `began`: when the look behind it did, by `performance.now()`. */
+  | { number: number; began: number; reading: PullRequestReading | null }
+  | { numbers: readonly number[]; error: unknown };
+
+/** What only the notice needs, asked right before it. */
+export interface PullRequestHead {
+  headSha: string;
+  state: PrState;
+  /** Its branch is in a copy of the repository that belongs to somebody else. */
+  othersFork: boolean;
+}
+
 interface Dependencies {
   withAuth<T>(read: (octokit: Octokit) => Promise<T>): Promise<T>;
   /** The head commit's checks for a token GitHub refuses the list of checks. */
@@ -37,7 +53,6 @@ interface Dependencies {
 
 type Fields = Record<string, unknown>;
 interface GraphqlProblem { type?: unknown; path?: unknown }
-interface Reply { repository: Fields | null; problems: readonly GraphqlProblem[] }
 
 const checkPage = (number: number, after = "") => `commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100${after}){
   pageInfo{hasNextPage endCursor} nodes{__typename
@@ -138,30 +153,29 @@ function headChecksOf(contexts: readonly Fields[], requiredNames: string[] | und
   };
 }
 
+/** Octokit throws what GitHub refused together with what it answered. */
+async function askGraphql(oct: Octokit, query: string, variables: Record<string, string>): Promise<{ data: Fields | null; problems: readonly GraphqlProblem[] }> {
+  try {
+    return { data: fields(await oct.graphql(query, variables)), problems: [] };
+  } catch (error) {
+    const partial = error as { data?: unknown; errors?: GraphqlProblem[] } | null;
+    const problems = Array.isArray(partial?.errors) ? partial.errors : [];
+    const data = fields(partial?.data);
+    if (fields(data?.repository)) return { data, problems };
+    if (problems.some((problem) => problem.type === "NOT_FOUND" || problem.type === "FORBIDDEN")) {
+      throw new GitError({
+        code: "GITHUB_REPO_NOT_INSTALLED",
+        message: "This repository or GitHub resource is not available to the selected connection.",
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
+
 export function createPullRequestBatchReader(deps: Dependencies) {
   /** Repositories whose checks this credential's client was refused, so each further look costs one request less. */
   const refusedRollup = new WeakMap<Octokit, Set<string>>();
-
-  const ask = async (oct: Octokit, query: string, variables: Record<string, string>): Promise<Reply> => {
-    try {
-      const data = await oct.graphql<{ repository?: Fields | null }>(query, variables);
-      return { repository: fields(data?.repository), problems: [] };
-    } catch (error) {
-      // GitHub answers what it can and lists the fields it refused; Octokit throws both together.
-      const partial = error as { data?: { repository?: unknown } | null; errors?: GraphqlProblem[] } | null;
-      const problems = Array.isArray(partial?.errors) ? partial.errors : [];
-      const repository = fields(partial?.data?.repository);
-      if (repository) return { repository, problems };
-      if (problems.some((problem) => problem.type === "NOT_FOUND" || problem.type === "FORBIDDEN")) {
-        throw new GitError({
-          code: "GITHUB_REPO_NOT_INSTALLED",
-          message: "This repository or GitHub resource is not available to the selected connection.",
-          cause: error,
-        });
-      }
-      throw error;
-    }
-  };
 
   const contextsOf = (raw: Fields) => {
     const commit = fields(nodes(raw.commits)[0]?.commit);
@@ -170,53 +184,87 @@ export function createPullRequestBatchReader(deps: Dependencies) {
     return { oid: text(commit?.oid), nodes: nodes(contexts), next: page?.hasNextPage === true ? text(page.endCursor) : null };
   };
 
-  const readChunk = async (owner: string, repo: string, numbers: readonly number[], into: Map<number, PullRequestReading>) => {
-    const { repository, problems, checksAsked } = await deps.withAuth(async (oct) => {
-      const repositories = refusedRollup.get(oct) ?? new Set<string>();
-      const key = `${owner}/${repo}`.toLowerCase();
-      const checksAsked = !repositories.has(key);
-      const reply = await ask(oct, batchQuery(numbers, checksAsked), { owner, name: repo });
-      if (checksAsked && reply.problems.some(refusesChecks)) {
-        repositories.add(key);
-        refusedRollup.set(oct, repositories);
-      }
-      return { ...reply, checksAsked };
-    });
-    for (const number of numbers) {
-      const raw = fields(repository?.[`p${number}`]);
-      const pr = raw && pullRequestOf(raw);
-      if (!raw || !pr) continue;
-      if (pr.state === "merged" || pr.state === "closed") {
-        into.set(number, { pr, ...headChecksOf([], undefined) });
-        continue;
-      }
-      const refused = !checksAsked || problems.some((problem) => refusesChecks(problem) && pathOf(problem)[1] === `p${number}`);
-      if (refused) {
-        into.set(number, { pr, ...await deps.checksWithoutRollup(owner, repo, pr.headSha!, pr.baseBranch) });
-        continue;
-      }
-      const page = contextsOf(raw);
-      const all = [...page.nodes];
-      let next = page.next;
-      for (let read = 1; next && read < MAX_CHECK_PAGES; read++) {
-        const after = next;
-        const more = await deps.withAuth((oct) => ask(oct, `query($owner:String!,$name:String!,$after:String!){repository(owner:$owner,name:$name){
-          p${number}: pullRequest(number:${number}){${checkPage(number, ",after:$after")}}}}`, { owner, name: repo, after }));
-        const rest = contextsOf(fields(more.repository?.[`p${number}`]) ?? {});
-        // The branch moved between two pages: the next look reads the new commit whole.
-        if (rest.oid !== page.oid) break;
-        all.push(...rest.nodes);
-        next = rest.next;
-      }
-      into.set(number, { pr, ...headChecksOf(all, requiredNamesOf(raw)) });
+  const ask = (owner: string, repo: string, numbers: readonly number[]) => deps.withAuth(async (oct) => {
+    const repositories = refusedRollup.get(oct) ?? new Set<string>();
+    const key = `${owner}/${repo}`.toLowerCase();
+    const checksAsked = !repositories.has(key);
+    const { data, problems } = await askGraphql(oct, batchQuery(numbers, checksAsked), { owner, name: repo });
+    if (checksAsked && problems.some(refusesChecks)) {
+      repositories.add(key);
+      refusedRollup.set(oct, repositories);
     }
+    return { repository: fields(data?.repository), problems, checksAsked };
+  });
+
+  const readingOf = async (
+    owner: string, repo: string, number: number, { repository, problems, checksAsked }: Awaited<ReturnType<typeof ask>>,
+  ): Promise<PullRequestReading | null> => {
+    const own = problems.filter((problem) => pathOf(problem)[1] === `p${number}`);
+    const raw = fields(repository?.[`p${number}`]);
+    // Not what GitHub refuses, but what it failed to look up.
+    if (own.some((problem) => problem.type !== "NOT_FOUND" && problem.type !== "FORBIDDEN" && (!raw || pathOf(problem).includes("commits"))))
+      throw new GitError({ code: "GITHUB_API_ERROR", message: "GitHub API call failed" });
+    const pr = raw && pullRequestOf(raw);
+    if (!raw || !pr) return null;
+    if (pr.state === "merged" || pr.state === "closed") return { pr, ...headChecksOf([], undefined) };
+    if (!checksAsked || own.some(refusesChecks)) return { pr, ...await deps.checksWithoutRollup(owner, repo, pr.headSha!, pr.baseBranch) };
+    const page = contextsOf(raw);
+    const all = [...page.nodes];
+    let next = page.next;
+    for (let read = 1; next && read < MAX_CHECK_PAGES; read++) {
+      const after = next;
+      const { data } = await deps.withAuth((oct) => askGraphql(oct, `query($owner:String!,$name:String!,$after:String!){repository(owner:$owner,name:$name){
+        p${number}: pullRequest(number:${number}){${checkPage(number, ",after:$after")}}}}`, { owner, name: repo, after }));
+      const rest = contextsOf(fields(fields(data?.repository)?.[`p${number}`]) ?? {});
+      // The branch moved between two pages: the next look reads the new commit whole.
+      if (rest.oid !== page.oid) break;
+      all.push(...rest.nodes);
+      next = rest.next;
+    }
+    return { pr, ...headChecksOf(all, requiredNamesOf(raw)) };
   };
 
-  return async (opts: { owner: string; repo: string; numbers: readonly number[] }): Promise<Map<number, PullRequestReading>> => {
-    const readings = new Map<number, PullRequestReading>();
-    for (let at = 0; at < opts.numbers.length; at += PULL_REQUESTS_PER_REQUEST)
-      await readChunk(opts.owner, opts.repo, opts.numbers.slice(at, at + PULL_REQUESTS_PER_REQUEST), readings);
-    return readings;
+  /** Gives each answer as soon as it is there, and goes on after one that failed for as long as it is asked to. */
+  return async function* (opts: { owner: string; repo: string; numbers: readonly number[] }): AsyncGenerator<PullRequestAnswer> {
+    const waiting: (readonly number[])[] = [];
+    for (let at = 0; at < opts.numbers.length; at += PULL_REQUESTS_PER_REQUEST) waiting.push(opts.numbers.slice(at, at + PULL_REQUESTS_PER_REQUEST));
+    let splits = 0;
+    for (let numbers = waiting.shift(); numbers; numbers = waiting.shift()) {
+      const began = performance.now();
+      let reply: Awaited<ReturnType<typeof ask>>;
+      try {
+        reply = await ask(opts.owner, opts.repo, numbers);
+      } catch (error) {
+        // One pull request can be the reason for all twenty.
+        if (numbers.length > 1 && splits < MAX_SPLITS && isGitError(error) && error.code === "GITHUB_API_ERROR") {
+          splits += 1;
+          const half = Math.ceil(numbers.length / 2);
+          waiting.push(numbers.slice(0, half), numbers.slice(half));
+        } else yield { numbers, error };
+        continue;
+      }
+      for (const number of numbers) {
+        let answer: PullRequestAnswer;
+        try {
+          answer = { number, began, reading: await readingOf(opts.owner, opts.repo, number, reply) };
+        } catch (error) {
+          answer = { numbers: [number], error };
+        }
+        yield answer;
+      }
+    }
+  };
+}
+
+export function createPullRequestHeadReader(deps: Pick<Dependencies, "withAuth">) {
+  return async ({ owner, repo, number }: { owner: string; repo: string; number: number }): Promise<PullRequestHead | null> => {
+    const { data } = await deps.withAuth((oct) => askGraphql(oct, `query($owner:String!,$name:String!){viewer{login} repository(owner:$owner,name:$name){
+      p${number}: pullRequest(number:${number}){number state isDraft headRefOid isCrossRepository headRepositoryOwner{login}}}}`, { owner, name: repo }));
+    const raw = fields(fields(data?.repository)?.[`p${number}`]);
+    const pr = raw && pullRequestOf(raw);
+    if (!raw || !pr) return null;
+    const login = (value: unknown) => text(fields(value)?.login)?.toLowerCase();
+    return { headSha: pr.headSha!, state: pr.state, othersFork: raw.isCrossRepository === true && login(raw.headRepositoryOwner) !== login(data?.viewer) };
   };
 }
 

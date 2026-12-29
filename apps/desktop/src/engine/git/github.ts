@@ -28,12 +28,12 @@ import { forkPushError, pushRemoteMismatchError, workspacePushTarget } from "./p
 import type { Octokit as OctokitClass } from "@octokit/rest";
 import { githubSshAliasUrl } from "./github-ssh-alias";
 import { createGithubInlineReviewService } from "./github-inline-review";
-import { forgetGithubRateLimits, noteGithubRequest, noteGithubResponse } from "./github-rate-limit";
+import { forgetGithubRateLimits, noteGithubRateLimits, noteGithubRequest, noteGithubResponse } from "./github-rate-limit";
 import { createHash } from "node:crypto";
 import { ensureLocalSettingsIgnored } from "../settings/personal-repo";
 import { GitError, isGitError, type GitErrorCode } from "./errors";
 import { getWorkspace } from "./worktree";
-import { advanceLifecycle, getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
+import { advanceLifecycle, getWorkspaceById, getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
 import { isRepo } from "./repo";
 import {
   assertSafeGitRef,
@@ -51,7 +51,7 @@ import { setGitCredentialSource } from "./credential-broker";
 import { CHECK_ANNOTATIONS_PAGE, checkRunAnnotationsReason, checkRunReason } from "../../../shared/check-run-reason";
 import { prCheckCounts } from "./pr-check-counts";
 import { projectPrMergeState } from "./pr-merge-state";
-import { createPullRequestBatchReader, type HeadChecks, type ObservedPullRequest } from "./pull-request-batch";
+import { createPullRequestBatchReader, createPullRequestHeadReader, type HeadChecks, type ObservedPullRequest } from "./pull-request-batch";
 import { checkLogTail } from "../../../shared/check-run-log";
 import {
   DEPLOYMENT_CONTEXT,
@@ -152,7 +152,7 @@ async function createOctokit(token: string, baseUrl?: string): Promise<OctokitCl
       try {
         // Octokit's inner hooks close over this request's options object.
         options.request = { ...requestOptions, signal };
-        noteGithubRequest();
+        noteGithubRequest(options.url);
         const response = await request(options);
         noteGithubResponse(response.headers);
         signal.throwIfAborted();
@@ -1706,10 +1706,13 @@ export async function syncWorkspacePr(workspaceId: string, opts: { headSha?: str
   return parsed;
 }
 
-/** Bring a workspace row in line with GitHub's PR. True when the row changed. */
+/** Bring a workspace row in line with GitHub's PR. True when the row changed.
+ *  `mergeWaits`: a merged one stays in review until `syncWorkspacePr`, which the
+ *  window's Archive on merge starts with. */
 export function recordWorkspacePr(
-  ws: Pick<Workspace, "id" | "prNumber" | "prState" | "prUrl" | "prTitle">,
+  ws: Pick<Workspace, "id" | "prNumber" | "prState" | "prUrl" | "prTitle"> & Partial<Pick<Workspace, "status">>,
   pr: Pick<PR, "number" | "state" | "url" | "title">,
+  opts: { mergeWaits?: boolean } = {},
 ): boolean {
   const changed =
     ws.prNumber !== pr.number ||
@@ -1727,7 +1730,7 @@ export function recordWorkspacePr(
   // A merged PR → "done"; a live PR (draft/ready) → "in-review". A closed-unmerged
   // PR leaves status untouched (the user decides whether to cancel it).
   if (pr.state === "merged") {
-    advanceLifecycle(ws.id, "done");
+    if (!opts.mergeWaits || ws.status !== "in-review") advanceLifecycle(ws.id, "done");
   } else if (pr.state !== "closed") {
     advanceLifecycle(ws.id, "in-review");
   }
@@ -2586,7 +2589,7 @@ export async function getPrChecks(opts: {
   prNumber: number;
 }): Promise<PrChecksResult> {
   const { owner, repo } = await workspaceRemote(opts.workspaceId);
-  const readAt = Date.now();
+  const began = performance.now(), prState = getWorkspaceById(opts.workspaceId)?.prState ?? null;
   const pr = await withAuthRetry((oct) =>
     oct.pulls.get({ owner, repo, pull_number: opts.prNumber }),
     ["pulls.get", owner, repo, opts.prNumber],
@@ -2599,7 +2602,7 @@ export async function getPrChecks(opts: {
     deployments: nodeId ? headCommitDeployments(nodeId, sha).catch(() => []) : Promise.resolve([]),
   });
   try {
-    pullRequestRead?.({ owner, repo, readAt, pr: octoPrToPr(pr.data), ...head });
+    pullRequestRead?.({ owner, repo, began, row: { workspaceId: opts.workspaceId, prState }, pr: octoPrToPr(pr.data), ...head });
   } catch {
     // The window's answer never depends on the engine's own reader.
   }
@@ -2610,8 +2613,10 @@ export async function getPrChecks(opts: {
 export interface PullRequestRead extends HeadChecks {
   owner: string;
   repo: string;
-  /** When the read began: a read that began later is the newer truth. */
-  readAt: number;
+  /** When the read began, by `performance.now()`: a read that began later is the newer truth. */
+  began: number;
+  /** The workspace it was for, as its row was then. */
+  row: { workspaceId: string; prState: PrState | null };
   pr: ObservedPullRequest;
 }
 let pullRequestRead: ((read: PullRequestRead) => void) | null = null;
@@ -3022,6 +3027,12 @@ export async function readRequiredCheckNames(owner: string, repo: string, base: 
   });
 }
 
+/** Asks GitHub what is left of this hour, which it doesn't count. */
+export async function readGithubRateLimits(): Promise<void> {
+  noteGithubRateLimits((await withAuthRetry((oct) => oct.rateLimit.get())).data.resources);
+}
+
+export const readPullRequestHead = createPullRequestHeadReader({ withAuth: withAuthRetry });
 export const readPullRequestBatch = createPullRequestBatchReader({
   withAuth: withAuthRetry,
   checksWithoutRollup: (owner, repo, sha, base) => readHeadChecks(owner, repo, sha, {

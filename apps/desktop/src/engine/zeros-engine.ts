@@ -2809,6 +2809,7 @@ export class ZerosEngine {
   }
 
   private createPullRequestWatch() {
+    let organizations: ReadonlySet<string> = new Set();
     const host: Parameters<typeof pullRequestWatchPorts>[0] = {
       notify: (notice) => this.publishPrivateHostControl(`${JSON.stringify({ type: FAILED_CHECKS_MESSAGE, ...notice })}\n`),
       changed: (workspaceIds) => this.router.broadcastLocal(
@@ -2816,8 +2817,14 @@ export class ZerosEngine {
       rowsChanged: () => this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"] })),
       // Not printed: an engine that outlives the desktop has no output anyone keeps.
       log: (text) => this.publishPrivateHostControl(`${JSON.stringify({ type: ENGINE_DEBUG_MESSAGE, text })}\n`),
+      hasOrganization: (id) => organizations.has(id),
     };
-    return { host, watch: new PullRequestWatch(pullRequestWatchPorts(host)) };
+    const watch = new PullRequestWatch(pullRequestWatchPorts(host));
+    const setOrganizations = (ids: readonly string[]) => {
+      organizations = new Set(ids);
+      watch.connectionChanged();
+    };
+    return { host, watch, setOrganizations };
   }
 
   private publishPrivateHostControl(line: string): void {
@@ -8793,6 +8800,9 @@ export class ZerosEngine {
             : {}),
           ...(op === "gh.prObserved" && client.kind === "local" && !hostRelay
             ? { pullRequestReadings: () => this.pullRequests.watch.observations() }
+            : {}),
+          ...(op === "gh.prOrganizations" && client.kind === "local" && !hostRelay
+            ? { setPullRequestOrganizations: this.pullRequests.setOrganizations }
             : {}),
           ...(metadata ? { transcriptWriter: writer } : {}),
           ...(STOPS_AGENTS_OF_CHATS.has(op)

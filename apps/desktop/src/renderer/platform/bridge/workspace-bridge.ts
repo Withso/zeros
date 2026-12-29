@@ -1755,6 +1755,11 @@ export async function bridgeGhPrObserved(bridge: RuntimeClient, workspaceIds?: r
   return (await workspaceOp(bridge, "gh.prObserved", workspaceIds ? { workspaceIds } : {})) as PullRequestReading[];
 }
 
+/** Whose older organization workspaces on this Mac the engine may read, besides the person's own. */
+export async function bridgeGhPrOrganizations(bridge: RuntimeClient, organizationIds: readonly string[]): Promise<void> {
+  await workspaceOp(bridge, "gh.prOrganizations", { organizationIds });
+}
+
 export async function bridgeGhPrChecks(
   bridge: RuntimeClient,
   args: { workspaceId: string; prNumber: number },

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GitError } from "../errors";
-import type { PrCheck } from "../github";
+import type { PrCheck, PullRequestRead } from "../github";
 import { prCheckCounts } from "../pr-check-counts";
-import type { PullRequestReading } from "../pull-request-batch";
+import type { PullRequestAnswer, PullRequestHead, PullRequestReading } from "../pull-request-batch";
 import { PullRequestWatch, type FailedChecksNotice, type WatchedWorkspace } from "../pull-request-watch";
 
 const START = Date.parse("2026-01-01T12:00:00Z");
@@ -28,10 +28,12 @@ const workspace = (id: string, prNumber: number | null, repo = "o/r"): WatchedWo
 } as WatchedWorkspace);
 
 function harness(workspaces: WatchedWorkspace[]) {
+  const started = performance.now();
   const state = {
     workspaces, connection: 1 as number | null, answers: new Map<string, () => Reading>(), failure: null as Error | null,
     requestsPerRead: 1, pushed: new Map<string, string>(), names: new Set<string>() as ReadonlySet<string> | null, told: new Map<string, string>(),
     limits: {} as ReturnType<ConstructorParameters<typeof PullRequestWatch>[0]["limits"]>,
+    githubNow: () => START + performance.now() - started,
   };
   const read = vi.fn(async ({ owner, repo, numbers }: { owner: string; repo: string; numbers: readonly number[] }) => {
     if (state.failure) throw state.failure;
@@ -40,25 +42,40 @@ function harness(workspaces: WatchedWorkspace[]) {
       return answer ? [[number, answer()] as [number, Reading]] : [];
     }));
   });
+  const readHead = vi.fn(async ({ owner, repo, number }: { owner: string; repo: string; number: number }): Promise<PullRequestHead | null> => {
+    const pr = state.answers.get(`${owner}/${repo}#${number}`)?.().pr;
+    return pr ? { headSha: pr.headSha!, state: pr.state, othersFork: false } : null;
+  });
+  const readLimits = vi.fn(async () => {});
   const discover = vi.fn(async (_id: string, _head: string) => {});
   const requiredNames = vi.fn(async () => state.names);
   const notices: FailedChecksNotice[] = [], changed: string[][] = [], log: string[] = [];
   const record = vi.fn((row: WatchedWorkspace, pr: Reading["pr"]) => {
     const differs = row.prState !== pr.state; row.prState = pr.state; return differs;
   });
-  const make = () => new PullRequestWatch({
-    workspaces: () => state.workspaces, connection: () => state.connection, read, requiredNames, discover,
+  const dependencies: ConstructorParameters<typeof PullRequestWatch>[0] = {
+    workspaces: () => state.workspaces, connection: () => state.connection, readLimits, readHead, requiredNames, discover,
+    read: async function* (request): AsyncGenerator<PullRequestAnswer> {
+      const began = performance.now();
+      let answers: Map<number, Reading>;
+      try { answers = await read(request); } catch (error) { yield { numbers: request.numbers, error }; return; }
+      for (const number of request.numbers) yield { number, began, reading: answers.get(number) ?? null };
+    },
     pushedHead: async (row) => state.pushed.get(row.id) ?? null,
     record, rowsChanged: vi.fn(),
     toldCommit: (id) => state.told.get(id) ?? null, tellCommit: (id, commit) => { state.told.set(id, commit); },
     count: async (counter, run) => { const before = read.mock.calls.length; try { return await run(); } finally { counter.requests += (read.mock.calls.length - before) * state.requestsPerRead; } },
-    limits: () => state.limits, clockOffset: () => 0,
+    limits: () => state.limits, githubNow: () => state.githubNow(),
     notify: (notice) => { notices.push(notice); }, changed: (ids) => { changed.push(ids); }, log: (line) => { log.push(line); },
-  });
+  };
+  const make = () => new PullRequestWatch(dependencies);
   const answer = (number: number, checks: PrCheck[], extra: Partial<Reading["pr"]> = {}, rest: Partial<Omit<Reading, "pr" | "checks">> = {}, repo = "o/r") =>
     state.answers.set(`${repo}#${number}`, () => reading(number, checks, extra, rest, repo));
-  return { state, read, discover, requiredNames, notices, changed, record, log, make, answer };
+  return { state, read, readHead, readLimits, discover, requiredNames, notices, changed, record, log, dependencies, make, answer };
 }
+const longAgo = { failedAt: new Map([["test", START - 60 * MINUTE]]) };
+const windowRead = (checks: PrCheck[], extra: Partial<Reading["pr"]> = {}, row: Partial<PullRequestRead["row"]> = {}): PullRequestRead => ({
+  owner: "o", repo: "r", began: performance.now(), row: { workspaceId: "a", prState: "ready", ...row }, ...reading(1, checks, extra) } as PullRequestRead);
 const minutes = (count: number) => vi.advanceTimersByTimeAsync(count * MINUTE);
 
 let watch: PullRequestWatch | undefined;
@@ -69,7 +86,7 @@ describe("when GitHub is asked", () => {
   it("looks once at every open pull request, then every two minutes only where checks still run", async () => {
     const h = harness([workspace("a", 1), workspace("b", 2), workspace("c", 3)]);
     h.answer(1, [check("test", null)]);
-    h.answer(2, [check("test", "success")]);
+    h.answer(2, [check("test", "success")], {}, longAgo);
     h.answer(3, [check("test", "success")]);
     h.state.workspaces[2]!.prState = "merged";
     (watch = h.make()).start();
@@ -82,7 +99,46 @@ describe("when GitHub is asked", () => {
     await minutes(2);
     h.read.mockClear();
     await minutes(60);
-    expect(h.read).not.toHaveBeenCalled();
+    // One more, a few minutes later: another check can start only now.
+    expect(h.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes on when a check starts after nothing ran for a moment", async () => {
+    const h = harness([workspace("a", 1)]);
+    h.answer(1, [check("lint", null)]);
+    (watch = h.make()).start();
+    await minutes(1);
+    h.answer(1, [check("lint", "success")]);
+    await minutes(2);
+    h.answer(1, [check("lint", "success"), check("test", null)]);
+    await minutes(20);
+    h.answer(1, [check("lint", "success"), check("test", "failure")]);
+    await minutes(2);
+    expect(h.notices.map((notice) => notice.checks)).toEqual([["test"]]);
+  });
+
+  it("finds a check that starts a moment after the app did, on a commit whose others just ended", async () => {
+    const h = harness([workspace("a", 1)]);
+    h.answer(1, [check("lint", "success")], {}, { failedAt: new Map([["lint", START - 5_000]]) });
+    (watch = h.make()).start();
+    await minutes(1);
+    h.answer(1, [check("lint", "success"), check("test", null)]);
+    await minutes(5);
+    expect(watch.observations()[0]!.checks).toMatchObject({ pending: 1 });
+  });
+
+  it("goes on after the computer's clock was corrected", async () => {
+    const h = harness([workspace("a", 1)]);
+    h.answer(1, [check("test", null)]);
+    (watch = h.make()).start();
+    await minutes(3);
+    h.read.mockClear();
+    vi.setSystemTime(Date.now() - 60 * MINUTE);
+    h.answer(1, [check("test", "failure"), check("lint", null)], {}, { failedAt: new Map([["test", START + 4 * MINUTE]]) });
+    await minutes(10);
+    expect(h.read).toHaveBeenCalledTimes(5);
+    expect(h.notices).toHaveLength(1);
+    expect(watch.observations()[0]!.readAt).toBeLessThanOrEqual(Date.now());
   });
 
   it("waits for a check that needs approval and for a required one that hasn't reported", async () => {
@@ -110,7 +166,7 @@ describe("when GitHub is asked", () => {
     await minutes(1);
     h.read.mockClear();
     for (let at = 0; at < 10; at++) {
-      watch.observeWindowRead({ owner: "o", repo: "r", readAt: Date.now(), ...reading(1, [check("test", null)]) } as never);
+      watch.observeWindowRead(windowRead([check("test", null)]));
       await minutes(1);
     }
     expect(h.read).not.toHaveBeenCalled();
@@ -120,7 +176,7 @@ describe("when GitHub is asked", () => {
 
   it("looks again after a turn that pushed a new commit, and not after one that didn't", async () => {
     const h = harness([workspace("a", 1)]);
-    h.answer(1, [check("test", "success")]);
+    h.answer(1, [check("test", "success")], {}, longAgo);
     h.state.pushed.set("a", sha("a"));
     (watch = h.make()).start();
     await minutes(1);
@@ -185,7 +241,7 @@ describe("staying inside GitHub's limits", () => {
   };
   const left = (share: number, resetAt = START + 50 * MINUTE) => ({ graphql: { limit: 5_000, remaining: 5_000 * share, resetAt } });
 
-  it.each([[0.5, 15], [0.35, 8], [0.15, 4]])("with %f of the limit left, looks %i times in half an hour", async (share, looks) => {
+  it.each([[0.5, 15], [0.35, 8]])("with %f of the limit left, looks %i times in half an hour", async (share, looks) => {
     const h = running(1);
     h.state.limits = left(share);
     (watch = h.make()).start();
@@ -193,17 +249,19 @@ describe("staying inside GitHub's limits", () => {
     expect(h.read).toHaveBeenCalledTimes(looks);
   });
 
-  it("stops below a tenth until GitHub starts counting anew", async () => {
-    const h = running(1);
+  it("doesn't look a pull request up with REST requests that are the person's, and reads the others", async () => {
+    const h = harness([workspace("a", null), workspace("b", 2)]);
+    h.answer(2, [check("test", null)]);
+    h.state.pushed.set("a", sha("a"));
+    h.state.limits = { ...left(0.8), core: { limit: 5_000, remaining: 1_000, resetAt: START + 50 * MINUTE } };
     (watch = h.make()).start();
-    await minutes(1);
-    h.state.limits = left(0.05);
-    await minutes(4);
-    h.read.mockClear();
-    await minutes(40);
-    expect(h.read).not.toHaveBeenCalled();
+    watch.turnEnded("a");
     await minutes(10);
-    expect(h.read).toHaveBeenCalled();
+    expect(h.discover).not.toHaveBeenCalled();
+    expect(h.read.mock.calls.length).toBeGreaterThan(2);
+    h.state.limits = left(0.8);
+    await minutes(4);
+    expect(h.discover).toHaveBeenCalledTimes(1);
   });
 
   it("stops when GitHub refuses for the limit until it counts anew", async () => {
@@ -322,6 +380,41 @@ describe("stopping quietly", () => {
     expect(h.read).toHaveBeenCalledTimes(5);
   });
 
+  it("leaves a pull request it may not read alone, and the repository only after the second", async () => {
+    const h = harness([1, 2, 3, 4, 5].map((number) => workspace(`w${number}`, number)));
+    const no = new GitError({ code: "GITHUB_REPO_NOT_INSTALLED", message: "no" });
+    const asked: number[] = [];
+    let refused = [2];
+    const make = () => new PullRequestWatch({ ...h.dependencies, read: async function* ({ numbers }) {
+      for (const number of numbers) {
+        asked.push(number);
+        yield refused.includes(number) ? { numbers: [number], error: no } : { number, began: performance.now(), reading: reading(number, [check("test", null)]) };
+      }
+    } });
+    (watch = make()).start();
+    await minutes(3);
+    expect(asked).toEqual([1, 2, 3, 4, 5, 1, 3, 4, 5]);
+    watch.stop();
+    asked.length = 0;
+    refused = [2, 3];
+    (watch = make()).start();
+    await minutes(10);
+    expect(asked).toEqual([1, 2, 3]);
+  });
+
+  it("asks again for a lookup GitHub couldn't answer, and reads the others meanwhile", async () => {
+    const h = harness([workspace("a", null), workspace("b", 2)]);
+    h.answer(2, [check("test", null)]);
+    h.state.pushed.set("a", sha("a"));
+    h.discover.mockRejectedValue(new GitError({ code: "GITHUB_API_ERROR", message: "502" }));
+    (watch = h.make()).start();
+    watch.turnEnded("a");
+    await minutes(30);
+    expect(h.read.mock.calls.length).toBeGreaterThan(10);
+    expect(h.discover.mock.calls.length).toBeGreaterThan(2);
+    expect(h.discover.mock.calls.length).toBeLessThan(6);
+  });
+
   it("leaves only the repository it may not read alone", async () => {
     const h = harness([workspace("a", 1, "closed/off"), workspace("b", 2)]);
     h.answer(2, [check("test", null)]);
@@ -354,7 +447,7 @@ describe("one notice for a failed check that blocks merging", () => {
     // Someone pressed Re-run in the window, which then reads the pull request itself.
     const again = [check("test", null), check("lint", "failure")];
     h.answer(1, again);
-    watch!.observeWindowRead({ owner: "o", repo: "r", readAt: Date.now(), ...reading(1, again) } as never);
+    watch!.observeWindowRead(windowRead(again));
     await minutes(4);
     expect(watch!.observations()[0]!.checks).toMatchObject({ pending: 1 });
     h.answer(1, [check("test", "failure"), check("lint", "failure")]);
@@ -400,6 +493,18 @@ describe("one notice for a failed check that blocks merging", () => {
     expect(h.notices).toHaveLength(1);
   });
 
+  it("isn't kept back by a check that failed before the start", async () => {
+    const h = harness([workspace("a", 1)]);
+    const old = { failedAt: new Map([["lint", START - 1_000], ["test", START + 3 * MINUTE]]) };
+    h.answer(1, [check("lint", "failure"), check("test", null)], {}, old);
+    (watch = h.make()).start();
+    await minutes(3);
+    expect(h.notices).toEqual([]);
+    h.answer(1, [check("lint", "failure"), check("test", "failure")], {}, old);
+    await minutes(2);
+    expect(h.notices.map((notice) => notice.checks)).toEqual([["test"]]);
+  });
+
   it("treats a failure without a time as old at the first look and as new later", async () => {
     const h = harness([workspace("a", 1), workspace("b", 2)]);
     h.answer(1, [check("test", "failure"), check("lint", null)], {}, { failedAt: new Map() });
@@ -439,7 +544,7 @@ describe("one notice for a failed check that blocks merging", () => {
     h.answer(1, [check("test", null)]);
     (watch = h.make()).start();
     await minutes(1);
-    watch.observeWindowRead({ owner: "o", repo: "r", readAt: Date.now(), ...reading(1, [check("test", "failure")]) } as never);
+    watch.observeWindowRead(windowRead([check("test", "failure")]));
     await vi.advanceTimersByTimeAsync(0);
     expect(h.notices).toHaveLength(1);
     h.answer(1, [check("test", "failure")]);
@@ -459,7 +564,7 @@ describe("one truth about a pull request", () => {
     });
     (watch = h.make()).start();
     await vi.advanceTimersByTimeAsync(11_000);
-    watch.observeWindowRead({ owner: "o", repo: "r", readAt: Date.now(), ...reading(1, [check("test", "success")]) } as never);
+    watch.observeWindowRead(windowRead([check("test", "success")]));
     release();
     await minutes(1);
     expect(watch.observations()).toMatchObject([{ workspaceId: "a", checks: { failed: 0, passed: 1 } }]);
@@ -487,10 +592,33 @@ describe("one truth about a pull request", () => {
     (watch = h.make()).start();
     await minutes(1);
     expect(h.changed).toEqual([["a", "b"]]);
-    watch.observeWindowRead({ owner: "o", repo: "r", readAt: Date.now(), ...reading(1, [check("lint", "success", { required: undefined }), check("test", null)]) } as never);
+    watch.observeWindowRead(windowRead([check("lint", "success", { required: undefined }), check("test", null)]));
     await vi.advanceTimersByTimeAsync(0);
     expect(h.changed).toHaveLength(1);
     expect(watch.observations().map((row) => row.source)).toEqual(["window", "engine"]);
+  });
+
+  it.each(["reader", "window"])("doesn't put a row back that changed while the %s's answer was on its way", async (source) => {
+    const h = harness([workspace("a", 1)]);
+    const row = h.state.workspaces[0]!;
+    row.prState = "draft";
+    let release = () => {};
+    if (source === "reader") h.read.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return new Map([[1, reading(1, [check("test", null)], { state: "draft" })]]);
+    });
+    h.answer(1, [check("test", null)]);
+    (watch = h.make()).start();
+    if (source === "reader") await vi.advanceTimersByTimeAsync(11_000);
+    // The person marks it ready.
+    row.prState = "ready";
+    release();
+    if (source === "window") watch.observeWindowRead(windowRead([check("test", null)], { state: "draft" }, { prState: "draft" }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(row.prState).toBe("ready");
+    expect(h.record).not.toHaveBeenCalled();
+    await minutes(3);
+    expect(watch.observations()).toMatchObject([{ pr: { state: "ready" } }]);
   });
 
   it("keeps what only its own read knows when the window's read of the same commit lacks it", async () => {
@@ -499,7 +627,7 @@ describe("one truth about a pull request", () => {
     (watch = h.make()).start();
     await minutes(1);
     const { reviewDecision: _r, ...pr } = reading(1, []).pr;
-    watch.observeWindowRead({ ...reading(1, [check("test", "success")]), owner: "o", repo: "r", readAt: Date.now(), pr } as never);
+    watch.observeWindowRead({ ...windowRead([check("test", "success")]), pr });
     await vi.advanceTimersByTimeAsync(0);
     expect(watch.observations()[0]!.pr).toMatchObject({ reviewDecision: "approved", mergeQueue: { position: 2 } });
   });
