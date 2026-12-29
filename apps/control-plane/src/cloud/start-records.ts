@@ -94,13 +94,16 @@ export class CloudStartRecords {
     const s = this.find(w);
     if (!s || !startSteps.includes(phase as Step)) return;
     add(s, phase as Step, ms, failure);
-    if (phase === "runtime_install" && detail) {
+    // A wake's one command that did not start the worker began as a sign-in and was only a look for the runtime.
+    const looked = phase === "runtime_install" && s.delivering === true;
+    if (looked) { s.current = "runtime_install"; delete s.tokenAt; }
+    if ((phase === "runtime_install" || phase === "token_delivery") && detail) {
       s.runtimeChanged = !!detail.runtimeChanged;
       s.runtimeKept = !!detail.runtimeKept;
     }
-    if (phase === "token_delivery") {
+    if (phase === "token_delivery" || looked) {
       s.delivering = false;
-      if (!failure) { s.tokenAt = Date.now(); s.current = "worker_hello"; }
+      if (!looked && !failure) { s.tokenAt = Date.now(); s.current = "worker_hello"; }
       if (s.deferred) return this.save(s, s.deferred.result, s.deferred.at);
     }
     if (failure) this.save(s);
