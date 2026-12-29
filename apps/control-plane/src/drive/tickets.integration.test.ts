@@ -69,6 +69,10 @@ it("offers no unconfigured issuer and never accepts a person's name, a Bot or ad
       }).success,
     ).toBe(false);
   }
+  const env = { DRIVE_SIGNING_KEY: key.toString("base64url"), DRIVE_ROOM_ORIGIN: settings.origin };
+  expect(driveSettings(env)?.desktop).toBe(false);
+  expect(driveSettings({ ...env, ZEROS_DRIVE_CLOUD_ENABLED: "true" })?.desktop).toBe(true);
+  expect(driveSettings({ ZEROS_DRIVE_CLOUD_ENABLED: "true" })).toBeUndefined();
   const list = Array.from({ length: 100 }, () => ({
     project: randomUUID(),
     kind: "both",
@@ -133,6 +137,35 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
       [[me, other, admin]],
     );
     await pool.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'lite')", [org]);
+  });
+  it("matches a Mac only by the verified repository number and the caller's visible projects", async () => {
+    const server = new DriveTickets(pool, { ...settings, desktop: true });
+    const repositories = [{ repository: "1" }, { repository: "2" }, { repository: "3" }];
+    const result = await server.repositories(mac(), { repositories });
+    expect(result.matches).toMatchObject([
+      { index: 0, project, organization: org },
+      { index: 1, project: mine },
+    ]);
+    expect(result.grant?.drives).toHaveLength(4);
+    expect((await server.repositories(mac(admin), { repositories })).matches).toMatchObject([{ project }]);
+    const wrong = [
+      { repository: "1", organization: randomUUID() },
+      { repository: "2", project },
+    ];
+    expect((await server.repositories(mac(), { repositories: wrong })).grant).toBeNull();
+    await expect(issuer.repositories(mac(), { repositories })).rejects.toMatchObject({ status: 403 });
+    await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE user_id=$1", [me]);
+    expect((await server.repositories(mac(), { repositories })).matches).toEqual([]);
+  });
+  it("leaves an ambiguous repository unbound until this account chooses a visible project", async () => {
+    const server = new DriveTickets(pool, { ...settings, desktop: true });
+    await pool.query("UPDATE cloud_project_repositories SET repository_id='1' WHERE project_id=$1", [mine]);
+    const result = await server.repositories(mac(), { repositories: [{ repository: "1" }] });
+    expect(result.ambiguous).toEqual([0]);
+    expect(result.grant).toBeNull();
+    expect((await pool.query("SELECT * FROM drives")).rowCount).toBe(0);
+    const selected = await server.repositories(mac(), { repositories: [{ repository: "1", project: mine }] });
+    expect(selected.grant?.drives.map((d) => d.project)).toEqual([mine, mine]);
   });
   it("fits both Drives of 100 projects in one ticket and keeps their ids on renewal", async () => {
     const projects = Array.from({ length: 100 }, () => ({ project: randomUUID(), kind: "both" as const }));
@@ -452,7 +485,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Drive tickets", () => {
     expect((await issuer.cloud(w, ask(mine, "both"))).drives.map((d) => d.kind)).toEqual(["project"]);
   });
   it("signs the acting account for a personal worker and no account for a shared worker", async () => {
-    for (const [w, account] of [[await workspace("legacy", me), me], [await workspace("active"), null]] as const) {
+    for (const [w, account] of [
+      [await workspace("legacy", me), me],
+      [await workspace("active"), null],
+    ] as const) {
       const result = await issuer.cloud(w, ask(w.projectId));
       expect(room.verify(publicKey, result.ticket, result.drives[0]!.id, Date.now())).toMatchObject({ account });
     }

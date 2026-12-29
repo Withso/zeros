@@ -1,6 +1,7 @@
 import { signer, type DriveSettings } from "./settings.js";
 import { createHash } from "node:crypto";
 import type pg from "pg";
+import type { Tx } from "../db.js";
 import { z } from "zod";
 import type { AuthedUser } from "../auth.js";
 import { HttpError } from "../authz.js";
@@ -23,6 +24,26 @@ export const DriveRequest = z.strictObject({
     .max(100)
     .refine((items) => new Set(items.map((item) => item.project)).size === items.length),
 });
+export const MacRequest = z.strictObject({
+  repositories: z
+    .array(
+      z.strictObject({
+        repository: z.string().regex(/^[1-9][0-9]{0,19}$/),
+        organization: z.uuid().lowercase().optional(),
+        project: z.uuid().lowercase().optional(),
+      }),
+    )
+    .min(1)
+    .max(100),
+});
+type Match = {
+  index: number;
+  organization: string;
+  organizationName: string;
+  project: string;
+  projectName: string;
+  shared: boolean;
+};
 type Request = z.infer<typeof DriveRequest>;
 const denied = () => new HttpError(403, "drive_unavailable", "Drive unavailable");
 
@@ -147,7 +168,59 @@ export class DriveTickets {
     this.seal = signer(settings);
   }
 
-  desktop(user: Pick<AuthedUser, "id" | "authentication">, request: Request) {
+  async repositories(user: Pick<AuthedUser, "id" | "authentication">, { repositories }: z.infer<typeof MacRequest>) {
+    const { sessionId, clientKind, machinePass } = user.authentication;
+    if (!this.settings.desktop || !sessionId || machinePass || clientKind !== "desktop") throw denied();
+    return withRetryableSystemTx(this.pool, async (tx) => {
+      const read = async () =>
+        (
+          await tx.query<Match>(
+            `
+        SELECT (w.n-1)::int AS index, o.id AS organization,o.name AS "organizationName",
+          cloud_projects.id AS project,cloud_projects.name AS "projectName",cloud_projects.level='organization' AS shared
+        FROM unnest($1::text[],$2::uuid[],$3::uuid[]) WITH ORDINALITY w(repo,org,choice,n)
+        JOIN cloud_project_repositories r ON r.repository_id=w.repo
+        JOIN cloud_projects ON cloud_projects.id=r.project_id
+        JOIN organizations o ON o.id=cloud_projects.org_id
+        JOIN organization_members m ON m.org_id=o.id AND m.user_id=$4
+        JOIN users u ON u.id=m.user_id
+        JOIN auth_sessions s ON s.user_id=u.id AND s.provider='workos' AND s.provider_session_id=$5
+        WHERE (w.org IS NULL OR w.org=o.id) AND (w.choice IS NULL OR w.choice=cloud_projects.id)
+          AND s.status='active' AND s.client_kind='desktop'
+          AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
+          AND ${PROJECT_USER} AND ${PROJECT_ORGANIZATION} AND ${visibleProject("m.user_id")}
+          AND ${memberNotOnHoldSql("m.org_id", "m.user_id")}
+        ORDER BY w.n,cloud_projects.id`,
+            [
+              repositories.map((r) => r.repository),
+              repositories.map((r) => r.organization ?? null),
+              repositories.map((r) => r.project ?? null),
+              user.id,
+              sessionId,
+            ],
+          )
+        ).rows;
+      const rows = await read();
+      const counts = new Map<number, number>();
+      for (const { index } of rows) counts.set(index, (counts.get(index) ?? 0) + 1);
+      const ambiguous = Array.from(counts)
+        .filter(([, n]) => n > 1)
+        .map(([i]) => i);
+      const matches = rows.filter((r) => counts.get(r.index) === 1);
+      if (!matches.length) return { matches, ambiguous, grant: null };
+      const projects = Array.from(new Set(matches.map((r) => r.project)), (project) => ({
+        project,
+        kind: "both" as const,
+      }));
+      const grant = await this.desktop(user, { projects }, tx);
+      // Issuance takes the project locks. Reject a changed membership or
+      // repository mapping rather than applying a stale selection.
+      if (JSON.stringify(await read()) !== JSON.stringify(rows)) throw denied();
+      return { matches: matches.filter((r) => !grant.refused.includes(r.project)), ambiguous, grant };
+    });
+  }
+
+  desktop(user: Pick<AuthedUser, "id" | "authentication">, request: Request, tx?: Tx) {
     const { sessionId, clientKind, machinePass } = user.authentication;
     if (!sessionId || machinePass || clientKind !== "desktop") throw denied();
     const machine =
@@ -155,7 +228,7 @@ export class DriveTickets {
       createHash("sha256")
         .update(user.id + "\0" + sessionId)
         .digest("base64url");
-    return this.open(user.id, machine, request, sessionId, null);
+    return this.open(user.id, machine, request, sessionId, null, undefined, tx);
   }
   cloud(
     workspace: Pick<CloudV2WorkerSession, "id" | "creatorUserId" | "botParent" | "projectId" | "organizationId">,
@@ -179,6 +252,7 @@ export class DriveTickets {
     session: string | null,
     workspace: string | null,
     org?: string,
+    transaction?: Tx,
   ) {
     const wanted = projects.flatMap((p) =>
       p.kind === "both"
@@ -188,7 +262,7 @@ export class DriveTickets {
           ]
         : [p],
     );
-    return withRetryableSystemTx(this.pool, async (tx) => {
+    const run = async (tx: Tx) => {
       const params = [wanted.map((w) => w.project), wanted.map((w) => w.kind), user, machine, session, workspace];
       let { rows } = await tx.query<Row>(issue, params);
       // A concurrent first open can insert after this statement took its
@@ -227,6 +301,7 @@ export class DriveTickets {
         write: true,
       });
       return { ticket, expires, drives, refused, origin: this.settings.origin };
-    });
+    };
+    return transaction ? run(transaction) : withRetryableSystemTx(this.pool, run);
   }
 }
