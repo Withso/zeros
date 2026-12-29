@@ -27,7 +27,7 @@ export interface Keys {
   next?: { issuer: string; ticket: string };
 }
 
-export function config(place: Place, { issuer, ticket, next }: Keys, on: boolean) {
+export function config(place: Place, { issuer, ticket, next }: Keys, on: boolean, manyDevices = false) {
   const { name, title, limits, domain } = RELAYS[place];
   const all = [issuer, ticket, ...next ? [next.issuer, next.ticket] : []];
   if (!all.every(validKey) || new Set(all).size !== all.length) throw new Error(`${place}.json needs both public keys of ${title}'s issuer`);
@@ -39,10 +39,10 @@ export function config(place: Place, { issuer, ticket, next }: Keys, on: boolean
     durable_objects: { code_update_strategy: { mode: "immediate" }, bindings: Object.entries(classes).map(([name, class_name]) => ({ name, class_name })) },
     migrations: [{ tag: "v1", new_sqlite_classes: Object.values(classes) }],
     ratelimits: [
-      { name: "ROOM_LIMIT", namespace_id: limits[0], simple: { limit: 30, period: 60 } },
+      { name: "ROOM_LIMIT", namespace_id: limits[0], simple: { limit: manyDevices ? 120 : 30, period: 60 } },
       { name: "PASS_LIMIT", namespace_id: limits[1], simple: { limit: 10, period: 60 } },
     ],
-    vars: { ENVIRONMENT: place, SLOW_AFTER_DAILY: "0", ENABLED: on ? "1" : "0", TICKET_PUBLIC_KEY: ticket, ISSUER_KEY: issuer,
+    vars: { ENVIRONMENT: place, SLOW_AFTER_DAILY: "0", MANY_DEVICES: manyDevices ? "1" : "0", ENABLED: on ? "1" : "0", TICKET_PUBLIC_KEY: ticket, ISSUER_KEY: issuer,
       ...next && { NEXT_TICKET_PUBLIC_KEY: next.ticket, NEXT_ISSUER_KEY: next.issuer } },
   };
 }
@@ -50,7 +50,7 @@ export function config(place: Place, { issuer, ticket, next }: Keys, on: boolean
 interface Settings { bindings?: { name: string; type: string; text?: string }[]; tail_consumers?: unknown[] | null }
 /** Only the empty Worker made for this, or the Relay that this script put there. */
 export function checkTarget(place: Place, { bindings = [], tail_consumers }: Settings) {
-  const known = new Set([...Object.keys(classes), "ROOM_LIMIT", "PASS_LIMIT", "ENVIRONMENT", "ENABLED", "SLOW_AFTER_DAILY", "TICKET_PUBLIC_KEY", "ISSUER_KEY", "NEXT_TICKET_PUBLIC_KEY", "NEXT_ISSUER_KEY"]);
+  const known = new Set([...Object.keys(classes), "ROOM_LIMIT", "PASS_LIMIT", "ENVIRONMENT", "ENABLED", "SLOW_AFTER_DAILY", "MANY_DEVICES", "TICKET_PUBLIC_KEY", "ISSUER_KEY", "NEXT_TICKET_PUBLIC_KEY", "NEXT_ISSUER_KEY"]);
   if (tail_consumers?.length || bindings.some(({ name, type }) => !known.has(name) || type === "secret_text") ||
       (bindings.length > 0 && !bindings.some(({ name, text }) => name === "ENVIRONMENT" && text === place)))
     throw new Error(`This Worker is not ${RELAYS[place].title}'s Relay`);

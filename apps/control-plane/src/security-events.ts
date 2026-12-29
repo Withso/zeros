@@ -189,6 +189,7 @@ export class SecurityEventPublisher {
 export type SecurityEventWire = {
   sequence: number;
   kind:
+    | "account.signed_in"
     | "account.revoked"
     | "account.authorization_changed"
     | "session.revoked"

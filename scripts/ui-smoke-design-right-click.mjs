@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { designFrameElementBox } from "./ui-smoke-design-helpers.mjs";
 
 // The new Design tab (a staff switch, off by default): the right-click menu,
 // and ⌘., which leaves only the canvas until it is asked back.
@@ -29,9 +30,11 @@ export async function runDesignRightClickSmoke({ page, check }) {
     const { selectedFrame, selectedNodeIds, frameSelected } = window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id];
     return { frame: selectedFrame, layers: selectedNodeIds, frameSelected };
   }, ID);
-  const layer = (id) => page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]').locator(`[data-oid="${id}"]`);
-  const point = async (id) => {
-    const box = await layer(id).boundingBox();
+  const home = page.locator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]');
+  const layer = (id) => home.contentFrame().locator(`[data-oid="${id}"]`);
+  const point = async (id, selector) => {
+    const target = layer(id);
+    const box = await designFrameElementBox(home, selector ? target.locator(selector) : target);
     return [box.x + box.width / 2, box.y + box.height / 2];
   };
   const rightClick = async (at) => {
@@ -100,12 +103,12 @@ export async function runDesignRightClickSmoke({ page, check }) {
   await expect(canvas).toBeFocused();
 
   await open("styleOrigins&componentOptions", 0.7);
-  await rightClick([380, 652]);
+  await rightClick(await point("home-composer", "[data-zd-root]"));
   await shot("2-instance");
   check("an instance leads to its main component", (await selection()).layers.join() === "home-composer" &&
     await row("Go to main component").count() === 1 && await row("Make component").count() === 0, await names());
   await close();
-  const chip = [390, 564];
+  const chip = await point("home-composer", '[data-zd-part="cc-chip"]');
   await page.keyboard.down("ControlOrMeta");
   await page.mouse.click(...chip);
   await page.keyboard.up("ControlOrMeta");

@@ -65,6 +65,7 @@ import {
   InspectorSelect,
 } from "./design-inspector-kit";
 import { designRuntimeLayerLabel } from "./design-layer-label";
+import { DESIGN_CORNERS, DesignRadiusRow } from "./design-radius-row";
 import {
   type DesignLayoutAction,
   type DesignLayoutFieldOptions,
@@ -162,13 +163,6 @@ const FILL = ["fill"] as const, NO_FILL: readonly "fill"[] = [];
 /** 0.2s as 200ms, as its own page shows it. */
 const milliseconds = (duration: string) => duration.replace(/(-?[\d.]+)s\b/g, (_, seconds: string) => `${Math.round(Number(seconds) * 1_000)}ms`);
 
-const CORNERS = [
-  ["Top left", "border-top-left-radius", "radius-tl"],
-  ["Top right", "border-top-right-radius", "radius-tr"],
-  ["Bottom left", "border-bottom-left-radius", "radius-bl"],
-  ["Bottom right", "border-bottom-right-radius", "radius-br"],
-] as const;
-
 function errorMessage(error: unknown): string {
   return error instanceof Error
     ? error.message
@@ -253,7 +247,7 @@ export function DesignStyleEditor({
     );
 
   const textLayer = designRuntimeLayerLabel(details) === "Text";
-  const radii = CORNERS.map(([, property]) =>
+  const radii = DESIGN_CORNERS.map(([, property]) =>
     styleValue(details, property, "0px"),
   );
   const [cornersOpen, setCornersOpen] = useState(false);
@@ -349,7 +343,7 @@ export function DesignStyleEditor({
 
   // What the card leaves out is offered by the plus in its head.
   const rows = card && only !== "size";
-  const radiusMixed = designStyleMixed(selection, selectionCount, CORNERS.map(([, property]) => property));
+  const radiusMixed = designStyleMixed(selection, selectionCount, DESIGN_CORNERS.map(([, property]) => property));
   const radiusUnused = radii.every((radius) => radius === "0px") && !radiusMixed
     && !isAuthored("border-top-left-radius") && !DESIGN_OBJECT_FIT_TAGS.has(details.tag);
   const opacityUnused = styleValue(details, "opacity", "1") === "1" && !designStyleMixed(selection, selectionCount, "opacity");
@@ -453,6 +447,7 @@ export function DesignStyleEditor({
   const calm = {
     details, selection, selectionCount, disabled, textLayer, renderField, card: true, onPreview: preview, onCancelPreview: cancelPreview, onCommit: commit,
   };
+  const radius = <DesignRadiusRow details={details} disabled={disabled} renderField={renderField} onCommit={commit} />;
   const fillEditor = textLayer ? null : (
     <DesignFillEditor color={fillColor} image={fillImage} editableImage={editableFillImage} {...fillToken}
       position={styleValue(details, "background-position", "0% 0%")} size={styleValue(details, "background-size", "auto")}
@@ -473,18 +468,6 @@ export function DesignStyleEditor({
     const blend = (property: string) => designMixedSelect<string>(designStyleMixed(selection, selectionCount, property), styleValue(details, property, "normal"),
       BLEND_MODES.map(([value, label]) => ({ value, label })));
     const text = <DesignTypographyGroup {...calm} isAuthored={isAuthored} />;
-    const corner = ([label, property, icon]: (typeof CORNERS)[number]) => (
-      <React.Fragment key={property}>{row(`${label} radius`, property, "0px", { whole: true, row: false, icon })}</React.Fragment>
-    );
-    const corners = (
-      <InspectorIconButton label="Independent corners" tooltip={independentCorners ? "One radius" : "Each corner for itself"} pressed={independentCorners} disabled={disabled}
-        onClick={() => {
-          if (cornersDiffer) commit({ "border-radius": radii[0] ?? "0px" }, "radius");
-          setCornersOpen(!independentCorners);
-        }}>
-        <InspectorGlyph name="corners" />
-      </InspectorIconButton>
-    );
     return (
       <div data-design-style-editor="" className="contents">
         {selectionCount > 1 && !only ? <DesignArrangeRows selection={selection} disabled={disabled} onAction={layoutAction} /> : null}
@@ -520,12 +503,7 @@ export function DesignStyleEditor({
               <InspectorSelect label="Fill blend" {...blend("background-blend-mode")} disabled={disabled} onChange={(value) => commit({ "background-blend-mode": value }, "fill blend")} />
             </DesignCardRow>
           ) : null}
-          {independentCorners ? (
-            <>
-              <DesignCardRow label="Radius">{CORNERS.slice(0, 2).map(corner)}{corners}</DesignCardRow>
-              <DesignCardRow label="">{CORNERS.slice(2).map(corner)}<span className="w-6 shrink-0" aria-hidden="true" /></DesignCardRow>
-            </>
-          ) : <DesignCardRow label="Radius">{row("Radius", "border-radius", "0px", { whole: true, row: false, shortLabel: "" })}{corners}</DesignCardRow>}
+          {radius}
           <DesignStrokeSection {...calm} />
           <DesignEffectsSection {...calm} group="shadow" isAuthored={isAuthored} />
           <DesignEffectsSection {...calm} group="blur" isAuthored={isAuthored} />
@@ -579,16 +557,7 @@ export function DesignStyleEditor({
               <DesignCardRow label="Fill">{fillEditor}</DesignCardRow>
             )}
             {groundEmpty || !textLayer ? null : <DesignCardRow label="Background">{ground}</DesignCardRow>}
-            {radiusHidden ? null
-              : cornersDiffer ? (
-                <DesignCardRow label="Radius">
-                  {CORNERS.map(([label, property]) => (
-                    <React.Fragment key={property}>
-                      {row(`${label} radius`, property, "0px", { whole: true, row: false, shortLabel: "" })}
-                    </React.Fragment>
-                  ))}
-                </DesignCardRow>
-              ) : row("Radius", "border-radius", "0px", { whole: true })}
+            {radiusHidden ? null : radius}
             <DesignStrokeSection {...calm} />
             <DesignEffectsSection {...calm} group="shadow" isAuthored={isAuthored} />
             <DesignEffectsSection {...calm} group="blur" isAuthored={isAuthored} />
@@ -732,7 +701,7 @@ export function DesignStyleEditor({
         </div>
         {!textLayer && independentCorners ? (
           <div className="grid grid-cols-2 gap-2">
-            {CORNERS.slice(0, 2).map(([label, property, glyph]) => (
+            {DESIGN_CORNERS.slice(0, 2).map(([label, property, glyph]) => (
               <React.Fragment key={property}>
                 {renderField(
                   label,
@@ -746,7 +715,7 @@ export function DesignStyleEditor({
                 )}
               </React.Fragment>
             ))}
-            {CORNERS.slice(2).map(([label, property, glyph]) => (
+            {DESIGN_CORNERS.slice(2).map(([label, property, glyph]) => (
               <React.Fragment key={property}>
                 {renderField(
                   label,

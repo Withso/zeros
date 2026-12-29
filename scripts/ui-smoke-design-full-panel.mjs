@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { runDesignRadiusCardSmoke } from "./ui-smoke-design-radius-card.mjs";
 
 // The full panel of the new Design tab (a staff switch, off by default): every
 // property a layer can have, in one column, what isn't set with a plus.
@@ -178,4 +179,6 @@ export async function runDesignFullPanelSmoke({ page, check }) {
   const today = page.locator("[data-design-inspector]");
   await expect(today.getByRole("tab").first()).toBeVisible();
   check("with the switch off the panel is as it was", await today.locator("[data-design-panel-group]").count() === 0);
+
+  await runDesignRadiusCardSmoke({ page, check });
 }

@@ -299,3 +299,20 @@ export async function pressDesignScrub(page, scrub) {
   }
   return start;
 }
+
+export async function beginDesignSourceRefresh(page) {
+  // A file change first leaves the last picture on screen while its new
+  // source is prepared. The selection stays, but its outline is replaced.
+  await page.evaluate(async () => {
+    const { snapshots } = window.__zerosHarnessDesignSurface;
+    const { normalizeDesignPagesSnapshot } = await import("/packages/protocol/src/design-pages.ts");
+    const data = snapshots.peekSnapshot("ws_design_harness").data;
+    snapshots.setData("ws_design_harness", { ...data, preparation: {
+      revision: "c".repeat(64), epoch: 100, errors: {},
+      current: data.frames.filter(frame => frame.file !== "home.html").map(frame => frame.file),
+      descriptions: normalizeDesignPagesSnapshot(data).frames.map(({ sourceVersion, ...frame }) =>
+        ({ ...frame, preparation: "unprepared" })),
+    } });
+  });
+  await page.locator('[data-design-frame="home.html"][data-design-preparing]').waitFor({ state: "attached" });
+}

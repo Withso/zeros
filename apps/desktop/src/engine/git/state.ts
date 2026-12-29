@@ -14,6 +14,8 @@
 // still carry an in-tree `.zeros/workspace.json` are migrated out, and also
 // recovered by the legacy scan for back-compat.
 
+import { GitError } from "./errors";
+import { canonicalRepoRoot, workspaceRepoSlug } from "../db/projects";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import {
@@ -241,6 +243,32 @@ function rowToWorkspace(r: WorkspaceRow): Workspace {
   };
 }
 
+export function branchConflict(branch: string): GitError {
+  return new GitError({
+    code: "WORKSPACE_ALREADY_EXISTS",
+    message: `A workspace for branch "${branch}" already exists.`,
+  });
+}
+
+// Check the physical index before changing Git. A stale reservation in a
+// different folder must never be returned as this folder's workspace.
+export function checkBranchReservation(slug: string, branch: string, id: string): void {
+  if (open().prepare(`SELECT 1 FROM workspaces
+    WHERE repo_slug = ? AND lower(branch) = lower(?) AND id <> ?`).get(slug, branch, id))
+    throw branchConflict(branch);
+}
+
+// The index remains the last word if another writer beat the preflight.
+export function writeWorkspaceBranch<T>(branch: string, write: () => T): T {
+  try {
+    return write();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "SQLITE_CONSTRAINT_UNIQUE" &&
+        String(error).includes("idx_workspaces_branch_unique")) throw branchConflict(branch);
+    throw error;
+  }
+}
+
 /** Insert a row. Without an explicit number it takes the one reserved for its
  * id (prepare announced it), else the database numbers it; either way the
  * reservation is consumed in the same transaction. */
@@ -249,7 +277,7 @@ export function insertWorkspace(w: Workspace): void {
   handle.transaction(() => {
     const number =
       w.number ?? heldWorkspaceNumber(handle, w.id, w.organizationId);
-    handle
+    writeWorkspaceBranch(w.branch, () => handle
       .prepare(
         `INSERT INTO workspaces
           (id, canonical_id, kind, view_mode, organization_id, placement,
@@ -286,7 +314,7 @@ export function insertWorkspace(w: Workspace): void {
         w.agentId,
         w.lastActiveAt,
         w.setupState ?? null,
-      );
+      ));
     handle
       .prepare(`DELETE FROM workspace_number_reservations WHERE workspace_id = ?`)
       .run(w.id);
@@ -345,6 +373,18 @@ export function getWorkspaceByPath(p: string): Workspace | null {
   return row ? rowToWorkspace(row) : null;
 }
 
+/** Older adoptions stored the picked path, which can be a link. Only the
+ * final adoption check needs to resolve the other saved checkout paths. */
+export function adoptedPathOwner(folder: string): Workspace | null {
+  const exact = getWorkspaceByPath(folder);
+  if (exact) return exact;
+  const root = canonicalRepoRoot(folder);
+  const rows = open().prepare("SELECT id, path FROM workspaces WHERE placement = 'local' ORDER BY archived_at IS NOT NULL")
+    .all() as { id: string; path: string }[];
+  const match = rows.find(row => canonicalRepoRoot(row.path) === root);
+  return match ? getWorkspaceById(match.id) : null;
+}
+
 /** The owner of the most specific registered Local workspace containing `p`,
  *  or null when `p` is not inside one (a main checkout or an unregistered folder). */
 export function getLocalWorkspaceOwnerForPath(
@@ -371,18 +411,23 @@ export function getLocalWorkspaceOwnerForPath(
   return best ? { organizationId: best.organization_id?.trim() || null } : null;
 }
 
-export function getWorkspaceByBranch(
-  repoSlug: string,
-  branch: string,
-): Workspace | null {
-  const handle = open();
-  const row = handle
-    .prepare<
-      [string, string],
-      WorkspaceRow
-    >(`SELECT * FROM workspaces WHERE repo_slug = ? AND branch = ?`)
-    .get(repoSlug, branch);
-  return row ? rowToWorkspace(row) : null;
+/** A moved project can contain an older archive of the same branch.
+ * SQLite NOCASE follows the existing ASCII-only reservation rule. */
+export function repositoryBranches(repoRoot: string, branch?: string, exceptId?: string): Workspace[] {
+  const root = canonicalRepoRoot(repoRoot);
+  const rows = open().prepare(`SELECT * FROM workspaces WHERE placement = 'local'
+    ${branch === undefined ? "" : "AND branch = ? COLLATE NOCASE"}
+    ORDER BY archived_at IS NOT NULL, created_at, id`)
+    .all(...(branch === undefined ? [] : [branch])) as WorkspaceRow[];
+  const matches = new Map<string, boolean>();
+  return rows.filter(row => {
+    if (!matches.has(row.repo_root)) matches.set(row.repo_root, canonicalRepoRoot(row.repo_root) === root);
+    return row.id !== exceptId && matches.get(row.repo_root);
+  }).map(rowToWorkspace);
+}
+
+export function getWorkspaceByBranch(repoRoot: string, branch: string, exceptId?: string): Workspace | null {
+  return repositoryBranches(repoRoot, branch, exceptId)[0] ?? null;
 }
 
 /** Every branch name claimed in a repo, archived rows included.
@@ -395,14 +440,8 @@ export function getWorkspaceByBranch(
  *
  *  One query rather than 350 point lookups: the name allocator tests the whole
  *  dictionary at once. */
-export function listWorkspaceBranches(repoSlug: string): string[] {
-  const handle = open();
-  return handle
-    .prepare<[string], { branch: string }>(
-      `SELECT branch FROM workspaces WHERE repo_slug = ?`,
-    )
-    .all(repoSlug)
-    .map((r) => r.branch);
+export function listWorkspaceBranches(repoRoot: string): string[] {
+  return repositoryBranches(repoRoot).map(row => row.branch);
 }
 
 export function listWorkspaces(filter?: {
@@ -414,7 +453,12 @@ export function listWorkspaces(filter?: {
   archived?: boolean;
 }): Workspace[] {
   const handle = open();
-  let sql = `SELECT * FROM workspaces`;
+  // A colliding archive keeps a private index reservation. List it with its
+  // project, including in the unfiltered snapshot used by the renderer.
+  const listSlug = filter?.archived === false ? "repo_slug" : `CASE WHEN archived_at IS NOT NULL AND placement = 'local'
+    THEN COALESCE((SELECT NULLIF(repos.repo_slug, '') FROM repos WHERE root_path = workspaces.repo_root AND hidden = 0), repo_slug)
+    ELSE repo_slug END`;
+  let sql = `SELECT *, ${listSlug} AS list_slug FROM workspaces`;
   // A create journal is a durable reservation, not a usable workspace yet.
   // Keep it out of every renderer/remote list until the checkout and required
   // provisioning have completed and the journal commits. Recovery still reads
@@ -428,7 +472,7 @@ export function listWorkspaces(filter?: {
   ];
   const params: Array<string> = [];
   if (filter?.repoSlug) {
-    wheres.push(`repo_slug = ?`);
+    wheres.push(`list_slug = ?`);
     params.push(filter.repoSlug);
   }
   if (filter?.status) {
@@ -444,11 +488,12 @@ export function listWorkspaces(filter?: {
     sql += ` WHERE ${wheres.join(" AND ")}`;
   }
   sql += ` ORDER BY created_at DESC`;
-  const rows = handle.prepare<typeof params, WorkspaceRow>(sql).all(...params);
-  return rows.map(rowToWorkspace);
+  const rows = handle.prepare<typeof params, WorkspaceRow & { list_slug: string }>(sql).all(...params);
+  return rows.map(row => rowToWorkspace({ ...row, repo_slug: row.list_slug }));
 }
 
 export type WorkspacePatch = Partial<{
+  repoSlug: string;
   title: string;
   kind: WorkspaceKind;
   viewMode: WorkspaceViewMode;
@@ -470,6 +515,7 @@ export type WorkspacePatch = Partial<{
 }>;
 
 const PATCH_COLUMN_MAP: Record<keyof WorkspacePatch, string> = {
+  repoSlug: "repo_slug",
   title: "title",
   kind: "kind",
   viewMode: "view_mode",
@@ -508,9 +554,10 @@ export function updateWorkspace(id: string, patch: WorkspacePatch): void {
   const handle = open();
   const setClause = keys.map((k) => `${PATCH_COLUMN_MAP[k]} = ?`).join(", ");
   const values = keys.map((k) => normalized[k] ?? null);
-  handle
-    .prepare(`UPDATE workspaces SET ${setClause} WHERE id = ?`)
-    .run(...values, id);
+  const write = () => handle.prepare(`UPDATE workspaces SET ${setClause} WHERE id = ?`).run(...values, id);
+  const branch = patch.branch ?? (patch.repoSlug !== undefined ? getWorkspaceById(id)?.branch : undefined);
+  if (branch !== undefined) writeWorkspaceBranch(branch, write);
+  else write();
 }
 
 /** Repair only device-local ownership. Null detaches a legacy Personal/account
@@ -1180,41 +1227,32 @@ function seedFromAppData(): { inserted: number; skipped: number } {
     return { inserted: 0, skipped: 0 };
   }
   for (const keyDir of keyDirs) {
-    let seed: Partial<Workspace>;
-    try {
-      seed = JSON.parse(
-        readFileSync(path.join(root, keyDir, "workspace.json"), "utf8"),
-      );
-    } catch {
-      continue;
-    }
-    // Never reconstruct without a real repoRoot, branch, and path.
-    if (!seed.id || !seed.repoRoot || !seed.branch || !seed.path) {
-      if (seed.id) skipped++;
-      continue;
-    }
-    // Folder-is-truth: don't resurrect a workspace whose worktree is gone.
-    if (!existsSync(seed.path)) {
-      skipped++;
-      continue;
-    }
-    if (getWorkspaceById(seed.id)) {
-      skipped++;
-      continue;
-    }
-    const repoSlug = recoveredRepositorySlug(seed.repoSlug ?? path.basename(path.dirname(seed.path)));
-    if (!repoSlug) { skipped++; continue; }
+    if (recoverSeed(path.join(root, keyDir, "workspace.json"))) inserted++;
+    else skipped++;
+  }
+  return { inserted, skipped };
+}
+
+/** Each file is independent. Keep a rejected seed on disk for the next scan. */
+function recoverSeed(file: string, checkout?: string): boolean {
+  try {
+    const seed: Partial<Workspace> = JSON.parse(readFileSync(file, "utf8"));
+    const folder = checkout ?? seed.path;
+    if (!seed.id || !seed.repoRoot || !seed.branch || !folder ||
+        !existsSync(folder) || getWorkspaceById(seed.id)) return false;
+    const repoSlug = recoveredRepositorySlug(seed.repoSlug ?? path.basename(path.dirname(folder)));
+    if (!repoSlug) return false;
     const ownership = recoveredWorkspaceOwnership(seed);
     insertWorkspace({
       id: seed.id,
       kind: seed.kind === "design" ? "design" : "code",
       ...ownership,
       ...recoveredNumbering(seed, ownership.organizationId),
-      repoSlug,
+      repoSlug: ownership.placement === "local" ? workspaceRepoSlug(seed.repoRoot, repoSlug) : repoSlug,
       repoRoot: seed.repoRoot,
       branch: seed.branch,
       baseBranch: seed.baseBranch ?? "main",
-      path: seed.path,
+      path: folder,
       status: coerceLifecycleStatus(seed.status),
       createdAt: seed.createdAt ?? Date.now(),
       archivedAt: seed.archivedAt ?? null,
@@ -1225,9 +1263,10 @@ function seedFromAppData(): { inserted: number; skipped: number } {
       agentId: seed.agentId ?? null,
       lastActiveAt: seed.lastActiveAt ?? null,
     });
-    inserted++;
+    return true;
+  } catch {
+    return false;
   }
-  return { inserted, skipped };
 }
 
 /** Scan ONE worktrees root for `.zeros/workspace.json` seeds and re-insert any
@@ -1251,57 +1290,9 @@ function seedFromRoot(root: string): { inserted: number; skipped: number } {
     for (const wsDir of workspaceDirs) {
       const wsPath = path.join(root, repoSlug, wsDir);
       const seedPath = path.join(wsPath, ".zeros", "workspace.json");
-      let raw: string;
-      try {
-        raw = readFileSync(seedPath, "utf8");
-      } catch {
-        continue;
-      }
-      let seed: Partial<Workspace>;
-      try {
-        seed = JSON.parse(raw);
-      } catch {
-        continue;
-      }
-      if (!seed.id) continue;
-      // Never reconstruct a workspace without a real repoRoot and branch.
-      // A row with repoRoot:"" makes every later git op fall back to the
-      // engine's cwd (the main repo), so `worktree remove` / `branch -D`
-      // could hit the WRONG repository. Skip rather than insert junk.
-      if (!seed.repoRoot || !seed.branch) {
-        skipped++;
-        continue;
-      }
-      const existing = getWorkspaceById(seed.id);
-      if (existing) {
-        skipped++;
-        continue;
-      }
-      const recoveredSlug = recoveredRepositorySlug(seed.repoSlug ?? repoSlug);
-      if (!recoveredSlug) { skipped++; continue; }
-      const ownership = recoveredWorkspaceOwnership(seed);
-      const ws: Workspace = {
-        id: seed.id,
-        kind: seed.kind === "design" ? "design" : "code",
-        ...ownership,
-        ...recoveredNumbering(seed, ownership.organizationId),
-        repoSlug: recoveredSlug,
-        repoRoot: seed.repoRoot,
-        branch: seed.branch,
-        baseBranch: seed.baseBranch ?? "main",
-        path: wsPath,
-        status: coerceLifecycleStatus(seed.status),
-        createdAt: seed.createdAt ?? Date.now(),
-        archivedAt: seed.archivedAt ?? null,
-        stashRef: seed.stashRef ?? null,
-        prNumber: seed.prNumber ?? null,
-        prState: seed.prState ?? null,
-        prUrl: seed.prUrl ?? null,
-        agentId: seed.agentId ?? null,
-        lastActiveAt: seed.lastActiveAt ?? null,
-      };
-      insertWorkspace(ws);
-      inserted++;
+      if (!existsSync(seedPath)) continue;
+      if (recoverSeed(seedPath, wsPath)) inserted++;
+      else skipped++;
     }
   }
   return { inserted, skipped };
