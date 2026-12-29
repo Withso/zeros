@@ -1,3 +1,4 @@
+import { onNativeBeforeQuit } from "../../platform/runtime";
 import { mergeLines } from "@zeros/protocol/drive/merge";
 import type { DriveFile, DrivePreview } from "../../platform/drive";
 
@@ -21,7 +22,9 @@ export class DriveDraft {
   private state: Snapshot = { text: "" };
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
-  private saving = false;
+  private saving?: Promise<void>;
+  private stopQuit?: () => void;
+  private due = 0;
   private queued?: DrivePreview;
   constructor(
     private fileId: string,
@@ -39,11 +42,23 @@ export class DriveDraft {
     clearTimeout(this.timer);
     if (this.saving || next.error || next.base?.content !== next.text) {
       pending.set(this.fileId, this);
-      if (!this.saving && !next.error) this.timer = setTimeout(() => void this.flush(), 500);
-    } else pending.delete(this.fileId);
+      this.stopQuit ??= onNativeBeforeQuit(this.flush);
+      if (!this.saving && !next.error)
+        this.timer = setTimeout(() => void this.flush(), Math.max(0, this.due - Date.now()));
+    } else {
+      pending.delete(this.fileId);
+      this.stopQuit?.();
+      this.stopQuit = undefined;
+    }
     this.listeners.forEach((listener) => listener());
   }
-  type = (text: string) => this.publish({ base: this.state.base, text });
+  type = (text: string) => {
+    this.due = Date.now() + 2000;
+    this.publish({ base: this.state.base, text });
+  };
+  leave = () => {
+    if (!this.state.error) void this.flush();
+  };
   receive(preview: DrivePreview) {
     if (preview.kind !== "text" || preview.content === undefined) return;
     const last = this.queued ?? this.state.base;
@@ -58,27 +73,35 @@ export class DriveDraft {
     // A conflict still needs the old base so the engine can keep both files.
     if (combined !== null) this.publish({ base: preview, text: combined, error });
   }
-  flush = async () => {
+  flush = async (): Promise<void> => {
     clearTimeout(this.timer);
+    if (this.saving) {
+      await this.saving;
+      if (!this.state.error) await this.flush();
+      return;
+    }
     const { base, text } = this.state;
-    if (this.saving || !base || text === base.content) return;
-    this.saving = true;
+    if (!base || text === base.content) return;
+    this.saving = this.write(base, text);
+    await this.saving;
+  };
+  private async write(base: DrivePreview, text: string) {
     try {
       const result = await this.save({ text, path: base.path, base: base.versionId, encoding: base.encoding });
       if (result.kind !== "text" || result.content === undefined) throw Error("Couldn’t read the saved version.");
       // The user can keep typing while the engine combines their save with
       // an agent's. Rebase those keystrokes on the actual returned contents.
       const combined = combine(text, this.state.text, result.content);
-      this.saving = false;
+      this.saving = undefined;
       if (combined === null)
         this.publish({ ...this.state, error: "The same lines changed. Save again to keep both copies." });
       else this.publish({ base: result, text: combined });
     } catch (error) {
-      this.saving = false;
+      this.saving = undefined;
       this.publish({ ...this.state, error: error instanceof Error ? error.message : "Couldn’t save." });
     }
     const queued = this.queued;
     this.queued = undefined;
     if (queued) this.receive(queued);
-  };
+  }
 }

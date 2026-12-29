@@ -37,6 +37,15 @@ export function useDriveEditor(
   useLayoutEffect(() => {
     if (current && latest?.kind === "text" && latest.encoding !== "unknown") draft.receive(latest);
   }, [current, draft, latest]);
+  useLayoutEffect(() => {
+    if (!current) return;
+    const events = ["blur", "pagehide", "beforeunload"];
+    for (const event of events) window.addEventListener(event, draft.leave);
+    return () => {
+      for (const event of events) window.removeEventListener(event, draft.leave);
+      draft.leave();
+    };
+  }, [draft, current]);
   const adopted = useRef<string>();
   useLayoutEffect(() => {
     const saved = base?.savedFile;
