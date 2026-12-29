@@ -413,3 +413,19 @@ it.each(["idle", "reload"])(
   },
   45000,
 );
+
+it("round trips non-UTF8 inline files without replacing bytes", async () => {
+  const c = await connect(h, "inline-bytes", "writer");
+  const bytes = Buffer.alloc(65536, 255);
+  const base64 = bytes.toString("base64");
+  try {
+    c.send("save", { entries: [{ ...file("picture", bytes), base64 }] });
+    expect((await c.next("answers")).answers[0].result).toBe("saved");
+    c.send("read", { path: "picture" });
+    expect(await c.next("read")).toMatchObject({ base64 });
+    c.send("list");
+    expect((await c.next("list")).files[0]).toMatchObject({ base64 });
+  } finally {
+    c.close();
+  }
+});
