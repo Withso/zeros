@@ -1,3 +1,4 @@
+import { hostedTestEnv } from "./test-hosted-env.js";
 // A WorkOS signing-key outage must not read as "your token is invalid": the
 // desktop ends its session on a 401. Keys fetched earlier keep verifying for a
 // bounded time, and with none to use the request is retryable (503).
@@ -54,7 +55,7 @@ afterEach(() => {
 
 function app() {
   const config = loadConfig({
-    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", NODE_ENV: "test", RAILWAY_ENVIRONMENT_NAME: "alpha",
+    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", NODE_ENV: "test", ...hostedTestEnv(), RAILWAY_ENVIRONMENT_NAME: "alpha",
     AUTH_AUDIENCE: AUDIENCE, AUTH_ISSUER: ISSUER, AUTH_JWKS_URL: url,
   });
   const hono = new Hono();

@@ -786,6 +786,38 @@ database("private Bot conversations", () => {
     expect((await history()).queue).toHaveLength(0);
   });
 
+  it.each([null, "support_admin"])("leaves a queued message untouched after the owner becomes %s", async role => {
+    const { answer, finish } = await running();
+    const { queued } = await (await send("queued", randomUUID())).json();
+    expect((await answer()).status).toBe(200);
+    const conversations = f.cp.routes.bots!.conversations!;
+    const real = conversations.advance.bind(conversations);
+    const advance = vi.spyOn(conversations, "advance").mockResolvedValue(undefined);
+    expect((await finish()).status).toBe(200);
+    expect(advance).toHaveBeenCalledOnce();
+    await pool.query("UPDATE users SET staff_role=$1 WHERE id=$2", [role, f.creator.id]);
+    await real(advance.mock.calls[0]![0]);
+    expect((await send("new")).status).toBe(404);
+    expect((await queue(queued, "send")).status).toBe(404);
+    expect((await pool.query("SELECT id FROM cloud_v2_bot_queue WHERE message IS NOT NULL")).rows).toEqual([{ id: queued.id }]);
+  });
+
+  it.each([null, "support_admin"])("does not wake a stopped Bot for a former engineer (%s)", async role => {
+    await models();
+    const { id } = await running();
+    expect((await control("stop")).status).toBe(200);
+    expect((await chosen("Later", { ...normal, fast: false })).status).toBe(202);
+    expect(await parent()).toMatchObject([{ id, state: "stopping" }]);
+    await f.cp.store.transition(id, ["stopping"], "stopped", { revoke: true });
+    await pool.query("UPDATE users SET staff_role=$1 WHERE id=$2", [role, f.creator.id]);
+    const outbox = new CloudV2PromptOutbox(pool);
+    await outbox.wakePending();
+    expect(await parent()).toMatchObject([{ id, state: "stopped" }]);
+    await pool.query("UPDATE users SET staff_role='platform_owner' WHERE id=$1", [f.creator.id]);
+    await outbox.wakePending();
+    expect(await parent()).toMatchObject([{ id, state: "starting" }]);
+  });
+
   it("serializes editable requests and advances exactly once after a delivered completion without a desktop", async () => {
     const { answer, finish, worker } = await running();
     const request = randomUUID();

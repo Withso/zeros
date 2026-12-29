@@ -25,6 +25,7 @@ database("Cloud Bot identity before compute", () => {
   it.each([false, true])("keeps preview Bots private and projectless with prompt delivery %s", async promptDelivery => {
     f = await executionFixture(pool, { botsEnabled: true, preview: { promptDelivery } });
     const { creator, organizationId: org } = f;
+    expect(creator.staffRole).toBeNull();
     await f.login(creator, "cursor");
     const base = `/v1/cloud-v2/organizations/${org}/bots`;
     expect((await f.call(base)).status).toBe(200);
@@ -44,6 +45,7 @@ database("Cloud Bot identity before compute", () => {
     expect(created.status).toBe(201);
     const { bot } = await created.json();
     const path = base + "/" + bot.id + "/messages";
+    if (promptDelivery) expect((await f.call(base + "/" + bot.id + "/events")).status).toBe(200);
     const builds = async () => (await pool.query("SELECT automatic, base_only, base_shared, source_targets, install_script FROM cloud_v2_computer_builds WHERE org_id=$1", [org])).rows;
     expect(await builds()).toEqual([]);
     expect((await f.call(path, "GET", undefined, f.viewer)).status).toBe(404);
@@ -151,8 +153,8 @@ database("Cloud Bot identity before compute", () => {
     expect((await (await f.call(path)).json()).queue).toEqual([{ ...held, blockedReason: "model_unavailable" }]);
   });
 
-  it("answers only engineers outside hosted previews", async () => {
-    f = await executionFixture(pool, { readyCopies: true, botsEnabled: true });
+  it.each(["development", "alpha", "production"] as const)("answers only engineers in %s", async channel => {
+    f = await executionFixture(pool, { botsEnabled: true, deploymentChannel: channel, readyCopies: true });
     const { creator, organizationId: org } = f;
     await f.login(creator, "cursor");
     const base = `/v1/cloud-v2/organizations/${org}/bots`;

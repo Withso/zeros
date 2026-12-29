@@ -4,7 +4,7 @@ import path from "node:path";
 import { createPrivateKey } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { ensureWorkspace } from "../dev-environment/state.mjs";
-import { backendEnvironment, CLOUD_V2_SWITCHES, cloudV2Switches, publicDevProfile, webEnvironment } from "../dev-environment/profile.mjs";
+import { backendEnvironment, publicDevProfile, webEnvironment } from "../dev-environment/profile.mjs";
 
 const RUNTIME = "d".repeat(64);
 const roots: string[] = [];
@@ -25,40 +25,24 @@ const run = "fb87f8dd-6161-463b-981c-d039c675e0ca";
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 
 describe("electron:cloud control plane", () => {
-  it("enables durable cloud sends locally and honors an explicit rollout override", () => {
+  it("keeps retired Cloud settings out of the launcher and client environments", () => {
     const { workspace: w, profile: p } = fixture();
-    const runtime = { ZEROS_CLOUD_V2_RUNTIME_SHA256: RUNTIME };
-    expect(backendEnvironment(w, p, ports, run, runtime).CLOUD_V2_PROMPT_OUTBOX_ENABLED).toBe("true");
-    expect(backendEnvironment(w, p, ports, run, { ...runtime, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "false" })
-      .CLOUD_V2_PROMPT_OUTBOX_ENABLED).toBe("false");
-    expect(backendEnvironment(w, p, ports, run, { ...runtime, CLOUD_V2_PROMPT_OUTBOX_ENABLED: "true" })
-      .CLOUD_V2_PROMPT_OUTBOX_ENABLED).toBe("true");
-    // The server's advertised capability owns rollout, never a client flag.
-    expect(webEnvironment(w, p, ports.api)).not.toHaveProperty("CLOUD_V2_PROMPT_OUTBOX_ENABLED");
+    const names = ["CLOUD_V2_ENABLED", "CLOUD_V2_PROMPT_OUTBOX_ENABLED", "CLOUD_V2_CHECKPOINT_RETRY_ENABLED",
+      "CLOUD_V2_READY_COPIES_ENABLED", "CLOUD_V2_PERSONAL_CLOUD_ENABLED", "CLOUD_V2_RETENTION_ENABLED",
+      "CLOUD_V2_SHARED_BASE_SNAPSHOT", "CLOUD_V2_READY_COPY_VERIFY_FORK"];
+    const retired = Object.fromEntries(names.map(name => [name, "true"]));
+    const api = backendEnvironment(w, p, ports, run, { ZEROS_CLOUD_V2_RUNTIME_SHA256: RUNTIME, ...retired });
+    for (const name of names) {
+      expect(api).not.toHaveProperty(name);
+      expect(webEnvironment(w, p, ports.api)).not.toHaveProperty(name);
+    }
   });
 
-  it("leaves checkpoint retries off unless explicitly enabled for qualification", () => {
+  it("ignores old plan settings in the launching process", () => {
     const { workspace: w, profile: p } = fixture();
     const runtime = { ZEROS_CLOUD_V2_RUNTIME_SHA256: RUNTIME };
-    expect(backendEnvironment(w, p, ports, run, runtime)).not.toHaveProperty("CLOUD_V2_CHECKPOINT_RETRY_ENABLED");
-    expect(backendEnvironment(w, p, ports, run, { ...runtime, CLOUD_V2_CHECKPOINT_RETRY_ENABLED: "true" }).CLOUD_V2_CHECKPOINT_RETRY_ENABLED).toBe("true");
-    expect(webEnvironment(w, p, ports.api)).not.toHaveProperty("CLOUD_V2_CHECKPOINT_RETRY_ENABLED");
-  });
-
-  it("passes Cloud switches and ignores retired plan settings", () => {
-    const { workspace: w, profile: p } = fixture();
-    const runtime = { ZEROS_CLOUD_V2_RUNTIME_SHA256: RUNTIME };
-    const off = backendEnvironment(w, p, ports, run, runtime);
-    for (const name of CLOUD_V2_SWITCHES) expect(off).not.toHaveProperty(name);
-    const on = { CLOUD_V2_READY_COPIES_ENABLED: "true", CLOUD_V2_PERSONAL_CLOUD_ENABLED: "true", CLOUD_V2_RETENTION_ENABLED: "true",
-      CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto", CLOUD_V2_READY_COPY_VERIFY_FORK: "false", CLOUD_V2_CHECKPOINT_RETRY_ENABLED: "true" };
     const retired = { ORGANIZATION_PLANS_ENABLED: "obsolete", ORGANIZATION_PLAN_OPS_ENABLED: "false", ORGANIZATION_LIMITS: "off" };
-    expect(backendEnvironment(w, p, ports, run, { ...runtime, ...retired })).toEqual(off);
-    expect(backendEnvironment(w, p, ports, run, { ...runtime, ...on })).toMatchObject(on);
-    // A blank value is unset, and nothing else is taken from the launching process.
-    const { CLOUD_V2_RETENTION_ENABLED: _blank, ...rest } = on;
-    expect(cloudV2Switches({ ...on, CLOUD_V2_RETENTION_ENABLED: " ", UNRELATED: "x" })).toEqual(rest);
-    for (const name of CLOUD_V2_SWITCHES) expect(webEnvironment(w, p, ports.api)).not.toHaveProperty(name);
+    expect(backendEnvironment(w, p, ports, run, { ...runtime, ...retired })).toEqual(backendEnvironment(w, p, ports, run, runtime));
   });
 
   it("runs cloud v2 on this workspace's tunnel origin with its own stable keys", () => {
@@ -66,7 +50,7 @@ describe("electron:cloud control plane", () => {
     const api = backendEnvironment(w, p, ports, run, { ZEROS_CLOUD_V2_RUNTIME_SHA256: RUNTIME });
     const origin = publicDevProfile(w, p).apiOrigin;
     expect(api).toMatchObject({
-      CLOUD_V2_ENABLED: "true", CLOUD_V2_API_URL: origin, CLOUD_V2_REALTIME_URL: origin.replace(/^https:/, "wss:"),
+      CLOUD_V2_API_URL: origin, CLOUD_V2_REALTIME_URL: origin.replace(/^https:/, "wss:"),
       CLOUD_V2_RUNTIME_SHA256: RUNTIME, CLOUD_V2_RUNTIME_STORE_ENDPOINT: p.storage.endpoint,
       CLOUD_V2_RUNTIME_STORE_BUCKET: p.storage.bucket, CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: p.storage.accessKeyId,
       CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY: p.storage.secretAccessKey,

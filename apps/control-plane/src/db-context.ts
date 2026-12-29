@@ -62,12 +62,6 @@ function personalDatabaseContext(context: string, enabled: boolean): string {
   return `${context}, set_config('app.cloud_personal', '${enabled ? "1" : "0"}', true)`;
 }
 
-export function readOrganizationPlans(value: string | undefined): boolean {
-  const flag = value?.trim();
-  if (flag && flag !== "true" && flag !== "false") throw new Error("Invalid environment: ORGANIZATION_PLANS_ENABLED must be true or false");
-  return flag === "true";
-}
-
 // Account and staff operators use the same catalogue as the server on their independent pools.
 export function operatorDatabaseContext(pool: object): string {
   return configuredDatabaseContext(pool, SYSTEM_DATABASE_CONTEXT);
