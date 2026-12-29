@@ -23,7 +23,18 @@ export interface Setup {
   speed: number;
   aligned: boolean;
   seconds: number;
+  large?: boolean;
 }
+export async function download(url: string, drive: string, grant: string, file: File) {
+  if (file.text !== undefined) return;
+  const endpoint = new URL("/" + drive + "/content/" + file.id, url);
+  assert.equal(endpoint.hostname, "127.0.0.1");
+  const r = await fetch(endpoint, { headers: { Authorization: "Bearer " + grant } });
+  assert.equal(r.status, 200);
+  file.text = await r.text();
+  assert.equal(createHash("sha256").update(file.text).digest("hex"), file.sha256);
+}
+
 export function digest(folder: Map<string, File>) {
   const hash = createHash("sha256");
   for (const path of [...folder.keys()].sort()) {
@@ -84,7 +95,9 @@ export async function machines(config: Setup) {
     const ms = Math.ceil(clock() - start - (60000 * n) / (agents * speed));
     histogram.set(ms, (histogram.get(ms) ?? 0) + 1);
   }
+  let origin = config.url;
   async function open(url: string) {
+    origin = url;
     const endpoint = new URL("/" + config.drive, url);
     assert.equal(endpoint.hostname, "127.0.0.1");
     endpoint.protocol = "ws:";
@@ -99,8 +112,9 @@ export async function machines(config: Setup) {
           ws as unknown as Parameters<typeof bind>[0],
           m.cursor,
           config.sign,
-          (page, ack) => {
+          async (page, ack) => {
             for (const f of page.files) {
+              if (f.text === undefined) await download(url, config.drive, grants[m.i], f);
               const prior = pool.get(f.id);
               if (prior) assert(prior.text === f.text && prior.path === f.path);
               else pool.set(f.id, f);
@@ -141,16 +155,31 @@ export async function machines(config: Setup) {
       const t = clock(),
         socket = m.socket!;
       lastSent = t;
-      socket.send("save", { entries: batch });
+      socket.send("save", {
+        entries: batch.map((op) =>
+          op.text.length > 65536 ? { ...op, bytes: Buffer.byteLength(op.text), text: undefined } : op,
+        ),
+      });
       const r = await socket.next("answers");
-      maxReply = Math.max(maxReply, clock() - t);
+
       assert.equal(r.answers.length, batch.length);
-      for (const [i, a] of r.answers.entries()) {
+      for (const [i, answer] of r.answers.entries()) {
+        let a = answer;
+        if (a.result === "upload") {
+          const response = await fetch(new URL("/" + config.drive + "/upload/" + a.upload, origin), {
+            method: "PUT",
+            headers: { Authorization: "Bearer " + grants[m.i] },
+            body: batch[i].text,
+          });
+          assert.equal(response.status, 200);
+          a = await response.json();
+        }
         assert(["saved", "merged", "both"].includes(a.result), a.code ?? a.result);
         if (a.result === "both") conflicts++;
         m.accepted.set(batch[i].path, a.newest);
         saves++;
       }
+      maxReply = Math.max(maxReply, clock() - t);
       const sent = new Set(batch);
       m.disk = m.disk.filter((op) => !sent.has(op));
       for (const op of m.disk) op.base = m.accepted.get(op.path)!.id;
@@ -173,7 +202,12 @@ export async function machines(config: Setup) {
           const { path, text, add } = plan(n, agents, seed);
           const prior = m.accepted.get(path),
             visible = m.folder.get(path)!;
-          const op = entry(path, text, prior && prior.change > visible.change ? prior.id : visible.id, uuid(seed, n));
+          const op = entry(
+            path,
+            config.large && text.length === 61440 ? text.padEnd(100000, "x") : text,
+            prior && prior.change > visible.change ? prior.id : visible.id,
+            uuid(seed, n),
+          );
           if (add) op.operation = "add";
           m.disk.push(op);
         }
@@ -185,7 +219,12 @@ export async function machines(config: Setup) {
               : ([...m.folder.values()].find((f) => f.machine_id && f.machine_id !== "m" + m.i) ?? other);
           m.socket!.send("read", { versionId: file.id });
           checks.push(
-            m.socket!.next("read").then((r) => {
+            m.socket!.next("read").then(async (r) => {
+              if (r.text === undefined) {
+                const copy = { ...file, text: undefined };
+                await download(origin, config.drive, grants[m.i], copy);
+                r.text = copy.text!;
+              }
               assert.equal(r.text, file.text);
               reads++;
             }),

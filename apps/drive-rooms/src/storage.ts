@@ -3,6 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   prepare,
+  localLimits,
   combine,
   complete,
   type Operation,
@@ -10,11 +11,18 @@ import {
   type Receipt,
   type Answer,
 } from "@zeros/protocol/drive/rules";
-import { checkContent, pathKey, Refusal } from "@zeros/protocol/drive/names";
+import { checkContent, pathKey, Refusal, maxBytes } from "@zeros/protocol/drive/names";
 import { retainFile, retainVersion, receiptCutoff, overBudget } from "@zeros/protocol/drive/retention";
 import type { Entry, Version } from "@zeros/protocol/drive/decide";
 
-export const limits = { bytes: 65536, textBytes: 65536, files: 100000 };
+import { inline, Objects } from "./objects";
+import type { Quota } from "./quota";
+export const limits = {
+  bytes: maxBytes,
+  textBytes: localLimits.textBytes,
+  inline,
+  files: 100000,
+};
 export const hash = (bytes: Uint8Array) => bytesToHex(sha256(bytes));
 type SqlValue = string | number | null | ArrayBuffer;
 type Row = Record<string, SqlValue>;
@@ -217,31 +225,39 @@ export class Storage implements DriveView {
     now: number,
     start?: Start,
     bulk = false,
-    charge?: (delta: number, create: boolean, text: boolean) => void,
+    quota?: Quota,
+    objects?: Objects,
+    credit = 0,
   ): Answer {
     this.supplied = start;
     try {
       if (bytes.length > limits.bytes) throw new Refusal("size", "Large file.");
       checkContent(bytes);
-      // The wire adapter has already computed op.content from these bytes.
+      // The adapter verifies inline bytes or receives a checked R2 reference.
       const prepared = prepare(this, op, now, limits);
       if ("answer" in prepared) return prepared.answer;
       const { head: current, merge, read } = prepared;
-      const before = merge?.current ?? read;
-      const previous = before ? this.read(before.id) : undefined;
-      const combined = combine(prepared, bytes, previous, merge ? this.read(merge.start.id) : undefined);
+      const load = (v: Version) => (v.bytes > inline ? (objects ??= new Objects()).read(v) : this.read(v.id));
+      const before = merge?.current ?? (op.operation === "add" ? read : undefined);
+      const previous = before ? load(before) : undefined;
+      const incoming =
+        merge && op.operation === "save" && op.content.bytes > inline
+          ? (objects ??= new Objects()).read(op.content)
+          : bytes;
+      const combined = combine(prepared, incoming, previous, merge ? load(merge.start) : undefined);
+      const output = combined && content(combined.bytes);
       if (combined) checkContent(combined.bytes);
       const plan = complete(this, prepared, {
         now,
         counter: this.counter,
         ids: { file: crypto.randomUUID(), first: crypto.randomUUID(), second: crypto.randomUUID() },
-        combined: combined && content(combined.bytes),
+        combined: output,
         fragment: combined?.fragment,
       });
       const { rows, paths, result, saved, receipt } = plan;
       // The decision can leave two heads, or store a merge parent that
       // never becomes a head. Charge just the live changes before any write.
-      if (charge && rows.length) {
+      if (rows.length) {
         let delta = 0,
           create = false,
           text = true;
@@ -257,7 +273,9 @@ export class Storage implements DriveView {
           prepared.start &&
           prepared.start.kind !== "deleted" &&
           current?.deleted_at === null;
-        charge(delta, create && !conflictEdit, text);
+        quota?.check(delta, create && !conflictEdit, text, credit);
+        if (output && output.bytes > inline) (objects ??= new Objects()).ensure(output, combined!.bytes);
+        quota?.charge(delta);
       }
       // Include the lookup key in each opaque version id. No secondary index
       // on versions is needed, even for an immutable prefix of an append.
@@ -268,15 +286,17 @@ export class Storage implements DriveView {
         const payload =
           v.kind === "added"
             ? plan.addition!.fragment
-            : v.kind === "merged"
-              ? combined!.bytes
-              : v.kind === "restored" || v.kind === "deleted" || (v.kind === "beside" && v.parent_id === current?.id)
-                ? (previous ?? this.read(current!.id))
-                : bytes;
+            : v.bytes > inline
+              ? null
+              : v.kind === "merged"
+                ? combined!.bytes
+                : v.kind === "restored" || v.kind === "deleted" || (v.kind === "beside" && v.parent_id === current?.id)
+                  ? this.read((read ?? current!).id)
+                  : bytes;
         // Bound reconstruction even when a retained minute has thousands
         // of tiny fragments. Keep the original fragment for the audit.
         const depth =
-          v.kind === "added"
+          v.kind === "added" && v.bytes <= inline
             ? 1 +
               Number(
                 this.run("SELECT fragment FROM versions WHERE file=? ORDER BY seq DESC LIMIT 1", v.file_id)[0]
@@ -289,7 +309,7 @@ export class Storage implements DriveView {
           v.change,
           v.number,
           JSON.stringify(v),
-          payload.slice().buffer as ArrayBuffer,
+          payload ? (payload.slice().buffer as ArrayBuffer) : null,
           depth % 32,
           depth === 32 ? (combined!.bytes.slice().buffer as ArrayBuffer) : null,
         );

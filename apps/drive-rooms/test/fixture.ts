@@ -74,6 +74,36 @@ export class Room extends Real {
     // Simulate a drifting incremental counter, leaving the real heads intact.
     Object.assign(this.quota, { used });
   }
+  private started = false;
+  async claim(...args: Parameters<Real["claim"]>) {
+    const result = await super.claim(...args);
+    this.started = !!result;
+    return result;
+  }
+  claimed() {
+    return this.started;
+  }
+  private paused = false;
+  private resume?: () => void;
+  pauseOutput() {
+    this.paused = true;
+  }
+  outputWaiting() {
+    return !!this.resume;
+  }
+  resumeOutput() {
+    this.resume?.();
+    this.resume = undefined;
+  }
+  protected async fetchObject(...args: Parameters<Real["fetchObject"]>) {
+    await super.fetchObject(...args);
+    if (this.paused && args[2].output) {
+      this.paused = false;
+      await new Promise<void>((resolve) => {
+        this.resume = resolve;
+      });
+    }
+  }
   private simulated?: number;
   setTime(time: number) {
     this.simulated = time;
@@ -88,8 +118,8 @@ export class Room extends Real {
     return {
       counter: this.store.counter,
       keys: this.keys,
-      reads: this.store.reads,
-      writes: this.writes + this.store.writes,
+      reads: this.store.reads + this.uploads.reads,
+      writes: this.writes + this.store.writes + this.uploads.writes,
       size: this.ctx.storage.sql.databaseSize,
       alarm: await this.ctx.storage.getAlarm(),
       timed: !!this.wake,
@@ -227,7 +257,7 @@ export class Room extends Real {
       if (!trim) this.store.collectReceipts(now);
     });
   }
-  audit(after = 0) {
+  async audit(after = 0, drive?: string) {
     const rows = this.ctx.storage.sql.exec("SELECT seq,data,meta FROM versions WHERE seq>? ORDER BY seq", after);
     const ids: string[] = [];
     let n = after;
@@ -240,6 +270,12 @@ export class Room extends Real {
         (v.kind === "beside" && v.parent_id?.split(":")[0] !== v.file_id)
       )
         continue;
+      if (row.data === null) {
+        const object = await this.env.FILES!.get(drive + "/" + v.sha256);
+        if (!object) throw Error("Missing body");
+        row.data = await object.arrayBuffer();
+        if (content(new Uint8Array(row.data as ArrayBuffer)).sha256 !== v.sha256) throw Error("Bad body");
+      }
       const mark = new TextDecoder()
         .decode(row.data as ArrayBuffer)
         .trim()
