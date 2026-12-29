@@ -103,7 +103,28 @@ extension SessionModel {
         return CloudWorkspaceDocument.instant(time)
     }
 
-    /// You tapped the message field or typed. A tap just before the button came still counts.
+    func typed(_ previous: ComposerText, _ next: ComposerText) {
+        guard isAsleep, row?.wakesOnUseUntil != nil, let change = previous.change(to: next),
+              !change.text.string.isEmpty else { return }
+        draftInserted()
+    }
+
+    private var canWakeDraft: Bool {
+        canWrite && isAsleep && row?.wakesOnUseUntil != nil && !work.starting &&
+            work.failedStart != row?.updatedAt && startFailure == nil
+    }
+
+    func draftInserted() {
+        guard canWakeDraft else { return }
+        Task {
+            // Typing can beat the saved draft. Check the row again once its wake time is known.
+            await composer.load()
+            guard canWakeDraft, composer.claimDraftWake() else { return }
+            _ = await wake(alerts: false)
+        }
+    }
+
+    /// You tapped the message field. A tap just before the button came still counts.
     func useField() {
         guard canWrite, isAsleep, !work.starting, let until = usesUntil, until.timeIntervalSinceNow > -2 else { return }
         Task { _ = await wake(alerts: false) }
