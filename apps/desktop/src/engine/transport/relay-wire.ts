@@ -14,6 +14,8 @@ export interface RecordSink {
   /** Without a reason, the reader or the other side ended it. */
   close(why?: StreamEnding): void;
   readonly bufferedAmount?: number;
+  /** Bytes that were sent and haven't left this computer yet, where that is known. */
+  readonly onTheWay?: number;
 }
 
 export function decodeRelayFrame(bytes: Uint8Array): unknown {
@@ -135,6 +137,13 @@ export class RelayPump {
     this.writer.close(wire.stream);
   }
 
+  /** What every line together has still to send from here. What the other sides haven't confirmed may have left long ago. */
+  get onTheWay() {
+    let bytes = 0;
+    for (const wire of this.wires.values()) bytes += wire.writableLength + (wire.sink.onTheWay ?? 0);
+    return bytes;
+  }
+
   remove(wire: RelayWire) {
     this.wires.delete(key(wire.id));
     this.writer.remove(wire.stream);
@@ -232,6 +241,9 @@ export class RelayWire extends EventEmitter {
 
   /** What was handed to this and may not have arrived yet. */
   get onTheWay() { return this.writableLength + this.stream.unconfirmed("bulk"); }
+
+  /** What is on its way from here on all lines that share this one's connection. */
+  get shared() { return this.pump.onTheWay; }
 
   pauseBulk(value: boolean) {
     this.paused = value;

@@ -9,11 +9,12 @@ import { readPrivateFile, writePrivateFile } from "./private-file";
  *
  * `pages`: of the day's allowance. A quarter is about two hundred first loads of a page with 300 files, or two thousand
  * reloads, and leaves chats three times as much. That is from one measured page, not from many people's days.
+ * `person`: of that, where others can use this computer too, so that nobody uses up everybody's pages.
  * `everything`: with this much of the day used by whatever it was, the rest is for chats alone.
  */
-export const PREVIEW_SHARE = Object.freeze({ messagesPerSecond: 25, bytesPerSecond: 2 ** 20, pages: 0.25, everything: 0.7 });
+export const PREVIEW_SHARE = Object.freeze({ messagesPerSecond: 25, bytesPerSecond: 2 ** 20, pages: 0.25, person: 0.5, everything: 0.7 });
 
-const DAY_MS = 86_400_000, FILE = "relay-day.json", MAX_FILE = 1_024;
+const DAY_MS = 86_400_000, FILE = "relay-day.json", MAX_FILE = 65_536;
 /** After so many bytes the other side confirms them, with a message of its own. */
 const CONFIRMS = 65_536;
 /** What a frame, with its length before it, is for the Relay: every message is filled up to one of a few sizes. */
@@ -23,10 +24,11 @@ const carried = (frame: number) => {
 };
 
 const count = z.strictObject({ messages: z.number().min(0), bytes: z.number().min(0) });
-const saved = z.strictObject({ day: z.int(), pages: count, everything: count });
+const saved = z.strictObject({ day: z.int(), pages: count, people: z.record(z.string(), count), everything: count });
+type Count = z.infer<typeof count>;
 type Day = z.infer<typeof saved>;
 
-/** Counts what goes over the Relay today, for pages and in all. It keeps two numbers of each and nothing else. */
+/** Counts what goes over the Relay today: for pages, for each person's pages, and in all. It keeps two numbers of each, until the day ends, and nothing else. */
 export class PreviewShare {
   private today: Day;
   private changed = false;
@@ -48,19 +50,21 @@ export class PreviewShare {
     return Math.ceil(Math.max((1 - tokens.messages) / messagesPerSecond, -tokens.bytes / bytesPerSecond, 0) * 1_000 - 1e-6);
   }
 
-  sent(frame: number): void {
+  sent(frame: number, account: string): void {
     const { messages, bytes } = carried(frame);
     this.tokens.messages -= messages;
     this.tokens.bytes -= bytes;
-    this.heard(frame);
+    this.heard(frame, account);
   }
 
-  /** A frame of so many bytes with parts of pages, from either side. */
-  heard(frame: number): void {
-    const { pages } = this.day(), { messages, bytes } = carried(frame), confirmed = frame / CONFIRMS;
+  /** A frame of so many bytes with parts of this person's pages, from either side. */
+  heard(frame: number, account: string): void {
+    const { pages, people } = this.day(), { messages, bytes } = carried(frame), confirmed = frame / CONFIRMS;
     this.changed = true;
-    pages.messages += messages + confirmed;
-    pages.bytes += bytes + confirmed * wireSize("bulk", 0);
+    for (const used of [pages, people[account] ??= { messages: 0, bytes: 0 }]) {
+      used.messages += messages + confirmed;
+      used.bytes += bytes + confirmed * wireSize("bulk", 0);
+    }
   }
 
   /** Any message, as the Relay counts it. */
@@ -74,12 +78,12 @@ export class PreviewShare {
   /** The Relay's own word. For the rest of the month it doesn't say when that ends. */
   slow(slow: boolean, month = false): void { this.isSlow = slow ? { month } : null; }
 
-  /** Why pages wait, or null while they may go on. */
-  paused(): { resetIn?: number } | null {
-    const { pages, everything } = this.day(), reached = (used: Day["pages"], part: number) =>
+  /** Why this person's pages wait, or null while they may go on. `others`: whether anybody else can use this computer. */
+  paused(account: string, others: boolean): { resetIn?: number } | null {
+    const { pages, people, everything } = this.day(), mine = people[account], reached = (used: Count, part: number) =>
       used.messages >= RELAY_ALLOWANCE.dailyMessages * part || used.bytes >= RELAY_ALLOWANCE.dailyBytes * part;
     if (this.isSlow?.month) return {};
-    return this.isSlow || reached(pages, PREVIEW_SHARE.pages) || reached(everything, PREVIEW_SHARE.everything)
+    return this.isSlow || reached(pages, PREVIEW_SHARE.pages) || (others && mine && reached(mine, PREVIEW_SHARE.pages * PREVIEW_SHARE.person)) || reached(everything, PREVIEW_SHARE.everything)
       ? { resetIn: (this.today.day + 1) * DAY_MS - this.now() } : null;
   }
 
@@ -95,7 +99,7 @@ export class PreviewShare {
     return this.today;
   }
 
-  private fresh(): Day { return { day: Math.floor(this.now() / DAY_MS), pages: { messages: 0, bytes: 0 }, everything: { messages: 0, bytes: 0 } }; }
+  private fresh(): Day { return { day: Math.floor(this.now() / DAY_MS), pages: { messages: 0, bytes: 0 }, people: {}, everything: { messages: 0, bytes: 0 } }; }
 
   private read(): Day | null {
     try {

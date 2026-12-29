@@ -97,8 +97,14 @@ const MAX_IN_FLIGHT = 32;
 const CONTROL_RESERVE = 2;
 /** A controller that stops reading is dropped rather than buffered without bound. */
 const MAX_QUEUED_WRITE_BYTES = 2 * MAX_BRIDGE_FRAME_BYTES;
-/** With this much on its way, pages wait: what a chat says stands behind no more of them. Half of what the Relay carries unconfirmed. */
+/** With this much on its way to one app, its pages wait: what a chat says there stands behind no more of them. Half of what the Relay carries unconfirmed. */
 const PREVIEW_QUEUED_BYTES = 128 * 1024;
+/** With this much on its way out of this computer to everybody together, all pages wait: a chat of whoever loads nothing goes
+ * the same way. More than one full record, so that the line stays in use while the Relay's answer to the last one is on its way. */
+const PREVIEW_SHARED_BYTES = 96 * 1024;
+/** Whether pages may send more on this line now. */
+export const previewRoom = ({ onTheWay, shared = 0, writableLength }: Pick<ControlEndpoint, "onTheWay" | "shared" | "writableLength">) =>
+  (onTheWay ?? writableLength) < PREVIEW_QUEUED_BYTES && shared < PREVIEW_SHARED_BYTES;
 /** How many times a snapshot is prepared again when membership moved before its capture. */
 const SNAPSHOT_ATTEMPTS = 4;
 /** How long an ended session's last frame may take to flush before its socket is destroyed. */
@@ -325,6 +331,8 @@ interface ControlEndpoint {
   readonly writableLength: number;
   /** With what the other side hasn't confirmed yet. */
   readonly onTheWay?: number;
+  /** On a connection that carries several lines: what waits here to leave on all of them. */
+  readonly shared?: number;
   readonly writableEnded: boolean;
   readonly destroyed: boolean;
   write(frame: Buffer): void;
@@ -1095,7 +1103,7 @@ export class RemoteHostTransport {
           // As with handouts, only an app that asks hears of them.
           session.previews ??= this.deps.adapter.openPreviews?.(session.principal, {
             send: parts => { if (session.live && this.standing(session)) this.send(session, { type: "preview", parts } satisfies PreviewHostFrame); },
-            room: () => (("onTheWay" in session.socket ? session.socket.onTheWay : undefined) ?? session.socket.writableLength) < PREVIEW_QUEUED_BYTES,
+            room: () => previewRoom(session.socket),
             relayed: "writeControl" in session.socket,
           });
           return Promise.resolve(session.previews?.read(request.request) ?? { ok: false, reason: "not-available" });

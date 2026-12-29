@@ -18,6 +18,8 @@ export interface PreviewLine {
   room(): boolean;
   /** It goes over the Relay, which counts what it carries. */
   relayed?: boolean;
+  /** Whether anybody but this person can use this computer now. */
+  others?(account: string): boolean;
 }
 export interface PreviewChannel { take(parts: readonly (PreviewAppPart | PreviewUnreadable)[]): void; close(): void }
 
@@ -48,6 +50,8 @@ const MANY_WORDS = 1_024;
 /** What servers say within this time goes together. */
 const GATHER_MS = 5;
 const RETRY_MS = 20;
+/** Packing holds up the whole program, so other work gets its turn after this long. */
+const TURN_MS = 8;
 const NOTHING = Buffer.alloc(0);
 const NOBODY = new Set(["ECONNREFUSED", "EADDRNOTAVAIL", "ENETUNREACH", "EHOSTUNREACH", "EAFNOSUPPORT"]);
 /** The only two addresses that anything here ever connects to. */
@@ -102,33 +106,48 @@ export class HostPreviews {
     this.turn = { at, timer: setTimeout(() => { this.turn = null; this.say(); }, after) };
   }
 
-  /** One frame for each line in turn, so that a large page of one doesn't hold up another's. */
+  /** One frame for each person in turn, so that a large page of one doesn't hold up another's. */
   private say(): void {
-    let later = Infinity;
-    for (let sent = true; sent;) {
-      sent = false;
+    const until = performance.now() + TURN_MS;
+    let later: number, next: Channel | undefined;
+    do {
       later = Infinity;
-      for (const channel of [...this.channels]) {
+      next = undefined;
+      for (const channel of this.channels) {
         if (!channel.waits) continue;
         // A line doesn't say when it has room again.
         const wait = !channel.line.room() ? RETRY_MS : channel.line.relayed ? this.share?.wait() ?? 0 : 0;
-        if (wait) { later = Math.min(later, wait); continue; }
-        const bytes = channel.frame();
-        if (!bytes) continue;
-        if (channel.line.relayed) this.share?.sent(bytes);
-        sent = true;
-        this.channels.delete(channel);
-        this.channels.add(channel);
+        if (!wait) { next = channel; later = 0; break; }
+        later = Math.min(later, wait);
       }
-      this.pause();
-    }
+      if (!next) break;
+      const bytes = next.frame(until);
+      if (next.line.relayed && next.account) this.share?.sent(bytes, next.account);
+      this.hadTurn(next);
+      if (!bytes) { later = RETRY_MS; break; }
+    } while (performance.now() < until);
+    this.pause();
     if (later !== Infinity) this.wake(later);
   }
 
-  /** Pages had their part of the day. What goes no way over the Relay goes on. */
+  /** The next turn is somebody else's, however many lines this person has. */
+  private hadTurn(channel: Channel): void {
+    const theirs = [...this.channels].filter(other => other !== channel && other.account !== null && other.account === channel.account);
+    // It may have closed while it was written to.
+    for (const one of [...theirs, channel]) if (this.channels.delete(one)) this.channels.add(one);
+  }
+
+  /** Ends the pages of whoever had their part of the day. What goes no way over the Relay goes on. */
   pause(): void {
-    const paused = this.share?.paused();
-    if (paused) for (const connection of [...this.connections]) if (connection.relayed) connection.end("paused", paused.resetIn);
+    if (!this.share) return;
+    const answers = new Map<string, ReturnType<PreviewShare["paused"]>>();
+    for (const connection of [...this.connections]) {
+      if (connection.over || !connection.relayed) continue;
+      const { account } = connection;
+      if (!answers.has(account)) answers.set(account, connection.paused());
+      const paused = answers.get(account);
+      if (paused) connection.end("paused", paused.resetIn);
+    }
   }
 
   /** Ends what its person may no longer open. */
@@ -190,6 +209,8 @@ const refusal = (right: PreviewRight): PreviewWord | null => {
 };
 
 class Channel implements PreviewChannel {
+  /** Whose line it is, known once they ask for a page. */
+  account: string | null = null;
   private last = 0;
   private closed = false;
   readonly open = new Map<number, Connection>();
@@ -205,7 +226,12 @@ class Channel implements PreviewChannel {
   constructor(readonly previews: HostPreviews, readonly line: PreviewLine, private readonly gone: () => void) {}
 
   take(parts: readonly (PreviewAppPart | PreviewUnreadable)[]): void {
-    if (this.line.relayed) this.previews.share?.heard(parts.reduce((sum, part) => sum + AROUND_PART + (part.kind === "data" ? part.bytes.length : 0), AROUND_FRAME));
+    const bytes = parts.reduce((sum, part) => sum + AROUND_PART + (part.kind === "data" ? part.bytes.length : 0), AROUND_FRAME);
+    this.takeEach(parts);
+    if (this.line.relayed && this.account) this.previews.share?.heard(bytes, this.account);
+  }
+
+  private takeEach(parts: readonly (PreviewAppPart | PreviewUnreadable)[]): void {
     for (const part of parts) {
       if (this.closed) return;
       const connection = this.open.get(part.id);
@@ -242,10 +268,16 @@ class Channel implements PreviewChannel {
     let who: ReturnType<PreviewLine["who"]>;
     try { who = this.line.who(workspaceId); } catch { who = { reason: "failed" }; }
     if ("reason" in who) return refuse(who.reason);
-    const paused = this.line.relayed && this.previews.share?.paused();
+    this.account = who.account;
+    const paused = this.paused();
     if (paused) return refuse("paused", paused.resetIn);
     if (!this.previews.admit(who.account)) return refuse("too-many");
     void new Connection(this, id, who.account, port, family ? [family] : [6, 4]).start(workspaceId).catch(() => this.open.get(id)?.end("failed"));
+  }
+
+  paused(): { resetIn?: number } | null {
+    const { account, line } = this;
+    return line.relayed && account !== null && this.previews.share?.paused(account, line.others?.(account) ?? false) || null;
   }
 
   /** The workspace's checkout is looked at once for all that a page opens at a time, and again behind the back of those that come later. */
@@ -273,7 +305,7 @@ class Channel implements PreviewChannel {
   say(part: PreviewHostPart): void {
     if (this.closed) return;
     this.words.push(part);
-    if (this.words.length > MANY_WORDS) this.frame();
+    if (this.words.length > MANY_WORDS) this.frame(0);
     this.previews.wake();
   }
 
@@ -283,8 +315,8 @@ class Channel implements PreviewChannel {
     else if (!this.closed) { this.ready.add(connection); this.previews.wake(); }
   }
 
-  /** Sends one frame of what waits, and says how large it was. */
-  frame(): number {
+  /** Sends one frame of what waits, and says how large it was. After `until` it packs no more into it. */
+  frame(until: number): number {
     const parts: PreviewHostPart[] = [];
     let size = AROUND_FRAME;
     const fits = (part: PreviewHostPart, more: number) => {
@@ -303,7 +335,7 @@ class Channel implements PreviewChannel {
         continue;
       }
       const [connection] = this.ready;
-      if (!connection || PREVIEW_LIMITS.frame - size < WORTH_FILLING) break;
+      if (!connection || PREVIEW_LIMITS.frame - size < WORTH_FILLING || (parts.length && performance.now() > until)) break;
       // It goes to the end of the row when it has more.
       this.ready.delete(connection);
       const part = connection.next(), more = AROUND_PART + part.bytes.length;
@@ -337,7 +369,7 @@ class Connection {
   /** So many pieces go without a try to pack them. */
   private dull = 0;
   private ended = { app: false, server: false };
-  private over = false;
+  over = false;
 
   constructor(private readonly channel: Channel, readonly id: number, readonly account: string, private readonly port: number, private readonly families: readonly LoopbackFamily[]) {
     channel.open.set(id, this);
@@ -345,6 +377,7 @@ class Connection {
   }
 
   get relayed(): boolean { return this.channel.line.relayed === true; }
+  paused(): { resetIn?: number } | null { return this.channel.paused(); }
 
   async start(workspaceId: string): Promise<void> {
     const right = await this.channel.right(workspaceId);

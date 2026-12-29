@@ -413,6 +413,64 @@ it("pauses only what goes over the Relay once pages had their part of the day, a
   expect(share.save).toHaveBeenCalled();
 });
 
+it("pauses the one who had their part, and tells the day's share whether others can use the computer", async () => {
+  const server = await serve(), share = { paused: vi.fn((account: string, others: boolean) => account === "ada" && others ? { resetIn: 5_000 } : null), wait: () => 0, sent: vi.fn(), heard: vi.fn(), save: vi.fn() };
+  let others = false;
+  const line = { relayed: true, others: () => others }, { app, previews } = world({ share: share as unknown as PreviewShare }), a = app("ada", line), again = app("ada", line), b = app("ben", line);
+  const mine = [a.open(server.port), again.open(server.port)], theirs = b.open(server.port);
+  await Promise.all([a.opened(mine[0]!), again.opened(mine[1]!), b.opened(theirs)]);
+  previews.pause();
+  expect(previews.connections.size).toBe(3);
+  others = true;
+  previews.pause();
+  await vi.waitFor(() => expect([a, again].map(({ said }) => said.at(-1))).toEqual([mine[0], mine[1]].map(id => ({ kind: "cut", id, reason: "paused", resetIn: 5_000 }))));
+  b.data(theirs, "goes on");
+  await vi.waitFor(() => expect(server.text()).toBe("goes on"));
+  expect(b.kinds(theirs)).toEqual(["opened"]);
+  expect(share.heard.mock.calls.map(([, account]) => account)).toEqual(["ada", "ada", "ben", "ben"]);
+  expect(new Set(share.sent.mock.calls.map(([, account]) => account))).toEqual(new Set(["ada", "ben"]));
+});
+
+it("shares a full line by person, not by how many lines somebody has", async () => {
+  const large = await serve(socket => socket.end(randomBytes(2 * 1024 * 1024))), { app } = world();
+  // Everybody's way out: one frame at a time.
+  let free = true, order: string[] = [];
+  const line = (name: string) => ({ room: () => free, send: (parts: PreviewHostPart[]) => { if (parts.some(part => part.kind === "data")) { free = false; order.push(name); } } });
+  const lines = [app("ada", line("ada")), app("ada", line("ada")), app("ada", line("ada")), app("ben", line("ben"))];
+  for (const one of lines) for (let page = 0; page < 6; page++) one.open(large.port);
+  await vi.waitFor(() => expect(order).toHaveLength(1));
+  await pause(100);
+  order = [];
+  for (let turn = 0; turn < 8; turn++) { free = true; await vi.waitFor(() => expect(order).toHaveLength(turn + 1), { interval: 1 }); }
+  expect(order.filter(name => name === "ben")).toHaveLength(4);
+});
+
+it("lets other work through while it packs", async () => {
+  const text = Buffer.from(Array.from({ length: 60_000 }, (_, at) => `const v${at * 7919 % 9973}=f(${at});`).join("\n")), server = await serve(socket => socket.write(text)), { app } = world(), a = app();
+  a.state.room = false;
+  for (let id = 0; id < 60; id++) a.open(server.port);
+  await pause(400);
+  // All of it waits, and is packed at one go otherwise.
+  let longest = 0, last = performance.now(), looking = true;
+  const look = () => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; if (looking) setImmediate(look); };
+  a.state.room = true;
+  look();
+  await vi.waitFor(() => expect(a.said.filter(part => part.kind === "data").length).toBeGreaterThanOrEqual(60), { timeout: 5_000 });
+  looking = false;
+  expect(longest).toBeLessThan(40);
+});
+
+it("forgets a line that closes while it is written to", async () => {
+  const server = await serve(socket => socket.end("hello")), { app, previews } = world(), lines = previews["channels"];
+  const a = app("ada", { send: () => a.channel.close() }), b = app("ben");
+  a.open(server.port);
+  const id = b.open(server.port);
+  await vi.waitFor(() => expect(b.kinds(id).at(-1)).toBe("end"));
+  await vi.waitFor(() => expect(lines.size).toBe(1));
+  await pause(30);
+  expect([lines.size, previews.connections.size]).toEqual([1, 1]);
+});
+
 it("lets no words pile up for an app that doesn't listen", async () => {
   const { app } = world(), a = app("ada", { who: () => ({ reason: "no-workspace" }) });
   a.state.room = false;

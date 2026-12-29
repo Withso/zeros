@@ -22,7 +22,7 @@ it("leaves chats half of what the Relay takes a second, and most of what it take
 
 it("lets a burst through and then keeps to its pace, by messages and by bytes", () => {
   const { share, time } = world();
-  const burst = (bytes: number) => { let sent = 0; while (!share.wait() && sent < 1_000) { share.sent(bytes); sent++; } return sent; };
+  const burst = (bytes: number) => { let sent = 0; while (!share.wait() && sent < 1_000) { share.sent(bytes, "ada"); sent++; } return sent; };
   expect(burst(1_000)).toBe(PREVIEW_SHARE.messagesPerSecond);
   expect(share.wait()).toBe(40);
   time.tick += 40;
@@ -38,20 +38,40 @@ it("lets a burst through and then keeps to its pace, by messages and by bytes", 
 it("pauses pages once they had their part of the day, by messages or by bytes, until the next day begins", () => {
   for (const [bytes, times] of [[100, RELAY_ALLOWANCE.dailyMessages * PREVIEW_SHARE.pages], [2 ** 20, RELAY_ALLOWANCE.dailyBytes * PREVIEW_SHARE.pages / 2 ** 20]] as const) {
     const { share, time } = world();
-    for (let sent = 0; sent < times * 0.98; sent++) share.heard(bytes);
-    expect(share.paused()).toBeNull();
-    for (let sent = 0; sent < times / 50; sent++) share.heard(bytes);
-    expect(share.paused()).toEqual({ resetIn: DAY / 2 });
+    for (let sent = 0; sent < times * 0.98; sent++) share.heard(bytes, "ada");
+    expect(share.paused("ada", false)).toBeNull();
+    for (let sent = 0; sent < times / 50; sent++) share.heard(bytes, "ada");
+    expect(share.paused("ada", false)).toEqual({ resetIn: DAY / 2 });
     time.now += DAY / 2 - 1;
-    expect(share.paused()).toEqual({ resetIn: 1 });
+    expect(share.paused("ada", false)).toEqual({ resetIn: 1 });
     time.now += 1;
-    expect(share.paused()).toBeNull();
+    expect(share.paused("ada", false)).toBeNull();
+  }
+});
+
+it("leaves half of the pages' day to the others, where anybody else can use the computer", () => {
+  for (const [bytes, times] of [[100, RELAY_ALLOWANCE.dailyMessages * PREVIEW_SHARE.pages / 2], [2 ** 20, RELAY_ALLOWANCE.dailyBytes * PREVIEW_SHARE.pages / 2 / 2 ** 20]] as const) {
+    const w = world(), use = (account: string, part: number) => { for (let sent = 0; sent < times * part; sent++) w.share.heard(bytes, account); };
+    use("ada", 0.98);
+    expect(w.share.paused("ada", true)).toBeNull();
+    use("ada", 0.02);
+    // Where nobody else can, it is all theirs.
+    expect([w.share.paused("ada", true), w.share.paused("ada", false), w.share.paused("ben", true)]).toEqual([{ resetIn: DAY / 2 }, null, null]);
+    w.share.save();
+    expect([w.open().paused("ada", true), w.open().paused("ben", true)]).toEqual([{ resetIn: DAY / 2 }, null]);
+    use("ben", 0.5);
+    expect([w.share.paused("ben", true), w.share.paused("cem", true)]).toEqual([null, null]);
+    use("ben", 0.5);
+    // All of it is used, whoever asks.
+    expect(w.share.paused("cem", true)).toEqual({ resetIn: DAY / 2 });
+    w.time.now += DAY / 2;
+    expect([w.share.paused("ada", true), w.share.paused("cem", true)]).toEqual([null, null]);
   }
 });
 
 it("counts what confirms a page's bytes on the Relay with them", () => {
   const { share, time, file } = world();
-  for (let sent = 0; sent < 160; sent++) share.heard(65_536 / 2);
+  for (let sent = 0; sent < 160; sent++) share.heard(65_536 / 2, "ada");
   time.now += 60_000;
   share.save();
   const { pages } = JSON.parse(readFileSync(file, "utf8"));
@@ -64,31 +84,31 @@ it("stops pages before everything together reaches the day's end, and while the 
   const { share } = world();
   const all = RELAY_ALLOWANCE.dailyBytes * PREVIEW_SHARE.everything;
   for (let sent = 0; sent < all / 2 ** 20 - 1; sent++) share.everything(2 ** 20);
-  expect(share.paused()).toBeNull();
+  expect(share.paused("ada", false)).toBeNull();
   share.everything(2 ** 20); share.everything(2 ** 20);
-  expect(share.paused()).toEqual({ resetIn: DAY / 2 });
+  expect(share.paused("ada", false)).toEqual({ resetIn: DAY / 2 });
   const other = world().share;
   other.slow(true);
-  expect(other.paused()).toEqual({ resetIn: DAY / 2 });
+  expect(other.paused("ada", false)).toEqual({ resetIn: DAY / 2 });
   other.slow(true, true);
   // The month's end is nothing this computer knows.
-  expect(other.paused()).toEqual({});
+  expect(other.paused("ada", false)).toEqual({});
   other.slow(false);
-  expect(other.paused()).toBeNull();
+  expect(other.paused("ada", false)).toBeNull();
 });
 
 it("goes on counting after a restart, at most a minute behind", () => {
   const w = world();
-  for (let sent = 0; sent < 1_100; sent++) { w.share.heard(2 ** 20); w.share.everything(2 ** 20); }
-  expect(w.share.paused()).toEqual({ resetIn: DAY / 2 });
+  for (let sent = 0; sent < 1_100; sent++) { w.share.heard(2 ** 20, "ada"); w.share.everything(2 ** 20); }
+  expect(w.share.paused("ada", false)).toEqual({ resetIn: DAY / 2 });
   expect(existsSync(w.file)).toBe(false);
   w.share.save();
-  expect(w.open().paused()).toEqual({ resetIn: DAY / 2 });
+  expect(w.open().paused("ada", false)).toEqual({ resetIn: DAY / 2 });
   // Only what is new is written, and never a page's address or anybody's name.
   const text = readFileSync(w.file, "utf8");
-  expect(Object.keys(JSON.parse(text))).toEqual(["day", "pages", "everything"]);
+  expect(Object.keys(JSON.parse(text))).toEqual(["day", "pages", "people", "everything"]);
   w.time.now += DAY;
-  expect(w.open().paused()).toBeNull();
+  expect(w.open().paused("ada", false)).toBeNull();
 });
 
 it("begins at nothing with a file that it can't read, and never fails for want of one", () => {
@@ -96,12 +116,12 @@ it("begins at nothing with a file that it can't read, and never fails for want o
     const w = world(); w.share.save();
     writeFileSync(w.file, text, { mode: 0o600 });
     const share = w.open();
-    expect(share.paused(), text.slice(0, 20)).toBeNull();
-    share.heard(5); share.save();
+    expect(share.paused("ada", false), text.slice(0, 20)).toBeNull();
+    share.heard(5, "ada"); share.save();
     expect(JSON.parse(readFileSync(w.file, "utf8")).pages.messages, text.slice(0, 20)).toBeCloseTo(1, 3);
   }
   const w = world();
-  w.share.heard(1);
+  w.share.heard(1, "ada");
   chmodSync(w.root, 0o500);
   if (process.getuid?.() !== 0) expect(() => w.share.save()).not.toThrow();
   chmodSync(w.root, 0o700);

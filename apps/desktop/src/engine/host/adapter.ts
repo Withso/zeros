@@ -2925,7 +2925,7 @@ export class HostAdapter {
       return run.shell === "full" ? { account, binding } : { reason: "isolation-unavailable" };
     };
     const why = (workspaceId: string, otherwise: PreviewWord) => { const now = asks(workspaceId); return "reason" in now ? now.reason : otherwise; };
-    const channel = previews.open({ ...line, who: asks, right: async workspaceId => {
+    const channel = previews.open({ ...line, who: asks, others: account => access.others?.(account) ?? false, right: async workspaceId => {
       const now = asks(workspaceId);
       if ("reason" in now) return now;
       const scope = await this.scriptScope(session, workspaceTarget(now.binding), workspaceId, "run", true);
