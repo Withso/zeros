@@ -366,6 +366,20 @@ describe("Annotate session", () => {
     inPage.remove();
   });
 
+  it("opens the note that Esc closed when its part is clicked again, and not when its picture comes", () => {
+    const h2 = pick("#h2", 0);
+    picksNow([h2, pick("#p", 1)], "toggle");
+    type("Bigger ");
+    act(() => session.escape());
+    webview = { ...webview, picksMeta: { reason: "single", activeIndex: 0 }, selectedElements: [h2] };
+    draw();
+    expect([session.note?.open, noteText().trim(), itemIds().length, session.noteItems.length]).toEqual([true, "Bigger", 2, 2]);
+    act(() => session.escape());
+    webview = { ...webview, selectedElements: [{ ...h2, screenshot: SHOT }] };
+    draw();
+    expect(session.note?.open).toBe(false);
+  });
+
   describe("when the window goes without a word", () => {
     /** What the next window finds. */
     const kept = () => {
