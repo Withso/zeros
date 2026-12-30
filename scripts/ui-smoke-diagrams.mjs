@@ -206,6 +206,16 @@ export async function runDiagramsSmoke({ page, check, harnessBase }) {
   check("drawings that come in the middle of a flick move no text in view", late.code > 0 && still(late, 240) && await page.locator("[data-diagram] img").count() > 0, JSON.stringify(late));
   await page.unroute("**/diagram-frame.ts*", wait);
 
+  // The oldest of 40 are not drawn yet when somebody goes to one of them.
+  await open("?many=40");
+  await expect(last.getByRole("img")).toBeVisible(patient);
+  await page.getByRole("button", { name: "Jump to: Question 8", exact: true }).click({ force: true });
+  await expect(blocks.filter({ hasText: "Login page 8]" }).getByRole("img")).toHaveCount(1);
+  await page.waitForTimeout(1_000);
+  const target = await page.locator("[data-turn-key]").filter({ hasText: "Question 8" }).evaluate((turn) =>
+    turn.getBoundingClientRect().top - turn.closest(".zeros-agent-body").getBoundingClientRect().top);
+  check("a turn picked from the list comes to the top of the view, with its diagram drawn", target >= 0 && target < 30, `${target}px`);
+
   // A slow first drawing, for a block that crosses the top of the view.
   let arrive;
   const held = new Promise((resolve) => { arrive = resolve; });

@@ -221,7 +221,9 @@ async function picture(code, variant, overrides) {
   // A half see-through label would let its line run through the words, and the
   // lines of a plan would take the colour of text.
   style.textContent = face + "*{animation:none!important}.edgeLabel rect{opacity:1!important}" +
-    ".grid .tick{opacity:1!important}.grid .tick line{stroke:" + hex(colors.border1) + "}";
+    ".grid .tick{opacity:1!important}.grid .tick line{stroke:" + hex(colors.border1) + "}" +
+    // The events of a timeline are brightened, which makes a tint on white white.
+    (variant === "light" ? ".eventWrapper{filter:none!important}" : "");
   drawing.prepend(style);
   mend(drawing);
   readable(drawing, colors);

@@ -29,6 +29,7 @@ vi.mock("../../../shared/theme/use-theme-variant", () => ({ useThemeVariant: () 
 
 const { MarkdownCodeBlock } = await import("../renderers/markdown-code-block");
 const { watchReader } = await import("../renderers/reader-place");
+const { beginChatScrollNavigation } = await import("../chat-scroll-navigation");
 
 const CODE = "flowchart TD\n  A[Login page] --> B[Callback]";
 const DIAGRAM: Diagram = { width: 300, height: 200, name: "Sign-in" };
@@ -382,6 +383,57 @@ it("waits in a part of a chat that came into the page later, also without a whee
   await drawn();
   await later(2_000);
   expect(picture()).toBeNull();
+});
+
+it.each([
+  ["to something above it", "above", {}, true], ["to a turn it is in", "around", {}, true],
+  ["to something below it, which would move", "below", {}, false],
+  ["to something above it that is gone", "gone", {}, false],
+  ["and a scroll", "above", { scrolls: true }, false], ["and time to read", "above", { reads: true }, false],
+  ["and a move to nothing in particular", "above", { moves: true }, false],
+])("after a jump %s, a late drawing takes its place at once or waits", async (_what, where, { scrolls, reads, moves }: { scrolls?: boolean; reads?: boolean; moves?: boolean }, changes) => {
+  vi.useFakeTimers();
+  host.dataset.followsTail = "false";
+  const turn = document.body.appendChild(document.createElement("div"));
+  turn.append(host);
+  watchReader(host);
+  await later(4_000);
+  await render();
+  inScroller(200);
+  await near();
+  const text = document.createElement("p");
+  if (where === "above") host.prepend(text);
+  if (where === "below") host.append(text);
+  host.dispatchEvent(new Event("wheel"));
+  beginChatScrollNavigation(host, { to: where === "around" ? turn : text });
+  // The jump scrolls by itself: that is nobody's reading.
+  host.dispatchEvent(new Event("scroll"));
+  if (scrolls) host.dispatchEvent(new Event("wheel"));
+  if (moves) beginChatScrollNavigation(host);
+  if (reads) await later(2_000);
+  await drawn();
+  await later();
+  expect(!!picture()).toBe(changes);
+  document.body.append(host);
+  turn.remove();
+});
+
+it("counts from when the block came into the page, which a jump brings in", async () => {
+  vi.useFakeTimers();
+  host.dataset.followsTail = "false";
+  watchReader(host);
+  await later(4_000);
+  const text = document.body.appendChild(document.createElement("p"));
+  document.body.append(host);
+  beginChatScrollNavigation(host, { to: text });
+  await later(600);
+  await render();
+  inScroller(200);
+  await near();
+  await later(1_200);
+  await drawn();
+  expect(picture()).not.toBeNull();
+  text.remove();
 });
 
 it("opens large with zoom and closes with Escape", async () => {

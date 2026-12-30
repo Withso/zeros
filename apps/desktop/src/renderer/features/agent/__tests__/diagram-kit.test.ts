@@ -7,7 +7,7 @@ import { defaults } from "../../../shared/visualize/html";
 
 const looks = ["dark", "light"] as const;
 type Look = typeof looks[number];
-interface Text { words: string; best: number; worst: number }
+interface Text { words: string; best: number; worst: number; ground: string }
 interface Seen {
   /** Null: it stays code. */
   texts: Text[] | null;
@@ -17,10 +17,13 @@ interface Seen {
 }
 
 let browser: Browser;
+/** Holds the frame that draws. */
 let page: Page;
+/** Shows a finished picture, to measure it. */
+let shown: Page;
 beforeAll(async () => {
   browser = await chromium.launch();
-  page = await browser.newPage();
+  [page, shown] = [await browser.newPage(), await browser.newPage()];
   await page.setContent(`<style>${defaults} body{margin:0}</style>`);
   await page.evaluate(async (html) => {
     const frame = document.createElement("iframe");
@@ -36,8 +39,21 @@ afterAll(() => browser.close());
 
 /** Draws the code and measures each text against what is really behind it, in
  * six parts from left to right. */
-function look(code: string, variant: Look, parts = ""): Promise<Seen> {
-  return page.evaluate(async ([code, variant, parts]) => {
+async function look(code: string, variant: Look, parts = ""): Promise<Seen> {
+  const { svg, width, height } = await page.evaluate(([code, variant]) => {
+    const frame = document.querySelector("iframe")!.contentWindow!;
+    return new Promise<{ svg?: string; width: number; height: number }>((resolve) => {
+      const receive = ({ source, data }: MessageEvent) => {
+        if (source !== frame) return;
+        window.removeEventListener("message", receive);
+        resolve(data);
+      };
+      window.addEventListener("message", receive);
+      frame.postMessage({ id: 1, code, variant }, "*");
+    });
+  }, [code, variant] as const);
+  await shown.setContent(`<style>${defaults} body{margin:0}</style>${svg ?? ""}`);
+  return shown.evaluate(async ([svg, width, height, variant, parts]) => {
     document.documentElement.dataset.theme = variant;
     const css = getComputedStyle(document.documentElement);
     const canvas = new OffscreenCanvas(1, 1).getContext("2d")!;
@@ -47,11 +63,6 @@ function look(code: string, variant: Look, parts = ""): Promise<Seen> {
       return [...canvas.getImageData(0, 0, 1, 1).data];
     };
     const tokens = Object.fromEntries(["bg1", "bg2", "border1", "accent-text", "violet-text"].map((name) => [name, String(channels(css.getPropertyValue("--" + name)))]));
-    const frame = document.querySelector("iframe")!.contentWindow!;
-    const answer = new Promise<{ svg?: string; width: number; height: number }>((resolve) =>
-      window.addEventListener("message", ({ data }) => resolve(data), { once: true }));
-    frame.postMessage({ id: 1, code, variant }, "*");
-    const { svg, width, height } = await answer;
     if (!svg) return { texts: null, parts: [], tokens };
 
     const light = ([r, g, b]: ArrayLike<number> & Iterable<number>) => [0.2126 * r, 0.7152 * g, 0.0722 * b].reduce((sum, part, index) => {
@@ -70,33 +81,31 @@ function look(code: string, variant: Look, parts = ""): Promise<Seen> {
       context.drawImage(image, 0, 0, width * scale, height * scale);
       return context;
     };
-    const shown = await paint(svg);
+    const whole = await paint(svg);
     const bare = await paint(svg.replace("</svg>", "<style>text,text *{visibility:hidden!important}</style></svg>"));
-    const holder = document.createElement("div");
-    holder.innerHTML = svg;
-    document.body.prepend(holder);
-    const origin = holder.querySelector("svg")!.getBoundingClientRect();
-    const texts = [...holder.querySelectorAll("text")]
+    const drawing = document.querySelector("svg")!;
+    const origin = drawing.getBoundingClientRect();
+    const texts = [...drawing.querySelectorAll("text")]
       // The library hides some of its texts itself.
       .filter((text) => text.textContent!.trim() && text.getBoundingClientRect().width).map((text) => {
       const box = text.getBoundingClientRect();
       const columns = Array.from({ length: 6 }, (_, column) => {
         const area = [(box.left - origin.left + box.width * column / 6) * scale, (box.top - origin.top) * scale,
           Math.max(2, box.width / 6 * scale), Math.max(2, box.height * scale)].map(Math.floor) as [number, number, number, number];
-        const [a, b] = [shown.getImageData(...area).data, bare.getImageData(...area).data];
+        const [a, b] = [whole.getImageData(...area).data, bare.getImageData(...area).data];
         let best = 1;
         for (let at = 0; at < a.length; at += 4) best = Math.max(best, contrast(light(a.subarray(at, at + 3)), light(b.subarray(at, at + 3))));
         return best;
       });
-      return { words: text.textContent!.trim(), best: Math.max(...columns), worst: Math.min(...columns) };
+      const middle = [(box.left - origin.left + box.width / 2) * scale, (box.top - origin.top + box.height / 2) * scale].map(Math.floor) as [number, number];
+      return { words: text.textContent!.trim(), best: Math.max(...columns), worst: Math.min(...columns), ground: String([...bare.getImageData(...middle, 1, 1).data]) };
     });
-    const found = parts ? [...holder.querySelectorAll(parts)].map((node) => {
+    const found = parts ? [...drawing.querySelectorAll(parts)].map((node) => {
       const { fill, stroke } = getComputedStyle(node);
       return { color: String(channels(node.localName === "line" ? stroke : fill)) };
     }) : [];
-    holder.remove();
     return { texts, parts: found, tokens };
-  }, [code, variant, parts] as const);
+  }, [svg, width, height, variant, parts] as const);
 }
 
 function contrast(...colors: string[]): number {
@@ -107,7 +116,7 @@ function contrast(...colors: string[]): number {
 }
 
 /** Texts that cannot be read, or only in part. */
-const unreadable = ({ texts }: Seen) => (texts ?? [{ words: "stayed code", best: 0, worst: 0 }])
+const unreadable = ({ texts }: Seen) => (texts ?? [{ words: "stayed code", best: 0, worst: 0, ground: "" }])
   .filter(({ words, best, worst }) => best < 3.2 || (words.length > 8 && worst < 1.8));
 
 const plan = `gantt
@@ -155,6 +164,13 @@ describe.each(looks)("a diagram in %s", (variant) => {
   it("gives the people of a journey the app's colours", async () => {
     const { parts, tokens } = await look("journey\ntitle Day\nsection Work\nTea: 5: Me\nCode: 2: Me, Cat", variant, "circle[class^='actor-']");
     expect(new Set(parts.map(({ color }) => color))).toEqual(new Set([tokens["accent-text"], tokens["violet-text"]]));
+  });
+
+  it("shows the boxes of a timeline on the page", async () => {
+    const { texts, tokens } = await look("timeline\ntitle History\n2024 : Start\n2025 : Beta : Alpha", variant);
+    const boxes = texts!.filter(({ words }) => words !== "History");
+    expect(boxes.map(({ words }) => words)).toEqual(expect.arrayContaining(["2024", "Start", "Beta", "Alpha"]));
+    for (const { words, ground } of boxes) expect(contrast(ground, tokens.bg1), words).toBeGreaterThan(1.15);
   });
 
   it("keeps words readable that reach over two grounds", async () => {

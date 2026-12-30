@@ -490,7 +490,7 @@ export class ChatFind {
       if (frame === 0) this.repaint();
       await nextFrame();
       // A match near the end of the chat must not start following the agent.
-      if (moved && this.settling && isCurrent()) beginChatScrollNavigation(scroller);
+      if (moved && this.settling && isCurrent()) beginChatScrollNavigation(scroller, { to: range.startContainer });
     }
     if (isCurrent()) this.repaint();
   }
