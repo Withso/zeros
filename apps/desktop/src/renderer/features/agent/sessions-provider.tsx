@@ -9,7 +9,7 @@ import { backfillLocalPromptTranscript, checkPromptTurn, LocalPromptRecoveryErro
 
 import { queuedMessagesInSendOrder, QueueHolds, SendQueue, type QueuePauseReason } from "./send-queue";
 import { withoutQueueSkillMetadata } from "./composer-editor/segments";
-import { localQueueJournal, localQueuedPrompt, restoredLocalQueue, type SteeringAttempt } from "./local-queue-journal";
+import { localQueueJournal, localQueuedPrompt, restoredLocalQueue, type LocalQueueSnapshot, type SteeringAttempt } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 import { askForNotifications } from "../../platform/notify-ask";
@@ -1490,8 +1490,8 @@ export function AgentSessionsProvider({
   }), [cloudPrompts, handOverToCloud]);
 
   const pauseQueue = useCallback(
-    (chatId: string, reason: QueuePauseReason) => {
-      sendQueueRef.current.pause(chatId, reason);
+    (chatId: string, reason: QueuePauseReason, failedSend?: symbol) => {
+      sendQueueRef.current.pause(chatId, reason, failedSend);
       const slot = getStore().sessions[chatId];
       if (slot && (!slot.queuePaused || slot.queuePauseReason !== reason))
         getStore().patchSession(chatId, { queuePaused: true, queuePauseReason: reason });
@@ -1515,6 +1515,9 @@ export function AgentSessionsProvider({
   // it leaves the queue for dispatch: a claim only guards edits and double
   // sends, it is not delivery. Steered sends are already with the agent.
   const localQueueReadRef = useRef(new Set<string>());
+  // Until the early sends leave, the journal contains the live queue followed
+  // by this saved tail. Only the live entries are eligible for dispatch.
+  const deferredLocalQueuesRef = useRef(new Map<string, LocalQueueSnapshot>());
   const localQueueSavesRef = useRef(new Set<string>());
   // A remote session is never a Local queue owner: its queued prompt content
   // must not reach the Local journal, including behind an ordinary chat id.
@@ -1525,10 +1528,11 @@ export function AgentSessionsProvider({
   pauseFailedQueueRef.current = (chatId) => {
     const queue = sendQueueRef.current;
     if (queue.get(chatId)?.length && !queue.isPaused(chatId) && isLocalQueueChat(chatId))
-      pauseQueue(chatId, "turn-failed");
+      pauseQueue(chatId, "turn-failed", sendingChatsRef.current.get(chatId));
   };
   const saveLocalQueue = useCallback((chatId: string) => {
-    if (!localQueueReadRef.current.has(chatId) || !isLocalQueueChat(chatId)) return;
+    const deferred = deferredLocalQueuesRef.current.get(chatId);
+    if ((!deferred && !localQueueReadRef.current.has(chatId)) || !isLocalQueueChat(chatId)) return;
     const queue = sendQueueRef.current;
     const messages = getStore().sessions[chatId]?.messages ?? [];
     // A turn that ends late must not save the queue of a deleted chat again.
@@ -1536,8 +1540,9 @@ export function AgentSessionsProvider({
     const entries = (deleted ? [] : queue.get(chatId) ?? [])
       .filter(entry => !entry.cloud && (!entry.steerRequest || entry.steerRequest.agentId === "codex"))
       .map(entry => localQueuedPrompt(entry, messages));
+    if (deferred && !deleted) entries.push(...deferred.entries);
     // A restored attempt reads its receipt again before deciding whether it is still uncertain.
-    const reason = queue.pauseReason(chatId);
+    const reason = queue.pauseReason(chatId) ?? deferred?.pauseReason;
     void localQueueJournal().write(chatId, entries, reason === "unconfirmed" ? "reload" : reason).catch(() => { /* The in-memory queue still sends; only restart recovery is lost. */ });
   }, [getStore, isLocalQueueChat]);
   const settleQueuedEditRef = useRef<(chatId: string) => void>(() => {});
@@ -1556,9 +1561,9 @@ export function AgentSessionsProvider({
       localQueueSavesRef.current.add(chatId);
       queueMicrotask(() => {
         localQueueSavesRef.current.delete(chatId);
+        saveLocalQueue(chatId);
         if (!localQueueReadRef.current.has(chatId) && (!queue.get(chatId)?.length || queue.isPaused(chatId)) && isLocalQueueChat(chatId))
           void restoreLocalQueueRef.current(chatId);
-        else saveLocalQueue(chatId);
         settleQueuedEditRef.current(chatId);
       });
     };
@@ -1572,7 +1577,7 @@ export function AgentSessionsProvider({
     const waiting = (queue.get(chatId) ?? []).filter(entry => (!entry.steerRequest || entry.steerRequest.agentId === "codex") && !queue.isSending(chatId, entry.bubbleId));
     const { bubbles } = restoredLocalQueue(chatId, waiting.map(entry => localQueuedPrompt(entry, slot.messages)), new Set(slot.messages.map(message => message.id)));
     if (bubbles.length) getStore().patchSession(chatId, { messages: [...slot.messages, ...bubbles],
-      queuePaused: queue.isPaused(chatId), queuePauseReason: queue.pauseReason(chatId),
+      ...queue.pauseState(chatId),
       ...(isCloudWorkspace(slot.cwd) ? { transcriptState: slot.transcriptState,
         transcriptPresentation: slot.transcriptPresentation, transcriptDirty: slot.transcriptDirty } : {}) });
   }, [getStore]);
@@ -1581,15 +1586,24 @@ export function AgentSessionsProvider({
    * chooses Send now. A queue that was still flowing reads as paused by the reload. */
   const restoreLocalQueue = useCallback(async (chatId: string) => {
     if (localQueueReadRef.current.has(chatId) || !isLocalQueueChat(chatId)) return showWaiting(chatId);
-    let saved: Awaited<ReturnType<ReturnType<typeof localQueueJournal>["read"]>> = { entries: [] };
-    try { saved = await localQueueJournal().read(chatId); } catch { return; }
-    if (localQueueReadRef.current.has(chatId) || !isLocalQueueChat(chatId)) return;
+    const deferred = deferredLocalQueuesRef.current.get(chatId);
+    let saved: LocalQueueSnapshot;
+    try { saved = deferred ?? await localQueueJournal().read(chatId); } catch { return; }
+    if (localQueueReadRef.current.has(chatId) || !isLocalQueueChat(chatId) ||
+        deferred !== deferredLocalQueuesRef.current.get(chatId)) return;
     const slot = getStore().sessions[chatId];
     if (!slot || slot.transcriptState !== "resident") return;
     const queued = sendQueueRef.current.get(chatId) ?? [];
-    // A pause applies to the whole FIFO. Let sends over the cached transcript
-    // leave first. The queue change retries this read on dispatch or Stop.
-    if (saved.entries.length && queued.length && !sendQueueRef.current.isPaused(chatId)) return;
+    // Pausing now would also pause the new sends. Hold back only the old
+    // entries, but persist both in case the window closes again.
+    if (saved.entries.length && queued.length && !sendQueueRef.current.isPaused(chatId)) {
+      if (!deferred) {
+        deferredLocalQueuesRef.current.set(chatId, saved);
+        saveLocalQueue(chatId);
+      }
+      return;
+    }
+    deferredLocalQueuesRef.current.delete(chatId);
     localQueueReadRef.current.add(chatId);
     queueMicrotask(() => settleQueuedEditRef.current(chatId));
     const known = new Set([...queued.map(entry => entry.bubbleId), ...slot.messages.map(message => message.id)]);
@@ -1608,6 +1622,7 @@ export function AgentSessionsProvider({
    * they were never read back this session. Closing one keeps those. */
   const discardLocalQueue = useCallback((chatId: string) => {
     if (parseCloudScopedId(chatId) || isRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
+    deferredLocalQueuesRef.current.delete(chatId);
     localQueueReadRef.current.add(chatId);
     queueMicrotask(() => settleQueuedEditRef.current(chatId));
     void localQueueJournal().write(chatId, []).catch(() => { /* Nothing else to undo. */ });
@@ -2284,6 +2299,7 @@ export function AgentSessionsProvider({
           transcriptDirty: existing?.transcriptDirty ?? false,
           hasTranscript: existing?.hasTranscript ?? false,
           messages: existing?.messages ?? [],
+          ...(!isCloudWorkspace(resolvedCwd) && sendQueueRef.current.pauseState(chatId)),
           ...(existing?.cloudSendWait ? { cloudSendWait: existing.cloudSendWait } : {}),
           // Keep the context-gauge reading across a same-agent rebuild; the next settled
           // turn overwrites it. Another agent's numbers never carry.
@@ -2789,10 +2805,13 @@ export function AgentSessionsProvider({
       // ahead of the history it follows.
       const awaitingTranscript = !flushBubbleId && !cloudSend &&
         acceptsProvisionalLocalSend(chatId, getStore().sessions[chatId]);
+      const resumingLocal = resumingQueue && !cloudSend;
       const queueFacts = {
-        hasLocalSend: sendingChatsRef.current.has(chatId),
+        // A stopped attachment refresh may still own the dispatch claim.
+        hasLocalSend: sendingChatsRef.current.has(chatId) || (resumingLocal && sendQueueRef.current.isSending(chatId)),
         hasQueuedSends: !replacementId && !resumingQueue && (sendQueueRef.current.get(chatId)?.length ?? 0) > 0,
-        queueHeld: queueHeldRef.current.has(chatId),
+        // An edit holds its own row, behind the send that resumes the queue.
+        queueHeld: queueHeldRef.current.has(chatId, resumingLocal ? "restart" : undefined),
         flushing: !!flushBubbleId,
       };
       // A turn is in flight or earlier sends are still queued: queue this send in
@@ -2902,11 +2921,7 @@ export function AgentSessionsProvider({
           if (!flushBubbleId) {
             const presentation = replacementId ? "active-turn" : cloudSend ? "follow-up" : queuedPromptPresentation({
               reason: "admission",
-              hasLocalSend: sendingChatsRef.current.has(chatId),
-              hasQueuedSends:
-                !resumingQueue && (sendQueueRef.current.get(chatId)?.length ?? 0) > 0,
-              queueHeld: queueHeldRef.current.has(chatId),
-              flushing: false,
+              ...queueFacts,
             });
             // Same shape as the queue branch above; a flush already has its
             // placeholder in the transcript store, so it is reused untouched.
@@ -3487,6 +3502,9 @@ export function AgentSessionsProvider({
               // Mode application can await while another client starts work.
               // The original send must not dispatch over that successor.
               if (!ownsPromptTurn() || stoppedByUser()) return Promise.reject(new DOMException("Prompt turn superseded", "AbortError"));
+              // A native failure can arrive before the RPC tells us the same
+              // send can recover. Never release a Stop or a restored pause.
+              if (promptRetryCount && sendQueueRef.current.pausedBy(chatId, sendOwner)) resumeQueue(chatId);
               backgroundReleasedAfterDispatch = false;
               if (localRoute) {
                 promptBackgroundIdleRef.current.set(chatId, backgroundIdle);
@@ -6664,6 +6682,7 @@ export function AgentSessionsProvider({
         transcriptDirty: existing?.transcriptDirty ?? false,
         hasTranscript: existing?.hasTranscript ?? false,
         messages: existing?.messages ?? [],
+        ...(!isCloudWorkspace(resolvedCwd) && sendQueueRef.current.pauseState(chatId)),
         ...(existing?.cloudSendWait ? { cloudSendWait: existing.cloudSendWait } : {}),
       });
       // Share loadSession with an Enter pressed during the warming window.
@@ -7309,6 +7328,7 @@ export function AgentSessionsProvider({
         sendQueueRef.current.delete(chatId);
         // Before its queue is read back after a restart nobody knows what waits in it: that comes back with the chat.
         if (localQueueReadRef.current.has(chatId)) discardLocalQueueRef.current(chatId);
+        else deferredLocalQueuesRef.current.delete(chatId);
         queueHeldRef.current.delete(chatId);
         flushBubbleRef.current.delete(chatId);
         authPromptsRef.current.delete(chatId);

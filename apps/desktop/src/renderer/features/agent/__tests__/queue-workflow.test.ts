@@ -150,6 +150,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     localQueuedPrompt,
     restoredLocalQueue,
     parseCloudScopedId: () => null,
+    deferredLocalQueuesRef: { current: new Map() },
     localQueueReadRef: { current: new Set<string>() },
     settleQueuedEditRef: { current: vi.fn() },
     ...lifecycle,
@@ -1511,17 +1512,44 @@ describe.each(["/personal/repo", "/organization/repo"])("a send over a cached Lo
       transcriptState: "loading", transcriptPresentation: { source: "cache" },
       messages: [{ id: "A", kind: "text", role: "agent", text: "Earlier reply", createdAt: 1 }],
     });
+    Object.assign(h.context, { replayLocalQueues, localQueueSavesRef: { current: new Set() },
+      restoreLocalQueueRef: { current: h.actions.restoreLocalQueue } });
+    h.context.bridge.on = vi.fn();
+    h.context.followQueue();
     return h;
   };
+
+  it("saves an early follow-up alongside older work even while an adopted turn is running", async () => {
+    const journal = createMemoryLocalQueueJournal();
+    await journal.write("chat", [{ bubbleId: "old", createdAt: 1, text: "Older" }], "turn-failed");
+    const h = cached(journal);
+    h.store.sessions.chat.status = "streaming";
+    await h.actions.sendPrompt("chat", "First");
+    Object.assign(h.store.sessions.chat, { transcriptState: "resident", transcriptPresentation: null });
+    await h.actions.restoreLocalQueue("chat");
+    h.actions.drainAfterTranscript("chat");
+    await h.actions.sendPrompt("chat", "Second");
+    expect(h.sent).toEqual([]);
+    await vi.waitFor(async () => expect(await journal.read("chat")).toMatchObject({
+      entries: [{ text: "First" }, { text: "Second" }, { text: "Older" }], pauseReason: "turn-failed",
+    }));
+    const reopened = cached(journal);
+    Object.assign(reopened.store.sessions.chat, { transcriptState: "resident", transcriptPresentation: null });
+    await reopened.actions.restoreLocalQueue("chat");
+    expect(reopened.queue.get("chat")?.map(entry => entry.args[1])).toEqual(["First", "Second", "Older"]);
+    expect(reopened.queue.pauseReason("chat")).toBe("turn-failed");
+    await h.finish();
+    await vi.waitFor(async () => expect((await journal.read("chat")).entries.map(entry => entry.text)).toEqual(["Second", "Older"]));
+    await h.finish();
+    expect(h.sent.map(args => args[1])).toEqual(["First", "Second"]);
+    expect(h.queue.pauseReason("chat")).toBe("turn-failed");
+    await vi.waitFor(async () => expect((await journal.read("chat")).entries.map(entry => entry.text)).toEqual(["Older"]));
+  });
 
   it("dispatches two early sends in order before restoring a saved pause", async () => {
     const journal = createMemoryLocalQueueJournal();
     await journal.write("chat", [{ bubbleId: "old", createdAt: 1, text: "Older" }], "turn-failed");
     const h = cached(journal);
-    Object.assign(h.context, { replayLocalQueues, localQueueSavesRef: { current: new Set() },
-      restoreLocalQueueRef: { current: h.actions.restoreLocalQueue } });
-    h.context.bridge.on = vi.fn();
-    h.context.followQueue();
     await h.actions.sendPrompt("chat", "First");
     await h.actions.sendPrompt("chat", "Second");
     Object.assign(h.store.sessions.chat, { transcriptState: "resident", transcriptPresentation: null });

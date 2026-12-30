@@ -545,6 +545,14 @@ RuntimeClient.prototype.request = async function <
     }));
   }
   if (queueFixture && request.type === "AGENT_STEER") {
+    // Navigation can leave the last Codex receipt in the queue journal. Like
+    // the engine, answer a lookup without asking for another delivery.
+    const steer = message as Partial<Extract<BridgeMessage, { type: "AGENT_STEER" }>>;
+    const receipt = `fixture:steer:${request.sessionId}:${steer.attemptId}`;
+    if (steer.receiptOnly) {
+      const outcome = sessionStorage.getItem(receipt) ?? "queued";
+      return { type: "AGENT_STEERED", sessionId: request.sessionId, outcome } as unknown as T;
+    }
     return new Promise<T>((resolve, reject) => {
       const timeoutMs = typeof options === "number" ? options : options?.timeoutMs ?? 5_000;
       const timer = timeoutMs > 0
@@ -553,6 +561,7 @@ RuntimeClient.prototype.request = async function <
       queueSteers.set(request.sessionId, (outcome) => {
         window.clearTimeout(timer);
         queueSteers.delete(request.sessionId);
+        if (request.agentId === "codex" && steer.attemptId) sessionStorage.setItem(receipt, outcome);
         resolve({ type: "AGENT_STEERED", sessionId: request.sessionId, outcome } as unknown as T);
       });
     });
