@@ -1023,6 +1023,13 @@ describe("a draft of an earlier start that comes late, while a waiting message i
     expect(kept()).toEqual([50, "plan.png", ["h2-48.png", "annotate-notes.txt"]]);
   });
 
+  it("keeps its own picture, also in front of as many texts as a message can have", async () => {
+    const { go, draft } = await late("", " and why?", Array.from({ length: 50 }, (_, index) => file(`${index + 1}.txt`, "text/plain")));
+    await go();
+    const names = draft()[1] as string[];
+    expect([names.length, names[0], names.at(-1)]).toEqual([50, "plan.png", "49.txt"]);
+  });
+
   it("keeps all of it when that message doesn't go", async () => {
     const { w, at, go, draft, shows } = await late();
     await go(false);

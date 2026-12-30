@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MessageFilesSchema, type MessageFile } from "../../../../../shared/remote-attachment-contract";
 import { RemoteChatDrafts, type RemoteDraft, type RemoteDraftAction } from "../remote-chat-drafts";
 import { RemoteRefusedError } from "../remote-unavailable";
 
@@ -146,6 +147,42 @@ it("saves what is written on, also when the look for an earlier draft's files ne
   fail(new Error("too late"));
   await drafts.load(CHAT);
   expect([drafts.get(CHAT), vi.getTimerCount()]).toEqual([all, 0]);
+});
+
+it("saves an earlier draft and what was written since, also when they have more files together than a message can have", async () => {
+  const file = (n: number, mimeType = "image/png") => ({ attachmentId: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`, name: `${n}`, mimeType, size: n });
+  const earlier = Array.from({ length: 45 }, (_, n) => file(n)), pasted = file(99, "text/plain");
+  // The first of the earlier ones stands in the box again.
+  const since = [earlier[0]!, ...Array.from({ length: 7 }, (_, n) => file(50 + n)), pasted];
+  let kept: { text: string | null; files?: readonly MessageFile[] } = { text: "from yesterday", files: earlier };
+  const open = () => new RemoteChatDrafts(async (_chat, action) => {
+    // Main takes no more, and none twice.
+    if (action.do === "keep-draft") kept = { text: action.text, files: MessageFilesSchema.parse(action.files) };
+    return kept;
+  });
+  const drafts = open();
+  drafts.set(CHAT, "typed since", since);
+  await drafts.load(CHAT);
+  // The box shows all of them, and what is left out is up to the person.
+  expect(drafts.get(CHAT)).toEqual({ text: "from yesterday\n\ntyped since", files: [...earlier.slice(1), ...since] });
+  await vi.advanceTimersByTimeAsync(500);
+  // Of the new ones the last pictures wait for that, and never the words.
+  expect(kept).toEqual({ text: "from yesterday\n\ntyped since", files: [...earlier, ...since.slice(1, 5), pasted] });
+  const again = open();
+  await again.load(CHAT);
+  expect(again.get(CHAT)).toEqual(kept);
+  // From then on the box says what is kept.
+  drafts.set(CHAT, "typed since", [pasted]);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(kept).toEqual({ text: "typed since", files: [pasted] });
+
+  // Where the earlier one alone has as many, it loses none, whatever came since.
+  const all = [...earlier, ...Array.from({ length: 5 }, (_, n) => file(60 + n))];
+  kept = { text: "from yesterday", files: all };
+  const third = open();
+  third.set(CHAT, "typed since", [pasted]);
+  await vi.advanceTimersByTimeAsync(500);
+  expect([third.get(CHAT)?.files, kept]).toEqual([[...all, pasted], { text: "from yesterday\n\ntyped since", files: all }]);
 });
 
 it("still reads for the next one when the one before couldn't be read", async () => {
