@@ -38,6 +38,7 @@ import {
   sanitizePickerPinEvent,
   sanitizePickerPinRect,
   sanitizePickerPinsStatus,
+  type PickerPinStatus,
   sanitizePickerRegionDrag,
   sanitizePickerRegionKey,
   sanitizePickerScroll,
@@ -183,7 +184,7 @@ export interface PagePickerOptions {
   /** The pointer entered (`id`) or left (null) a pin, or clicked one. */
   onPinEvent?: (event: AnnotatePinEvent) => void;
   /** Which pins the page can find. */
-  onPinsStatus?: (pins: Array<{ id: string; found: boolean }>) => void;
+  onPinsStatus?: (pins: PickerPinStatus[]) => void;
   /** A drag on the page drawing a region box, or its end. */
   onRegionDrag?: (drag: PickerRegionDrag) => void;
   /** The page scrolled (Annotate draws regions in page coordinates). */
@@ -241,6 +242,8 @@ export interface AnnotatePinSpec {
   targets: Array<{ selector: string; tag: string; text: string; around?: string }>;
   /** A region's box in page document CSS px, for a note without elements. */
   rect?: { x: number; y: number; width: number; height: number };
+  /** Only asked for: the page draws nothing. */
+  quiet?: true;
 }
 
 export interface ForkSnapshotRequestResult {
@@ -1418,6 +1421,7 @@ export function usePagePicker(
    *  design mode (the picker re-injects dormant on every load). */
   const pageLoaded = () => {
     soughtRef.current = null;
+    latePinsRef.current.pins = null;
     setSelectedElements([]);
     setPicksMeta({ reason: "reset", activeIndex: -1 });
     setPageSpaceHeld(false);
@@ -1427,6 +1431,9 @@ export function usePagePicker(
   const toggleGateRef = useRef(createPickerToggleGate());
   const selectionLimiterRef = useRef(createPickerRateLimiter());
   const picksLimiterRef = useRef(createPickerRateLimiter());
+  const pinsLimiterRef = useRef(createPickerRateLimiter());
+  const latePinsRef = useRef<{ pins: PickerPinStatus[] | null; timer?: number }>({ pins: null });
+  useEffect(() => () => window.clearTimeout(latePinsRef.current.timer), []);
   const tabActiveRef = useRef(opts.active !== false);
   tabActiveRef.current = opts.active !== false;
 
@@ -1545,8 +1552,19 @@ export function usePagePicker(
         if (!designModeActiveRef.current) return;
         const pins = sanitizePickerPinsStatus(msg);
         if (!pins) return;
-        const known = new Set(pinsRef.current.map((pin) => pin.id));
-        onPinsStatusRef.current?.(pins.filter((pin) => known.has(pin.id)));
+        const tell = (said: PickerPinStatus[]) => {
+          const known = new Set(pinsRef.current.map((pin) => pin.id));
+          onPinsStatusRef.current?.(said.filter((pin) => known.has(pin.id)));
+        };
+        const free = pinsLimiterRef.current(performance.now());
+        // The page says a thing once, so its last word counts even when it says too much.
+        latePinsRef.current.pins = free ? null : pins;
+        if (free) return tell(pins);
+        latePinsRef.current.timer ??= window.setTimeout(() => {
+          const { pins: late } = latePinsRef.current;
+          latePinsRef.current = { pins: null };
+          if (late) tell(late);
+        }, 1_000);
         return;
       }
       if (op === "exited") {
@@ -1655,6 +1673,7 @@ export function usePagePicker(
         const next = reusePickerScreenshots(
           selectedElementsRef.current,
           update.picks,
+          update.reason === "resolved",
         );
         setSelectedElements(next);
         setPicksMeta({ reason: update.reason, activeIndex: update.activeIndex });

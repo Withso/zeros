@@ -323,14 +323,36 @@ export function annotatePromptText(
     .trim();
 }
 
+/** Where the page says that elements stand now, by item id. Null: gone. */
+export type AnnotatePlaces = ReadonlyMap<string, string | null>;
+
+/** The items at those places. One that is gone keeps what was clicked. The same list when nothing moved. */
+export function annotateItemsAt<T extends readonly AnnotateItem[]>(items: T, places: AnnotatePlaces): T {
+  let moved = false;
+  const next = items.map((item) => {
+    const place = item.kind === "element" ? places.get(item.id) : undefined;
+    if (item.kind !== "element" || place === undefined) return item;
+    if (place === null ? item.missing : !item.missing && place === item.selector) return item;
+    moved = true;
+    const { missing: _was, ...rest } = item;
+    return place === null ? { ...rest, missing: true } : { ...rest, selector: place };
+  });
+  return moved ? (next as unknown as T) : items;
+}
+
+export function annotateElementsOf(items: readonly AnnotateItem[]): AnnotateElementItem[] {
+  return items.filter((item): item is AnnotateElementItem => item.kind === "element");
+}
+
+export function annotatePinTargets(elements: readonly AnnotateElementItem[]): AnnotatePinSpec["targets"] {
+  return elements.map(({ selector, tag, text, around }) => ({ selector, tag, text, ...(around !== undefined ? { around } : {}) }));
+}
+
 /** What the page draws for a saved note: a pin on its elements, or for a
  * region note on the region. */
 export function annotatePinSpec(note: AnnotateNote): AnnotatePinSpec | null {
   const items = noteItemsInOrder(note.segments, note.items);
-  const targets = items
-    .filter((item): item is AnnotateElementItem => item.kind === "element")
-    .slice(0, 16)
-    .map(({ selector, tag, text, around }) => ({ selector, tag, text, ...(around !== undefined ? { around } : {}) }));
+  const targets = annotatePinTargets(annotateElementsOf(items));
   if (targets.length > 0) return { id: note.id, number: note.number, targets };
   const region = items.find((item): item is AnnotateRegionItem => item.kind === "region");
   return region

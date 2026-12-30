@@ -298,6 +298,58 @@ describe("Annotate session", () => {
     expect(words()).toEqual(["Twice as large. First"]);
   });
 
+  describe("whose page changed since", () => {
+    const part = (id: string, selector: string, text: string) => ({ kind: "element" as const, id, colorIndex: 0, selector, tag: "button", componentName: null, text, hasShadowRoot: false, href: PAGE, rect: { x: 0, y: 0, width: 9, height: 9 } });
+    const save = (...items: ReturnType<typeof part>[]) => {
+      const saved = addAnnotateNote(SCOPE, { pageUrl: PAGE, segments: [{ type: "text", text: "Red " }, ...items.map(({ id }) => ({ type: "item" as const, itemId: id }))], items });
+      draw();
+      return saved.ok ? saved.note : null!;
+    };
+    const says = (id: string, places: Array<string | null>) => { act(() => session.onPinsStatus([{ id, found: places.some(Boolean), places }])); draw(); };
+    const lines = (text: string) => text.split("\n").filter((line) => /selector|text:|note:/.test(line)).map((line) => line.trim());
+
+    it("sends each part's place as it was found last, and no place for one that is gone", async () => {
+      const note = save(part("a", "li:nth-of-type(2) > button", "Buy"), part("b", "h2", "Cakes"));
+      says(note.id, ["li:nth-of-type(3) > button", null]);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["selector: li:nth-of-type(3) > button", "text: Buy", "text: Cakes", "note: no longer on the page"]);
+    });
+
+    it("names the place again once the part is back, and keeps what it knows for the next window", async () => {
+      const note = save(part("a", "h2", "Cakes"));
+      says(note.id, [null]);
+      expect(annotateNotesFor(SCOPE)[0].items[0]).toMatchObject({ selector: "h2", text: "Cakes", missing: true });
+      says(note.id, ["main > h2"]);
+      expect(annotateNotesFor(SCOPE)[0].items[0]).toEqual(part("a", "main > h2", "Cakes"));
+      const before = annotateNotesFor(SCOPE);
+      says(note.id, ["main > h2"]);
+      says(note.id, ["h1", "h2"]);
+      expect(annotateNotesFor(SCOPE)).toBe(before);
+    });
+
+    it("does the same for a saved note that is open, whose words changed", async () => {
+      const note = save(part("a", "li:nth-of-type(2) > button", "Buy"));
+      act(() => session.startEdit(note, null));
+      type("Dark ");
+      expect(vi.mocked(webview.setPins).mock.calls.at(-1)![0]).toEqual([{ id: "open", number: 1, quiet: true, targets: [{ selector: "li:nth-of-type(2) > button", tag: "button", text: "Buy" }] }]);
+      says("open", [null]);
+      await act(async () => { await Promise.resolve(); });
+      expect([noteText().trim(), session.missingNoteIds.has("open"), host.querySelectorAll("[data-annotate-pill] svg").length]).toEqual(["Dark Red", false, 1]);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["text: Buy", "note: no longer on the page"]);
+    });
+
+    it("does the same for a part of a new note that is no longer picked", async () => {
+      picksNow([{ ...pick("#h2", 0), text: "Cakes" }], "click");
+      type("Red ");
+      picksNow([{ ...pick("#p", 0), text: "Fresh" }], "click");
+      expect(vi.mocked(webview.setPins).mock.calls.at(-1)![0]).toMatchObject([{ id: "open", quiet: true, targets: [{ selector: "#h2", text: "Cakes" }] }]);
+      says("open", [null]);
+      act(() => session.submitNote());
+      expect(lines(await sent()).sort()).toEqual(["note: no longer on the page", "selector: #p", "text: Cakes", "text: Fresh"]);
+    });
+  });
+
   it("leaves the change open when no chat takes it", () => {
     change("Twice as large. ");
     useWorkspaceStore.setState({ activeChatId: null } as never);

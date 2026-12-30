@@ -14,12 +14,14 @@ import {
   ANNOTATE_NOTE_ITEMS_MAX,
   ANNOTATE_NOTE_TEXT_MAX,
   annotateColorIndex,
+  annotateItemsAt,
   WEB_PAGES,
   compactNote,
   type AnnotateDraft,
   type AnnotateItem,
   type AnnotateNote,
   type AnnotatePages,
+  type AnnotatePlaces,
   type AnnotateRect,
   type AnnotateRegionElement,
   type AnnotateSegment,
@@ -383,6 +385,22 @@ export function deleteAnnotateNote(scope: string, id: string, place = BROWSER_NO
       ? { ...value, notes: value.notes.filter((entry) => entry.id !== id) }
       : value,
   );
+}
+
+/** Notes learn where the page found their elements last, so that what is sent names no place where another one stands now. */
+export function keepAnnotatePlaces(scope: string, places: AnnotatePlaces, place = BROWSER_NOTES): void {
+  updateScope(place, scope, (value) => {
+    let moved = false;
+    const notes = value.notes.map((entry) => {
+      const change = edits.get(entry.id);
+      if (change) edits.set(entry.id, { ...change, items: annotateItemsAt(change.items, places) });
+      const items = annotateItemsAt(entry.items, places);
+      if (items === entry.items) return entry;
+      moved = true;
+      return { ...entry, items };
+    });
+    return moved ? { ...value, notes } : value;
+  });
 }
 
 /** The notes as the person sees them: one that is being changed counts as it stands in its note, in any tab. One with nothing

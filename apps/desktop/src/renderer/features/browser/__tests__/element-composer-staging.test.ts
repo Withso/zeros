@@ -91,7 +91,7 @@ describe("buildElementDetailsText", () => {
     );
   });
 
-  it("still sends an element the page no longer has, with a note", () => {
+  it("still sends an element the page no longer has, with a note and without a place", () => {
     expect(
       buildElementDetailsText(
         [element({ styles: undefined, missing: true, colorIndex: 2 })],
@@ -100,7 +100,6 @@ describe("buildElementDetailsText", () => {
       ),
     ).toBe(
       "Selected element: TaskApp (<li>)\n" +
-        "  selector: div#root > ul > li:nth-of-type(1)\n" +
         "  url: http://localhost:5173/\n" +
         "  note: no longer on the page",
     );

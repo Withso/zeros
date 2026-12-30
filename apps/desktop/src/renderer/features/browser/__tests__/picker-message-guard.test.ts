@@ -386,6 +386,9 @@ describe("Annotate pick fields and messages", () => {
       { id: "n1", found: true },
       { id: "n2", found: false },
     ]);
+    const at = (places: unknown) => sanitizePickerPinsStatus({ pins: [{ id: "n1", found: true, places }] });
+    expect(at(["li > b\n", null])).toEqual([{ id: "n1", found: true, places: ["li > b ", null] }]);
+    for (const places of ["li", [""], [4], ["x".repeat(8193)], Array(51).fill(null)]) expect(at(places)).toBeNull();
     expect(sanitizePickerPinsStatus({ pins: [{ id: "n1", found: "yes" }] })).toBeNull();
     expect(
       sanitizePickerPinsStatus({ pins: Array.from({ length: PICKER_PIN_MAX + 1 }, (_, i) => ({ id: `n${i}`, found: true })) }),

@@ -24,13 +24,17 @@ import { browserChatTitle, openChatFromBrowserCard } from "./browser-element-cha
 import { CHAT_UNAVAILABLE_COPY } from "./browser-notice-copy";
 import {
   ANNOTATE_NOTE_ITEMS_MAX,
+  annotateElementsOf,
   annotateId,
+  annotateItemsAt,
   annotatePinSpec,
+  annotatePinTargets,
   elementItemFromPick,
   noteItemsInOrder,
   reconcilePickIds,
   segmentItemIds,
   segmentsHaveText,
+  type AnnotateElementItem,
   type AnnotateItem,
   type AnnotateNote,
   type AnnotateRect,
@@ -66,6 +70,7 @@ import {
   openAnnotateEdit,
   annotateNotesFor,
   annotateScreenshot,
+  keepAnnotatePlaces,
   deleteAnnotateNote,
   rememberAnnotateScreenshot,
   restoreAnnotateNotes,
@@ -84,7 +89,7 @@ import {
   type AnnotateNoteForChat,
   type AnnotateRegionPicture,
 } from "./annotate-composer-staging";
-import type { PickerRegionDrag, PickerRegionKey } from "./picker-message-guard";
+import type { PickerPinStatus, PickerRegionDrag, PickerRegionKey } from "./picker-message-guard";
 import type {
   AnnotatePinEvent,
   AnnotatePinSpec,
@@ -94,6 +99,8 @@ import type {
 } from "./use-iframe-webview";
 import type { BrowserBottomCardProps } from "./browser-bottom-card";
 
+/** Asks the page where the parts of the open note are that aren't picked in it. */
+const OPEN_NOTE_PIN = "open";
 /** What of Annotate can have the keyboard. */
 const ANNOTATE_PARTS = "[data-annotate-layer], [data-annotate-toolbar]";
 
@@ -597,26 +604,51 @@ export function useAnnotateSession({
     [notes, pageKey],
   );
   const setPins = webview.setPins;
+  /** The items that each pin asked for, in the order of its targets. */
+  const askedRef = useRef(new Map<string, string[]>());
+  const openItems = note?.baseItems;
   useEffect(() => {
-    const specs = annotating
-      ? pageNotes
-          .filter((entry) => entry.id !== noteRef.current?.noteId)
-          .map(annotatePinSpec)
-          .filter((spec): spec is AnnotatePinSpec => spec !== null)
-      : [];
+    const specs: AnnotatePinSpec[] = [];
+    askedRef.current = new Map();
+    const ask = (spec: AnnotatePinSpec | null, elements: AnnotateElementItem[]) => {
+      if (!spec) return;
+      specs.push(spec);
+      askedRef.current.set(spec.id, elements.map((item) => item.id));
+    };
+    if (annotating) {
+      for (const entry of pageNotes) {
+        if (entry.id !== noteRef.current?.noteId) ask(annotatePinSpec(entry), annotateElementsOf(noteItemsInOrder(entry.segments, entry.items)));
+      }
+      // The open note names these without a live pick on the page.
+      const open = annotateElementsOf(openItems ?? []);
+      if (open.length > 0) ask({ id: OPEN_NOTE_PIN, number: 1, quiet: true, targets: annotatePinTargets(open) }, open);
+    }
     setPins(specs);
-  }, [annotating, pageNotes, setPins, note?.noteId]);
+  }, [annotating, pageNotes, setPins, note?.noteId, openItems]);
 
-  const onPinsStatus = useCallback((pins: Array<{ id: string; found: boolean }>) => {
+  const onPinsStatus = useCallback((pins: PickerPinStatus[]) => {
+    const places = new Map<string, string | null>();
+    for (const pin of pins) {
+      const asked = askedRef.current.get(pin.id);
+      if (asked?.length !== pin.places?.length) continue;
+      asked?.forEach((itemId, index) => places.set(itemId, pin.places![index]));
+    }
+    if (places.size > 0) {
+      keepAnnotatePlaces(optionsRef.current.scope, places, optionsRef.current.place);
+      const current = noteRef.current;
+      const baseItems = current && annotateItemsAt(current.baseItems, places);
+      if (current && baseItems && baseItems !== current.baseItems) commitNote({ ...current, baseItems });
+    }
     setMissingNoteIds((previous) => {
       const next = new Set(previous);
       for (const pin of pins) {
+        if (pin.id === OPEN_NOTE_PIN) continue;
         if (pin.found) next.delete(pin.id);
         else next.add(pin.id);
       }
       return next;
     });
-  }, []);
+  }, [commitNote]);
 
   const startEdit = useCallback(
     (target: AnnotateNote, rect: AnnotateRect | null, quiet = false) => {

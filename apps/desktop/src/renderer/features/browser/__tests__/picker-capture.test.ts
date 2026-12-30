@@ -61,6 +61,15 @@ describe("pick list screenshot reuse", () => {
     expect(next.map((value) => value.screenshot)).toEqual(["b", "a", undefined, undefined]);
     expect(next.map((value) => value.colorIndex)).toEqual([1, 0, 2, 3]);
   });
+
+  it("keeps the thumbnail of a part that only stands elsewhere now, and not for another part that reads the same", () => {
+    const buy = { ...element(), selector: "li:nth-of-type(1) > button", text: "Buy", colorIndex: 0, screenshot: "a" };
+    const moved = { ...buy, screenshot: undefined, selector: "li:nth-of-type(2) > button", rect: { ...buy.rect, y: buy.rect.y + 40 } };
+    const shots = (part: typeof moved, found: boolean) => reusePickerScreenshots([buy], [part], found).map((value) => value.screenshot);
+    expect([shots(moved, true), shots(moved, false)]).toEqual([["a"], [undefined]]);
+    expect(shots({ ...moved, rect: { ...moved.rect, width: moved.rect.width + 1 } }, true)).toEqual([undefined]);
+    expect(shots({ ...moved, text: "Sold" }, true)).toEqual([undefined]);
+  });
 });
 
 describe("region capture retries", () => {

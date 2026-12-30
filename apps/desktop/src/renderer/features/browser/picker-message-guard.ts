@@ -13,6 +13,7 @@
 import type { SelectedElement } from "./use-iframe-webview";
 import { isLoopbackUrl } from "../../shell/workbench/tabs/localhost-url";
 import { ANNOTATE_PICK_COLOR_COUNT } from "../../../../shared/annotate-colors";
+import { ANNOTATE_NOTE_ITEMS_MAX } from "./annotate-model";
 
 export type PickedElement = Omit<SelectedElement, "screenshot">;
 
@@ -429,20 +430,35 @@ export function sanitizePickerPinRect(
   );
 }
 
+/** Which pin the page could find, and a selector for each of its targets that is there. */
+export interface PickerPinStatus {
+  id: string;
+  found: boolean;
+  places?: Array<string | null>;
+}
+
+function pinPlaces(value: unknown): Array<string | null> | null {
+  if (!Array.isArray(value) || value.length > ANNOTATE_NOTE_ITEMS_MAX) return null;
+  const out = value.map((place) => (place === null ? null : cleanString(place, STRING_MAX)));
+  // A place that is no text is refused, not taken for a part that is gone.
+  return out.some((place, index) => place === "" || (place === null) !== (value[index] === null)) ? null : out;
+}
+
 /** `pins-status`: which pins the page could find. */
-export function sanitizePickerPinsStatus(
-  value: unknown,
-): Array<{ id: string; found: boolean }> | null {
+export function sanitizePickerPinsStatus(value: unknown): PickerPinStatus[] | null {
   if (!value || typeof value !== "object") return null;
   const list = (value as { pins?: unknown }).pins;
   if (!Array.isArray(list) || list.length > PICKER_PIN_MAX) return null;
-  const out: Array<{ id: string; found: boolean }> = [];
+  const out: PickerPinStatus[] = [];
   for (const item of list) {
     if (!item || typeof item !== "object") return null;
     const id = pinId((item as { id?: unknown }).id);
     const found = (item as { found?: unknown }).found;
     if (!id || typeof found !== "boolean") return null;
-    out.push({ id, found });
+    const { places: said } = item as { places?: unknown };
+    const places = said === undefined ? undefined : pinPlaces(said);
+    if (places === null) return null;
+    out.push({ id, found, ...(places ? { places } : {}) });
   }
   return out;
 }

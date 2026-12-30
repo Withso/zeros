@@ -70,7 +70,7 @@ import {
   openBrowserWindow,
 } from "../../../features/browser/browser-window-actions";
 import { stageSelectedElementsInComposer } from "../../../features/browser/element-composer-staging";
-import { isPickerPageUrl } from "../../../features/browser/picker-message-guard";
+import { isPickerPageUrl, type PickerPinStatus } from "../../../features/browser/picker-message-guard";
 import {
   useIframeWebview,
   type SelectedElement,
@@ -352,7 +352,7 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   const activeChatId = useWorkspaceStore((state) => state.activeChatId);
   const annotates = useAddsToChat(activeChatId, "file", active);
   const annotatable = isPickerPageUrl(url) && stands && instead === null, pickable = annotates && isPickerPageUrl(url) && !floating;
-  const pins = useRef({ event: (_event: AnnotatePinEvent) => {}, status: (_pins: Array<{ id: string; found: boolean }>) => {} });
+  const pins = useRef({ event: (_event: AnnotatePinEvent) => {}, status: (_pins: PickerPinStatus[]) => {} });
   const standsStill = useRef(false);
   const picker = useRemotePicker(frameName, pageRef, state, standsStill, { active, onPinEvent: (event) => pins.current.event(event), onPinsStatus: (found) => pins.current.status(found) });
   const annotating = pickable && picker.designModeActive;
@@ -1452,7 +1452,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   // Canvas mode is known; these refs hand it the page's pin messages.
   const annotateLiveRef = useRef(false);
   const annotatePinRef = useRef<(event: AnnotatePinEvent) => void>(() => {});
-  const annotatePinsStatusRef = useRef<(pins: Array<{ id: string; found: boolean }>) => void>(() => {});
+  const annotatePinsStatusRef = useRef<(pins: PickerPinStatus[]) => void>(() => {});
   const annotateRegionRef = useRef<AnnotateRegionHandlers | null>(null);
   const webview = useIframeWebview({
     initialUrl: initialFrameUrl,
