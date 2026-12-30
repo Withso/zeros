@@ -11,6 +11,8 @@ export const TERMINAL_COMMANDS_CAPABILITY = "terminal-commands-v1";
 export const TERMINAL_COMMAND_MAX = 8_192;
 /** What Ctrl+C didn't end by then is ended for good, with everything it started. */
 export const TERMINAL_COMMAND_STOP_MS = 3_000;
+/** A shell that said TERMINAL_COMMAND_STOPS is well, and only a slow computer needs that long to end the rest. */
+const TERMINAL_COMMAND_STOPS_MS = 10_000;
 /** A shell that says nothing for this long and hasn't run its command doesn't seem busy with the person's files any more. */
 export const TERMINAL_COMMAND_START_MS = 10_000;
 /** Kept of what a command printed, its latest part. */
@@ -231,7 +233,8 @@ export function stopTerminalCommand(command: TerminalCommand, shell: { signal?()
   later(50, () => later(0, () => { if (!command.stops) shell.write("\x03"); }));
   // It leaves out the lines that the key interrupts, and with them what it didn't get to yet.
   later(150, () => shell.signal?.());
-  later(TERMINAL_COMMAND_STOP_MS, () => shell.kill());
+  later(TERMINAL_COMMAND_STOP_MS, () => { if (!command.stops) shell.kill(); });
+  later(TERMINAL_COMMAND_STOPS_MS, () => shell.kill());
 }
 
 // ── How long one that nobody opened stays ───────────────

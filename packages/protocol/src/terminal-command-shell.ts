@@ -33,7 +33,7 @@ const fishHidden = (text: string) => [...text].map(letter => letter < "\x80" ? b
  */
 const END_PROGRAMS = `
 trap '' INT TERM TSTP
-PATH=/usr/bin:/bin told=' ' turn=0 last=10
+PATH=/usr/bin:/bin told=' ' turn=0 last=10 here=''
 programs() {
   ids=''
   if [ -r /proc/$$/stat ]; then
@@ -45,13 +45,15 @@ programs() {
       case \${at#/proc/} in $PPID|"$here") ;; *) ids="$ids \${at#/proc/}";; esac
     done
   else
-    here=$(ps -o tty= -p $$) && list=$(ps -A -o pid= -o ppid= -o stat= -o tty=) || return
-    set -- $here
-    # Without a terminal, "?" would stand for every program that has none.
-    case $1 in *[0-9]) here=$1;; *) return 1;; esac
+    if [ ! "$here" ]; then
+      set -- $(ps -o tty= -p $$)
+      # Without a terminal, "?" would stand for every program that has none.
+      case $1 in *[0-9]) here=$1;; *) return 1;; esac
+    fi
+    # Of this terminal only, and without its name: a Mac goes through all of /dev for each name that it says.
+    list=$(ps -t "$here" -o pid= -o ppid= -o stat=) || return
     last=7 own=" $$ $PPID "
-    while read -r id from state at; do
-      [ "$at" = "$here" ] || continue
+    while read -r id from state; do
       case "$state $own" in Z*|*" $id "*) continue;; esac
       [ "$from" = $$ ] && own="$own$id " && continue
       [ "$from" != $PPID ] && case "$own" in *" $from "*) continue;; esac

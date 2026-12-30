@@ -95,6 +95,20 @@ describe("what a command printed", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("leaves a shell that stops by itself the time to end what the command started", () => {
+    vi.useFakeTimers();
+    try {
+      const command = new TerminalCommand(token), kill = vi.fn();
+      command.read(start);
+      stopTerminalCommand(command, { write: () => {}, kill });
+      command.read(`\x1b]7717;${token};stop\x07`);
+      vi.advanceTimersByTime(9_000);
+      expect(kill).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1_000);
+      expect(kill).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("never runs once it was stopped, while its shell still starts", () => {
     const command = new TerminalCommand(token), calls: string[] = [];
     command.read("Update now? ");
