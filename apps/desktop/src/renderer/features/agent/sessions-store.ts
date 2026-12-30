@@ -2130,18 +2130,23 @@ export function useChatAwaitingKind(
 }
 
 /** Questions and permission gates take precedence over plan review. */
+export function firstAwaitingChat(
+  state: Pick<SessionsStoreState, "sessions" | "askingChats">,
+  chatIds: readonly string[],
+) {
+  let first: { id: string; kind: NonNullable<ChatAwaitingKind> } | null = null;
+  for (const id of chatIds) {
+    const kind = awaitingKindOfChat(state, id);
+    if (kind === "input") return { id, kind };
+    if (kind && (!first || (kind === "approval" && first.kind === "plan"))) first = { id, kind };
+  }
+  return first;
+}
+
 export function useAnyChatAwaitingKind(
   chatIds: readonly string[],
 ): ChatAwaitingKind {
-  return useSessionsStore((s) => {
-    let kind: ChatAwaitingKind = null;
-    for (const id of chatIds) {
-      const k = awaitingKindOfChat(s, id);
-      if (k === "input") return "input";
-      if (k === "approval" || kind === null) kind = k;
-    }
-    return kind;
-  });
+  return useSessionsStore(state => firstAwaitingChat(state, chatIds)?.kind ?? null);
 }
 
 /** True if any session has work an app restart would interrupt: a Local open
