@@ -347,6 +347,25 @@ describe("Annotate session", () => {
     expect(annotateDraftFor(SCOPE, PAGE)).toBeNull();
   });
 
+  // The page says both after a click, and only the last one is seen when they come together.
+  it.each(["click", "single"] as const)("gives the keyboard back to the note after a click on the part it has already, and not when its picture comes: %s", async (reason) => {
+    const frame = () => act(() => new Promise<void>((done) => { requestAnimationFrame(() => done()); }));
+    const h2 = pick("#h2", 0);
+    picksNow([h2], reason);
+    type("Bigger");
+    await frame();
+    const inPage = document.body.appendChild(document.createElement("button"));
+    inPage.focus();
+    webview = { ...webview, selectedElements: [{ ...h2, screenshot: SHOT }] };
+    draw();
+    await frame();
+    expect(document.activeElement).toBe(inPage);
+    picksNow([{ ...h2 }], reason);
+    await frame();
+    expect([document.activeElement === field(), itemIds().length, noteText().includes("Bigger")]).toEqual([true, 1, true]);
+    inPage.remove();
+  });
+
   describe("when the window goes without a word", () => {
     /** What the next window finds. */
     const kept = () => {

@@ -490,6 +490,11 @@ export function useAnnotateSession({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [annotating, picks, openNewNote, stashNote]);
 
+  // A click on a part the note has already adds no pill, and leaves the keyboard in the page.
+  useEffect(() => {
+    if (["click", "single"].includes(webview.picksMeta.reason)) editorRef.current?.focus();
+  }, [webview.picksMeta]);
+
   useEffect(() => {
     const away = awayRef.current, current = noteRef.current;
     if (!away) return;
