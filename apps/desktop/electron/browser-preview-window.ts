@@ -79,6 +79,7 @@ export function previewWindowTitle(pageTitle: string | null, url: string): strin
 
 let mainWindowRef: BrowserWindow | null = null;
 let isAppUrl: (url: string) => boolean = () => false;
+let onOpened: (contents: WebContents) => void = () => undefined;
 const windows = new Map<string, BrowserWindow>();
 
 /** A top-level preview page must be an ordinary web page: never the app's own
@@ -229,6 +230,7 @@ function createPreviewWindow(request: ParsedRequest): BrowserWindow {
     if (windows.get(request.key) === win) windows.delete(request.key);
   });
   windows.set(request.key, win);
+  onOpened(win.webContents);
   loadInto(win, request);
   return win;
 }
@@ -260,6 +262,14 @@ export function openBrowserPreviewWindow(
   return { ok: true, reused: false };
 }
 
+/** The preview window that shows `contents`, and the tab it came from. */
+export function previewWindowOf(contents: WebContents): { win: BrowserWindow; frameName: string } | null {
+  for (const [frameName, win] of windows) {
+    if (!win.isDestroyed() && win.webContents === contents) return { win, frameName };
+  }
+  return null;
+}
+
 /** Close every preview window. Previews never outlive the app window: on macOS
  * a lingering window would also stop dock activation from recreating it. */
 export function closeBrowserPreviewWindows(): void {
@@ -273,9 +283,12 @@ export function closeBrowserPreviewWindows(): void {
 export function registerBrowserPreviewWindowCommands(opts: {
   mainWindow: BrowserWindow;
   isAppUrl: (url: string) => boolean;
+  /** Called before the page loads. */
+  onOpened?: (contents: WebContents) => void;
 }): void {
   mainWindowRef = opts.mainWindow;
   isAppUrl = opts.isAppUrl;
+  onOpened = opts.onOpened ?? (() => undefined);
   setCommand("browser:open-window", (args, event) => {
     const main = mainWindowRef;
     if (

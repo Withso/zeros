@@ -235,6 +235,11 @@
       "lanes": ["desktop-renderer", "electron"]
     },
     {
+      "id": "desktop-browser-downloads",
+      "include": ["apps/desktop/shared/browser-downloads.ts"],
+      "lanes": ["desktop-renderer", "electron"]
+    },
+    {
       "id": "desktop-check-run-log",
       "include": ["apps/desktop/shared/check-run-log.ts"],
       "lanes": ["desktop-engine", "electron", "cloud-runtime"]

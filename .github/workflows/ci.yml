@@ -806,6 +806,10 @@ jobs:
         # A Mac answers this in its own way, and pages of other computers never reach Zeros itself by it.
         run: pnpm exec vitest run apps/desktop/src/engine/host/__tests__/port-listeners.test.ts apps/desktop/src/engine/host/__tests__/preview-servers.test.ts
 
+      - name: Mark a downloaded file as one from the internet
+        # Only a Mac has this mark, and only its own tool shows that a file has it.
+        run: pnpm exec vitest run apps/desktop/electron/__tests__/internet-mark.test.ts
+
       - name: Check installed fixed-width fonts with AppKit
         run: pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts
 

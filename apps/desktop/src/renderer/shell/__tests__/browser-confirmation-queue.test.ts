@@ -46,6 +46,15 @@ describe("Zeros browser confirmation queue", () => {
     ).toEqual([first, event("confirmation-2", "browser-b")]);
   });
 
+  it("takes new words for an open question and keeps its place", () => {
+    const first = event("confirmation-1", "browser-a");
+    const second = event("confirmation-2", "browser-b");
+    const renamed = { ...first, label: "Download report.csv and 2 more files from http://localhost:3000" };
+    expect(enqueueBrowserConfirmation([first, second], renamed)).toEqual([renamed, second]);
+    const elsewhere = { ...first, origin: "https://other.example", conversationId: "someone-else" };
+    expect(enqueueBrowserConfirmation([first, second], elsewhere)).toEqual([first, second]);
+  });
+
   it("replays only valid snapshot requests not already observed live", () => {
     const live = event("confirmation-live", "browser-live");
     const missed = event("confirmation-missed", "browser-missed");

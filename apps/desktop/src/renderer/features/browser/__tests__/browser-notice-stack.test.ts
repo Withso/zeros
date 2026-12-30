@@ -36,6 +36,19 @@ const notice = (id: string, extra: Partial<BrowserNotice> = {}): BrowserNotice =
   ...extra,
 });
 
+describe("a full tab", () => {
+  it("keeps a card that waits for an answer, however many come after it", () => {
+    showBrowserNotice(TAB, notice("question", { asks: true }));
+    for (let index = 0; index < 40; index += 1) showBrowserNotice(TAB, notice(`done-${index}`));
+    const ids = browserNotices(TAB).map(({ id }) => id);
+    expect(ids).toHaveLength(20);
+    expect(ids).toContain("question");
+    expect(ids).toContain("done-39");
+    for (let index = 0; index < 80; index += 1) showBrowserNotice(browserNoticeTabHost("/work/web", `other-${index}`), notice("done"));
+    expect(browserNotices(TAB).map(({ id }) => id)).toContain("question");
+  });
+});
+
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 const mount = (element: React.ReactElement) => {

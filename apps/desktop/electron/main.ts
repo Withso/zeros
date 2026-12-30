@@ -76,6 +76,7 @@ import { installWorkspaceSync } from "./workspace-sync/install";
 import { registerIframeSessionCommands } from "./ipc/iframe-session";
 import { attachIframePageAsks } from "./ipc/iframe-page-asks";
 import { attachIframeFrameAsks } from "./ipc/iframe-frame-asks";
+import { registerTabDownloadCommands } from "./ipc/tab-downloads";
 import { registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
@@ -196,6 +197,7 @@ import {
   registerDesignProtocolPrivileges,
 } from "./design-protocol";
 import { browserErrorMessage } from "./browser/errors";
+import { installBrowserDownloads, type InstalledDownloads } from "./browser/install-downloads";
 import {
   startZerosBrowserService,
   type ZerosBrowserServiceHandle,
@@ -862,6 +864,7 @@ const isDev = IS_DEV;
 const APP_DOCUMENT_URL = pathToFileURL(path.join(__dirname, "..", "dist", "index.html")).href;
 const appDocument = appDocumentPolicy({ ...(isDev ? { devUrl: DEV_URL } : {}), documentUrl: APP_DOCUMENT_URL });
 const isAppDocumentUrl = appDocument.isDocument;
+let browserDownloads: InstalledDownloads | null = null;
 
 function markTranscriptBenchmarkWindowShown(): void {
   if (!transcriptPaintBenchmarkMode) return;
@@ -1137,7 +1140,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   // Right-click menu; links that resolve back into the app document get no
   // link actions. Identical in dev and prod.
   setupContextMenu(win, { isAppUrl: isAppDocumentUrl });
-  installMediaSaveNotices(win);
+  installMediaSaveNotices(win, (item, contents, frame) => browserDownloads?.tabs.isAppDownload(item, contents, frame) ?? true);
 
   return win;
 }
@@ -1280,7 +1283,11 @@ app.whenReady().then(async () => {
       throw new Error("Invalid Zeros browser confirmation response.");
     }
     return (
-      browserService?.respondToConfirmation(confirmationId, decision) ?? false
+      browserService?.respondToConfirmation(
+        confirmationId,
+        decision,
+        typeof args.label === "string" ? args.label : undefined,
+      ) ?? false
     );
   });
   // PATH repair and engine startup are critical background work, not a window
@@ -1356,8 +1363,10 @@ app.whenReady().then(async () => {
     },
   });
   app.once("will-quit", () => agentControlBar.disposeAll());
+  const artifactRoot = path.join(zerosDataDir(), "browser-artifacts");
+  const pageDownloads = browserDownloads = installBrowserDownloads({ artifactRoot, isAppUrl: isAppDocumentUrl });
   const browserReady = startZerosBrowserService({
-    artifactRoot: path.join(zerosDataDir(), "browser-artifacts"),
+    artifactRoot,
     isTrustedSurfaceAvailable: () => getMainWindow() !== null,
     agentControl: agentControlBar,
     zerosBrowserAvailable: () => agentControlAvailability().zerosBrowser,
@@ -1385,7 +1394,8 @@ app.whenReady().then(async () => {
         emitEvent("browser-confirmation-request", request);
       });
     },
-    downloadsDir: () => app.getPath("downloads"),
+    downloads: pageDownloads.downloads,
+    downloadClicks: pageDownloads.clicks,
     onSessionNotice: (notice) => {
       const noticeWindow = getMainWindow();
       const noticeEpoch = browserRendererEpoch;
@@ -2131,7 +2141,10 @@ app.whenReady().then(async () => {
   // separate isolated WebContentsView service registered above.
   registerIframeSessionCommands({ mainWindow: win });
   attachIframePageAsks(win, isAppDocumentUrl);
-  registerBrowserPreviewWindowCommands({ mainWindow: win, isAppUrl: isAppDocumentUrl });
+  registerTabDownloadCommands({ mainWindow: win, ...pageDownloads });
+  registerBrowserPreviewWindowCommands({
+    mainWindow: win, isAppUrl: isAppDocumentUrl, onOpened: (contents) => pageDownloads.tabs.watchWindow(contents),
+  });
   registerBrowserFrameDevToolsCommand({ mainWindow: win });
   // Element picker — install/uninstall via
   // WebFrameMain.executeJavaScript + main-window region capture
@@ -2161,7 +2174,10 @@ app.whenReady().then(async () => {
     });
     registerIframeSessionCommands({ mainWindow: next });
     attachIframePageAsks(next, isAppDocumentUrl);
-    registerBrowserPreviewWindowCommands({ mainWindow: next, isAppUrl: isAppDocumentUrl });
+    registerTabDownloadCommands({ mainWindow: next, ...pageDownloads });
+    registerBrowserPreviewWindowCommands({
+      mainWindow: next, isAppUrl: isAppDocumentUrl, onOpened: (contents) => pageDownloads.tabs.watchWindow(contents),
+    });
     registerBrowserFrameDevToolsCommand({ mainWindow: next });
     registerIframePickerCommands({ mainWindow: next });
     return next;

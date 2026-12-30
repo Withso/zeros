@@ -53,6 +53,7 @@
 //   browser-frame-leave { frameName, action, url?, fromPage? } (a Browser iframe's page may have unsaved changes and held back this
 //     action) and browser-frame-leave-settled { frameName } (it is leaving)
 //   browser-frame-crashed { frameName } (a Browser iframe's renderer process died)
+//   browser-download TabDownload (shared/browser-downloads.ts: a card in the Browser tab of its frameName)
 //   browser-session-notice { browserSessionId, workspaceId, conversationId, notice } (download, popup, dialog, sign-in, approval timeout)
 // ──────────────────────────────────────────────────────────
 

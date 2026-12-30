@@ -40,7 +40,13 @@ export function enqueueBrowserConfirmation(
   current: BrowserConfirmationEvent[],
   request: BrowserConfirmationEvent,
 ): BrowserConfirmationEvent[] {
-  if (current.some((candidate) => candidate.id === request.id)) return current;
+  const known = current.findIndex((candidate) => candidate.id === request.id);
+  // Main changes the words of an open question, never what is asked.
+  if (known >= 0) {
+    return current[known]!.label === request.label
+      ? current
+      : current.map((candidate) => (candidate.id === request.id ? { ...candidate, label: request.label } : candidate));
+  }
   if (current.length >= MAX_BROWSER_CONFIRMATIONS) return current;
   return [...current, request];
 }
@@ -238,10 +244,13 @@ export async function respondToBrowserConfirmation(
   const accepted = await nativeInvoke<boolean>("browser_confirmation_respond", {
     confirmationId: request.id,
     decision,
+    label: request.label,
   });
-  // A false response means the host already timed out/revoked the request. It
-  // is still safe to remove the stale card; there is no action left to approve.
-  void accepted;
+  // Refused because the question changed: it stays, with its new words.
+  const current = queue.find((candidate) => candidate.id === request.id);
+  if (!accepted && current && current.label !== request.label) return;
+  // Any other false response means the host already timed out/revoked the
+  // request; there is no action left to approve.
   removeBrowserConfirmation(request.id);
 }
 

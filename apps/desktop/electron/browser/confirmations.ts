@@ -107,6 +107,7 @@ export class BrowserConfirmationBroker {
 
   confirm(
     input: BrowserConfirmationInput,
+    opened?: (id: string) => void,
   ): Promise<BrowserConfirmationDecision> {
     const normalized = normalizeInput(input);
     if (!normalized || !this.onRequest) return Promise.resolve("deny");
@@ -141,6 +142,7 @@ export class BrowserConfirmationBroker {
       );
       timer.unref?.();
       this.pending.set(request.id, { request, resolve, timer });
+      opened?.(request.id);
       try {
         this.onRequest?.(request);
       } catch {
@@ -152,8 +154,30 @@ export class BrowserConfirmationBroker {
     });
   }
 
-  respond(id: string, decision: BrowserConfirmationDecision): boolean {
+  /** Changes the words of an open question; its time runs on. */
+  relabel(id: string, label: string): void {
+    const pending = this.pending.get(id);
+    const normalized = pending && normalizeInput({ ...pending.request, label });
+    if (!pending || !normalized) return;
+    pending.request = { ...pending.request, label: normalized.label };
+    try {
+      this.onRequest?.(pending.request);
+    } catch {
+      this.settle(id, "deny");
+    }
+  }
+
+  /** Takes back a question that is over. */
+  close(id: string): void {
+    this.settle(id, "deny");
+  }
+
+  /** `label` is what the person read. A yes to other words than the question
+   * has by now doesn't count, and the question stays. */
+  respond(id: string, decision: BrowserConfirmationDecision, label?: string): boolean {
     if (!isBrowserConfirmationDecision(decision)) return false;
+    const asked = this.pending.get(id)?.request.label;
+    if (decision !== "deny" && label !== undefined && asked !== undefined && asked !== label) return false;
     return this.settle(id, decision, "answered");
   }
 

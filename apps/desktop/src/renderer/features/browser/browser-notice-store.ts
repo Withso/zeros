@@ -28,6 +28,8 @@ export interface BrowserNotice {
   closable?: boolean;
   /** Feedback leaves after this long; errors and asks stay. */
   autoDismissMs?: number;
+  /** Something waits for its answer, so newer cards never push it out. */
+  asks?: boolean;
   /** Runs when the person closes the card (not when its owner removes it). */
   onClose?: () => void;
 }
@@ -70,7 +72,7 @@ function write(host: string, next: readonly StoredBrowserNotice[]): void {
   if (next.length > 0) hosts.set(host, next);
   pruneFeedbackTimers(host, next);
   while (hosts.size > MAX_HOSTS) {
-    const oldest = hosts.keys().next().value as string | undefined;
+    const oldest = [...hosts].find(([, notices]) => !notices.some(({ asks }) => asks))?.[0] ?? hosts.keys().next().value;
     if (oldest === undefined) break;
     hosts.delete(oldest);
     pruneFeedbackTimers(oldest, EMPTY);
@@ -135,7 +137,7 @@ export function showBrowserNotice(host: string, notice: BrowserNotice): void {
     return;
   }
   const next = [...current, { ...notice, host, sequence: ++sequence }];
-  while (next.length > MAX_NOTICES_PER_HOST) next.shift();
+  while (next.length > MAX_NOTICES_PER_HOST) next.splice(Math.max(0, next.findIndex(({ asks }) => !asks)), 1);
   write(host, next);
 }
 

@@ -5,11 +5,14 @@ import { toast } from "@/renderer/shared/ui/primitives/elements";
 /** Every save the app window completes confirms itself once, with the way to
  * find the copy. */
 export function showMediaSaved(path: string): void {
-  const name = path.split("/").pop() || path;
-  toast.success(`Saved ${name}`, {
+  showSaved(path.split("/").pop() || path, () => revealInFinder(path));
+}
+
+export function showSaved(what: string, reveal: () => Promise<unknown>): void {
+  toast.success(`Saved ${what}`, {
     action: {
       label: "Show in Finder",
-      onClick: () => { void revealInFinder(path).catch(() => toast.error("Couldn’t show this file in Finder.")); },
+      onClick: () => { void reveal().catch(() => toast.error("Couldn’t show this file in Finder.")); },
     },
   });
 }
