@@ -11,8 +11,10 @@ const WORLD = 1_001;
 const MESSAGES = 64, LETTERS = 512 * 1024;
 /** Once a frame at most, and a page that says a lot is heard more seldom. */
 const PAUSE_MS = 16, LETTERS_PER_MS = 2_000;
-/** A page draws in the next frame what it was told to, and that is there with the one after. */
-const DRAWN = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))", DRAWN_MS = 250;
+/** How far it is scrolled. A page draws in the next frame what it was told to, and that is there with the one after. */
+const SCROLLED = "[scrollX, scrollY]", DRAWN = `new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(${SCROLLED}))))`, DRAWN_MS = 250;
+/** Whether everything it said has been heard. */
+const SILENT = 'window[Symbol.for("zeros-picker")]?.(0, null) ?? true', AGAIN_MS = 10;
 const SAYS = /^zeros:picker:(ready|exited|toggle-request|single-selected|batch-selected|picks-changed|space-held|pin-hover|pin-click|pins-status|region-drag|page-scroll|capture-ready|regions-escape|region-key)$/;
 
 /** Waits in the page until there is something to tell. One waits at a time: what a page before this one still sends ends with
@@ -32,6 +34,7 @@ const listenTo = (page: number) => `new Promise(done => {
       give();
     }, true);
     return (page, next) => {
+      if (!next) return !said.length && !!wake;
       if (page < last) return next([]);
       last = page;
       wake?.([]);
@@ -66,14 +69,30 @@ export class PagePicker {
     void this.run(`window.postMessage(${JSON.stringify(message)}, "*")`).catch(() => {});
   }
 
-  async drawn(): Promise<void> {
-    if (!this.page) return;
+  /** Where the page is scrolled to. `drawn`: once everything it was told to mark is there. */
+  async scrolled(drawn: boolean): Promise<{ x: number; y: number } | undefined> {
+    const answer = this.page ? await this.soon(drawn ? DRAWN : SCROLLED) : null;
+    if (!Array.isArray(answer)) return undefined;
+    const [x, y] = answer as unknown[];
+    return Number.isFinite(x) && Number.isFinite(y) ? { x: x as number, y: y as number } : undefined;
+  }
+
+  /** What the page said until now has been heard. One that doesn't stop, or doesn't answer, isn't waited for. */
+  async heard(): Promise<void> {
+    for (let left = DRAWN_MS / AGAIN_MS; this.page && left > 0; left -= 1) {
+      if (await this.soon(SILENT) !== false) return;
+      await new Promise(done => setTimeout(done, AGAIN_MS));
+    }
+  }
+
+  private async soon(code: string): Promise<unknown> {
     let late: NodeJS.Timeout | undefined;
-    await Promise.race([
-      this.run(DRAWN).catch(() => {}),
+    const answer = await Promise.race([
+      this.run(code).catch(() => undefined),
       new Promise(done => { late = setTimeout(done, DRAWN_MS); }),
     ]);
     clearTimeout(late);
+    return answer;
   }
 
   /** In the page that is there now. Electron keeps a script for such a world until the page has loaded: one that never finishes

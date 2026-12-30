@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { remoteTargetForValue } from "@zeros/protocol/remote-host";
 import type { BrowserAppearance } from "@zeros/protocol/browser-tools";
-import { REMOTE_PAGE_EVENT, type RemotePageState } from "../../../../shared/remote-pages";
+import { REMOTE_PAGE_EVENT, type RemotePageRect, type RemotePageState, type RemotePageStill } from "../../../../shared/remote-pages";
 import { activeRemoteHostBridge } from "../../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../../platform/bridge/remote-router";
 import { nativeInvoke, nativeListen } from "../../platform/runtime";
@@ -111,13 +111,14 @@ export function useRemotePage({ tab, folder, url, reach, appearance, openLink }:
   return useMemo(() => ({ state, navigate, tell, signIn }), [state, navigate, tell, signIn]);
 }
 
-/** Lays the page over the host while `shown`, and none of the app's own overlays lies there. False: it is out of sight.
+/** Lays the page over the host while `shown`, and none of the app's own overlays lies there. `shown`: it is in sight. `stood`:
+ * its picture is there instead, which begins once nobody holds the page any more.
  * `width`: what the page is laid out for, when it is drawn smaller than that. */
-export function useRemotePagePlace({ tab, shown: wanted, aside = false, hostRef, width }: { tab: string; shown: boolean; /** Its picture is there instead. */ aside?: boolean; hostRef: RefObject<HTMLElement | null>; width?: number }): boolean {
+export function useRemotePagePlace({ tab, shown: wanted, aside = false, hostRef, width }: { tab: string; shown: boolean; /** Its picture is to be there instead. */ aside?: boolean; hostRef: RefObject<HTMLElement | null>; width?: number }): { shown: boolean; stood: boolean } {
   // Each time it was put away at once, it has to be laid anew, also when nothing covers it in the end.
   const [aways, away] = useReducer((count: number) => count + 1, 0);
   const covered = useOverlayCover(wanted && !aside, hostRef, () => { void askRemotePage({ do: "cover", tab }); away(); });
-  const shown = wanted && (aside || !covered), stands = useRef(aside), again = useRef(() => {});
+  const shown = wanted && (aside || !covered), stands = useRef(aside), again = useRef(() => {}), [left, setLeft] = useState(false);
   stands.current = aside;
   useLayoutEffect(() => {
     const host = hostRef.current;
@@ -130,7 +131,8 @@ export function useRemotePagePlace({ tab, shown: wanted, aside = false, hostRef,
       const place = { bounds, scale: width ? Math.min(5, Math.max(0.05, rect.width / width)) : 1, ...(stands.current && { aside: true }) }, words = JSON.stringify(place);
       if (words === last) return;
       last = words;
-      void askRemotePage({ do: "show", tab, ...place });
+      const laid = askRemotePage({ do: "show", tab, ...place });
+      if (stands.current) void laid.then(() => { if (stands.current) setLeft(true); });
     };
     const soon = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(lay); };
     // It also moves without a new size: with the card it is in, and with the column beside it.
@@ -148,10 +150,11 @@ export function useRemotePagePlace({ tab, shown: wanted, aside = false, hostRef,
       void askRemotePage({ do: "cover", tab });
     };
   }, [shown, aways, tab, hostRef, width]);
-  useLayoutEffect(() => again.current(), [aside]);
+  useLayoutEffect(() => { if (!aside) setLeft(false); again.current(); }, [aside]);
   // After the one above: its tab itself went out of sight, and what the page still asks goes with it.
   useLayoutEffect(() => wanted ? () => { void askRemotePage({ do: "hide", tab }); } : undefined, [wanted, tab]);
-  return shown && !aside;
+  const stood = aside && (left || !shown);
+  return { shown: shown && !stood, stood };
 }
 
 /** A page whose picture doesn't come stands still without a new one. */
@@ -160,28 +163,43 @@ const STILL_MS = 400;
 const AGAIN_MS = 250;
 /** The picture goes on lying under the page, until that is surely back. */
 const BACK_MS = 150;
-const LIVE = { still: false, picture: null as string | null };
+/** `ready`: it can take the page's place. `number`: 0 while there is none. */
+const LIVE = { ready: false, picture: null as string | null, number: 0, scroll: undefined as RemotePageStill["scroll"] };
 
 /** Stands the page still for as long as `wanted`: it shows until a picture of it can take its place. That one follows what its
- * picker marks (`onMarks`), and its size, for as long as somebody sees it (`seen`). */
-export function useRemotePageStill({ tab, wanted, seen, hostRef, onMarks }: {
-  tab: string; wanted: boolean; seen: boolean; hostRef: RefObject<HTMLElement | null>; onMarks: (listener: () => void) => () => void;
-}): typeof LIVE {
-  const [now, setNow] = useState(LIVE), sees = useRef(seen), goOn = useRef(() => {});
-  sees.current = seen;
+ * picker marks (`onMarks`), and its size, for as long as somebody sees it (`seen`), but never under a hand that holds something
+ * on it (`held`). `look` says where the page looks different now than on one of them, and shows that. Null: nobody knows. */
+export function useRemotePageStill({ tab, wanted, seen, held, hostRef, onMarks }: {
+  tab: string; wanted: boolean; seen: boolean; held: boolean; hostRef: RefObject<HTMLElement | null>; onMarks: (listener: () => void) => () => void;
+}): typeof LIVE & { look: (than: number, drawn?: boolean) => Promise<RemotePageRect[] | null> } {
+  const [now, setNow] = useState(LIVE), goOn = useRef(() => {}), later = useRef<RemotePageStill | null>(null);
+  const latest = useRef({ seen, held, number: 0 });
+  latest.current = { seen, held, number: now.number };
+  const stand = useCallback((next: RemotePageStill) => setNow(before => next.number < before.number ? before
+    : { ...before, number: next.number, picture: next.picture ?? before.picture, scroll: next.scroll }), []);
+  const look = useCallback(async (than: number, drawn = false) => {
+    const next = await askRemotePage<RemotePageStill | null>({ do: "still", tab, than, ...(drawn && { drawn }) });
+    if (!next) return null;
+    if (next.picture) await decoded(next.picture);
+    if (!latest.current.held) stand(next); else if (next.number >= (later.current?.number ?? 0)) later.current = next;
+    return next.changed;
+  }, [tab, stand]);
   useEffect(() => {
     if (!wanted) return;
     let over = false, taking = false, again = false, pause: ReturnType<typeof setTimeout> | undefined;
-    const stand = (picture: string | null) => { if (!over) setNow(before => ({ still: true, picture: picture ?? before.picture })); };
-    const late = setTimeout(stand, STILL_MS, null);
+    const ready = () => { clearTimeout(late); if (!over) setNow(before => before.ready ? before : { ...before, ready: true }); };
+    const late = setTimeout(ready, STILL_MS);
     const take = async () => {
-      if (taking || !sees.current || document.hidden) { again = true; return; }
+      if (taking || !latest.current.seen || latest.current.held || document.hidden) {
+        again = true;
+        // What was pressed as the page came back is the picture that still lies there.
+        if (latest.current.held && latest.current.number) ready();
+        return;
+      }
       taking = true;
       again = false;
-      const taken = await askRemotePage<string | null>({ do: "picture", tab, drawn: true });
-      if (taken) await decoded(taken);
-      clearTimeout(late);
-      stand(taken || null);
+      await look(latest.current.number, true);
+      ready();
       if (!over) pause = setTimeout(() => { taking = false; goOn.current(); }, AGAIN_MS);
     };
     const more = goOn.current = () => { if (again) void take(); };
@@ -204,17 +222,22 @@ export function useRemotePageStill({ tab, wanted, seen, hostRef, onMarks }: {
       clearTimeout(pause);
       stop();
       sizes.disconnect();
-      setNow(({ picture }) => ({ still: false, picture }));
+      setNow(before => ({ ...before, ready: false }));
     };
-  }, [tab, wanted, hostRef, onMarks]);
-  useEffect(() => { if (seen) goOn.current(); }, [seen]);
-  const { still, picture } = now;
+  }, [wanted, hostRef, onMarks, look]);
   useEffect(() => {
-    if (still || !picture) return;
+    if (held) return;
+    if (later.current) stand(later.current);
+    later.current = null;
+    if (seen) goOn.current();
+  }, [seen, held, stand]);
+  const { ready, picture } = now;
+  useEffect(() => {
+    if (ready || !picture) return;
     const back = setTimeout(setNow, BACK_MS, LIVE);
     return () => clearTimeout(back);
-  }, [still, picture]);
-  return now;
+  }, [ready, picture]);
+  return { ...now, look };
 }
 
 async function decoded(picture: string): Promise<void> {

@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { WebContentsView } from "electron";
+import type { NativeImage, WebContentsView } from "electron";
 import { expect, it, vi } from "vitest";
 import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type RemotePageState } from "../../../shared/remote-pages";
 import { PageRefused } from "../page-line";
@@ -51,6 +51,13 @@ class Contents extends EventEmitter {
   settles() { this.emit("did-stop-loading"); }
 }
 
+/** A page as a picture of 4 × 3 places, each of 200 × 200 and with one letter. It has twice as many pixels as the page. */
+const looks = (text: string) => Object.assign([...text.padEnd(12, ".")], {
+  getSize: () => ({ width: 1_600, height: 1_200 }),
+  toBitmap() { const bits = Buffer.alloc(1_600 * 1_200 * 4); for (let y = 0; y < 1_200; y += 1) for (let x = 0; x < 4; x += 1) bits.fill((this as unknown as string[])[Math.floor(y / 400) * 4 + x]!, (y * 1_600 + x * 400) * 4, (y * 1_600 + (x + 1) * 400) * 4); return bits; },
+}) as unknown as NativeImage;
+const letters = (image: NativeImage) => (image as unknown as string[]).join("");
+
 function world(change: Partial<PageTabsDeps> = {}) {
   const told: Array<[string, unknown]> = [], views: Contents[] = [], opened: Array<{ home: PageHome; tab: PageTab; used: number; bounds: unknown[] }> = [], shown = new Set<unknown>();
   const window = Object.assign(new EventEmitter(), {
@@ -72,7 +79,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
       },
     },
     allowed: async () => {}, closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
-    window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture", part: async () => ({ ok: false, error: "none" }),
+    window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture", part: async () => ({ ok: false, error: "none" }), stills: { take: async () => looks("page"), url: image => `data:${letters(image)}`, cut: () => ({ ok: false, error: "none" }) },
     dress: (contents, openHere, onScreen) => { const sight = { now: onScreen, gone: 0 }; seen.push(sight); links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { outOfSight: () => { sight.gone += 1; }, appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
     media: null, ...change,
   });
@@ -667,7 +674,7 @@ it("keeps a page that stands aside in the window, laid out as it was, and gives 
   const lies = () => w.opened.at(-1)!.bounds.at(-1), bounds = { x: 400, y: 80, width: 800, height: 700 };
   w.tab().show({ bounds, scale: 1 });
   expect(w.window.webContents.focus).not.toHaveBeenCalled();
-  w.tab().show({ bounds, scale: 1, aside: true });
+  expect(await w.tab().show({ bounds, scale: 1, aside: true })).toBe(true);
   // One pixel of it, so that it goes on drawing: a page that is out of the window doesn't.
   expect([lies(), w.shown.size, w.window.webContents.focus.mock.calls.length, page.calls.filter(call => call.startsWith("load")).length]).toEqual([{ x: 1199, y: 799, width: 800, height: 700 }, 1, 1, 1]);
   w.window.emit("resize");
@@ -682,6 +689,58 @@ it("keeps a page that stands aside in the window, laid out as it was, and gives 
   expect(w.shown.size).toBe(0);
 });
 
+it("cuts what is sent from the picture the person saw, and says where the page looks different by now", async () => {
+  let page = "ABCDEFGHIJKL";
+  const cuts: unknown[] = [], w = world({ stills: { take: async () => looks(page), url: image => `data:${letters(image)}`, cut: (image, region, fit) => { cuts.push([letters(image), region, fit]); return { ok: true, dataUrl: "data:cut" }; } } });
+  await w.open("http://localhost:5173/cart");
+  const bounds = { x: 0, y: 0, width: 800, height: 600 }, all = [{ x: 0, y: 0, width: 800, height: 600 }];
+  await w.tab().show({ bounds, scale: 1, aside: true });
+  expect(await w.tab().still()).toEqual({ number: 1, picture: "data:ABCDEFGHIJKL", changed: all, scroll: undefined });
+  expect(await w.tab().still(1)).toEqual({ number: 1, changed: [], scroll: undefined });
+  page = "ABCDEFxHIJKL";
+  expect(await w.tab().still(1)).toMatchObject({ number: 2, picture: "data:ABCDEFxHIJKL", changed: [{ x: 400, y: 192, width: 208, height: 208 }] });
+  page = "nothing here";
+  // The person still sees the first one.
+  expect(await w.tab().part({ x: 400, y: 200, width: 100, height: 50 }, true, 1)).toEqual({ dataUrl: "data:cut", box: { x: 400, y: 200, width: 100, height: 50 } });
+  expect(cuts).toEqual([["ABCDEFGHIJKL", { x: 800, y: 400, width: 200, height: 100 }, true]]);
+  // Three of them are kept, and none once the tab is out of sight.
+  await w.tab().still();
+  await w.tab().still();
+  expect(await w.tab().part({ x: 0, y: 0, width: 10, height: 10 }, true, 1)).toEqual({});
+  expect((await w.tab().still(1))!.changed).toEqual(all);
+  w.tab().hide(false);
+  expect(await w.tab().part({ x: 0, y: 0, width: 10, height: 10 }, true, 4)).toEqual({});
+});
+
+it("puts a page aside only once the button is up that went down in it, and not when it was laid anew by then", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/"), bounds = { x: 400, y: 80, width: 800, height: 600 };
+  const lies = () => w.opened.at(-1)!.bounds.at(-1) as typeof bounds, mouse = (type: string, more: object = {}) => page.emit("before-mouse-event", {}, { type, button: "left", modifiers: [], ...more });
+  let went: boolean | null = null;
+  const aside = () => { went = null; void w.tab().show({ bounds, scale: 1, aside: true }).then(done => { went = done; }); return settle(); }, settle = () => new Promise(done => setTimeout(done, 20));
+  w.tab().show({ bounds, scale: 1 });
+  mouse("mouseDown");
+  await aside();
+  mouse("mouseMove", { modifiers: ["leftbuttondown"] });
+  mouse("mouseUp", { button: "right" });
+  await settle();
+  expect([went, lies()]).toEqual([null, bounds]);
+  mouse("mouseUp");
+  await settle();
+  expect([went, lies().x]).toEqual([true, 1_199]);
+  w.tab().show({ bounds, scale: 1 });
+  mouse("mouseDown");
+  await aside();
+  w.tab().show({ bounds, scale: 1 });
+  // Let go where the page didn't hear of it.
+  mouse("mouseMove");
+  await settle();
+  expect([went, lies()]).toEqual([false, bounds]);
+  // Another button never keeps it.
+  mouse("mouseDown", { button: "right" });
+  await aside();
+  expect(went).toBe(true);
+});
+
 it("puts no picker where no page is, and has no picture of one that goes while it's drawn", async () => {
   const w = world(), { page } = await w.open("http://localhost:5173/"), scripts = () => page.calls.filter(call => call === "script").length;
   page.starts("http://localhost:5173/");
@@ -691,8 +750,9 @@ it("puts no picker where no page is, and has no picture of one that goes while i
   page.comes("http://localhost:5173/");
   page.settles();
   w.tab().inject();
-  expect([scripts(), await w.tab().picture(true)]).toEqual([2, "data:picture"]);
-  const picture = w.tab().picture(true);
+  w.tab().show(place);
+  expect([scripts(), (await w.tab().still(undefined, true))?.picture]).toEqual([2, "data:page........"]);
+  const picture = w.tab().still(undefined, true);
   page.gone = true;
   page.emit("destroyed");
   expect(await picture).toBeNull();

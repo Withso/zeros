@@ -24,7 +24,7 @@ import { useIframeWebview, usePagePicker, type PickerPage, type UseIframeWebview
 import { useRemotePicker } from "../use-remote-picker";
 
 const PAGE = "http://localhost:3000/cart";
-type Picker = Omit<ReturnType<typeof useRemotePicker>, "onMarks" | "pressAt" | "state">;
+type Picker = Omit<ReturnType<typeof useRemotePicker>, "onMarks" | "pressAt" | "sees" | "state">;
 interface World { page: Picker & Partial<Pick<UseIframeWebviewResult, "reload">>; anew: () => Promise<void>; posts: Array<Record<string, unknown>>; hears: (message: unknown, origin?: string, source?: unknown) => Promise<void>; draw: (change: { live?: boolean; active?: boolean }) => Promise<void> }
 let root: Root, host: HTMLDivElement, world: World;
 const pins: unknown[] = [];
@@ -50,10 +50,10 @@ async function frame(url = PAGE): Promise<World> {
 }
 /** A page of another computer: main has it, and speaks for its picker. */
 async function elsewhere(url = PAGE): Promise<World> {
-  const made = {} as World, tab = "zeros-browser-elsewhere:1", where = { current: { clientWidth: 800, clientHeight: 600 } as HTMLElement };
+  const made = {} as World, tab = "zeros-browser-elsewhere:1", where = { current: { clientWidth: 800, clientHeight: 600 } as HTMLElement }, still = { current: null };
   let set: { live?: boolean; active?: boolean } = { live: true, active: true }, loaded = 1;
   function Probe() {
-    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, { current: false }, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
+    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, still, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
     return null;
   }
   made.draw = async change => { set = { ...set, ...change }; await act(async () => root.render(createElement(Probe))); };

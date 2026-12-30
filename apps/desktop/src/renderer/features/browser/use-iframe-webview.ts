@@ -1204,7 +1204,7 @@ export function useIframeWebview(
 }
 
 /** A click on the picture that is shown in a page's place, in the page's CSS px. */
-export interface PickerPress { x: number; y: number; shift: boolean; alt: boolean }
+export interface PickerPress { x: number; y: number; shift: boolean; alt: boolean; /** Where the page looks different than on the picture that was pressed. Nothing that reaches there is picked. */ changed?: readonly PickerCaptureRect[] }
 
 /** The page a picker is in: a frame of this window, or a page that main has. What it is, and whom it hears, only this side
  * knows. An element it names still has to be of a page with an origin (picker-message-guard.ts). */

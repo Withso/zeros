@@ -112,6 +112,8 @@ export interface AnnotateWebview {
   state: { isLoading: boolean; document?: number };
   setRegions: (live: number, colors: readonly number[]) => void;
   captureRegion: (rect: AnnotateRect) => Promise<RegionCaptureResult | null>;
+  /** Where a picture stands in the page's place: what stands in a part of it now. Null while the page itself is in sight. */
+  sees?: (rect: AnnotateRect) => (() => Promise<RegionCaptureResult | null>) | null;
 }
 
 /** A region drawn on the current document. Its note item holds the same box. */
@@ -630,7 +632,7 @@ export function useAnnotateSession({
 
   /** Take one queued screenshot of a live region, where it is now. */
   const shootLiveRegion = useCallback(
-    async (id: string, seq: number) => {
+    async (id: string, seq: number, seen?: { rect: AnnotateRect; take: () => Promise<RegionCaptureResult | null> } | null) => {
       // A later screenshot of the same region was asked for meanwhile; that
       // one settles it.
       if (captureSeqRef.current.get(id) !== seq) return;
@@ -642,11 +644,11 @@ export function useAnnotateSession({
         openNoteAfterCapture(id);
         return;
       }
-      const viewportRect = regionViewportRect(live.rect, pageScroll.get());
+      const viewportRect = seen?.rect ?? regionViewportRect(live.rect, pageScroll.get());
       setCapturing((count) => count + 1);
       let result: RegionCaptureResult | null = null;
       try {
-        result = await webviewRef.current.captureRegion(viewportRect);
+        result = await (seen ? seen.take() : webviewRef.current.captureRegion(viewportRect));
       } finally {
         setCapturing((count) => Math.max(0, count - 1));
       }
@@ -672,7 +674,9 @@ export function useAnnotateSession({
           return elements.length > 0 ? { ...rest, elements } : rest;
         });
       }
-      await setRegionSnapshot(id, result.screenshot, box);
+      // The picture that is there stays until a new one has come.
+      if (result.screenshot) await setRegionSnapshot(id, result.screenshot, box);
+      else setRegionCapturing(id, false);
       openNoteAfterCapture(id);
     },
     [pageScroll, patchNoteItem, openNoteAfterCapture],
@@ -685,21 +689,23 @@ export function useAnnotateSession({
   const captureChainRef = useRef<Promise<void> | null>(null);
   const captureLiveRegion = useCallback(
     (id: string) => {
-      if (!regionsRef.current.some((region) => region.id === id)) return;
+      const live = regionsRef.current.find((region) => region.id === id);
+      if (!live) return;
+      const rect = regionViewportRect(live.rect, pageScroll.get()), take = webviewRef.current.sees?.(rect), seen = take && { rect, take };
       const seq = (captureSeqRef.current.get(id) ?? 0) + 1;
       captureSeqRef.current.set(id, seq);
       setRegionCapturing(id, true);
       const previous = captureChainRef.current;
       const run = previous
-        ? previous.then(() => shootLiveRegion(id, seq))
-        : shootLiveRegion(id, seq);
+        ? previous.then(() => shootLiveRegion(id, seq, seen))
+        : shootLiveRegion(id, seq, seen);
       const tail = run.catch(() => {});
       captureChainRef.current = tail;
       void tail.then(() => {
         if (captureChainRef.current === tail) captureChainRef.current = null;
       });
     },
-    [shootLiveRegion],
+    [shootLiveRegion, pageScroll],
   );
 
   /** A drag ended on the page: the region joins the note at the caret, or

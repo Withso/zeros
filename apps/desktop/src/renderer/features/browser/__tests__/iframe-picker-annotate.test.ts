@@ -822,6 +822,13 @@ describe("Annotate regions", () => {
       expect(lastPicks().map(({ tag }) => tag)).toEqual(["input"]);
       await press($("button"), { alt: true });
       expect((lastSent("single-selected").payload as { altKey?: boolean }).altKey).toBe(true);
+      // What has changed since the picture was taken isn't what the person pressed.
+      const box = { x: 20, y: 140, width: 90, height: 24 }, picked = sent("single-selected").length;
+      vi.spyOn($("button"), "getBoundingClientRect").mockReturnValue({ ...box, left: 20, top: 140, right: 110, bottom: 164, toJSON: () => box });
+      await press($("button"), { changed: [{ x: 0, y: 0, width: 800, height: 32 }, { x: 96, y: 160, width: 32, height: 32 }] });
+      expect(sent("single-selected")).toHaveLength(picked);
+      await press($("button"), { changed: [{ x: 0, y: 0, width: 800, height: 32 }, { x: 110, y: 140, width: 32, height: 32 }] });
+      expect([sent("single-selected").length, lastPicks().map(({ tag }) => tag)]).toEqual([picked + 1, ["button"]]);
       // Into an open part of the page's own, as deep as the pointer sees.
       const outer = document.body.appendChild(document.createElement("div")), inner = outer.attachShadow({ mode: "open" }).appendChild(document.createElement("i"));
       Object.defineProperty(outer.shadowRoot!, "elementFromPoint", at(() => inner));
@@ -835,6 +842,7 @@ describe("Annotate regions", () => {
       own = layers().find((layer) => layer.textContent === "1")!;
       await press(host);
       expect(lastSent("pin-click").id).toBe("note-1");
+      await press(host, { changed: [{ x: -10, y: -10, width: 2_000, height: 2_000 }] });
       own = null;
       await press(host);
       await press(null);

@@ -1,9 +1,9 @@
 // One page of another computer for each Browser tab in the window: in that computer's session, laid over the window where its
 // tab is, and driven from the tab's toolbar.
 import { randomUUID } from "node:crypto";
-import type { WebContents, WebContentsView } from "electron";
+import type { NativeImage, WebContents, WebContentsView } from "electron";
 import { isLoopbackUrl, leadsToThisComputer } from "../../shared/loopback-url";
-import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type PageReason, type RemotePagePart, type RemotePagePicks, type RemotePageState } from "../../shared/remote-pages";
+import { REMOTE_PAGE_EVENT, REMOTE_PAGE_PICKER_EVENT, type PageReason, type RemotePagePart, type RemotePagePicks, type RemotePageState, type RemotePageStill } from "../../shared/remote-pages";
 import { frameLeaveWatchScript, parseFrameLeaveReport } from "../browser/frame-leave-asks";
 import { FramePermissionAsks, FrameSitePermissions, classifyFramePermission, type FrameMediaSystemAccess } from "../browser/frame-permissions";
 import { LocalCertificateAllowance, NoticeThrottle, SignInGate, httpOrigin, popupNoticeUrl } from "../browser/page-notices";
@@ -11,6 +11,7 @@ import { clampCaptureRegion, type CaptureRect } from "../iframe-picker-policy";
 import type { CapturedPart } from "../page-part-capture";
 import { PageRefused } from "./page-line";
 import { PagePicker } from "./page-picker";
+import { PageStills, differences } from "./page-stills";
 import type { PageTab, RemotePage, RemotePages } from "./remote-pages";
 
 /** The window's document that asked. Nobody else hears of its pages. */
@@ -44,6 +45,8 @@ export interface PageTabsDeps {
   icon: (contents: WebContents, url: string, named: readonly string[]) => Promise<string | null>;
   picture: (contents: WebContents) => Promise<string | null>;
   part: (contents: WebContents, region: CaptureRect, fit: boolean) => Promise<CapturedPart>;
+  /** The pictures that stand in for it: a new one, that for the window, and a part of one in its own pixels. */
+  stills: { take: (contents: WebContents) => Promise<NativeImage | null>; url: (image: NativeImage) => string | null; cut: (image: NativeImage, region: CaptureRect, fit: boolean) => CapturedPart };
   /** The keys that the window keeps for itself, the menu of a right click, what the page may ask the person, and how its colors
    * are set. `openHere`: a link of that computer. */
   dress: (contents: WebContents, openHere: (url: string) => void, onScreen: () => boolean) => { appearance: (to: PageAppearance) => Promise<boolean>; outOfSight: () => void };
@@ -61,6 +64,8 @@ const NUMBERS: Partial<Record<PageReason, number>> = { closed: -102, "no-name": 
 const BROKEN = -100, STOPPED = -3, NO_TUNNEL = -111, NO_ANSWER = -346;
 /** A page that hangs doesn't keep its tab. */
 const CLOSE_MS = 1_500, WATCH_AGAIN_MS = 250, HELD_MS = 1_000, ASK_AGAIN_MS = 2_000, DOING_MS = 5_000, CAME_MS = 1_000, TITLE = 1_000;
+/** The page is back, and nothing on its picture is asked for any more. */
+const STILLS_MS = 2_000;
 /** As long as this Mac's own tabs wait for an answer. */
 const LATE_MS = 30_000, TOO_LATE = -7;
 
@@ -84,6 +89,12 @@ function portOf(value: string): number | null {
   const url = new URL(value), host = url.hostname.replace(/\.$/, "");
   return host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "[::1]" ? Number(url.port) || (url.protocol === "https:" ? 443 : 80) : null;
 }
+
+/** The same part in a picture that has more pixels. */
+const drawnAt = ({ x, y, width, height }: CaptureRect, by: number): CaptureRect => {
+  const left = Math.round(x * by), top = Math.round(y * by);
+  return { x: left, y: top, width: Math.max(1, Math.round((x + width) * by) - left), height: Math.max(1, Math.round((y + height) * by) - top) };
+};
 
 export class PageTabs {
   private readonly tabs = new Map<string, Tab>();
@@ -195,6 +206,13 @@ export class Tab {
   /** How large it was when it was last laid over the window. */
   private laid: { width: number; height: number; scale: number } | null = null;
   private picker: PagePicker | null = null;
+  private readonly stills = new PageStills<NativeImage>();
+  private clears: NodeJS.Timeout | null = null;
+  /** The left button went down in it and isn't up again. */
+  private pressed = false;
+  private lets: Array<() => void> = [];
+  /** Moved on each time it is laid somewhere, or goes out of sight. */
+  private laying = 0;
   private pages = 0;
   private dressed: ReturnType<PageTabsDeps["dress"]> | null = null;
   private appearance: PageAppearance = null;
@@ -284,6 +302,8 @@ export class Tab {
     this.lift();
     this.leavesFull();
     this.page = this.contents = this.laid = null;
+    this.stills.clear();
+    this.letGo();
     this.stands = false;
     await page?.close();
   }
@@ -404,6 +424,11 @@ export class Tab {
       if (this.doing && performance.now() - this.doing.at < DOING_MS) return this.holds(this.doing.what, this.doing.run);
       // Its own link or form. What that was, only the page can say, and does so next.
       this.heldAt = performance.now();
+    });
+    // Told before the page has it. One that is let go outside of it, or that something else ended, shows with the next move.
+    contents.on("before-mouse-event", (_event, { type, button, modifiers }) => {
+      if (type === "mouseDown") this.pressed ||= button === "left";
+      else if (type === "mouseUp" ? button === "left" : type === "mouseMove" && !modifiers?.includes("leftbuttondown")) this.letGo();
     });
     contents.on("enter-html-full-screen", () => { if (mine()) { const seen = this.onScreen(); this.full = true; if (seen) this.lay(); else this.leavesFull(); } });
     contents.on("leave-html-full-screen", () => {
@@ -606,37 +631,69 @@ export class Tab {
   /** Its picker, also when it lost it. */
   inject(): void { if (this.state.loaded) this.picker?.load(); }
   say(message: object): void { this.picker?.say(message); }
-  /** What it shows there. `rect` is in its own pixels, as its picker has it. */
-  async part(rect: CaptureRect, fit: boolean): Promise<RemotePagePart> {
-    const { contents, laid } = this;
+  /** What it shows there, or what that picture of it did. `rect` is in its own pixels, as its picker has it. */
+  async part(rect: CaptureRect, fit: boolean, still?: number): Promise<RemotePagePart> {
+    const { contents } = this, seen = this.stills.at(still), laid = still === undefined ? this.laid : seen?.laid;
     if (!contents || !laid) return {};
     const { width, height, scale } = laid, sized = ({ x, y, width, height }: CaptureRect, by: number) => ({ x: x * by, y: y * by, width: width * by, height: height * by });
     const region = clampCaptureRegion(sized(rect, scale), { left: 0, top: 0, right: width, bottom: height }, { width, height });
     if (!region) return {};
-    const taken = await this.tabs.deps.part(contents, region, fit);
+    const taken = seen ? this.tabs.deps.stills.cut(seen.image, drawnAt(region, seen.image.getSize().width / width), fit) : await this.tabs.deps.part(contents, region, fit);
     return taken.ok ? { dataUrl: taken.dataUrl, box: sized(region, 1 / scale) } : { error: taken.error };
   }
-  /** `drawn`: with everything its picker was told to mark. */
-  async picture(drawn = false): Promise<string | null> {
-    const { contents } = this;
-    if (drawn) await this.picker?.drawn();
-    return contents && contents === this.contents ? this.tabs.deps.picture(contents) : null;
+  async picture(): Promise<string | null> { return this.contents ? this.tabs.deps.picture(this.contents) : null; }
+
+  /** The picture that stands in its place. `than`: what is on that one isn't told again. `drawn`: with everything its picker was
+   * told to mark. */
+  async still(than?: number, drawn = false): Promise<RemotePageStill | null> {
+    const { contents } = this, { take, url } = this.tabs.deps.stills, scroll = await this.picker?.scrolled(drawn);
+    const image = contents && contents === this.contents ? await take(contents) : null, { laid } = this;
+    if (!image || !laid || contents !== this.contents) return null;
+    const seen = this.stills.at(than), { width, height } = image.getSize(), by = laid.width / width / laid.scale;
+    const known = seen && seen.laid.width === laid.width && seen.laid.height === laid.height && seen.laid.scale === laid.scale;
+    const changed = known ? differences(seen.image, image) : [{ x: 0, y: 0, width, height }];
+    if (seen && changed.length === 0) return { number: seen.number, changed, scroll };
+    const picture = url(image);
+    if (!picture) return null;
+    const { number } = this.stills.keep(image, laid);
+    return { number, picture, changed: changed.map(({ x, y, width, height }) => ({ x: x * by, y: y * by, width: width * by, height: height * by })), scroll };
   }
 
-  show(place: PagePlace): void {
+  /** `aside`: what somebody still holds or draws in it ends there first, and is heard. False: it was laid elsewhere by then. */
+  async show(place: PagePlace): Promise<boolean> {
+    const mine = this.laying += 1;
+    if (place.aside && this.place && !this.place.aside) {
+      do {
+        if (this.pressed) await new Promise<void>(done => { this.lets.push(done); });
+        await this.picker?.heard();
+        if (mine !== this.laying) return false;
+      } while (this.pressed);
+    }
     this.place = place;
     this.covered = false;
+    if (this.clears) clearTimeout(this.clears);
+    this.clears = place.aside ? null : setTimeout(() => this.stills.clear(), STILLS_MS);
+    this.clears?.unref();
     this.lay();
     this.tell();
+    return true;
+  }
+
+  private letGo(): void {
+    this.pressed = false;
+    for (const done of this.lets.splice(0)) done();
   }
 
   /** `covered`: by something of the app. In full screen it stays until the person ends that: nothing of the app is seen then. */
   hide(covered: boolean): void {
+    this.laying += 1;
     this.place = null;
     this.covered = covered;
     if (this.full) return;
     this.lift();
-    if (!covered) this.dressed?.outOfSight();
+    if (covered) return;
+    this.stills.clear();
+    this.dressed?.outOfSight();
   }
 
   private onScreen(): boolean { return this.place !== null || this.covered || this.full; }
@@ -709,6 +766,9 @@ export class Tab {
     if (this.waits) clearTimeout(this.waits);
     if (this.asks) clearTimeout(this.asks);
     if (this.loads) clearTimeout(this.loads);
+    if (this.clears) clearTimeout(this.clears);
+    this.stills.clear();
+    this.letGo();
     this.waitFor(false);
     this.lift();
     this.leavesFull();

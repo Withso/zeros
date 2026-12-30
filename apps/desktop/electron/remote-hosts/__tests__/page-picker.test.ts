@@ -196,23 +196,46 @@ it("tells the picker what the app says, as data", async () => {
 it("waits until the page has drawn what it was told, and not for long", async () => {
   const { picker, window } = page();
   // No picker, nothing to wait for.
-  await picker.drawn();
+  expect(await picker.scrolled(true)).toBeUndefined();
   picker.load();
   await settle();
-  let there = false;
+  let there: unknown = false;
   const frames: (() => void)[] = [];
   window().requestAnimationFrame = (run: () => void) => frames.push(run);
-  void picker.drawn().then(() => { there = true; });
+  Object.assign(window(), { scrollX: 0, scrollY: 340 });
+  void picker.scrolled(true).then(scroll => { there = scroll; });
   await settle();
   frames.shift()!();
   await settle();
   expect([there, frames.length]).toEqual([false, 1]);
   frames.shift()!();
   await settle();
-  expect(there).toBe(true);
+  expect(JSON.parse(JSON.stringify(there))).toEqual({ x: 0, y: 340 });
+  // Asked for at once, it waits for no frame.
+  expect(await picker.scrolled(false)).toEqual({ x: 0, y: 340 });
   // A page that nobody can see draws nothing.
-  there = false;
-  void picker.drawn().then(() => { there = true; });
+  void picker.scrolled(true).then(() => { there = "late"; });
   await settle(1_000);
-  expect(there).toBe(true);
+  expect(there).toBe("late");
+});
+
+it("knows once everything is heard that a page said, and doesn't wait for one that never stops", async () => {
+  const { picker, speaks, heard } = page();
+  let known = 0;
+  const asks = () => { known = 0; void picker.heard().then(() => { known = heard.flat().length; }); };
+  await picker.heard();
+  picker.load();
+  await settle();
+  speaks(say("region-drag", { phase: "move" }));
+  await settle();
+  // It is told the next time that somebody listens.
+  speaks(say("region-drag", { phase: "end" }));
+  asks();
+  await settle();
+  expect(known).toBe(0);
+  await settle(40);
+  expect(known).toBe(2);
+  asks();
+  for (let turn = 0; turn < 100 && !known; turn += 1) { speaks(say("page-scroll")); await settle(5); speaks(say("page-scroll")); }
+  expect(known).toBeGreaterThan(2);
 });

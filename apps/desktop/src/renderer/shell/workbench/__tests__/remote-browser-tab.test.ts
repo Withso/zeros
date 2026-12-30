@@ -28,6 +28,9 @@ const native = vi.hoisted(() => ({
   listeners: new Map<string, Set<(payload: unknown) => void>>(),
   host: {} as { name: string; connected: boolean; recovering?: boolean; state: string | null; paused?: boolean; grant?: object },
   takesFiles: true,
+  /** The pictures that stood in the page's place, and where the page looks different than on the one before. */
+  stills: [] as unknown[],
+  changed: undefined as object[] | undefined,
 }));
 const bridge = vi.hoisted(() => ({
   host: () => native.host, connected: () => native.host.connected, takesFiles: () => native.takesFiles, readTakesFiles: async () => native.takesFiles,
@@ -38,7 +41,13 @@ vi.mock("../../../platform/runtime", async (importOriginal) => ({
   nativeInvoke: async (command: string, args: Record<string, unknown> = {}) => {
     if (command !== "remote_hosts_page") { native.others.push(command); return { ok: true }; }
     native.asked.push(args);
-    const answer = native.answers[args.do as string];
+    if (args.do === "still") {
+      const given = native.answers.picture, picture = await (given === undefined ? "data:image/png;base64,AA" : given), than = args.than as number, { stills } = native;
+      if (!picture) return picture;
+      if (than && stills[than - 1] === picture) return { number: than, changed: [], scroll: native.answers.scroll };
+      return { number: stills.push(picture), picture, changed: (than ? native.changed : undefined) ?? [{ x: 0, y: 0, width: 1_000, height: 500 }], scroll: native.answers.scroll };
+    }
+    const given = native.answers[args.do as string], answer = typeof given === "function" ? given(args) : given;
     return answer === undefined ? (args.do === "picture" ? "data:image/png;base64,AA" : true) : answer;
   },
   nativeListen: async (event: string, listener: (payload: unknown) => void) => {
@@ -102,7 +111,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   Object.defineProperties(Range.prototype, { getClientRects: { configurable: true, value: () => [] }, getBoundingClientRect: { configurable: true, value: () => new DOMRect() } });
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ ...place, left: place.x, top: place.y, right: 1400, bottom: 580, toJSON: () => ({}) });
-  Object.assign(native, { asked: [], others: [], answers: { part: { dataUrl: PICTURE } }, takesFiles: true, host: { name: "studio-linux", connected: true, state: null, grant: { repositories: {} } } });
+  Object.assign(native, { asked: [], others: [], stills: [], changed: undefined, answers: { part: { dataUrl: PICTURE } }, takesFiles: true, host: { name: "studio-linux", connected: true, state: null, grant: { repositories: {} } } });
   native.listeners.clear();
   opens = true;
   resetBrowserNoticesForTests();
@@ -366,7 +375,7 @@ it("puts a note on a picked element into the chat with its picture, while the pa
   const still = () => host.querySelector("[data-browser-page-picture]")?.getAttribute("src");
   expect([shown(), still()]).toEqual([false, "data:image/png;base64,STILL"]);
   // It only stands aside: out of the window it would draw nothing any more.
-  expect([did("hide"), did("show").at(-1), did("picture").at(-1)]).toEqual([[], { do: "show", tab: frame, bounds: { x: 400, y: 80, width: 1000, height: 500 }, scale: 1, aside: true }, { do: "picture", tab: frame, drawn: true }]);
+  expect([did("hide"), did("show").at(-1), did("still").at(-1)]).toEqual([[], { do: "show", tab: frame, bounds: { x: 400, y: 80, width: 1000, height: 500 }, scale: 1, aside: true }, { do: "still", tab: frame, than: 0, drawn: true }]);
   expect(did("part")).toEqual([{ do: "part", tab: frame, rect: { x: 40, y: 60, width: 200, height: 30 }, fit: false }]);
   await writes("Make it larger");
   await press("Add to chat");
@@ -423,7 +432,7 @@ it("shows in the still page what its picker marks, and gives the live one to who
 });
 
 it("takes few pictures of a page that stands still, and none that nobody sees", async () => {
-  const { tab, tabs, frame, show } = await annotates("http://localhost:6006/"), pictures = () => did("picture").filter(({ drawn }) => drawn).length;
+  const { tab, tabs, frame, show } = await annotates("http://localhost:6006/"), pictures = () => did("still").length;
   await picks(frame, "#title");
   native.asked.length = 0;
   const began = performance.now();
@@ -452,7 +461,7 @@ it("takes few pictures of a page that stands still, and none that nobody sees", 
 });
 
 it("shows the pins as they are once the page has marked them, and nothing it marks unasked", async () => {
-  const { frame } = await changes(""), pictures = () => did("picture").length;
+  const { frame } = await changes(""), pictures = () => did("still").length;
   await later(300);
   const marked = pictures();
   await hears(frame, "pins-status", { pins: [] });
@@ -477,10 +486,10 @@ it("takes few pictures of a page that goes on loading something", async () => {
 });
 
 it("hears of a page that stands still only what was asked of it", async () => {
-  const { frame, shown } = await changes(""), [saved] = annotateNotesFor(scope), words = note()!.textContent, pictures = did("picture").length;
+  const { frame, shown } = await changes(""), [saved] = annotateNotesFor(scope), words = note()!.textContent, pictures = did("still").length;
   await press("Save note");
   await picks(frame, "#total", { tag: "b" });
-  const before = note()!.textContent, taken = did("picture").length;
+  const before = note()!.textContent, taken = did("still").length;
   expect([before === words, taken > pictures]).toEqual([false, true]);
   const rect = { x: 100, y: 100, width: 20, height: 20 };
   for (const [op, more] of [
@@ -491,7 +500,7 @@ it("hears of a page that stands still only what was asked of it", async () => {
   ] as const) {
     await hears(frame, op, more);
     expect([frames(), host.querySelector("[data-annotate-region-draft]")]).toEqual([[], null]);
-    expect([op, note()?.textContent, host.querySelector("[data-annotate-pin-preview]"), button(LEAVE) !== undefined, shown(), did("picture").length]).toEqual([op, before, null, true, false, taken]);
+    expect([op, note()?.textContent, host.querySelector("[data-annotate-pin-preview]"), button(LEAVE) !== undefined, shown(), did("still").length]).toEqual([op, before, null, true, false, taken]);
   }
   await steps();
   expect(told().at(-1)).toBe("move-pick");
@@ -514,7 +523,7 @@ it("picks what the person presses beside a note, and gives the page back with Es
   await writes("Make it larger");
   expect(shown()).toBe(false);
   await pressBeside();
-  expect([did("say").at(-1), note() !== null, shown()]).toEqual([{ do: "say", tab: frame, message: { type: "zeros:picker:press-at", x: 500, y: 320, shift: false, alt: false } }, true, false]);
+  expect([did("say").at(-1), note() !== null, shown()]).toEqual([{ do: "say", tab: frame, message: { type: "zeros:picker:press-at", x: 500, y: 320, shift: false, alt: false, changed: [] } }, true, false]);
   await picks(frame, "#total", { tag: "strong", colorIndex: 1 });
   expect([note()!.textContent!.includes("Make it larger"), note()!.textContent!.includes("strong"), shown()]).toEqual([true, true, false]);
   // With ⇧ the picks go into the note once it is up, however long that takes.
@@ -762,7 +771,9 @@ it("moves a frame and draws in it while the page stands still", async () => {
 
 it("frames another part in the still picture for the same note", async () => {
   const { frame, shown } = await framed();
+  Object.assign(native.answers, { picture: "data:image/png;base64,FURTHER", scroll: { x: 0, y: 40 } });
   await hears(frame, "page-scroll", { x: 0, y: 40 });
+  await later(300);
   expect(frames()).toEqual([[100, 20, 300, 200]]);
   native.asked.length = 0;
   await pointer("pointerdown", 400 + 700, 80 + 400, picture());
@@ -789,10 +800,177 @@ it("frames another part in the still picture for the same note", async () => {
 it("shows the page where it scrolled to by itself, with the frame over the same part", async () => {
   const { frame } = await framed();
   await later(600);
-  native.answers.picture = "data:image/png;base64,FURTHER";
+  Object.assign(native.answers, { picture: "data:image/png;base64,FURTHER", scroll: { x: 0, y: 40 } });
   await hears(frame, "page-scroll", { x: 0, y: 40 });
   await later(300);
   expect([frames(), picture().getAttribute("src")]).toEqual([[[100, 20, 300, 200]], "data:image/png;base64,FURTHER"]);
+});
+
+/** The page changes by itself, there. */
+const turns = (picture: string, ...changed: object[]) => { Object.assign(native, { changed }); native.answers.picture = `data:image/png;base64,${picture}`; };
+/** What is there now, and what stood there in the pictures. */
+const parts = ({ still }: { still?: number }) => ({ dataUrl: still ? `data:image/png;base64,SEEN000${still}` : PICTURE, box: LAMP });
+const thumbs = () => [...host.querySelectorAll("[data-annotate-region-thumb] img, img[data-annotate-region-thumb]")].map(node => node.getAttribute("src"));
+
+it("sends the part of the picture that the person framed, also when the page behind it changed by itself", async () => {
+  const { frame } = await framed();
+  native.answers.part = parts;
+  turns("OTHER", { x: 90, y: 50, width: 64, height: 64 });
+  native.asked.length = 0;
+  await drags(host.querySelector("[data-annotate-region]")!, [150, 100], [190, 130]);
+  await readies(frame, [{ selector: "#header", tag: "header", text: "" }]);
+  expect(did("part").map(({ still, rect }) => [still, rect])).toEqual([[1, { ...LAMP, x: 140, y: 90 }], [undefined, { ...LAMP, x: 140, y: 90 }]]);
+  expect(thumbs()).toEqual(["data:image/png;base64,SEEN0001"]);
+  // It was measured against the picture that was framed, and the new one shows from then on.
+  expect(did("still")[0]).toEqual({ do: "still", tab: frame, than: 1, drawn: true });
+  expect(picture().getAttribute("src")).toBe("data:image/png;base64,OTHER");
+  await writes("Make it larger");
+  await press("Add to chat");
+  const [, words] = await staged();
+  // Nobody knows what was in there, so nothing is said of what is there now.
+  expect([words![1].includes("Make it larger"), words![1].includes("header")]).toEqual([true, false]);
+});
+
+it("sends a frame without its picker's marks, and with what is in it, while the page still looks the same there", async () => {
+  const { frame } = await framed();
+  native.answers.part = parts;
+  turns("OTHER", { x: 600, y: 400, width: 32, height: 32 });
+  await drags(host.querySelector("[data-annotate-region]")!, [150, 100], [190, 130]);
+  await readies(frame, [{ selector: "#lamp-2", tag: "img", text: "" }]);
+  expect(thumbs()).toEqual([PICTURE]);
+  await writes("Make it larger");
+  await press("Add to chat");
+  expect((await staged())[1]![1]).toContain("#lamp-2");
+});
+
+it("picks on the picture only where the page still looks the same, and shows what it looks like now", async () => {
+  const { frame } = await annotates(), changed = { x: 480, y: 300, width: 64, height: 32 };
+  await picks(frame, "#title");
+  native.answers.part = parts;
+  turns("OTHER", changed);
+  await drags(picture(), [500, 320], [502, 321]);
+  expect(did("say").at(-1)!.message).toEqual({ type: "zeros:picker:press-at", x: 500, y: 320, shift: false, alt: false, changed: [changed] });
+  await later(350);
+  expect(picture().getAttribute("src")).toBe("data:image/png;base64,OTHER");
+  // What is picked then is sent as it was pressed.
+  await drags(picture(), [500, 320], [502, 321]);
+  expect(did("say").at(-1)!.message).toMatchObject({ changed: [] });
+  const { than } = did("still").filter(({ drawn }) => !drawn).at(-1)!;
+  native.asked.length = 0;
+  await picks(frame, "#total", { tag: "b" });
+  expect(did("part").map(({ still }) => still)).toEqual([than]);
+  // Nobody knows what the page looks like: nothing is picked.
+  await later(350);
+  native.answers.picture = null;
+  native.asked.length = 0;
+  await drags(picture(), [500, 320], [502, 321]);
+  await later(350);
+  expect(told()).not.toContain("press-at");
+});
+
+it("moves what is drawn over the picture only together with the picture", async () => {
+  const { frame } = await framed();
+  await later(300);
+  turns("FURTHER", { x: 0, y: 0, width: 1_000, height: 500 });
+  native.answers.scroll = { x: 0, y: 40 };
+  await drags(host.querySelector("[data-annotate-region]")!, [150, 100], [170, 100], false);
+  await hears(frame, "page-scroll", { x: 0, y: 40 });
+  await later(300);
+  // Not under the hand either.
+  expect([frames()[0], picture().getAttribute("src")]).toEqual([[120, 60, 300, 200], "data:image/png;base64,AA"]);
+  await pointer("pointerup", 400 + 170, 80 + 100, host.querySelector("[data-annotate-region]")!);
+  await later(300);
+  expect([frames()[0], picture().getAttribute("src")]).toEqual([[120, 20, 300, 200], "data:image/png;base64,FURTHER"]);
+});
+
+it("keeps a drag that begins on the picture, whatever asks for the page meanwhile", async () => {
+  const { frame, shown } = await changes(""), rect = { x: 100, y: 100, width: 20, height: 20 };
+  await press("Save note");
+  const [saved] = annotateNotesFor(scope), draft = () => host.querySelector("[data-annotate-region-draft]");
+  // The preview goes as the pointer leaves the pin, and with it the reason for the picture.
+  await hears(frame, "pin-hover", { id: saved!.id, rect });
+  await later(300);
+  expect(shown()).toBe(false);
+  await drags(picture(), [500, 300], [560, 340], false);
+  await later(600);
+  expect([host.querySelector("[data-annotate-pin-preview]"), shown(), draft()?.textContent]).toEqual([null, false, "60 × 40"]);
+  await pointer("pointermove", 400 + 600, 80 + 400);
+  await pointer("pointerup", 400 + 600, 80 + 400);
+  await readies(frame);
+  expect([draft(), frames(), note() !== null, shown()]).toEqual([null, [[500, 300, 100, 100]], true, false]);
+  // One that begins while the page comes back is a drag on what is still seen.
+  await writes("Make it larger");
+  await press("Save note");
+  expect([shown(), picture()]).toEqual([true, expect.anything()]);
+  await drags(picture(), [500, 300], [600, 400], false);
+  await later(300);
+  expect([shown(), draft()?.textContent]).toEqual([false, "100 × 100"]);
+  await pointer("pointerup", 400 + 600, 80 + 400);
+  await readies(frame);
+  expect([frames().length, note() !== null, shown()]).toEqual([1, true, false]);
+});
+
+it("stands still only once main says that nobody holds the page any more", async () => {
+  const { frame } = await annotates(), still = () => host.querySelector('[data-tab]:not([inert]) [data-browser-page-picture]') !== null;
+  let lets = (_done: boolean) => {};
+  native.answers.show = ({ aside }: { aside?: true }) => aside ? new Promise(done => { lets = done; }) : true;
+  await picks(frame, "#title");
+  await later(50);
+  // The page goes on being heard: this drag is still in it.
+  await drag(frame, "move", { ...LAMP, width: 200 });
+  expect(host.querySelector("[data-annotate-region-draft]")).not.toBeNull();
+  await drag(frame, "end", LAMP);
+  expect(frames()).toEqual([[100, 60, 300, 200]]);
+  await drag(frame, "move", { x: 600, y: 300, width: 50, height: 50 });
+  // What began in the page and was never heard of again leaves nothing behind.
+  await act(async () => lets(true));
+  await flush();
+  expect([host.querySelector("[data-annotate-region-draft]"), still()]).toEqual([null, true]);
+  await drag(frame, "end", { x: 600, y: 300, width: 50, height: 50 });
+  expect(frames()).toHaveLength(1);
+});
+
+it("keeps the picture of a frame that is moved while its computer gives none", async () => {
+  const { frame } = await framed(), before = thumbs();
+  expect(before).toEqual([PICTURE]);
+  for (const answer of [{}, { error: "capture unavailable" }, null]) {
+    native.answers.part = answer;
+    const [left, top] = frames()[0]!;
+    await drags(host.querySelector("[data-annotate-region]")!, [left! + 50, top! + 40], [left! + 60, top! + 50]);
+    await readies(frame);
+    expect([frames(), thumbs()]).toEqual([[[left! + 10, top! + 10, 300, 200]], before]);
+  }
+  await writes("Make it larger");
+  await press("Add to chat");
+  expect((await staged()).map(([name]) => name)).toEqual(["region-1.png", "annotate-notes.txt"]);
+});
+
+it("leaves the frame where it is let go while its picture is taken", async () => {
+  await framed();
+  await drags(host.querySelector("[data-annotate-region]")!, [150, 100], [190, 130]);
+  const layer = host.querySelector("[data-annotate-layer]")!;
+  expect([layer.hasAttribute("data-capturing"), layer.classList.contains("opacity-0"), frames()]).toEqual([true, false, [[140, 90, 300, 200]]]);
+});
+
+it("keeps a press on a pin's preview from the page under it", async () => {
+  const { frame } = await changes("");
+  await press("Save note");
+  const [saved] = annotateNotesFor(scope), preview = () => host.querySelector("[data-annotate-pin-preview]");
+  await hears(frame, "pin-hover", { id: saved!.id, rect: { x: 100, y: 100, width: 20, height: 20 } });
+  await later(300);
+  expect(preview()).not.toBeNull();
+  for (const label of ["Edit note", "Delete note"]) {
+    if (!preview()) { await hears(frame, "pin-hover", { id: saved!.id, rect: { x: 100, y: 100, width: 20, height: 20 } }); await later(300); }
+    const node = [...preview()!.querySelectorAll("button")].find(node => (node.getAttribute("aria-label") ?? node.textContent) === label)!;
+    await pointer("pointerdown", 450, 230, node);
+    await pointer("pointerup", 450, 230, node);
+    await later(20);
+    expect([label, told().includes("press-at")]).toEqual([label, false]);
+    await act(async () => node.click());
+    await flush();
+    if (label === "Edit note") { expect(note()!.textContent).toContain("Make it larger"); await press("Save note"); }
+  }
+  expect([annotateNotesFor(scope), note()]).toEqual([[], null]);
 });
 
 it("lets go of a frame that is being drawn when its page goes", async () => {

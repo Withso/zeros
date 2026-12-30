@@ -45,9 +45,23 @@ export interface RemotePagePicks {
   said: string[];
 }
 
-/** A picture of a part of the page, and which part that is, in the page's own pixels. */
+/** In the page's own pixels. */
+export interface RemotePageRect { x: number; y: number; width: number; height: number }
+
+/** A picture of a part of the page, and which part that is. */
 export interface RemotePagePart {
   dataUrl?: string;
-  box?: { x: number; y: number; width: number; height: number };
+  box?: RemotePageRect;
   error?: string;
+}
+
+/** The picture that stands in the page's place while the page goes on behind it. */
+export interface RemotePageStill {
+  number: number;
+  /** Not there where the page still looks as on the one that it was compared with. */
+  picture?: string;
+  /** Where it looks different than on that one. Everywhere, when that one is no longer known. */
+  changed: RemotePageRect[];
+  /** How far the page was scrolled. */
+  scroll?: { x: number; y: number };
 }
