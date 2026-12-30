@@ -165,9 +165,10 @@ const AGAIN_MS = 250;
 const BACK_MS = 150;
 /** For how long somebody waits for one without marks. */
 const BARE_MS = 2_000;
+type Taken = Omit<RemotePageStill, "picture"> & { picture?: ImageBitmap };
 /** `ready`: it can take the page's place. `number`: 0 while there is none. `marks`: what Annotate marks, to be shown over it. Null:
  * that is in the picture, and no part of it may be sent. */
-const LIVE = { ready: false, picture: null as string | null, number: 0, marks: null as RemotePageMark[] | null, scroll: undefined as RemotePageStill["scroll"] };
+const LIVE = { ready: false, picture: null as ImageBitmap | null, number: 0, marks: null as RemotePageMark[] | null, scroll: undefined as RemotePageStill["scroll"] };
 
 /** Stands the page still for as long as `wanted`: it shows until a picture of it can take its place. That one follows what its
  * picker marks (`onMarks`), and its size, for as long as somebody sees it (`seen`), but never under a hand that holds something
@@ -176,18 +177,21 @@ const LIVE = { ready: false, picture: null as string | null, number: 0, marks: n
 export function useRemotePageStill({ tab, wanted, seen, held, hostRef, onMarks }: {
   tab: string; wanted: boolean; seen: boolean; held: boolean; hostRef: RefObject<HTMLElement | null>; onMarks: (listener: () => void) => () => void;
 }): typeof LIVE & { stood: () => void; bare: () => Promise<number> } {
-  const [now, setNow] = useState(LIVE), goOn = useRef(() => {}), aside = useRef(() => {}), later = useRef<RemotePageStill | null>(null), waits = useRef<Array<(number: number) => void>>([]);
+  const [now, setNow] = useState(LIVE), goOn = useRef(() => {}), aside = useRef(() => {}), later = useRef<Taken | null>(null), waits = useRef<Array<(number: number) => void>>([]);
   const latest = useRef({ seen, held, ...now });
   latest.current = { seen, held, ...now };
-  const stand = useCallback((next: RemotePageStill) => setNow(before => next.number < before.number ? before
+  const stand = useCallback((next: Taken) => setNow(before => next.number < before.number ? before
     : { ...before, number: next.number, picture: next.picture ?? before.picture, marks: next.marks ?? null, scroll: next.scroll }), []);
   /** Whether it is one without marks. */
   const look = useCallback(async () => {
-    const next = await askRemotePage<RemotePageStill | null>({ do: "still", tab, than: latest.current.number });
-    if (next?.picture) await decoded(next.picture);
+    const taken = await askRemotePage<RemotePageStill | null>({ do: "still", tab, than: latest.current.number });
+    if (!taken) return false;
+    const { picture: packed, ...still } = taken, picture = packed && await createImageBitmap(new Blob([packed as Uint8Array<ArrayBuffer>])).catch(() => null);
+    if (picture === null) return false;
     // Also under a hand, as long as nothing of what is there could be sent.
-    if (next && latest.current.held && latest.current.marks) later.current = next; else if (next) stand(next);
-    return !!next?.marks;
+    if (!latest.current.held || !latest.current.marks) stand({ ...still, picture });
+    else { later.current?.picture?.close(); later.current = { ...still, picture }; }
+    return !!still.marks;
   }, [tab, stand]);
   const bare = useCallback(() => new Promise<number>(done => {
     if (latest.current.marks) return done(latest.current.number);
@@ -241,18 +245,14 @@ export function useRemotePageStill({ tab, wanted, seen, held, hostRef, onMarks }
     if (seen) goOn.current();
   }, [seen, held, stand]);
   const { ready, picture } = now;
+  // Each one has several megabytes, and the browser would keep them all.
+  useEffect(() => picture ? () => picture.close() : undefined, [picture]);
   useEffect(() => {
     if (ready || !picture) return;
     const back = setTimeout(setNow, BACK_MS, LIVE);
     return () => clearTimeout(back);
   }, [ready, picture]);
   return { ...now, stood, bare };
-}
-
-async function decoded(picture: string): Promise<void> {
-  const image = new Image();
-  image.src = picture;
-  await image.decode?.().catch(() => {});
 }
 
 /** What the page looks like, for the moments something of the app lies over it. */

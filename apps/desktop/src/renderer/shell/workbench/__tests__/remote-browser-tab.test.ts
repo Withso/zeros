@@ -32,6 +32,8 @@ const native = vi.hoisted(() => ({
   stills: [] as unknown[],
   marks: [] as object[] | null,
   aside: false,
+  /** Those that the window hasn't let go of. */
+  held: new Set<unknown>(),
 }));
 const bridge = vi.hoisted(() => ({
   host: () => native.host, connected: () => native.host.connected, takesFiles: () => native.takesFiles, readTakesFiles: async () => native.takesFiles,
@@ -47,7 +49,7 @@ vi.mock("../../../platform/runtime", async (importOriginal) => ({
       const { stills, marks, aside } = native;
       const given = native.answers.picture, picture = await (given === undefined ? "data:image/png;base64,AA" : given);
       if (!picture || (aside && !marks)) return null;
-      return { number: stills.push(picture), ...(stills[args.than as number - 1] !== picture && { picture }), ...(aside && { marks }), scroll: native.answers.scroll };
+      return { number: stills.push(picture), ...(stills[args.than as number - 1] !== picture && { picture: new TextEncoder().encode(picture as string) }), ...(aside && { marks }), scroll: native.answers.scroll };
     }
     const given = native.answers[args.do as string], answer = typeof given === "function" ? given(args) : given;
     return answer === undefined ? (args.do === "picture" ? "data:image/png;base64,AA" : true) : answer;
@@ -77,7 +79,8 @@ const place = { x: 400, y: 80, width: 1000, height: 500 };
 const PICTURE = "data:image/png;base64,iVBORw0KGgo=";
 
 let host: HTMLDivElement, root: Root, opens: boolean | undefined;
-const flush = () => act(async () => { await new Promise(done => setImmediate(done)); });
+/** Reading a picture takes three turns. */
+const flush = () => act(async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise(done => setImmediate(done)); });
 
 async function mount(...urls: Array<string | undefined>) {
   setRemoteRouter({ opensPages: () => opens, connected: () => native.host.connected } as never);
@@ -115,6 +118,15 @@ beforeEach(() => {
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ ...place, left: place.x, top: place.y, right: 1400, bottom: 580, toJSON: () => ({}) });
   Object.assign(native, { asked: [], others: [], stills: [], marks: [], aside: false, answers: { part: { dataUrl: PICTURE } }, takesFiles: true, host: { name: "studio-linux", connected: true, state: null, grant: { repositories: {} } } });
   native.listeners.clear();
+  native.held.clear();
+  // jsdom paints nothing. Its canvas says which picture is on it.
+  vi.stubGlobal("createImageBitmap", async (blob: Blob) => {
+    const shows = await new Promise(done => { const reader = new FileReader(); reader.onload = () => done(reader.result); reader.readAsText(blob); }), picture = { width: 2_000, height: 1_000, shows, close: () => native.held.delete(picture) };
+    if (shows === "broken") throw new Error("broken");
+    native.held.add(picture);
+    return picture;
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) { return { drawImage: (picture: { shows: string }) => { expect(native.held).toContain(picture); this.setAttribute("src", picture.shows); } } as never; });
   opens = true;
   resetBrowserNoticesForTests();
   resetAnnotateNotesForTesting();
@@ -460,6 +472,33 @@ it("takes few pictures of a page that stands still, and none that nobody sees", 
   hidden.mockReturnValue(false);
   await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
   expect(pictures()).toBe(2);
+});
+
+it("lets go of each picture as soon as the next one is there", async () => {
+  const { frame } = await framed(), shows = () => [native.held.size, picture()?.getAttribute("src"), (picture() as HTMLCanvasElement | null)?.width];
+  await later(300);
+  for (const name of ["ONE", "TWO", "THREE"]) {
+    turns(name);
+    await hears(frame, "page-scroll", { x: 0, y: 0 });
+    await later(300);
+    expect(shows()).toEqual([1, `data:image/png;base64,${name}`, 2_000]);
+  }
+  // Under a hand two: the one that shows, and the last that came.
+  await drags(picture(), [500, 300], [600, 400], false);
+  for (const name of ["FOUR", "FIVE"]) { turns(name); await hears(frame, "page-scroll", { x: 0, y: 0 }); await later(300); }
+  expect(shows()).toEqual([2, "data:image/png;base64,THREE", 2_000]);
+  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  await flush();
+  expect(shows()).toEqual([1, "data:image/png;base64,FIVE", 2_000]);
+  // One that nobody can read leaves the one before.
+  native.answers.picture = "broken";
+  await hears(frame, "page-scroll", { x: 0, y: 0 });
+  await later(300);
+  expect(shows()).toEqual([1, "data:image/png;base64,FIVE", 2_000]);
+  await space("keydown");
+  await later(200);
+  expect(shows().slice(0, 2)).toEqual([0, undefined]);
+  await space("keyup");
 });
 
 it("shows the pins as they are once the page has marked them, and nothing it marks unasked", async () => {
@@ -897,7 +936,7 @@ it("picks on the picture what stood there, and shows what the page looks like no
 it("moves what is drawn over the picture only together with the picture", async () => {
   const { frame } = await framed();
   await later(300);
-  turns("FURTHER", { x: 0, y: 0, width: 1_000, height: 500 });
+  turns("FURTHER");
   native.answers.scroll = { x: 0, y: 40 };
   const taken = did("still").length;
   await drags(host.querySelector("[data-annotate-region]")!, [150, 100], [170, 100], false);

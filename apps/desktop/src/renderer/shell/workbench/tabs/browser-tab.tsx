@@ -137,7 +137,7 @@ import {
 import { useDesignModeKeys } from "../../../features/browser/use-design-mode-keys";
 import type { AnnotatePoint } from "../../../features/browser/annotate-region";
 import { useRemotePicker, useStillPin, useStillPress, type StandingPicture } from "../../../features/browser/use-remote-picker";
-import { RemotePageMarks } from "../../../features/browser/remote-page-marks";
+import { RemotePageMarks, RemotePageStillPicture } from "../../../features/browser/remote-page-still";
 import { useAddsToChat } from "../../../features/remote-hosts/adds-to-chat";
 import {
   useAnnotateSession,
@@ -395,7 +395,6 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
   idle.current = holds === 0;
   useEffect(() => { if (still && idle.current) onRegionDrag({ phase: "cancel", rect: { x: 0, y: 0, width: 0, height: 0 }, scroll: { x: 0, y: 0 } }); }, [still, onRegionDrag]);
   const lastPicture = useRemotePagePicture({ tab: frameName, page: stands && !arriving ? `${url}\u0000${loading}` : null, shown: shown || still });
-  const picture = stillPicture ?? lastPicture;
   const onPin = useStillPin({ hostRef: pageRef, rect: pinPreview?.rect ?? null, still: still && pinPreview !== null, stay: annotate.keepPinPreview, leave: annotate.closePinPreviewSoon });
   pins.current = { event: annotate.onPinEvent, status: annotate.onPinsStatus };
 
@@ -466,7 +465,8 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
       onPointerDown={pressed}
       onWheel={covered}
     >
-      {(!shown || stillPicture) && picture && instead === null ? <img data-browser-page-picture="" src={picture} alt="" className={cn("absolute inset-0 size-full object-fill", still && "cursor-crosshair")} draggable={false} /> : null}
+      {instead !== null ? null : stillPicture ? <RemotePageStillPicture picture={stillPicture} still={still} />
+        : !shown && lastPicture ? <img data-browser-page-picture="" src={lastPicture} alt="" className={cn("absolute inset-0 size-full object-fill", still && "cursor-crosshair")} draggable={false} /> : null}
       {stillPicture && marks && instead === null ? <RemotePageMarks marks={marks} /> : null}
       {annotating ? <AnnotateFrameLayer session={annotate} around /> : null}
       {instead ? <InsteadOfRemotePage instead={instead} computer={computer} slow={arriving && computer.reach === "here" && isLoopbackUrl(url)} retrying={arriving} onRetry={reload} /> : null}

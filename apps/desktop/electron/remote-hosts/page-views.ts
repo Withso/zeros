@@ -3,7 +3,7 @@ import path from "node:path";
 import { app, net, session, shell, WebContentsView, type BrowserWindow, type NativeImage } from "electron";
 import { leadsToThisComputer } from "../../shared/loopback-url";
 import { createBrowserAppearanceController } from "../browser/appearance";
-import { browserSurfaceCaptureDataUrl, captureBrowserSurface, captureBrowserSurfaceImage } from "../browser/surface";
+import { captureBrowserSurface, captureBrowserSurfaceImage } from "../browser/surface";
 import { setupContextMenu } from "../context-menu";
 import { resolveIframeFaviconDataUrl } from "../iframe-favicon";
 import { captureFitScale } from "../iframe-picker-policy";
@@ -39,7 +39,10 @@ export const pageLooks = (window: () => BrowserWindow | null): Pick<PageTabsDeps
   picture: contents => captureBrowserSurface(contents, PICTURE_BYTES),
   stills: {
     take: contents => captureBrowserSurfaceImage<NativeImage>(contents),
-    url: image => browserSurfaceCaptureDataUrl(image, PICTURE_BYTES),
+    pack: image => {
+      const png = image.toPNG(), small = png.length <= PICTURE_BYTES ? png : image.toJPEG(82);
+      return small.length <= PICTURE_BYTES ? small : null;
+    },
     cut: (image, region, fit) => captureFitScale(region.width * region.height, fit) === null ? { ok: false, error: "capture pixel budget exceeded" } : packPart(image.crop(region), fit),
   },
   // Also while something of the app lies over it.

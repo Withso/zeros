@@ -67,6 +67,7 @@ const looks = (text: string) => Object.assign([...text.padEnd(12, ".")], {
   toBitmap() { const bits = Buffer.alloc(1_600 * 1_200 * 4); for (let y = 0; y < 1_200; y += 1) for (let x = 0; x < 4; x += 1) bits.fill((this as unknown as string[])[Math.floor(y / 400) * 4 + x]!, (y * 1_600 + x * 400) * 4, (y * 1_600 + (x + 1) * 400) * 4); return bits; },
 }) as unknown as NativeImage;
 const letters = (image: NativeImage) => (image as unknown as string[]).join("");
+const bytes = (text: string) => new TextEncoder().encode(text);
 
 function world(change: Partial<PageTabsDeps> = {}) {
   const told: Array<[string, unknown]> = [], views: Contents[] = [], opened: Array<{ home: PageHome; tab: PageTab; used: number; bounds: unknown[] }> = [], shown = new Set<unknown>();
@@ -89,7 +90,7 @@ function world(change: Partial<PageTabsDeps> = {}) {
       },
     },
     allowed: async () => {}, closedOff: async () => closedOff(), tell: (to, name, payload) => { expect(to).toBe(owner); told.push([name, payload]); },
-    window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture", part: async () => ({ ok: false, error: "none" }), stills: { take: async () => looks("page"), url: image => `data:${letters(image)}`, cut: () => ({ ok: false, error: "none" }) },
+    window: () => window, icon: async (_contents, url, named) => `icon ${named[0] ?? url}`, picture: async () => "data:picture", part: async () => ({ ok: false, error: "none" }), stills: { take: async () => looks("page"), pack: image => bytes(letters(image)), cut: () => ({ ok: false, error: "none" }) },
     dress: (contents, openHere, onScreen) => { const sight = { now: onScreen, gone: 0 }; seen.push(sight); links.push(openHere); (contents as unknown as Contents).calls.push("dressed"); return { outOfSight: () => { sight.gone += 1; }, appearance: async to => { (contents as unknown as Contents).calls.push(`color ${to}`); return true; } }; },
     media: null, ...change,
   });
@@ -701,7 +702,7 @@ it("keeps a page that stands aside in the window, laid out as it was, and gives 
 
 it("cuts what is sent from the picture the person saw, on which nothing is marked", async () => {
   let page = "ABCDEFGHIJKL";
-  const cuts: unknown[] = [], w = world({ stills: { take: async () => looks(page), url: image => `data:${letters(image)}`, cut: (image, region, fit) => { cuts.push([letters(image), region, fit]); return { ok: true, dataUrl: "data:cut" }; } } });
+  const cuts: unknown[] = [], w = world({ stills: { take: async () => looks(page), pack: image => bytes(letters(image)), cut: (image, region, fit) => { cuts.push([letters(image), region, fit]); return { ok: true, dataUrl: "data:cut" }; } } });
   const { page: there } = await w.open("http://localhost:5173/cart");
   const bounds = { x: 0, y: 0, width: 800, height: 600 }, scroll = { x: 0, y: 40 }, marks = [{ box: { x: 1, y: 2, width: 20, height: 20 }, look: {}, text: "1" }];
   there.starts("http://localhost:5173/cart");
@@ -709,11 +710,11 @@ it("cuts what is sent from the picture the person saw, on which nothing is marke
   there.settles();
   await w.tab().show({ bounds, scale: 1 });
   // The page itself is in sight, and goes on showing them.
-  expect(await w.tab().still()).toEqual({ number: 1, picture: "data:ABCDEFGHIJKL", scroll });
+  expect(await w.tab().still()).toEqual({ number: 1, picture: bytes("ABCDEFGHIJKL"), scroll });
   await w.tab().show({ bounds, scale: 1, aside: true });
   expect(await w.tab().still(1)).toEqual({ number: 2, marks, scroll });
   page = "ABCDEFxHIJKL";
-  expect(await w.tab().still(2)).toEqual({ number: 3, picture: "data:ABCDEFxHIJKL", marks, scroll });
+  expect(await w.tab().still(2)).toEqual({ number: 3, picture: bytes("ABCDEFxHIJKL"), marks, scroll });
   expect(there.stands).toEqual([1, "kept 1", -2, "kept 2", -3, "kept 3"]);
   page = "nothing here";
   // The person still sees the one before.
@@ -747,7 +748,7 @@ it("has no picture for certain without a word of the picker, and none that belon
   await w.tab().show({ bounds, scale: 1 });
   page.stood = null;
   // Its own look is enough while it is in sight.
-  expect(await w.tab().still()).toEqual({ number: 1, picture: "data:page........", scroll: undefined });
+  expect(await w.tab().still()).toEqual({ number: 1, picture: bytes("page........"), scroll: undefined });
   await w.tab().show({ bounds, scale: 1, aside: true });
   expect(await w.tab().still(1)).toBeNull();
   let answer = (_said: string) => {};
@@ -802,7 +803,7 @@ it("puts no picker where no page is, and has no picture of one that goes while i
   page.settles();
   w.tab().inject();
   w.tab().show(place);
-  expect([scripts(), (await w.tab().still())?.picture]).toEqual([2, "data:page........"]);
+  expect([scripts(), (await w.tab().still())?.picture]).toEqual([2, bytes("page........")]);
   const picture = w.tab().still();
   page.gone = true;
   page.emit("destroyed");

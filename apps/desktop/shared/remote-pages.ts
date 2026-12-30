@@ -65,8 +65,8 @@ export interface RemotePageMark {
 /** The picture that stands in the page's place while the page goes on behind it. */
 export interface RemotePageStill {
   number: number;
-  /** Not there where the page still looks as on the one that it was compared with. */
-  picture?: string;
+  /** A PNG or a JPEG. Not there where the page still looks as on the one that it was compared with. */
+  picture?: Uint8Array;
   /** What Annotate marks on it. It isn't in the picture then, so that a part of that can be sent. Not there: it is in it. */
   marks?: RemotePageMark[];
   /** How far the page was scrolled. */

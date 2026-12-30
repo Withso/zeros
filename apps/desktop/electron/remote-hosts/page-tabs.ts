@@ -46,7 +46,7 @@ export interface PageTabsDeps {
   picture: (contents: WebContents) => Promise<string | null>;
   part: (contents: WebContents, region: CaptureRect, fit: boolean) => Promise<CapturedPart>;
   /** The pictures that stand in for it: a new one, that for the window, and a part of one in its own pixels. */
-  stills: { take: (contents: WebContents) => Promise<NativeImage | null>; url: (image: NativeImage) => string | null; cut: (image: NativeImage, region: CaptureRect, fit: boolean) => CapturedPart };
+  stills: { take: (contents: WebContents) => Promise<NativeImage | null>; pack: (image: NativeImage) => Uint8Array | null; cut: (image: NativeImage, region: CaptureRect, fit: boolean) => CapturedPart };
   /** The keys that the window keeps for itself, the menu of a right click, what the page may ask the person, and how its colors
    * are set. `openHere`: a link of that computer. */
   dress: (contents: WebContents, openHere: (url: string) => void, onScreen: () => boolean) => { appearance: (to: PageAppearance) => Promise<boolean>; outOfSight: () => void };
@@ -649,10 +649,10 @@ export class Tab {
   /** The picture that stands in its place, with everything its picker was told to mark: on it while the page itself is still in
    * sight, and else beside it. `than`: that one isn't told again when the page still looks the same. */
   async still(than?: number): Promise<RemotePageStill | null> {
-    const { contents, bare } = this, { take, url } = this.tabs.deps.stills, number = this.stills.next(), stood = await this.picker?.stand(number, bare);
+    const { contents, bare } = this, { take, pack } = this.tabs.deps.stills, number = this.stills.next(), stood = await this.picker?.stand(number, bare);
     const image = contents && contents === this.contents && (stood || !bare) ? await take(contents) : null, { laid } = this;
     if (!image || !laid || contents !== this.contents || bare !== this.bare) return null;
-    const seen = this.stills.at(than), same = seen && alike(seen.image, image), picture = same ? null : url(image);
+    const seen = this.stills.at(than), same = seen && alike(seen.image, image), picture = same ? null : pack(image);
     if (!same && !picture) return null;
     this.stills.keep({ number, image: same ? seen.image : image, laid });
     this.say({ type: "zeros:picker:stand-kept", still: number });
