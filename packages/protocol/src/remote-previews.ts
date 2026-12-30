@@ -51,22 +51,31 @@ export const PREVIEW_READS = {
   },
 } as const;
 
-/** Words of a page or a program, safe to show as they are. */
-const text = (max: number) => z.string().min(1).max(max).refine(value => value === value.trim() && !/[\p{Cc}\p{Cf}]/u.test(value));
+/** Words of a page or a program, safe to show as they are. Others are left out: the port says enough. */
+const text = (max: number, fits = (_: string) => true) => z.string().min(1).max(max).refine(value => value === value.trim() && !/[\p{Cc}\p{Cf}]/u.test(value) && fits(value)).optional().catch(undefined);
 const server = z.object({
   port: z.int().min(1).max(65_535),
-  title: text(160).optional(),
+  title: text(160),
   /** Where in the workspace it was started, when that isn't the workspace's own folder. */
-  folder: text(512).refine(value => !value.startsWith('/') && !value.split('/').includes('..')).optional(),
-  program: text(64).optional(),
+  folder: text(512, value => !value.startsWith('/') && !value.split('/').includes('..')),
+  program: text(64),
 });
 export type PreviewServer = z.infer<typeof server>;
+/** Each by itself, and a port once. One that can't be read takes no other with it. */
+const servers = z.array(z.unknown()).max(32).transform(rows => {
+  const ports = new Map<number, PreviewServer>();
+  for (const row of rows) {
+    const { data } = server.safeParse(row);
+    if (data && !ports.has(data.port)) ports.set(data.port, data);
+  }
+  return [...ports.values()];
+});
 
 /** What runs in one workspace and answers as a page does. It is told to whoever may open one there, and to nobody else. */
 export const PREVIEW_SERVER_READS = {
   'previews.servers': {
     params: z.strictObject({}),
-    result: z.strictObject({ servers: z.array(server).max(32).refine(rows => new Set(rows.map(({ port }) => port)).size === rows.length) }),
+    result: z.strictObject({ servers }),
   },
 } as const;
 

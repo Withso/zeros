@@ -127,6 +127,16 @@ it("takes several at one port for the worst of them, and asks again about one it
   expect((await ports.look(1, 4))?.owner).toBe("zeros");
 });
 
+it("says which of several takes a connection: one with that address before one with every address", async () => {
+  let listening = listensOnMac(["p100", "f3", "tIPv6", "d1", "n*:3000", "p200", "f3", "tIPv4", "d2", "n*:3000", "p300", "f3", "tIPv4", "d3", "n127.0.0.1:3000", ""].join("\n"));
+  const ports = new PortListeners({ inside: async () => [], look: async () => listening, owner: async () => "theirs" }), takers = async (family: 4 | 6) => (await ports.look(3000, family))?.takers;
+  expect([await takers(4), await takers(6), ports.known(3000, 4)?.takers]).toEqual([["300:3:3"], ["100:3:1"], ["300:3:3"]]);
+  listening = listening.slice(0, 2);
+  expect([await takers(4), await takers(6)]).toEqual([["200:3:2"], ["100:3:1"]]);
+  listening = [...listening.slice(1), { ...listening[1]!, id: "other" }];
+  expect([await takers(4), await takers(6)]).toEqual([["200:3:2", "other"], undefined]);
+});
+
 it("lets nobody wait for a guess it made before", async () => {
   let asked = 0, owner: "guess" | "zeros" = "guess";
   const ports = new PortListeners({ look: async () => [{ id: "a", port: 1, families: [4] }], owner: async () => { asked++; return owner; }, inside: async () => [] });
@@ -142,7 +152,7 @@ it("reads what a Mac says of its listeners", () => {
   expect(listensOnMac(said)).toEqual([
     { id: "412:23:0x1a2b", pid: 412, program: "node", port: 5173, families: [4] },
     { id: "412:24:0x1a2c", pid: 412, program: "node", port: 5173, families: [6] },
-    { id: "500:9:0x9", pid: 500, port: 3000, families: [4, 6] },
-    { id: "500:11:0xb", pid: 500, port: 8080, families: [4] },
+    { id: "500:9:0x9", pid: 500, port: 3000, families: [4, 6], wide: 2 },
+    { id: "500:11:0xb", pid: 500, port: 8080, families: [4], wide: 1 },
   ]);
 });

@@ -13,12 +13,12 @@ afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await 
 const folder = () => { const made = realpathSync(mkdtempSync(join(tmpdir(), "zpv-"))); cleanups.push(() => rmSync(made, { recursive: true, force: true })); return made; };
 const inside = (root: string, name: string) => { const made = join(root, name); mkdirSync(made, { recursive: true }); return made; };
 const http = (title: string) => `const n=[];const s=require('http').createServer((q,r)=>{n.push([q.method,q.url,q.headers.host,q.headers.cookie]);if(q.url==='/seen')return r.end(JSON.stringify(n));r.setHeader('content-type','text/html');r.end(${JSON.stringify(title)})})`;
-const LISTEN = ".listen({port:+process.env.AT||0,host:process.env.ON},()=>console.log(s.address().port))";
+const LISTEN = ".listen({port:+process.env.AT||0,host:process.env.ON,reusePort:!!process.env.SHARED},()=>console.log(s.address().port))";
 const page = (title: string) => `<!doctype html><title>${title}</title><p>secret</p>`;
 
 /** A server of its own, started in a folder, as somebody's `pnpm dev` is. */
-async function serve(cwd: string, says = page("Storefront"), { on = "127.0.0.1", at = 0, script = http(says) } = {}) {
-  const child = spawn(process.execPath, ["-e", script + LISTEN], { cwd, env: { PATH: process.env.PATH, ON: on, AT: String(at) }, stdio: ["ignore", "pipe", "inherit"] });
+async function serve(cwd: string, says = page("Storefront"), { on = "127.0.0.1", at = 0, script = http(says), shared = false } = {}) {
+  const child = spawn(process.execPath, ["-e", script + LISTEN], { cwd, env: { PATH: process.env.PATH, ON: on, AT: String(at), ...(shared && { SHARED: "1" }) }, stdio: ["ignore", "pipe", "inherit"] });
   const over = new Promise<void>(resolve => child.once("exit", () => resolve())), end = async () => { child.kill("SIGKILL"); await over; };
   cleanups.push(end);
   const port = await new Promise<number>((resolve, reject) => { child.stdout.once("data", (line: Buffer) => resolve(Number(line))); child.once("error", reject); child.once("exit", () => reject(new Error("the server ended"))); });
@@ -72,6 +72,39 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")("w
     expect((await previews.servers(other)).map(server => server.title)).toEqual(["Theirs"]);
     await theirs.end();
     await expect.poll(() => previews.servers(root), { timeout: 5_000 }).toEqual([{ port: mine.port, title: "Mine", program: "node" }]);
+  }, 30_000);
+
+  it("lists a port that two workspaces share only for the one whose server answers", async () => {
+    // Linux lets two programs have one port only when both agree.
+    const root = folder(), other = folder(), shared = process.platform === "linux", titles = async (home: string) => (await world().servers(home)).map(server => server.title);
+    // `localhost` goes to ::1 first, and to an address of its own before a wide one.
+    for (const [wide, on, answers] of [["0.0.0.0", "127.0.0.1", "Theirs"], ["::", "127.0.0.1", "Mine"], ["::", "::1", "Theirs"], ...(shared ? [["::", "0.0.0.0", "Mine"]] : [])] as const) {
+      const mine = await serve(root, page("Mine"), { on: wide, shared }), theirs = await serve(other, page("Theirs"), { on, at: mine.port, shared });
+      expect([await titles(root), await titles(other)], `${wide} and ${on}`).toEqual(answers === "Mine" ? [["Mine"], []] : [[], ["Theirs"]]);
+      await theirs.end();
+      expect(await titles(root), `${wide} alone`).toEqual(["Mine"]);
+      await mine.end();
+    }
+  }, 60_000);
+
+  it.runIf(process.platform === "linux")("lists a port for nobody while either of two workspaces may answer there", async () => {
+    const root = folder(), other = folder(), mine = await serve(root, page("Mine"), { shared: true });
+    await serve(other, page("Theirs"), { at: mine.port, shared: true });
+    for (let look = 0; look < 6; look++) expect([await world().servers(root), await world().servers(other)]).toEqual([[], []]);
+  }, 60_000);
+
+  it("lists every server beside one with an unusual title or folder", async () => {
+    const root = folder(), odd = await Promise.all([serve(root, page("Donau\u00addampf")), serve(root, page("Shop \u{1F3F4}\u{E0067}\u{E0062}\u{E007F}")), serve(inside(root, "Café  au lait/.\u00ad."), page("Menu"))]), plain = await serve(root);
+    const { servers } = PREVIEW_SERVER_READS["previews.servers"].result.parse({ servers: await world().servers(root) });
+    expect(servers.map(({ port }) => port).sort()).toEqual([...odd, plain].map(({ port }) => port).sort());
+    expect(servers.map(({ title }) => title).sort()).toEqual(["Donaudampf", "Menu", "Shop \u{1F3F4}", "Storefront"]);
+  }, 30_000);
+
+  it("says that it couldn't look when that took too long, and not that nothing runs", async () => {
+    const root = folder(), real = portSystem()!;
+    await serve(root);
+    const previews = world({ ...real, inside: async home => { const rows = await real.inside(home); await new Promise(resolve => setTimeout(resolve, 2_050)); return rows; } });
+    await expect(previews.servers(root)).rejects.toThrow();
   }, 30_000);
 
   it("notices what started and what stopped, and looks once for everybody who asks at a time", async () => {

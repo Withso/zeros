@@ -9,10 +9,10 @@ export type LoopbackFamily = 4 | 6;
 /** `theirs`: somebody's own server. `unknown`: it can't be told that it isn't Zeros'. */
 export type PortOwner = "theirs" | "zeros" | "unknown";
 /** Who answers at a port of one loopback. The same id later means that it never stopped listening. */
-export interface PortLook { id: string; owner: PortOwner }
+export interface PortLook { id: string; owner: PortOwner; /** Which of them take a connection. Several only when they share the address. */ takers: readonly string[] }
 
-/** A socket that listens. Its id is its own for as long as it does. */
-export interface Listener { id: string; port: number; families: readonly LoopbackFamily[]; pid?: number }
+/** A socket that listens. Its id is its own for as long as it does. `wide`: how far it is from having this one address alone. */
+export interface Listener { id: string; port: number; families: readonly LoopbackFamily[]; wide?: number; pid?: number }
 /** With the program that holds it, and where that was started. */
 export interface LocalServer extends Listener { program: string; folder: string }
 export interface PortSystem {
@@ -30,10 +30,12 @@ const isZeros = (command: string) => APP.test(command) || ZEROS_HOST.test(comman
 // ── Linux ───────────────────────────────────────────────
 
 const LISTENS = "0A", MAPPED = "0000000000000000FFFF0000";
+type Address = Pick<Listener, "families" | "wide">;
+const ONE: Address = { families: [4] }, ONE_6: Address = { families: [6] }, EVERY: Address = { families: [4], wide: 1 }, EVERY_6: Address = { families: [4, 6], wide: 2 };
 /** The addresses at which a connection to 127.0.0.1 or ::1 is taken. `::` takes both, unless it was told not to. */
-const REACHED = new Map<string, readonly LoopbackFamily[]>([
-  ["0100007F", [4]], ["00000000", [4]], [`${MAPPED}0100007F`, [4]], [`${MAPPED}00000000`, [4]],
-  ["00000000000000000000000001000000", [6]], ["0".repeat(32), [4, 6]],
+const REACHED = new Map<string, Address>([
+  ["0100007F", ONE], ["00000000", EVERY], [`${MAPPED}0100007F`, ONE], [`${MAPPED}00000000`, EVERY],
+  ["00000000000000000000000001000000", ONE_6], ["0".repeat(32), EVERY_6],
 ]);
 const readable = (file: string) => { try { return readFileSync(file, "latin1"); } catch { return ""; } };
 /** Null for what is gone by now, or shows itself to nobody. */
@@ -53,8 +55,8 @@ const linux: PortSystem = {
     // A computer without IPv6 has no second table.
     for (const line of ["/proc/net/tcp", "/proc/net/tcp6"].flatMap(file => readable(file).split("\n"))) {
       const [, local = "", , state, , , , uid, , inode] = line.trim().split(/\s+/), [address = "", port = ""] = local.split(":");
-      const families = state === LISTENS && inode ? REACHED.get(address) : undefined;
-      if (families) listeners.push({ id: inode!, port: Number.parseInt(port, 16), families, uid: Number(uid) });
+      const reached = state === LISTENS && inode ? REACHED.get(address) : undefined;
+      if (reached) listeners.push({ id: inode!, port: Number.parseInt(port, 16), ...reached, uid: Number(uid) });
     }
     return listeners;
   },
@@ -100,8 +102,8 @@ const run = async (program: string, args: string[]) => (await promisify(execFile
   // Its answer when nothing was found.
   .catch((error: { code?: unknown; stdout?: string }) => { if (error.code === 1) return { stdout: error.stdout ?? "" }; throw error; })).stdout;
 
-const LOOPBACK: Readonly<Record<string, readonly LoopbackFamily[]>> = {
-  "IPv4 127.0.0.1": [4], "IPv4 *": [4], "IPv6 [::1]": [6], "IPv6 *": [4, 6], "IPv6 [::ffff:127.0.0.1]": [4],
+const LOOPBACK: Readonly<Record<string, Address>> = {
+  "IPv4 127.0.0.1": ONE, "IPv4 *": EVERY, "IPv6 [::1]": ONE_6, "IPv6 *": EVERY_6, "IPv6 [::ffff:127.0.0.1]": ONE,
 };
 /** What `lsof -F pcftdn` says. It shows only this account's own programs. */
 export function listensOnMac(output: string): Array<Listener & { program?: string }> {
@@ -115,8 +117,8 @@ export function listensOnMac(output: string): Array<Listener & { program?: strin
     else if (line[0] === "t") type = value;
     else if (line[0] === "d") device = value;
     else if (line[0] === "n") {
-      const [, address, port] = /^(.*):(\d+)$/.exec(value) ?? [], families = LOOPBACK[`${type} ${address}`];
-      if (families) listeners.push({ id: `${pid}:${file}:${device}`, pid, ...(program && { program }), port: Number(port), families });
+      const [, address, port] = /^(.*):(\d+)$/.exec(value) ?? [], reached = LOOPBACK[`${type} ${address}`];
+      if (reached) listeners.push({ id: `${pid}:${file}:${device}`, pid, ...(program && { program }), port: Number(port), ...reached });
     }
   }
   return listeners;
@@ -161,7 +163,7 @@ export class PortListeners {
   /** As the last look saw it, or null when that didn't see it whole. */
   known(port: number, family: LoopbackFamily): PortLook | null {
     const there = this.at(port, family);
-    return there.length && there.every(({ id }) => this.told.has(id)) ? { id: name(there), owner: worst(there.map(({ id }) => this.told.get(id)!)) } : null;
+    return there.length && there.every(({ id }) => this.told.has(id)) ? { ...named(there), owner: worst(there.map(({ id }) => this.told.get(id)!)) } : null;
   }
 
   /** As it is once this was asked. Null: nobody listens there, as far as anybody can see. */
@@ -175,7 +177,7 @@ export class PortListeners {
     });
     await this.next;
     const there = this.at(port, family);
-    return there.length ? { id: name(there), owner: worst(await Promise.all(there.map(listener => this.owner(listener)))) } : null;
+    return there.length ? { ...named(there), owner: worst(await Promise.all(there.map(listener => this.owner(listener)))) } : null;
   }
 
   private at(port: number, family: LoopbackFamily) { return this.listening.filter(row => row.port === port && row.families.includes(family)); }
@@ -194,6 +196,10 @@ export class PortListeners {
   }
 }
 
-const name = (there: readonly Listener[]) => there.map(({ id }) => id).sort().join(" ");
-/** Which of several takes a connection isn't sure. */
+/** Linux and macOS both give a connection to who listens on that address alone, then to who does on every IPv4 one, then on every one. */
+function named(there: readonly Listener[]) {
+  const least = Math.min(...there.map(({ wide = 0 }) => wide));
+  return { id: there.map(({ id }) => id).sort().join(" "), takers: there.filter(({ wide = 0 }) => wide === least).map(({ id }) => id) };
+}
+/** Zeros is worth a refusal wherever it could be reached, however unlikely that is. */
 const worst = (owners: readonly PortOwner[]): PortOwner => owners.includes("zeros") ? "zeros" : owners.includes("unknown") ? "unknown" : "theirs";

@@ -110,7 +110,7 @@ export class HostPreviews {
    * A server that was there before the connection and still is after it took that connection, so whose it is counts for
    * exactly this one. The server sees no byte before that. `asker` closes the one it is trying when it gives this up.
    */
-  async reach(port: number, families: readonly LoopbackFamily[], asker: { readonly over: boolean; trying?: Socket | null }, waitMs = this.limits.connectMs): Promise<{ socket: Socket; id: string } | PreviewWord> {
+  async reach(port: number, families: readonly LoopbackFamily[], asker: { readonly over: boolean; trying?: Socket | null }, waitMs = this.limits.connectMs): Promise<{ socket: Socket; takers: readonly string[] } | PreviewWord> {
     const { ports } = this;
     for (const family of families) {
       // Zeros' own port may be somebody's a moment later, so only somebody's own is taken as it was.
@@ -122,7 +122,7 @@ export class HostPreviews {
         if (socket === "closed") break;
         if (socket === "failed") return "failed";
         const after = await ports.look(port, family).catch(error => { socket.destroy(); throw error; });
-        if (before && after?.owner === "theirs" && after.id === before.id) return { socket, id: after.id };
+        if (before && after?.owner === "theirs" && after.id === before.id) return { socket, takers: after.takers };
         socket.destroy();
         // Something answers, and nobody can tell what.
         if (!after && !before) return "not-allowed";

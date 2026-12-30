@@ -60,7 +60,11 @@ const HTTP_MAX_BYTES = 64 * 1024;
 const TOTAL_BUDGET_MS = 2_500;
 const PROBE_CONCURRENCY = 8;
 const TITLE_MAX_LENGTH = 120;
+/** Of a title as it is written, with its markup. */
+const TITLE_SOURCE_LENGTH = 4_096;
 const TEXT_MAX_LENGTH = 512;
+/** Of a server's folder. The app takes no longer one (renderer/features/browser/local-dev-servers.ts). */
+const CWD_MAX_LENGTH = 1_024;
 
 export interface LocalDevServerScope {
   /** Canonical workspace folder. */
@@ -160,7 +164,18 @@ export function parseLsofListeners(output: string): ListeningSocket[] {
   return [...byPort.values()].sort((a, b) => a.port - b.port);
 }
 
-/** Parse `lsof -a -p <pids> -d cwd -Fpn` into pid → cwd. */
+/** In the locale it is run with here, lsof writes each byte of a letter such as é as `\xc3`. */
+function decodeLsofPath(value: string): string {
+  return value.replace(/(?:\\x[89a-f][0-9a-f])+/g, (bytes) => {
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.from(bytes.replaceAll("\\x", ""), "hex"));
+    } catch {
+      return bytes;
+    }
+  });
+}
+
+/** Parse `lsof -a -p <pids> -d cwd -Fpn` into pid → cwd, exactly as the folder is named. */
 export function parseLsofCwd(output: string): Map<number, string> {
   const result = new Map<number, string>();
   let pid: number | null = null;
@@ -170,7 +185,7 @@ export function parseLsofCwd(output: string): Map<number, string> {
       const parsed = Number.parseInt(line.slice(1), 10);
       pid = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
     } else if (line[0] === "n" && pid !== null && !result.has(pid)) {
-      const path = sanitizeText(line.slice(1), TEXT_MAX_LENGTH);
+      const path = decodeLsofPath(line.slice(1));
       if (path.startsWith("/")) result.set(pid, path);
     }
   }
@@ -297,19 +312,26 @@ export function decodeHtmlEntities(text: string): string {
   });
 }
 
+/** Words fit to show as they are. No format character is left: a host's answer takes none either (remote-previews.ts). */
 export function sanitizeText(text: string, max: number): string {
-  // eslint-disable-next-line no-control-regex
-  const cleaned = text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ")
+  const cleaned = text.replace(/[\p{Cc}\u200b-\u200f\u202a-\u202e\u2066-\u2069]/gu, " ")
+    .replace(/\p{Cf}/gu, "")
     .replace(/\s+/g, " ")
     .trim();
-  return cleaned.length > max ? `${cleaned.slice(0, max - 1).trimEnd()}…` : cleaned;
+  // Never half of a character.
+  return cleaned.length > max ? `${cleaned.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "").trimEnd()}…` : cleaned;
 }
 
-/** Extract a display-safe `<title>` from the first bytes of an HTML page. */
+/** Extract a display-safe `<title>` from the first bytes of an HTML page. It is read once from front to back: one
+ * pattern for all of it would begin anew at every `<title` that a page has. */
 export function extractHtmlTitle(html: string): string | undefined {
-  const match = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html);
-  if (!match) return undefined;
-  const inner = match[1].replace(/<[^>]*>/g, " ");
+  const start = /<title\b/i.exec(html);
+  const from = start ? html.indexOf(">", start.index) + 1 : 0;
+  if (!from) return undefined;
+  const rest = html.slice(from);
+  const end = /<\/title\s*>/i.exec(rest);
+  if (!end) return undefined;
+  const inner = rest.slice(0, Math.min(end.index, TITLE_SOURCE_LENGTH)).replace(/<[^<>]*>/g, " ");
   const title = sanitizeText(decodeHtmlEntities(inner), TITLE_MAX_LENGTH);
   return title || undefined;
 }
@@ -376,8 +398,9 @@ export const probeHttp = (address: string, port: number, timeoutMs: number, sock
       response.setEncoding("utf8");
       response.on("data", (chunk: string) => {
         bytes += Buffer.byteLength(chunk);
+        const seen = Math.max(0, body.length - 32);
         body += chunk;
-        if (bytes >= HTTP_MAX_BYTES || /<\/title\s*>/i.test(body)) finish();
+        if (bytes >= HTTP_MAX_BYTES || /<\/title\s*>/i.test(body.slice(seen))) finish();
       });
       response.on("end", finish);
       response.on("error", finish);
@@ -441,33 +464,34 @@ async function runLsof(
   deps: ListDeps,
   args: string[],
   options: { timeoutMs: number; maxBuffer: number },
-): Promise<string> {
+): Promise<{ stdout: string; whole: boolean }> {
   const result = await deps.exec(deps.lsofPath(), args, options);
   let stdout = result.stdout;
   if (result.error?.killed && !stdout.endsWith("\n"))
     stdout = stdout.slice(0, stdout.lastIndexOf("\n") + 1);
-  if (stdout.trim()) return stdout;
-  if (!result.error || (result.error.code === 1 && !result.error.killed)) return "";
+  const whole = !result.error?.killed;
+  if (stdout.trim()) return { stdout, whole };
+  if (!result.error || (result.error.code === 1 && whole)) return { stdout: "", whole };
   throw new Error("Local server discovery is unavailable");
 }
 
-async function enumerateWithLsof(deps: ListDeps): Promise<ListeningSocket[]> {
+async function enumerateWithLsof(deps: ListDeps): Promise<{ sockets: ListeningSocket[]; whole: boolean }> {
   if (deps.platform === "win32") throw new Error("Local server discovery is unavailable");
-  return parseLsofListeners(
-    await runLsof(deps, ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"], {
-      timeoutMs: LSOF_TIMEOUT_MS,
-      maxBuffer: LSOF_MAX_BUFFER,
-    }),
-  );
+  const { stdout, whole } = await runLsof(deps, ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"], {
+    timeoutMs: LSOF_TIMEOUT_MS,
+    maxBuffer: LSOF_MAX_BUFFER,
+  });
+  return { sockets: parseLsofListeners(stdout), whole };
 }
 
+/** Whether each of them had its turn before the time was over. */
 export async function runPool<T>(
   items: readonly T[],
   limit: number,
   deadline: number,
   now: () => number,
   task: (item: T) => Promise<void>,
-): Promise<void> {
+): Promise<boolean> {
   let index = 0;
   const worker = async () => {
     while (index < items.length && now() < deadline) {
@@ -478,6 +502,7 @@ export async function runPool<T>(
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, worker),
   );
+  return index >= items.length;
 }
 
 function probeAddresses(socket: ListeningSocket): string[] {
@@ -492,16 +517,15 @@ async function resolveCwds(
   deps: ListDeps,
   pids: number[],
   deadline: number,
-): Promise<Map<number, string>> {
-  if (pids.length === 0) return new Map();
+): Promise<{ cwds: Map<number, string>; whole: boolean }> {
+  if (pids.length === 0) return { cwds: new Map(), whole: true };
   const remaining = deadline - deps.now();
   if (remaining <= 50) throw new Error("Local server discovery timed out");
-  return parseLsofCwd(
-    await runLsof(deps, ["-a", "-p", pids.join(","), "-d", "cwd", "-Fpn"], {
-      timeoutMs: Math.min(CWD_TIMEOUT_MS, remaining),
-      maxBuffer: 256 * 1024,
-    }),
-  );
+  const { stdout, whole } = await runLsof(deps, ["-a", "-p", pids.join(","), "-d", "cwd", "-Fpn"], {
+    timeoutMs: Math.min(CWD_TIMEOUT_MS, remaining),
+    maxBuffer: 256 * 1024,
+  });
+  return { cwds: parseLsofCwd(stdout), whole };
 }
 
 /** HTTP listeners started inside `scope.root`. Working directories are
@@ -511,7 +535,8 @@ export async function listLocalDevServers(
   scope: LocalDevServerScope,
 ): Promise<LocalDevServersResult> {
   const deadline = deps.now() + TOTAL_BUDGET_MS;
-  const listeners = filterCandidates(await enumerateWithLsof(deps), deps.exclusions());
+  const listening = await enumerateWithLsof(deps);
+  const listeners = filterCandidates(listening.sockets, deps.exclusions());
   const pids = [
     ...new Set(
       listeners
@@ -519,13 +544,13 @@ export async function listLocalDevServers(
         .filter((pid): pid is number => pid !== null),
     ),
   ];
-  const cwds = await resolveCwds(deps, pids, deadline);
+  const { cwds, whole } = await resolveCwds(deps, pids, deadline);
   const candidates = listeners
     .filter((socket) => socket.pid !== null && cwdInScope(cwds.get(socket.pid), scope))
     .slice(0, MAX_CANDIDATES);
 
   const confirmed = new Map<number, { socket: ListeningSocket; title?: string }>();
-  await runPool(candidates, PROBE_CONCURRENCY, deadline, deps.now, async (socket) => {
+  const all = await runPool(candidates, PROBE_CONCURRENCY, deadline, deps.now, async (socket) => {
     for (const address of probeAddresses(socket)) {
       const remaining = deadline - deps.now();
       if (remaining <= 0) return;
@@ -540,6 +565,9 @@ export async function listLocalDevServers(
       }
     }
   });
+
+  // Not the same as a workspace where nothing runs.
+  if (!confirmed.size && !(listening.whole && whole && all)) throw new Error("Local server discovery timed out");
 
   const rows = [...confirmed.values()]
     .sort((a, b) => a.socket.port - b.socket.port)
@@ -557,7 +585,9 @@ export async function listLocalDevServers(
         : "";
       if (processName) server.processName = processName;
       const cwd = socket.pid !== null ? cwds.get(socket.pid) : undefined;
-      if (cwd) server.cwd = cwd;
+      // The root is compared with as it is, and what is below it is shown.
+      const shown = cwd && scope.root + sanitizeText(cwd.slice(scope.root.length), TEXT_MAX_LENGTH);
+      if (shown && shown.length <= CWD_MAX_LENGTH) server.cwd = shown;
       return server;
     }),
   };

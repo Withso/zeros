@@ -111,6 +111,14 @@ describe("lsof parsing", () => {
     expect(cwds.get(202)).toBe("/");
     expect(cwds.has(303)).toBe(false);
   });
+
+  it("keeps a folder's name as it is, also where lsof writes its letters as bytes", () => {
+    const long = `/Users/me/${"deep/".repeat(120)}web`;
+    const cwds = parseLsofCwd(
+      ["p1", "n/Users/me/Caf\\xc3\\xa9 \\xf0\\x9f\\x9b\\x8d", "p2", "n/Users/me/two  spaces ", "p3", `n${long}`, "p4", "n/Users/me/half\\xc3 and \\x20", ""].join("\n"),
+    );
+    expect([...cwds.values()]).toEqual(["/Users/me/Café 🛍", "/Users/me/two  spaces ", long, "/Users/me/half\\xc3 and \\x20"]);
+  });
 });
 
 describe("HTML title extraction", () => {
@@ -126,6 +134,19 @@ describe("HTML title extraction", () => {
     expect(title!.endsWith("…")).toBe(true);
     expect(extractHtmlTitle("<title>\u0000\u0001</title>")).toBeUndefined();
     expect(extractHtmlTitle("<p>no title</p>")).toBeUndefined();
+  });
+
+  it("leaves out what can't be seen and cuts no character in half", () => {
+    expect(extractHtmlTitle("<title>Donau\u00addampf&#173;schiff a\u2060b \u{E0067}\u{E007F}</title>")).toBe("Donaudampfschiff ab");
+    expect(extractHtmlTitle(`<title>${"é😀".repeat(200)}</title>`)).toBe(`${"é😀".repeat(39)}é…`);
+  });
+
+  it("reads a page that was made to be slow to read as fast as any other", () => {
+    const began = performance.now();
+    for (const page of ["<title ".repeat(18_725), "<title>".repeat(18_725), `<title>${"<".repeat(131_000)}</title>`, `<title>${"</title ".repeat(16_000)}`, `<title>${"&#".repeat(65_000)}</title>`])
+      extractHtmlTitle(page);
+    // Seconds, where a search begins anew at each of them.
+    expect(performance.now() - began).toBeLessThan(500);
   });
 
   it("leaves invalid or unknown entities intact", () => {
@@ -330,6 +351,30 @@ describe("listLocalDevServers", () => {
         : { stdout: "p101\ncnode\nf1\nn*:3000\np102\ncnode\nf2\nn*:30", error: killed };
     const result = await listLocalDevServers(deps({ exec }), WEB);
     expect(result.servers.map((server) => server.port)).toEqual([3000]);
+  });
+
+  it("lists a workspace whose folder has other letters and spaces", async () => {
+    const exec = lsofTable({ 101: ["node", "*:3000", "/Users/me/Caf\\xc3\\xa9  web/apps/\\xd0\\x9c"] });
+    const result = await listLocalDevServers(deps({ exec }), { root: "/Users/me/Café  web", exclude: [] });
+    expect(result.servers.map((server) => server.cwd)).toEqual(["/Users/me/Café  web/apps/М"]);
+  });
+
+  it("says that it couldn't check when its time was over before it had looked at every server", async () => {
+    let at = 0;
+    const slow = { now: () => at, exec: lsofTable({ 101: ["node", "*:3000", "/Users/me/web"], 102: ["node", "*:3001", "/Users/me/web"] }) };
+    await expect(
+      listLocalDevServers(deps({ ...slow, exec: async (...args) => { at += args[1].includes("cwd") ? 2_000 : 1_000; return slow.exec(...args); } }), WEB),
+    ).rejects.toThrow(/timed out/);
+    // What was found before is still there.
+    at = 0;
+    const rows = Object.fromEntries(Array.from({ length: 20 }, (_, n) => [101 + n, ["node", `127.0.0.1:${3000 + n}`, "/Users/me/web"] as [string, string, string]]));
+    const result = await listLocalDevServers(deps({ now: slow.now, exec: lsofTable(rows), httpProbe: async () => { at += 1_000; return { status: 200 }; } }), WEB);
+    expect(result.servers.length).toBeGreaterThan(0);
+    // lsof was stopped before it named them all, and none of those it named is here.
+    const killed = Object.assign(new Error("timeout"), { killed: true, code: null });
+    await expect(
+      listLocalDevServers(deps({ exec: async (file, args) => ({ ...(await lsofTable({ 101: ["node", "*:3000", "/Users/me/other"] })(file, args, { timeoutMs: 1, maxBuffer: 1 })), error: args.includes("cwd") ? null : killed }) }), WEB),
+    ).rejects.toThrow(/timed out/);
   });
 
   it("rejects when lsof is unavailable or produces nothing before its timeout", async () => {
