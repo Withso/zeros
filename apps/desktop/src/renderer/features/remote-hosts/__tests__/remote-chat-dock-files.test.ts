@@ -647,6 +647,32 @@ it("keeps what comes for another chat until that one is open, and gives it to th
   expect(again.pills()).toEqual(["npm test", "frame 1.jpg", "frame 2.jpg"]);
 });
 
+/** Pictures of a page, and behind them the words that belong to them. */
+const notes = (pictures: number) => [...Array.from({ length: pictures }, (_, index) => file(`h2-${index + 1}.png`, "image/png")), file("annotate-notes.txt", "text/plain")];
+
+it("sends pictures with the words behind them while its computer isn't there, and they get there in that order", async () => {
+  const w = { ...world(), connected: false }, at = await open(w);
+  await act(async () => { deliverFilesToChat(chatId, { id: "notes", files: notes(49) }); });
+  await at.settle();
+  await at.type("Like this");
+  await at.send();
+  const names = w.acted.flatMap(action => "files" in action ? action.files?.map(({ name }) => name) ?? [] : []);
+  expect([h.said, at.pills(), w.did, names.length, names[0], names.at(-1)]).toEqual([[], [], [], 50, "h2-1.png", "annotate-notes.txt"]);
+  await at.change({ connected: true });
+  expect(w.did).toEqual(names.map(name => `attach ${name}`));
+});
+
+it("keeps the words behind more pictures than a message can have, when the chat is left", async () => {
+  const w = world(), at = await open(w);
+  await act(async () => { deliverFilesToChat(chatId, { id: "notes", files: notes(50) }); });
+  await at.settle();
+  await at.send();
+  expect([h.said, w.acted]).toEqual([["A message to another computer can have up to 50 files."], []]);
+  await at.quit();
+  const names = w.disk[chatId]!.files!.map(({ name }) => name);
+  expect([names.length, names[0], names.slice(-2)]).toEqual([50, "h2-1.png", ["h2-49.png", "annotate-notes.txt"]]);
+});
+
 it("gives a text to the box while its computer isn't there, and only once", async () => {
   const w = { ...world(), connected: false }, at = await open(w);
   await act(async () => deliverTextAttachmentToChat(chatId, log()));
@@ -933,7 +959,7 @@ it.each(["types on", "leaves a waiting message"])("loses nothing of an earlier s
 
 describe("a draft of an earlier start that comes late, while a waiting message is changed", () => {
   /** "First" is on its way, "One plan" in the box, and "Earlier" comes just now. `since`: written before that, and "First" is out by then. */
-  async function late(since = "", typed = since) {
+  async function late(since = "", typed = since, files: File[] = []) {
     for (const kind of [Element, Range, Text]) Object.assign(kind.prototype, { getClientRects: () => [], getBoundingClientRect: () => new DOMRect() });
     let unlock!: () => void;
     const w = { ...world(), locked: new Promise<void>(resolve => { unlock = resolve; }), disk: { [chatId]: { text: "Earlier", files: [kept(1)] } }, view: { ...EMPTY, messages: [{ operationId: CHAT, text: "One plan", cut: false, sender: null, state: "unsent" as const }] } };
@@ -941,6 +967,7 @@ describe("a draft of an earlier start that comes late, while a waiting message i
     const { at, go, drafts } = await words(w, "First");
     if (typed) await letters(at, typed);
     if (since) await act(async () => { deliverTextAttachmentToChat(chatId, log()); });
+    if (files.length) await act(async () => { deliverFilesToChat(chatId, { id: "notes", files }); });
     await act(async () => at.named("Edit")!.click());
     await at.settle();
     expect(at.box().getText()).toBe("One plan");
@@ -948,7 +975,7 @@ describe("a draft of an earlier start that comes late, while a waiting message i
     unlock();
     await at.settle();
     const draft = () => { const { text = "", files } = drafts.get(chatId) ?? {}; return [text.trim(), files?.map(({ name }) => name)]; };
-    expect([at.box().getText(), draft()]).toEqual(["One plan", [`Earlier\n\n${since.trim() || `First${typed}`}`, ["plan.png", ...since ? ["terminal-output.txt"] : []]]]);
+    expect([at.box().getText(), draft()]).toEqual(["One plan", [`Earlier\n\n${since.trim() || `First${typed}`}`, ["plan.png", ...since ? ["terminal-output.txt"] : [], ...files.map(({ name }) => name)]]]);
     return { w, at, go, draft, shows: (box = at) => [box.box().getText({ blockSeparator: "\n" }).trim(), box.pills()] };
   }
 
@@ -984,6 +1011,16 @@ describe("a draft of an earlier start that comes late, while a waiting message i
     expect([shows(), draft()]).toEqual([[`Earlier${left}`, ["plan.png"]], [`Earlier${left}`, ["plan.png"]]]);
     await behind(at, " Now");
     expect(draft()[0]).toMatch(/^Earlier[^]*\sNow$/);
+  });
+
+  it("keeps the words behind the pictures when there are more files than a message can have", async () => {
+    const { at, go, draft } = await late("", " and why?", notes(49));
+    const kept = () => { const names = draft()[1] as string[]; return [names.length, names[0], names.slice(-2)]; };
+    await go();
+    expect(kept()).toEqual([50, "plan.png", ["h2-48.png", "annotate-notes.txt"]]);
+    // The same once the box has them all.
+    await escape(at);
+    expect(kept()).toEqual([50, "plan.png", ["h2-48.png", "annotate-notes.txt"]]);
   });
 
   it("keeps all of it when that message doesn't go", async () => {

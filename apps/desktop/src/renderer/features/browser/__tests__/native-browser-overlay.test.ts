@@ -183,6 +183,19 @@ describe("native browser overlay coverage (14A)", () => {
     ).toBe(true);
   });
 
+  it("leaves out an overlay nobody sees, also one without a box, and counts one that is still opening", () => {
+    const overlay = (seen: boolean, value: ReturnType<typeof rect>) => ({
+      getBoundingClientRect: () => value,
+      // Only when asked for `visibility` does it look at that, as in Chromium.
+      checkVisibility: (options?: { visibilityProperty?: boolean }) => seen || !options?.visibilityProperty,
+    });
+    const covers = (...overlays: ReturnType<typeof overlay>[]) =>
+      nativeBrowserOverlayCoversSurface({ querySelectorAll: () => overlays }, page, viewport);
+    const over = rect(500, 200, 320, 160), none = rect(0, 0, 0, 0);
+    expect([covers(overlay(false, over)), covers(overlay(false, none)), covers(overlay(true, none))]).toEqual([false, false, true]);
+    expect(covers(overlay(false, over), overlay(true, over))).toBe(true);
+  });
+
   it("measures the page only once an overlay is open", () => {
     const measure = vi.fn(() => page);
     expect(nativeBrowserOverlayCoversSurface(root(), measure, viewport)).toBe(

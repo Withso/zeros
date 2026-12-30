@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { annotatePageLine, htmlCardNotesScope, htmlFileNotesScope, htmlPageUrl, isHtmlNotesScope, parseHtmlPage, type HtmlPage } from "../annotate-html-page";
-import { annotatePageKey, annotatePageLabel } from "../annotate-model";
+import { HTML_PAGES, annotatePageLine, htmlCardNotesScope, htmlFileNotesScope, htmlPageUrl, parseHtmlPage, type HtmlPage } from "../annotate-html-page";
+import { WEB_PAGES } from "../annotate-model";
 
 const file: HtmlPage = { kind: "file", path: "site/über uns/100%.html" };
 const artifact: HtmlPage = { kind: "artifact", id: "msg/1#a", title: "Plan / Übersicht" };
@@ -11,17 +11,19 @@ describe("an HTML file or artifact as a note's page", () => {
     for (const page of [file, artifact]) {
       const url = htmlPageUrl(page);
       expect(parseHtmlPage(url)).toEqual(page);
-      expect(annotatePageKey(url)).toBe(url);
+      expect(HTML_PAGES.key(url)).toBe(url);
+      // The Browser takes none of them.
+      expect(WEB_PAGES.key(url)).toBeNull();
     }
-    expect(annotatePageLabel(htmlPageUrl(file), htmlPageUrl(file))).toBe("site/über uns/100%.html");
-    expect(annotatePageLabel(htmlPageUrl(artifact))).toBe("Plan / Übersicht");
+    expect(HTML_PAGES.label(htmlPageUrl(file), htmlPageUrl(file))).toBe("site/über uns/100%.html");
+    expect(HTML_PAGES.label(htmlPageUrl(artifact))).toBe("Plan / Übersicht");
   });
 
   it("is nothing else than what Zeros wrote itself", () => {
     for (const url of ["zeros-html:", "zeros-html:file/", "zeros-html:other/a", "zeros-html:file/%", "zeros-html:file/a/b", "zeros-html:file/a?x",
       "zeros-html:artifact/a", "zeros-html:artifact//a", "ZEROS-HTML:file/a", "https://example.com/zeros-html:file/a", `zeros-html:file/${"a".repeat(33_000)}`]) {
       expect(parseHtmlPage(url), url.slice(0, 40)).toBeNull();
-      expect(annotatePageKey(url.startsWith("https") ? "ftp://x/" : url)).toBeNull();
+      expect(HTML_PAGES.key(url)).toBeNull();
     }
   });
 
@@ -45,9 +47,6 @@ describe("the list a note belongs to", () => {
       htmlCardNotesScope("chat/file", { kind: "file", path: "a" }), htmlCardNotesScope("chat", { kind: "file", path: "file/a" }),
     ];
     expect(new Set(scopes).size).toBe(scopes.length);
-    expect(scopes.every(isHtmlNotesScope)).toBe(true);
-    // The Browser's lists are named after a folder or a Cloud workspace.
-    for (const scope of ["", "/Users/dev/app", cloud]) expect(isHtmlNotesScope(scope)).toBe(false);
     // A new title for the same card is the same list.
     expect(htmlCardNotesScope("chat", { ...artifact, title: "New" })).toBe(htmlCardNotesScope("chat", artifact));
   });
