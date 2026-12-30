@@ -1052,7 +1052,7 @@ export function TerminalPanel({
               >
                 <TerminalSessionView
                   sessionId={s.id}
-                  cwd={s.folder}
+                  cwd={s.cwd ?? s.folder}
                   visible={isActive}
                   agentId={s.agentId}
                   initialCommand={s.initialCommand ?? null}
@@ -1909,7 +1909,7 @@ function SubTab({
           : WORKBENCH_TAB_PILL_INACTIVE_CLS,
       )}
     >
-      <CloudTerminalIndicator folder={folderKey} />
+      <CloudTerminalIndicator folder={folderKey} terminalId={terminalId} />
       {running && <RunStream size={12} />}
       <span className="min-w-0 truncate">
         {label}

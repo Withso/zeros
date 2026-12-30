@@ -14,12 +14,14 @@ import {
   ANNOTATE_NOTE_ITEMS_MAX,
   ANNOTATE_NOTE_TEXT_MAX,
   annotateColorIndex,
+  annotateItemsAt,
   WEB_PAGES,
   compactNote,
   type AnnotateDraft,
   type AnnotateItem,
   type AnnotateNote,
   type AnnotatePages,
+  type AnnotatePlaces,
   type AnnotateRect,
   type AnnotateRegionElement,
   type AnnotateSegment,
@@ -131,6 +133,7 @@ function item(value: unknown): AnnotateItem | null {
     tag: raw.tag,
     componentName: str(raw.componentName, 512) ? raw.componentName : null,
     text: str(raw.text, 512) ? raw.text : "",
+    ...(str(raw.around, 512) ? { around: raw.around } : {}),
     ...(styles ? { styles } : {}),
     hasShadowRoot: raw.hasShadowRoot,
     href: raw.href,
@@ -388,6 +391,22 @@ export function deleteAnnotateNote(scope: string, id: string, place = BROWSER_NO
   );
 }
 
+/** Notes learn where the page found their elements last, so that what is sent names no place where another one stands now. */
+export function keepAnnotatePlaces(scope: string, places: AnnotatePlaces, place = BROWSER_NOTES): void {
+  updateScope(place, scope, (value) => {
+    let moved = false;
+    const notes = value.notes.map((entry) => {
+      const change = edits.get(entry.id);
+      if (change) edits.set(entry.id, { ...change, items: annotateItemsAt(change.items, places) });
+      const items = annotateItemsAt(entry.items, places);
+      if (items === entry.items) return entry;
+      moved = true;
+      return { ...entry, items };
+    });
+    return moved ? { ...value, notes } : value;
+  });
+}
+
 /** The notes as the person sees them: one that is being changed counts as it stands in its note, in any tab. One with nothing
  * left in it counts as it was saved. In more than one tab, what is changed in the one in front counts, and else what was written
  * last, saved or not. */
@@ -441,9 +460,30 @@ export function restoreAnnotateNotes(scope: string, notes: readonly AnnotateNote
   });
 }
 
-export function annotateDraftFor(scope: string, pageUrl: string, place = BROWSER_NOTES): AnnotateDraft | null {
+/** Drafts of notes that are still open: only the next window may bring them back. */
+const openDrafts = new WeakSet<AnnotateDraft>();
+
+function storedDraft(scope: string, pageUrl: string, place: AnnotateNotesPlace): AnnotateDraft | null {
   const key = place.pages.key(pageUrl);
   return key ? (place.use.getState().byScope[scope]?.drafts[key] ?? null) : null;
+}
+
+export function annotateDraftFor(scope: string, pageUrl: string, place = BROWSER_NOTES): AnnotateDraft | null {
+  const kept = storedDraft(scope, pageUrl, place);
+  return kept && openDrafts.has(kept) ? null : kept;
+}
+
+/** Keep (or with null, forget) the words of a note that is still open. A draft that waits on that page stays. */
+export function setOpenAnnotateDraft(
+  scope: string,
+  pageUrl: string,
+  value: Pick<AnnotateDraft, "segments" | "items"> | null,
+  place = BROWSER_NOTES,
+): void {
+  if (annotateDraftFor(scope, pageUrl, place)) return;
+  setAnnotateDraft(scope, pageUrl, value, place);
+  const kept = storedDraft(scope, pageUrl, place);
+  if (kept) openDrafts.add(kept);
 }
 
 /** Keep (or with null, forget) the half-written note of a page. */

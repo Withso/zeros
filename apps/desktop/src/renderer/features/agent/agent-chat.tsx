@@ -15,6 +15,7 @@ import { editChat } from "../../state/cloud-chat-edits";
 import { composerDraftHasPayload } from "../../state/composer-draft-payload";
 import { MAX_PARKED_TURNS, newParkedTurnId } from "../../state/parked-turns";
 import { LocalCommandChatApprovals } from "./local-command-approvals";
+import { commandRuns } from "../command-runs/runs";
 import { HandoutApproval, useHandoutAsks } from "../remote-hosts/handout-approval";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { AGENT_NOTICE_ACTION, AgentNotice } from "./agent-notice";
@@ -556,6 +557,7 @@ function AgentChatBody({
   // the authoritative read is pending. It is read-only presentation until then.
   const provisionalTranscript = session.transcriptState === "loading" && !!session.transcriptPresentation;
   const transcriptReadOnly = readOnly || provisionalTranscript;
+  useEffect(() => { if (chatId && !provisionalTranscript) commandRuns.prune(chatId, session.messages); }, [chatId, provisionalTranscript, session.messages]);
   const liveTextSource = useLocalLiveTextSource(liveTextUpdates && !transcriptReadOnly, chatId,
     session.cwd, session.executionId ?? session.sessionId);
   // A Local chat known to be empty shows its empty state while the engine
@@ -1131,6 +1133,7 @@ function AgentChatBody({
       openFile: openFileThroughRef,
       warmFile: warmFileThroughRef,
       openPrUrl: readOnly ? undefined : openPrUrlThroughRef,
+      runsCommands: opensFiles && !provisionalTranscript,
       openPreviewUrl: openPreviewUrlThroughRef,
       openBrowserSettings: interactive ? openBrowserSettings : undefined,
       openMcpConnection,
@@ -1170,6 +1173,7 @@ function AgentChatBody({
       surfaceActive,
       liveTextSource,
       opensFiles,
+      provisionalTranscript,
       readOnly,
       transcriptReadOnly,
       openFileThroughRef,

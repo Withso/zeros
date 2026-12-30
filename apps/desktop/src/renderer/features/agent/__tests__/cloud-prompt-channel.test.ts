@@ -107,6 +107,25 @@ describe("durable cloud prompt channel", () => {
     expect(f.api.enqueue.mock.calls.map(call => call[0])).toEqual([prompt("one"), prompt("one")]);
     expect(reopened.snapshot.entries[0]?.phase).toBe("saved");
   });
+  it("keeps a message over 8 MiB out of the journal and off the network", async () => {
+    const f = fixture();
+    const payload = { ...prompt("one"), prompt: [{ type: "text" as const, text: "é".repeat(4 * 1024 * 1024) }] };
+    await expect(f.channel.enqueue(async () => payload)).rejects.toThrow("This message is too large.");
+    await f.channel.flush();
+    expect(f.channel.snapshot.entries).toEqual([]);
+    expect(f.api.enqueue).not.toHaveBeenCalled();
+  });
+  it("explains a 413 once and never automatically resends it, even after restart", async () => {
+    const f = fixture();
+    f.api.enqueue.mockRejectedValueOnce({ status: 413 });
+    await f.channel.enqueue(async () => prompt("one"));
+    await f.channel.flush();
+    expect(f.channel.needsDelivery).toBe(false);
+    const reopened = f.make();
+    await reopened.flush();
+    expect(reopened.snapshot.entries).toMatchObject([{ phase: "refused", failure: "This message is too large." }]);
+    expect(f.api.enqueue).toHaveBeenCalledOnce();
+  });
   it("keeps a refused message visible and allows later messages to send", async () => {
     const f = fixture(); f.api.enqueue.mockRejectedValueOnce(Object.assign(new Error("private diagnostic"), { status: 409 }));
     await f.channel.enqueue(async () => prompt("one")); await f.channel.enqueue(async () => prompt("two")); await f.channel.flush();
