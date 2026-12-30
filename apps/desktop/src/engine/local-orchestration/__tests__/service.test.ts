@@ -715,6 +715,15 @@ describe("Local CLI waiting and following", () => {
     expect(code(await call(parent, "chat.wait", { targets: [{ chat: "p" }], timeoutMs: 10 }))).toBe("USAGE");
   });
 
+  it("reports only the followed turn to an eligible agent", async () => {
+    const { chatId, turnId } = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work", notify: true }));
+    expect(service.reportsToAgent(chatId, "done", turnId)).toBe(true);
+    expect(service.reportsToAgent(chatId, "question")).toBe(true);
+    expect(service.reportsToAgent(chatId, "done", "later")).toBe(false);
+    ports.upsertChat({ ...ports.chats.get("p")!, archived: true });
+    expect(service.reportsToAgent(chatId, "done", turnId)).toBe(false);
+  });
+
   it("notifies a follower once when a followed turn ends, steering it while it works", async () => {
     const created = ok<{ chatId: string; turnId: string }>(await call(parent, "chat.create", { message: "work", notify: true }));
     ports.setLive(created.chatId, null);

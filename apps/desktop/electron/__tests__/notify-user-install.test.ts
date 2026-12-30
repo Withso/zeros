@@ -106,6 +106,41 @@ it("reports suppression for every kind when a chat is on screen in the focused w
   notify.dispose();
 });
 
+it("groups simultaneous Local finishes after focus checks, leaving the first eligible chat clickable", async () => {
+  vi.useFakeTimers();
+  const notify = installNotifyUser();
+  const send = (chatId: string) => invoke("notify_user_agent", { chatId, workspaceName: "Worktree", kind: "finished" });
+  try {
+    h.focused = true;
+    invoke("notify_user_view", { chats: ["local:visible"] });
+    await Promise.all(["visible", "first", "second"].map(send));
+    vi.advanceTimersByTime(2_000);
+    await send("third");
+    expect(h.open.map(n => n.id)).toEqual(["local:first"]);
+    h.window = null;
+    h.open[0]!.click!();
+    expect(takeOpen()).toEqual({ chatId: "first" });
+    vi.advanceTimersByTime(2_000);
+    await send("later");
+    expect(h.open).toHaveLength(2);
+  } finally { notify.dispose(); vi.useRealTimers(); }
+});
+
+it("groups followed questions separately from finishes and ordinary approvals, resetting on account switch", async () => {
+  const notify = installNotifyUser();
+  const ask = (chatId: string) => invoke("notify_user_agent", { chatId, workspaceName: "Worktree", kind: "answer", followedQuestion: true });
+  try {
+    await ask("one");
+    await ask("two");
+    await invoke("notify_user_agent", { chatId: "three", workspaceName: "Worktree", kind: "approval" });
+    await invoke("notify_user_agent", { chatId: "four", workspaceName: "Worktree", kind: "finished" });
+    expect(h.open.map(n => n.id)).toEqual(["local:one", "local:three", "local:four"]);
+    sessionChanged("next");
+    await ask("five");
+    expect(h.open.at(-1)?.id).toBe("local:five");
+  } finally { notify.dispose(); }
+});
+
 it("names the chat in fixed text and replaces the previous alert's click target by chat key", async () => {
   const notify = installNotifyUser();
   const send = (kind: string, chatTitle?: string) => invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", ...(chatTitle === undefined ? {} : { chatTitle }), kind });

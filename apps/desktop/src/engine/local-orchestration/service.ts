@@ -2075,6 +2075,25 @@ export class LocalOrchestrationService {
     this.changed(chatId);
   }
 
+  private followsDone(chatId: string, turnId: string): LocalFollowRow[] {
+    const followers = localFollowersOf(chatId);
+    if (!followers.length) return [];
+    const own = !this.noteTurns.has(`${chatId}:${turnId}`) && localMessageOrigin(chatId, turnId)?.kind !== "zeros";
+    return followers.filter(follow => follow.events.includes("done") &&
+      (follow.turnId === LOCAL_FOLLOW_HELD || (own && (!follow.turnId || follow.turnId === turnId))));
+  }
+
+  /** Read before onTurnTerminal consumes a one-turn follow. */
+  reportsToAgent(chatId: string, event: "done" | "question", turnId?: string): boolean {
+    try {
+      const follows = event === "question" ? localFollowersOf(chatId).filter(follow => follow.events.includes("question"))
+        : turnId ? this.followsDone(chatId, turnId) : [];
+      return follows.some(follow => !isHumanStopped(follow.followerChatId) && this.noteAllowed(follow.followerChatId, chatId));
+    } catch {
+      return false;
+    }
+  }
+
   /** A turn reached a terminal state. Followers get one note per event, and a
    * turn that only delivered a Zeros note never notifies anyone. */
   onTurnTerminal(input: { chatId: string; turnId: string; status: string }): void {
@@ -2083,15 +2102,15 @@ export class LocalOrchestrationService {
     // What the person has written meanwhile goes first, and its turn begins in this moment.
     setTimeout(() => void this.results.idle(input.chatId).catch(() => {}), PERSON_FIRST_MS).unref?.();
     if (this.resultTurns.get(input.chatId) === input.turnId) this.resultTurns.delete(input.chatId);
-    const noted = this.noteTurns.delete(`${input.chatId}:${input.turnId}`);
     try {
-      const own = !noted && localMessageOrigin(input.chatId, input.turnId)?.kind !== "zeros";
-      const due = localFollowersOf(input.chatId).filter(follow => follow.events.includes("done") && (follow.turnId === LOCAL_FOLLOW_HELD || (own && (!follow.turnId || follow.turnId === input.turnId))));
+      const due = this.followsDone(input.chatId, input.turnId);
       // Its work isn't over while a result can still start a turn there. Whoever gave it hears it once, at the real end.
       if (this.goesOn(input.chatId)) for (const follow of due) { if (follow.turnId !== LOCAL_FOLLOW_HELD) holdLocalFollow(follow); }
       else this.notifyDone(input, due);
     } catch {
       /* notifications are best-effort */
+    } finally {
+      this.noteTurns.delete(`${input.chatId}:${input.turnId}`);
     }
   }
 

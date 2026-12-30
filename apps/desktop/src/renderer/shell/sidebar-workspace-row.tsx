@@ -69,6 +69,7 @@ import {
   sidebarCompactShowsTime,
   sidebarRowEndMark,
   sidebarRowLead,
+  type FoldedStatus,
   sidebarRowStatus,
   sidebarStatusText,
   sidebarStatusDot,
@@ -281,6 +282,7 @@ export interface SidebarWorkspaceRowProps {
   repositoryLead?: boolean;
   /** Child workspaces under this row; with `onToggleChildren` the lead toggles them. */
   childCount?: number;
+  folded?: FoldedStatus;
   childrenExpanded?: boolean;
   onToggleChildren?: () => void;
   /** The other computer this workspace is on. What a computer can't do yet, its row doesn't show. */
@@ -314,6 +316,7 @@ export function SidebarWorkspaceRow({
   sameProjectAsParent = false,
   repositoryLead = false,
   childCount = 0,
+  folded,
   childrenExpanded = false,
   onToggleChildren,
   machine,
@@ -337,7 +340,9 @@ export function SidebarWorkspaceRow({
   const activity = useAnyChatWorkingActivity(activityChatIds) ?? (liveTurn === "working" || remoteTurn === "working" || compacting ? "running" : null);
   // A stopping or stopped machine runs nothing: the row follows the lifecycle, not a chat still saying working
   // (a silent-worker stop). A wake this Mac started, or a send it still holds, is work starting.
-  const working = activity !== null && (!cloudAsleep || cloudSending);
+  const ownWorking = activity !== null && (!cloudAsleep || cloudSending);
+  const working = ownWorking || folded?.tone === "working";
+  const displayedActivity = activity ?? (folded?.tone === "working" ? "running" : null);
   const continueOnNewBranch = useContinueOnNewBranch(workspace);
   const canContinue = !machine && !workspace.archivedAt && project?.isGitRepository !== false && canContinueOnNewBranch(workspace);
   const awaitingKind = useAnyChatAwaitingKind(activityChatIds) ?? (liveTurn === "waiting" ? "input" : remoteTurn === "working" ? null : remoteTurn);
@@ -377,12 +382,13 @@ export function SidebarWorkspaceRow({
   // Losing the right to rename, or archiving, ends the edit for good.
   if (renaming && !editingName) setRenaming(false);
   const rowStatus = sidebarRowStatus({
+    folded,
     archiving,
     setupFailed: setupFailureShown(workspace, setupAcknowledged),
     runFailed,
     cloudStatus,
     awaiting: archiving ? null : awaitingKind,
-    working,
+    working: ownWorking,
     compacting,
     editing,
     unread: unread || remoteUnread,
@@ -399,7 +405,7 @@ export function SidebarWorkspaceRow({
   const statusDotLabel = rowStatus && statusDot ? sidebarStatusText(rowStatus) : undefined;
   const leadMark =
     lead === "archiving" ? <ZerosSpinner size={16} label="Archiving workspace" />
-    : lead === "working" ? <AgentActivityIndicator activity={activity} />
+    : lead === "working" ? <AgentActivityIndicator activity={displayedActivity} />
     : lead === "status-dot" ? <span className={cn(STATUS_DOT_BASE_CLS, statusDot)} role="img" aria-label={statusDotLabel} data-sidebar-lead-dot="status" />
     : lead === "idle-dot" ? <span className={IDLE_DOT_CLS} data-sidebar-lead-dot="idle" />
     : lead === "design" ? <PenTool className="size-3.5" strokeWidth={1.25} />
@@ -586,7 +592,7 @@ export function SidebarWorkspaceRow({
           <span className={compact && pulls.length > 0 ? COMPACT_PR_END_CLS : "contents"}>
             {endMark === "loader" ? (
               <span className={TRAILING_SLOT_CLS} data-sidebar-end-mark="loader">
-                <AgentActivityIndicator activity={activity} />
+                <AgentActivityIndicator activity={displayedActivity} />
               </span>
             ) : endMark === "dot" ? (
               <span className={TRAILING_SLOT_CLS} role="img" aria-label={statusDotLabel} data-sidebar-end-mark="dot">
@@ -633,7 +639,7 @@ export function SidebarWorkspaceRow({
         onStop={archiving ? undefined : stopCloud}
         onContinue={canContinue ? continueOnNewBranch.request : undefined}
         // A stopped cloud machine runs no Git until it is opened.
-        continueDisabled={working || modeSwitching || cloudAsleep}
+        continueDisabled={ownWorking || modeSwitching || cloudAsleep}
         onRename={rename && !archiving && !modeSwitching ? () => { preview.close(); setRenaming(true); } : undefined}
         renameDisabledReason={renameOffline ? NOT_CONNECTED : null}
         openInTab={machine ? undefined : {

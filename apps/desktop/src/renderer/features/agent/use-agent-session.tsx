@@ -202,6 +202,7 @@ export interface AgentSessionState {
   lastStopReason: StopReason | null;
   /** The engine said that the last turn failed. A turn that this window didn't send tells it in no other way. */
   turnFailed?: boolean;
+  reportsToAgent?: boolean;
   /** Latest foreground turn for this exact execution. Retained after it settles
    * so a delayed older receipt cannot settle or clear the successor's state.
    * This is live renderer identity, never a persisted history authority. */
