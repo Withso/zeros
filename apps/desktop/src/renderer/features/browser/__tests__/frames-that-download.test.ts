@@ -20,6 +20,7 @@ const FRAMES: Record<string, string[]> = {
   "features/design-workspace/design-frame-source-surface.tsx": ["allow-scripts"],
   "features/design-workspace/design-source-preview.ts": ["allow-scripts"],
   "features/design-workspace/design-system-view.tsx": ["", ""],
+  "shared/visualize/diagrams.ts": ["allow-scripts"],
   "shell/workbench/tabs/browser-tab.tsx": ["DOWNLOADS"],
   "shell/workbench/tabs/file-word-preview.tsx": [""],
   "shell/workbench/tabs/html-file-frame.tsx": ["allow-scripts "],

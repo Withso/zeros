@@ -146,8 +146,8 @@ export class HostAttachments {
   private withDeletedChats(): boolean {
     let any = false;
     for (const { chatId, ids } of this.chats?.deleted() ?? []) {
-      // Its last turn hasn't ended, and may still read them. Or a message that waits elsewhere has one.
-      if (ids.some(id => this.db.prepare("SELECT 1 FROM host_prompt_attachments JOIN host_prompt_queue USING (operation_id) WHERE attachment_id = ?").get(id))) continue;
+      // Its last turn hasn't ended, and may still read them. What only waits there never starts, and what waits elsewhere is noted for that chat.
+      if (ids.some(id => this.db.prepare("SELECT 1 FROM host_prompt_attachments JOIN host_prompt_queue USING (operation_id) WHERE attachment_id = ? AND turn_id IS NOT NULL").get(id))) continue;
       for (const id of ids) {
         const row = this.row(id), other = row && this.chats!.other(row.workspace_id, id);
         if (other) this.chats!.note(other, [id]);

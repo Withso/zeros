@@ -38,6 +38,10 @@ import {
  * were not there yet and change once, when it appears. */
 export const RevealHeldContext = createContext<((id: string, held: boolean | null) => void) | null>(null);
 
+/** A block in the message changed its height by itself: a diagram took the
+ * place of its code. */
+export const BLOCK_RESIZED_EVENT = "zeros-block-resized";
+
 /** A message this young when it first renders reveals from its start;
  * anything older (a remount, a reactivated chat) shows what it has. */
 const FRESH_MS = 2_000;
@@ -72,7 +76,7 @@ interface RevealState {
   paused: boolean;
   /** Watches layout while a reveal runs (only then: settled and hidden
    * messages are never observed or measured). */
-  watch?: { root: HTMLElement; observer?: ResizeObserver; onLoad: (event: Event) => void } | undefined;
+  watch?: { root: HTMLElement; observer?: ResizeObserver; onLoad: () => void; onResized: () => void } | undefined;
   /** Units and the boundary the accessibility pass last ran for. */
   units: { el: Element; top: number; bottom: number }[];
   inertFor: number;
@@ -229,12 +233,14 @@ function paint(root: HTMLElement, state: RevealState, now: number, held: boolean
 
 /** Re-measure after the layout changed under a running reveal (a width
  * change reflows the lines; an image loads and grows its unit). What was
- * shown stays shown, at once, without a fade. */
-function remap(root: HTMLElement, state: RevealState): void {
+ * shown stays shown, at once, without a fade. After a `resized` block it ends
+ * where it ended before, also higher up: nothing more shows early. */
+function remap(root: HTMLElement, state: RevealState, resized = false): void {
   if (!state.release || state.release.shownY <= 0) return;
   const shown = state.cuts.filter((cut) => cut.y <= state.release!.shownY + 0.5).length;
   measure(root, state, state.inPlace);
-  state.release.shownY = Math.max(state.release.shownY, state.cuts[shown - 1]?.y ?? 0);
+  const end = state.cuts[shown - 1]?.y ?? 0;
+  state.release.shownY = resized && end ? end : Math.max(state.release.shownY, end);
   state.fades = [];
   paint(root, state, performance.now(), root.dataset.revealHeld !== undefined);
 }
@@ -243,6 +249,7 @@ function remap(root: HTMLElement, state: RevealState): void {
 function watch(root: HTMLElement, state: RevealState): void {
   if (state.watch) return;
   const onLoad = () => remap(root, state);
+  const onResized = () => remap(root, state, true);
   const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
     if (!state.release) return;
     const width = root.getBoundingClientRect().width;
@@ -253,13 +260,15 @@ function watch(root: HTMLElement, state: RevealState): void {
   observer?.observe(root);
   // Image loads do not bubble: listen in the capture phase.
   root.addEventListener("load", onLoad, true);
-  state.watch = { root, observer, onLoad };
+  root.addEventListener(BLOCK_RESIZED_EVENT, onResized);
+  state.watch = { root, observer, onLoad, onResized };
 }
 
 function unwatch(state: RevealState): void {
   if (!state.watch) return;
   state.watch.observer?.disconnect();
   state.watch.root.removeEventListener("load", state.watch.onLoad, true);
+  state.watch.root.removeEventListener(BLOCK_RESIZED_EVENT, state.watch.onResized);
   state.watch = undefined;
 }
 

@@ -38,6 +38,7 @@ function visualizationScriptHashes() {
     "node_modules/mermaid/dist/mermaid.min.js",
     "apps/desktop/src/renderer/shared/visualize/charts.js",
     "apps/desktop/src/renderer/shared/visualize/kit.js",
+    "apps/desktop/src/renderer/shared/visualize/diagram-kit.js",
   ].map(file => {
     const script = readFileSync(path.resolve(__dirname, file), "utf8").replace(/<\/script/gi, "<\\/script").replace(/\r\n?/g, "\n");
     return "'sha256-" + createHash("sha256").update(script).digest("base64") + "'";

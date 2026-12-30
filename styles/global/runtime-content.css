@@ -570,6 +570,15 @@
 [data-Zeros-root] .zeros-agent-md .zeros-md-codeblock {
   margin: 14px 0;
 }
+/* A diagram changes the card's height when it takes its code's place. The
+   browser must then hold the text after the card still, not the card. */
+[data-Zeros-root] .zeros-agent-md .zeros-md-codeblock:has(> [data-diagram]) {
+  overflow-anchor: none;
+}
+[data-Zeros-root] .zeros-agent-md [data-diagram] img {
+  margin: 0;
+  border-radius: 0;
+}
 /* The card div owns the border / padding / bg; neutralise the inherited
    `.zeros-agent-md pre` chrome on shiki's own <pre> so the inner code sits
    flush (HighlightedCode strips its bg + margin; this also clears the padding /

@@ -64,6 +64,8 @@ import { LocalLinkPill } from "./local-links/pill";
 import { PromptFold } from "./prompt-fold";
 import { findPartKey } from "./find/find-text";
 import { useSendKeyNames } from "../settings/send-key";
+import { DiagramsAhead, mayHaveDiagrams } from "./renderers/diagrams-ahead";
+import { watchReader } from "./renderers/reader-place";
 import { PILL_GROUND } from "./composer-editor/pill-views";
 
 export {
@@ -100,6 +102,9 @@ export const TurnContainer = memo(function TurnContainer({
 }: TurnContainerProps) {
   const element = useRef<HTMLDivElement>(null);
   const [revealed, setRevealed] = useState(!deferContent || initialContent);
+  const [drawings, setDrawings] = useState(0);
+  // A turn with diagrams is high and takes longer, so it enters earlier.
+  const margin = deferContent && !isActive && mayHaveDiagrams(turn.events) ? "1000px 0px" : "300px 0px";
   const revealedRef = useRef(revealed);
   const nearViewport = useRef(initialContent);
   revealedRef.current = revealed;
@@ -121,6 +126,7 @@ export const TurnContainer = memo(function TurnContainer({
     }
     const node = element.current;
     if (!node) return;
+    if (scrollRoot) watchReader(scrollRoot);
     let observing = true;
     const revealSelection = () => {
       if (!observing || revealedRef.current) return;
@@ -148,14 +154,14 @@ export const TurnContainer = memo(function TurnContainer({
           setRevealed(true);
         }
       }
-    }, { root: scrollRoot, rootMargin: "300px 0px" });
+    }, { root: scrollRoot, rootMargin: margin });
     observer.observe(node);
     return () => {
       observing = false;
       observer.disconnect();
       node.removeEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
     };
-  }, [deferContent, initialContent, surfaceActive, scrollRoot]);
+  }, [deferContent, initialContent, surfaceActive, scrollRoot, margin]);
   // `zeros-agent-turn` and `zeros-agent-turn-active` stay as hooks for DOM
   // selectors; styling lives in the utilities. `group/turn` reveals an older
   // turn's footer actions on hover or focus anywhere in the turn.
@@ -175,8 +181,13 @@ export const TurnContainer = memo(function TurnContainer({
     <div
       ref={element}
       className={className}
-      // Keep the existing intrinsic-size geometry while rich content is deferred.
-      style={showContent ? undefined : { contentVisibility: "hidden" }}
+      // Keep the existing intrinsic-size geometry while rich content is deferred,
+      // with room for the diagrams drawn by then. It stays: content that has
+      // just mounted is not laid out before it is close to the view.
+      style={{
+        ...(!showContent && { contentVisibility: "hidden" }),
+        ...(drawings > 0 && { containIntrinsicSize: `auto 0px auto ${240 + drawings}px` }),
+      }}
       data-transcript-deferred={showContent ? undefined : ""}
       data-checkpoint-id={turn.userPrompt?.id}
       data-turn-key={turnKey(turn)}
@@ -188,7 +199,8 @@ export const TurnContainer = memo(function TurnContainer({
       // remembered size and paints one frame of 240px fallback geometry.
       data-scroll-intrinsic-size=""
     >
-      {showContent ? typeof children === "function" ? children() : children : null}
+      {showContent ? typeof children === "function" ? children() : children
+        : surfaceActive && mayHaveDiagrams(turn.events) && <DiagramsAhead events={turn.events} turn={element} onHeight={setDrawings} />}
     </div>
   );
 });

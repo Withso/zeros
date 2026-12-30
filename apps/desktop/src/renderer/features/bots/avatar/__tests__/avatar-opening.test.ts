@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const io = vi.hoisted(() => {
   const state = { callback: null as ((entries: { target: Element; isIntersecting: boolean }[]) => void) | null, targets: [] as Element[] };
   class FakeObserver {
-    constructor(callback: typeof state.callback) {
+    constructor(callback: typeof state.callback, _options?: IntersectionObserverInit) {
       state.callback = callback;
     }
     observe(target: Element) {

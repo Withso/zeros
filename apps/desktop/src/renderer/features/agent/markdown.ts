@@ -401,6 +401,16 @@ export function renderMarkdownSegments(
   return renderMarkdownTokenSegments(lexSegments(markdownSegmentInput(text), breaks, formulas, live), fileLink);
 }
 
+/** The code blocks among the segments, without rendering any of the text. */
+export function codeBlocks(text: string): { lang: string; code: string }[] {
+  return marked.lexer(markdownSegmentInput(text)).flatMap((token) => token.type === "code" ? [codeSegment(token)] : []);
+}
+
+function codeSegment(token: Token) {
+  const { lang, text } = token as Tokens.Code;
+  return { type: "code" as const, lang: typeof lang === "string" ? lang.trim() : "", code: text ?? "" };
+}
+
 function lexSegments(input: string, breaks: boolean, formulas: boolean, live: boolean): TokensList {
   const options = { ...marked.defaults, breaks };
   return formulas && mayHaveFormula(input) ? lexWithFormulas(input, options, live) : marked.lexer(input, options);
@@ -428,11 +438,7 @@ function renderMarkdownTokenSegments(tokens: TokensList, fileLink?: FileLink): M
   for (const tok of tokens) {
     if (tok.type === "code") {
       flushProse();
-      segments.push({
-        type: "code",
-        lang: typeof tok.lang === "string" ? tok.lang.trim() : "",
-        code: tok.text ?? "",
-      });
+      segments.push(codeSegment(tok));
     } else {
       prose.push(tok);
     }

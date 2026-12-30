@@ -92,6 +92,16 @@ it("takes a file in pieces, asks for room before the first, and puts it beside t
   expect(await c.files.read({ ...c.at, workspaceId: randomUUID() }, { attachmentId, offset: 0, maxBytes: 1 })).toBeNull();
 });
 
+it("leaves a file where it is that Git tracks, also when nobody sends it", async () => {
+  const c = await checkout(), [detached, unsent] = [await c.attach(), await c.attach()], lies = (id: string) => existsSync(join(c.path, folder, id, "plan.png"));
+  git(c.path, "add", "--force", join(folder, detached, "plan.png"), join(folder, unsent, "plan.png"));
+  const before = git(c.path, "status", "--porcelain");
+  expect(await c.files.detach(c.at, c.me, detached)).toBe(true);
+  c.clock.now += ATTACHMENT_LIMITS.unsentMs + 1;
+  await c.files.prune();
+  expect([lies(detached), lies(unsent), c.rows(), git(c.path, "status", "--porcelain")]).toEqual([true, true, [], before]);
+});
+
 it("takes an empty file, and finds one it had put there before it stopped", async () => {
   const c = await checkout();
   await c.attach(Buffer.alloc(0), { name: "empty.txt", mimeType: "text/plain" });
