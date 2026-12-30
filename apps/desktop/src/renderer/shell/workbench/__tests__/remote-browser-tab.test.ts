@@ -343,7 +343,7 @@ const hears = (tab: string, op: string, more: object = {}, keys = true) => emit(
 const picks = (tab: string, selector: string, change?: object) => hears(tab, "single-selected", { payload: pick(selector, change) });
 /** What the app told the picker. */
 const told = () => did("say").map(({ message }) => (message as { type: string }).type.slice("zeros:picker:".length));
-const note = () => host.querySelector<HTMLElement>("[data-annotate-note]:not([aria-hidden])");
+const note = () => host.querySelector<HTMLElement>("[data-annotate-note]:not([aria-hidden]):not([inert] *)");
 const writes = async (words: string) => { const field = note()!.querySelector<HTMLElement>("[contenteditable]")!; await act(async () => { field.append(document.createTextNode(words)); field.dispatchEvent(new InputEvent("input", { bubbles: true })); }); await flush(); };
 /** ↑ in a note without words: the element around the one that is picked. */
 const steps = async () => { await act(async () => { note()!.querySelector("[contenteditable]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })); }); await flush(); };
@@ -1043,7 +1043,8 @@ it("sends no picture rather than one of another place", async () => {
   await space("keyup");
   native.asked.length = 0;
   await moves();
-  await later(600);
+  await later(100);
+  await readies(frame);
   expect(did("part").filter(({ still }) => still)).toEqual([]);
 });
 
@@ -1249,6 +1250,18 @@ it("loses no words of a saved note that is open in two tabs", async () => {
   await press("Save note");
   await show(tab.id);
   expect(await sent()).toContain("for good");
+  await press("Undo");
+
+  // The one without a change isn't kept as one either.
+  await opens(frame);
+  await show(other);
+  await opens(there);
+  await writes(" really");
+  await press("Save note");
+  await show(tab.id);
+  await press(LEAVE);
+  await show(other);
+  expect(await sent()).toContain("for good really");
 });
 
 it("adds a note to the chat while its computer is offline, where it waits like any other file", async () => {
