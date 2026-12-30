@@ -137,12 +137,12 @@ it("gives a chat its menus while its computer connects, and keeps none once the 
 });
 
 it("knows from a computer's own list whether it takes files, also at the next start before it is connected", async () => {
-  const storage = disk(), hostId = "11111111-1111-4111-8111-111111111111", offers = { list: ["agents.list", "chats.attach"], ok: true };
+  const storage = disk(), hostId = "11111111-1111-4111-8111-111111111111", offers = { list: ["agents.list", "chats.attach"], ok: true, reason: "failed" };
   const host = (connected: boolean): RemoteHostView => ({ hostId, name: "Studio", hostKeyFingerprint: "", sshKeyFingerprint: null, lastSeen: null, repositoryLabels: {}, connected,
     state: null, grant: { repositories: { web: ["read", "run-agent"] } }, pairing: "pairing", reconnects: true });
   const start = (connected: boolean) => {
     const bridge = new RemoteHostBridge({ active: () => true, menus: new RemoteMenus(storage), commands: {
-      operations: async () => offers.ok ? { ok: true, result: { operations: offers.list.map(operation => ({ operation, revision: 1, state: "available" })) } } : { ok: false, reason: "not-connected" },
+      operations: async () => offers.ok ? { ok: true, result: { operations: offers.list.map(operation => ({ operation, revision: 1, state: "available" })) } } : { ok: false, reason: offers.reason },
       pending: async () => ({ ok: false }),
     } as unknown as RemoteHostCommands });
     bridge.apply({ kind: "hosts", enabled: true, hosts: [host(connected)] });
@@ -150,10 +150,17 @@ it("knows from a computer's own list whether it takes files, also at the next st
   };
   expect(start(false).takesFiles(hostId)).toBe(false);
   const bridge = start(true);
+  // Without an answer it hasn't said no.
+  offers.ok = false;
+  await expect(bridge.readTakesFiles(hostId)).rejects.toThrow();
+  offers.ok = true;
   expect(await bridge.readTakesFiles(hostId)).toBe(true);
   expect([bridge.takesFiles(hostId), start(false).takesFiles(hostId), bridge.takesFiles("another")]).toEqual([true, true, false]);
-  // Without an answer nothing is known anew.
   offers.ok = false;
+  await expect(bridge.readTakesFiles(hostId)).rejects.toThrow();
+  expect(bridge.takesFiles(hostId)).toBe(true);
+  // One that keeps no such list has answered.
+  offers.reason = "not-available";
   expect(await bridge.readTakesFiles(hostId)).toBe(true);
   Object.assign(offers, { ok: true, list: ["agents.list"] });
   expect(await bridge.readTakesFiles(hostId)).toBe(false);
