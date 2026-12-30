@@ -15,6 +15,7 @@ interface Internals {
   activityHeartbeat: { start(): void; stop(): void; refresh(): void };
   local: { replaceDesktopAuthority(): void };
   sessionAgent: Map<string, string>;
+  sessionChat: Map<string, string>;
   sessionLoadResponses: Map<string, unknown>;
   pendingPermissionRequests: Map<string, unknown>;
   enterPrompt(prompt: object): void;
@@ -160,4 +161,33 @@ it("stays released once the engine ends", async () => {
   expect(held).toBe(0);
   engine.enterPrompt(turn());
   expect([held, taken]).toEqual([0, 1]);
+});
+
+it("counts overlapping work once per chat, excluding retained idle sessions from the quit count", () => {
+  const frames: Record<string, unknown>[] = [];
+  const desktop = endpoint.attach(line => { frames.push(JSON.parse(line)); }, {});
+  const prompt = { ...turn(), chatId: "child" };
+  engine.sessionAgent.set(prompt.sessionId, "claude");
+  engine.sessionLoadResponses.set(prompt.sessionId, { backgroundTasks: { tasks: [], activity: { state: "idle" } } });
+  engine.sessionChat.set(prompt.sessionId, "child");
+  engine.sessionChat.set("other", "child");
+  engine.enterPrompt(prompt);
+  engine.pendingPermissionRequests.set("approval", { request: { sessionId: prompt.sessionId } });
+  engine.activityHeartbeat.refresh();
+  expect(frames.at(-1)).toMatchObject({ activeTurns: 1, workingAgents: 1 });
+  engine.pendingPermissionRequests.set("other", { request: { sessionId: "other" } });
+  engine.activityHeartbeat.refresh();
+  expect(frames.at(-1)).toMatchObject({ workingAgents: 1 });
+  engine.sessionChat.set("other", "second");
+  engine.activityHeartbeat.refresh();
+  expect(frames.at(-1)).toMatchObject({ workingAgents: 2 });
+  engine.pendingPermissionRequests.clear();
+  engine.exitPrompt(prompt);
+  expect(frames.at(-1)).toMatchObject({ activeTurns: 1, workingAgents: 0 });
+  for (const backgroundTasks of [{ tasks: [{}] }, { tasks: [], waiting: true }, { tasks: [], activity: { state: "requires_action" } }]) {
+    engine.sessionLoadResponses.set(prompt.sessionId, { backgroundTasks });
+    engine.activityHeartbeat.refresh();
+    expect(frames.at(-1)).toMatchObject({ workingAgents: 1 });
+  }
+  desktop.detach();
 });

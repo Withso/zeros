@@ -279,7 +279,7 @@ describe("NotifyUser in the renderer", () => {
   it("sends one alert per turn even after duplicate requests, later questions and completion", async () => {
     const store = useSessionsStore.getState();
     const local = "local-notification-chat";
-    store.patchSession(local, { cwd: "/repo", status: "streaming", agentId: "claude" });
+    store.patchSession(local, { cwd: "/repo", status: "streaming", agentId: "claude", foregroundTurnId: "approval-turn" });
     const stop = startNotifyUser();
     const permission = { permissionId: "p", request: { toolCall: {}, options: [] }, agentId: "claude" } as never;
     const question = { questionId: "q", request: { blocking: true, questions: [] }, agentId: "claude" };
@@ -294,7 +294,7 @@ describe("NotifyUser in the renderer", () => {
       store.patchSession(local, { status: "ready", lastStopReason: "end_turn" });
       await Promise.resolve();
       expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
-        { chatId: local, workspaceName: "", kind: "approval" },
+        { chatId: local, workspaceName: "", kind: "approval", turnId: "approval-turn" },
       ]);
     } finally {
       stop();
@@ -339,8 +339,8 @@ describe("NotifyUser in the renderer", () => {
         store.patchSession(id, { status: "ready", pendingQuestions: [] });
       }
       expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
-        { chatId: id, workspaceName: "", kind: "answer" },
-        { chatId: id, workspaceName: "", kind: "answer" },
+        { chatId: id, workspaceName: "", kind: "answer", turnId: "first" },
+        { chatId: id, workspaceName: "", kind: "answer", turnId: "second" },
       ]);
     } finally {
       stop();

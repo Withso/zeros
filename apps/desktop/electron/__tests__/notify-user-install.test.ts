@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isLocalAgentNotice, type LocalAgentNotice } from "../../shared/notify-user";
 import { NOTIFY_USER_KINDS, type NotifyUserEvent } from "@zeros/protocol/notify-user";
 import type { LocalCommandApprovalView } from "../local-commands/service";
 
@@ -55,7 +56,7 @@ vi.mock("../notify-user/mac-permission", () => ({ macNotificationPermission: h.p
 vi.mock("../ipc/events", () => ({ emitEvent: vi.fn(), getMainWindow: () => h.window, showMainWindow: vi.fn() }));
 vi.mock("../ipc/router", () => ({ setCommand: (name: string, run: (args: Record<string, unknown>, event: unknown) => unknown) => { h.commands.set(name, run); } }));
 vi.mock("../ipc/commands/auth-session", () => ({
-  getSessionUserForMain: vi.fn(() => h.account ? { accountId: h.account, sessionId: `${h.account}-session` } : null),
+  getSessionUserForMain: vi.fn(() => h.account ? { accountId: h.account, sub: "subject-" + h.account, sessionId: `${h.account}-session` } : null),
   getValidAccessTokenForMain: vi.fn(),
   onBeforeMainSignOut: () => () => {},
   onMainAuthSessionChanged: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); },
@@ -287,6 +288,58 @@ it("drops an alert if the app switch is turned off during the permission request
   authorize("authorized");
   await Promise.resolve();
   await Promise.resolve();
+  expect(h.open).toEqual([]);
+  notify.dispose();
+});
+
+const local: LocalAgentNotice = { type: "agent.notice", subject: "subject-account-a", chatId: "chat", workspaceName: "Worktree",
+  chatTitle: "Fix login", turnId: "first", kind: "finished" };
+
+it("accepts only bounded Local notices with a known kind and a turn", () => {
+  expect(isLocalAgentNotice(local)).toBe(true);
+  for (const change of [{ type: "other" }, { kind: "other" }, { chatId: "" }, { turnId: 1 }, { subject: undefined }, { chatTitle: "x".repeat(4097) }])
+    expect(isLocalAgentNotice({ ...local, ...change })).toBe(false);
+});
+
+it("hands a closed-window click back once and shares Local turns in both directions", async () => {
+  const notify = installNotifyUser();
+  notify.localAgent(local);
+  await vi.waitFor(() => expect(h.open).toHaveLength(1));
+  expect(h.open[0]).toMatchObject({ title: "Zeros · Worktree", body: "Fix login · Agent finished" });
+  h.open[0]!.click!();
+  expect(takeOpen()).toEqual({ chatId: "chat" });
+  expect(takeOpen()).toBeNull();
+  expect(await invoke("notify_user_agent", { ...local })).toBe(false);
+  const next = { ...local, turnId: "second", kind: "approval" } as const;
+  notify.localAgent(next);
+  expect(h.permission).toHaveBeenCalledOnce();
+  expect(await invoke("notify_user_agent", next)).toBe(true);
+  h.window = null;
+  notify.localAgent({ ...next, kind: "finished" });
+  notify.localAgent({ ...next, chatId: "other", kind: "answer" });
+  await vi.waitFor(() => expect(h.open).toHaveLength(3));
+  expect(h.open.map(item => item.body)).toEqual(["Fix login · Agent finished", "Fix login · Needs your approval", "Fix login · Has a question"]);
+  notify.dispose();
+});
+
+it("keeps Local notices private across account changes, permission checks and disabled alerts", async () => {
+  const notify = installNotifyUser();
+  notify.localAgent(local);
+  sessionChanged("account-b");
+  notify.localAgent(local);
+  sessionChanged(null);
+  notify.localAgent(local);
+  sessionChanged("account-a");
+  invoke("notify_user_enabled", { enabled: false });
+  h.window = null;
+  notify.localAgent(local);
+  expect(h.permission).toHaveBeenCalledOnce();
+  invoke("notify_user_enabled", { enabled: true });
+  h.window = null;
+  h.permission.mockResolvedValueOnce("denied");
+  notify.localAgent(local);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(h.permission).toHaveBeenCalledTimes(2);
   expect(h.open).toEqual([]);
   notify.dispose();
 });

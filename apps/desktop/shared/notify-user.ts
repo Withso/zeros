@@ -36,3 +36,31 @@ export function notifyUserBody(message: string, chatTitle?: string | null): stri
   const shown = title.length > NOTIFY_USER_CHAT_TITLE_CHARS ? `${title.slice(0, NOTIFY_USER_CHAT_TITLE_CHARS - 1).trimEnd()}…` : title;
   return `${shown} · ${message}`;
 }
+
+export const LOCAL_AGENT_NOTICE = "agent.notice";
+
+export interface LocalAgentNotice {
+  type: typeof LOCAL_AGENT_NOTICE;
+  subject: string | null;
+  chatId: string;
+  turnId: string;
+  chatTitle: string;
+  workspaceName: string;
+  kind: AgentNotificationKind;
+}
+
+/** A reporting child gives its result to the other chat first. A delayed
+ * question is eligible only if the very same request is still open. */
+export function localAgentNoticeDelay(kind: AgentNotificationKind, reporting: boolean): number | null {
+  if (!reporting || kind === "approval") return 0;
+  return kind === "answer" ? 60_000 : null;
+}
+
+export function isLocalAgentNotice(value: unknown): value is LocalAgentNotice {
+  if (!value || typeof value !== "object") return false;
+  const { type, subject, chatId, turnId, chatTitle, workspaceName, kind } = value as Record<string, unknown>;
+  const id = (v: unknown) => typeof v === "string" && v.length <= 256 && !!v.trim();
+  return type === LOCAL_AGENT_NOTICE && (subject === null || id(subject)) && id(chatId) && id(turnId) &&
+    typeof chatTitle === "string" && chatTitle.length <= 4096 && typeof workspaceName === "string" && workspaceName.length <= 120 &&
+    (kind === "answer" || kind === "approval" || kind === "finished" || kind === "failed");
+}

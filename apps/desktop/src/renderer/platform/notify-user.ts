@@ -166,7 +166,7 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
     ? cloudNotificationWorkspaceLabel(target.workspaceId)
     : localNotificationWorkspaceLabel(cwd);
   const { sessions, pendingLocalTurns } = useSessionsStore.getState();
-  const turnId = target.workspaceId ? pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId : undefined;
+  const turnId = pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId;
   const settle = (shown: boolean) => {
     if (alertedTurns.get(chatId) !== claim) return;
     claim.pending = undefined;

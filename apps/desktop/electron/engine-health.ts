@@ -136,7 +136,7 @@ export function createEngineHealthActivityTracker(
   let lastOutputAt: number | null = null;
   let lastHeartbeatAt: number | null = null;
   let activeWork = false;
-  let activeTurns = 0;
+  let workingAgents = 0;
   let lastSequence = -1;
   const counter = (value: unknown): value is number =>
     typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -153,14 +153,16 @@ export function createEngineHealthActivityTracker(
         !counter(value.sequence) ||
         value.sequence <= lastSequence ||
         !counter(value.activeRequests) ||
-        !counter(value.activeTurns)
+        !counter(value.activeTurns) ||
+        (value.workingAgents !== undefined && !counter(value.workingAgents))
       ) {
         return false;
       }
       lastSequence = value.sequence;
       lastHeartbeatAt = now();
-      activeTurns = value.activeTurns;
-      activeWork = value.activeRequests > 0 || activeTurns > 0;
+      // Older engines only supply the broader watchdog count.
+      workingAgents = value.workingAgents ?? value.activeTurns;
+      activeWork = value.activeRequests > 0 || value.activeTurns > 0;
       return true;
     },
     snapshot() {
@@ -168,7 +170,7 @@ export function createEngineHealthActivityTracker(
     },
     agents() {
       if (lastHeartbeatAt === null) return null;
-      return { count: activeTurns, recent: activeTurns === 0 || now() - lastHeartbeatAt <= ENGINE_AGENTS_RECENT_MS };
+      return { count: workingAgents, recent: workingAgents === 0 || now() - lastHeartbeatAt <= ENGINE_AGENTS_RECENT_MS };
     },
   };
 }

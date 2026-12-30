@@ -16,7 +16,7 @@ import { ZerosEngine } from "../index";
 import { setAgentControlAvailability } from "../agent-control/availability";
 import { closeZerosDb, setZerosDbPathForTesting } from "../db";
 import { upsertChat, type ChatRow } from "../db/chats";
-import { isHumanStopped, localSharesForChats, recordHumanStop } from "../db/local-orchestration";
+import { insertLocalLink, upsertLocalFollow, isHumanStopped, localSharesForChats, recordHumanStop } from "../db/local-orchestration";
 import { listChatMessagesAfterOrd } from "../db/messages";
 import { engineRuntimeDir } from "../db/paths";
 import { upsertRepoByRoot } from "../db/projects";
@@ -27,10 +27,18 @@ import { channel, schemeForChannel } from "../runtime";
 import type { TransportClient } from "../transport/types";
 
 interface Internals {
+  ownerAccountSub: string;
+  workingChatCount(): number;
+  publishPrivateHostControl(line: string): void;
+  pendingQuestionRequests: Map<string, unknown>;
   router: { register(client: TransportClient): void };
   sessionWorkspace: Map<string, string>;
   workspace: { pendingSetup: Map<string, import("../git/setup-runner").PendingSetup> };
   agents: {
+    events: {
+      onQuestionRequest(agent: string, id: string, request: { sessionId: string; blocking: boolean; questions: [] }): void;
+      onPermissionRequest(agent: string, id: string, request: { sessionId: string; toolCall: object; options: [] }): void;
+    };
     setupNotice(sessionId: string, turnId: string): string;
     ensureAgent: (...args: unknown[]) => Promise<unknown>;
     newSession: (...args: unknown[]) => Promise<unknown>;
@@ -140,6 +148,61 @@ describe("Zeros Local CLI in the engine", () => {
     expect(rows.map(row => JSON.parse(row.payload).text)).toEqual(["work"]);
     if (waited) expect(note).toBe("");
     else expect(note).toContain("about to start");
+  });
+
+  it.each(["finished", "failed", "cancelled", "reporting", "remote"] as const)("publishes Local alerts for %s turns", async outcome => {
+    const { state, repo } = setup(31_101);
+    const chatId = "notice-" + outcome;
+    upsertChat(chatRow(chatId, repo));
+    state.ownerAccountSub = "original";
+    const notices: unknown[] = [];
+    vi.spyOn(state, "publishPrivateHostControl").mockImplementation(line => {
+      const frame = JSON.parse(line);
+      if (frame.type === "agent.notice") notices.push(frame);
+    });
+    if (outcome === "reporting") {
+      upsertChat(chatRow("parent", repo));
+      insertLocalLink({ chatId, parentChatId: "parent", requestId: "start" });
+      upsertLocalFollow({ followerChatId: "parent", targetChatId: chatId, events: ["done", "question"], turnId: "turn" });
+    }
+    const sessionId = "exec-" + chatId;
+    vi.spyOn(state.agents, "newSession").mockResolvedValue({ executionId: sessionId, sessionId });
+    let finish!: () => void;
+    vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      if (outcome === "failed") throw new Error("failed");
+      return { stopReason: outcome === "cancelled" ? "cancelled" : "end_turn" };
+    });
+    const terminal = vi.spyOn(state.localOrchestration!.service, "onTurnTerminal").mockImplementation(() => {});
+    await state.localOrchestration!.ports.startTurn({
+      chatId, agentId: "claude", folder: repo, env: {}, text: "work", turnId: "turn",
+    }, outcome === "remote" ? { current: () => true, dispatch: () => true } : undefined);
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    state.ownerAccountSub = "next";
+    expect(state.workingChatCount()).toBe(1);
+    const notice = { type: "agent.notice", chatId, chatTitle: chatId, turnId: "turn", subject: "original", workspaceName: path.basename(repo) };
+    if (outcome === "reporting") {
+      vi.useFakeTimers();
+      try {
+        const ask = (id: string) => state.agents.events.onQuestionRequest("claude", id, { sessionId, blocking: true, questions: [] });
+        ask("answered");
+        state.pendingQuestionRequests.delete("answered");
+        ask("open");
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(notices).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(notices).toEqual([{ ...notice, kind: "answer" }]);
+        state.pendingQuestionRequests.clear();
+      } finally { vi.useRealTimers(); }
+    }
+    if (outcome === "finished") {
+      state.agents.events.onPermissionRequest("claude", "p", { sessionId, toolCall: {}, options: [] });
+      expect(notices).toEqual([{ ...notice, kind: "approval" }]);
+    }
+    notices.length = 0;
+    finish();
+    await vi.waitFor(() => expect(terminal).toHaveBeenCalled());
+    expect(notices).toEqual(outcome === "finished" || outcome === "failed" ? [{ ...notice, kind: outcome }] : []);
   });
 
   it("binds and prompts an agent-started chat through the desktop's own handlers", async () => {

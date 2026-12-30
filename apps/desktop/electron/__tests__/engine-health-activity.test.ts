@@ -23,6 +23,14 @@ describe("owned engine activity", () => {
     });
   });
 
+  it("keeps an idle provider alive without reporting it as a working chat", () => {
+    const activity = createEngineHealthActivityTracker();
+    activity.recordHeartbeat({ ...heartbeat, activeRequests: 0, activeTurns: 1, workingAgents: 0 }, heartbeat.instance);
+    expect(activity.agents()?.count).toBe(0);
+    expect(activity.snapshot().activeWork).toBe(true);
+    expect(activity.recordHeartbeat({ ...heartbeat, sequence: 1, workingAgents: -1 }, heartbeat.instance)).toBe(false);
+  });
+
   it("rejects other generations and malformed work counters", () => {
     const activity = createEngineHealthActivityTracker(() => 100);
     for (const value of [
