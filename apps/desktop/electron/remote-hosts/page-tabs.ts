@@ -264,6 +264,7 @@ export class Tab {
 
   private async drop(): Promise<void> {
     const { page } = this;
+    this.tabs.deps.downloads()?.closeTabs([this.name]);
     this.lift();
     this.leavesFull();
     this.page = this.contents = null;
@@ -457,7 +458,6 @@ export class Tab {
     this.unsure = true;
     this.asked += 1;
     this.before = this.doing = this.held = null;
-    this.tabs.deps.downloads()?.closeTabs([this.name]);
     this.set({ holds: false, signIn: null });
     this.fails(why);
     void this.drop();

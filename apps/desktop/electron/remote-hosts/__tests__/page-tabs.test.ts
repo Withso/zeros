@@ -202,6 +202,19 @@ it("opens a closed-off workspace in a session of its own, also once it becomes o
   expect(w.shown.size).toBe(1);
 });
 
+it("ends what the page still asked when its workspace becomes a closed-off one", async () => {
+  const { w } = await idle();
+  w.files.length = 0;
+  w.tabs.moved("studio", ["shop"], []);
+  await w.state();
+  expect(w.files).toEqual([]);
+  // The new page is another one, and a yes for this one may not count for its files.
+  w.allow(() => true);
+  w.tabs.moved("studio", ["shop"], []);
+  await vi.waitFor(() => expect(w.views).toHaveLength(2));
+  expect(w.files).toEqual([["no", at.tab], ["watch", at.tab, "arun", 1]]);
+});
+
 it("says why there is no page: a right, the allowance, an address, or a server that doesn't answer", async () => {
   const w = world(), { page } = await w.open("http://localhost:5173/");
   const answer = async (port: number | null, reason: Parameters<typeof refuse>[2], url = "http://localhost:5173/", resetIn?: number) => {
