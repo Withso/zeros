@@ -1119,6 +1119,17 @@ it("keeps a frame's picture with the changed words of a saved note when Annotate
   expect([note()!.textContent!.includes("and blue"), thumbs(), frames()]).toEqual([true, 1, []]);
 });
 
+it("keeps an element with the changed words of a saved note when the person leaves Annotate", async () => {
+  const { frame } = await changes(" and blue");
+  await pressBeside();
+  await picks(frame, "#total", { colorIndex: 1 });
+  await press(LEAVE);
+  await press(ANNOTATE);
+  expect(note()!.textContent).toContain("and blue");
+  await press("1Send");
+  expect((await staged()).at(-1)![1]).toMatch(/and blue[^]*selector: #title[^]*selector: #total/);
+});
+
 it("lets go of a frame with its page, and gives the live page to who holds Space", async () => {
   const { tab, tabs, frame, show, shown } = await framed("http://localhost:6006/"), key = (type: string) => act(async () => { document.body.dispatchEvent(new KeyboardEvent(type, { key: " ", bubbles: true })); });
   await writes("Make it larger");

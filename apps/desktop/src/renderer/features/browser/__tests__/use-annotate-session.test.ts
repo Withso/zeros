@@ -372,7 +372,7 @@ describe("Annotate session", () => {
     type("Unsaved ");
     annotating = false;
     picksNow([], "reset");
-    expect(annotateDraftFor(SCOPE, PAGE)).not.toBeNull();
+    expect(annotateDraftFor(SCOPE, PAGE)?.items).toMatchObject([{ selector: "#h2" }]);
   });
 
   it("pastes the words of a copy that also carries HTML", () => {
