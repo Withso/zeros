@@ -92,7 +92,7 @@ import {
 import { newChatId } from "../../state/chat-id";
 import { askAutoFix } from "../../shell/pr/auto-fix";
 import { compactAndRetryAgentTurn, retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
-import { cloudPromptAccepted, cloudPromptTurnActivity } from "./cloud-prompt-presentation";
+import { type CloudPromptRow, cloudPromptAccepted, cloudPromptTurnActivity } from "./cloud-prompt-presentation";
 import { shouldRenderTranscriptTurnInitially } from "./transcript-content-policy";
 import { promptTerminal } from "./cloud-prompt-channel";
 import { useCloudFailureRecovery } from "./use-cloud-failure-recovery";
@@ -669,7 +669,7 @@ function AgentChatBody({
       // a dispatched command whose provider turn has not started yet. One the
       // outbox sent into its running turn stays in the chat, as in a Local one.
       const cloud = isCloudWorkspace(session.cwd), runningId = session.cloudOutbox?.activeId;
-      const queuedMessages: AgentTextMessage[] = [];
+      const queuedMessages: CloudPromptRow[] = [];
       // Tool calls present in THIS window. A child is only shadowed when its
       // parent SubagentCard is here to render it — the hydrate window (or a
       // truncation) can cut between a parent and its children, and shadowing
@@ -745,7 +745,7 @@ function AgentChatBody({
     firstCloudMessage && parkedSending && parkedTurnRows.length > 0 ||
     sleepRules && session.cloudSendWait?.state === "waiting" && session.cloudSendWait.phase === "starting-workspace");
   const queueWaits = isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || !!session.cloudPromptPending ||
-    queuedMessages.some(message => message.queuedDelivery === "sending"));
+    queuedMessages.some(message => message.queuedDelivery === "sending" && !message.cloudWaiting));
   // Rebuilt per streamed chunk; the context sees a new list only when a
   // task's subject or state, or the latest task row, changes.
   const taskChecklistKey = useMemo(() => {
@@ -4692,6 +4692,10 @@ function AgentChatBody({
     messages: queuedMessages,
     takeBack: (id) => {
       const parkedId = parkedRowTurnId(id);
+      if (queuedMessages.some(row => row.id === id && row.cloudWaiting)) {
+        if (!readOnly && !editingQueuedRef.current) session.takeBackQueued?.(id, true);
+        return true;
+      }
       if (parkedId !== null) editParkedTurn(parkedId);
       return parkedId !== null;
     },
@@ -4764,7 +4768,9 @@ function AgentChatBody({
         if (chatId) dispatch({ type: "CLEAR_PARKED_TURN", chatId, id: parkedId });
         return true;
       }
-      if (queuedMessages.find((m) => m.id === id)?.queuedDelivery) return false;
+      const message = queuedMessages.find((m) => m.id === id);
+      if (message?.cloudWaiting && !readOnly) session.takeBackQueued?.(id, false);
+      if (message?.queuedDelivery) return false;
       return session.removeQueued?.(id) !== false;
     },
     move: (id, beforeId) => { session.reorderQueued?.(id, beforeId); },

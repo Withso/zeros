@@ -22,6 +22,8 @@ import { agentActivity, chatAgentActivity } from "../agent-activity";
 import { finishedChats } from "../chat-unread";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { CloudPromptRuntime } from "../use-cloud-prompt-outbox";
+import { registerQueuedEditComposer } from "../queued-edits";
+import { withReturnedEdit } from "../../../state/composer-draft-payload";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { cloudScopedId, cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { accountPresentationOwner, bindAccountPresentationOwner } from "../../../platform/account-presentation-cache";
@@ -877,4 +879,54 @@ describe("a resume that the server refuses because someone stopped the workspace
     await runtime.send(chatId, { text: "And this" }, { id: "new" }); await vi.advanceTimersByTimeAsync(1_000);
     expect(f.api.enqueue.mock.calls.map((call: unknown[]) => call.length)).toEqual([1, 1]);
   });
+});
+
+it("returns a withdrawn file and text once, above the existing draft, to the sending chat", async () => {
+  f.doc.status = "starting"; f.doc.capabilities.promptTakeBack = 1;
+  f.api.takeBack = vi.fn(async () => true);
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  const restore = vi.fn((_draft: Parameters<typeof withReturnedEdit>[0]) => true);
+  const unregister = registerQueuedEditComposer(chatId, restore);
+  try {
+    await runtime.send(chatId, { text: "Check", bubbleAttachments: [{ kind: "text", name: "notes.md", mimeType: "text/markdown",
+      attachmentId: "file", diskPath: ".context/attachments/assets/file/notes.md", delivery: "reference" }] }, { id: "waiting" });
+    f.workspace.activeChatId = "different";
+    await Promise.all([runtime.takeBack(chatId, "waiting", true), runtime.takeBack(chatId, "waiting", true)]);
+    expect(f.api.takeBack).toHaveBeenCalledTimes(1);
+    expect(restore).toHaveBeenCalledTimes(1);
+    const combined = withReturnedEdit(restore.mock.calls[0][0], { text: "Draft", attachments: [], json: null });
+    expect(combined).toMatchObject({ text: "Check\n\nDraft", attachments: [{ name: "notes.md", contextAttachmentId: "file", owner: { cwd } }] });
+    expect(useSessionsStore.getState().sessions[chatId].cloudOutbox?.rows).toEqual([]);
+    expect(f.api.stop).not.toHaveBeenCalled();
+  } finally { unregister(); }
+});
+
+it("reports the lost race without editing or stopping the running turn", async () => {
+  f.doc.capabilities.promptTakeBack = 1;
+  f.api.takeBack = vi.fn(async () => false);
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  await runtime.send(chatId, { text: "Work" }, { id: "head" });
+  await runtime.send(chatId, { text: "Next" }, { id: "next" });
+  await runtime.takeBack(chatId, "next", true);
+  expect(f.toastError).toHaveBeenCalledWith("That message was already sent.");
+  expect(useSessionsStore.getState().sessions[chatId].foregroundTurnId).toBe("head");
+  expect(f.api.stop).not.toHaveBeenCalled();
+});
+
+it("retires the optimistic head if the workspace becomes ready during take-back", async () => {
+  f.doc.status = "starting"; f.doc.capabilities.promptTakeBack = 1;
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  let finish!: (ok: boolean) => void;
+  f.api.takeBack = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  await runtime.send(chatId, { text: "Wait" }, { id: "held" });
+  const removal = runtime.takeBack(chatId, "held", false);
+  await vi.advanceTimersByTimeAsync(0);
+  f.doc.status = "ready";
+  for (const listener of f.listeners) listener();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(useSessionsStore.getState().sessions[chatId].foregroundTurnId).toBe("held");
+  finish(true);
+  await removal;
+  expect(useSessionsStore.getState().sessions[chatId]).toMatchObject({ status: "ready", foregroundTurnId: null });
+  expect(useSessionsStore.getState().pendingLocalTurns[chatId]).toBeUndefined();
 });

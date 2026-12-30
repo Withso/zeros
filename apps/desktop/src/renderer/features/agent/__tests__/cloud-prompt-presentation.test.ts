@@ -342,3 +342,32 @@ it.each(["completed", "failed", "cancelled", "interrupted"] as const)("keeps a c
     cloudOutbox: cloudPromptView(record, "ready") };
   expect(projectCloudPromptSession(slot).messages.map(row => row.id)).toEqual(["two"]);
 });
+
+it("offers take-back only for a waiting sender, without moving a steer or the working head", () => {
+  const record = journal(), [head, follow] = record.entries;
+  head.state = "accepted";
+  follow.takeBack = "available";
+  for (const agent of ["codex", "claude", "cursor"] as const) {
+    follow.payload.agentId = agent;
+    follow.payload.mode = "steer";
+    const legacy = cloudPromptView(record, "busy");
+    expect(cloudPromptView(record, "busy", legacy, true)).toBe(legacy);
+    expect(legacy.rows[1].queuedEditable).not.toBe(true);
+  }
+  follow.payload.mode = "prompt";
+  expect(cloudPromptView(record, "busy").rows[1].queued).toBeUndefined();
+  const view = cloudPromptView(record, "busy", undefined, true);
+  expect(view.rows[0].queued).toBeUndefined();
+  expect(view.rows[1]).toMatchObject({ queued: true, queuedEditable: true, cloudWaiting: true, queuedDelivery: "sending" });
+  follow.takeBack = undefined;
+  expect(cloudPromptView(record, "busy", view, true).rows[1].queuedEditable).toBe(false);
+  follow.takeBack = "withdrawn"; follow.state = "cancelled";
+  expect(cloudPromptView(record, "busy", view, true).rows.map(row => row.id)).toEqual(["one"]);
+});
+
+it("keeps the first ready prompt in the transcript and offers Edit while starting", () => {
+  const record = journal();
+  record.entries[0].takeBack = "available";
+  expect(cloudPromptView(record, "ready", undefined, true).rows[0].queued).toBeUndefined();
+  expect(cloudPromptView(record, "starting", undefined, true).rows[0].queuedEditable).toBe(true);
+});

@@ -71,6 +71,7 @@ export const CloudV2WorkspaceSchema = z.object({
     prTitle: z.string().nullable().optional().catch(undefined) }).optional(),
   checkoutPath: z.string().optional(),
   /** Keep chat-edit opt-in at the top level for older strict capability decoders. */
+  promptTakeBack: z.literal(1).optional().catch(undefined),
   chatEdits: z.literal(1).optional().catch(undefined),
   /** A private repository's workspace: its member's alone; never shared or reassigned. */
   privateOwnerUserId: uuid.optional().catch(undefined),
@@ -186,6 +187,7 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
       ...(workspace.capabilities.githubAutoMerge === 1 ? { githubAutoMerge: 1 as const } : {}),
       ...(workspace.capabilities.syncRepositories === 1 ? { syncRepositories: 1 as const } : {}),
       ...(workspace.capabilities.fileLinks === 1 ? { fileLinks: 1 as const } : {}),
+      ...(workspace.promptTakeBack === 1 ? { promptTakeBack: 1 as const } : {}),
       ...(workspace.chatEdits === 1 ? { chatEdits: 1 as const } : {}),
       canWrite: !readOnly, canEdit: !readOnly || canManage, canManage,
       canStart: !readOnly && startable(workspace),
