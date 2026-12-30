@@ -18,8 +18,9 @@ import { visualizationSnapshot } from "./visualization-result";
 type Kit = typeof import("../../../shared/visualize/html");
 
 // Leaving a chat unmounts its cards, so each card's view outlives it here.
-const views = new Map<string, unknown>();
+const views = new Map<string, { state: unknown; height: number }>();
 const viewLimit = 64;
+const defaultHeight = 360;
 
 function download(title: string, html: string) {
   const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
@@ -34,9 +35,10 @@ function Viewer({ doc, id }: { doc: Visualization; id: string }) {
   const [bundle, setBundle] = useState<{ html: string; kit: Kit }>();
   const [error, setError] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [height, setHeight] = useState(360);
+  const [ready, setReady] = useState(false);
+  const saved = useRef(views.get(id) ?? { state: null, height: defaultHeight });
+  const [height, setHeight] = useState(saved.current.height);
   const frame = useRef<HTMLIFrameElement>(null);
-  const state = useRef<unknown>(views.get(id) ?? null);
   const variant = useThemeVariant();
   const revision = useAppThemeRevision();
 
@@ -54,15 +56,19 @@ function Viewer({ doc, id }: { doc: Visualization; id: string }) {
       if (!frame.current || event.source !== frame.current.contentWindow) return;
       if (event.data?.type === "zeros-visualization-close") setExpanded(false);
       if (event.data?.type !== "zeros-visualization") return;
-      state.current = event.data.state;
+      // The wider dialog reports its own layout. Only the inline frame sizes the transcript.
+      const nextHeight = !expanded && Number.isFinite(event.data.height)
+        ? Math.max(160, Math.min(660, event.data.height)) : saved.current.height;
+      saved.current = { state: event.data.state, height: nextHeight };
+      setHeight(nextHeight);
+      setReady(true);
       views.delete(id);
-      views.set(id, event.data.state);
+      views.set(id, saved.current);
       if (views.size > viewLimit) views.delete(views.keys().next().value!);
-      if (Number.isFinite(event.data.height)) setHeight(Math.max(160, Math.min(660, event.data.height)));
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [id]);
+  }, [id, expanded]);
 
   useEffect(() => {
     if (bundle) frame.current?.contentWindow?.postMessage({
@@ -71,13 +77,12 @@ function Viewer({ doc, id }: { doc: Visualization; id: string }) {
   }, [bundle, variant, revision]);
 
   if (error) return <p className="text-red-text">Unable to load the visualization kit. Reopen the chat to retry.</p>;
-  if (!bundle) return <div aria-busy="true" aria-label="Loading visualization" className="h-64 rounded-lg bg-bg1-raised" />;
 
   const save = async () => {
-    download(doc.title, await bundle.kit.visualizationHtml(doc, false, state.current));
+    if (bundle) download(doc.title, await bundle.kit.visualizationHtml(doc, false, saved.current.state));
   };
 
-  const view = <iframe
+  const view = bundle && <iframe
     ref={frame}
     className="block w-full border-0"
     title={doc.title}
@@ -87,24 +92,25 @@ function Viewer({ doc, id }: { doc: Visualization; id: string }) {
     style={expanded ? { height: "80vh" } : undefined}
     srcDoc={bundle.html}
     onLoad={event => event.currentTarget.contentWindow?.postMessage({
-      type: "zeros-appearance", variant, palette: bundle.kit.liveColors(getComputedStyle(document.documentElement)), restore: state.current,
+      type: "zeros-appearance", variant, palette: bundle.kit.liveColors(getComputedStyle(document.documentElement)), restore: saved.current.state,
     }, "*")}
   />;
   return (
     <Dialog open={expanded} onOpenChange={setExpanded}>
-      <section className="my-2 overflow-hidden rounded-lg border border-border2 bg-bg1">
-        {expanded ? <div style={{ height }} /> : view}
+      <section className="my-2 overflow-hidden rounded-lg border border-border2 bg-bg1"
+        aria-busy={!ready} aria-label={ready ? undefined : "Loading visualization"}>
+        {expanded || !view ? <div aria-hidden style={{ height }} /> : view}
         <div className="flex items-center justify-end gap-1 border-t border-border1 p-2">
-          <Button variant="ghost" size="compact" onClick={save}><Download />Save HTML</Button>
+          <Button variant="ghost" size="compact" disabled={!ready} onClick={save}><Download />Save HTML</Button>
           <DialogTrigger asChild>
-            <Button variant="secondary" size="compact"><Maximize2 />Expand</Button>
+            <Button variant="secondary" size="compact" disabled={!ready}><Maximize2 />Expand</Button>
           </DialogTrigger>
         </div>
       </section>
       {expanded && <DialogContent className="max-w-6xl overflow-hidden" style={{ width: "94vw" }} aria-describedby={undefined}>
         <DialogTitle className="sr-only">{doc.title}</DialogTitle>
         <div className="flex items-center justify-between px-4 py-2">
-          <Button variant="ghost" size="compact" onClick={save}><Download />Save HTML</Button>
+          <Button variant="ghost" size="compact" disabled={!ready} onClick={save}><Download />Save HTML</Button>
           <DialogCloseButton />
         </div>
         {view}
@@ -122,8 +128,9 @@ export function VisualizationCard({ message, ctx }: { message: AgentToolMessage;
   return <Viewer key={id} id={id} doc={doc} />;
 }
 
-function Artifact({ title, source }: { title: string; source: string }) {
+function Artifact({ title, source }: { title: string; source?: string }) {
   const [kit, setKit] = useState<Kit>();
+  const [loaded, setLoaded] = useState<string>();
   const [error, setError] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -145,21 +152,22 @@ function Artifact({ title, source }: { title: string; source: string }) {
   }, []);
 
   const name = htmlFrameName("card", useId());
-  const html = useMemo(() => kit?.htmlArtifactHtml(source, true), [kit, source]);
+  const html = useMemo(() => source ? kit?.htmlArtifactHtml(source, true) : undefined, [kit, source]);
   const address = useDocumentAddress(html);
 
   if (error) return <p className="text-red-text">Unable to load the artifact. Reopen the chat to retry.</p>;
-  if (!kit || !html || address === undefined) return <div aria-busy="true" aria-label="Loading artifact" className="h-64 rounded-lg bg-bg1-raised" />;
+  const ready = !!html && loaded === html && address !== undefined;
 
-  const save = () => download(title, kit.htmlArtifactHtml(source));
-  const view = <iframe
+  const save = () => { if (kit && source) download(title, kit.htmlArtifactHtml(source)); };
+  const view = html && address !== undefined && <iframe
     ref={frame}
     name={name}
     className="block w-full border-0"
     title={title}
     sandbox="allow-scripts"
     referrerPolicy="no-referrer"
-    height={360}
+    height={defaultHeight}
+    onLoad={() => setLoaded(html)}
     style={expanded ? { height: "80vh" } : undefined}
     {...(address ? { src: address } : { srcDoc: html })}
   />;
@@ -170,24 +178,24 @@ function Artifact({ title, source }: { title: string; source: string }) {
   </div>;
   return (
     <Dialog open={expanded} onOpenChange={setExpanded}>
-      <section className="my-2 overflow-hidden rounded-lg border border-border2 bg-bg1" aria-label={title}>
+      <section className="my-2 overflow-hidden rounded-lg border border-border2 bg-bg1" aria-busy={!ready} aria-label={ready ? title : "Loading artifact"}>
         <div className="flex items-center justify-between gap-2 border-b border-border1 p-2">
           {heading}
           <div className="flex shrink-0 items-center gap-1">
-            <Button variant="ghost" size="compact" onClick={save}><Download />Save HTML</Button>
+            <Button variant="ghost" size="compact" disabled={!ready} onClick={save}><Download />Save HTML</Button>
             <DialogTrigger asChild>
-              <Button variant="secondary" size="compact"><Maximize2 />Open</Button>
+              <Button variant="secondary" size="compact" disabled={!ready}><Maximize2 />Open</Button>
             </DialogTrigger>
           </div>
         </div>
-        {expanded ? <div style={{ height: 360 }} /> : view}
+        {expanded || !view ? <div aria-hidden style={{ height: defaultHeight }} /> : view}
       </section>
       {expanded && <DialogContent className="max-w-6xl overflow-hidden" style={{ width: "94vw" }} aria-describedby={undefined}>
         <DialogTitle className="sr-only">{title}</DialogTitle>
         <div className="flex items-center justify-between gap-2 px-4 py-2">
           {heading}
           <div className="flex shrink-0 items-center gap-1">
-            <Button variant="ghost" size="compact" onClick={save}><Download />Save HTML</Button>
+            <Button variant="ghost" size="compact" disabled={!ready} onClick={save}><Download />Save HTML</Button>
             <DialogCloseButton />
           </div>
         </div>
@@ -206,7 +214,7 @@ function FileArtifact({ title, cwd, path }: { title: string; cwd: string; path: 
   const file = snapshot.data;
   if (file?.kind === "text" && file.content) return <Artifact title={title} source={file.content} />;
   if (asleep) return <p className="text-fg3">Start the workspace to show {path}.</p>;
-  if (!file && !snapshot.error) return <div aria-busy="true" aria-label="Loading artifact" className="h-64 rounded-lg bg-bg1-raised" />;
+  if (!file && !snapshot.error) return <Artifact title={title} />;
   return <p className="text-red-text">{file?.kind === "too-large" ? `${path} is larger than 2 MB, so it cannot be shown as an artifact.`
     : `Unable to read ${path}. Ask the agent to write the file and present it again.`}</p>;
 }
