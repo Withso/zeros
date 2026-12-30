@@ -41,6 +41,7 @@ export const nativeRemoteHostCommands: RemoteHostCommands = {
   operate: (hostId, operation, destination, params) =>
     nativeInvoke<CallResult>("remote_hosts_operate", { hostId, operation, destination, params }),
   prompts: (chat, action) => nativeInvoke<CallResult>("remote_hosts_prompts", { ...chat, action }),
+  files: (place, action) => nativeInvoke<CallResult>("remote_hosts_files", { ...place, action }),
   history: action => nativeInvoke<CallResult>("remote_hosts_history", { ...action }),
   answer: (hostId, answer, response) => nativeInvoke<CallResult>("remote_hosts_answer", { hostId, answer, response }),
   handout: (askId, yes, always) => nativeInvoke<CallResult>("remote_hosts_handout", { askId, yes, ...(always && { always }) }),

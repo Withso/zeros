@@ -121,7 +121,7 @@ it("offers a video's frames only where files can arrive", async () => {
   expect((await videoMenu(local))()).toBeDefined();
 });
 
-it("hands a video's frames to a chat on another computer, and says so while that is away", async () => {
+it("hands a video's frames to a chat on another computer, also while that is away", async () => {
   const got: string[][] = [];
   onTestFinished(registerLiveChatFileStager(remote.chatId, ({ files }) => { got.push(files.map(file => file.name)); return true; }));
   chat(remote, computer());
@@ -132,5 +132,5 @@ it("hands a video's frames to a chat on another computer, and says so while that
   chat(remote, computer({ connected: false }));
   const away = await videoMenu(remote);
   await act(async () => { away()!.click(); await new Promise(resolve => setTimeout(resolve, 20)); });
-  expect([got.length, there.extracted.mock.calls.length, there.said.at(-1)]).toEqual([1, 1, "Connect to that computer first."]);
+  expect([got.length, there.said.at(-1)]).toEqual([2, "Frames and timeline attached"]);
 });

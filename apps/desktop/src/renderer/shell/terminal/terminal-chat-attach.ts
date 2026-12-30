@@ -2,7 +2,6 @@ import type { Terminal } from "@xterm/xterm";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useWorkspaceStore } from "@/renderer/state/store";
 import { deliverTextAttachmentToChat } from "../../features/agent/composer-text-attachment-delivery";
-import { isAwayFromChat } from "../../features/remote-hosts/adds-to-chat";
 import { useTerminalStore } from "./terminal-store";
 import { TERMINAL_OUTPUT_SOURCE, terminalOutputText, terminalRunName, terminalSelectionText } from "./terminal-chat-output";
 
@@ -24,7 +23,6 @@ function addToActiveChat(title: string, label: string, text: string): boolean {
     toast.error("No active chat to add this to.", { description: "Open or create a chat first." });
     return false;
   }
-  if (isAwayFromChat(chatId)) return false;
   deliverTextAttachmentToChat(chatId, {
     sourceKey: `${TERMINAL_OUTPUT_SOURCE}${crypto.randomUUID()}`,
     name: terminalAttachmentName(title),

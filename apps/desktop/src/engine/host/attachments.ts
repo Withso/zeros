@@ -2,7 +2,9 @@ import type Database from "better-sqlite3";
 import { attachmentReferenceBlock, contextAttachmentPath } from "@zeros/protocol/attachment-policy";
 import {
   ATTACHMENT_LIMITS, AttachmentRefused, attachmentFileName, type AttachmentPiece, type AttachmentProgress, type AttachmentRead, type MessageAttachments,
+  type MessageFile,
 } from "../../../shared/remote-attachment-contract";
+import type { ChatFiles } from "../db/chat-files";
 import type { HostWorkspaceBindings } from "./bindings";
 import type { AttachedFile, AttachmentPlace, HostCheckoutAttachments } from "./checkout-attachments";
 import { noSpaceLeft } from "./file-problem";
@@ -15,6 +17,7 @@ type Row = {
   name: string; mime_type: string; file: string; size: number; digest: string; placed: 0 | 1; unsent_since: number | null;
 };
 const fileOf = (row: Row): AttachedFile => ({ attachmentId: row.attachment_id, file: row.file, size: row.size, digest: row.digest });
+const shown = (row: Row): MessageFile => ({ attachmentId: row.attachment_id, name: row.name, mimeType: row.mime_type, size: row.size });
 const HOUR = 60 * 60_000;
 /** As long as the pieces of an upload wait. */
 const HALF_SENT_MS = 24 * HOUR;
@@ -31,12 +34,14 @@ export class HostAttachments {
   private readonly leaving = new Map<string, object>();
 
   constructor(private readonly db: Database.Database, private readonly files: HostCheckoutAttachments,
-    private readonly bindings: Pick<HostWorkspaceBindings, "get">, private readonly now: () => number = Date.now) {}
+    private readonly bindings: Pick<HostWorkspaceBindings, "get">, private readonly now: () => number = Date.now,
+    /** Where a computer deletes chats with all they have. */
+    private readonly chats?: ChatFiles) {}
 
   async attach(at: AttachmentPlace, sender: Owner, piece: AttachmentPiece, authorize: () => boolean): Promise<AttachmentProgress | null> {
     const { attachmentId, name, mimeType, size, digest, offset } = piece;
     // Before anything is looked up: from there to its row nothing else runs, so the same piece twice is one file, and 1 GB stays 1 GB.
-    if (!offset && !this.row(attachmentId)) await this.makeRoom(sender.controllerId, size);
+    if (!offset && !this.row(attachmentId)) await this.makeRoom(sender.controllerId, piece);
     const known = this.row(attachmentId);
     if (known) {
       if (!this.theirs(known, at, sender) || known.name !== name || known.mime_type !== mimeType || known.size !== size || known.digest !== digest) return null;
@@ -61,6 +66,9 @@ export class HostAttachments {
     // Of one that was here before something can still lie in the checkout. What can't be deleted now keeps its row, and the clean-up finds it.
     else if (full) await this.take(at, this.row(attachmentId) ?? row).catch(() => undefined);
     if (full) throw full;
+    // Its app waits until one of the others is there.
+    const others = !progress && this.files.full(sender.controllerId, piece);
+    if (others && others !== "disk") throw new AttachmentRefused("uploads-full");
     if (progress?.state !== "attached") return progress;
     const isLeaving = () => this.leaving.has(attachmentId);
     if (!isLeaving() && this.db.prepare("UPDATE host_attachments SET placed = 1 WHERE attachment_id = ?").run(attachmentId).changes) return progress;
@@ -98,12 +106,14 @@ export class HostAttachments {
     return [...(prompt ? [prompt] : []), ...rows.map(row => attachmentReferenceBlock({ name: row.name, mimeType: row.mime_type, path: contextAttachmentPath(row.attachment_id, row.file) }))].join("\n\n");
   }
 
+  /** The files a message came with, as its chat shows them. */
+  sent(operationId: string): MessageFile[] { return this.sentWith(operationId).map(shown); }
+
   ids(operationId: string): string[] { return this.sentWith(operationId).map(row => row.attachment_id); }
 
   of(at: AttachmentPlace, operationIds: readonly string[]): MessageAttachments {
     return { messages: operationIds.flatMap(operationId => {
-      const files = this.sentWith(operationId).filter(row => this.here(row, at))
-        .map(row => ({ attachmentId: row.attachment_id, name: row.name, mimeType: row.mime_type, size: row.size }));
+      const files = this.sentWith(operationId).filter(row => this.here(row, at)).map(shown);
       return files.length ? [{ operationId, files }] : [];
     }) };
   }
@@ -115,10 +125,10 @@ export class HostAttachments {
     return bytes && { attachmentId, digest: row.digest, size: row.size, offset, encoding: "base64" as const, base64: bytes.toString("base64") };
   }
 
-  /** Once an hour: takes away what nobody sent. A file whose message was taken back has its days from then on. */
+  /** Once an hour, and once a chat was deleted: takes away what nobody sent. A file whose message was taken back has its days from then on. */
   async prune(): Promise<void> {
-    const now = this.now();
-    if (now - this.pruned < HOUR && now >= this.pruned) return;
+    const now = this.now(), deleted = this.withDeletedChats();
+    if (!deleted && now - this.pruned < HOUR && now >= this.pruned) return;
     this.pruned = now;
     withImmediate(this.db, () => {
       // The folder of a workspace that was removed for good goes with its files.
@@ -132,12 +142,32 @@ export class HostAttachments {
     for (const row of old) await this.letGo(row);
   }
 
+  /** The files of a chat that was deleted have waited long enough. Those that another chat has too are that one's from then on. */
+  private withDeletedChats(): boolean {
+    let any = false;
+    for (const { chatId, ids } of this.chats?.deleted() ?? []) {
+      // Its last turn hasn't ended, and may still read them. Or a message that waits elsewhere has one.
+      if (ids.some(id => this.db.prepare("SELECT 1 FROM host_prompt_attachments JOIN host_prompt_queue USING (operation_id) WHERE attachment_id = ?").get(id))) continue;
+      for (const id of ids) {
+        const row = this.row(id), other = row && this.chats!.other(row.workspace_id, id);
+        if (other) this.chats!.note(other, [id]);
+        else if (row) withImmediate(this.db, () => {
+          this.db.prepare("DELETE FROM host_prompt_attachments WHERE attachment_id = ?").run(id);
+          this.db.prepare("UPDATE host_attachments SET unsent_since = 0 WHERE attachment_id = ?").run(id);
+        });
+      }
+      this.chats!.forget(chatId);
+      any = true;
+    }
+    return any;
+  }
+
   /** An app that quits in the middle of a file leaves its pieces here, and only so many fit. */
-  private async makeRoom(controllerId: string, size: number): Promise<void> {
+  private async makeRoom(controllerId: string, piece: AttachmentPiece): Promise<void> {
     const idle = this.db.prepare<unknown[], Row>(`SELECT * FROM host_attachments WHERE placed = 0 AND unsent_since <= ?
       ORDER BY sender_controller = ? DESC, unsent_since`).all(this.now() - IDLE_MS, controllerId);
     for (const row of idle) {
-      const full = this.files.full(controllerId, size);
+      const full = this.files.full(controllerId, piece);
       if (!full) return;
       if (full !== "theirs" || row.sender_controller === controllerId) await this.letGo(row);
     }

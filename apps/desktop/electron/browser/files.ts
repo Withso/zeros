@@ -1,8 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createWriteStream, mkdirSync } from "node:fs";
 import {
-  copyFile,
-  mkdir,
   open,
   readdir,
   realpath,
@@ -12,7 +10,6 @@ import {
 } from "node:fs/promises";
 import {
   basename,
-  extname,
   isAbsolute,
   join,
   relative,
@@ -165,52 +162,56 @@ export function allocateBrowserDownload(input: {
   suggestedFilename: string;
 }): { path: string; name: string } {
   validateDownloadOwner(input.root, input.browserSessionId);
-  const safe = sanitizeFilename(input.suggestedFilename);
-  const extension = extname(safe).slice(0, 20);
-  const stem = safe.slice(0, Math.max(1, safe.length - extension.length));
-  const name = `${stem.slice(0, 100)}-${randomUUID()}${extension}`;
+  const { stem, ending } = splitFileName(
+    downloadFileName(input.suggestedFilename, 180),
+  );
+  const name = `${stem}-${randomUUID()}${ending}`;
   const directory = downloadDirectory(input.root, input.browserSessionId);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   return { path: join(directory, name), name };
 }
 
-/** The name a download is shown and saved under: the site's suggestion as a
- * safe file name, at most 120 characters. Invisible format characters go, so
- * a right-to-left override can't dress `report\u202Efdp.app` up as a PDF. */
-export function browserDownloadDisplayName(suggestedFilename: string): string {
-  const safe = sanitizeFilename(suggestedFilename.replace(/\p{Cf}/gu, ""));
-  if (safe.length <= 120) return safe;
-  const extension = extname(safe).slice(0, 20);
-  return `${safe.slice(0, 120 - extension.length)}${extension}`;
+/** A disk takes 255 bytes; " (1000)" and the like still fit. */
+const MAX_FILE_NAME_BYTES = 240;
+/** Blank letters that would push a name's real ending out of sight. */
+const BLANKS = /[\s\u115f\u1160\u2800\u3164\uffa0]+/gu;
+/** Invisible characters, direction overrides among them: with one,
+ * `report\u202Efdp.app` reads like a PDF. The two joiners stay, since Persian
+ * and Indian scripts and emoji need them. */
+const INVISIBLE = /(?![\u200c\u200d])\p{Cf}/gu;
+
+/** The name a page's file is shown and saved under: what the page gave, its
+ * ending included, without what would make it a path, hidden or misleading. */
+export function downloadFileName(
+  suggested: string,
+  maxBytes = MAX_FILE_NAME_BYTES,
+): string {
+  const name = basename(suggested)
+    .replace(BLANKS, (blank) => (/^[\t\n\r\v\f]+$/.test(blank) ? "_" : " "))
+    .replace(/\p{Cc}/gu, "_")
+    .replace(INVISIBLE, "")
+    .replace(/[<>:"/\\|?*]/g, "_")
+    .replace(/^[.\s]+/, "")
+    .replace(/[.\s]+$/, "");
+  if (!name) return "download";
+  if (Buffer.byteLength(name) <= maxBytes) return name;
+  const { stem, ending } = splitFileName(name);
+  let room = maxBytes - Buffer.byteLength(ending);
+  let kept = "";
+  for (const letter of stem) {
+    room -= Buffer.byteLength(letter);
+    if (room < 0) break;
+    kept += letter;
+  }
+  return `${kept.trimEnd()}${ending}`;
 }
 
-/** Copies a finished download into the person's Downloads folder under a
- * free name ("report (2).csv"), never over an existing file. The session's
- * own copy stays where the agent can read it. */
-export async function saveBrowserDownloadCopy(input: {
-  source: string;
-  downloadsDir: string;
-  name: string;
-}): Promise<string> {
-  if (!isAbsolute(input.downloadsDir)) {
-    throw new Error("Downloads folder must be an absolute path.");
-  }
-  await mkdir(input.downloadsDir, { recursive: true });
-  const name = browserDownloadDisplayName(input.name);
-  const extension = extname(name);
-  const stem = name.slice(0, name.length - extension.length) || "download";
-  for (let attempt = 1; attempt <= 100; attempt += 1) {
-    const candidate =
-      attempt === 1 ? name : `${stem} (${attempt})${extension}`;
-    const target = join(input.downloadsDir, candidate);
-    try {
-      await copyFile(input.source, target, constants.COPYFILE_EXCL);
-      return target;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-  }
-  throw new Error("Downloads already has too many files with this name.");
+/** `archive.tar.gz` is `archive` and `.tar.gz`; `report.csv.app` is an app. */
+export function splitFileName(name: string): { stem: string; ending: string } {
+  const ending = /(?:\.tar)?\.[^.\s]{1,20}$/i.exec(name)?.[0] ?? "";
+  return ending.length < name.length
+    ? { stem: name.slice(0, name.length - ending.length), ending }
+    : { stem: name, ending: "" };
 }
 
 /** Bound persisted downloads across close/reopen cycles for one opaque browser

@@ -3,7 +3,7 @@ import ts from "typescript";
 
 const handlers = new Map<string, string>();
 for (const [file, names] of [
-  ["use-queued-edit.ts", ["saveQueuedEdit", "sendNowQueued", "deleteQueued"]],
+  ["use-queued-edit.ts", ["writtenSince", "saveQueuedEdit", "sendNowQueued", "deleteQueued"]],
   ["agent-chat.tsx", ["queueActions"]],
 ] as const) {
   const ast = ts.createSourceFile(file, readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"),
@@ -29,5 +29,5 @@ ${handlers.get("queueActions")}
 const queue = queueActions, editingRef = editingQueuedRef, selectedRef = queueSelectedRef, setSelectedId = setQueueSelectedId,
   saveInFlightRef = queueSaveInFlightRef, generationRef = queueEditGenerationRef, rows = dockQueue, messages = queuedMessages,
   editor = { serialize: serializeComposerState, hasPendingAttachmentReads: composerAttachmentsReading, waitForAttachmentReads: waitForComposerAttachmentReads };
-${["saveQueuedEdit", "sendNowQueued", "deleteQueued"].map(name => handlers.get(name)).join("\n")}
+${["writtenSince", "saveQueuedEdit", "sendNowQueued", "deleteQueued"].map(name => handlers.get(name)).join("\n")}
 `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;

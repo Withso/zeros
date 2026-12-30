@@ -81,6 +81,8 @@ export function previewWindowTitle(pageTitle: string | null, url: string): strin
 
 let mainWindowRef: BrowserWindow | null = null;
 let isAppUrl: (url: string) => boolean = () => false;
+let onOpened: (contents: WebContents) => void = () => undefined;
+let onSend: (contents: WebContents) => void = () => undefined;
 const windows = new Map<string, BrowserWindow>();
 
 /** A top-level preview page must be an ordinary web page: never the app's own
@@ -234,6 +236,7 @@ function createPreviewWindow(request: ParsedRequest): BrowserWindow {
     if (windows.get(request.key) === win) windows.delete(request.key);
   });
   windows.set(request.key, win);
+  onOpened(win.webContents);
   loadInto(win, request);
   return win;
 }
@@ -258,7 +261,10 @@ function show(request: ParsedRequest): BrowserPreviewWindowResult {
   if (existing && !existing.isDestroyed()) {
     const shown = requests.get(existing)?.url;
     requests.set(existing, request);
-    if (shown !== request.url) loadInto(existing, request);
+    if (shown !== request.url) {
+      onSend(existing.webContents);
+      loadInto(existing, request);
+    }
     if (existing.isMinimized()) existing.restore();
     existing.show();
     existing.focus();
@@ -270,6 +276,14 @@ function show(request: ParsedRequest): BrowserPreviewWindowResult {
   }
   createPreviewWindow(request);
   return { ok: true, reused: false };
+}
+
+/** The preview window that shows `contents`, and the tab it came from. */
+export function previewWindowOf(contents: WebContents): { win: BrowserWindow; frameName: string } | null {
+  for (const [frameName, win] of windows) {
+    if (!win.isDestroyed() && win.webContents === contents) return { win, frameName };
+  }
+  return null;
 }
 
 /** Close every preview window. Previews never outlive the app window: on macOS
@@ -285,9 +299,15 @@ export function closeBrowserPreviewWindows(): void {
 export function registerBrowserPreviewWindowCommands(opts: {
   mainWindow: BrowserWindow;
   isAppUrl: (url: string) => boolean;
+  /** Called before the page loads. */
+  onOpened?: (contents: WebContents) => void;
+  /** Called before the person's next address loads in it. */
+  onSend?: (contents: WebContents) => void;
 }): void {
   mainWindowRef = opts.mainWindow;
   isAppUrl = opts.isAppUrl;
+  onOpened = opts.onOpened ?? (() => undefined);
+  onSend = opts.onSend ?? (() => undefined);
   setCommand("browser:open-window", (args, event) => {
     const main = mainWindowRef;
     if (

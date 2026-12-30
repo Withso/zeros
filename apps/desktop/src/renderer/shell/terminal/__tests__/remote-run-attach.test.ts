@@ -53,9 +53,9 @@ it("attaches the log that stands in the Run tab of another computer, with the na
   expect([said, got.splice(0)]).toMatchObject([[], [{ text: "one\ntwo", label: "Type check", name: "type-check-output.txt" }]]);
   const marked = { getSelection: () => "two", getSelectionPosition: () => ({ start: { x: 0, y: 1 }, end: { x: 3, y: 1 } }), buffer: {} };
   expect([addTerminalSelectionToChat(session, marked as never), said, got]).toMatchObject([true, [], [{ text: "two", label: "Type check", name: "type-check-output.txt" }]]);
-  // Its computer went away while the log stands there.
+  // Its computer went away while the log stands there. The text waits in the box.
   there.connected = false;
-  expect([addTerminalOutputToChat(session), said.splice(0), got]).toMatchObject([false, ["Connect to that computer first."], [{}]]);
+  expect([addTerminalOutputToChat(session), said, got]).toMatchObject([true, [], [{}, {}]]);
   there.connected = true;
   // Without a log on screen there is nothing to attach.
   act(() => root.unmount());

@@ -1,0 +1,235 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// What Annotate and Canvas do with what a page's picker says: the same for every page, wherever it lies.
+
+const native = vi.hoisted(() => ({ asked: [] as Array<[string, Record<string, unknown>]>, shot: "data:image/png;base64,AAAA" as string | null, takes: null as ((rect: Record<string, unknown>) => Promise<string | null>) | null, hears: (_heard: unknown) => {} }));
+vi.mock("../../../platform/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../platform/runtime")>()),
+  isElectron: () => true,
+  useNativeRuntime: () => ({ ready: true }),
+  nativeInvoke: async (command: string, args: Record<string, unknown> = {}) => {
+    native.asked.push([command, args]);
+    if (args.do !== "part" && command !== "iframe-picker:capture-region") return { ok: true };
+    const shot = native.takes ? await native.takes((args.rect ?? args) as Record<string, unknown>) : native.shot;
+    return shot === null ? { ok: false, error: "busy" } : { ok: true, dataUrl: shot };
+  },
+  nativeListen: async (_event: string, hears: (heard: unknown) => void) => { native.hears = hears; return () => {}; },
+}));
+
+import type { RemotePageState } from "../../../../../shared/remote-pages";
+import { useIframeWebview, usePagePicker, type PickerPage, type UseIframeWebviewResult } from "../use-iframe-webview";
+import { useRemotePicker } from "../use-remote-picker";
+
+const PAGE = "http://localhost:3000/cart";
+type Picker = Omit<ReturnType<typeof useRemotePicker>, "onMarks" | "state">;
+interface World { page: Picker & Partial<Pick<UseIframeWebviewResult, "reload">>; anew: () => Promise<void>; posts: Array<Record<string, unknown>>; hears: (message: unknown, origin?: string, source?: unknown) => Promise<void>; draw: (change: { live?: boolean; active?: boolean }) => Promise<void> }
+let root: Root, host: HTMLDivElement, world: World;
+const pins: unknown[] = [];
+
+async function frame(url = PAGE): Promise<World> {
+  const made = { posts: [] } as unknown as World;
+  let set: { live?: boolean; active?: boolean } = { live: true, active: true };
+  function Probe() {
+    const { ref, ...page } = useIframeWebview({ initialUrl: url, frameName: "zeros-browser-tab-1", active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
+    made.page = page;
+    return createElement("iframe", { ref, name: "zeros-browser-tab-1" });
+  }
+  made.draw = async change => { set = { ...set, ...change }; await act(async () => root.render(createElement(Probe))); };
+  await made.draw({});
+  const node = host.querySelector("iframe")!;
+  Object.defineProperties(node, { clientWidth: { value: 800 }, clientHeight: { value: 600 }, offsetWidth: { value: 800 }, offsetHeight: { value: 600 } });
+  node.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }) as DOMRect;
+  node.contentWindow!.postMessage = ((message: Record<string, unknown>) => { made.posts.push(message); }) as never;
+  made.hears = (data, origin = new URL(url).origin, source = node.contentWindow) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data, origin, source: source as Window })); });
+  made.anew = () => act(async () => made.page.reload!());
+  await act(async () => { node.dispatchEvent(new Event("load")); });
+  return made;
+}
+/** A page of another computer: main has it, and speaks for its picker. */
+async function elsewhere(url = PAGE): Promise<World> {
+  const made = {} as World, tab = "zeros-browser-elsewhere:1", where = { current: { clientWidth: 800, clientHeight: 600 } as HTMLElement };
+  let set: { live?: boolean; active?: boolean } = { live: true, active: true }, loaded = 1;
+  function Probe() {
+    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, { current: false }, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
+    return null;
+  }
+  made.draw = async change => { set = { ...set, ...change }; await act(async () => root.render(createElement(Probe))); };
+  Object.defineProperty(made, "posts", { get: () => native.asked.flatMap(([, args]) => args.do === "say" ? [args.message] : []) });
+  made.hears = (message, origin = new URL(url).origin) => act(async () => native.hears({ tab, origin, keys: true, said: [JSON.stringify(message)] }));
+  made.anew = async () => { loaded += 1; await made.draw({}); };
+  await made.draw({});
+  return made;
+}
+const pick = (selector: string, change: object = {}) => ({ selector, tag: "h1", componentName: null, rect: { x: 10, y: 20, width: 100, height: 30 }, click: { x: 12, y: 22 }, altKey: false, hasShadowRoot: false, href: PAGE, colorIndex: 0, text: "Your cart", ...change });
+const single = (selector: string, change?: object) => ({ type: "zeros:picker:single-selected", payload: pick(selector, change) });
+const picks = (reason: string, ...selectors: string[]) => ({ type: "zeros:picker:picks-changed", reason, active: selectors.length - 1, picks: selectors.map(selector => pick(selector)) });
+const picked = () => world.page.selectedElements.map(({ selector, screenshot }) => [selector, screenshot]);
+const said = () => world.posts.map(({ type }) => String(type).slice("zeros:picker:".length));
+const on = async () => { await act(async () => world.page.setDesignMode(true)); };
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  Object.assign(native, { asked: [], shot: "data:image/png;base64,AAAA", takes: null });
+  pins.length = 0;
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
+
+describe.each([["a frame of the window", frame], ["a page of another computer", elsewhere]])("%s", (_name, make) => {
+  beforeEach(async () => { world = await make(); });
+
+  it("shows what is picked with its picture, and only while picking is on", async () => {
+    await world.hears(single("#title"));
+    expect(picked()).toEqual([]);
+    await on();
+    expect(said()).toContain("activate");
+    await world.hears(single("#title"));
+    expect(picked()).toEqual([["#title", native.shot]]);
+    await act(async () => world.page.clearSelectedElements());
+    expect([picked(), said().at(-1)]).toEqual([[], "clear-selections"]);
+    await act(async () => world.page.setDesignMode(false));
+    await world.hears(single("#title"));
+    expect([picked(), said().at(-1)]).toEqual([[], "deactivate"]);
+  });
+
+  it("follows each ⇧ pick, or waits until ⇧ is up", async () => {
+    await on();
+    await world.hears(picks("toggle", "#title"));
+    expect(picked().map(([selector]) => selector)).toEqual(["#title"]);
+    await act(async () => world.page.clearSelectedElements());
+    await world.draw({ live: false });
+    await world.hears(picks("toggle", "#title", "#total"));
+    expect(picked()).toEqual([]);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keyup", { key: "Shift" })); });
+    expect(said().at(-1)).toBe("flush-batch");
+    await world.hears({ type: "zeros:picker:batch-selected", elements: [pick("#title"), pick("#total", { colorIndex: 1 })], click: { x: 1, y: 1 } });
+    expect(picked()).toEqual([["#title", native.shot], ["#total", native.shot]]);
+  });
+
+  it("has the picture of what is picked last, though main takes only one at a time", async () => {
+    const gives: Array<() => void> = [];
+    let busy = false;
+    native.takes = async ({ y }) => {
+      if (busy) return null;
+      busy = true;
+      await new Promise<void>(done => gives.push(done));
+      busy = false;
+      return `data:image/png;base64,${y}`;
+    };
+    const give = async () => { expect(gives).toHaveLength(1); await act(async () => { gives.pop()!(); }); };
+    await on();
+    // One click is said twice, as a change of the picks and as the pick.
+    await world.hears(picks("click", "#title"));
+    await world.hears(single("#title"));
+    await give();
+    expect([picked(), gives]).toEqual([[["#title", "data:image/png;base64,20"]], []]);
+    // Later the page may look different there.
+    await world.hears(single("#title"));
+    await give();
+    // ↑ is pressed again before the first one is there.
+    for (const [selector, y] of [["#row", 40], ["#cart", 60]] as const) await world.hears({ type: "zeros:picker:picks-changed", reason: "move", active: 0, picks: [pick(selector, { rect: { x: 10, y, width: 100, height: 30 } })] });
+    await give();
+    await give();
+    expect(picked()).toEqual([["#cart", "data:image/png;base64,60"]]);
+    // A new page's is its own, also in the same place.
+    await world.hears(picks("click", "#title"));
+    await world.anew();
+    await on();
+    await world.hears(picks("click", "#title"));
+    await give();
+    await give();
+    expect(picked()).toEqual([["#title", "data:image/png;base64,20"]]);
+  });
+
+  it("takes nothing that isn't shaped like a pick of that page, and not too many at once", async () => {
+    await on();
+    for (const bad of [null, "zeros:picker:single-selected", { type: "zeros:picker:single-selected" }, single("#a", { href: "https://bank.example/" }), single("a".repeat(9_000)), single("#a", { tag: "<img src=x>" }), single("#a", { rect: { x: 0, y: 0, width: 1e99, height: 1 } })]) await world.hears(bad);
+    await world.hears(single("#a"), "null");
+    expect(picked()).toEqual([]);
+    native.shot = null;
+    for (let count = 0; count < 40; count += 1) await world.hears(single(`#p${count}`));
+    expect(Number(picked()[0]![0]!.slice(2))).toBeLessThan(20);
+  });
+
+  it("lets go of what was picked when its tab is put away or its page changes", async () => {
+    await on();
+    await world.draw({ active: false });
+    await world.hears(single("#title"));
+    expect(picked()).toEqual([]);
+    await world.draw({ active: true });
+    await world.hears(single("#title"));
+    await world.anew();
+    expect(picked()).toEqual([]);
+  });
+
+  it("knows only the pins it sent, and hands over where they are", async () => {
+    await on();
+    await act(async () => world.page.setPins([{ id: "note-1", number: 1, targets: [] }]));
+    expect(world.posts.at(-1)).toMatchObject({ type: "zeros:picker:set-pins", pins: [{ id: "note-1" }] });
+    await world.hears({ type: "zeros:picker:pin-click", id: "someone-elses", rect: null });
+    await world.hears({ type: "zeros:picker:pin-hover", id: "note-1", rect: { x: 790, y: 5, width: 20, height: 20 } });
+    expect(pins).toEqual([{ type: "hover", id: "note-1", rect: { x: 790, y: 5, width: 10, height: 20 } }]);
+  });
+});
+
+/** Something else than a web page, that only whoever shows it knows. */
+it("leaves it to the page's side who is heard, and asks for no origin around pins, Space and pictures", async () => {
+  const posts: string[] = [], captured: unknown[] = [], documents = { current: 0 };
+  let hear: Parameters<PickerPage["listen"]>[0] = () => {}, picker!: ReturnType<typeof usePagePicker>;
+  const page: PickerPage = {
+    viewport: () => ({ width: 800, height: 600 }), keys: () => ({ windowFocused: true, frameFocused: true }),
+    post: ({ type, requestId }) => {
+      posts.push(String(type).slice("zeros:picker:".length));
+      if (posts.at(-1) === "capture-prepare") hear({ type: "zeros:picker:capture-ready", requestId, elements: [] }, "null");
+    }, listen: next => { hear = next; return () => {}; }, inject: () => {}, isOwnApp: () => false,
+    capture: async rect => { captured.push(rect); return { dataUrl: "data:image/png;base64,AAAA", box: rect }; },
+  };
+  const Probe = () => { picker = usePagePicker(page, documents, false, { active: true, onPinEvent: event => pins.push(event) }); return null; };
+  await act(async () => root.render(createElement(Probe)));
+  await act(async () => picker.setDesignMode(true));
+  await act(async () => picker.setPins([{ id: "note-1", number: 1, targets: [] }]));
+  expect(posts).toEqual(expect.arrayContaining(["activate", "set-pins"]));
+  await act(async () => hear({ type: "zeros:picker:space-held", held: true }, "null"));
+  expect(picker.pageSpaceHeld).toBe(true);
+  await act(async () => hear({ type: "zeros:picker:pin-hover", id: "note-1", rect: null }, "null"));
+  expect(pins).toHaveLength(1);
+  let taken: unknown;
+  await act(async () => { taken = await picker.captureRegion({ x: 1, y: 2, width: 30, height: 40 }); });
+  expect([taken, captured]).toMatchObject([{ screenshot: "data:image/png;base64,AAAA", elements: [] }, [{ x: 1, y: 2, width: 30, height: 40 }]]);
+});
+
+describe("a frame of the window", () => {
+  it("hears nobody but its own page", async () => {
+    world = await frame();
+    await on();
+    await world.hears(single("#title"), undefined, window);
+    expect(picked()).toEqual([]);
+  });
+
+  it("sends an ⌥ click straight to the chat from the person's own app, and opens a public site's like any other", async () => {
+    world = await frame();
+    await on();
+    await world.hears(single("#title", { altKey: true }));
+    expect([picked(), world.page.altClickedElement?.selector]).toEqual([[], "#title"]);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    world = await frame("https://docs.example/");
+    await on();
+    await world.hears(single("#title", { altKey: true, href: "https://docs.example/" }));
+    expect([picked().map(([selector]) => selector), world.page.altClickedElement]).toEqual([["#title"], null]);
+  });
+
+  it("turns picking on from its own keys only while it has the keyboard", async () => {
+    world = await frame();
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    await world.hears({ type: "zeros:picker:toggle-request" });
+    expect(world.page.designModeActive).toBe(false);
+    host.querySelector("iframe")!.focus();
+    await world.hears({ type: "zeros:picker:toggle-request" });
+    expect(world.page.designModeActive).toBe(true);
+  });
+});

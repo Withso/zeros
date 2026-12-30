@@ -40,6 +40,7 @@ import { forgetChangesSnapshots } from "../shell/workbench/tabs/changes-snapshot
 import { forgetFileSearches } from "../shell/file-search/file-search-memory";
 import { forgetPrCachesForWorkspace } from "../shell/pr/pr-cache-forget";
 import { forgetReviewCachesForFolders } from "../features/code-review/review-cache-forget";
+import { leaveWorkspaceDownloads } from "../features/browser/tab-downloads";
 import { clearTerminalFolders } from "../shell/terminal/terminal-store";
 import { useTerminalPanelLayoutStore } from "../shell/terminal/terminal-panel-layout";
 import { useSessionsStore } from "../features/agent/sessions-store";
@@ -579,6 +580,7 @@ function commitConfirmedArchive(
   repoint = true,
 ): void {
   trackGitOp({ op: "workspace_archive", outcome: "ok" });
+  const projects = loadProjects();
   // Cascade an explicit archive. Each child needs its own eligibility check for automatic archive.
   for (const child of peekLiveWorkspaceUnion()) {
     if (!opts?.mergedPullRequest && child.parentWorkspaceId === original.id && !child.archivedAt) {
@@ -594,6 +596,7 @@ function commitConfirmedArchive(
     // decision; the whole renderer transition remains one React batch.
     detachWorkspaceRuntimeState(original, dispatch);
     commitWorkspaceArchived(archived);
+    leaveWorkspaceDownloads((folder) => workspaceOwnsFolder(original, folder, projects));
     archivedRowsForUndo.set(original.id, archived);
     clearWorkspaceArchiving(original.id);
     opts?.onArchived?.(archived);

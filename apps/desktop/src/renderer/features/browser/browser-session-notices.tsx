@@ -25,6 +25,7 @@ import {
   type BrowserNotice,
 } from "./browser-notice-store";
 import { showBrowserSignInNotice } from "./browser-sign-in-card";
+import { downloadEndActions } from "./tab-downloads";
 
 function agentNameFor(conversationId: string): string {
   return (
@@ -122,18 +123,11 @@ export function presentBrowserSessionNotice(event: BrowserSessionNoticeEvent): v
           notice.state === "progress"
             ? () => closeDownloadProgress(notice.downloadId)
             : undefined,
-        actions:
-          notice.state === "done"
-            ? [
-                {
-                  label: "Show in Finder",
-                  onClick: () =>
-                    void nativeInvoke("browser_session_reveal_download", {
-                      downloadId: notice.downloadId,
-                    }).catch(() => undefined),
-                },
-              ]
-            : undefined,
+        actions: downloadEndActions(notice, () =>
+          void nativeInvoke("browser_session_reveal_download", {
+            downloadId: notice.downloadId,
+          }).catch(() => undefined),
+        ),
       };
       break;
     }

@@ -3040,9 +3040,10 @@ export class RemoteHostSession {
    * Main process only. The current scope comes from the active attachment.
    * An uncertain prompt blocks later drafts until a terminal receipt. A retry
    * names that exact prompt and performs a fresh status check before sending.
+   * `there`: the files its computer has. One with another file is `files-first`.
    */
   async deliverQueuedPrompt(
-    queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined, retryId?: string,
+    queue: StoredPromptQueue, scope: RemoteScope, current: () => RemoteScope | undefined, retryId?: string, there?: ReadonlySet<string>,
   ): Promise<RemoteCallResult> {
     const { operation, destination, check } = this.queuedPrompts(scope, current);
     const chat = promptQueueKey(scope);
@@ -3057,7 +3058,9 @@ export class RemoteHostSession {
       if (!head || (retryId !== undefined && (head.state !== "uncertain" || retryId !== head.operationId)))
         return refuse("unknown-operation");
       if (head.held) return refuse(head.held === "pairing-changed" ? "identity-changed" : "binding-changed");
-      const { operationId, text } = head;
+      const { operationId, text, files = [] } = head;
+      // Changed since its files were brought there.
+      if (there && head.state === "unsent" && files.some(file => !there.has(file.attachmentId))) return refuse("files-first");
       const { request, params } = this.promptRequest(scope, head);
       if (!uuid.safeParse(operationId).success || !paramsAdmitted(operation, params)) return refuse("invalid-params");
       if (head.state === "uncertain") {
@@ -3071,7 +3074,7 @@ export class RemoteHostSession {
       const confirmed = await this.read("workspace.get", destination, { promptTarget: { bindingGeneration, chatId } });
       const changedTarget = check();
       if (changedTarget || !confirmed.ok) return changedTarget ?? confirmed;
-      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text, () => !check())) return refuse("superseded");
+      if (head.state === "unsent" && !await queue.claimUnsent(scope, operationId, text, () => !check(), files)) return refuse("superseded");
       const before = check();
       if (before) return before;
       // Keep the original payload digest for receipts created before generation checks.

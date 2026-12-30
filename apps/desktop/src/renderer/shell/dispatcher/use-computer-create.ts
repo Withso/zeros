@@ -150,7 +150,7 @@ export function useComputerCreate({ account, machine, active, projects }: { acco
   const offersCommand = useRemoteCommandFilter(agent?.provider ?? "");
   const composer = useComposerEditor({
     agentId: agent?.provider ?? null, agentName: null, agentSupportsImage: false, modelId: null, cwd: null, originUrl: null, availableCommands: NO_COMMANDS, offersCommand,
-    attachmentImagesActive: active, sourceFilesOpen: false, suggestionPlacement: "caret", ...remoteBox(takesFiles, true, "create"), stageIntoContextGraph: false, forComputer: true, portableAttachmentSources: true,
+    attachmentImagesActive: active, sourceFilesOpen: false, suggestionPlacement: "caret", ...remoteBox(takesFiles, "create"), stageIntoContextGraph: false, forComputer: true, portableAttachmentSources: true,
     onOpenAttachment: preview.open,
     placeholder: "What do you want to work on?",
     onSubmit: () => submitRef.current(false),

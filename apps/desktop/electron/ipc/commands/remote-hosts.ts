@@ -28,7 +28,7 @@ import { OwnComputerAdding } from "../../remote-hosts/adding-client";
 import { OwnMachines } from "../../remote-hosts/own-machines";
 import { RemoteHostsEntitlements } from "../../remote-hosts/entitlement";
 import {
-  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, ForgetArgs, GithubArgs, HandoutArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PageArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
+  AbandonArgs, AnswerArgs, CatalogArgs, ConsentAnswerArgs, FeatureArgs, FilesArgs, ForgetArgs, GithubArgs, HandoutArgs, HistoryArgs, HostArgs, IdentityArgs, LocalDevicesArgs, MacArgs, NoArgs, OperateArgs, PageArgs, PairArgs, PairingAnswerArgs, PairingArgs, PromptsArgs, ReadArgs, RecoverArgs, RemoveMachineArgs, ScanArgs, UncertainArgs, WatchArgs, WorkspaceArgs,
 } from "./remote-hosts-args";
 import type { RemoteHostController } from "../../remote-hosts/controller";
 import {
@@ -613,11 +613,11 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
     case "show": {
       const [width = 0, height = 0] = window.getContentSize(), zoom = event.sender.getZoomFactor(), bounds = normalizeBrowserViewBoundsForHost(asked.bounds, zoom, { width, height });
       if (!bounds) return false;
-      tab?.show({ bounds, scale: asked.scale * zoom });
+      tab?.show({ bounds, scale: asked.scale * zoom, aside: asked.aside });
       return !!tab;
     }
     case "hide": case "cover": tab?.hide(asked.do === "cover"); return !!tab;
-    case "picture": return await tab?.picture() ?? null;
+    case "picture": return await tab?.picture(asked.drawn) ?? null;
     case "back": tab?.back(); return !!tab;
     case "forward": tab?.forward(); return !!tab;
     case "reload": case "hard-reload": tab?.reload(asked.do === "hard-reload"); return !!tab;
@@ -628,6 +628,9 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
     case "closing": return await tab?.closing() ?? true;
     case "close": tabs.close(asked.tab); return true;
     case "inspect": return tab?.inspect() ?? false;
+    case "inject": tab?.inject(); return !!tab;
+    case "say": tab?.say(asked.message); return !!tab;
+    case "part": return await tab?.part(asked.rect, asked.fit) ?? {};
     case "trust": return tab?.trust() ?? false;
     case "color": return await tab?.color(asked.to === "system" ? null : asked.to) ?? false;
     case "sign-in": return tab?.signIn(asked.origin, asked.username, asked.password) ?? false;
@@ -636,6 +639,10 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
 export const remoteHostsPrompts: CommandHandler = (args, event) => {
   const { action, ...chat } = parsed(PromptsArgs, args);
   return service.devicePrompts(callerOf(event), chat, action);
+};
+export const remoteHostsFiles: CommandHandler = (args, event) => {
+  const { action, ...place } = parsed(FilesArgs, args);
+  return service.deviceFiles(callerOf(event), place, action);
 };
 export const remoteHostsHistory: CommandHandler = (args, event) => {
   const action = parsed(HistoryArgs, args), caller = callerOf(event);

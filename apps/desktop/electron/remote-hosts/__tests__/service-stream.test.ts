@@ -445,7 +445,7 @@ describe("chats kept on this device", () => {
     h.port.text(turnId, "an answer");
     h.port.finish(turnId, "end_turn");
     const view = new RemoteHostBridge({ active: () => true, commands: {
-      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, handout: unused, pending: unused, resync: unused, prompts: unused,
+      list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, handout: unused, pending: unused, resync: unused, prompts: unused, files: unused,
       uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
       open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}),
       read: (...args) => service.read(OWNER, ...args),
@@ -908,7 +908,7 @@ describe("the window's stream of a host's content", () => {
     const unused = async () => { throw new Error("Unexpected window command"); };
     const view = new RemoteHostBridge({ active: () => true, commands: {
       list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, operate: unused, answer: unused, handout: unused, pending: unused,
-      open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}), read: (...args) => service.read(OWNER, ...args), resync: unused, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+      open: (...args) => service.openWorkspace(OWNER, ...args), operations: hostId => service.read(OWNER, hostId, REMOTE_OPERATION_CATALOG_READ, undefined, {}), read: (...args) => service.read(OWNER, ...args), resync: unused, prompts: unused, files: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
     } });
     let content: RemoteHostContent | null = null;
     let snapshots = 0;
@@ -1163,7 +1163,7 @@ describe("the window's stream of a host's content", () => {
       const unused = async () => ({ ok: false, reason: "not-available" });
       const view = new RemoteHostBridge({ active: () => true, commands: {
         list: async () => service.hosts(OWNER), connect: unused, disconnect: unused, open: async () => ({ ok: false, reason: "not-available" }), operations: unused, read: unused,
-        operate: unused, answer: unused, handout: unused, pending: unused, resync, prompts: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
+        operate: unused, answer: unused, handout: unused, pending: unused, resync, prompts: unused, files: unused, history: unused, uncertain: unused, checkStatus: unused, retry: unused, dismiss: unused,
       } as never });
       const show = () => { for (const event of emitted.splice(0)) {
         if (event.kind === "sync") told.push(event.mode);
