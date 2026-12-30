@@ -5544,16 +5544,17 @@ export class AgentGateway {
 
   private readonly acpModelInventory = new AcpModelInventory();
 
-  async acpSettingsOperation(agentId: string, action: "inspect" | "refresh" | "models",
+  async acpSettingsOperation(agentId: string, action: "inspect" | "refresh" | "models" | "prepare",
     owner: string, workspaceCwd?: string, force = false) {
     const provider = findAgent(agentId)?.managedAcp;
     if (!provider) throw new Error("Unknown Local ACP provider");
     const override = applyUserProviderConfig(workspaceCwd ?? this.projectRoot, agentId, {}).cliBinary;
+    if (action === "prepare" && override) return {};
     const passive = await inspectAcpRuntime(provider, override);
-    if (action === "inspect") return passive;
+    if (action === "inspect" || (action === "prepare" && passive.executable)) return passive;
     const cwd = workspaceCwd ?? await this.providerProbeRoot("acp-inventory-" + agentId);
-    if (action === "refresh") {
-      if (!passive.executable && !override) return {};
+    if (action === "refresh" || action === "prepare") {
+      if (action === "refresh" && !passive.executable && !override) return {};
       return this.runProviderOneShot({ agentId, executionPrefix: "acp-runtime", cwd,
         operation: context => resolveAcpRuntime(provider, context.cliBinary, context) });
     }

@@ -56,6 +56,7 @@ export const KNOWN_MESSAGE_TYPES = [
   "AGENT_AGENT_INITIALIZED",
   "AGENT_AUTH_COMPLETED",
   "AGENT_SESSION_UPDATE",
+  "AGENT_INSTALL_PROGRESS",
   "AGENT_BOUNDARY_STATUS_CHANGED",
   "AGENT_BOUNDARY_PORTS_CHANGED",
   "AGENT_BOUNDARY_PORT_OPENED",
@@ -345,6 +346,12 @@ function assertInboundPayload(env: Record<string, unknown>): void {
     bad("executionId/sessionId mismatch");
   }
   switch (env.type) {
+    case "AGENT_INSTALL_PROGRESS":
+      if (env.source !== "engine" || !isNonEmptyStr(env.agentId)) bad("agentId");
+      if (env.progress !== null && env.progress !== "downloading" && env.progress !== "installing" &&
+          !(typeof env.progress === "number" && Number.isInteger(env.progress) && env.progress >= 0 && env.progress <= 100))
+        bad("progress");
+      break;
     case "CONNECTED":
       if (
         !Array.isArray(env.capabilities) ||

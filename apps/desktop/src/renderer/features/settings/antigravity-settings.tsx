@@ -9,7 +9,9 @@ import {
 } from "../../../../shared/antigravity-settings";
 import { flushAgentPreferences, queueAgentPreferenceChanges } from "../../platform/agent-preferences";
 import { providerAuthChanged, providerAuthRevision, subscribeProviderAuth } from "../../platform/provider-auth-state";
-import { nativeInvoke } from "../../platform/runtime";
+import type { AgentInstallProgress } from "@zeros/protocol/messages";
+import { setInstallProgress, useInstallLabel } from "../agent/agent-install-progress";
+import { nativeInvoke, nativeListen } from "../../platform/runtime";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { Button } from "../../shared/ui/primitives/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
@@ -50,6 +52,11 @@ function AntigravityDeviceSettings() {
   const active = useDocumentActive(true);
   const revision = useSyncExternalStore(subscribeProviderAuth, providerAuthRevision);
   const key = String(revision);
+  const installLabel = useInstallLabel("antigravity");
+  const installing = !!installLabel;
+  useEffect(() => {
+    if (installing) return () => cache.invalidate(key);
+  }, [installing, key]);
   const { data, error, loading } = useCachedRead(cache, key, readStatus, { maxAgeMs: 60_000, enabled: active });
   const keyId = useId();
   const codeId = useId();
@@ -213,7 +220,15 @@ function AntigravityDeviceSettings() {
     setPending("install");
     setInstallError("");
     try {
-      await mutate(() => invoke({ action: "install" }));
+      await mutate(async () => {
+        const off = await nativeListen<AgentInstallProgress>("antigravity-install-progress", progress => setInstallProgress("native", progress));
+        try {
+          await invoke({ action: "install" });
+        } finally {
+          off();
+          setInstallProgress("native", null);
+        }
+      });
     } catch {
       setInstallError("Couldn’t install Antigravity. Try again.");
       return;
@@ -325,6 +340,7 @@ function AntigravityDeviceSettings() {
       )}
       <ProviderAdvanced
         title="Antigravity"
+        installLabel={installLabel}
         version={data?.version ?? null}
         loading={loading}
         onRefresh={refresh}

@@ -7,7 +7,8 @@ import { createPrivateDirectory } from "../../../src/engine/env/private-director
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { redactSensitive } from "@zeros/protocol/scrub";
-import { acpRuntimeLocation, resolveAcpRuntime } from "../../../src/engine/agents/adapters/acp/runtime";
+import { emitEvent } from "../events";
+import { acpRuntimeLocation, onAcpInstall, resolveAcpRuntime } from "../../../src/engine/agents/adapters/acp/runtime";
 import { AntigravityCatalogError, readAntigravityCatalog } from "../../../src/engine/agents/adapters/antigravity/catalog";
 import { antigravityEnvironment } from "../../../src/engine/agents/adapters/antigravity/launch";
 import {
@@ -380,9 +381,17 @@ export const antigravitySettings: CommandHandler = async args => {
         return await shell.openExternal(UPGRADE_URL);
       case "settings":
         return await openSettingsFile();
-      case "install":
-        await checkedRuntime(deviceOverride(), true);
+      case "install": {
+        const off = onAcpInstall((agentId, progress) => {
+          if (agentId === "antigravity") emitEvent("antigravity-install-progress", progress);
+        });
+        try {
+          await checkedRuntime(deviceOverride(), true);
+        } finally {
+          off();
+        }
         return;
+      }
       case "reveal": {
         const runtime = await checkedRuntime(deviceOverride());
         if (!runtime) throw new SettingsError("Install Antigravity first.");

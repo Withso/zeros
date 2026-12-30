@@ -41,7 +41,7 @@ const REMOTE = "remote://44444444-4444-4444-8444-444444444444/55555555-5555-4555
 const binding: ProviderBinding = { version: 1, kind: "native", providerId: "claude", resumeId: "conversation" };
 const text = (id: string, extra: object = {}): AgentMessage => ({ id, kind: "text", role: "user", text: id, createdAt: 1, ...extra });
 
-type Request = { message: Record<string, unknown>; resolve: (value: unknown) => void; reject: (error: Error) => void };
+type Request = { timeout?: number; message: Record<string, unknown>; resolve: (value: unknown) => void; reject: (error: Error) => void };
 
 function harness(slot: Partial<AgentSessionState>, { chat = {}, queued = [] }: { chat?: Partial<ChatThread>; queued?: string[] } = {}) {
   const folder = chat.folder ?? slot.cwd ?? "/repo";
@@ -62,6 +62,8 @@ function harness(slot: Partial<AgentSessionState>, { chat = {}, queued = [] }: {
     getStore: useSessionsStore.getState,
     bridge: {
       executionIdentity: { kind: "local" }, send: vi.fn(),
+      supportsEngineCapability: (name: string) => name === "acp.runtime.prepare",
+      requestConnected: (message: Record<string, unknown>, timeout: number) => new Promise((resolve, reject) => { requests.push({ message, timeout, resolve, reject }); }),
       request: (message: Record<string, unknown>) => new Promise((resolve, reject) => { requests.push({ message, resolve, reject }); }),
     },
     sendQueueRef: { current: queue }, queueHeldRef: { current: new QueueHolds(chatId => useWorkspaceStore.getState().queuedEdits[chatId]?.messageId) }, sendingChatsRef: { current: sending },
@@ -361,4 +363,54 @@ it.each([["Cloud", CLOUD], ["another computer", REMOTE]])("restarts nothing in a
   expect(h.slot()).toBe(before);
   expect(h.requests).toEqual([]);
   expect(h.bridge.send).not.toHaveBeenCalled();
+});
+
+describe("managed Local agent admission", () => {
+  it.each(["opencode", "antigravity"])("finishes preparing %s before starting the chat clock", async agentId => {
+    const h = harness({ agentId, sessionId: null, executionId: null, providerBinding: null, status: "idle" });
+    const admission = h.actions.ensureSession!("chat", agentId);
+    await vi.waitFor(() => expect(h.types()).toEqual(["WORKSPACE_REQUEST"]));
+    expect(h.requests[0]!.timeout).toBe(0);
+    expect(h.requests[0]!.message).toMatchObject({ op: "acp.runtime", params: { agentId, action: "prepare" } });
+    await h.answer("WORKSPACE_REQUEST", { type: "WORKSPACE_RESPONSE", result: {} });
+    await h.answer("AGENT_NEW_SESSION", { type: "AGENT_SESSION_CREATED", session: { sessionId: "new" } });
+    await admission;
+    expect(h.slot()?.status).toBe("ready");
+  });
+
+  it.each(["cloud", "override", "older engine"])("skips managed preparation for %s", async mode => {
+    const h = harness({ agentId: "opencode", sessionId: null, executionId: null, providerBinding: null, status: "idle",
+      cwd: mode === "cloud" ? CLOUD : "/repo" });
+    if (mode === "override") h.context.getProviderBinaryOverride = () => "/custom/opencode";
+    if (mode === "older engine") Object.assign(h.bridge, { supportsEngineCapability: () => false });
+    const admission = h.actions.ensureSession!("chat", "opencode");
+    await vi.waitFor(() => expect(h.types()).toEqual(["AGENT_NEW_SESSION"]));
+    await h.answer("AGENT_NEW_SESSION", { type: "AGENT_SESSION_CREATED", session: { sessionId: "new" } });
+    await admission;
+  });
+
+  it("leaves a stalled install for explicit Retry and prepares afresh", async () => {
+    const h = harness({ agentId: "opencode", sessionId: null, executionId: null, providerBinding: null, status: "idle" });
+    const first = h.actions.ensureSession!("chat", "opencode");
+    const message = "Couldn’t download OpenCode. Nothing arrived for a minute. Check your connection.";
+    await h.answer("WORKSPACE_REQUEST", { type: "WORKSPACE_ERROR", code: "WORKSPACE_OP_FAILED", message });
+    await first;
+    expect(h.slot()).toMatchObject({ status: "failed", failure: { message } });
+    const retry = h.actions.ensureSession!("chat", "opencode");
+    await h.answer("WORKSPACE_REQUEST", { type: "WORKSPACE_RESPONSE", result: {} });
+    await h.answer("AGENT_NEW_SESSION", { type: "AGENT_SESSION_CREATED", session: { sessionId: "new" } });
+    await retry;
+    expect(h.slot()?.status).toBe("ready");
+  });
+
+  it("stops just this chat during a download, without starting a late session", async () => {
+    const h = harness({ agentId: "opencode", sessionId: null, executionId: null, providerBinding: null, status: "idle" });
+    const admission = h.actions.ensureSession!("chat", "opencode");
+    await vi.waitFor(() => expect(h.types()).toEqual(["WORKSPACE_REQUEST"]));
+    await h.actions.cancel!("chat");
+    await h.answer("WORKSPACE_REQUEST", { type: "WORKSPACE_RESPONSE", result: {} });
+    await admission;
+    expect(h.types()).toEqual([]);
+    expect(h.slot()?.status).toBe("idle");
+  });
 });

@@ -57,6 +57,7 @@ import type {
   WorkspaceResponseMessage,
 } from "../../platform/bridge/messages";
 import { publishLocalQueue, replayLocalQueues } from "./local-queue-presence";
+import { observeEngineInstalls } from "./agent-install-progress";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { refreshAgentModelCatalog } from "./refresh-agent-model-catalog";
@@ -144,6 +145,7 @@ import { externalUrlsForQuestionResponse } from "./question-external-actions";
 import { deliverOptionalAnswer } from "./optional-answer-delivery";
 import {
   AGENT_NEW_SESSION_TIMEOUT_MS,
+  prepareAgentRuntime,
   shouldCancelStalledSessionAdmission,
   shouldRetrySessionAdmission,
 } from "./session-admission-policy";
@@ -476,6 +478,7 @@ export function AgentSessionsProvider({
   children: React.ReactNode;
 }) {
   const bridge = useBridge();
+  useEffect(() => bridge ? observeEngineInstalls(bridge) : undefined, [bridge]);
   const cloudComputerV2 = useCloudWorkspaceAccountAccess();
 
   // Async actions read the store through this, because state captured before an
@@ -2424,6 +2427,10 @@ export function AgentSessionsProvider({
               : undefined;
           if (bindCancelled()) return null;
 
+          if (!cloud && !cliBinaryOverride && (agentId === "opencode" || agentId === "antigravity")) {
+            await prepareAgentRuntime(bridge, chatId, agentId, spawnWorkspaceId, bindCancelled);
+            if (bindCancelled()) return null;
+          }
           let timeout: number | undefined;
           const timer = new Promise<never>((_, reject) => {
             timeout = window.setTimeout(
@@ -6803,6 +6810,10 @@ export function AgentSessionsProvider({
             : undefined;
         if (bindCancelled()) return true;
 
+        if (!options?.adoptOnly && !cloud && !cliBinaryOverride && (agentId === "opencode" || agentId === "antigravity")) {
+          await prepareAgentRuntime(bridge, chatId, agentId, resumeWorkspaceId, bindCancelled);
+          if (bindCancelled()) return true;
+        }
         const resp = await bridge.request<
           AgentSessionLoadedMessage | AgentErrorMessage
         >(

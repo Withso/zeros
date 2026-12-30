@@ -147,6 +147,7 @@ export function ProviderAuthentication({
 export interface ProviderAdvancedProps {
   title: string;
   version: string | null;
+  installLabel?: string;
   loading?: boolean;
   onRefresh: SettingsAction;
   onReveal?: SettingsAction;
@@ -162,6 +163,7 @@ export interface ProviderAdvancedProps {
 export function ProviderAdvanced({
   title,
   version,
+  installLabel,
   loading,
   onRefresh,
   onReveal,
@@ -181,7 +183,9 @@ export function ProviderAdvanced({
   return (
     <SettingsGroup title="Advanced">
       <div className="flex flex-wrap items-center gap-2">
-        {version ? (
+        {installLabel && !executablePath ? (
+          <span role="status" className="text-fg2 text-xs tabular-nums">{installLabel}</span>
+        ) : version ? (
           <Badge variant="info" mono>
             Installed {version}
           </Badge>

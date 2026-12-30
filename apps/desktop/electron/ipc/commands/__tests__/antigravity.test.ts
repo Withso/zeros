@@ -17,6 +17,8 @@ const deps = vi.hoisted(() => ({
   override: vi.fn(),
   location: vi.fn(),
   resolve: vi.fn(),
+  emit: vi.fn(),
+  listen: vi.fn(),
   catalog: vi.fn(),
   usage: vi.fn(),
   spawn: vi.fn(),
@@ -25,6 +27,7 @@ const deps = vi.hoisted(() => ({
   openPath: vi.fn(),
 }));
 
+vi.mock("../../events", () => ({ emitEvent: deps.emit }));
 vi.mock("electron", () => ({
   shell: {
     openExternal: deps.openExternal,
@@ -46,6 +49,7 @@ vi.mock("../../../../src/engine/settings/device-provider-path", () => ({ deviceP
 vi.mock("../../../../src/engine/agents/adapters/acp/runtime", () => ({
   acpRuntimeLocation: deps.location,
   resolveAcpRuntime: deps.resolve,
+  onAcpInstall: deps.listen,
 }));
 vi.mock("../../../../src/engine/agents/adapters/antigravity/catalog", () => ({
   AntigravityCatalogError: class extends Error {
@@ -175,7 +179,14 @@ describe("Antigravity native Settings", () => {
     await expect(invoke({ action: "reveal" })).rejects.toThrow();
     expect(deps.resolve).not.toHaveBeenCalled();
     deps.resolve.mockResolvedValue({ executable, version: "1.5.23" });
+    const off = vi.fn();
+    deps.listen.mockImplementationOnce(listener => {
+      listener("antigravity", 40);
+      return off;
+    });
     await invoke({ action: "install" });
+    expect(deps.emit).toHaveBeenCalledWith("antigravity-install-progress", 40);
+    expect(off).toHaveBeenCalledOnce();
     expect(deps.resolve).toHaveBeenCalledOnce();
   });
 
