@@ -141,6 +141,8 @@ export interface AnnotateNoteDraftState {
   /** Items whose pills stay without a live pick on the page. */
   baseItems: AnnotateItem[];
   segments: AnnotateSegment[];
+  /** The words of a saved note as it was opened, as JSON. */
+  from?: string;
   /** Where the note opened, when no pick places it. */
   anchor: AnnotateRect | null;
 }
@@ -353,7 +355,7 @@ export function useAnnotateSession({
     const { scope: currentScope, place: kept } = optionsRef.current;
     const saved = keepsEdits && annotateNotesFor(currentScope, kept).find((entry) => entry.id === current.noteId);
     const segments = segmentsOf(current);
-    if (!saved || JSON.stringify(segments) === JSON.stringify(saved.segments)) return;
+    if (!saved || JSON.stringify(segments) === current.from) return;
     setAnnotateEdit(saved.id, { segments, items: mergeItems(current.baseItems, pickItemsRef.current) });
   }, [keepsEdits, segmentsOf]);
 
@@ -573,6 +575,7 @@ export function useAnnotateSession({
         pageUrl: target.pageUrl,
         baseItems: items,
         segments,
+        from: JSON.stringify(target.segments),
         anchor: rect ?? noteItemsInOrder(segments, items)[0]?.rect ?? null,
       });
     },
@@ -898,12 +901,15 @@ export function useAnnotateSession({
 
   // What stands in a saved note that is open is what Send and Clear take, from whichever tab. It closes once its note is gone.
   const editing = note?.mode === "edit" ? note.noteId : null;
-  useEffect(() => editing === null ? undefined : openAnnotateEdit(editing, () => {
-    const current = noteRef.current;
-    return current?.noteId === editing
-      ? { segments: segmentsOf(current), items: mergeItems(current.baseItems, pickItemsRef.current) }
-      : null;
-  }), [editing, segmentsOf]);
+  useEffect(() => editing === null ? undefined : openAnnotateEdit(editing, {
+    front: active,
+    read: () => {
+      const current = noteRef.current;
+      return current?.noteId === editing
+        ? { edit: { segments: segmentsOf(current), items: mergeItems(current.baseItems, pickItemsRef.current) }, from: current.from }
+        : null;
+    },
+  }), [active, editing, segmentsOf]);
   useEffect(() => {
     if (editing !== null && !notes.some((entry) => entry.id === editing)) finishNote();
   }, [editing, notes, finishNote]);

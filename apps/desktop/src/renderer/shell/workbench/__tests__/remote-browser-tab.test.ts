@@ -1199,6 +1199,53 @@ it("sends the changed words of a saved note also from another tab, and after its
   expect([await sent(), saves()]).toEqual([expect.stringContaining("and blue today"), []]);
 });
 
+it("loses no words of a saved note that is open in two tabs", async () => {
+  const { tab, tabs, frame, show } = await changes("", "http://localhost:6006/"), other = tabs()[1]!.id, there = browserFrameName(other, scope);
+  const opens = (at: string) => hears(at, "pin-click", { id: annotateNotesFor(scope)[0]!.id, rect: { x: 100, y: 100, width: 20, height: 20 } });
+  const sent = async () => { await press("1Send"); return (await staged()).at(-1)![1].replace(/\s+/g, " "); };
+  await show(other);
+  await says(there, { url: CART });
+  await press(ANNOTATE);
+  await opens(there);
+  // Both have it open, and only the one that isn't in front was changed.
+  await show(tab.id);
+  await writes(" and blue");
+  await show(other);
+  expect(await sent()).toContain("Make it larger and blue");
+  await press("Undo");
+
+  // One was closed again without a word. What stands in the other still counts.
+  await show(tab.id);
+  await opens(frame);
+  await writes(" today");
+  await show(other);
+  await opens(there);
+  await press(LEAVE);
+  await show(tab.id);
+  expect(await sent()).toContain("and blue today");
+  await press("Undo");
+
+  // Both were changed: what is seen goes.
+  await opens(frame);
+  await writes(" in A");
+  await show(other);
+  await press(ANNOTATE);
+  await opens(there);
+  await writes(" in B");
+  await show(tab.id);
+  expect(await sent()).toContain("today in A");
+  await press("Undo");
+
+  // Saved in one, and open without a change in the other.
+  await opens(frame);
+  await show(other);
+  await opens(there);
+  await writes(" for good");
+  await press("Save note");
+  await show(tab.id);
+  expect(await sent()).toContain("for good");
+});
+
 it("adds a note to the chat while its computer is offline, where it waits like any other file", async () => {
   const { frame } = await annotates();
   await says(frame, { url: "https://docs.example/", title: "Docs", loaded: 2 });

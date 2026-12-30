@@ -385,10 +385,15 @@ export function deleteAnnotateNote(scope: string, id: string, place = BROWSER_NO
 }
 
 /** The notes as the person sees them: one that is being changed counts as it stands in its note, in any tab. One with nothing
- * left in it counts as it was saved. */
+ * left in it counts as it was saved. Open in more than one tab, its words count where they were changed, first in the tab in front. */
 export function annotateNotesSeen(scope: string, place = BROWSER_NOTES): AnnotateNote[] {
   return annotateNotesFor(scope, place).map((entry) => {
-    const change = openEdits.get(entry.id)?.() ?? edits.get(entry.id);
+    const open = [...(openEdits.get(entry.id) ?? [])].sort((a, b) => Number(b.front) - Number(a.front))
+      .flatMap(({ read }) => read() ?? []);
+    const saved = JSON.stringify(entry.segments);
+    const change = open.find(({ edit, from }) => JSON.stringify(edit.segments) !== from)?.edit
+      ?? edits.get(entry.id)
+      ?? open.find(({ from }) => from === saved)?.edit;
     if (!change) return entry;
     const seen = compactNote({ ...entry, ...change });
     return seen.segments.some((part) => part.type === "item" || part.text.trim()) ? seen : entry;
@@ -470,13 +475,21 @@ export function setAnnotateDraft(
 
 type AnnotateEdit = Pick<AnnotateNote, "segments" | "items">;
 const edits = new Map<string, AnnotateEdit>();
-const openEdits = new Map<string, () => AnnotateEdit | null>();
+/** One for each tab that has the note open, the last one in front first. */
+interface OpenAnnotateEdit {
+  /** What stands in it, and the words it was opened from, as JSON. */
+  read: () => { edit: AnnotateEdit; from: string | undefined } | null;
+  front: boolean;
+}
+const openEdits = new Map<string, OpenAnnotateEdit[]>();
 
-/** A saved note is open to be changed, and `read` says what stands in it. Returns what to call once it is closed. */
-export function openAnnotateEdit(noteId: string, read: () => AnnotateEdit | null): () => void {
-  openEdits.set(noteId, read);
+/** A saved note is open to be changed. Returns what to call once it is closed. */
+export function openAnnotateEdit(noteId: string, open: OpenAnnotateEdit): () => void {
+  openEdits.set(noteId, [open, ...(openEdits.get(noteId) ?? [])]);
   return () => {
-    if (openEdits.get(noteId) === read) openEdits.delete(noteId);
+    const others = (openEdits.get(noteId) ?? []).filter((entry) => entry !== open);
+    if (others.length > 0) openEdits.set(noteId, others);
+    else openEdits.delete(noteId);
   };
 }
 
