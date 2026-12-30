@@ -330,6 +330,8 @@ export class HostTerminals {
     pty.onExit(code => {
       const { started } = session;
       session.gone = true;
+      // Nobody could see or stop what it left running. One that was shown is its person's once the command is over.
+      if (started && (started.hidden || !started.command.end)) try { pty.force?.(); } catch { /* it is over */ }
       if (started && session.ready && this.sessions.get(terminalId) === session) {
         started.open = false;
         started.command.closed(code ?? null).forEach(take);

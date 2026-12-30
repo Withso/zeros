@@ -232,6 +232,17 @@ for (const shell of shells) {
       expect(slow).toMatchObject({ output: expect.stringContaining("cleaned\n"), exitCode: 130, killed: false });
     });
 
+    it.skipIf(fish)("leaves no program behind when it leaves for what the command wants done at its exit", async ({ expect }) => {
+      const server = `sh -c 'trap "" HUP; echo $$ >server; while :; do sleep 0.1; done' &\nwhile [ ! -s server ]; do sleep 0.1; done`;
+      for (const [command, output, exitCode] of [[`trap 'echo cleaned' EXIT; ${server}; echo did; (exit 3)`, "did\ncleaned\n", 3], [`trap 'echo cleaned; exit 5' EXIT; ${server}; echo did; exit 3`, "did\ncleaned\n", 5],
+        [`trap 'x=$(exit 1); kill -KILL $!; echo $?' EXIT; ${server}; echo did`, "did\n0\n", 0]] as const) {
+        const ended = await run(shell, command), id = Number(readFileSync(path.join(ended.folder, "server"), "utf8"));
+        const alive = () => { try { process.kill(id, 0); return true; } catch { return false; } }, left = alive();
+        if (left) process.kill(id, "SIGKILL");
+        expect({ command, ...ended, left }).toMatchObject({ command, output: expect.stringMatching(new RegExp(`${output}$`)), exitCode, left: false });
+      }
+    });
+
     it("is a terminal that closes without a word when the person leaves it", async ({ expect }) => {
       const own = "trap 'echo mine' EXIT\n";
       for (const folder of [home(), home({ ".bash_profile": own, ".zshrc": own }), home({ ".zshrc": "emulate sh\n" })]) {

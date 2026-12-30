@@ -77,31 +77,37 @@ const TERMINAL = "[ -t 0 ] && [ -t 1 ] && [ -t 2 ] || exec <>/dev/tty >&0 2>&0";
 /** Said last, whoever ends the command. Nothing of ours shows up in what \`set -x\` says. */
 const QUIET = (first: string) => `{ ${first}; builtin set +xv; } 2>/dev/null`;
 
-/** What the command wants done at the shell's exit is done at a real one, whose code is then the command's. `own`: that it set
- * something. `leave`: bash says a word when it leaves. Zsh would tell a function nothing about the shell's own, except for this
- * way to set it, which its subshells get as well. */
+/** What the command wants done at the shell's exit is done at a real one, whose code is then the command's. Whatever still runs in
+ * the terminal ends after that, as nobody could see or stop it any more. Once the shell is gone, macOS doesn't say what belonged
+ * to it. `own`: that the command set something. `leave`: bash says a word when it leaves. Zsh would tell a function nothing about
+ * the shell's own, except for this way to set it, which its subshells get as well. */
 const EXIT_TRAP = {
   bash: { set: (text: string) => `builtin trap ${shellQuote(text)} EXIT`, own: 'case $(builtin trap -p EXIT) in ""|*__zcmd_end*) false;; esac', gone: "builtin trap - EXIT",
-    leave: 'builtin eval "set -- $(builtin trap -p EXIT)"; exec 9>&2 2>/dev/null; builtin trap "exec 2>&9 9>&-; ( builtin exit $__zcmd_code ); $3" EXIT' },
+    leave: 'builtin eval "set -- $(builtin trap -p EXIT)"; exec 9>&2 2>/dev/null; builtin trap "exec 2>&9 9>&-; ( builtin exit $__zcmd_code ); $3\n__zcmd_programs" EXIT' },
   zsh: { set: (text: string) => `builtin trap - EXIT; () { setopt localoptions posixtraps; TRAPEXIT() { (( ZSH_SUBSHELL )) || { ${text}; }; }; }`, own: "(( ! ${+functions[TRAPEXIT]} ))", gone: "unfunction TRAPEXIT",
-    leave: "unsetopt checkjobs" },
+    leave: "unsetopt checkjobs monitor; typeset -ga zshexit_functions; zshexit_functions+=(__zcmd_programs)" },
 };
 
 /** For bash and zsh. `letGo`: what else the shell takes back at the end. `again`: the shell that follows one that the command
  * left. */
 const around = (trap: typeof EXIT_TRAP.bash, mark: (what: string) => string, letGo: string, again: string) => `
 __zcmd_flags=$-
+# Ends all others in this terminal.
+__zcmd_programs() {
+  { /bin/sh -c ${shellQuote(END_PROGRAMS)} || { for __zcmd_job in $(builtin jobs -p); do builtin kill -TERM -- "-$__zcmd_job"; done; builtin wait; }; } 2>/dev/null
+}
 __zcmd_end() {
   # Whoever stops it may still send the signal, which would end a shell that has no word for it.
   { builtin set +euxv; builtin trap : USR2; ${letGo}; } 2>/dev/null
   if [ "\${__zcmd_stop-}" ]; then
     __zcmd_code=130
     # A program that doesn't end keeps the end from being said, and is then ended with this shell.
-    { /bin/sh -c ${shellQuote(END_PROGRAMS)} || { for __zcmd_job in $(builtin jobs -p); do builtin kill -TERM -- "-$__zcmd_job"; done; builtin wait; }; } 2>/dev/null
+    __zcmd_programs
   fi
   if ${trap.own}; then
     [ -z "\${__zcmd_stop-}" ] || builtin trap "" INT
-    function exit { builtin exit "$@" 2>/dev/null; }
+    # One within that comes before what would follow. Zsh goes on to it all the same.
+    function exit { { __zcmd_last=$?; [ "\${BASH_SUBSHELL-1}" != 0 ] || __zcmd_programs; ( builtin exit $__zcmd_last ); } 2>/dev/null; builtin exit "$@" 2>/dev/null; }
     ${trap.leave}; builtin exit "$__zcmd_code"
   fi
   { ${trap.gone}; } 2>/dev/null
@@ -197,7 +203,7 @@ esac;;
 esac
 ${stopKey ? "[ $__zcmd_code != 148 ] || __zcmd_stop=1" : ""}
 __zcmd_end; __zcmd_unhook
-builtin unset -f exit \${!__zcmd_@} __zcmd_end __zcmd_again __zcmd_interrupted __zcmd_kind __zcmd_unhook; builtin unset \${!__zcmd_@}`;
+builtin unset -f exit \${!__zcmd_@} __zcmd_programs __zcmd_end __zcmd_again __zcmd_interrupted __zcmd_kind __zcmd_unhook; builtin unset \${!__zcmd_@}`;
   const own = { login: `# One that couldn't start as a login shell says that it is one.
 builtin shopt -q login_shell || shopt() { [ "$*" = "-q login_shell" ] || builtin shopt "$@"; }
 [ ! -r /etc/profile ] || . /etc/profile
