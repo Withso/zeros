@@ -14,6 +14,7 @@ import type { RendererContext } from "../features/agent/renderers/types";
 import { HtmlArtifactCard } from "../features/agent/renderers/visualization-card";
 import type { AgentToolMessage } from "../features/agent/use-agent-session";
 import { annotateScreenshot } from "../features/browser/annotate-notes-store";
+import { sanitizePickerSelection } from "../features/browser/picker-message-guard";
 import { setActiveBridge } from "../platform/bridge/active-bridge";
 import { setPrefs } from "../shared/theme/store";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
@@ -91,6 +92,8 @@ const harness = {
   write: async (path: string, content: string) => { files.set(path, content); await loadWorkspaceFileRead({ cwd: CWD, path, contentRevision: 0 }, { force: true }); },
   /** Whether the app has the picture of a part that a note names. */
   pictured: (item: string) => annotateScreenshot(item) !== undefined,
+  /** Whether what a page says of a click has the right shape. */
+  takes: (payload: unknown) => sanitizePickerSelection(payload, { origin: "null", viewport: { width: 800, height: 600 }, closedOff: true }) !== null,
   page: PAGE,
 };
 declare global {
