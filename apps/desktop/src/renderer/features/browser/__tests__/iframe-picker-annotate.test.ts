@@ -4,12 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ANNOTATE_PICK_COLORS } from "../../../../../shared/annotate-colors";
 import { PICKER_SCRIPT } from "../../../../../electron/iframe-picker-script";
+import { sanitizePickerSelection } from "../picker-message-guard";
 
 // jsdom has no layout: every test element gets an explicit viewport rect.
 const rects = new WeakMap<Element, DOMRect>();
 const realRect = Element.prototype.getBoundingClientRect;
 const realRects = Element.prototype.getClientRects;
 const realAttachShadow = Element.prototype.attachShadow;
+// It can't escape names either, and the picker leaves classes out of a place then.
+Object.assign(globalThis, { CSS: { escape: (name: string) => name.replace(/[^\w-]/g, "\\$&").replace(/^\d/, (digit) => `\\3${digit} `) } });
 let overlayRoot: ShadowRoot | null = null;
 let parent: { postMessage: ReturnType<typeof vi.fn> };
 
@@ -456,6 +459,43 @@ describe("Annotate Space and Escape", () => {
 });
 
 describe("Annotate page changes", () => {
+  it("marks what the app still holds from before the page loaded again, in its order and colours, and says what is gone", async () => {
+    const held = (selector: string, tag: string, text: string, colorIndex: number) =>
+      ({ selector, tag, text, colorIndex, click: { x: 51, y: 141 }, rect: { x: 1, y: 2, width: 3, height: 4 }, componentName: null, altKey: false, hasShadowRoot: false, href: "https://shop.example.test/login" });
+    click($("ul"));
+    fromParent("set-picks", { picks: [held("#gone", "h1", "Welcome", 3), held(".bz-in", "input", "", 1), held("form button", "button", "Continue", 0)] });
+    await flush();
+    expect(lastSent("picks-changed")).toMatchObject({ reason: "resolved", active: 2 });
+    expect(lastPicks().map((p) => [p.tag, p.colorIndex, p.missing])).toEqual([["h1", 3, true], ["input", 1, false], ["button", 0, false]]);
+    // The one that is there says where it is now; the one that is gone, where it was.
+    expect((lastPicks() as unknown as Array<{ rect: object }>).map(({ rect }) => rect)).toEqual([{ x: 1, y: 2, width: 3, height: 4 }, { x: 50, y: 140, width: 300, height: 32 }, { x: 50, y: 200, width: 120, height: 32 }]);
+    expect(visibleLayers("2")).toHaveLength(2);
+    // It comes later, for example with the page's own script.
+    const late = document.createElement("h1");
+    late.id = "gone";
+    setRect(late, 40, 20, 200, 40);
+    document.body.append(late);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(lastPicks().map((p) => p.missing)).toEqual([false, false, false]);
+    // The app knows what it takes back.
+    fromParent("remove-selection-at", { index: 0 });
+    click($("button"), { shiftKey: true });
+    await flush();
+    expect(lastPicks().map((p) => p.tag)).toEqual(["input"]);
+  });
+
+  it("marks nothing that it is given while it sleeps, or that names nothing", async () => {
+    fromParent("set-picks", { picks: [null, {}, { selector: 7 }] });
+    await flush();
+    expect([lastPicks(), visibleLayers("2")]).toEqual([[], []]);
+    fromParent("deactivate");
+    parent.postMessage.mockClear();
+    fromParent("set-picks", { picks: [{ selector: ".bz-in", tag: "input", click: { x: 1, y: 1 } }] });
+    fromParent("activate");
+    await flush();
+    expect([sent("picks-changed"), visibleLayers("2")]).toEqual([[], []]);
+  });
+
   it("follows a re-rendered element by selector and reports a gone one as missing", async () => {
     click($("button"));
     await flush();
@@ -477,16 +517,17 @@ describe("Annotate page changes", () => {
     expect(visibleLayers("2")).toHaveLength(0);
   });
 
-  it("finds a moved element by its text when the selector no longer matches", async () => {
+  it.each([["Continue", true], ["Continue to the address for the delivery", false]])("finds a moved element by its text when that names it: %s", async (words, missing) => {
+    $("button").textContent = words;
     click($("button"));
     await flush();
     const moved = document.createElement("button");
-    moved.textContent = "Continue";
+    moved.textContent = words;
     setRect(moved, 10, 400, 100, 30);
     $("button").remove();
     $("ul").before(moved);
     await vi.advanceTimersByTimeAsync(1200);
-    expect(lastPicks()).toEqual([expect.objectContaining({ missing: false, tag: "button" })]);
+    expect(lastPicks()).toEqual([expect.objectContaining({ missing, tag: "button" })]);
   });
 
   it("redraws picks when the page scrolls a nested container", async () => {
@@ -598,7 +639,7 @@ describe("Annotate parent controls", () => {
     expect(pinsDrawn[0].style.getPropertyValue("min-width")).toBe("20px");
     expect(pinsDrawn[1].style.getPropertyValue("top")).toBe("885px");
     expect(lastSent("pins-status").pins).toEqual([
-      { id: "n1", found: true }, { id: "n2", found: true }, { id: "n3", found: false },
+      { id: "n1", found: true, places: [expect.stringContaining("login")] }, { id: "n2", found: true, places: [] }, { id: "n3", found: false, places: [null] },
     ]);
 
     fromParent("highlight-pin", { id: "n1" });
@@ -618,8 +659,228 @@ describe("Annotate parent controls", () => {
     $("form").remove();
     await vi.advanceTimersByTimeAsync(1200);
     expect(lastSent("pins-status").pins).toEqual([
-      { id: "n1", found: false }, { id: "n2", found: true }, { id: "n3", found: false },
+      { id: "n1", found: false, places: [null] }, { id: "n2", found: true, places: [] }, { id: "n3", found: false, places: [null] },
     ]);
+  });
+});
+
+describe("Annotate finds a part again", () => {
+  const rows = (...names: string[]) =>
+    `<table>${names.map((name) => `<tr><td>${name}</td><td>${name.length * 100 + name.charCodeAt(0)}</td><td><a>Edit</a><a>Delete</a></td></tr>`).join("")}</table>`;
+  const cards = (...names: string[]) =>
+    names.map((name) => `<section><h2>${name}</h2><div><button>Buy</button><button>More</button></div></section>`).join("");
+  const list = (...names: string[]) => `<ul>${names.map((name) => `<li>${name}</li>`).join("")}</ul>`;
+  const images = (...names: string[]) => `<div>${names.map((name) => `<img src="${name}.png?v=1">`).join("")}</div>`;
+  const figures = (...names: string[]) => names.map((name) => `<figure><img src="${name}.png"><figcaption>${name}</figcaption></figure>`).join("");
+  /** A list of orders: what it is, and how it stands. */
+  const orders = (...list: Array<[string, string]>) => `<h2>Orders</h2><table>${list.map(([name, state]) => `<tr><td>${name}</td><td><span>${state}</span> <a>Edit</a></td></tr>`).join("")}</table>`;
+  const boxes = (...list: Array<[string, string]>) => `<div>${list.map(([name, state]) => `<div><div>${name}</div><div><b>${state}</b> <i>since Monday</i></div></div>`).join("")}</div>`;
+  const steps = (...names: string[]) => names.map((name, i) => `<section id="step-${i + 1}"><h3>${name}</h3><p>About ${name}</p></section>`).join("");
+  const entries = (...states: string[]) => `<dl>${states.map((state, i) => `<dt>${["Rye", "Oat", "Spelt"][i]}</dt><dd><b>${state}</b> <a>Edit</a></dd>`).join("")}</dl>`;
+  /** A page made of plain boxes: a bar, the headline with two links, and the end of the page. */
+  const landing = (headline: string) =>
+    `<div><b>Bakery</b><a>Contact</a></div><div><h1>${headline}</h1><p>Baked at night</p><p><a>Get started</a><a>Sign in</a></p></div><div><i>Imprint</i><a>Contact</a></div>`;
+  /** The same button in the bar and under the headline. */
+  const twice = (look: string, before = "", headline = "Fresh bread", box = "hero") =>
+    `<nav class="bar"><b>Bakery</b><a class="btn">Get started</a></nav>${before}<section class="${box}"><h1>${headline}</h1><a class="${look}">Get started</a><a class="btn">Sign in</a></section>`;
+  const LONG = "Our bread sells best early on Saturday";
+  const many = (...first: string[]) => list(...first, ...Array.from({ length: 2_100 }, (_, i) => `Item ${i}`));
+
+  // What the page was, the part that was clicked, what the page is now, and where that part is now. Null: it is gone.
+  const cases: Array<[string, string, string, string, string | null]> = [
+    ["stays on a page that did not change", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td"],
+    ["moves with its row when one is added before", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Baguette", "Sourdough", "Croissant"), "tr:nth-of-type(3) td"],
+    ["is gone with its row", rows("Sourdough", "Croissant", "Lemon cake"), "tr:nth-of-type(2) td", rows("Sourdough", "Lemon cake"), null],
+    ["is gone when the words of a row changed, which may be another one", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) td", rows("Sourdough", "Brioche"), null],
+    ["stays on the only word like it when other words of its row changed", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>5</i></p>", "p:nth-of-type(2) b", "<p><b>Rye</b> <i>4</i></p><p><b>Oat</b> <i>6</i></p>", "p:nth-of-type(2) b"],
+    ["is gone when the only word like it stands in another row", orders(["Rye", "Open"], ["Lemon cake", "Late"], ["Oat", "Open"]), "tr:nth-of-type(2) span", orders(["Rye", "Open"], ["Lemon cake", "Open"], ["Oat", "Late"]), null],
+    ["stays at its place, also when another row took that place and the only word like it, which looks the same", orders(["Rye", "Open"], ["Lemon cake", "Late"], ["Oat", "Open"]), "tr:nth-of-type(2) span", orders(["Rye", "Open"], ["Oat", "Late"]), "tr:nth-of-type(2) span"],
+    ["is gone when a phrase that only its row had stands in another", orders(["Rye", "Open"], ["Oat", "Waiting for delivery"]), "tr:nth-of-type(2) span", orders(["Rye", "Waiting for delivery"], ["Oat", "Open"]), null],
+    ["is gone when another row, made of plain boxes, says the same with the same words beside it", boxes(["Rye", "Open"], ["Oat", "Late"], ["Spelt", "Open"]), "body > div > div:nth-of-type(2) b", boxes(["Rye", "Late"], ["Oat", "Open"], ["Spelt", "Open"]), null],
+    ["moves with its row when the only word like it moved along", orders(["Rye", "Open"], ["Lemon cake", "Late"]), "tr:nth-of-type(2) span", orders(["Spelt", "Open"], ["Rye", "Open"], ["Lemon cake", "Late"]), "tr:nth-of-type(3) span"],
+    ["moves when its words name it by themselves", `<p>Rye</p><p>${LONG}</p>`, "p:nth-of-type(2)", `<p>Spelt</p><p>Rye</p><p>${LONG}</p>`, "p:nth-of-type(3)"],
+    ["stays on the only button like it when everything around it is new", "<h1>Sales</h1><p>Bread</p><table><tr><td>Rye</td></tr></table><p><button>Order flour</button></p>", "button", "<h1>Sales, week 12</h1><p>Cakes</p><p><button>Order flour</button></p>", "button"],
+    ["stays on a link of a page whose headline changed", landing("Fresh bread"), "p:nth-of-type(2) a:nth-of-type(2)", landing("Fresh bread, every day"), "p:nth-of-type(2) a:nth-of-type(2)"],
+    ["stays on a link that is at the top and at the bottom of a page whose headline changed", landing("Fresh bread"), "div:nth-of-type(1) a", landing("Fresh bread, every day"), "div:nth-of-type(1) a"],
+    ["is gone when the same words are elsewhere, and other words of its own box changed", "<div><b>Bakery</b><a>Order</a></div><div><h1>Fresh bread</h1><a>Order</a></div>", "div:nth-of-type(2) a", "<div><b>Bakery</b><a>Order</a></div><div><h1>Cakes</h1><a>Order</a></div>", null],
+    ["is gone when the only word like it is there twice", "<p>Rye</p><p><b>Late</b></p><p>Oat</p>", "b", "<p>Rye</p><p><b>Late</b></p><p>Oat <b>Late</b></p>", null],
+    ["stays on the only picture like it when the words around it are new", `<p>Rye</p>${images("bread", "cakes")}`, "img:nth-of-type(2)", `<p>Oat</p>${images("bread", "cakes")}`, "img:nth-of-type(2)"],
+    ["is gone with its numbered step, when the next one takes its number", steps("Mix", "Knead", "Bake"), "#step-2 h3", steps("Mix", "Bake"), null],
+    ["is gone as a numbered step, when the next one takes its number", steps("Mix", "Knead", "Bake"), "#step-2", steps("Mix", "Bake"), null],
+    ["moves with its step to another number", steps("Mix", "Knead"), "#step-2 h3", steps("Weigh", "Mix", "Knead"), "#step-3 h3"],
+    ["stays in the bar when the same words are elsewhere, and the rest of the page changed", "<nav><a>Home</a><a>Shop</a></nav><p>Rye <a>Shop</a></p>", "nav a:nth-of-type(2)", "<nav><a>Home</a><a>Shop</a></nav><p>Oat</p><p>Rye <a>Shop</a></p>", "nav a:nth-of-type(2)"],
+    ["is gone when the word beside it went to another entry, whose name stands outside", entries("Late", "Open"), "dd a", entries("Open", "Late"), null],
+    ["is gone when the word beside it went to another entry, and each looks its own way", "<h3>Rye</h3><p><b>Late</b> <a>Edit</a></p><h3>Oat</h3><p>Open <a>Edit</a></p>", "a", "<h3>Rye</h3><p>Open <a>Edit</a></p><h3>Oat</h3><p><b>Late</b> <a>Edit</a></p>", null],
+    ["moves with its card when every card has the same button", cards("Bread", "Cakes"), "section:nth-of-type(2) button", cards("Offers", "Bread", "Cakes"), "section:nth-of-type(3) button"],
+    ["is gone with its card when every card has the same button", cards("Bread", "Cakes", "Drinks"), "section:nth-of-type(2) button", cards("Bread", "Drinks"), null],
+    ["is gone with its card when one card is left", cards("Bread", "Cakes"), "section:nth-of-type(1) button", cards("Cakes"), null],
+    ["is gone when a second card with the same button comes before it", cards("Cakes"), "button", cards("Bread", "Cakes"), null],
+    ["is gone with its card, though each card has one heading", cards("Bread", "Cakes", "Drinks"), "section:nth-of-type(2) h2", cards("Bread", "Drinks"), null],
+    ["moves with its row when every row has the same links", rows("Sourdough", "Croissant"), "tr:nth-of-type(2) a:nth-of-type(2)", rows("Baguette", "Sourdough", "Croissant"), "tr:nth-of-type(3) a:nth-of-type(2)"],
+    ["stays where the same words are twice in one list", list("Milk", "Milk"), "li:nth-of-type(2)", list("Milk", "Milk"), "li:nth-of-type(2)"],
+    ["is gone when nobody can say which of two it was", list("Milk", "Milk"), "li:nth-of-type(2)", list("Egg", "Milk", "Milk"), null],
+    ["is gone from its list when another list has the same words", list("Milk", "Egg") + list("Milk", "Salt"), "ul:nth-of-type(1) li", list("Egg") + list("Milk", "Salt"), null],
+    ["stays on a picture without words", images("bread", "cakes"), "img:nth-of-type(2)", images("bread", "cakes"), "img:nth-of-type(2)"],
+    ["moves with a picture that has words beside it", figures("bread", "cakes"), "figure:nth-of-type(2) img", figures("offers", "bread", "cakes"), "figure:nth-of-type(3) img"],
+    ["is gone with a picture when nothing beside it tells which one it was", images("open", "late", "open"), "img:nth-of-type(2)", images("open", "open", "late"), null],
+    ["is gone with a picture without words", images("bread", "cakes", "drinks"), "img:nth-of-type(2)", images("bread", "drinks"), null],
+    ["stays on a heading that was only reworded", "<main><h1>Bakery</h1><p>Open</p></main>", "h1", "<main><h1>Our bakery</h1><p>Open</p></main>", "h1"],
+    ["stays on a part with an id that was only reworded", '<ul><li>Rye</li><li id="oat">Oat</li></ul>', "#oat", '<ul><li>Spelt</li><li>Rye</li><li id="oat">Oat bread</li></ul>', "#oat"],
+    ["stays on a part that got a class and a box around it", "<p>Rye</p><p>Oat</p>", "p:nth-of-type(2)", '<p>Rye</p><div><p class="red">Oat</p></div>', "p.red"],
+    ["stays when only its class changed, though the same words are elsewhere", twice("btn"), "section a", twice("lg:red"), "section a"],
+    ["stays when only the class of its box changed", twice("btn"), "section a", twice("btn", "", "Fresh bread", "wide"), "section a"],
+    ["is gone when it has another class and stands elsewhere", twice("btn"), "section a", twice("red", "<section><p>Offers</p></section>"), null],
+    ["is gone when it has another class and other words around it", twice("btn"), "section a", twice("red", "", "Cakes"), null],
+    ["is gone when a part with another class and the same words took the place of its row", rows("Rye", "Oat").replace(/<a>/g, '<a class="btn">'), "tr:nth-of-type(2) a", rows("Rye", "Spelt"), null],
+    ["is gone when its class changed and the only box around it is one of two now", '<div class="hero"><h1>Bread</h1><a class="btn">Order</a></div><p><a>Order</a></p>', "a", '<div class="hero"><h1>Bread</h1></div><div class="hero"><h1>Bread</h1><a class="red">Order</a></div><p><a>Order</a></p>', null],
+    ["stays on words with a sign that the app does not keep", "<p>Rye</p><p>Oat\u0007bread</p>", "p:nth-of-type(2)", "<p>Rye</p><p>Oat\u0007bread</p>", "p:nth-of-type(2)"],
+    ["moves with its row in a form whose fields carry the names of its own parts", `<form><input name="parentElement"><input name="contains">${rows("Rye", "Oat")}</form>`, "tr:nth-of-type(2) a", `<form><input name="parentElement"><input name="contains">${rows("Spelt", "Rye", "Oat")}</form>`, "tr:nth-of-type(3) a"],
+    ["is gone when the page changed only far below its first words", `<p>${LONG}, ${LONG}, ${LONG}, ${LONG}</p><b>Late</b><i>Rye</i>`, "b", `<p>${LONG}, ${LONG}, ${LONG}, ${LONG}</p><b>Open</b><b>Late</b><i>Rye</i>`, null],
+    ["stays on a page that is too large to compare", many("Rye", "Oat"), "li:nth-of-type(2)", many("Rye", "Oat"), "li:nth-of-type(2)"],
+    ["is gone from a page that is too large to compare", many("Rye", "Oat"), "li:nth-of-type(2)", many("Spelt", "Rye", "Oat"), null],
+  ];
+
+  function show(markup: string) {
+    html(markup);
+    document.querySelectorAll("body *").forEach((el, i) => setRect(el, 20, 40 + i * 20, 100, 16));
+  }
+
+  // As the app holds it: past its guard.
+  async function pickIn(markup: string, selector: string) {
+    show(markup);
+    await flush();
+    click($(selector));
+    await flush();
+    const viewport = { width: 100_000, height: 100_000 };
+    const pick = sanitizePickerSelection(lastPicks()[0], { origin: location.origin, viewport });
+    parent.postMessage.mockClear();
+    return pick!;
+  }
+
+  it.each(cases)("a note that is open %s", async (_name, before, selector, after, now) => {
+    const pick = await pickIn(before, selector);
+    fromParent("deactivate");
+    show(after);
+    fromParent("activate");
+    fromParent("set-picks", { picks: [pick] });
+    await flush();
+    const [found] = lastPicks() as unknown as Array<{ missing: boolean; text?: string; rect: { y: number } }>;
+    if (now) expect([found.missing, found.rect.y, found.text]).toEqual([false, rects.get($(now))!.y, $(now).textContent!.replace("\u0007", " ")]);
+    else expect([found.missing, found.rect, found.text ?? ""]).toEqual([true, pick.rect, pick.text ?? ""]);
+  });
+
+  it.each(cases)("a note on a page that draws itself again %s", async (_name, before, selector, after, now) => {
+    await pickIn(before, selector);
+    show(after);
+    await flush();
+    const [found] = lastPicks() as unknown as Array<{ missing: boolean; rect: { y: number } }>;
+    expect([found.missing, ...(now ? [found.rect.y] : [])]).toEqual([!now, ...(now ? [rects.get($(now))!.y] : [])]);
+  });
+
+  it.each(cases)("a saved note %s", async (_name, before, selector, after, now) => {
+    const { tag, text = "", around, ...pick } = await pickIn(before, selector);
+    fromParent("deactivate");
+    show(after);
+    fromParent("activate");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector: pick.selector, tag, text, around }] }] });
+    await flush();
+    const [status] = lastSent("pins-status").pins as Array<{ id: string; found: boolean; places: Array<string | null> }>;
+    expect([status.id, status.found, status.places.map((place) => place && document.querySelector(place))]).toEqual(["n1", now !== null, [now && $(now)]]);
+    expect(visibleLayers("6").map((pin) => pin.style.getPropertyValue("top"))).toEqual(now ? [`${rects.get($(now))!.y - 15}px`] : []);
+  });
+
+  it("says where a part stands after the page put something before it, also without drawing it again", async () => {
+    const { tag, text = "", around, selector } = await pickIn(cards("Bread", "Cakes"), "section:nth-of-type(2) button");
+    fromParent("set-pins", { pins: [
+      { id: "n1", number: 1, targets: [{ selector, tag, text, around }] },
+      { id: "open", number: 2, quiet: true, targets: [{ selector, tag, text, around }, { selector: "td", tag: "td", text: "Gone", around: "|" }] },
+    ] });
+    await flush();
+    const places = () => (lastSent("pins-status").pins as Array<{ places: Array<string | null> }>).map((pin) => pin.places.map((place) => place && document.querySelector(place)));
+    const button = $("section:nth-of-type(2) button");
+    expect([places(), visibleLayers("6")]).toEqual([[[button], [button, null]], [expect.anything()]]);
+    document.body.insertAdjacentHTML("afterbegin", cards("Offers"));
+    await flush();
+    expect(places()).toEqual([[button], [button, null]]);
+    // The note that is open hears it, too, and nothing when only a class changed.
+    expect([lastSent("picks-changed").reason, document.querySelector(lastPicks()[0].selector)]).toEqual(["resolved", button]);
+    parent.postMessage.mockClear();
+    button.className = "busy";
+    $("section:nth-of-type(3)").className = "busy";
+    await flush();
+    expect(sent("picks-changed")).toEqual([]);
+  });
+
+  it("looks for a part again where it stood last, when the page moved it before", async () => {
+    const page = (...before: string[]) => `<h1>Sales</h1>${before.map((text) => `<p>${text}</p>`).join("")}<p><button>Order flour</button></p>`;
+    const { tag, text = "", around, selector } = await pickIn(page("Bread"), "button");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector, tag, text, around }] }] });
+    await flush();
+    $("h1").insertAdjacentHTML("afterend", "<p>Rolls</p>");
+    await flush();
+    show(page("Cakes", "Tarts"));
+    await vi.advanceTimersByTimeAsync(1200);
+    expect((lastSent("pins-status").pins as Array<{ found: boolean }>).map(({ found }) => found)).toEqual([true]);
+  });
+
+  it("rests while nobody sees the page: it measures nothing of its own accord, and still says what stands elsewhere", async () => {
+    const { tag, text = "", around, selector } = await pickIn("<h1>Sales</h1><button>Order flour</button>", "button");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector, tag, text, around }] }] });
+    await vi.advanceTimersByTimeAsync(1200);
+    let measured = 0;
+    const counted = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () { measured += 1; return counted.call(this); };
+    const during = async (ms: number) => { measured = 0; await vi.advanceTimersByTimeAsync(ms); return measured; };
+    expect(await during(2_000)).toBeGreaterThan(0);
+    fromParent("rest", { on: true });
+    expect(await during(5_000)).toBe(0);
+    $("h1").insertAdjacentHTML("afterend", "<button>Order salt</button>");
+    await flush();
+    expect(lastSent("pins-status")).toMatchObject({ page: location.href, pins: [{ id: "n1", found: true, places: [expect.stringMatching(/nth-of-type\(2\)$/)] }] });
+    fromParent("rest", { on: false });
+    expect(await during(100)).toBeGreaterThan(0);
+    // Annotate that starts anew looks again, whatever was said before.
+    fromParent("rest", { on: true });
+    fromParent("deactivate");
+    fromParent("activate");
+    fromParent("set-pins", { pins: [{ id: "n1", number: 1, targets: [{ selector: "h1", tag: "h1", text: "Sales" }] }] });
+    await flush();
+    expect(await during(2_000)).toBeGreaterThan(0);
+  });
+
+  it("says once more where its picks stand when somebody sees the page again, because nobody heard it before", async () => {
+    await pickIn(cards("Bread", "Cakes"), "section:nth-of-type(2) button");
+    fromParent("rest", { on: true });
+    $("section").insertAdjacentHTML("beforebegin", "<section><h2>Offers</h2></section>");
+    await flush();
+    const [heard, place] = [sent("picks-changed").length, lastPicks()[0]!.selector];
+    expect(place).toContain("section:nth-of-type(3)");
+    fromParent("rest", { on: false });
+    await flush();
+    expect([sent("picks-changed").length, lastSent("picks-changed").reason, lastPicks().map(({ selector }) => selector)]).toEqual([heard + 1, "resolved", [place]]);
+    // Nothing is picked, so there is nothing to say.
+    fromParent("clear-selections");
+    fromParent("rest", { on: true });
+    fromParent("rest", { on: false });
+    await flush();
+    expect(sent("picks-changed")).toHaveLength(heard + 1);
+  });
+
+  it("a note saved by an earlier version stays by its place and words, or by its words alone", async () => {
+    show(rows("Baguette", "Sourdough", "Croissant", LONG) + images("bread"));
+    const target = (selector: string, tag: string, text: string) => ({ selector, tag, text });
+    const targets = [
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Baguette"),
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", LONG),
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Croissant"),
+      target("tr:nth-of-type(1) > td:nth-of-type(1)", "td", "Brioche"),
+      target("tr:nth-of-type(2) > td:nth-of-type(3) > a:nth-of-type(1)", "a", "Edit"),
+      target("tr:nth-of-type(9) > td:nth-of-type(3) > a:nth-of-type(1)", "a", "Edit"),
+      target("img", "img", ""),
+    ];
+    fromParent("set-pins", { pins: targets.map((one, i) => ({ id: `n${i}`, number: i + 1, targets: [one] })) });
+    await flush();
+    expect((lastSent("pins-status").pins as Array<{ found: boolean }>).map(({ found }) => found)).toEqual([true, true, false, false, true, false, true]);
   });
 });
 
@@ -952,7 +1213,7 @@ describe("Annotate regions", () => {
     });
 
     it("gives a pin its press where it stood", async () => {
-      fromParent("set-pins", { pins: [{ id: "note-1", number: 1, targets: [{ selector: "button", tag: "button", text: "" }] }] });
+      fromParent("set-pins", { pins: [{ id: "note-1", number: 1, targets: [{ selector: "button", tag: "button", text: "Continue" }] }] });
       await flush();
       const host = overlayRoot!.host, pin = layers().find((layer) => layer.textContent === "1")!;
       Object.defineProperty(overlayRoot!, "elementFromPoint", at(() => own));
@@ -975,7 +1236,7 @@ describe("Annotate regions", () => {
       // While they are in the picture nothing may be cut from that, and its number isn't told.
       await stand(9, false);
       expect([await press($("button"), { still: 9 }), lastSent("single-selected").still]).toEqual([true, undefined]);
-      fromParent("set-pins", { pins: [{ id: "note-1", number: 1, targets: [{ selector: "button", tag: "button", text: "" }] }] });
+      fromParent("set-pins", { pins: [{ id: "note-1", number: 1, targets: [{ selector: "button", tag: "button", text: "Continue" }] }] });
       click($("input"));
       await flush();
       const shows = () => (overlayRoot!.host as HTMLElement).style.getPropertyValue("opacity") || "1";

@@ -107,6 +107,58 @@ it("reports suppression for every kind when a chat is on screen in the focused w
   notify.dispose();
 });
 
+it.each(["finished", "failed"])("keeps each person's %s alert independent of nearby helper alerts", async kind => {
+  vi.useFakeTimers();
+  const notify = installNotifyUser();
+  const send = (chatId: string, agentStarted?: boolean) =>
+    invoke("notify_user_agent", { chatId, workspaceName: "Worktree", kind, agentStarted });
+  try {
+    await send("first");
+    await send("helper", true);
+    vi.advanceTimersByTime(2_000);
+    await send("second", false);
+    await send("another-helper", true);
+    await send("third");
+    expect(h.open.map(n => n.id)).toEqual(["local:first", "local:helper", "local:second", "local:third"]);
+  } finally { notify.dispose(); vi.useRealTimers(); }
+});
+
+it("groups simultaneous Local helper finishes after focus checks, leaving the first eligible chat clickable", async () => {
+  vi.useFakeTimers();
+  const notify = installNotifyUser();
+  const send = (chatId: string) => invoke("notify_user_agent", { chatId, workspaceName: "Worktree", kind: "finished", agentStarted: true });
+  try {
+    h.focused = true;
+    invoke("notify_user_view", { chats: ["local:visible"] });
+    await Promise.all(["visible", "first", "second"].map(send));
+    vi.advanceTimersByTime(2_000);
+    await send("third");
+    expect(h.open.map(n => n.id)).toEqual(["local:first"]);
+    h.window = null;
+    h.open[0]!.click!();
+    expect(takeOpen()).toEqual({ chatId: "first" });
+    vi.advanceTimersByTime(2_000);
+    await send("later");
+    expect(h.open).toHaveLength(2);
+  } finally { notify.dispose(); vi.useRealTimers(); }
+});
+
+it("groups followed questions separately from finishes and ordinary approvals, resetting on account switch", async () => {
+  const notify = installNotifyUser();
+  const ask = (chatId: string) => invoke("notify_user_agent", { chatId, workspaceName: "Worktree", kind: "answer", agentStarted: true, followedQuestion: true });
+  try {
+    await ask("one");
+    await ask("two");
+    await invoke("notify_user_agent", { chatId: "personal", workspaceName: "Worktree", kind: "answer", followedQuestion: true });
+    await invoke("notify_user_agent", { chatId: "three", workspaceName: "Worktree", kind: "approval" });
+    await invoke("notify_user_agent", { chatId: "four", workspaceName: "Worktree", kind: "finished" });
+    expect(h.open.map(n => n.id)).toEqual(["local:one", "local:personal", "local:three", "local:four"]);
+    sessionChanged("next");
+    await ask("five");
+    expect(h.open.at(-1)?.id).toBe("local:five");
+  } finally { notify.dispose(); }
+});
+
 it("names the chat in fixed text and replaces the previous alert's click target by chat key", async () => {
   const notify = installNotifyUser();
   const send = (kind: string, chatTitle?: string) => invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", ...(chatTitle === undefined ? {} : { chatTitle }), kind });
@@ -117,13 +169,13 @@ it("names the chat in fixed text and replaces the previous alert's click target 
   // Untitled chats keep today's text.
   send("finished", "New chat");
   await vi.waitFor(() => expect(h.open).toHaveLength(3));
-  send("finished");
+  send("failed");
   await vi.waitFor(() => expect(h.open).toHaveLength(4));
   expect(h.open).toMatchObject([
     { title: "Zeros · Worktree", body: "Fix login · Needs your approval", id: "local:local-chat", groupId: "local:local-chat", closed: true },
     { title: "Zeros · Worktree", body: "Fix login · Agent finished", id: "local:local-chat", groupId: "local:local-chat", closed: true },
     { title: "Zeros · Worktree", body: "Agent finished", closed: true },
-    { title: "Zeros · Worktree", body: "Agent finished", closed: false },
+    { title: "Zeros · Worktree", body: "Agent failed", closed: false },
   ]);
   notify.dispose();
 });
@@ -299,6 +351,57 @@ it("accepts only bounded Local notices with a known kind and a turn", () => {
   expect(isLocalAgentNotice(local)).toBe(true);
   for (const change of [{ type: "other" }, { kind: "other" }, { chatId: "" }, { turnId: 1 }, { subject: undefined }, { chatTitle: "x".repeat(4097) }])
     expect(isLocalAgentNotice({ ...local, ...change })).toBe(false);
+});
+
+it("shows separate closed-window alerts for personal chats finishing together", async () => {
+  const notify = installNotifyUser();
+  try {
+    notify.localAgent(local);
+    notify.localAgent({ ...local, chatId: "other", turnId: "two" });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.open.map(n => n.id)).toEqual(["local:chat", "local:other"]);
+  } finally { notify.dispose(); }
+});
+
+it("groups closed-window helper finishes, keeps the first click and remembers the other turn after reopen", async () => {
+  const notify = installNotifyUser();
+  try {
+    const other = { ...local, chatId: "other", turnId: "two", agentStarted: true } as const;
+    notify.localAgent({ ...local, agentStarted: true });
+    notify.localAgent(other);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.open.map(n => n.id)).toEqual(["local:chat"]);
+    h.open[0]!.click!();
+    expect(takeOpen()).toEqual({ chatId: "chat" });
+    expect(await invoke("notify_user_agent", other)).toBe(false);
+  } finally { notify.dispose(); }
+});
+
+it("groups closed-window followed questions without hiding other questions or approvals", async () => {
+  const notify = installNotifyUser();
+  try {
+    for (const chatId of ["one", "two"]) {
+      notify.localAgent({ ...local, chatId, kind: "answer", agentStarted: true, followedQuestion: true });
+      notify.localAgent({ ...local, chatId: "ask-" + chatId, kind: "answer" });
+      notify.localAgent({ ...local, chatId: "approve-" + chatId, kind: "approval" });
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.open.map(n => n.id)).toEqual(["local:one", "local:ask-one", "local:approve-one", "local:ask-two", "local:approve-two"]);
+  } finally { notify.dispose(); }
+});
+
+it("names a closed-window failure once, even if the window reopens during the permission check", async () => {
+  const notify = installNotifyUser();
+  try {
+    const failed = { ...local, kind: "failed" } as const;
+    notify.localAgent(failed);
+    await invoke("notify_user_agent", failed);
+    expect(h.open.map(n => n.body)).toEqual(["Fix login · Agent failed"]);
+    h.window = null;
+    notify.localAgent(failed);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(h.open).toHaveLength(1);
+  } finally { notify.dispose(); }
 });
 
 it("hands a closed-window click back once and shares Local turns in both directions", async () => {

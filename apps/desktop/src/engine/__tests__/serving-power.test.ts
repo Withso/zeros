@@ -18,6 +18,7 @@ interface Internals {
   sessionChat: Map<string, string>;
   sessionLoadResponses: Map<string, unknown>;
   pendingPermissionRequests: Map<string, unknown>;
+  pendingQuestionRequests: Map<string, unknown>;
   enterPrompt(prompt: object): void;
   exitPrompt(prompt: object): void;
   clearBusy(): void;
@@ -163,6 +164,29 @@ it("stays released once the engine ends", async () => {
   expect([held, taken]).toEqual([0, 1]);
 });
 
+it.each(["approval", "question", "idle parent"])("counts a parked %s for quit without keeping the Mac awake", parked => {
+  const frames: Record<string, unknown>[] = [];
+  const desktop = endpoint.attach(line => { frames.push(JSON.parse(line)); }, {});
+  const prompt = turn(), { sessionId } = prompt;
+  engine.sessionAgent.set(sessionId, "claude");
+  engine.enterPrompt(prompt);
+  expect(frames.at(-1)).toMatchObject({ workingAgents: 1, needsKeepAwake: true });
+  if (parked === "approval") engine.pendingPermissionRequests.set("p", { request: { sessionId } });
+  if (parked === "question") engine.pendingQuestionRequests.set("q", { request: { sessionId, blocking: true } });
+  const activity = { state: parked === "idle parent" ? "idle" : "running" };
+  engine.sessionLoadResponses.set(sessionId, { backgroundTasks: { tasks: [], activity } });
+  vi.advanceTimersByTime(3_000);
+  expect(frames.at(-1)).toMatchObject({ workingAgents: 1, needsKeepAwake: false });
+  const other = turn();
+  engine.enterPrompt(other);
+  expect(frames.at(-1)).toMatchObject({ workingAgents: 2, needsKeepAwake: true });
+  engine.exitPrompt(other);
+  engine.sessionLoadResponses.set(sessionId, { backgroundTasks: { tasks: [{}], activity } });
+  vi.advanceTimersByTime(3_000);
+  expect(frames.at(-1)).toMatchObject({ workingAgents: 1, needsKeepAwake: true });
+  desktop.detach();
+});
+
 it("counts overlapping work once per chat, excluding retained idle sessions from the quit count", () => {
   const frames: Record<string, unknown>[] = [];
   const desktop = endpoint.attach(line => { frames.push(JSON.parse(line)); }, {});
@@ -183,7 +207,7 @@ it("counts overlapping work once per chat, excluding retained idle sessions from
   expect(frames.at(-1)).toMatchObject({ workingAgents: 2 });
   engine.pendingPermissionRequests.clear();
   engine.exitPrompt(prompt);
-  expect(frames.at(-1)).toMatchObject({ activeTurns: 1, workingAgents: 0 });
+  expect(frames.at(-1)).toMatchObject({ activeTurns: 1, workingAgents: 0, needsKeepAwake: false });
   for (const backgroundTasks of [{ tasks: [{}] }, { tasks: [], waiting: true }, { tasks: [], activity: { state: "requires_action" } }]) {
     engine.sessionLoadResponses.set(prompt.sessionId, { backgroundTasks });
     engine.activityHeartbeat.refresh();

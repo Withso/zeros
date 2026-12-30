@@ -305,6 +305,8 @@ const BG3_SURFACE_FILES = new Set([
   "apps/desktop/src/renderer/features/design-workspace/design-frame-lint-badge.tsx",
   // Toolbar size="inline": the 24px group that floats over content (P12).
   "apps/desktop/src/renderer/shared/ui/primitives/toolbar.tsx",
+  // The address of a pointed-at link floats over a terminal's text.
+  "apps/desktop/src/renderer/shell/terminal/link-destination.tsx",
 ]);
 
 // bg3 as a RAW CSS background fill. BG3_FILL_RE above is Tailwind-class-based

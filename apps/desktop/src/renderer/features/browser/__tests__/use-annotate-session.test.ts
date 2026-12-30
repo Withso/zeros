@@ -12,10 +12,13 @@ import {
 } from "../../agent/composer-file-attachment-delivery";
 import {
   ANNOTATE_NOTES_MAX,
+  ANNOTATE_STORAGE_KEY,
   addAnnotateNote,
   annotateDraftFor,
   annotateNotesFor,
+  parseAnnotateStorage,
   resetAnnotateNotesForTesting,
+  setAnnotateDraft,
   setAnnotateMultiEdit,
 } from "../annotate-notes-store";
 import { ANNOTATE_NOTE_ITEMS_MAX, ANNOTATE_NOTE_TEXT_MAX } from "../annotate-model";
@@ -61,6 +64,8 @@ let webview: AnnotateWebview;
 let pageUrl = PAGE;
 let annotating = true;
 let pageLoading = false;
+/** What the person types goes to the page. */
+let pageHasKeys = () => false;
 const SHOT = "data:image/png;base64,AAAA";
 let capture: () => Promise<RegionCaptureResult | null>;
 
@@ -75,6 +80,8 @@ function makeWebview(selectedElements: SelectedElement[], reason: PicksChangeRea
     }),
     clearSelectedElements: vi.fn(() => setPicks([], "clear")),
     removeSelectedElementAt: vi.fn(),
+    findPicks: vi.fn(),
+    pageHasKeys: () => pageHasKeys(),
     movePick: vi.fn(),
     holdSpace: vi.fn(),
     lightPick: vi.fn(),
@@ -176,6 +183,7 @@ beforeEach(() => {
   resetBrowserNoticesForTests();
   clearPendingFileDeliveriesForTesting();
   pageLoading = false;
+  pageHasKeys = () => false;
   capture = async () => ({
     screenshot: SHOT,
     box: { x: 20, y: 30, width: 100, height: 60 },
@@ -290,6 +298,175 @@ describe("Annotate session", () => {
     expect(words()).toEqual(["Twice as large. First"]);
   });
 
+  describe("whose page changed since", () => {
+    const part = (id: string, selector: string, text: string) => ({ kind: "element" as const, id, colorIndex: 0, selector, tag: "button", componentName: null, text, hasShadowRoot: false, href: PAGE, rect: { x: 0, y: 0, width: 9, height: 9 } });
+    const save = (...items: ReturnType<typeof part>[]) => {
+      const saved = addAnnotateNote(SCOPE, { pageUrl: PAGE, segments: [{ type: "text", text: "Red " }, ...items.map(({ id }) => ({ type: "item" as const, itemId: id }))], items });
+      draw();
+      return saved.ok ? saved.note : null!;
+    };
+    const says = (id: string, places: Array<string | null>) => { act(() => session.onPinsStatus([{ id, found: places.some(Boolean), places }])); draw(); };
+    const lines = (text: string) => text.split("\n").filter((line) => /selector|text:|note:/.test(line)).map((line) => line.trim());
+    /** What the open note asks under. */
+    const open = () => vi.mocked(webview.setPins).mock.calls.at(-1)![0].at(-1)!.id;
+
+    it("sends each part's place as it was found last, and no place for one that is gone", async () => {
+      const note = save(part("a", "li:nth-of-type(2) > button", "Buy"), part("b", "h2", "Cakes"));
+      says(note.id, ["li:nth-of-type(3) > button", null]);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["selector: li:nth-of-type(3) > button", "text: Buy", "text: Cakes", "note: no longer on the page"]);
+    });
+
+    it("names the place again once the part is back, and keeps what it knows for the next window", async () => {
+      const note = save(part("a", "h2", "Cakes"));
+      says(note.id, [null]);
+      expect(annotateNotesFor(SCOPE)[0].items[0]).toMatchObject({ selector: "h2", text: "Cakes", missing: true });
+      says(note.id, ["main > h2"]);
+      expect(annotateNotesFor(SCOPE)[0].items[0]).toEqual(part("a", "main > h2", "Cakes"));
+      const before = annotateNotesFor(SCOPE);
+      says(note.id, ["main > h2"]);
+      says(note.id, ["h1", "h2"]);
+      expect(annotateNotesFor(SCOPE)).toBe(before);
+    });
+
+    it("asks the page only when there is something new to ask", () => {
+      const news = () => vi.mocked(webview.setPins).mock.calls.filter(([, told]) => !told).length;
+      const note = save(part("a", "li:nth-of-type(2) > button", "Buy"));
+      const asked = news();
+      // It said this itself, and would answer for ever if two tabs with the page don't agree.
+      says(note.id, ["li:nth-of-type(3) > button"]);
+      expect([news(), vi.mocked(webview.setPins).mock.calls.at(-1)![0][0].targets[0].selector]).toEqual([asked, "li:nth-of-type(3) > button"]);
+      picksNow([{ ...pick("#h2", 0), text: "Cakes" }], "click");
+      type("Red ");
+      picksNow([{ ...pick("#h2", 0), text: "Cakes" }, { ...pick("#p", 1), text: "Fresh" }], "toggle");
+      // Each pick brings a webview of its own here.
+      expect(news()).toBe(0);
+      save(part("b", "li:nth-of-type(3) > button", "Buy"));
+      expect(news()).toBe(1);
+    });
+
+    it("does the same for a saved note that is open, whose words changed", async () => {
+      const note = save(part("a", "li:nth-of-type(2) > button", "Buy"));
+      act(() => session.startEdit(note, null));
+      type("Dark ");
+      expect(vi.mocked(webview.setPins).mock.calls.at(-1)![0]).toEqual([{ id: open(), number: 1, quiet: true, targets: [{ selector: "li:nth-of-type(2) > button", tag: "button", text: "Buy" }] }]);
+      says(open(), [null]);
+      await act(async () => { await Promise.resolve(); });
+      expect([noteText().trim(), session.missingNoteIds.size > 0, host.querySelectorAll("[data-annotate-pill] svg").length]).toEqual(["Dark Red", false, 1]);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["text: Buy", "note: no longer on the page"]);
+    });
+
+    it("does the same for a part of a new note that is no longer picked", async () => {
+      picksNow([{ ...pick("#h2", 0), text: "Cakes" }], "click");
+      type("Red ");
+      picksNow([{ ...pick("#p", 0), text: "Fresh" }], "click");
+      expect(vi.mocked(webview.setPins).mock.calls.at(-1)![0]).toMatchObject([{ id: open(), quiet: true, targets: [{ selector: "#h2", text: "Cakes" }] }]);
+      says(open(), [null]);
+      act(() => session.submitNote());
+      expect(lines(await sent()).sort()).toEqual(["note: no longer on the page", "selector: #p", "text: Cakes", "text: Fresh"]);
+    });
+
+    it("takes no late answer about the last open note for the next one", async () => {
+      const [first, second] = [save(part("a", "#one", "Buy")), save(part("b", "#two", "Sell"))];
+      says(first.id, ["#one"]);
+      says(second.id, ["#two"]);
+      act(() => session.startEdit(first, null));
+      const asked = open();
+      act(() => session.startEdit(second, null));
+      expect(open()).not.toBe(asked);
+      says(asked, [null]);
+      says(asked, ["#three"]);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["selector: #one", "text: Buy", "selector: #two", "text: Sell"]);
+    });
+
+    it("asks only its own page about a note that stays open, and hears no other page's answer", async () => {
+      const note = save(part("a", "#one", "Buy"));
+      act(() => session.startEdit(note, null));
+      const asked = open(), goes = (url: string) => { pageUrl = url; draw(); }, asks = () => vi.mocked(webview.setPins).mock.calls.at(-1)![0].map(({ id }) => id);
+      says(asked, ["#one"]);
+      const settings = "http://localhost:3000/settings";
+      goes(settings);
+      expect([session.note?.noteId, asks()]).toEqual([note.id, []]);
+      says(asked, [null]);
+      says(asked, ["#other"]);
+      const [saved] = annotateNotesFor(SCOPE);
+      for (const items of [saved!.items, session.note!.baseItems]) expect(items).toEqual([expect.objectContaining({ selector: "#one" })]);
+      expect(saved!.items[0]).not.toHaveProperty("missing");
+      goes(PAGE);
+      expect(asks()).toEqual([asked]);
+      says(asked, ["#two"]);
+      goes(settings);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["selector: #two", "text: Buy", "note: place noted earlier, not checked again"]);
+    });
+
+    it("takes no answer about another page, which can come before the new address does", async () => {
+      const note = save(part("a", "#one", "Buy"));
+      const from = (page: string | undefined, place: string | null) => act(() => session.onPinsStatus([{ id: note.id, found: place !== null, places: [place] }], page));
+      from("http://localhost:3000/settings", null);
+      from("http://localhost:3000/settings", "#other");
+      from("not a page", null);
+      expect([annotateNotesFor(SCOPE)[0]!.items[0], session.missingNoteIds.size]).toEqual([expect.objectContaining({ selector: "#one" }), 0]);
+      expect(annotateNotesFor(SCOPE)[0]!.items[0]).not.toHaveProperty("missing");
+      // The same page at another place of it. A page of Zeros' own has no address.
+      from(`${PAGE}#menu`, "#two");
+      expect(annotateNotesFor(SCOPE)[0]!.items[0]).toMatchObject({ selector: "#two" });
+      from(undefined, "#three");
+      expect(annotateNotesFor(SCOPE)[0]!.items[0]).toMatchObject({ selector: "#three" });
+    });
+
+    it("names no place that the page, loaded again, hasn't said yet", async () => {
+      const [first, second] = [save(part("a", "#one", "Buy")), save(part("b", "#two", "Sell"))];
+      const turns = (loading: boolean) => { pageLoading = loading; picksNow([], "reset"); };
+      turns(true);
+      turns(false);
+      says(second.id, ["#three"]);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["text: Buy", "selector: #three", "text: Sell"]);
+      // They go back as they were, and the page may still answer.
+      act(() => session.card?.actions?.[0]?.onClick());
+      draw();
+      says(first.id, ["#one"]);
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["selector: #one", "text: Buy", "selector: #three", "text: Sell"]);
+    });
+
+    it("says of a part on a page that isn't open that nobody looked for it again", async () => {
+      const elsewhere = PAGE.replace(/[^/]*$/, "menu"), item = part("c", "#three", "Edit");
+      const [note] = [save(part("a", "#one", "Buy"))];
+      says(note.id, ["#one"]);
+      addAnnotateNote(SCOPE, { pageUrl: elsewhere, segments: [{ type: "text", text: "Red " }, { type: "item", itemId: "c" }], items: [item] });
+      draw();
+      act(() => session.sendNotes());
+      expect(lines(await sent())).toEqual(["selector: #one", "text: Buy", "selector: #three", "text: Edit", "note: place noted earlier, not checked again"]);
+    });
+
+    it("does the same for what is picked, until the page has looked for it", async () => {
+      const again = async (...answers: Array<[Parameters<typeof picksNow>[0], PicksChangeReason]>) => {
+        picksNow([{ ...pick("#h2", 0), text: "Cakes" }], "click");
+        type("Red ");
+        pageLoading = true;
+        picksNow([], "reset");
+        if (answers.length > 0) {
+          pageLoading = false;
+          picksNow([], "reset");
+        }
+        for (const [now, reason] of answers) picksNow(now, reason);
+        act(() => session.submitNote());
+        const words = lines(await sent());
+        pageLoading = false;
+        picksNow([], "reset");
+        return words;
+      };
+      const cakes = (selector: string) => [{ ...pick(selector, 0), text: "Cakes" }];
+      expect(await again()).toEqual(["text: Cakes"]);
+      expect(await again([cakes("#h2"), "sought"])).toEqual(["text: Cakes"]);
+      expect(await again([cakes("#h2"), "sought"], [cakes("#h3"), "resolved"])).toEqual(["selector: #h3", "text: Cakes"]);
+    });
+  });
+
   it("leaves the change open when no chat takes it", () => {
     change("Twice as large. ");
     useWorkspaceStore.setState({ activeChatId: null } as never);
@@ -334,13 +511,273 @@ describe("Annotate session", () => {
   it("keeps the words as the page's draft when the picks go, and brings them back", () => {
     picksNow([pick("#h2", 0)], "click");
     type("Half a thought ");
-    picksNow([], "reset");
+    picksNow([], "escape");
     expect(session.note).toBeNull();
     expect(annotateDraftFor(SCOPE, PAGE)?.segments[0]).toEqual({ type: "text", text: "Half a thought " });
     picksNow([pick("#p", 1)], "click");
     const text = session.editorRef.current!.getSegments().find((segment) => segment.type === "text");
     expect(text).toEqual({ type: "text", text: "Half a thought " });
     expect(annotateDraftFor(SCOPE, PAGE)).toBeNull();
+  });
+
+  const frame = () => act(() => new Promise<void>((done) => { requestAnimationFrame(() => done()); }));
+
+  // A page can say at any time that it was clicked.
+  describe("while the person writes in another field of the app", () => {
+    let field2: HTMLTextAreaElement;
+    const h2 = pick("#h2", 0);
+    beforeEach(() => { field2 = document.body.appendChild(document.createElement("textarea")); });
+    afterEach(() => field2.remove());
+
+    it.each(["click", "single"] as const)("leaves the keyboard there when the page says that the note's part was clicked: %s", async (reason) => {
+      picksNow([h2], "click");
+      type("Bigger ");
+      await frame();
+      field2.focus();
+      picksNow([{ ...h2 }], reason);
+      await frame();
+      expect([document.activeElement, session.note?.open]).toEqual([field2, true]);
+      act(() => session.escape());
+      picksNow([{ ...h2 }], reason);
+      await frame();
+      expect([document.activeElement, session.note?.open]).toEqual([field2, false]);
+    });
+
+    it("leaves the keyboard there when the page brings a part, another one, or a note", async () => {
+      const saved = addAnnotateNote(SCOPE, { pageUrl: PAGE, segments: [{ type: "text", text: "First" }], items: [] });
+      field2.focus();
+      picksNow([h2], "click");
+      await frame();
+      expect([document.activeElement, itemIds().length]).toEqual([field2, 1]);
+      picksNow([h2, pick("#p", 1)], "toggle");
+      await frame();
+      expect([document.activeElement, itemIds().length]).toEqual([field2, 2]);
+      act(() => session.onPinEvent({ type: "click", id: saved.ok ? saved.note.id : "", rect: null }));
+      draw();
+      await frame();
+      expect([document.activeElement, session.note?.mode]).toEqual([field2, "edit"]);
+    });
+
+    it.each([
+      // Another process has the page, so this window still names the field.
+      ["in the page", () => { field2.focus(); pageHasKeys = () => true; }],
+      ["in Annotate's own bar", () => { host.querySelector<HTMLElement>("[data-annotate-toolbar] button")!.focus(); }],
+      ["nowhere", () => { field2.focus(); field2.blur(); }],
+    ])("takes the keyboard when it is %s", async (_where, put) => {
+      const bar = host.appendChild(document.createElement("div"));
+      bar.dataset.annotateToolbar = "";
+      bar.append(document.createElement("button"));
+      picksNow([h2], "click");
+      type("Bigger ");
+      await frame();
+      act(() => session.escape());
+      put();
+      picksNow([{ ...h2 }], "click");
+      await frame();
+      expect([document.activeElement === field(), session.note?.open]).toEqual([true, true]);
+      bar.remove();
+    });
+  });
+
+  // The page says both after a click, and only the last one is seen when they come together.
+  it.each(["click", "single"] as const)("gives the keyboard back to the note after a click on the part it has already, and not when its picture comes: %s", async (reason) => {
+    const h2 = pick("#h2", 0);
+    picksNow([h2], reason);
+    type("Bigger");
+    await frame();
+    const inPage = document.body.appendChild(document.createElement("button"));
+    inPage.focus();
+    pageHasKeys = () => document.activeElement === inPage;
+    webview = { ...webview, selectedElements: [{ ...h2, screenshot: SHOT }] };
+    draw();
+    await frame();
+    expect(document.activeElement).toBe(inPage);
+    picksNow([{ ...h2 }], reason);
+    await frame();
+    expect([document.activeElement === field(), itemIds().length, noteText().includes("Bigger")]).toEqual([true, 1, true]);
+    inPage.remove();
+  });
+
+  it("opens the note that Esc closed when its part is clicked again, and not when its picture comes", () => {
+    const h2 = pick("#h2", 0);
+    picksNow([h2, pick("#p", 1)], "toggle");
+    type("Bigger ");
+    act(() => session.escape());
+    webview = { ...webview, picksMeta: { reason: "single", activeIndex: 0 }, selectedElements: [h2] };
+    draw();
+    expect([session.note?.open, noteText().trim(), itemIds().length, session.noteItems.length]).toEqual([true, "Bigger", 2, 2]);
+    act(() => session.escape());
+    webview = { ...webview, selectedElements: [{ ...h2, screenshot: SHOT }] };
+    draw();
+    expect(session.note?.open).toBe(false);
+  });
+
+  describe("when the window goes without a word", () => {
+    /** What the next window finds. */
+    const kept = () => {
+      const draft = parseAnnotateStorage(localStorage.getItem(ANNOTATE_STORAGE_KEY)).byScope[SCOPE]?.drafts[PAGE];
+      return draft ? { text: draft.segments.map((segment) => (segment.type === "text" ? segment.text : "")).join("").trim(), items: draft.items.length } : null;
+    };
+    const waits = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+    const empties = () => { act(() => { session.editorRef.current!.setSegments([]); session.onNoteChange([]); }); };
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("has the words of the open note, also while the person goes on typing", () => {
+      picksNow([pick("#h2", 0)], "click");
+      type("thought");
+      expect(kept()).toBeNull();
+      for (const word of ["a ", "half ", "than ", "more "]) { waits(150); type(word); }
+      expect(kept()).toEqual({ text: "than half a thought", items: 1 });
+      waits(500);
+      expect(kept()).toEqual({ text: "more than half a thought", items: 1 });
+      act(() => session.escape());
+      expect([session.note?.open, kept()?.text]).toEqual([false, "more than half a thought"]);
+    });
+
+    it("has nothing of a note that was emptied, saved or sent", () => {
+      const starts = (text: string) => { picksNow([pick("#h2", 0)], "click"); type(text); waits(500); if (!kept()) throw new Error("not kept"); };
+      starts("Emptied");
+      empties();
+      waits(500);
+      expect(kept()).toBeNull();
+      type("Emptied again");
+      waits(500);
+      empties();
+      // It closes before the pause is over.
+      picksNow([], "escape");
+      expect([session.note, kept()]).toEqual([null, null]);
+      for (const multiEdit of [true, false]) {
+        act(() => setAnnotateMultiEdit(multiEdit));
+        starts("Done ");
+        type("Well ");
+        // The page tells that its picks are gone only after the note has closed.
+        webview.clearSelectedElements = vi.fn();
+        act(() => session.submitNote());
+        picksNow([], "clear");
+        waits(1000);
+        expect([session.note, kept()]).toEqual([null, null]);
+      }
+    });
+
+    it("gives the words to no other tab while the note is open, and leaves another tab's draft alone", () => {
+      picksNow([pick("#h2", 0)], "click");
+      type("Mine ");
+      waits(500);
+      expect([kept()?.text, annotateDraftFor(SCOPE, PAGE)]).toEqual(["Mine", null]);
+      // Another tab on this page was closed with words in it.
+      setAnnotateDraft(SCOPE, PAGE, { segments: [{ type: "text", text: "Of another tab" }], items: [] });
+      type("Still ");
+      waits(500);
+      empties();
+      waits(500);
+      expect([kept()?.text, annotateDraftFor(SCOPE, PAGE)?.segments]).toEqual(["Of another tab", [{ type: "text", text: "Of another tab" }]]);
+    });
+
+    it("has them as the page's draft once the tab is closed, and nothing is written after that", () => {
+      picksNow([pick("#h2", 0)], "click");
+      type("Closed ");
+      act(() => root.unmount());
+      expect(annotateDraftFor(SCOPE, PAGE)?.segments[0]).toEqual({ type: "text", text: "Closed " });
+      setAnnotateDraft(SCOPE, PAGE, null);
+      waits(1000);
+      expect(kept()).toBeNull();
+      root = createRoot(host);
+      draw();
+      picksNow([pick("#h2", 0)], "click");
+      type("Emptied ");
+      waits(500);
+      empties();
+      act(() => root.unmount());
+      expect(kept()).toBeNull();
+      root = createRoot(host);
+    });
+  });
+
+  describe("while its page loads again", () => {
+    const loads = () => { pageLoading = true; picksNow([], "reset"); };
+    const loaded = () => { pageLoading = false; picksNow([], "reset"); };
+
+    it("leaves the note and the caret where they are, and looks for what was picked", async () => {
+      picksNow([pick("#h2", 0), pick("#p", 1)], "toggle");
+      type("Half a ");
+      field().focus();
+      const [before, ids] = [field(), itemIds()];
+      loads();
+      type("thought: ");
+      expect([field() === before, document.activeElement === before, noteText().includes("thought: Half a"), itemIds()]).toEqual([true, true, true, ids]);
+      expect([webview.findPicks, annotateDraftFor(SCOPE, PAGE)].map((each) => each && vi.mocked(each as never as () => void).mock.calls)).toEqual([[], null]);
+      loaded();
+      const [asked] = vi.mocked(webview.findPicks).mock.calls[0]!;
+      expect(asked.map(({ selector }) => selector)).toEqual(["#h2", "#p"]);
+      // The page has one of them, somewhere else.
+      picksNow([{ ...pick("#h2", 0), missing: true }, { ...pick("#p", 1), rect: { x: 10, y: 300, width: 50, height: 20 } }], "resolved");
+      expect([field() === before, itemIds(), session.noteAnchor?.y]).toEqual([true, ids, 300]);
+      expect(session.noteItems.map((item) => item.kind === "element" && item.missing === true)).toEqual([true, false]);
+      await settle();
+      expect(host.querySelectorAll("[data-annotate-pill] svg")).toHaveLength(1);
+    });
+
+    it("keeps a note without words as well, and looks for no pick whose pill went meanwhile", () => {
+      picksNow([pick("#h2", 0), pick("#p", 1)], "toggle");
+      loads();
+      const [first, second] = itemIds();
+      act(() => session.editorRef.current!.removeItem(first));
+      act(() => session.onItemsRemoved([first]));
+      // It loads twice in a row.
+      loaded();
+      loads();
+      loaded();
+      expect(vi.mocked(webview.findPicks).mock.calls.at(-1)![0].map(({ selector }) => selector)).toEqual(["#p"]);
+      expect([session.note?.open, itemIds()]).toEqual([true, [second]]);
+    });
+
+    it("keeps what was picked when Annotate ends before, while and after the page looks for it", () => {
+      for (const until of [0, 1, 2]) {
+        annotating = true;
+        picksNow([], "clear");
+        picksNow([pick("#h2", 0), pick("#p", 1)], "toggle");
+        type(`Words ${until} `);
+        const ids = itemIds();
+        loads();
+        if (until > 0) loaded();
+        const [asked = []] = vi.mocked(webview.findPicks).mock.calls.at(-1) ?? [];
+        if (until > 0) picksNow([...asked], "sought");
+        if (until > 1) picksNow([{ ...pick("#h2", 0), selector: "#h2-new" }, pick("#p", 1)], "resolved");
+        annotating = false;
+        pageLoading = false;
+        picksNow([], "reset");
+        expect([until, annotateDraftFor(SCOPE, PAGE)?.items.map((item) => [item.id, item.kind === "element" && item.selector])]).toEqual([until, [[ids[0], until > 1 ? "#h2-new" : "#h2"], [ids[1], "#p"]]]);
+        setAnnotateDraft(SCOPE, PAGE, null);
+      }
+    });
+
+    it("sends what was picked although the page isn't back", () => {
+      picksNow([pick("#h2", 0)], "click");
+      type("Make this bigger ");
+      loads();
+      act(() => session.submitNote());
+      expect([hasPendingFileDelivery("chat-1"), session.note]).toEqual([true, null]);
+      loaded();
+      expect(webview.findPicks).not.toHaveBeenCalled();
+    });
+
+    it("sets it aside for its page when another page comes, or when Esc had closed it", () => {
+      picksNow([pick("#h2", 0)], "click");
+      type("For the login ");
+      loads();
+      pageUrl = "http://localhost:3000/settings";
+      loaded();
+      expect([session.note, webview.findPicks]).toEqual([null, expect.objectContaining({ mock: expect.objectContaining({ calls: [] }) })]);
+      expect(annotateDraftFor(SCOPE, PAGE)?.items.map((item) => item.kind)).toEqual(["element"]);
+      pageUrl = PAGE;
+      draw();
+      act(() => session.escape());
+      picksNow([pick("#h2", 0)], "click");
+      act(() => session.escape());
+      loads();
+      expect([session.note, annotateDraftFor(SCOPE, PAGE) !== null]).toEqual([null, true]);
+    });
   });
 
   it("adds a pick to a note hidden with Esc and shows it again", () => {
@@ -372,7 +809,7 @@ describe("Annotate session", () => {
     type("Unsaved ");
     annotating = false;
     picksNow([], "reset");
-    expect(annotateDraftFor(SCOPE, PAGE)).not.toBeNull();
+    expect(annotateDraftFor(SCOPE, PAGE)?.items).toMatchObject([{ selector: "#h2" }]);
   });
 
   it("pastes the words of a copy that also carries HTML", () => {
@@ -412,7 +849,7 @@ describe("Annotate session", () => {
   it("says nothing about a draft that was reopened and sent before leaving the page", () => {
     picksNow([pick("#h2", 0)], "click");
     type("Half a thought ");
-    picksNow([], "reset");
+    picksNow([], "escape");
     expect(annotateDraftFor(SCOPE, PAGE)).not.toBeNull();
     picksNow([pick("#h2", 0)], "click");
     act(() => session.submitNote());
@@ -529,6 +966,17 @@ describe("Annotate session regions", () => {
     expect(webview.setRegions).toHaveBeenLastCalledWith(1, [item!.colorIndex]);
   });
 
+  it("leaves the keyboard in another field of the app, however the page brings the region", async () => {
+    const other = document.body.appendChild(document.createElement("textarea"));
+    other.focus();
+    for (const count of [1, 2]) {
+      await dragRegion();
+      await act(() => new Promise<void>((done) => { requestAnimationFrame(() => done()); }));
+      expect([document.activeElement, session.note?.open, regionItemIds().length]).toEqual([other, true, count]);
+    }
+    other.remove();
+  });
+
   it("keeps what is under the region on its item", async () => {
     await dragRegion();
     const item = session.note?.baseItems[0];
@@ -609,10 +1057,13 @@ describe("Annotate session regions", () => {
     pageLoading = true;
     picksNow([], "reset");
     expect(session.regions).toHaveLength(0);
-    expect(webview.setRegions).toHaveBeenLastCalledWith(0, []);
-    expect(annotateDraftFor(SCOPE, PAGE)?.items.map((item) => item.id)).toEqual([id]);
+    expect(webview.setRegions).toHaveBeenLastCalledWith(0, [0]);
+    expect([session.note?.open, noteText().trim()]).toEqual([true, "Spacing"]);
     expect(regionMedia(id)?.snapshot).toBe(SHOT);
     pageLoading = false;
+    picksNow([], "reset");
+    // A region has no element that could be found again. Its picture is what the note says.
+    expect(webview.findPicks).not.toHaveBeenCalled();
     picksNow([pick("#h2", 0)], "click");
     expect(regionItemIds()).toEqual([id]);
     expect(session.regions).toHaveLength(0);

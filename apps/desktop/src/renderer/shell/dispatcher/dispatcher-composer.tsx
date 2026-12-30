@@ -345,6 +345,7 @@ export function DispatcherComposer({
     modelId: model,
     cwd,
     originUrl,
+    originRepoRoot: cwd,
     availableCommands: repositoryCommands,
     onSlashOpen: () => void loadAgentCommandCatalog(cwd, agentId).catch(() => {}),
     placeholder: "What do you want to work on?",

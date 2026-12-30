@@ -69,7 +69,8 @@ import { RemoteInterruptionNotice } from "../remote-hosts/remote-interruption";
 import { AgentNoticeText } from "./agent-notice";
 import { LimitAwareFailureCard } from "./limit-aware-failure-card";
 import { ContextFullCard } from "./context-full-card";
-import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
+import { LOCAL_INTERRUPTION_PREFIX } from "../../../../shared/turn-failure";
+import { latestTerminalNotice, turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
 import { latestForkableTurn, turnInFlight } from "./fork-chat-tab";
@@ -817,8 +818,12 @@ export const TurnFooter = memo(function TurnFooter({
   const files = readOnly ? [] : turnFooterFiles(turn);
   const additions = files.reduce((sum, file) => sum + file.additions, 0);
   const deletions = files.reduce((sum, file) => sum + file.deletions, 0);
+  const recovered = turnFailureRecovered(events, turnId);
+  const localInterruption = !live && !recovered && (failure || !isLastTurn) &&
+    latestTerminalNotice(events, turnId)?.id.startsWith(LOCAL_INTERRUPTION_PREFIX);
   const cardFailure = turnFailureForCard({
-    events,
+    // A reconnect can load the startup notice while this window already shows the failure.
+    events: localInterruption && failure ? [] : events,
     turnId,
     fallback: failure,
     provider,
@@ -845,9 +850,9 @@ export const TurnFooter = memo(function TurnFooter({
   const statusLabel = remote || parkedCancellation ? null : turnFooterStatusLabel(
     footerTurn,
     fallbackStopReason,
-    fallbackStatusLabel ?? settledFailure.label,
+    fallbackStatusLabel ?? (localInterruption && settledFailure.label ? "AGENT STOPPED" : settledFailure.label),
     retrying,
-    turnFailureRecovered(events, turnId),
+    recovered,
   );
   // Cursor Local continues its own saved turn (resumeTurn) when Retry
   // follows a turn that already did work; other providers resend.

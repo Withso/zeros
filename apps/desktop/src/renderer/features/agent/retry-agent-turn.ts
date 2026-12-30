@@ -5,6 +5,7 @@ import type {
   MessageContentSegment,
 } from "@zeros/protocol/agent-messages";
 import type { ChatThread } from "../../state/store";
+import { waitingForLocalRetry } from "./session-close-lifecycle";
 import type { SessionsActions } from "./sessions-context";
 import { messageToEditorContent } from "./composer-editor/reconstruct";
 import { encodeAttachments } from "./encode-attachments";
@@ -18,6 +19,7 @@ import type { ResumedMessage } from "./limit-resume";
 
 // Shared across retained surfaces/remounts; entries live only during a retry.
 const pending = new Set<string>();
+const pendingCloudPrompts = new Set<string>();
 
 function readRetryTranscript(
   source: ChatThread,
@@ -86,7 +88,7 @@ interface RetryDependencies {
 
 /** Whether this chat still ends with the prompt being retried, unchanged
  * since the user clicked: "busy" while it runs work (a compaction) or holds
- * queued messages, "idle" when a retry may send. */
+ * dispatchable messages, "idle" when a retry may send. */
 function ownsRetrySource(
   deps: Pick<RetryDependencies, "getChat"> & { sessions: Pick<SessionsActions, "getSession" | "getSendGeneration" | "getCloseActivity"> },
   source: ChatThread,
@@ -106,7 +108,7 @@ function ownsRetrySource(
     lastPrompt?.id !== prompt.id
   ) return false;
   const activity = deps.sessions.getCloseActivity(source.id);
-  return !activity.running && activity.queuedCount === 0 ? "idle" : "busy";
+  return !activity.running && (activity.queuedCount === 0 || waitingForLocalRetry(source.id, session)) ? "idle" : "busy";
 }
 
 /** Explicit user retry. Keep the failed history and composer draft, reconstruct
@@ -116,7 +118,6 @@ export async function retryAgentTurn(
   deps: RetryDependencies,
 ): Promise<void> {
   const { chatId, prompt } = request;
-  if (pending.has(chatId)) return;
   const source = deps.getChat(chatId);
   const sourceSession = deps.sessions.getSession(chatId);
   if (!source?.agentId || !sourceSession) return;
@@ -124,11 +125,14 @@ export async function retryAgentTurn(
     // Durable failures stay retryable even when a later message is pending.
     // Recovery reads the original receipt first and uses the saved bytes; it
     // neither starts a bridge request nor reconstructs files from an idle VM.
-    pending.add(chatId);
+    const key = JSON.stringify([chatId, prompt.id]);
+    if (pendingCloudPrompts.has(key)) return;
+    pendingCloudPrompts.add(key);
     try { await deps.sessions.recoverCloudPrompt(chatId, prompt.id, true, ...(request.resumeAs ? [request.resumeAs] : [])); }
-    finally { pending.delete(chatId); }
+    finally { pendingCloudPrompts.delete(key); }
     return;
   }
+  if (pending.has(chatId)) return;
   if (request.resumeAs && isCloudWorkspace(source.folder)) return;
   const sourceGeneration = deps.sessions.getSendGeneration(chatId);
   const ownsSource = () => ownsRetrySource(deps, source, prompt, sourceGeneration) === "idle";
@@ -241,8 +245,10 @@ export async function retryAgentTurn(
         : {}),
     });
     if (!ownsDestination() || !ownsSource()) return;
-    const activity = deps.sessions.getCloseActivity(destination.id);
-    if (activity.running || activity.queuedCount > 0) return;
+    if (request.newChat) {
+      const activity = deps.sessions.getCloseActivity(destination.id);
+      if (activity.running || activity.queuedCount > 0) return;
+    }
     const original =
       prompt.retryText ?? prompt.authRecovery?.text ?? prompt.text;
     const continuing = turnProducedWork(request.events);

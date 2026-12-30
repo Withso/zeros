@@ -14,6 +14,7 @@ import {
   revealCuts,
   revealRole,
   revealUnitElements,
+  unitBottom,
   tailClosed,
   tailHold,
   type Cut,
@@ -59,6 +60,14 @@ describe("unit segmentation", () => {
     const units = revealUnitElements(dom(
       "<div><div role=\"toolbar\"><button><svg></svg></button></div><table><tbody><tr><td>1</td></tr></tbody></table></div>"));
     expect(units.map(({ kind }) => kind)).toEqual(["row"]);
+  });
+
+  it("counts what a person ran under a block as part of the block", () => {
+    const root = dom("<div class=\"zeros-md-codeblock\"><pre><code>x</code></pre></div><div data-command-run=\"running\"><p>Running…</p></div><p>After.</p>");
+    expect(revealUnitElements(root).map(({ kind, el }) => `${kind}:${el.textContent}`)).toEqual(["code:x", "text:After."]);
+    const [card, box, text] = root.children;
+    for (const [el, bottom] of [[card, 40], [box, 90], [text, 120]] as const) el!.getBoundingClientRect = () => new DOMRect(0, 0, 100, bottom);
+    expect([unitBottom(card!), unitBottom(text!)]).toEqual([90, 120]);
   });
 
   it("shows a table's header row with its first body row", () => {

@@ -222,6 +222,7 @@ export interface EditAgentContext {
   availableSubagents?: readonly AvailableSubagent[];
   cwd?: string | null;
   originUrl?: string | null;
+  originRepoRoot?: string | null;
   /** As in the chat composer, for a chat on another computer. */
   box?: Pick<UseComposerEditorOpts, "without" | "stageIntoContextGraph" | "discoverSkills" | "onAttachmentsRemoved" | "availableCommands" | "offersCommand" | "cwd" | "originUrl">;
 }
@@ -555,6 +556,7 @@ function TurnPromptEditor({
     cwd: agentContext?.cwd ?? null,
     attachmentImagesActive: surfaceActive,
     originUrl: agentContext?.originUrl ?? null,
+    originRepoRoot: agentContext?.originRepoRoot,
     availableCommands: agentContext?.availableCommands ?? [],
     availableSubagents: agentContext?.availableSubagents,
     ...agentContext?.box,

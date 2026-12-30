@@ -6,7 +6,7 @@ import { CLOUD } from "../../../../../shared/agent-handover";
 import { parseCloudSessionId } from "../../../../../shared/cloud-session-id";
 import type { AgentTextMessage, AgentToolMessage } from "../use-agent-session";
 import { toolRecord } from "./native-tool-presentation";
-import { productToolCall, toolResultText, workspaceToolCall } from "./workspace-tool-presentation";
+import { parseWorkspaceReply, productToolCall, toolResultText, workspaceToolCall, workspaceToolResult } from "./workspace-tool-presentation";
 
 /** What an agent did with another computer, or with Cloud. `chatId`: the chat there, once this row may name it. `asking`: its
  * work may still wait for the person. */
@@ -70,7 +70,7 @@ export function handoverRow(tool: AgentToolMessage): HandoverRow | null {
   const call = productToolCall(tool, LOCAL_ORCHESTRATION_TOOL_SERVER) ?? workspaceToolCall(tool);
   if (call?.name !== "CallWorkspaceTool") return tool.rawInput === undefined ? resultRow(tool) : null;
   const input = toolRecord(call.args.input), operation = call.args.operation, there = elsewhere(input.sessionId);
-  return handoverWords({ operation, computer: operation === "session.create" ? word(input.computer)?.toLowerCase() : there?.hostId, chatId: there ? input.sessionId as string : undefined, running: isRunning(tool), reply: () => reply(tool) });
+  return handoverWords({ operation, computer: operation === "session.create" ? word(input.computer)?.toLowerCase() : there?.hostId, chatId: there ? input.sessionId as string : undefined, running: isRunning(tool), reply: () => workspaceToolResult(tool) });
 }
 
 /** The same tools on a connected computer (engine/host/publish-tool.ts), as each agent spells them. */
@@ -83,16 +83,8 @@ function resultRow(tool: AgentToolMessage): HandoverRow | null {
   if (!name) return null;
   if (name === "ListWorkspaceTools") return { computer: null, label: () => "Tools for other computers listed" };
   if (isRunning(tool)) return { computer: null, label: () => "Asking another computer" };
-  const text = toolResultText(tool), said = HEAD.exec(text), answer = said ? parsed(text.slice(said.index)) : {}, data = toolRecord(answer.data);
+  const text = toolResultText(tool), said = HEAD.exec(text), answer = said ? parseWorkspaceReply(text.slice(said.index)) : {}, data = toolRecord(answer.data);
   const session = [data.sessionId, ...(Array.isArray(data.items) ? data.items.map(row => toolRecord(row).senderSessionId) : [])].find(id => elsewhere(id)) as string | undefined;
   const words = said?.[3] ? handoverWords({ operation: said[3], computer: said[1], chatId: session, running: false, reply: () => answer }) : null;
   return words ?? { computer: null, label: () => "Another computer wasn’t reached" };
 }
-
-/** The tool's own answer, or nothing where its text isn't one: a call that ended without it may have begun something. */
-function reply(tool: AgentToolMessage): Record<string, unknown> {
-  const kept = toolRecord(toolRecord(tool.rawOutput).structuredContent);
-  if (typeof kept.ok === "boolean") return kept;
-  return parsed(toolResultText(tool));
-}
-function parsed(text: string): Record<string, unknown> { try { return toolRecord(JSON.parse(text)); } catch { return {}; } }

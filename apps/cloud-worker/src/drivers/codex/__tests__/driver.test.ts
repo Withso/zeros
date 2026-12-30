@@ -95,6 +95,16 @@ describe("Codex driver with an offline app-server process", () => {
     expect(severities).toEqual(["warning", "error"]);
   });
 
+  it("dispatches the retry in Plan when the mode changes during the retry delay", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    const pending = driver.prompt(content("retry-exhausted-policy"));
+    await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(true);
+    await driver.setMode("read-only");
+    await pending;
+    expect(JSON.parse(prose(events))).toEqual({ approvalPolicy: "on-request", sandboxPolicy: { type: "readOnly", networkAccess: false } });
+  });
+
   it("cancels a pending extra attempt during the retry delay", async () => {
     const { driver, events } = setup();
     await driver.open(openInput);
@@ -139,7 +149,7 @@ describe("Codex driver with an offline app-server process", () => {
     const { driver, events } = setup();
     const onQuestion = vi.fn(async (): Promise<QuestionResponse> => ({ outcome: { outcome: "dismissed" } }));
     const onPermission = vi.fn(async (): Promise<RequestPermissionResponse> => ({ outcome: { outcome: "selected", optionId: "accept" } }));
-    await driver.open({ ...openInput, onQuestion, onPermission });
+    await driver.open({ ...openInput, modeId: "read-only", onQuestion, onPermission });
     await expect(driver.prompt(content(`retry-exhausted-${kind}`))).rejects.toThrow("rate limit exceeded");
     expect(kind === "question" ? onQuestion : onPermission).toHaveBeenCalledTimes(1);
     expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning", "error"]);
@@ -204,7 +214,7 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.open({ ...openInput, mcpServers });
     await driver.prompt(content("mcp-configuration"));
     expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: { tools: { url: mcpServers.tools.url, http_headers: { Authorization: "[redacted]" },
-      default_tools_approval_mode: "approve", tool_timeout_sec: 1020 } } }, secretInArgs: false });
+      default_tools_approval_mode: "approve", tool_timeout_sec: 3720 } } }, secretInArgs: false });
   });
 
   // D52: the worker gateway asks for tools set to Ask, so Codex does not ask
@@ -219,7 +229,7 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.prompt(content("mcp-configuration"));
     expect(JSON.parse(prose(events))).toEqual({ config: { mcp_servers: {
       fixture_33333333333343338333333333333333: { url: mcpServers.fixture_33333333333343338333333333333333.url, http_headers: { Authorization: "[redacted]" },
-        default_tools_approval_mode: "approve", tool_timeout_sec: 1020 },
+        default_tools_approval_mode: "approve", tool_timeout_sec: 3720 },
       zeros_workspace: { url: mcpServers.zeros_workspace.url, http_headers: { Authorization: "[redacted]" }, tool_timeout_sec: expect.any(Number) },
     } }, secretInArgs: false });
   });
@@ -511,6 +521,25 @@ it("interrupts Codex before it releases the open question of a stopped turn", as
   await driver.interrupt();
   await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
   expect(write.mock.calls.map(([frame]) => frame.method ?? frame.result).slice(0, 2)).toEqual(["turn/interrupt", { answers: { route: { answers: [] } } }]);
+});
+
+it("keeps Full access decisions after switching to Plan and cancels child forms", async () => {
+  const { driver, events } = setup();
+  const onQuestion = vi.fn(async (): Promise<QuestionResponse> => {
+    await driver.setMode("read-only");
+    return { outcome: { outcome: "dismissed" } };
+  });
+  const onPermission = vi.fn();
+  await driver.open({ ...openInput, onPermission, onQuestion });
+  await driver.prompt(content("full-questions"));
+  expect(JSON.parse(prose(events))).toMatchObject([
+    { decision: "decline" }, { action: "accept" }, { action: "cancel" }, { action: "cancel" },
+  ]);
+  expect(onPermission).not.toHaveBeenCalled();
+  expect(onQuestion).toHaveBeenCalledOnce();
+  expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update] : [])).toMatchObject([
+    { code: "cloud-mcp-elicitation-unsupported", message: "Cloud workspaces can’t open this sign-in link." },
+  ]);
 });
 
 it("asks an MCP server's form in the chat's question card and sends the answer back (D47)", async () => {

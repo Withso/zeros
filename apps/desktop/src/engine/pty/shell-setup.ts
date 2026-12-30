@@ -4,7 +4,8 @@ import path from "node:path";
 import { TERMINAL_PROMPT_MARK_COMMAND } from "@zeros/protocol/terminal-keyboard";
 import { zerosStateRoot } from "../db/paths";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
-import { stripEngineAuthorityEnv } from "../agents/adapters/shared/config-isolation";
+import { ambientAgentEnv, stripEngineAuthorityEnv } from "../agents/adapters/shared/config-isolation";
+import { loginShellEnv } from "../env/login-shell-env";
 import { workspaceLinkEnv, workspaceScriptIdentity, type ScriptWorkspaceIdentity } from "../env/workspace-identity";
 import { pathFrontCommand, withoutZshFolder } from "../env/shell-path-front";
 import { gitShell } from "../host/system-git";
@@ -218,7 +219,12 @@ export function buildPtyEnv(opts?: {
       if (typeof v === "string") env[key] = v;
     }
   } else {
-    env = { ...src };
+    env = ambientAgentEnv();
+    // The Mac sidecar saves the user's value before enabling system trust for the engine.
+    if (src.NODE_USE_SYSTEM_CA !== undefined && env.NODE_USE_SYSTEM_CA === undefined) {
+      const userValue = loginShellEnv().NODE_USE_SYSTEM_CA;
+      if (userValue !== undefined) env.NODE_USE_SYSTEM_CA = userValue;
+    }
   }
   // Detect the launcher from the original environment: the remote allowlist has already removed its markers.
   pruneLauncherScriptEnv(env, src);

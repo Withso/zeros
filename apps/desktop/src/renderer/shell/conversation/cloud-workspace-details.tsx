@@ -21,7 +21,7 @@ import { useCloudWorkspaceResources } from "../../platform/cloud-workspace-resou
 import { AddWorkspaceMachine } from "./add-workspace-machine";
 import { ConnectedMacs } from "./connected-macs";
 import { useWorkspaceMacs } from "./use-workspace-macs";
-import { cloudWorkspaceCanStop, cloudWorkspaceRunsAsViewer as runsAsViewer, toastCloudLifecycleFailure, type CloudLifecycleChange as LifecycleChange } from "../cloud-workspace-stop";
+import { cloudStartOperation, cloudWorkspaceCanStop, cloudWorkspaceRunsAsViewer as runsAsViewer, toastCloudLifecycleFailure, type CloudLifecycleChange as LifecycleChange } from "../cloud-workspace-stop";
 import { useMyUserId } from "../../platform/team-sharing-state";
 import { renameSharedCloudWorkspace } from "../../state/team-sharing-actions";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
@@ -159,9 +159,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
   );
 }
 
-/** A recoverable failure's machine may still be running: Start recovers it (stops it, starts it again) instead of waking. */
-export const cloudStartOperation = (workspace: CloudWorkspaceDocument): "wake" | "recover" =>
-  workspace.status === "failed" && workspace.capabilities.recoverable === true ? "recover" : "wake";
+export { cloudStartOperation } from "../cloud-workspace-stop";
 
 /** A control plane without sync-repositories-v1 refuses a sync grant for several repositories (sync_unsupported); the
  * person reads why where they would turn it on. */

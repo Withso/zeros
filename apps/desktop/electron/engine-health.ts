@@ -114,6 +114,7 @@ export interface EngineHealthActivity {
 
 /** How many agents the engine has at work, by its own last word. */
 export interface EngineAgents {
+  readonly needsKeepAwake: boolean;
   readonly count: number;
   /** False when that word is too old to state as a fact. */
   readonly recent: boolean;
@@ -137,6 +138,7 @@ export function createEngineHealthActivityTracker(
   let lastHeartbeatAt: number | null = null;
   let activeWork = false;
   let workingAgents = 0;
+  let needsKeepAwake = false;
   let lastSequence = -1;
   const counter = (value: unknown): value is number =>
     typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -154,7 +156,8 @@ export function createEngineHealthActivityTracker(
         value.sequence <= lastSequence ||
         !counter(value.activeRequests) ||
         !counter(value.activeTurns) ||
-        (value.workingAgents !== undefined && !counter(value.workingAgents))
+        (value.workingAgents !== undefined && !counter(value.workingAgents)) ||
+        (value.needsKeepAwake !== undefined && typeof value.needsKeepAwake !== "boolean")
       ) {
         return false;
       }
@@ -162,6 +165,8 @@ export function createEngineHealthActivityTracker(
       lastHeartbeatAt = now();
       // Older engines only supply the broader watchdog count.
       workingAgents = value.workingAgents ?? value.activeTurns;
+      // Leave sleep to the window when an older engine cannot distinguish waiting from running.
+      needsKeepAwake = value.needsKeepAwake === true;
       activeWork = value.activeRequests > 0 || value.activeTurns > 0;
       return true;
     },
@@ -170,7 +175,7 @@ export function createEngineHealthActivityTracker(
     },
     agents() {
       if (lastHeartbeatAt === null) return null;
-      return { count: workingAgents, recent: workingAgents === 0 || now() - lastHeartbeatAt <= ENGINE_AGENTS_RECENT_MS };
+      return { count: workingAgents, needsKeepAwake, recent: workingAgents === 0 || now() - lastHeartbeatAt <= ENGINE_AGENTS_RECENT_MS };
     },
   };
 }

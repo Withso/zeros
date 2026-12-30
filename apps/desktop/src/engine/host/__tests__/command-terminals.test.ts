@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { terminalChanges, terminalQuery, terminalView, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import { accountShell } from "../account-shell";
@@ -232,6 +232,37 @@ it.skipIf(windows)("runs in the account's real shell and ends everything it star
   pool.control(user, { operation: "PTY_KILL", params: { terminalId: deaf.terminalId } });
   await until(() => { try { process.kill(child, 0); return false; } catch { return true; } });
 }, 30_000);
+
+const shells = ["bash", "zsh", "fish"].flatMap(name => [...(process.env.PATH ?? "").split(delimiter), "/bin", "/usr/bin"].map(folder => join(folder, name)).find(existsSync) ?? []);
+it.skipIf(process.platform !== "linux").each(shells)("leaves nothing running when the shell of a run leaves: %s", async shell => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "zeros-host-command-")));
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  vi.stubEnv("SHELL", shell); vi.stubEnv("HOME", folder);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const pool = new HostTerminals(accountShell(null)), user = scope();
+  onTestFinished(() => pool.stop());
+  const alive = (id: number) => { try { process.kill(id, 0); return true; } catch { return false; } };
+  const server = async (rest: string) => {
+    const { terminalId } = await pool.open(user, folder, size, () => true, { command: `sh -c 'trap "" HUP; echo $$ >server; exec sleep 300' &\nsh -c 'while [ ! -s server ]; do sleep 0.1; done'\n${rest}` });
+    const view = () => pool.list(user, { terminalId, command: true }) as { output: string; ended?: object; closed?: true };
+    await until(() => !!view().ended);
+    const id = Number(readFileSync(join(folder, "server"), "utf8"));
+    rmSync(join(folder, "server"));
+    onTestFinished(() => { if (alive(id)) process.kill(id, "SIGKILL"); });
+    return { terminalId, view, id };
+  };
+  const left = await server("exec sh -c 'exit 4'");
+  expect(left.view()).toMatchObject({ ended: { exitCode: 4 }, closed: true });
+  await until(() => !alive(left.id));
+  // Over, and in the person's hands: like any other terminal from then on.
+  const own = await server("true");
+  pool.show(user, { terminalId: own.terminalId, ...size });
+  expect(alive(own.id)).toBe(true);
+  if (!shell.endsWith("bash")) return;
+  pool.control(user, { operation: "PTY_WRITE", params: { terminalId: own.terminalId, data: "exit\r" } });
+  await until(() => { try { return !!own.view().closed; } catch { return true; } });
+  expect(alive(own.id)).toBe(true);
+}, 20_000);
 
 /** Stands in for Bubblewrap, whose programs nothing outside can signal: it runs what follows its own options, here. */
 function separated(folder: string) {

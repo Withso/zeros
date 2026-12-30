@@ -141,8 +141,8 @@ let handoverWrite: ((line: string) => boolean) | undefined;
 let agentNotice: ((notice: LocalAgentNotice) => void) | undefined;
 export function onLocalAgentNotice(receive: (notice: LocalAgentNotice) => void): void { agentNotice = receive; }
 
-let engineActivity: ((working: boolean) => void) | undefined;
-export function onEngineActivity(receive: (working: boolean) => void): void { engineActivity = receive; }
+let engineActivity: ((agents: EngineAgents | null) => void) | undefined;
+export function onEngineActivity(receive: (agents: EngineAgents | null) => void): void { engineActivity = receive; }
 
 let failedChecks: ((message: unknown) => void) | undefined;
 /** The engine reads pull requests also with no window; main tells the person. */
@@ -752,7 +752,7 @@ async function killCurrentChild(): Promise<void> {
   state.instance = null;
   state.localToken = null;
   state.healthActivity = null;
-  engineActivity?.(false);
+  engineActivity?.(null);
   if (!current || current.killed) return;
   const pid = current.pid;
 
@@ -1235,6 +1235,10 @@ async function doSpawnEngine(
   if (secretsFile) extraEnv.ZEROS_SECRETS_FILE = secretsFile;
   // Kept apart from the engine's own environment so agent settings can still override these.
   const shellVariables = loginShellVariables();
+  if (process.platform === "darwin") {
+    if (process.env.NODE_USE_SYSTEM_CA !== undefined) shellVariables.NODE_USE_SYSTEM_CA = process.env.NODE_USE_SYSTEM_CA;
+    extraEnv.NODE_USE_SYSTEM_CA = "1";
+  }
   if (Object.keys(shellVariables).length > 0) extraEnv.ZEROS_LOGIN_SHELL_ENV = JSON.stringify(shellVariables);
   if (legacyAgentDb) extraEnv.ZEROS_LEGACY_AGENT_DB = legacyAgentDb;
 
@@ -1550,7 +1554,7 @@ async function doSpawnEngine(
         state.instance !== null &&
         healthActivity.recordHeartbeat(controlValue, state.instance)
       ) {
-        engineActivity?.(healthActivity.agents()!.count > 0);
+        engineActivity?.(healthActivity.agents());
         return;
       }
       if (
@@ -1677,7 +1681,7 @@ async function doSpawnEngine(
     if (state.child === child) {
       retireStoppedProfile(state, independentEngine, code);
       state.child = null;
-      engineActivity?.(false);
+      engineActivity?.(null);
     }
     console.log(`[Zeros] engine exited code=${code} signal=${signal ?? ""}`);
     // Report genuine engine crashes to the renderer for PostHog error
@@ -1792,7 +1796,7 @@ export function shutdown(): void {
   state.instance = null;
   state.localToken = null;
   state.healthActivity = null;
-  engineActivity?.(false);
+  engineActivity?.(null);
   state.root = null;
 }
 

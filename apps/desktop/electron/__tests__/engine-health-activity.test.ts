@@ -31,6 +31,16 @@ describe("owned engine activity", () => {
     expect(activity.recordHeartbeat({ ...heartbeat, sequence: 1, workingAgents: -1 }, heartbeat.instance)).toBe(false);
   });
 
+  it("keeps the sleep decision separate from the quit and update count", () => {
+    const activity = createEngineHealthActivityTracker();
+    const working = { ...heartbeat, activeTurns: 1, workingAgents: 1 };
+    for (const [sequence, needsKeepAwake] of [true, false, undefined].entries()) {
+      expect(activity.recordHeartbeat({ ...working, sequence, needsKeepAwake }, heartbeat.instance)).toBe(true);
+      expect(activity.agents()).toMatchObject({ count: 1, needsKeepAwake: needsKeepAwake ?? false });
+    }
+    expect(activity.recordHeartbeat({ ...working, sequence: 3, needsKeepAwake: 1 }, heartbeat.instance)).toBe(false);
+  });
+
   it("rejects other generations and malformed work counters", () => {
     const activity = createEngineHealthActivityTracker(() => 100);
     for (const value of [
@@ -105,12 +115,12 @@ describe("owned engine activity", () => {
     expect(activity.agents()).toBeNull();
     activity.recordHeartbeat({ ...heartbeat, sequence: 1, activeTurns: 2 }, "owned-boot");
     now = 10_000;
-    expect(activity.agents()).toEqual({ count: 2, recent: true });
+    expect(activity.agents()).toEqual({ count: 2, needsKeepAwake: false, recent: true });
     now = 10_001;
-    expect(activity.agents()).toEqual({ count: 2, recent: false });
+    expect(activity.agents()).toEqual({ count: 2, needsKeepAwake: false, recent: false });
     // A request alone is no agent, and an idle engine stops its heartbeat: zero stays true.
     activity.recordHeartbeat({ ...heartbeat, sequence: 2, activeRequests: 1, activeTurns: 0 }, "owned-boot");
     now = 10 * 60_000;
-    expect(activity.agents()).toEqual({ count: 0, recent: true });
+    expect(activity.agents()).toEqual({ count: 0, needsKeepAwake: false, recent: true });
   });
 });

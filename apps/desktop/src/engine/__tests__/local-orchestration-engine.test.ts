@@ -150,7 +150,19 @@ describe("Zeros Local CLI in the engine", () => {
     else expect(note).toContain("about to start");
   });
 
-  it.each(["finished", "failed", "cancelled", "reporting", "remote"] as const)("publishes Local alerts for %s turns", async outcome => {
+  it.each(["opencode", "antigravity"])("recognizes %s before the first registry refresh", async agent => {
+    const { state, repo } = setup(31_101);
+    const { ports, service } = state.localOrchestration!;
+    upsertChat(chatRow("caller", repo));
+    vi.spyOn(ports, "currentInitialize").mockResolvedValue({ protocolVersion: 1,
+      _meta: { models: [{ value: "live-model", label: "Live model" }] } });
+    vi.spyOn(ports, "agentConnection").mockReturnValue({ connected: true });
+    const result = await service.call({ chatId: "caller", executionId: "exec", agentId: "claude", surface: "cli" },
+      { protocol: 1, command: "models", args: { agent } });
+    expect(result).toMatchObject({ ok: true, result: { models: [{ agent, model: "live-model" }] } });
+  });
+
+  it.each(["finished", "failed", "blocking_limit", "prompt_too_long", "cancelled", "reporting", "stopped", "archived", "remote"] as const)("publishes Local alerts for %s turns", async outcome => {
     const { state, repo } = setup(31_101);
     const chatId = "notice-" + outcome;
     upsertChat(chatRow(chatId, repo));
@@ -160,8 +172,9 @@ describe("Zeros Local CLI in the engine", () => {
       const frame = JSON.parse(line);
       if (frame.type === "agent.notice") notices.push(frame);
     });
-    if (outcome === "reporting") {
-      upsertChat(chatRow("parent", repo));
+    if (outcome === "reporting" || outcome === "stopped" || outcome === "archived") {
+      upsertChat({ ...chatRow("parent", repo), archived: outcome === "archived" });
+      if (outcome === "stopped") recordHumanStop("parent");
       insertLocalLink({ chatId, parentChatId: "parent", requestId: "start" });
       upsertLocalFollow({ followerChatId: "parent", targetChatId: chatId, events: ["done", "question"], turnId: "turn" });
     }
@@ -171,7 +184,7 @@ describe("Zeros Local CLI in the engine", () => {
     vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
       await new Promise<void>(resolve => { finish = resolve; });
       if (outcome === "failed") throw new Error("failed");
-      return { stopReason: outcome === "cancelled" ? "cancelled" : "end_turn" };
+      return { stopReason: outcome === "cancelled" || outcome === "blocking_limit" || outcome === "prompt_too_long" ? outcome : "end_turn" };
     });
     const terminal = vi.spyOn(state.localOrchestration!.service, "onTurnTerminal").mockImplementation(() => {});
     await state.localOrchestration!.ports.startTurn({
@@ -191,9 +204,14 @@ describe("Zeros Local CLI in the engine", () => {
         await vi.advanceTimersByTimeAsync(59_999);
         expect(notices).toEqual([]);
         await vi.advanceTimersByTimeAsync(1);
-        expect(notices).toEqual([{ ...notice, kind: "answer" }]);
+        expect(notices).toEqual([{ ...notice, kind: "answer", agentStarted: true, followedQuestion: true }]);
         state.pendingQuestionRequests.clear();
       } finally { vi.useRealTimers(); }
+    }
+    if (outcome === "stopped" || outcome === "archived") {
+      state.agents.events.onQuestionRequest("claude", "q", { sessionId, blocking: true, questions: [] });
+      expect.soft(notices).toEqual([{ ...notice, kind: "answer" }]);
+      state.pendingQuestionRequests.clear();
     }
     if (outcome === "finished") {
       state.agents.events.onPermissionRequest("claude", "p", { sessionId, toolCall: {}, options: [] });
@@ -202,7 +220,11 @@ describe("Zeros Local CLI in the engine", () => {
     notices.length = 0;
     finish();
     await vi.waitFor(() => expect(terminal).toHaveBeenCalled());
-    expect(notices).toEqual(outcome === "finished" || outcome === "failed" ? [{ ...notice, kind: outcome }] : []);
+    const silent = outcome === "cancelled" || outcome === "remote" || outcome === "reporting";
+    const helper = outcome === "stopped" || outcome === "archived";
+    const failed = ["failed", "blocking_limit", "prompt_too_long"].includes(outcome);
+    expect(notices).toEqual(silent ? [] : [{ ...notice, kind: failed ? "failed" : "finished",
+      ...(helper && { agentStarted: true }) }]);
   });
 
   it("binds and prompts an agent-started chat through the desktop's own handlers", async () => {

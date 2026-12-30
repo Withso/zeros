@@ -248,6 +248,20 @@ export function isPreviewRuntimeUrlForTab(
   }
 }
 
+type PreviewRuntime = NonNullable<ReturnType<typeof runtimes.get>>;
+
+/** An address of the runtime without its capability, and the same one as the tab writes it. Null: it is of another origin. */
+function runtimeAddress(runtime: PreviewRuntime, candidateUrl: string): { observed: URL; logical: URL } | null {
+  const logical = parsedHttpUrl(runtime.persistedUrl, "URL");
+  const observed = parsedHttpUrl(candidateUrl, "observed URL");
+  if (observed.origin !== runtime.runtimeOrigin) return null;
+  observed.searchParams.delete("__zsr_cap");
+  logical.pathname = observed.pathname;
+  logical.search = observed.search;
+  logical.hash = observed.hash;
+  return { observed, logical };
+}
+
 /** Reconcile a trusted frame observation without retaining its grant origin or
  * changing authority. The exact tab/logical URL must still own this runtime. */
 export function reconcilePreviewRuntimeUrlForTab(
@@ -259,23 +273,34 @@ export function reconcilePreviewRuntimeUrlForTab(
   const runtime = runtimes.get(tabId);
   if (!runtime?.volatileOrigin) return null;
   try {
-    const logical = parsedHttpUrl(persistedUrl, "URL");
-    const observed = parsedHttpUrl(candidateUrl, "observed URL");
-    if (
-      logical.toString() !== runtime.persistedUrl ||
-      observed.origin !== runtime.runtimeOrigin
-    ) return null;
-    observed.searchParams.delete("__zsr_cap");
-    logical.pathname = observed.pathname;
-    logical.search = observed.search;
-    logical.hash = observed.hash;
-    const url = logical.toString();
+    if (parsedHttpUrl(persistedUrl, "URL").toString() !== runtime.persistedUrl) return null;
+    const address = runtimeAddress(runtime, candidateUrl);
+    if (!address) return null;
+    const url = address.logical.toString();
     runtimes.set(tabId, {
       ...runtime,
       persistedUrl: url,
-      runtimeUrl: observed.toString(),
+      runtimeUrl: address.observed.toString(),
     });
     return url;
+  } catch {
+    return null;
+  }
+}
+
+/** What a page of the runtime calls itself, as its tab writes it. A page can say anything, so this moves nothing: it is only
+ * for comparing with the tab's own address. Null: the tab has no such runtime, or the address is of another origin. */
+export function previewLogicalUrlForTab(tabId: string, candidateUrl: string): string | null {
+  purgeExpired();
+  const runtime = runtimes.get(tabId);
+  if (!runtime?.volatileOrigin) return null;
+  try {
+    const logical = runtimeAddress(runtime, candidateUrl)?.logical;
+    if (!logical) return null;
+    // Without the capability the search is written anew (`?a` becomes `?a=`). The tab's own may never have been.
+    const own = new URL(runtime.persistedUrl);
+    own.searchParams.delete("__zsr_cap");
+    return own.pathname === logical.pathname && own.search === logical.search ? runtime.persistedUrl : logical.toString();
   } catch {
     return null;
   }

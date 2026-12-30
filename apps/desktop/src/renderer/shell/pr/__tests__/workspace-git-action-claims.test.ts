@@ -11,16 +11,22 @@ import {
 } from "../workspace-git-action-claims";
 
 beforeEach(resetWorkspaceGitActionClaimsForTesting);
-it.each([true, false])("marks a PR ready during a prompt and preserves mutation ownership", (promptSettlesFirst) => {
-  const prompt = claimWorkspaceGitAction("a", { kind: "resolve", behavior: "prompt" })!;
-  const ready = claimWorkspaceGitAction("a", { kind: "ready-for-review", behavior: "ready" })!;
-  expect(ready).not.toBeNull();
-  expect(claimWorkspaceGitAction("a", { kind: "merge", behavior: "merge" })).toBeNull();
-  if (promptSettlesFirst) releaseWorkspaceGitAction(prompt);
-  expect(workspaceGitActionClaim("a")).toBe(ready);
-  releaseWorkspaceGitAction(ready);
-  expect(workspaceGitActionClaim("a")).toBe(promptSettlesFirst ? null : prompt);
-});
+for (const action of [
+  { kind: "ready-for-review", behavior: "ready" },
+  { kind: "cancel-auto-merge", behavior: "cancel-auto-merge" },
+] as const) {
+  it.each([true, false])(`pauses Commit and push for ${action.kind} (prompt finishes first: %s)`, promptFirst => {
+    const prompt = claimWorkspaceGitAction("a", { kind: "commit-and-push", behavior: "prompt" })!;
+    const owner = claimWorkspaceGitAction("a", action)!;
+    expect(owner).not.toBeNull();
+    expect(claimWorkspaceGitAction("a", action)).toBeNull();
+    expect(claimWorkspaceGitAction("a", { kind: "merge", behavior: "merge" })).toBeNull();
+    if (promptFirst) releaseWorkspaceGitAction(prompt);
+    expect(workspaceGitActionClaim("a")).toBe(owner);
+    releaseWorkspaceGitAction(owner);
+    expect(workspaceGitActionClaim("a")).toBe(promptFirst ? null : prompt);
+  });
+}
 
 it("serializes Summary, PR-row and Create PR actions across remounts", () => {
   const push = claimWorkspaceGitAction("a", {

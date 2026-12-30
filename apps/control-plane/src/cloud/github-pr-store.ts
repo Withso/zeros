@@ -8,7 +8,7 @@ import {
   CloudGithubCheckoutSchema,
   type CloudGithubCheckout,
 } from "./github-pr-contract.js";
-import type { CloudGithubPrContext } from "./github-pr-service.js";
+import { githubCheckoutChanged, type CloudGithubPrContext } from "./github-pr-service.js";
 import type { CloudGithubRepositoryIdentity } from "./github-http.js";
 import type { CloudGithubWorkspaceDocument } from "./routes.js";
 import type { CloudV2Workspace } from "./store.js";
@@ -157,9 +157,8 @@ export class CloudGithubPrStore {
       expected.other?.repository,
     );
     if (
-      live.revision !== expected.revision || live.actorUserId !== expected.actorUserId || live.authorityRevision !== expected.authorityRevision ||
-      live.branch !== expected.branch ||
-      live.baseBranch !== expected.baseBranch ||
+      githubCheckoutChanged(expected, live) ||
+      live.actorUserId !== expected.actorUserId || live.authorityRevision !== expected.authorityRevision ||
       live.organizationId !== expected.organizationId
     )
       throw changed();
@@ -401,9 +400,9 @@ export class CloudGithubPrStore {
     transaction?: Tx,
   ): Promise<void> {
     const write = async (tx: Tx) => {
-      await this.assertContext(tx, context);
+      const current = await this.assertContext(tx, context);
       // A branch name can be reused. Only a verified merge of this checkout's head belongs in its history.
-      if (context.repositoryId && pr?.state === "merged" && pr.mergedAt !== null && pr.headRepository && pr.headSha === context.headSha) {
+      if (context.repositoryId && pr?.state === "merged" && pr.mergedAt !== null && pr.headRepository && pr.headSha === current.headSha) {
         await tx.query(`INSERT INTO cloud_v2_merged_pulls(workspace_id,repository_id,repository,pr_number,merged_at,head_sha)
           VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
           [context.workspaceId, context.repositoryId, pr.headRepository, pr.number, new Date(pr.mergedAt), pr.headSha]);
