@@ -27,13 +27,13 @@ const PAGE = "http://localhost:3000/cart";
 type Picker = Omit<ReturnType<typeof useRemotePicker>, "onMarks" | "pressAt" | "sees" | "state">;
 interface World { page: Picker & Partial<Pick<UseIframeWebviewResult, "reload">>; anew: () => Promise<void>; posts: Array<Record<string, unknown>>; hears: (message: unknown, origin?: string, source?: unknown) => Promise<void>; draw: (change: { live?: boolean; active?: boolean }) => Promise<void> }
 let root: Root, host: HTMLDivElement, world: World;
-const pins: unknown[] = [];
+const pins: unknown[] = [], places: string[][] = [];
 
 async function frame(url = PAGE): Promise<World> {
   const made = { posts: [] } as unknown as World;
   let set: { live?: boolean; active?: boolean } = { live: true, active: true };
   function Probe() {
-    const { ref, ...page } = useIframeWebview({ initialUrl: url, frameName: "zeros-browser-tab-1", active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
+    const { ref, ...page } = useIframeWebview({ initialUrl: url, frameName: "zeros-browser-tab-1", active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event), onPinsStatus: (heard, page) => places.push([...heard.map(({ id }) => id), ...(page ? [page] : [])]) });
     made.page = page;
     return createElement("iframe", { ref, name: "zeros-browser-tab-1" });
   }
@@ -53,7 +53,7 @@ async function elsewhere(url = PAGE): Promise<World> {
   const made = {} as World, tab = "zeros-browser-elsewhere:1", where = { current: { clientWidth: 800, clientHeight: 600 } as HTMLElement }, still = { current: null };
   let set: { live?: boolean; active?: boolean } = { live: true, active: true }, loaded = 1;
   function Probe() {
-    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, still, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
+    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, still, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event), onPinsStatus: (heard, page) => places.push([...heard.map(({ id }) => id), ...(page ? [page] : [])]) });
     return null;
   }
   made.draw = async change => { set = { ...set, ...change }; await act(async () => root.render(createElement(Probe))); };
@@ -133,6 +133,48 @@ describe.each([["a frame of the window", frame], ["a page of another computer", 
     // Only this window says that it looks for something.
     await world.hears(picks("sought", "#title"));
     expect(world.page.selectedElements).toHaveLength(2);
+  });
+
+  it("asks a page that loaded again out of sight once more when its tab is back, because nobody heard its answer", async () => {
+    const asks = () => world.posts.filter(({ type }) => type === "zeros:picker:set-picks").length;
+    await on();
+    await world.hears(picks("toggle", "#title", "#total"));
+    const held = world.page.selectedElements;
+    await world.draw({ active: false });
+    await world.anew();
+    await act(async () => world.page.findPicks(held));
+    const asked = asks(), answer = picks("resolved", "#title", "#new");
+    await world.hears(answer);
+    await world.hears(single("#other"));
+    expect([world.page.picksMeta.reason, picked().map(([selector]) => selector)]).toEqual(["sought", ["#title", "#total"]]);
+    await world.draw({ active: true });
+    expect(asks()).toBe(asked + 1);
+    await world.hears(answer);
+    expect([world.page.picksMeta.reason, picked().map(([selector]) => selector)]).toEqual(["resolved", ["#title", "#new"]]);
+    // It has answered, so nothing is left to ask.
+    await world.draw({ active: false });
+    await world.draw({ active: true });
+    expect(asks()).toBe(asked + 1);
+  });
+
+  it("counts no answer about pins that waits its turn while the next page comes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await on();
+      await act(async () => world.page.setPins([{ id: "note-1", number: 1, targets: [] }]));
+      const status = { type: "zeros:picker:pins-status", pins: [{ id: "note-1", found: false, places: [] }] };
+      const waits = async () => { places.length = 0; for (let count = 0; count < 40; count += 1) await world.hears(status); return places.length; };
+      const heard = await waits();
+      await world.hears({ ...status, page: PAGE });
+      await act(async () => { vi.advanceTimersByTime(1_100); });
+      expect([heard < 40, places.length, places.at(-1)]).toEqual([true, heard + 1, ["note-1", PAGE]]);
+      const again = await waits();
+      await world.anew();
+      await act(async () => { vi.advanceTimersByTime(1_100); });
+      expect(places).toHaveLength(again);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lets the page rest while its tab is out of sight, and look again once it is back", async () => {
@@ -248,8 +290,8 @@ it.each([[true, ["#title"], ["#total"]], [undefined, [], []]])("takes the picks 
     viewport: () => ({ width: 800, height: 600 }), keys: () => ({ windowFocused: true, frameFocused: true }), post: () => {}, inject: () => {}, isOwnApp: () => false,
     listen: next => { hear = next; return () => {}; }, capture: async rect => ({ dataUrl: "data:image/png;base64,AAAA", box: rect }), ...(closedOff && { closedOff }),
   };
-  const Probe = () => { picker = usePagePicker(page, documents, false, { active: true, livePicks: true }); return null; };
-  const selected = () => picker.selectedElements.map(({ selector }) => selector);
+  const Probe = () => { picker = usePagePicker(page, documents, false, { active: true, livePicks: true, onPinsStatus: (_heard, of) => { said.push(of); } }); return null; };
+  const said: unknown[] = [], selected = () => picker.selectedElements.map(({ selector }) => selector);
   await act(async () => root.render(createElement(Probe)));
   await act(async () => picker.setDesignMode(true));
   await act(async () => hear(single("#title", { href: "about:srcdoc" }), "null"));
@@ -258,6 +300,8 @@ it.each([[true, ["#title"], ["#total"]], [undefined, [], []]])("takes the picks 
   expect(selected()).toEqual(picks1);
   await act(async () => hear({ type: "zeros:picker:batch-selected", elements: [pick("#a", { href: "" }), pick("#b")], click: { x: 1, y: 1 } }, "null"));
   expect(selected()).toEqual(closedOff ? ["#a", "#b"] : []);
+  await act(async () => hear({ type: "zeros:picker:pins-status", pins: [], page: "about:srcdoc" }, "null"));
+  expect(said).toEqual([closedOff ? undefined : "about:srcdoc"]);
   // A web page in that place is not the page that Zeros put there.
   if (closedOff) await act(async () => hear(single("#web"), "http://localhost:3000"));
   expect(selected()).not.toContain("#web");
@@ -265,6 +309,23 @@ it.each([[true, ["#title"], ["#total"]], [undefined, [], []]])("takes the picks 
 });
 
 describe("a frame of the window", () => {
+  it("hears nothing about its pins while the page loads, and asks again once it is there", async () => {
+    world = await frame();
+    await on();
+    await act(async () => world.page.setPins([{ id: "note-1", number: 1, targets: [] }]));
+    const status = { type: "zeros:picker:pins-status", pins: [{ id: "note-1", found: false, places: [] }] }, asks = () => said().filter(op => op === "set-pins").length;
+    places.length = 0;
+    await world.anew();
+    await world.hears(status);
+    expect(places).toEqual([]);
+    const asked = asks();
+    await act(async () => { host.querySelector("iframe")!.dispatchEvent(new Event("load")); });
+    expect(asks()).toBeGreaterThan(asked);
+    await world.hears({ ...status, page: "http://localhost:3000/settings" });
+    await world.hears({ ...status, page: 7 });
+    expect(places).toEqual([["note-1", "http://localhost:3000/settings"], ["note-1"]]);
+  });
+
   it("hears nobody but its own page", async () => {
     world = await frame();
     await on();

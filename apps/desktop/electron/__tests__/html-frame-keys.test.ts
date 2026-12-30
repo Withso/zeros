@@ -114,6 +114,21 @@ describe("⇧⌘D in the page of an HTML file or artifact", () => {
     }
   });
 
+  it("counts only if that page still has the keyboard when it has answered, and nobody chooses keys", async () => {
+    const { add, press, contents, mainFrame } = app(), card = add(CARD), inside = add("", card);
+    /** What happens while the page looks for its field. */
+    const during = (happens: () => void) => { card.executeJavaScript = async () => { await Promise.resolve(); happens(); return false; }; };
+    during(() => { contents.focusedFrame = mainFrame; });
+    expect(await press(card)).toEqual([]);
+    during(() => { contents.focusedFrame = add(FILE); });
+    expect(await press(card)).toEqual([]);
+    during(() => { mocks.waits = true; });
+    expect(await press(card)).toEqual([]);
+    mocks.waits = false;
+    during(() => { contents.focusedFrame = inside; });
+    expect(await press(card)).toEqual([CARD]);
+  });
+
   it("stays with a text field of the page, and a page that answers anything else can't stop or start it", async () => {
     const { add, press } = app(), card = add(CARD);
     mocks.field = true;

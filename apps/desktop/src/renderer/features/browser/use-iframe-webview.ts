@@ -38,6 +38,7 @@ import {
   sanitizePickerPinEvent,
   sanitizePickerPinRect,
   sanitizePickerPinsStatus,
+  pickerPageAddress,
   type PickerPinStatus,
   sanitizePickerRegionDrag,
   sanitizePickerRegionKey,
@@ -185,8 +186,8 @@ export interface PagePickerOptions {
   livePicks?: boolean;
   /** The pointer entered (`id`) or left (null) a pin, or clicked one. */
   onPinEvent?: (event: AnnotatePinEvent) => void;
-  /** Which pins the page can find. */
-  onPinsStatus?: (pins: PickerPinStatus[]) => void;
+  /** Which pins the page can find. `page`: the web page that this is about, which can be the next one already. */
+  onPinsStatus?: (pins: PickerPinStatus[], page?: string) => void;
   /** A drag on the page drawing a region box, or its end. */
   onRegionDrag?: (drag: PickerRegionDrag) => void;
   /** The page scrolled (Annotate draws regions in page coordinates). */
@@ -1316,12 +1317,17 @@ export function usePagePicker(
     setLastForkError(error);
   }, []);
 
-  // A selection belongs to one document. Clear it as soon as navigation starts
-  // (not only after load) so stale chips/fork results cannot cross pages.
+  const loadingRef = useRef(isLoading);
+  loadingRef.current = isLoading;
+  const latePinsRef = useRef<{ tell: (() => void) | null; timer?: number }>({ tell: null });
+  // A selection belongs to one document, and so does what it says of its pins.
+  // Clear them as soon as navigation starts (not only after load) so stale
+  // chips/fork results cannot cross pages.
   useEffect(() => {
     if (!isLoading) return;
     selectionGenerationRef.current += 1;
     soughtRef.current = null;
+    latePinsRef.current.tell = null;
     setSelectedElements([]);
     setPicksMeta({ reason: "reset", activeIndex: -1 });
     setPageSpaceHeld(false);
@@ -1436,7 +1442,7 @@ export function usePagePicker(
    *  design mode (the picker re-injects dormant on every load). */
   const pageLoaded = () => {
     soughtRef.current = null;
-    latePinsRef.current.pins = null;
+    latePinsRef.current.tell = null;
     setSelectedElements([]);
     setPicksMeta({ reason: "reset", activeIndex: -1 });
     setPageSpaceHeld(false);
@@ -1447,13 +1453,16 @@ export function usePagePicker(
   const selectionLimiterRef = useRef(createPickerRateLimiter());
   const picksLimiterRef = useRef(createPickerRateLimiter());
   const pinsLimiterRef = useRef(createPickerRateLimiter());
-  const latePinsRef = useRef<{ pins: PickerPinStatus[] | null; timer?: number }>({ pins: null });
   useEffect(() => () => window.clearTimeout(latePinsRef.current.timer), []);
   // Out of sight, the page isn't looked at every so often.
   const restsRef = useRef(!tabActiveRef.current);
   useEffect(() => {
     const rests = opts.active === false;
-    if (rests !== restsRef.current && designModeActiveRef.current) postToPicker("rest", { on: rests });
+    if (rests !== restsRef.current && designModeActiveRef.current) {
+      postToPicker("rest", { on: rests });
+      // It may have answered while nobody listened, and says a thing once.
+      if (!rests && soughtRef.current) postToPicker("set-picks", { picks: soughtRef.current });
+    }
     restsRef.current = rests;
   }, [opts.active, postToPicker]);
 
@@ -1569,21 +1578,23 @@ export function usePagePicker(
         return;
       }
       if (op === "pins-status") {
-        if (!designModeActiveRef.current) return;
+        // The page that is there after the load is asked itself.
+        if (!designModeActiveRef.current || loadingRef.current) return;
         const pins = sanitizePickerPinsStatus(msg);
         if (!pins) return;
-        const tell = (said: PickerPinStatus[]) => {
+        const of = page.closedOff ? undefined : pickerPageAddress(msg);
+        const tell = () => {
           const known = new Set(pinsRef.current.map((pin) => pin.id));
-          onPinsStatusRef.current?.(said.filter((pin) => known.has(pin.id)));
+          onPinsStatusRef.current?.(pins.filter((pin) => known.has(pin.id)), of);
         };
         const free = pinsLimiterRef.current(performance.now());
         // The page says a thing once, so its last word counts even when it says too much.
-        latePinsRef.current.pins = free ? null : pins;
-        if (free) return tell(pins);
+        latePinsRef.current.tell = free ? null : tell;
+        if (free) return tell();
         latePinsRef.current.timer ??= window.setTimeout(() => {
-          const { pins: late } = latePinsRef.current;
-          latePinsRef.current = { pins: null };
-          if (late) tell(late);
+          const { tell: late } = latePinsRef.current;
+          latePinsRef.current = { tell: null };
+          late?.();
         }, 1_000);
         return;
       }

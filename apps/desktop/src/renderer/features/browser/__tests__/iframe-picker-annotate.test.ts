@@ -836,7 +836,7 @@ describe("Annotate finds a part again", () => {
     expect(await during(5_000)).toBe(0);
     $("h1").insertAdjacentHTML("afterend", "<button>Order salt</button>");
     await flush();
-    expect(lastSent("pins-status").pins).toEqual([{ id: "n1", found: true, places: [expect.stringMatching(/nth-of-type\(2\)$/)] }]);
+    expect(lastSent("pins-status")).toMatchObject({ page: location.href, pins: [{ id: "n1", found: true, places: [expect.stringMatching(/nth-of-type\(2\)$/)] }] });
     fromParent("rest", { on: false });
     expect(await during(100)).toBeGreaterThan(0);
     // Annotate that starts anew looks again, whatever was said before.

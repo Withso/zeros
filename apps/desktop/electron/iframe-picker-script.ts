@@ -26,9 +26,10 @@
 //   space-held {held}               Space pauses / resumes picking
 //   pin-hover {id|null, rect?}, pin-click {id, rect?}  rect: the pin's
 //                                   viewport box
-//   pins-status {pins: [{id, found, places}]} when a pin's elements appear, go
+//   pins-status {pins: [{id, found, places}], page} when a pin's elements appear, go
 //                                   or stand elsewhere; places: a selector for
-//                                   each of its targets, or null
+//                                   each of its targets, or null; page: the
+//                                   address that this is about
 //   region-drag {phase: "move"|"end"|"cancel", rect, scroll}
 //                                   a press dragged 8px or more: the region
 //                                   box in viewport px, clamped to the
@@ -99,7 +100,7 @@ export const PICKER_SCRIPT = `
   var MSG_PREFIX = ${JSON.stringify(MSG_PREFIX)};
   var PICK_COLORS = ${JSON.stringify(ANNOTATE_PICK_COLORS)};
   var SENTINEL = "__zerosPickerInstalled__";
-  var PICKER_VERSION = 22;
+  var PICKER_VERSION = 23;
   // Upgrade path: tear down older picker installs so fork handlers
   // stay in sync after hot reload / electron restart without
   // requiring a full page navigation. The page can define or replace the
@@ -1625,7 +1626,7 @@ export const PICKER_SCRIPT = `
     var key = JSON.stringify(status);
     if (key !== lastPinStatus) {
       lastPinStatus = key;
-      postToParent("pins-status", { pins: status });
+      postToParent("pins-status", { pins: status, page: location.href });
     }
   }
 
