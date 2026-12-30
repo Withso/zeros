@@ -1,23 +1,31 @@
 // Annotate in a page that main has: what this window's own pages do (use-iframe-webview.ts), only that its picker speaks to main.
-import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
 import { REMOTE_PAGE_PICKER_EVENT, type RemotePagePart, type RemotePagePicks, type RemotePageState } from "../../../../shared/remote-pages";
 import { nativeListen } from "../../platform/runtime";
 import type { AnnotateRect } from "./annotate-model";
 import { usePagePicker, type PagePickerOptions, type PickerPage } from "./use-iframe-webview";
 import { askRemotePage } from "./use-remote-page";
 
+/** What it says when it has marked something else. */
+const MARKS = /"zeros:picker:(picks-changed|pins-status)"/;
 const parsed = (text: string): unknown => { try { return JSON.parse(text); } catch { return null; } };
 
 /** `hostRef`: where the page lies, as wide as what it is laid out for. */
 export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | null>, { url, arriving, loaded }: RemotePageState, options: PagePickerOptions) {
   const latest = useRef({ url, loaded });
   latest.current = { url, loaded };
+  const marks = useRef(new Set<() => void>());
+  const onMarks = useCallback((listener: () => void) => { marks.current.add(listener); return () => { marks.current.delete(listener); }; }, []);
   const keys = useRef(false), hear = useRef<Parameters<PickerPage["listen"]>[0] | null>(null), documents = useRef(0);
   const page = useMemo<PickerPage>(() => ({
     url: () => latest.current.url,
     viewport: () => ({ width: hostRef.current?.clientWidth ?? 0, height: hostRef.current?.clientHeight ?? 0 }),
     keys: () => ({ windowFocused: keys.current, frameFocused: keys.current }),
-    post: message => { if (latest.current.loaded) void askRemotePage({ do: "say", tab, message }); },
+    post: message => {
+      if (!latest.current.loaded) return;
+      void askRemotePage({ do: "say", tab, message });
+      for (const changed of marks.current) changed();
+    },
     listen: next => { hear.current = next; return () => { hear.current = null; }; },
     inject: () => void askRemotePage({ do: "inject", tab }),
     capture: async (rect, fit) => await askRemotePage<RemotePagePart>({ do: "part", tab, rect, fit }) || {},
@@ -29,6 +37,7 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
       if (heard?.tab !== tab) return;
       keys.current = heard.keys;
       for (const text of heard.said) hear.current?.(parsed(text), heard.origin);
+      if (heard.said.some(text => MARKS.test(text))) for (const changed of marks.current) changed();
     });
     return () => void stop.then(unlisten => unlisten());
   }, [tab]);
@@ -41,7 +50,7 @@ export function useRemotePicker(tab: string, hostRef: RefObject<HTMLElement | nu
     documents.current += 1;
     if (loaded) fresh.current();
   }, [loaded]);
-  return { ...picker, state: { isLoading } };
+  return { ...picker, state: { isLoading }, onMarks };
 }
 
 const within = ({ x, y, width, height }: AnnotateRect, host: HTMLElement | null, { clientX, clientY }: { clientX: number; clientY: number }) => {

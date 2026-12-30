@@ -181,7 +181,7 @@ it("lets only the admitted window's own document drive a page, and only as the l
   expect(await asks({ do: "closing", tab })).toBe(false);
   await remoteHostsFeature({ enabled: true }, from(app));
   expect(await asks({ do: "closing", tab })).toBe(true);
-  expect([await asks({ do: "reload", tab }), await asks({ do: "picture", tab }), await asks({ do: "trust", tab }), await asks({ do: "say", tab, message: { type: "zeros:picker:activate" } }), await asks({ do: "part", tab, rect: show.bounds, fit: false })]).toEqual([false, null, false, false, {}]);
+  expect([await asks({ do: "reload", tab }), await asks({ do: "picture", tab, drawn: true }), await asks({ do: "trust", tab }), await asks({ do: "say", tab, message: { type: "zeros:picker:activate" } }), await asks({ do: "part", tab, rect: show.bounds, fit: false })]).toEqual([false, null, false, false, {}]);
   // A page in the window, another window, and the same window after it loaded anew.
   expect([await asks({ do: "closing", tab }, from(app, {})), await asks({ do: "closing", tab }, from(contents()))]).toEqual([false, false]);
   for (const args of [

@@ -333,7 +333,8 @@ async function annotates(...urls: string[]) {
   const at = await mount(CART, ...urls);
   await says(at.frame);
   await press(ANNOTATE);
-  return { ...at, shown: () => { const last = did("show", "hide").at(-1); return last?.do === "show"; } };
+  /** In its place, over the window. */
+  return { ...at, shown: () => { const last = did("show", "hide").at(-1); return last?.do === "show" && !last.aside; } };
 }
 const pointer = (type: string, x: number, y: number, target: Element = document.body) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y })); });
 
@@ -347,11 +348,18 @@ it("puts a note on a picked element into the chat with its picture, while the pa
   expect([note() !== null, shown(), host.querySelector("[data-browser-page-picture]")]).toEqual([true, true, null]);
   give("data:image/png;base64,STILL");
   await flush();
-  expect([shown(), host.querySelector("[data-browser-page-picture]")!.getAttribute("src")]).toEqual([false, "data:image/png;base64,STILL"]);
+  const still = () => host.querySelector("[data-browser-page-picture]")?.getAttribute("src");
+  expect([shown(), still()]).toEqual([false, "data:image/png;base64,STILL"]);
+  // It only stands aside: out of the window it would draw nothing any more.
+  expect([did("hide"), did("show").at(-1), did("picture").at(-1)]).toEqual([[], { do: "show", tab: frame, bounds: { x: 400, y: 80, width: 1000, height: 500 }, scale: 1, aside: true }, { do: "picture", tab: frame, drawn: true }]);
   expect(did("part")).toEqual([{ do: "part", tab: frame, rect: { x: 40, y: 60, width: 200, height: 30 }, fit: false }]);
   await writes("Make it larger");
   await press("Add to chat");
   expect([note(), shown()]).toEqual([null, true]);
+  // The picture stays under the page until that is back.
+  expect(still()).toBe("data:image/png;base64,STILL");
+  await act(async () => { await new Promise(done => setTimeout(done, 200)); });
+  expect(still()).toBeUndefined();
   const [image, words] = await staged();
   expect(image![1]).toBe("image/png");
   expect([words![1].includes("Make it larger"), words![1].includes("#title"), words![1].includes(CART)]).toEqual([true, true, true]);
@@ -366,6 +374,33 @@ it("collects ⇧ picks in the live page, and opens the note when ⇧ is up", asy
   expect([note(), shown()]).toEqual([null, true]);
   await hears(frame, "batch-selected", { elements: [pick("#title"), pick("#total", { colorIndex: 1, rect: { x: 40, y: 200, width: 90, height: 20 } })], click: { x: 1, y: 1 } });
   expect([note() !== null, shown(), did("part").length]).toEqual([true, false, 2]);
+});
+
+it("shows in the still page what its picker marks, and gives the live one to who holds Space", async () => {
+  const { frame, shown } = await annotates(), still = () => host.querySelector("[data-browser-page-picture]")!.getAttribute("src");
+  await picks(frame, "#title");
+  native.answers.picture = "data:image/png;base64,MOVED";
+  await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick("#row", { tag: "div" })] });
+  expect([note()!.textContent!.includes("div"), still(), shown()]).toEqual([true, "data:image/png;base64,MOVED", false]);
+  // While one is taken the page may change again.
+  const gives: ((picture: string) => void)[] = [];
+  native.answers.picture = undefined;
+  Object.defineProperty(native.answers, "picture", { configurable: true, get: () => new Promise(done => gives.push(done)) });
+  for (const selector of ["#a", "#b", "#c"]) await hears(frame, "picks-changed", { reason: "move", active: 0, picks: [pick(selector)] });
+  expect(gives).toHaveLength(1);
+  gives[0]!("data:image/png;base64,ONE");
+  await flush();
+  expect([gives.length, still()]).toEqual([2, "data:image/png;base64,ONE"]);
+  gives[1]!("data:image/png;base64,TWO");
+  await flush();
+  expect([gives.length, still()]).toEqual([2, "data:image/png;base64,TWO"]);
+  const key = (type: string) => act(async () => { document.body.dispatchEvent(new KeyboardEvent(type, { key: " ", bubbles: true })); });
+  await key("keydown");
+  expect([shown(), note() !== null, told().at(-1)]).toEqual([true, true, "space-hold"]);
+  await key("keyup");
+  gives.at(-1)!("data:image/png;base64,THREE");
+  await flush();
+  expect([shown(), still(), note() !== null]).toEqual([false, "data:image/png;base64,THREE", true]);
 });
 
 it("gives the page back when the person presses beside a new note, whose words stay", async () => {

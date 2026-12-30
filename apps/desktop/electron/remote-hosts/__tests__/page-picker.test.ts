@@ -10,7 +10,7 @@ import { PagePicker } from "../page-picker";
 const URL = "http://localhost:5173/cart", say = (op: string, more = {}) => ({ type: `zeros:picker:${op}`, ...more });
 function page(url = URL) {
   const heard: string[][] = [], mains: string[] = [];
-  let window = new JSDOM("<a id=picker name=picker>x</a>", { runScripts: "outside-only" }).window, gone: (() => void)[] = [], asks = 0;
+  let window = new JSDOM("<a id=picker name=picker>x</a>", { runScripts: "outside-only", pretendToBeVisual: true }).window, gone: (() => void)[] = [], asks = 0;
   const contents = {
     getURL: () => url, isDestroyed: () => false,
     mainFrame: { executeJavaScript: async (code: string) => { mains.push(code); } },
@@ -112,4 +112,28 @@ it("tells the picker what the app says, as data", async () => {
   picker.say(pins);
   await settle();
   expect(JSON.parse(JSON.stringify(got))).toEqual([[pins, "*"]]);
+});
+
+it("waits until the page has drawn what it was told, and not for long", async () => {
+  const { picker, window } = page();
+  // No picker, nothing to wait for.
+  await picker.drawn();
+  picker.load();
+  await settle();
+  let there = false;
+  const frames: (() => void)[] = [];
+  window().requestAnimationFrame = (run: () => void) => frames.push(run);
+  void picker.drawn().then(() => { there = true; });
+  await settle();
+  frames.shift()!();
+  await settle();
+  expect([there, frames.length]).toEqual([false, 1]);
+  frames.shift()!();
+  await settle();
+  expect(there).toBe(true);
+  // A page that nobody can see draws nothing.
+  there = false;
+  void picker.drawn().then(() => { there = true; });
+  await settle(1_000);
+  expect(there).toBe(true);
 });

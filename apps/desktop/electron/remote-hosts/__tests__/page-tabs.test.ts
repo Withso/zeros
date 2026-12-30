@@ -52,7 +52,7 @@ class Contents extends EventEmitter {
 }
 
 function world(change: Partial<PageTabsDeps> = {}) {
-  const told: Array<[string, unknown]> = [], views: Contents[] = [], opened: Array<{ home: PageHome; tab: PageTab; used: number }> = [], shown = new Set<unknown>();
+  const told: Array<[string, unknown]> = [], views: Contents[] = [], opened: Array<{ home: PageHome; tab: PageTab; used: number; bounds: unknown[] }> = [], shown = new Set<unknown>();
   const window = Object.assign(new EventEmitter(), {
     contentView: { addChildView: (view: unknown) => { shown.add(view); }, removeChildView: (view: unknown) => { shown.delete(view); } },
     webContents: { focus: vi.fn() }, getContentSize: () => [1200, 800], isDestroyed: () => false, full: false,
@@ -65,10 +65,9 @@ function world(change: Partial<PageTabsDeps> = {}) {
     pages: {
       leave: () => {},
       open: async (home, _workspace, tab = {}) => {
-        const contents = new Contents(), entry = { home, tab, used: 0 };
+        const contents = new Contents(), bounds: unknown[] = [], entry = { home, tab, used: 0, bounds };
         views.push(contents);
         opened.push(entry);
-        const bounds: unknown[] = [];
         return { view: { get webContents() { return contents.gone ? undefined : contents; }, bounds, setBounds: (next: unknown) => { bounds.push(next); } } as unknown as WebContentsView, use: () => { entry.used += 1; }, close: async () => contents.close() };
       },
     },
@@ -630,4 +629,20 @@ it("gives a picture of a part of the page and of nothing beside it, however smal
   page.gone = true;
   page.emit("destroyed");
   expect(await w.tab().part({ x: 0, y: 0, width: 50, height: 50 }, false)).toEqual({});
+});
+
+it("keeps a page that stands aside in the window, laid out as it was, and gives the app the keyboard", async () => {
+  const w = world(), { page } = await w.open("http://localhost:5173/");
+  const lies = () => w.opened.at(-1)!.bounds.at(-1), bounds = { x: 400, y: 80, width: 800, height: 700 };
+  w.tab().show({ bounds, scale: 1 });
+  expect(w.window.webContents.focus).not.toHaveBeenCalled();
+  w.tab().show({ bounds, scale: 1, aside: true });
+  // One pixel of it, so that it goes on drawing: a page that is out of the window doesn't.
+  expect([lies(), w.shown.size, w.window.webContents.focus.mock.calls.length, page.calls.filter(call => call.startsWith("load")).length]).toEqual([{ x: 1199, y: 799, width: 800, height: 700 }, 1, 1, 1]);
+  w.window.emit("resize");
+  expect(lies()).toMatchObject({ x: 1199, y: 799 });
+  w.tab().show({ bounds, scale: 1 });
+  expect(lies()).toEqual(bounds);
+  w.tab().hide();
+  expect(w.shown.size).toBe(0);
 });

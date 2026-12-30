@@ -613,11 +613,11 @@ export const remoteHostsPage: CommandHandler = async (args, event) => {
     case "show": {
       const [width = 0, height = 0] = window.getContentSize(), zoom = event.sender.getZoomFactor(), bounds = normalizeBrowserViewBoundsForHost(asked.bounds, zoom, { width, height });
       if (!bounds) return false;
-      tab?.show({ bounds, scale: asked.scale * zoom });
+      tab?.show({ bounds, scale: asked.scale * zoom, aside: asked.aside });
       return !!tab;
     }
     case "hide": case "cover": tab?.hide(asked.do === "cover"); return !!tab;
-    case "picture": return await tab?.picture() ?? null;
+    case "picture": return await tab?.picture(asked.drawn) ?? null;
     case "back": tab?.back(); return !!tab;
     case "forward": tab?.forward(); return !!tab;
     case "reload": case "hard-reload": tab?.reload(asked.do === "hard-reload"); return !!tab;

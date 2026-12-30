@@ -48,8 +48,9 @@ const page = z.strictObject({ tab: z.string().min(1).max(320) });
 /** A page of a connected computer in a Browser tab. */
 export const PageArgs = z.discriminatedUnion("do", [
   page.extend({ do: z.literal("open"), ...HostArgs.shape, workspaceId: uuid, url: z.string().min(1).max(64 * 1024) }),
-  page.extend({ do: z.literal("show"), bounds: z.strictObject({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), scale: z.number().min(0.05).max(5) }),
-  page.extend({ do: z.enum(["hide", "cover", "picture", "back", "forward", "reload", "hard-reload", "stop", "again", "stay", "leave", "closing", "close", "inspect", "trust", "inject"]) }),
+  page.extend({ do: z.literal("show"), bounds: z.strictObject({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), scale: z.number().min(0.05).max(5), aside: z.literal(true).optional() }),
+  page.extend({ do: z.literal("picture"), drawn: z.literal(true).optional() }),
+  page.extend({ do: z.enum(["hide", "cover", "back", "forward", "reload", "hard-reload", "stop", "again", "stay", "leave", "closing", "close", "inspect", "trust", "inject"]) }),
   page.extend({ do: z.literal("say"), message: z.looseObject({ type: z.string().regex(/^zeros:picker:[a-z-]{1,32}$/) }) }),
   page.extend({ do: z.literal("part"), rect: z.strictObject({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }), fit: z.boolean() }),
   page.extend({ do: z.literal("color"), to: z.enum(["light", "dark", "system"]) }),

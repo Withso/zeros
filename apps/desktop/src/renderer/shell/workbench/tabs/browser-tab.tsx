@@ -363,10 +363,10 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
 
   // The page lies above everything the window draws, so it steps aside for whatever of the app is in its place, and stands
   // still under a note.
-  const { note, pinPreview } = annotate, noted = annotating && (note?.open === true || pinPreview !== null);
-  const { still, picture: stillPicture } = useRemotePageStill(frameName, noted);
+  const { note, pinPreview } = annotate, noted = annotating && !annotate.spaceHeld && (note?.open === true || pinPreview !== null);
+  const { still, picture: stillPicture } = useRemotePageStill({ tab: frameName, wanted: noted, hostRef: pageRef, onMarks: picker.onMarks });
   const visible = !!url && instead === null && (floating ? floatResting : active);
-  const shown = useRemotePagePlace({ tab: frameName, shown: visible && !still && (floating || !noticeLayout.spread), hostRef: pageRef, width: floating ? floatViewport.width : undefined });
+  const shown = useRemotePagePlace({ tab: frameName, shown: visible && (floating || !noticeLayout.spread), aside: still, hostRef: pageRef, width: floating ? floatViewport.width : undefined });
   const lastPicture = useRemotePagePicture({ tab: frameName, page: stands && !arriving ? `${url}\u0000${loading}` : null, shown: shown || still });
   const picture = stillPicture ?? lastPicture;
   const onPin = useStillPin({ hostRef: pageRef, rect: pinPreview?.rect ?? null, still: still && pinPreview !== null, stay: annotate.keepPinPreview, leave: annotate.closePinPreviewSoon });
@@ -441,7 +441,7 @@ function RemoteBrowserTab({ tab, active, scope = "" }: BrowserTabProps) {
       onPointerDown={pressed}
       onWheel={covered}
     >
-      {!shown && picture && instead === null ? <img data-browser-page-picture="" src={picture} alt="" className="absolute inset-0 size-full object-fill" draggable={false} /> : null}
+      {(!shown || stillPicture) && picture && instead === null ? <img data-browser-page-picture="" src={picture} alt="" className="absolute inset-0 size-full object-fill" draggable={false} /> : null}
       {annotating ? <AnnotateFrameLayer session={annotate} around /> : null}
       {instead ? <InsteadOfRemotePage instead={instead} computer={computer} slow={arriving && computer.reach === "here" && isLoopbackUrl(url)} retrying={arriving} onRetry={reload} /> : null}
     </div>

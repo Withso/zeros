@@ -15,7 +15,12 @@ import type { PageTab, RemotePage, RemotePages } from "./remote-pages";
 
 /** The window's document that asked. Nobody else hears of its pages. */
 export interface PageOwner { account: string; contents: number; document: number }
-export interface PagePlace { bounds: { x: number; y: number; width: number; height: number }; scale: number }
+export interface PagePlace {
+  bounds: { x: number; y: number; width: number; height: number };
+  scale: number;
+  /** The app shows a picture of it there. The page is as large as ever and goes on drawing. */
+  aside?: boolean;
+}
 export type PageAppearance = "light" | "dark" | null;
 /** The part of the app's window in which pages lie. */
 export interface PageWindow {
@@ -603,7 +608,12 @@ export class Tab {
     const taken = await this.tabs.deps.part(contents, region, fit);
     return taken.ok ? { dataUrl: taken.dataUrl, box: sized(region, 1 / scale) } : { error: taken.error };
   }
-  picture(): Promise<string | null> { return this.contents ? this.tabs.deps.picture(this.contents) : Promise.resolve(null); }
+  /** `drawn`: with everything its picker was told to mark. */
+  async picture(drawn = false): Promise<string | null> {
+    const { contents } = this;
+    if (drawn) await this.picker?.drawn();
+    return contents && contents === this.contents ? this.tabs.deps.picture(contents) : null;
+  }
 
   show(place: PagePlace): void {
     this.place = place;
@@ -653,7 +663,10 @@ export class Tab {
     }
     const [width = 0, height = 0] = window.getContentSize(), { bounds, scale } = place ?? { bounds: { x: 0, y: 0, width, height }, scale: 1 };
     const lies = this.full ? { x: 0, y: 0, width, height } : bounds, scales = scale !== 1 && !this.full;
-    page.view.setBounds(lies);
+    // A page that is out of the window's sight draws nothing any more, so one pixel stays.
+    const aside = !!place?.aside && !this.full;
+    page.view.setBounds(aside ? { ...lies, x: width - 1, y: height - 1 } : lies);
+    if (aside && contents.isFocused()) window.webContents.focus();
     this.laid = { width: lies.width, height: lies.height, scale: scales ? scale : 1 };
     if (scales) {
       // It keeps the width it had, so that it looks the same when it is small.

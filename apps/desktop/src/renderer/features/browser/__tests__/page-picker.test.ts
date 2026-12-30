@@ -5,22 +5,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // What Annotate and Canvas do with what a page's picker says: the same for every page, wherever it lies.
 
-const native = vi.hoisted(() => ({ asked: [] as Array<[string, Record<string, unknown>]>, shot: "data:image/png;base64,AAAA" as string | null }));
+const native = vi.hoisted(() => ({ asked: [] as Array<[string, Record<string, unknown>]>, shot: "data:image/png;base64,AAAA" as string | null, hears: (_heard: unknown) => {} }));
 vi.mock("../../../platform/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../platform/runtime")>()),
   isElectron: () => true,
   useNativeRuntime: () => ({ ready: true }),
   nativeInvoke: async (command: string, args: Record<string, unknown> = {}) => {
     native.asked.push([command, args]);
+    if (args.do === "part") return native.shot === null ? { error: "busy" } : { dataUrl: native.shot };
     return command === "iframe-picker:capture-region" ? { ok: native.shot !== null, dataUrl: native.shot } : { ok: true };
   },
-  nativeListen: async () => () => {},
+  nativeListen: async (_event: string, hears: (heard: unknown) => void) => { native.hears = hears; return () => {}; },
 }));
 
+import type { RemotePageState } from "../../../../../shared/remote-pages";
 import { useIframeWebview, type UseIframeWebviewResult } from "../use-iframe-webview";
+import { useRemotePicker } from "../use-remote-picker";
 
 const PAGE = "http://localhost:3000/cart";
-interface World { page: UseIframeWebviewResult; posts: Array<Record<string, unknown>>; hears: (message: unknown, origin?: string, source?: unknown) => Promise<void>; draw: (change: { live?: boolean; active?: boolean }) => Promise<void> }
+interface World { page: ReturnType<typeof useRemotePicker> & Partial<Pick<UseIframeWebviewResult, "reload">>; anew: () => Promise<void>; posts: Array<Record<string, unknown>>; hears: (message: unknown, origin?: string, source?: unknown) => Promise<void>; draw: (change: { live?: boolean; active?: boolean }) => Promise<void> }
 let root: Root, host: HTMLDivElement, world: World;
 const pins: unknown[] = [];
 
@@ -38,7 +41,23 @@ async function frame(url = PAGE): Promise<World> {
   node.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }) as DOMRect;
   node.contentWindow!.postMessage = ((message: Record<string, unknown>) => { made.posts.push(message); }) as never;
   made.hears = (data, origin = new URL(url).origin, source = node.contentWindow) => act(async () => { window.dispatchEvent(new MessageEvent("message", { data, origin, source: source as Window })); });
+  made.anew = () => act(async () => made.page.reload!());
   await act(async () => { node.dispatchEvent(new Event("load")); });
+  return made;
+}
+/** A page of another computer: main has it, and speaks for its picker. */
+async function elsewhere(url = PAGE): Promise<World> {
+  const made = {} as World, tab = "zeros-browser-elsewhere:1", where = { current: { clientWidth: 800, clientHeight: 600 } as HTMLElement };
+  let set: { live?: boolean; active?: boolean } = { live: true, active: true }, loaded = 1;
+  function Probe() {
+    made.page = useRemotePicker(tab, where, { url, arriving: false, loaded } as RemotePageState, { active: set.active, livePicks: set.live, onPinEvent: event => pins.push(event) });
+    return null;
+  }
+  made.draw = async change => { set = { ...set, ...change }; await act(async () => root.render(createElement(Probe))); };
+  Object.defineProperty(made, "posts", { get: () => native.asked.flatMap(([, args]) => args.do === "say" ? [args.message] : []) });
+  made.hears = (message, origin = new URL(url).origin) => act(async () => native.hears({ tab, origin, keys: true, said: [JSON.stringify(message)] }));
+  made.anew = async () => { loaded += 1; await made.draw({}); };
+  await made.draw({});
   return made;
 }
 const pick = (selector: string, change: object = {}) => ({ selector, tag: "h1", componentName: null, rect: { x: 10, y: 20, width: 100, height: 30 }, click: { x: 12, y: 22 }, altKey: false, hasShadowRoot: false, href: PAGE, colorIndex: 0, text: "Your cart", ...change });
@@ -57,7 +76,7 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 
-describe.each([["a frame of the window", frame]])("%s", (_name, make) => {
+describe.each([["a frame of the window", frame], ["a page of another computer", elsewhere]])("%s", (_name, make) => {
   beforeEach(async () => { world = await make(); });
 
   it("shows what is picked with its picture, and only while picking is on", async () => {
@@ -105,7 +124,7 @@ describe.each([["a frame of the window", frame]])("%s", (_name, make) => {
     expect(picked()).toEqual([]);
     await world.draw({ active: true });
     await world.hears(single("#title"));
-    await act(async () => world.page.reload());
+    await world.anew();
     expect(picked()).toEqual([]);
   });
 

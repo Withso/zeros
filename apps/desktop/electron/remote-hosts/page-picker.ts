@@ -11,6 +11,8 @@ const WORLD = 1_001;
 const MESSAGES = 64, LETTERS = 512 * 1024;
 /** Once a frame at most, and a page that says a lot is heard more seldom. */
 const PAUSE_MS = 16, LETTERS_PER_MS = 2_000;
+/** A page draws in the next frame what it was told to, and that is there with the one after. */
+const DRAWN = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))", DRAWN_MS = 250;
 const SAYS = /^zeros:picker:(ready|exited|toggle-request|single-selected|batch-selected|picks-changed|space-held|pin-hover|pin-click|pins-status|region-drag|page-scroll|capture-ready|regions-escape|region-key)$/;
 
 /** Waits in the page until there is something to tell. A symbol, because the names of a page's elements are the window's too. */
@@ -54,6 +56,16 @@ export class PagePicker {
   say(message: object): void {
     if (!this.page) return;
     void this.contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `window.postMessage(${JSON.stringify(message)}, "*")` }]).catch(() => {});
+  }
+
+  async drawn(): Promise<void> {
+    if (!this.page) return;
+    let late: NodeJS.Timeout | undefined;
+    await Promise.race([
+      this.contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: DRAWN }]).catch(() => {}),
+      new Promise(done => { late = setTimeout(done, DRAWN_MS); }),
+    ]);
+    clearTimeout(late);
   }
 
   private async listen(page: object): Promise<void> {
